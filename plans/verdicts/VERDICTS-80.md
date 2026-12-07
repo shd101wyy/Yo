@@ -19,7 +19,7 @@ Status: the verdict as delivered. Fact base: `origin/develop` `13af89b04` (read 
 | two different tasks in `ArrayList(JoinHandle(i32))`, then `join_all` (`c1`) | runs under ASan: `1`, `42` |
 | two different **cold** futures (a sync future and a state machine) in `ArrayList(Job)`, `Job :: struct(fut : Impl(Future(i32, Io)))`, awaited later (`e1`) | runs under ASan: `42`, `1` |
 | a local `Impl(Future(i32, Io))` reassigned to another future (`g1`) | E0902, whose text ends "Consider using Dyn(...) for dynamic dispatch": the compiler sends the user to this S2 |
-| `cond` arms with two different futures at one `Impl(Future(i32, Io))` result (`f1`) | `check` OK, clang error (the open `issues/cond-arms-with-different-impl-future-types-mix-c-pointer-types.md`) |
+| `cond` arms with two different futures at one `Impl(Future(i32, Io))` result (`f1`) | `check` OK, clang error (the open `issues/fixed/cond-arms-with-different-impl-future-types-mix-c-pointer-types.md`) |
 | `ArrayList(Impl(Future(i32, Io)))`, `push` (`d1`) | E0610 raised inside `std/collections/array-list.yo` (`typed_ptr.add`) |
 
 ## Why a future needs no `Dyn`
@@ -64,7 +64,7 @@ Tests (`tests/dyn.test.yo` for the rule, `tests/async/effect-bundle.test.yo` for
 
 ## Not in this PR
 
-- **A question file** (`issues/questions/`): "an `Impl(Future(T, E))` slot is the erased future: finish it or retract it". Today a field accepts any future of `(T, E)` and reassigns; a local is E0902; `cond` arms pass `check` and fail in C; a list element fails inside std. My lean is to finish it for every slot whose written type is `Impl(Future(T, E))`, after VBD: the lowering exists, and it closes the `cond`-arms S2 and `issues/2026-10-25-a-list-of-async-function-values-does-not-compile.md` with one rule. Confidence 0.6; it deserves its own consultation.
+- **A question file** (`issues/questions/`): "an `Impl(Future(T, E))` slot is the erased future: finish it or retract it". Today a field accepts any future of `(T, E)` and reassigns; a local is E0902; `cond` arms pass `check` and fail in C; a list element fails inside std. My lean is to finish it for every slot whose written type is `Impl(Future(T, E))`, after VBD: the lowering exists, and it closes the `cond`-arms S2 and `issues/fixed/2026-10-25-a-list-of-async-function-values-does-not-compile.md` with one rule. Confidence 0.6; it deserves its own consultation.
 - **Two bugs found by the probes, to file** (both also on the v0.2.79 seed; no issue mentions a `Dyn(Fn(...) -> Impl(Future(...)))`):
   - `j2`: a closure returning a future, behind `Box(Dyn(Fn(io : Io) -> Impl(Future(i32, Io))))`, called and awaited: `check` OK, compiles, **SEGV at address 8** under ASan. S1.
   - `j3`: a named async `fn` at the same `Box(Dyn(Fn(...)))`: `check` OK, clang "incompatible pointer types returning `..._sync_fut_t *`". S2.

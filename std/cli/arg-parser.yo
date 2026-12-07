@@ -145,10 +145,10 @@ impl(
   /// separates those with `ArgMatches::try_get_one`, which errors on an
   /// unknown id; this returns a bare `bool`, so a typo'd name reads as
   /// "the user did not pass it".
-  get_flag : (fn(self : &Self, name : &String) -> bool)(
-    self._set_flags.contains(name)
+  get_flag : (fn(self : &Self, name : &str) -> bool)(
+    self._set_flags.iter().any({ name }(f) => (f.* == name.*))
   ),
-  _lookup : (fn(self : &Self, names : &ArrayList(String), values : &ArrayList(String), name : &String) -> Option(String))({
+  _lookup : (fn(self : &Self, names : &ArrayList(String), values : &ArrayList(String), name : &str) -> Option(String))({
     mut(i) := usize(0);
     len := names.len();
     (mut(result) : Option(String)) = .None;
@@ -180,7 +180,7 @@ impl(
   /// EMPTY default and not passed, or the name is misspelled. O(n) in
   /// the number of options seen; this is a linear scan of two parallel
   /// lists, not a map.
-  get_option : (fn(self : &Self, name : &String) -> Option(String))(
+  get_option : (fn(self : &Self, name : &str) -> Option(String))(
     self._lookup(&self._option_names, &self._option_values, name)
   ),
   /// The positional argument registered under `name` (bare, no dashes —
@@ -192,7 +192,7 @@ impl(
   /// second, and so on. Tokens beyond the number registered are still
   /// collected but get no name, so they are reachable only through
   /// `get_positional_at`. O(n) in the positionals seen.
-  get_positional : (fn(self : &Self, name : &String) -> Option(String))(
+  get_positional : (fn(self : &Self, name : &str) -> Option(String))(
     self._lookup(&self._positional_names, &self._positionals, name)
   ),
   /// The `index`-th positional argument in command-line order, 0-based,
@@ -215,10 +215,10 @@ impl(
   /// become the `Usage:` line and the paragraph under it. Neither is
   /// matched against anything, so `name` need not be argv[0]; it is only
   /// the name shown to the user.
-  new : (fn(name : &String, description : &String) -> Self)(
+  new : (fn(name : &str, description : &str) -> Self)(
     Self(
-      _name : name.clone(),
-      _description : description.clone(),
+      _name : name.to_owned(),
+      _description : description.to_owned(),
       _args : ArrayList(ArgDef).new(),
       _subcommand_names : ArrayList(String).new(),
       _subcommand_descriptions : ArrayList(String).new(),
@@ -236,7 +236,7 @@ impl(
     self._subcommand_parsers.push(sub);
   }),
   /// Looks up a subcommand parser by name.
-  _find_subcommand : (fn(self : &Self, name : &String) -> Option(usize))({
+  _find_subcommand : (fn(self : &Self, name : &str) -> Option(usize))({
     mut(i) := usize(0);
     len := self._subcommand_names.len();
     (mut(result) : Option(usize)) = .None;
@@ -269,12 +269,12 @@ impl(
   /// on a `mut(p)` binding), so the `add_*` calls are statements rather
   /// than a chain — deliberately unlike `clap`'s `Command::arg`, which
   /// returns `Self`.
-  add_flag : (fn(self : &mut Self, long_name : &String, short_name : &String, description : &String) -> unit)({
+  add_flag : (fn(self : &mut Self, long_name : &str, short_name : &str, description : &str) -> unit)({
     self._args.push(
       ArgDef(
-        _long_name : long_name.clone(),
-        _short_name : short_name.clone(),
-        _description : description.clone(),
+        _long_name : long_name.to_owned(),
+        _short_name : short_name.to_owned(),
+        _description : description.to_owned(),
         _kind : .Flag,
         _default_value : ``,
         _required : false
@@ -296,14 +296,14 @@ impl(
   /// either way. An EMPTY `default_value` means "no default" — it is
   /// never recorded, so an option defaulted to the empty string is
   /// indistinguishable from one with no default at all.
-  add_option : (fn(self : &mut Self, long_name : &String, short_name : &String, description : &String, default_value : &String) -> unit)({
+  add_option : (fn(self : &mut Self, long_name : &str, short_name : &str, description : &str, default_value : &str) -> unit)({
     self._args.push(
       ArgDef(
-        _long_name : long_name.clone(),
-        _short_name : short_name.clone(),
-        _description : description.clone(),
+        _long_name : long_name.to_owned(),
+        _short_name : short_name.to_owned(),
+        _description : description.to_owned(),
         _kind : .Opt,
-        _default_value : default_value.clone(),
+        _default_value : default_value.to_owned(),
         _required : false
       )
     );
@@ -319,19 +319,19 @@ impl(
   /// internal `_required` flag: nothing reads that flag, and `parse`
   /// succeeds with the slot empty. Check for the `.None` from
   /// `get_positional` yourself.
-  add_positional : (fn(self : &mut Self, name : &String, description : &String) -> unit)({
+  add_positional : (fn(self : &mut Self, name : &str, description : &str) -> unit)({
     self._args.push(
       ArgDef(
-        _long_name : name.clone(),
+        _long_name : name.to_owned(),
         _short_name : ``,
-        _description : description.clone(),
+        _description : description.to_owned(),
         _kind : .Positional,
         _default_value : ``,
         _required : true
       )
     );
   }),
-  _find_arg_index : (fn(self : &Self, name : &String) -> Option(usize))({
+  _find_arg_index : (fn(self : &Self, name : &str) -> Option(usize))({
     mut(i) := usize(0);
     len := self._args.len();
     (mut(result) : Option(usize)) = .None;
@@ -393,7 +393,7 @@ impl(
     });
     cond(
       has_positionals => {
-        text = text.concat(`Arguments:\n`);
+        text = text.concat("Arguments:\n");
         mut(j) := usize(0);
         while(j < len, j = (j + usize(1)), {
           match(
@@ -402,7 +402,7 @@ impl(
               match(
                 &arg_def._kind,
                 .Positional => {
-                  text = text.concat(`  ${arg_def._long_name}\t${arg_def._description}\n`);
+                  text = text.concat(`  ${arg_def._long_name}\t${arg_def._description}\n`.as_str());
                 },
                 .Flag => (),
                 .Opt => ()
@@ -411,13 +411,13 @@ impl(
             .None => ()
           );
         });
-        text = text.concat(`\n`);
+        text = text.concat("\n");
       },
       true => ()
     );
     cond(
       has_flags_or_options => {
-        text = text.concat(`Options:\n`);
+        text = text.concat("Options:\n");
         mut(k) := usize(0);
         while(k < len, k = (k + usize(1)), {
           match(
@@ -429,30 +429,30 @@ impl(
                   mut(line) := `  ${arg_def._long_name}`;
                   cond(
                     !arg_def._short_name.is_empty() => {
-                      line = line.concat(`, ${arg_def._short_name}`);
+                      line = line.concat(`, ${arg_def._short_name}`.as_str());
                     },
                     true => ()
                   );
-                  line = line.concat(`\t${arg_def._description}\n`);
-                  text = text.concat(&line);
+                  line = line.concat(`\t${arg_def._description}\n`.as_str());
+                  text = text.concat(line.as_str());
                 },
                 .Opt => {
                   mut(line) := `  ${arg_def._long_name}`;
                   cond(
                     !arg_def._short_name.is_empty() => {
-                      line = line.concat(`, ${arg_def._short_name}`);
+                      line = line.concat(`, ${arg_def._short_name}`.as_str());
                     },
                     true => ()
                   );
-                  line = line.concat(` <value>\t${arg_def._description}`);
+                  line = line.concat(` <value>\t${arg_def._description}`.as_str());
                   cond(
                     !arg_def._default_value.is_empty() => {
-                      line = line.concat(` (default: ${arg_def._default_value})`);
+                      line = line.concat(` (default: ${arg_def._default_value})`.as_str());
                     },
                     true => ()
                   );
-                  line = line.concat(`\n`);
-                  text = text.concat(&line);
+                  line = line.concat("\n");
+                  text = text.concat(line.as_str());
                 },
                 .Positional => ()
               );
@@ -463,11 +463,11 @@ impl(
       },
       true => ()
     );
-    text = text.concat(`  --help, -h\tShow this help message\n`);
+    text = text.concat("  --help, -h\tShow this help message\n");
     sub_count := self._subcommand_names.len();
     cond(
       (sub_count > usize(0)) => {
-        text = text.concat(`\nSubcommands:\n`);
+        text = text.concat("\nSubcommands:\n");
         mut(s) := usize(0);
         while(s < sub_count, s = (s + usize(1)), {
           match(
@@ -476,10 +476,10 @@ impl(
               match(
                 self._subcommand_descriptions.get_cloned(s),
                 .Some(sd) => {
-                  text = text.concat(`  ${sn}\t${sd}\n`);
+                  text = text.concat(`  ${sn}\t${sd}\n`.as_str());
                 },
                 .None => {
-                  text = text.concat(`  ${sn}\n`);
+                  text = text.concat(`  ${sn}\n`.as_str());
                 }
               );
             },
@@ -556,7 +556,7 @@ impl(
             },
             current_arg.starts_with(`-`) => {
               match(
-                self._find_arg_index(&current_arg),
+                self._find_arg_index(current_arg.as_str()),
                 .Some(arg_idx) => {
                   match(
                     self._args.get_cloned(arg_idx),
@@ -603,7 +603,7 @@ impl(
               cond(
                 (self._subcommand_names.len() > usize(0)) => {
                   match(
-                    self._find_subcommand(&current_arg),
+                    self._find_subcommand(current_arg.as_str()),
                     .Some(sub_idx) => {
                       {
                         // Build new args list: [program_name, ...remaining args after subcommand name].

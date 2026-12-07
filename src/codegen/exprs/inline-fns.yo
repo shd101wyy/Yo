@@ -87,11 +87,11 @@ _binop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
     return(`// Failed to transpile (${lhs}) ${op} (${rhs})`);
   });
   out := String.from("((");
-  out.push_string(&lhs);
+  out.push_str(lhs.as_str());
   out.push_str(") ");
   out.push_str(op);
   out.push_str(" (");
-  out.push_string(&rhs);
+  out.push_str(rhs.as_str());
   out.push_str("))");
   out
 });
@@ -104,9 +104,9 @@ _callop2 :: (fn(args : &ArrayList(String), fname : &(str, static)) -> String)({
   });
   out := String.from(fname);
   out.push_str("((");
-  out.push_string(&lhs);
+  out.push_str(lhs.as_str());
   out.push_str("), (");
-  out.push_string(&rhs);
+  out.push_str(rhs.as_str());
   out.push_str("))");
   out
 });
@@ -373,7 +373,7 @@ _unop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
   out := String.from("(");
   out.push_str(op);
   out.push_str("(");
-  out.push_string(_a(args, usize(0)));
+  out.push_str(_a(args, usize(0)).as_str());
   out.push_str("))");
   out
 });
@@ -437,11 +437,11 @@ _unop_narrowed :: (fn(args : &ArrayList(String), op : &(str, static), expr : &As
 /// `(a <op> b)` — pointer-style binary (no inner parens).
 _ptr_binop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
   out := String.from("(");
-  out.push_string(_a(args, usize(0)));
+  out.push_str(_a(args, usize(0)).as_str());
   out.push_str(" ");
   out.push_str(op);
   out.push_str(" ");
-  out.push_string(_a(args, usize(1)));
+  out.push_str(_a(args, usize(1)).as_str());
   out.push_str(")");
   out
 });
@@ -482,7 +482,7 @@ _void_effects :: (fn(args : &ArrayList(String)) -> String)({
         if(j > usize(0), {
           out.push_str(", ");
         });
-        out.push_string(_a(&parts, j));
+        out.push_str(_a(&parts, j).as_str());
       });
       out.push_str(")");
       out
@@ -523,24 +523,24 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
     (function_name.* == BF_YO_NOOP) => String.from(""),
     (function_name.* == BF_YO_RETURN_SELF) => {
       out := String.from("(*");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(")");
       out
     },
     (function_name.* == BF_YO_MS_SLEEP) => if(is_target_windows(&context.base.target_info), {
       out := String.from("Sleep(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(")");
       out
     }, {
       out := String.from("usleep((");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(") * 1000)");
       out
     }),
     (function_name.* == BF_YO_DECR_RC) => {
       out := String.from("__yo_decr_rc((void*)(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str("))");
       out
     },
@@ -565,16 +565,16 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
         );
         if(_as_source_is_tagged_enum(expr, context), {
           out := String.from("((");
-          out.push_string(&target_c_type);
+          out.push_str(target_c_type.as_str());
           out.push_str(")((");
-          out.push_string(_a(args, usize(0)));
+          out.push_str(_a(args, usize(0)).as_str());
           out.push_str(").tag))");
           out
         }, {
           out := String.from("((");
-          out.push_string(&target_c_type);
+          out.push_str(target_c_type.as_str());
           out.push_str(")(");
-          out.push_string(_a(args, usize(0)));
+          out.push_str(_a(args, usize(0)).as_str());
           out.push_str("))");
           out
         })
@@ -598,7 +598,7 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
       match(context.base.get_expr_info(expr), .Some(rei) => is_unit_type(&rei.ty()), .None => false) => _void_effects(args),
       true => {
         out := String.from("(*(");
-        out.push_string(_a(args, usize(0)));
+        out.push_str(_a(args, usize(0)).as_str());
         out.push_str("))");
         out
       }
@@ -610,22 +610,22 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
       _arg_is_unit(expr, usize(1), context) => _void_effects(args),
       true => {
         out := String.from("(*(");
-        out.push_string(_a(args, usize(0)));
+        out.push_str(_a(args, usize(0)).as_str());
         out.push_str(") = (");
-        out.push_string(_a(args, usize(1)));
+        out.push_str(_a(args, usize(1)).as_str());
         out.push_str("))");
         out
       }
     ),
     (function_name.* == BF_YO_STR_LEN) => {
       out := String.from("(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(".len)");
       out
     },
     (function_name.* == BF_YO_STR_PTR) => {
       out := String.from("((uint8_t*)");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(".ptr)");
       out
     },
@@ -634,27 +634,27 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
       // runtime length (plans/backlog/SAFE_MODE.md §4, closes H2).
       str_idx := _checked_index_expr(_a(args, usize(1)), `(${_a(args, usize(0))}).len`, expr);
       out := String.from("(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(".ptr[");
-      out.push_string(&str_idx);
+      out.push_str(str_idx.as_str());
       out.push_str("])");
       out
     },
     (function_name.* == BF_YO_STR_FROM_RAW_PARTS) => {
       out := String.from("(__yo_str){ .ptr = (const uint8_t*)");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(", .len = ");
-      out.push_string(_a(args, usize(1)));
+      out.push_str(_a(args, usize(1)).as_str());
       out.push_str(" }");
       out
     },
     (function_name.* == BF_YO_GETRANDOM) => {
       out := String.from("getrandom(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(", ");
-      out.push_string(_a(args, usize(1)));
+      out.push_str(_a(args, usize(1)).as_str());
       out.push_str(", ");
-      out.push_string(_a(args, usize(2)));
+      out.push_str(_a(args, usize(2)).as_str());
       out.push_str(")");
       out
     },
@@ -664,25 +664,25 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
     (function_name.* == BF_YO_ERRNO) => String.from("errno"),
     (function_name.* == BF_YO_ARC4RANDOM_BUF) => {
       out := String.from("(arc4random_buf(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(", ");
-      out.push_string(_a(args, usize(1)));
+      out.push_str(_a(args, usize(1)).as_str());
       out.push_str("), (void)0)");
       out
     },
     (function_name.* == BF_YO_BCRYPT_GEN_RANDOM) => {
       out := String.from("(int32_t)BCryptGenRandom(NULL, ");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(", ");
-      out.push_string(_a(args, usize(1)));
+      out.push_str(_a(args, usize(1)).as_str());
       out.push_str(", BCRYPT_USE_SYSTEM_PREFERRED_RNG)");
       out
     },
     (function_name.* == BF_YO_GETENTROPY) => {
       out := String.from("getentropy(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(", ");
-      out.push_string(_a(args, usize(1)));
+      out.push_str(_a(args, usize(1)).as_str());
       out.push_str(")");
       out
     },
@@ -704,13 +704,13 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
       // elements requires explicit braces"
       // (issues/fixed/2026-10-16-maybe-uninit-of-a-zero-length-array-emits-an-invalid-initializer.md).
       line := indent.clone();
-      line.push_string(&self_c_type);
+      line.push_str(self_c_type.as_str());
       line.push_str(" ");
-      line.push_string(uninit_var.clone());
+      line.push_str(uninit_var.as_str());
       line.push_str("; memset(&");
-      line.push_string(uninit_var.clone());
+      line.push_str(uninit_var.as_str());
       line.push_str(", 0, sizeof(");
-      line.push_string(uninit_var.clone());
+      line.push_str(uninit_var.as_str());
       line.push_str("));");
       context.base.emitter.emit_string_line(&line);
       uninit_var
@@ -725,15 +725,15 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
       // printed `Self`'s typedef name there, invalid C
       // (issues/fixed/2026-11-14-an-inline-builtin-alias-that-derefs-its-reference-parameter-emits-a-type-as-the-operand.md).
       out := String.from("((");
-      out.push_string(&return_c_type);
+      out.push_str(return_c_type.as_str());
       out.push_str(")(");
-      out.push_string(_a(args, if(args.len() > usize(0), args.len() - usize(1), usize(0))));
+      out.push_str(_a(args, if(args.len() > usize(0), args.len() - usize(1), usize(0))).as_str());
       out.push_str("))");
       out
     },
     (function_name.* == BF_YO_MAYBE_UNINIT_ASSUME_INIT) => {
       out := String.from("(");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(")");
       out
     },
@@ -752,15 +752,15 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
         .None => _a(args, usize(1))
       );
       out := String.from("(&((");
-      out.push_string(_a(args, usize(0)));
+      out.push_str(_a(args, usize(0)).as_str());
       out.push_str(")->data[");
-      out.push_string(&arr_idx);
+      out.push_str(arr_idx.as_str());
       out.push_str("]))");
       out
     },
     true => {
       out := String.from("/* Unhandled operator ");
-      out.push_string(function_name);
+      out.push_str(function_name.as_str());
       out.push_str(" */");
       out
     }

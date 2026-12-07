@@ -37,7 +37,7 @@ test("continue in while drops Rc locals exactly once", {
       iter = (iter + i32(1));
       continue;
     });
-    evaled := payload.concat(String.from("-evaluated"));
+    evaled := payload.concat("-evaluated");
     acc.push(evaled);
     if(acc.len() > usize(64), {
       acc = ArrayList(String).new();
@@ -79,7 +79,7 @@ test("continue inside match arm with extracted Option payload", {
       },
       .Plain(_) => ()
     );
-    evaled := arg.concat(String.from("-evaluated"));
+    evaled := arg.concat("-evaluated");
     acc.push(evaled);
     if(acc.len() > usize(64), {
       acc = ArrayList(String).new();
@@ -183,15 +183,15 @@ impl(
   )
 );
 _sc_mk :: (fn(x : i32) -> Rc(_ScCnt))(Rc.new(_ScCnt(n : x)));
-_sc_run_rc :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_sc_run_rc :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async(e => {
     (mut(t) : Rc(_ScCnt)) = _sc_mk(i32(50));
     (mut(k) : i32) = i32(0);
     while(k < i32(3), t = _sc_mk(k), {
       k = (k + i32(1));
-      e.io.await(yield_now(e.io), e.io);
+      e.io.await(yield_now(e.io));
     });
-    e.io.await(yield_now(e.io), e.io);
+    e.io.await(yield_now(e.io));
     d := g_sc_step_drops;
     (t.*.n * i32(10)) + d
   })
@@ -207,28 +207,28 @@ impl(
   )
 );
 _sc_mkv :: (fn(x : i32) -> _ScMv)(_ScMv(n : x));
-_sc_run_mv :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_sc_run_mv :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async(e => {
     (mut(t) : _ScMv) = _sc_mkv(i32(50));
     (mut(k) : i32) = i32(0);
     while(k < i32(3), t = _sc_mkv(k), {
       k = (k + i32(1));
-      e.io.await(yield_now(e.io), e.io);
+      e.io.await(yield_now(e.io));
     });
-    e.io.await(yield_now(e.io), e.io);
+    e.io.await(yield_now(e.io));
     d := g_sc_mv_drops;
     (t.n * i32(10)) + d
   })
 );
 test("an RC-place assignment step inside io.async compiles and releases per iteration", {
   before := g_sc_step_drops;
-  r := io.await(_sc_run_rc(io), io);
+  r := io.await(_sc_run_rc(io));
   assert(r == i32(33), `rc step: expected t.n=3 drops=3 (33), got ${r.to_string()}`);
   assert(g_sc_step_drops == (before + i32(4)), "three replaced values plus the final one");
 });
 test("a move-only-place assignment step inside io.async does the same", {
   before := g_sc_mv_drops;
-  r := io.await(_sc_run_mv(io), io);
+  r := io.await(_sc_run_mv(io));
   assert(r == i32(33), `mv step: expected t.n=3 drops=3 (33), got ${r.to_string()}`);
   assert(g_sc_mv_drops == (before + i32(4)), "three replaced values plus the final one");
 });

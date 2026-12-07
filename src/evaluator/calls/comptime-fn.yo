@@ -26,7 +26,6 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name } :: import("../../types/guards.yo");
-{ macro_return_is_unquote } :: import("../types/function.yo");
 { type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ } :: import("../../types/utils.yo");
 {
   EvalValue,
@@ -55,9 +54,10 @@ pragma(Pragma.AllowUnsafe);
   in_def_time_trial
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ note_ctfe_reference_params } :: import("../utils.yo");
+{ note_ctfe_reference_params, generic_bounds_census_on, gbc_unary_op_site } :: import("../utils.yo");
 { format_error_message, YoError } :: import("../../error.yo");
 { Exception } :: import("std/error");
+{ reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -221,8 +221,8 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   if((a_sid.len() > usize(0)) && (a_sid == b_sid), {
     return(_ctfe_same_id_type_args_agree(aty, bty, d));
   });
-  a_eid := match(aty, Rc(.EnumT(x, _, _, _, _, _, _, _, _, _)) => x.replace(String.from("__self_shell"), String.from("")), _ => String.from(""));
-  b_eid := match(bty, Rc(.EnumT(x, _, _, _, _, _, _, _, _, _)) => x.replace(String.from("__self_shell"), String.from("")), _ => String.from(""));
+  a_eid := match(aty, Rc(.EnumT(x, _, _, _, _, _, _, _, _, _)) => x.replace(String.from("__self_shell"), ""), _ => String.from(""));
+  b_eid := match(bty, Rc(.EnumT(x, _, _, _, _, _, _, _, _, _)) => x.replace(String.from("__self_shell"), ""), _ => String.from(""));
   if((a_eid.len() > usize(0)) && (a_eid == b_eid), {
     return(_ctfe_same_id_type_args_agree(aty, bty, d));
   });
@@ -349,8 +349,8 @@ _ctfe_args_equal :: (
         // traverse/drop machinery cross-corrupted the heap (the
         // recursive-enum Rc(Self)+ArrayList(Self) OOM/segv,
         // issues/repros/recursive-enum-box-plus-arraylist-self.yo).
-        a_enum_id := match(&aty, Rc(.EnumT(ae_id, _, _, _, _, _, _, _, _, _)) => ae_id.replace(String.from("__self_shell"), String.from("")), _ => String.from(""));
-        b_enum_id := match(&bty, Rc(.EnumT(be_id, _, _, _, _, _, _, _, _, _)) => be_id.replace(String.from("__self_shell"), String.from("")), _ => String.from(""));
+        a_enum_id := match(&aty, Rc(.EnumT(ae_id, _, _, _, _, _, _, _, _, _)) => ae_id.replace(String.from("__self_shell"), ""), _ => String.from(""));
+        b_enum_id := match(&bty, Rc(.EnumT(be_id, _, _, _, _, _, _, _, _, _)) => be_id.replace(String.from("__self_shell"), ""), _ => String.from(""));
         cond(
           ((a_struct_id.len() > usize(0)) && (a_struct_id == b_struct_id)) => _ctfe_same_id_type_args_agree(&aty, &bty, usize(0)),
           ((a_enum_id.len() > usize(0)) && (a_enum_id == b_enum_id)) => _ctfe_same_id_type_args_agree(&aty, &bty, usize(0)),
@@ -742,7 +742,7 @@ _ctfe_origin_spelling_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String),
         match(
           os_places.get_cloned(pi),
           .Some(n) => {
-            txt.push_string(&n);
+            txt.push_str(n.as_str());
             txt.push_str(",");
           },
           .None => ()
@@ -840,10 +840,16 @@ evaluate_comptime_fn_call :: (
             if(us_i < arg_values.args.len(), {
               match(
                 arg_values.args(us_i).value.clone(),
-                .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t), {
+                .Some(Rc(.TypeVal(us_t))) => {
                   us_label := match(us_meta.*.*.param_labels.get(us_i), .Some(l) => l, .None => String.from("V"));
-                  exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, &Option(String).Some(us_label.clone()), &ast_expr_token(&us_callee.*)))));
-                }),
+                  if(!type_is_sized(&us_t), {
+                    exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, &Option(String).Some(us_label.clone()), &ast_expr_token(&us_callee.*)))));
+                  });
+                  // A type argument `fn(...) -> Impl(Future(...))`
+                  // (rejection 4 of plans/backlog/ALLOCATION_FREE_ASYNC.md
+                  // §2, E0632): `ArrayList((fn(...) -> Impl(Future(T))))`.
+                  reject_fn_pointer_future_result(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, ast_expr_token(&us_callee.*), exn);
+                },
                 _ => ()
               );
             });
@@ -919,12 +925,11 @@ evaluate_comptime_fn_call :: (
   });
   // During the function-call CHECKING phase (overload trial dry-runs),
   // skip execution ONLY for non-type CTFE functions — that is a
-  // comptime-only return AND NOT an unquote
-  // macro AND NOT a type-returning constructor AND no generic params
-  // (type constructors MUST still execute so the
+  // comptime-only return AND NOT a type-returning constructor AND no
+  // generic params (type constructors MUST still execute so the
   // trial can resolve argument types). Trials are TYPE checks only: without
   // any gate, each overload dry-run re-evaluated its cloned arg exprs
-  // INCLUDING macro expansion + nested CTFE —
+  // INCLUDING nested CTFE —
   // exponential in nested operator chains (std/glob.yo never finished).
   ctfe_gate_result_is_comptime := match(
     function_type,
@@ -939,9 +944,7 @@ evaluate_comptime_fn_call :: (
   if(ctx.is_in_function_call_checking_phase && ctfe_gate_result_is_comptime &&
     !is_type_hierarchy_type(&return_type)
     &&
-      !macro_return_is_unquote(func_id_str.clone())
-      &&
-        (ctfe_gate_forall_n == usize(0)), {
+      (ctfe_gate_forall_n == usize(0)), {
     if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
       eprintln(`[ctfe-check-gate] fid=${func_id_str}`);
     });
@@ -1019,6 +1022,23 @@ evaluate_comptime_fn_call :: (
     vai = (vai + usize(1));
   });
   if(!collect_ok, {
+    // The generic-bounds census: a unary operator on a value of a type
+    // variable fails here (its callee is a bare operator name).
+    if(generic_bounds_census_on(), {
+      match(
+        function_callee_expr,
+        .Some(gbc_ce) => {
+          if((arg_values.args.len() == usize(1)), {
+            match(
+              arg_values.args.get_cloned(usize(0)),
+              .Some(gbc_ae) => gbc_unary_op_site(gbc_ce, &gbc_ae.arg_type, caller_env, ctx),
+              .None => ()
+            )
+          });
+        },
+        .None => ()
+      )
+    });
     exn.throw(
       dyn(
         Box.new(
@@ -1041,8 +1061,8 @@ evaluate_comptime_fn_call :: (
       match(
         all_arg_vals.get_cloned(dbge_i),
         .Some(dv) => {
-          dbge_args.push_string(value_to_string(&dv));
-          dbge_args.push_string(String.from(" | "));
+          dbge_args.push_str(value_to_string(&dv).as_str());
+          dbge_args.push_str(" | ");
         },
         .None => ()
       );
@@ -1098,8 +1118,8 @@ evaluate_comptime_fn_call :: (
         match(
           all_arg_vals.get_cloned(dbg_i),
           .Some(dv) => {
-            dbg_args.push_string(value_to_string(&dv));
-            dbg_args.push_string(String.from(" | "));
+            dbg_args.push_str(value_to_string(&dv).as_str());
+            dbg_args.push_str(" | ");
           },
           .None => ()
         );
@@ -1519,7 +1539,7 @@ evaluate_comptime_fn_call :: (
       if(cni > usize(0), {
         nm.push_str(", ");
       });
-      match(all_arg_vals.get_cloned(cni), .Some(cav) => nm.push_string(value_to_string(&cav)), .None => ());
+      match(all_arg_vals.get_cloned(cni), .Some(cav) => nm.push_str(value_to_string(&cav).as_str()), .None => ());
       cni = (cni + usize(1));
     });
     nm.push_str(")");
@@ -1566,14 +1586,14 @@ evaluate_comptime_fn_call :: (
         );
         if(disp_id.len() > usize(0), {
           disp := String.from("");
-          disp.push_string(ctfe_display_head.clone());
+          disp.push_str(ctfe_display_head.as_str());
           disp.push_str("(");
           (dai : usize) = usize(0);
           while(dai < all_arg_vals.len(), {
             if(dai > usize(0), {
               disp.push_str(", ");
             });
-            match(all_arg_vals.get_cloned(dai), .Some(dav) => disp.push_string(value_to_string(&dav)), .None => ());
+            match(all_arg_vals.get_cloned(dai), .Some(dav) => disp.push_str(value_to_string(&dav).as_str()), .None => ());
             dai = (dai + usize(1));
           });
           disp.push_str(")");
@@ -1591,7 +1611,7 @@ evaluate_comptime_fn_call :: (
           });
           if(has_origin_arg, {
             tpl := String.from("");
-            tpl.push_string(ctfe_display_head.clone());
+            tpl.push_str(ctfe_display_head.as_str());
             tpl.push_str("(");
             (tpl_i : usize) = usize(0);
             while(tpl_i < all_arg_vals.len(), {
@@ -1601,7 +1621,7 @@ evaluate_comptime_fn_call :: (
               match(
                 all_arg_vals.get_cloned(tpl_i),
                 .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => tpl.push_str(DISPLAY_ORIGIN_MARK),
-                .Some(tav) => tpl.push_string(value_to_string(&tav)),
+                .Some(tav) => tpl.push_str(value_to_string(&tav).as_str()),
                 .None => ()
               );
               tpl_i = (tpl_i + usize(1));

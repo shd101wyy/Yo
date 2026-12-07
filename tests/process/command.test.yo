@@ -46,7 +46,7 @@ test("Command.new + status (echo exits 0)", {
       c
     }
   );
-  st := match(io.await(cmd.status(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  st := match(ioe.io.await(cmd.status(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(st.success(), "echo should succeed");
   assert(st.code().unwrap() == i32(0), "echo exit code 0");
 });
@@ -73,7 +73,7 @@ test("Command.output captures stdout", {
       c
     }
   );
-  out := match(io.await(cmd.output(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  out := match(ioe.io.await(cmd.output(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(out.status.success(), "status success");
   assert(out.stdout.len() >= usize(11), "stdout has at least 11 bytes");
   assert(out.stdout(usize(0)) == u8(121), "y");
@@ -100,7 +100,7 @@ test("Command.status non-zero exit", {
     },
     true => Command.new(`false`)
   );
-  st := match(io.await(cmd.status(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  st := match(ioe.io.await(cmd.status(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(!st.success(), "should not be success");
   assert(st.code().unwrap() == i32(1), "exit code 1");
 });
@@ -129,7 +129,7 @@ test("an abnormally-terminated child reports a signal, not an I/O error", {
       c
     }
   );
-  out := io.await(cmd.output(io), io).expect("unexpected error");
+  out := io.await(cmd.output(io)).expect("unexpected error");
   assert(!out.status.success(), "abnormal termination is not a success");
   assert(out.status.code().is_none(), "signal death has NO exit code");
   assert(out.status.signal() == i32(15), "SIGTERM recorded");
@@ -148,16 +148,16 @@ test("spawn with piped stdin/stdout: write, EOF, read back, wait", {
   });
   mut(cmd) := Command.new(`/bin/cat`.to_string());
   cmd = cmd.stdin(Stdio.Piped).stdout(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   assert(child.id() > i32(0), "got a pid");
   payload := `piped héllo`.to_string().to_bytes();
-  n := io.await(child.write_stdin(&payload, io), io).expect("unexpected error");
+  n := io.await(child.write_stdin(&payload, io)).expect("unexpected error");
   assert(n == usize(12), "wrote 12 UTF-8 bytes");
-  io.await(child.close_stdin(io), io);
-  out := io.await(child.read_stdout_to_end(io), io).expect("unexpected error");
+  io.await(child.close_stdin(io));
+  out := io.await(child.read_stdout_to_end(io)).expect("unexpected error");
   assert(out.len() == usize(12), "cat echoed everything");
   assert(out(usize(0)) == u8(112), "p");
-  st := io.await(child.wait(io), io).expect("unexpected error");
+  st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.success(), "cat exits 0");
   assert(st.code().unwrap() == i32(0), "code Some(0)");
 });
@@ -172,14 +172,14 @@ test("env override and env_clear reach the child", {
   mut(cmd) := Command.new(`/bin/sh`.to_string());
   cmd = cmd.arg(`-c`.to_string()).arg(`printf %s "$YO_CMD_TEST-$HOME"`.to_string());
   cmd = cmd.env(`YO_CMD_TEST`.to_string(), `injected`.to_string());
-  out := io.await(cmd.output(io), io).expect("unexpected error");
+  out := io.await(cmd.output(io)).expect("unexpected error");
   s := String.from_bytes(out.stdout.clone());
   assert(s.starts_with("injected-"), "override visible, HOME inherited");
   assert(s.len() > usize(9), "HOME non-empty when inherited");
   mut(cmd2) := Command.new(`/bin/sh`.to_string());
   cmd2 = cmd2.arg(`-c`.to_string()).arg(`printf %s "$YO_CMD_TEST-$HOME"`.to_string());
   cmd2 = cmd2.env(`YO_CMD_TEST`.to_string(), `only`.to_string()).env_clear();
-  out2 := io.await(cmd2.output(io), io).expect("unexpected error");
+  out2 := io.await(cmd2.output(io)).expect("unexpected error");
   s2 := String.from_bytes(out2.stdout.clone());
   assert(s2 == `only-`, "env_clear drops HOME, keeps the override");
 });
@@ -193,9 +193,9 @@ test("a signal death is code None, not exit 0", {
   });
   mut(cmd) := Command.new(`/bin/sleep`.to_string());
   cmd = cmd.arg(`5`.to_string());
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   child.kill(i32(9)).expect("unexpected error");
-  st := io.await(child.wait(io), io).expect("unexpected error");
+  st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.code().is_none(), "signal death has NO exit code");
   assert(st.signal() == i32(9), "SIGKILL recorded");
   assert(st.success() == false, "not a success");
@@ -210,8 +210,8 @@ test("Child.kill after the child was reaped returns ESRCH as an IoError", {
 
   mut(cmd) := Command.new(`/bin/sleep`.to_string());
   cmd = cmd.arg(`0`.to_string());
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
-  _st := io.await(child.wait(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
+  _st := io.await(child.wait(io)).expect("unexpected error");
   // The pid is reaped: a signal to it has nobody to reach.
   assert(child.kill(i32(15)).is_err(), "kill on a reaped child must be an Err");
 });
@@ -225,8 +225,8 @@ test("Stdio.Null discards child stdout", {
   });
   mut(cmd) := Command.new(`/bin/echo`.to_string());
   cmd = cmd.arg(`discarded`.to_string()).stdout(Stdio.Null);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
-  st := io.await(child.wait(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
+  st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.success(), "echo to /dev/null exits 0");
 });
 
@@ -244,7 +244,7 @@ IO_process :: import("std/sys/process");
 { Path } :: import("std/path");
 test("spawn_cwd runs the child in the requested directory", {
   dir := `yo_cwd_probe_dir`;
-  io.await(create_dir_all_str("yo_cwd_probe_dir", io), io).expect("unexpected error");
+  io.await(create_dir_all_str("yo_cwd_probe_dir", io)).expect("unexpected error");
   // The child creates `marker.txt` in ITS cwd; the assertion is path-free.
   mut(storage) := ArrayList(ArrayList(u8)).new();
   cond(
@@ -270,20 +270,20 @@ test("spawn_cwd runs the child in the requested directory", {
   (argv_buf.add(argc)).* = .None;
   program_cstr := (argv_buf.add(usize(0))).*.unwrap();
   cwd_c := dir.to_cstr();
-  pid := io.await(IO_process.spawn_cwd(program_cstr, argv_buf, .None, i32(-1), i32(-1), i32(-1), cwd_c.ptr(), io), io);
+  pid := io.await(IO_process.spawn_cwd(program_cstr, argv_buf, .None, i32(-1), i32(-1), i32(-1), cwd_c.ptr(), io));
   assert(pid > i32(0), `spawn with cwd should return a pid, got ${pid}`);
-  status := io.await(IO_process.waitpid(pid, i32(0), io), io);
+  status := io.await(IO_process.waitpid(pid, i32(0), io));
   assert(IO_process.exit_status(status) == i32(0), `child should exit 0, status ${status}`);
   marker := Path.new(`yo_cwd_probe_dir/marker.txt`);
-  made := io.await(exists(&marker, io), io);
+  made := io.await(exists(&marker, io));
   assert(made, "the child must have run inside yo_cwd_probe_dir");
   free(.Some(argv_raw));
-  io.await(remove_file(&marker, io), io).expect("unexpected error");
-  io.await(remove_dir(Path.new(&dir), io), io).expect("unexpected error");
+  io.await(remove_file(&marker, io)).expect("unexpected error");
+  io.await(remove_dir(Path.new(&dir), io)).expect("unexpected error");
 });
 test("Command.current_dir runs the child in the requested directory", {
   dir := `yo_cwd_probe_dir_b`;
-  io.await(create_dir_all_str("yo_cwd_probe_dir_b", io), io).expect("unexpected error");
+  io.await(create_dir_all_str("yo_cwd_probe_dir_b", io)).expect("unexpected error");
   mut(cmd) := cond(
     (platform == Platform.Windows) => {
       mut(c) := Command.new(`cmd.exe`);
@@ -299,13 +299,13 @@ test("Command.current_dir runs the child in the requested directory", {
     }
   );
   cmd = cmd.current_dir(dir.to_string());
-  st := io.await(cmd.status(io), io).expect("unexpected error");
+  st := io.await(cmd.status(io)).expect("unexpected error");
   assert(st.success(), "child exited 0");
   marker := Path.new(`yo_cwd_probe_dir_b/marker.txt`);
-  made := io.await(exists(&marker, io), io);
+  made := io.await(exists(&marker, io));
   assert(made, "the child must have run inside yo_cwd_probe_dir_b");
-  io.await(remove_file(&marker, io), io).expect("unexpected error");
-  io.await(remove_dir(Path.new(&dir), io), io).expect("unexpected error");
+  io.await(remove_file(&marker, io)).expect("unexpected error");
+  io.await(remove_dir(Path.new(&dir), io)).expect("unexpected error");
 });
 // Regression (issues/fixed/command-output-drains-stdout-then-stderr-sequentially.md):
 // `output` used to drain stdout to EOF and only then stderr, so a child that
@@ -335,7 +335,7 @@ test("Command.output drains stdout and stderr concurrently (large stderr does no
       c
     }
   );
-  out := io.await(cmd.output(io), io).expect("unexpected error");
+  out := io.await(cmd.output(io)).expect("unexpected error");
   assert(out.status.success(), "child exited 0");
   assert(out.stderr.len() >= usize(300000), `stderr fully captured (got ${out.stderr.len()} bytes)`);
   assert(out.stdout.len() >= usize(2), "stdout captured after the stderr flood");
@@ -350,20 +350,20 @@ test("take_stdin/take_stdout give Writer/Reader handles over the child's pipes",
   });
   mut(cmd) := Command.new(`/bin/cat`.to_string());
   cmd = cmd.stdin(Stdio.Piped).stdout(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   w := match(child.take_stdin(), .Some(h) => h, .None => __yo_panic("take_stdin: the stream was not piped"));
   r := match(child.take_stdout(), .Some(h) => h, .None => __yo_panic("take_stdout: the stream was not piped"));
   assert(w.fd() >= i32(0), "the write handle owns a real fd");
   assert(r.fd() >= i32(0), "the read handle owns a real fd");
   // The Writer default `write_string` reaches a child pipe.
-  n := io.await(w.write_string(`handles héllo`, io), io).expect("unexpected error");
+  n := io.await(w.write_string(`handles héllo`, io)).expect("unexpected error");
   assert(n == usize(14), "wrote 14 UTF-8 bytes through the Writer");
-  io.await(w.close(io), io).expect("unexpected error");
+  io.await(w.close(io)).expect("unexpected error");
   assert(w.is_closed(), "closing is recorded");
   // The Reader default `read_to_string` drains a child pipe to EOF.
-  text := io.await(r.read_to_string(io), io).expect("unexpected error");
+  text := io.await(r.read_to_string(io)).expect("unexpected error");
   assert(text == `handles héllo`, `cat echoed it back: ${text}`);
-  st := io.await(child.wait(io), io).expect("unexpected error");
+  st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.success(), "cat exits 0");
 });
 // A `Child` dropped without `wait()` used to keep every pipe end it still
@@ -376,18 +376,17 @@ test("dropping a Child closes the pipe ends it still holds", {
   });
   mut(cmd) := Command.new(`/bin/cat`.to_string());
   cmd = cmd.stdin(Stdio.Piped).stdout(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   r := match(child.take_stdout(), .Some(h) => h, .None => __yo_panic("take_stdout: the stream was not piped"));
   // The child still holds the write end of cat's stdin. Dropping it closes
   // that end: cat sees EOF, exits, and its stdout reaches EOF.
   drop(child);
   got := io.await(
     timeout(
-      io.async({ &r }(io : Io) => match(io.await(r.read_to_string(io), io), .Ok(s) => s, .Err(_) => `<failed>`)),
+      io.async({ &r }(io : Io) => match(io.await(r.read_to_string(io)), .Ok(s) => s, .Err(_) => `<failed>`)),
       Duration.from_secs(i64(5)),
       io
-    ),
-    io
+    )
   );
   assert(match(got, .Ok(s) => s.is_empty(), .Err(_) => false), "cat saw EOF on its stdin once the Child dropped");
 });
@@ -398,17 +397,17 @@ test("taking a stream moves the fd out of the Child", {
   });
   mut(cmd) := Command.new(`/bin/cat`.to_string());
   cmd = cmd.stdin(Stdio.Piped).stdout(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   first := child.take_stdout();
   assert(first.is_some(), "the first take yields the handle");
   assert(child.take_stdout().is_none(), "a second take yields .None — the fd moved out");
   // stderr was never piped, so there is nothing to take.
   assert(child.take_stderr().is_none(), "an unpiped stream has no handle");
-  match(child.take_stdin(), .Some(w) => io.await(w.close(io), io).expect("unexpected error"), .None => assert(false, "stdin was piped"));
+  match(child.take_stdin(), .Some(w) => io.await(w.close(io)).expect("unexpected error"), .None => assert(false, "stdin was piped"));
   r := match(first, .Some(h) => h, .None => __yo_panic("stdout was piped"));
-  out := io.await(r.read_to_end(io), io).expect("unexpected error");
+  out := io.await(r.read_to_end(io)).expect("unexpected error");
   assert(out.len() == usize(0), "cat saw EOF immediately and wrote nothing");
-  io.await(child.wait(io), io).expect("unexpected error");
+  io.await(child.wait(io)).expect("unexpected error");
 });
 // Dropping a taken stdin handle closes the pipe, so the child sees EOF without
 // an explicit close — `Drop` on ChildStdin. Without it, `cat` would never
@@ -417,7 +416,7 @@ _feed_and_drop :: (fn(child : &Child, payload : &String, io : Io) -> bool)(
   match(
     child.take_stdin(),
     .Some(w) => {
-      io.await(w.write_string(payload, io), io).expect("unexpected error");
+      io.await(w.write_string(payload, io)).expect("unexpected error");
       // no close: `w`'s last reference dies with this frame
       true
     },
@@ -426,8 +425,8 @@ _feed_and_drop :: (fn(child : &Child, payload : &String, io : Io) -> bool)(
 );
 // A spawned task cannot borrow `r` (a move-only `ChildStdout`) from the test's
 // frame, so the task owns it and reads it to the end.
-_read_owned :: (fn(sink(r) : ChildStdout, io : Io) -> Impl(Future(String, Io)))(
-  io.async({ r }(io : Io) => io.await(r.read_to_string(io), io).expect("unexpected error"))
+_read_owned :: (fn(sink(r) : ChildStdout, io : Io) -> Impl(Future(String)))(
+  io.async({ r }(io : Io) => io.await(r.read_to_string(io)).expect("unexpected error"))
 );
 test("dropping a ChildStdin closes the pipe (the child sees EOF)", {
   if(platform == Platform.Windows, {
@@ -436,7 +435,7 @@ test("dropping a ChildStdin closes the pipe (the child sees EOF)", {
   });
   mut(cmd) := Command.new(`/bin/cat`.to_string());
   cmd = cmd.stdin(Stdio.Piped).stdout(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   r := match(child.take_stdout(), .Some(h) => h, .None => __yo_panic("take_stdout: the stream was not piped"));
   assert(_feed_and_drop(&child, `dropped`, io), "stdin was piped");
   // BOUNDED on purpose. Without `Drop` on `ChildStdin` the pipe stays open,
@@ -446,9 +445,9 @@ test("dropping a ChildStdin closes the pipe (the child sees EOF)", {
   // with it, the read finishes immediately.
   // The read runs as a spawned task that owns `r`, timed out through its
   // join.
-  rh := io.spawn(_read_owned(r, io), io);
+  rh := io.spawn(_read_owned(r, io));
   text := match(
-    io.await(timeout(rh.join(io), Duration.from_millis(i64(2000)), io), io),
+    io.await(timeout(rh.join(io), Duration.from_millis(i64(2000)), io)),
     .Ok(.Some(t)) => t,
     .Ok(.None) => {
       assert(false, "the read task was aborted");
@@ -460,7 +459,7 @@ test("dropping a ChildStdin closes the pipe (the child sees EOF)", {
     }
   );
   assert(text == `dropped`, `cat echoed it and exited: ${text}`);
-  st := io.await(child.wait(io), io).expect("unexpected error");
+  st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.success(), "cat exits 0 after the dropped handle's EOF");
 });
 test("take_stderr reads a child's stderr as a Reader", {
@@ -472,11 +471,11 @@ test("take_stderr reads a child's stderr as a Reader", {
   cmd = cmd.arg(`-c`.to_string());
   cmd = cmd.arg(`printf 'to stderr' 1>&2`.to_string());
   cmd = cmd.stderr(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
   r := match(child.take_stderr(), .Some(h) => h, .None => __yo_panic("take_stderr: the stream was not piped"));
-  text := io.await(r.read_to_string(io), io).expect("unexpected error");
+  text := io.await(r.read_to_string(io)).expect("unexpected error");
   assert(text == `to stderr`, `stderr came through: ${text}`);
-  io.await(child.wait(io), io).expect("unexpected error");
+  io.await(child.wait(io)).expect("unexpected error");
 });
 // One thread's share of a spawn/wait stress against the runtime's pid→HANDLE
 // registry, which used to be an UNLOCKED process-global list on Windows: two
@@ -504,12 +503,12 @@ _spawn_wait_rounds :: (fn(io : Io) -> unit)({
           c
         }
       );
-      st := io.await(cmd.status(io), io).expect("unexpected error");
+      st := io.await(cmd.status(io)).expect("unexpected error");
       assert(st.success(), `round ${n.to_string()}: echo should succeed`);
       n = (n + i64(1));
     });
   });
-  io.await(task, io);
+  io.await(task);
 });
 test("concurrent spawn and wait on two threads", {
   t1 := Thread(unit).spawn(io => _spawn_wait_rounds(io));
@@ -538,8 +537,8 @@ test("a child-stdin write larger than the pipe buffer does not park the event lo
     }
   );
   cmd = cmd.stdin(Stdio.Piped);
-  child := io.await(cmd.spawn(io), io).expect("unexpected error");
-  ticker := io.spawn(sleep(Duration.from_millis(i64(100)), io), io);
+  child := io.await(cmd.spawn(io)).expect("unexpected error");
+  ticker := io.spawn(sleep(Duration.from_millis(i64(100)), io));
   total := usize(262144);
   (mut(sent) : usize) = usize(0);
   while(sent < total, {
@@ -549,10 +548,10 @@ test("a child-stdin write larger than the pipe buffer does not park the event lo
       rest.push(u8(121));
       k = (k + usize(1));
     });
-    n := io.await(child.write_stdin(&rest, io), io).expect("unexpected error");
+    n := io.await(child.write_stdin(&rest, io)).expect("unexpected error");
     sent = (sent + n);
   });
   assert(ticker.is_finished(), "a 100 ms timer fired while the write waited on the child");
-  io.await(child.close_stdin(io), io);
-  io.await(child.wait(io), io).expect("unexpected error");
+  io.await(child.close_stdin(io));
+  io.await(child.wait(io)).expect("unexpected error");
 });

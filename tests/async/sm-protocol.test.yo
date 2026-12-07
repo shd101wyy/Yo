@@ -5,7 +5,7 @@ pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
 pragma(Pragma.SkipWasm32Wasi);
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ Error, Exception, IoExn } :: import("std/error");
+{ Error, Exception } :: import("std/error");
 { Display } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -40,22 +40,22 @@ impl(
 // A future is awaited once (§3.13 A1) and a handle is joined once (A3), so
 // two waiters on one task wait through the join-wait primitive `join` is
 // built on, each holding the task as a raw pointer; the handle stays here.
-_wait_for_task :: (fn(task : *void, io : Io) -> Impl(Future(i32, Io)))(
+_wait_for_task :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     w := IO_future.park(io);
     unsafe(_externs.__yo_join_wait_add(&w, task));
-    _w := io.await(w, io);
+    _w := io.await(w);
     i32(1)
   })
 );
 test("two tasks awaiting one pending future both resume", {
   shared := io.async((io : Io) => {
-    io.await(sleep(u64(5), io), io);
+    io.await(sleep(u64(5), io));
     i32(7)
   });
-  hs := io.spawn(shared, io);
-  ha := io.spawn(_wait_for_task(hs.as_ptr(), io), io);
-  hb := io.spawn(_wait_for_task(hs.as_ptr(), io), io);
+  hs := io.spawn(shared);
+  ha := io.spawn(_wait_for_task(hs.as_ptr(), io));
+  hb := io.spawn(_wait_for_task(hs.as_ptr(), io));
   ra := ha.await(io);
   rb := hb.await(io);
   assert(match(ra, .Some(v) => (v == i32(1)), .None => false), "the first waiter resumed");
@@ -66,12 +66,12 @@ test("two tasks awaiting one pending future both resume", {
 // issues/fixed/aborting-a-task-never-wakes-its-awaiter.md
 test("aborting a task wakes the task awaiting it", {
   f := io.async((io : Io) => {
-    io.await(sleep(u64(50), io), io);
+    io.await(sleep(u64(50), io));
     i32(7)
   });
-  hf := io.spawn(f, io);
-  ha := io.spawn(_wait_for_task(hf.as_ptr(), io), io);
-  io.await(yield_now(io), io);
+  hf := io.spawn(f);
+  ha := io.spawn(_wait_for_task(hf.as_ptr(), io));
+  io.await(yield_now(io));
   hf.abort();
   ra := ha.await(io);
   assert(match(ra, .Some(v) => (v == i32(1)), .None => false), "the awaiter woke on the abort");
@@ -83,45 +83,45 @@ test("aborting a task wakes the task awaiting it", {
 test("a cancelled receiver does not consume the next message", {
   ch := Channel(i32).new(usize(4));
   f := io.async({ ch : ch.clone() }(io : Io) => {
-    v := io.await(ch.recv(io), io);
+    v := io.await(ch.recv(io));
     match(v, .Some(x) => x, .None => i32(-1))
   });
-  r := io.await(timeout(f, Duration.from_millis(i64(5)), io), io);
+  r := io.await(timeout(f, Duration.from_millis(i64(5)), io));
   assert(r.is_err(), "the first receiver timed out");
   g := io.async({ ch : ch.clone() }(io : Io) => {
-    v := io.await(ch.recv(io), io);
+    v := io.await(ch.recv(io));
     match(v, .Some(x) => x, .None => i32(-1))
   });
-  hg := io.spawn(g, io);
-  io.await(sleep(u64(2), io), io);
-  _s := io.await(ch.send(i32(42), io), io);
-  r2 := io.await(timeout(hg.join(io), Duration.from_millis(i64(200)), io), io);
+  hg := io.spawn(g);
+  io.await(sleep(u64(2), io));
+  _s := io.await(ch.send(i32(42), io));
+  r2 := io.await(timeout(hg.join(io), Duration.from_millis(i64(200)), io));
   assert(match(r2, .Ok(v) => (v == .Some(i32(42))), .Err(_) => false), "the live receiver got the message");
 });
 
 test("a cancelled locker neither takes the mutex nor swallows its wake", {
   m := Arc.new(Mutex(i32).new(i32(0)));
-  io.await(m.*.lock(io), io);
+  io.await(m.*.lock(io));
   // b blocks in lock and is cancelled while parked there.
   mb := Arc.clone(m);
   b := io.async({ mb : Arc.clone(mb) }(io : Io) => {
-    io.await(mb.*.lock(io), io);
+    io.await(mb.*.lock(io));
     mb.*.unlock();
     i32(1)
   });
-  rb := io.await(timeout(b, Duration.from_millis(i64(5)), io), io);
+  rb := io.await(timeout(b, Duration.from_millis(i64(5)), io));
   assert(rb.is_err(), "b timed out while parked on the lock");
   // c queues behind b's (now dead) waiter.
   mc := Arc.clone(m);
   c := io.async({ mc : Arc.clone(mc) }(io : Io) => {
-    io.await(mc.*.lock(io), io);
+    io.await(mc.*.lock(io));
     mc.*.unlock();
     i32(2)
   });
-  hc := io.spawn(c, io);
-  io.await(yield_now(io), io);
+  hc := io.spawn(c);
+  io.await(yield_now(io));
   m.*.unlock();
-  res := io.await(timeout(hc.join(io), Duration.from_millis(i64(200)), io), io);
+  res := io.await(timeout(hc.join(io), Duration.from_millis(i64(200)), io));
   assert(match(res, .Ok(v) => (v == .Some(i32(2))), .Err(_) => false), "c got the lock the dead waiter was offered");
   assert(!m.*.is_locked(), "nobody holds the mutex");
 });
@@ -133,14 +133,14 @@ test("cancelling a task blocked on a channel releases it", {
   while(i < i32(3), {
     f := io.async({ ch : ch.clone(), i }(io : Io) => {
       t := _thing(i);
-      v := io.await(ch.recv(io), io);
+      v := io.await(ch.recv(io));
       t.*.n + match(v, .Some(x) => x, .None => i32(0))
     });
-    r := io.await(timeout(f, Duration.from_millis(i64(2)), io), io);
+    r := io.await(timeout(f, Duration.from_millis(i64(2)), io));
     assert(r.is_err(), "the receiver timed out");
     i = (i + i32(1));
   });
-  io.await(yield_now(io), io);
+  io.await(yield_now(io));
   assert(g_disposed == (before + i32(3)), "every cancelled task was disposed with its locals");
 });
 
@@ -149,19 +149,10 @@ Boom :: struct(msg : String);
 impl(Boom, Display(fmt : ((self, f) -> f.write(&self.msg))));
 impl(Boom, Error());
 derive(Boom, Clone);
-_may_fail :: (fn(fail : bool, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
-    io.await(yield_now(e.io), e.io);
-    cond(
-      fail => e.exn.throw(dyn(Box.new(Boom(msg : `framing broke`)))),
-      true => `ok body`
-    )
-  })
-);
 // The handler is installed inside the async body: its unwind resolves THIS
 // future with the value.
-_guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String), IoExn)))(
-  io.async((e : IoExn) => {
+_guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String))))(
+  io.async((io : Io) => {
     local_exn := Exception(
       throw : (
         err -> {
@@ -169,61 +160,29 @@ _guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String), IoE
         }
       )
     );
-    raw := e.io.await(_may_fail(fail, e.io), IoExn(io : e.io, exn : local_exn));
-    Result(String, String).Ok(raw)
+    io.await(yield_now(io));
+    cond(
+      fail => local_exn.throw(dyn(Box.new(Boom(msg : `framing broke`)))),
+      true => Result(String, String).Ok(`ok body`)
+    )
   })
 );
 _show :: (fn(r : &Result(String, String)) -> String)(match(r, .Ok(s) => s.clone(), .Err(m) => `ERR ${m}`));
 // Returns what the three awaits produced: a frame that "caught" the unwind by
 // returning early (the old lowering) cannot fake this result.
 _three_guarded :: (fn(io : Io) -> String)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(`the outer handler ran`);
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  a := _show(io.await(_guarded(false, io), e));
-  b := _show(io.await(_guarded(true, io), e));
-  c := _show(io.await(_guarded(false, io), e));
+  a := _show(io.await(_guarded(false, io)));
+  b := _show(io.await(_guarded(true, io)));
+  c := _show(io.await(_guarded(false, io)));
   `${a} | ${b} | ${c}`
 });
 test("an unwind from a handler installed in an io.async body resolves that future", {
   assert(_three_guarded(io) == `ok body | ERR framing broke | ok body`, "the handler's value resolved the guarded future");
 });
-// A synchronous frame that only passes the outer handler along is not the
-// one that installed the unwinding handler, and must not read its value.
-_run_fail :: (fn(io : Io, exn : Exception) -> String)({
-  e := IoExn(io : io, exn : exn);
-  _show(io.await(_guarded(true, io), e))
-});
+// A synchronous frame that only awaits the guarded future reads its value.
+_run_fail :: (fn(io : Io) -> String)(_show(io.await(_guarded(true, io))));
 test("a helper awaiting the guarded future reads the resolved value", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  assert(_run_fail(io, exn) == `ERR framing broke`, "the helper got the future's value");
-});
-// The handler is installed in the synchronous caller: the unwind aborts the
-// tasks between and exits the caller's frame.
-_outer_catch :: (fn(io : Io) -> String)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(`caught ${err.*.to_string()}`);
-      }
-    )
-  );
-  r := io.await(_may_fail(true, io), IoExn(io : io, exn : exn));
-  `not reached ${r}`
-});
-test("an unwind to a synchronous installer passes through the tasks", {
-  assert(_outer_catch(io) == `caught framing broke`, "the caller's handler value");
+  assert(_run_fail(io) == `ERR framing broke`, "the helper got the future's value");
 });
 
 // issues/fixed/statement-level-io-spawn-leaks-the-state-machine.md
@@ -234,16 +193,15 @@ test("a statement-level spawn detaches the task, which frees itself", {
   while(i < i32(20), {
     io.spawn(
       io.async((io : Io) => {
-        io.await(yield_now(io), io);
+        io.await(yield_now(io));
         _thing(i)
-      }),
-      io
+      })
     );
     i = (i + i32(1));
   });
   (mut(spins) : i32) = i32(0);
   while(((g_disposed - before) < i32(20)) && (spins < i32(100)), {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     spins = (spins + i32(1));
   });
   assert((g_disposed - before) == i32(20), `every detached task freed its result, freed ${g_disposed - before}`);
@@ -253,7 +211,7 @@ test("a JoinHandle is awaited once: the await consumes it", {
   // readers need is read once and shared.
   comptime_expect_error(
     _sm_await_twice :: (fn(io : Io) -> i32)({
-      h := io.spawn(io.async((io : Io) => i32(7)), io);
+      h := io.spawn(io.async((io : Io) => i32(7)));
       _a := h.await(io);
       match(h.await(io), .Some(v) => v, .None => i32(-1))
     }),
@@ -261,10 +219,9 @@ test("a JoinHandle is awaited once: the await consumes it", {
   );
   h := io.spawn(
     io.async((io : Io) => {
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       i32(7)
-    }),
-    io
+    })
   );
   a := match(h.await(io), .Some(v) => v, .None => i32(-1));
   assert(a == i32(7), "the await read the task's result");
@@ -273,48 +230,50 @@ test("a JoinHandle is awaited once: the await consumes it", {
 test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // A socket's result is its (non-zero) fd, which a handle reading the
   // state-machine layout used to miss.
-  h := io.spawn(tcp.socket(i32(2), i32(1), i32(0), io), io);
+  h := io.spawn(tcp.socket(i32(2), i32(1), i32(0), io));
   fd := match(h.await(io), .Some(v) => v, .None => i32(-99));
   assert(fd > i32(2), "the handle read the operation's fd");
   // Through the runtime: on Windows the fd is a SOCKET, and the CRT's
   // close() on it hits the invalid-parameter handler (abort, exit code 22).
-  _c := io.await(tcp.close(fd, io), io);
-  h2 := io.spawn(IO_future.yield(io), io);
+  _c := io.await(tcp.close(fd, io));
+  h2 := io.spawn(IO_future.yield(io));
   h2.abort();
   assert(h2.await(io).is_none(), "the aborted raw future reads .None");
 });
 
 // issues/fixed/an-escape-after-a-closed-branch-re-drops-its-value-enum-locals.md
 // A value enum with an RC payload, bound in a branch that ends before the task
-// escapes, is dropped at the branch's end; the escape's dispose sweep must not
-// drop it again. It did (#989 widened the sweep to value enums; the scope-end
-// drop did not clear the field), so each Thing was released twice.
+// exits on its own handler's unwind, is dropped at the branch's end; the
+// exit's release must not drop it again. It did (#989 widened the sweep to
+// value enums; the scope-end drop did not clear the field), so each Thing was
+// released twice.
 _SmWrap :: enum(A(t : Thing), B(t : Thing));
-_sm_make :: (fn(n : i32, io : Io) -> Impl(Future(_SmWrap, IoExn)))(
-  io.async(e => {
-    e.io.await(yield_now(e.io), e.io);
+_sm_make :: (fn(n : i32, io : Io) -> Impl(Future(_SmWrap)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     _SmWrap.A(t : _thing(n))
   })
 );
-_sm_escape_after_branch :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+_sm_exit_after_branch :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    stop_exn := Exception(throw : (err -> unwind(i32(-1))));
     (mut(i) : i32) = i32(0);
     (mut(sum) : i32) = i32(0);
     while(i < i32(3), {
       (mut(opt) : Option(_SmWrap)) = Option(_SmWrap).None;
       cond(
         opt.is_none() => {
-          fresh := e.io.await(_sm_make(i, e.io), e);
+          fresh := io.await(_sm_make(i, io));
           opt = Option(_SmWrap).Some(fresh);
         },
         true => ()
       );
       w := opt.unwrap();
-      e.io.await(yield_now(e.io), e.io);
+      io.await(yield_now(io));
       sum = (sum + match(w, .A(t) => t.*.n, .B(t) => t.*.n));
       cond(
         (i == i32(1)) => {
-          e.exn.throw(dyn(Box.new(`stop`)));
+          stop_exn.throw(dyn(Box.new(`stop`)));
         },
         true => ()
       );
@@ -323,45 +282,45 @@ _sm_escape_after_branch :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
     sum
   })
 );
-test("an escape after a closed branch drops each value-enum local once", {
-  stop_exn := Exception(throw : (err -> unwind(())));
+test("an exit on its own handler's unwind after a closed branch drops each value-enum local once", {
   before := g_disposed;
-  (mut(escaped) : bool) = false;
+  (mut(exited) : bool) = false;
   // The block owns the future's initial reference (the call's temp), so the
-  // escaped task is freed, and its locals dropped, when the block ends.
+  // finished task is freed, and its locals dropped, when the block ends.
   {
-    h := io.spawn(_sm_escape_after_branch(io), IoExn(io : io, exn : stop_exn));
-    escaped = h.await(io).is_none();
+    h := io.spawn(_sm_exit_after_branch(io));
+    exited = (h.await(io) == Option(i32).Some(i32(-1)));
   };
-  assert(escaped, "the task escaped");
+  assert(exited, "the task's own handler ended it");
   assert(g_disposed == (before + i32(2)), `both Things were released exactly once, disposed ${g_disposed - before}`);
 });
 
 // issues/fixed/an-escape-inside-a-reassignment-releases-the-old-value-twice.md
 // `t = await(child)` saves t's old value for the drop after the store; the
-// child throws, so the task escapes in that await. The save was written before
-// the await, so t's slot and the save's both held the old Thing and the escape
-// dispose released it twice.
-_sm_throws_thing :: (fn(io : Io) -> Impl(Future(Thing, IoExn)))(
-  io.async(e => {
-    e.io.await(yield_now(e.io), e.io);
-    e.exn.throw(dyn(Box.new(`stop`)));
+// task is cancelled while it waits in that await, so it escapes there. The
+// save was written before the await, so t's slot and the save's both held the
+// old Thing and the escape dispose released it twice.
+_sm_waits :: (fn(io : Io) -> Impl(Future(Thing)))(
+  io.async((io : Io) => {
+    io.await(sleep(u64(10000), io));
     _thing(i32(0))
   })
 );
-_sm_reassign_across_escape :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+_sm_reassign_across_escape :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(t) : Thing) = _thing(i32(1));
-    t = e.io.await(_sm_throws_thing(e.io), e);
+    t = io.await(_sm_waits(io));
     t.*.n
   })
 );
 test("an escape inside a reassignment's await releases the old value once", {
-  stop_exn := Exception(throw : (err -> unwind(())));
   before := g_disposed;
   (mut(escaped) : bool) = false;
   {
-    h := io.spawn(_sm_reassign_across_escape(io), IoExn(io : io, exn : stop_exn));
+    // The task parks in the reassignment's await; the abort reaches it there.
+    h := io.spawn(_sm_reassign_across_escape(io));
+    io.await(yield_now(io));
+    h.abort();
     escaped = h.await(io).is_none();
   };
   assert(escaped, "the task escaped");
@@ -372,21 +331,21 @@ test("an escape inside a reassignment's await releases the old value once", {
 // An index result passed to an async call inside a task is a retained temp.
 // It was declared as a C local while its release named the hoisted field,
 // which was never assigned, so every call leaked one reference.
-_sm_hold :: (fn(t : &Thing, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async({ t : Rc.clone(t) }(e : IoExn) => {
-    e.io.await(yield_now(e.io), e.io);
+_sm_hold :: (fn(t : &Thing, io : Io) -> Impl(Future(i32)))(
+  io.async({ t : Rc.clone(t) }(io : Io) => {
+    io.await(yield_now(io));
     t.*.n
   })
 );
-_sm_pass_indexed :: (fn(keep : &ArrayList(Thing), io : Io) -> Impl(Future(i32, IoExn)))({
+_sm_pass_indexed :: (fn(keep : &ArrayList(Thing), io : Io) -> Impl(Future(i32)))({
   keep_owned := keep.clone();
-  io.async(e => {
+  io.async((io : Io) => {
     (mut(i) : usize) = usize(0);
     (mut(sum) : i32) = i32(0);
     while(i < keep_owned.len(), {
       cond(
         (i < keep_owned.len()) => {
-          v := e.io.await(_sm_hold(&keep_owned(i), e.io), e);
+          v := io.await(_sm_hold(&keep_owned(i), io));
           sum = (sum + v);
         },
         true => ()
@@ -405,7 +364,7 @@ test("an index result passed to an async call in a task is released", {
     keep.push(_thing(i32(6)));
   };
   {
-    h := io.spawn(_sm_pass_indexed(&keep, io), IoExn(io : io, exn : Exception(throw : (err -> unwind(())))));
+    h := io.spawn(_sm_pass_indexed(&keep, io));
     got := h.await(io);
     assert(match(got, .Some(v) => (v == i32(11)), .None => false), "the task summed both");
   };
@@ -415,8 +374,8 @@ test("an index result passed to an async call in a task is released", {
 
 // issues/fixed/a-dyn-temp-in-a-state-machine-is-never-stored-to-its-field.md
 // The error a task throws after an await is a `dyn` temp the state machine
-// hoists; the escape sweep releases its field, which was never assigned, so
-// the error leaked.
+// hoists; the exit releases its field, which was never assigned, so the error
+// leaked.
 _SmErr :: struct(n : i32);
 impl(
   _SmErr,
@@ -437,18 +396,19 @@ impl(
     })
   )
 );
-_sm_throw_after_await :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    e.io.await(yield_now(e.io), e.io);
-    e.exn.throw(dyn(Box.new(_SmErr(n : i32(1)))));
+_sm_throw_after_await :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    exn := Exception(throw : (err -> unwind(i32(-1))));
+    io.await(yield_now(io));
+    exn.throw(dyn(Box.new(_SmErr(n : i32(1)))));
     i32(1)
   })
 );
 test("an error a task throws after an await is released", {
   before := g_disposed;
   {
-    h := io.spawn(_sm_throw_after_await(io), IoExn(io : io, exn : Exception(throw : (err -> unwind(())))));
-    assert(h.await(io).is_none(), "the task unwound");
+    h := io.spawn(_sm_throw_after_await(io));
+    assert(h.await(io) == Option(i32).Some(i32(-1)), "the task's own handler unwound");
   };
   assert(g_disposed == (before + i32(1)), `the thrown error was disposed, ${g_disposed - before} times`);
 });
@@ -456,16 +416,16 @@ test("an error a task throws after an await is released", {
 // plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2: `completed(r)`
 // (std/sys/future) is a future born completed. An await reads -1 and resumes inline, in a
 // sync context and inside a task alike.
-_sm_await_completed :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_sm_await_completed :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    a := io.await(IO_future.completed(i32(40)), io);
-    b := io.await(IO_future.completed(i32(2)), io);
+    a := io.await(IO_future.completed(i32(40)));
+    b := io.await(IO_future.completed(i32(2)));
     (a + b)
   })
 );
 test("a future born completed resolves to its result without a tick", {
-  assert(io.await(IO_future.completed(i32(-5)), io) == i32(-5), "a negative errno passes through");
-  assert(io.await(_sm_await_completed(io), io) == i32(42), "awaited inside a task");
+  assert(io.await(IO_future.completed(i32(-5))) == i32(-5), "a negative errno passes through");
+  assert(io.await(_sm_await_completed(io)) == i32(42), "awaited inside a task");
 });
 // The native IoVTable's executor entries, called through `io.vtable`:
 // run_until drives this thread's loop until the task is terminal, spawn
@@ -475,10 +435,9 @@ test("the native executor entries drive and leave tasks as the table promises", 
   t0 := io.vtable.*.now(io.ctx);
   h := io.spawn(
     io.async((io : Io) => {
-      io.await(sleep(u64(2), io), io);
+      io.await(sleep(u64(2), io));
       i32(9)
-    }),
-    io
+    })
   );
   assert(!h.is_finished(), "the task is parked on its timer");
   io.vtable.*.spawn(io.ctx, h.as_ptr());

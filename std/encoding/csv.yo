@@ -13,7 +13,7 @@
 //!
 //! ```yo
 //! csv :: import("std/encoding/csv");
-//! rows := csv.parse(String.from("a,b\n1,\"x,y\"\n")); // Result(ArrayList(ArrayList(String)), CsvError)
+//! rows := csv.parse("a,b\n1,\"x,y\"\n"); // Result(ArrayList(ArrayList(String)), CsvError)
 //! text := csv.write(rows.unwrap()); // `a,b\n1,"x,y"\n`
 //! ```
 //!
@@ -108,9 +108,9 @@ _LF :: u8(10);
 /// record. Fields are never trimmed. Records may have different lengths —
 /// use `parse_strict` to reject that.
 parse_with :: (
-  fn(input : &String, opts : CsvOptions) -> Result(ArrayList(ArrayList(String)), CsvError)
+  fn(input : &str, opts : CsvOptions) -> Result(ArrayList(ArrayList(String)), CsvError)
 )({
-  bytes := &input.*;
+  bytes := input.as_bytes();
   n := bytes.len();
   mut(records) := ArrayList(ArrayList(String)).new();
   mut(record) := ArrayList(String).new();
@@ -121,7 +121,7 @@ parse_with :: (
   (mut(in_record) : bool) = false;
   mut(i) := usize(0);
   while(i < n, {
-    b := bytes.byte_at(i);
+    b := bytes(i);
     cond(
       (b == _QUOTE) => {
         // Quoted field: everything up to the closing quote is literal;
@@ -130,10 +130,10 @@ parse_with :: (
         i = (i + usize(1));
         (mut(closed) : bool) = false;
         while((i < n) && !closed, {
-          c := bytes.byte_at(i);
+          c := bytes(i);
           cond(
             (c == _QUOTE) => cond(
-              (((i + usize(1)) < n) && (bytes.byte_at(i + usize(1)) == _QUOTE)) => {
+              (((i + usize(1)) < n) && (bytes(i + usize(1)) == _QUOTE)) => {
                 field.push(_QUOTE);
                 i = (i + usize(2));
               },
@@ -155,7 +155,7 @@ parse_with :: (
         // After the closing quote only a delimiter, a terminator or the end
         // may follow.
         if(i < n, {
-          nb := bytes.byte_at(i);
+          nb := bytes(i);
           if((nb != opts.delimiter) && (nb != _CR) && (nb != _LF), {
             return(.Err(.UnexpectedAfterQuote(pos : i, byte : nb)));
           });
@@ -169,7 +169,7 @@ parse_with :: (
       },
       ((b == _CR) || (b == _LF)) => {
         if(b == _CR, {
-          if(((i + usize(1)) >= n) || (bytes.byte_at(i + usize(1)) != _LF), {
+          if(((i + usize(1)) >= n) || (bytes(i + usize(1)) != _LF), {
             return(.Err(.BareCarriageReturn(pos : i)));
           });
           i = (i + usize(1));
@@ -198,13 +198,13 @@ parse_with :: (
   .Ok(records)
 });
 /// `parse_with(input, CsvOptions.default())`.
-parse :: (fn(input : &String) -> Result(ArrayList(ArrayList(String)), CsvError))(
+parse :: (fn(input : &str) -> Result(ArrayList(ArrayList(String)), CsvError))(
   parse_with(input, CsvOptions.default())
 );
 /// Like `parse_with`, and additionally requires every record to have as
 /// many fields as the first one (`CsvError.UnevenRecord` otherwise).
 parse_strict :: (
-  fn(input : &String, opts : CsvOptions) -> Result(ArrayList(ArrayList(String)), CsvError)
+  fn(input : &str, opts : CsvOptions) -> Result(ArrayList(ArrayList(String)), CsvError)
 )(
   match(
     parse_with(
@@ -229,11 +229,11 @@ parse_strict :: (
 );
 /// Whether `field` must be quoted under `opts`: it contains the delimiter,
 /// a quote, CR or LF (an empty field is written bare).
-_needs_quotes :: (fn(field : &String, delimiter : u8) -> bool)({
-  bytes := &field.*;
+_needs_quotes :: (fn(field : &str, delimiter : u8) -> bool)({
+  bytes := field.as_bytes();
   mut(i) := usize(0);
   while(i < bytes.len(), i = (i + usize(1)), {
-    b := bytes.byte_at(i);
+    b := bytes(i);
     if((b == delimiter) || (b == _QUOTE) || (b == _CR) || (b == _LF), {
       return(true);
     });
@@ -241,14 +241,14 @@ _needs_quotes :: (fn(field : &String, delimiter : u8) -> bool)({
   false
 });
 /// Append one field to `out`, quoting and doubling quotes when needed.
-_write_field :: (fn(out : &mut String, field : &String, delimiter : u8) -> unit)({
+_write_field :: (fn(out : &mut String, field : &str, delimiter : u8) -> unit)({
   cond(
     _needs_quotes(field, delimiter) => {
       out.push_byte(_QUOTE);
-      bytes := &field.*;
+      bytes := field.as_bytes();
       mut(i) := usize(0);
       while(i < bytes.len(), i = (i + usize(1)), {
-        b := bytes.byte_at(i);
+        b := bytes(i);
         if(b == _QUOTE, {
           out.push_byte(_QUOTE);
         });
@@ -256,7 +256,7 @@ _write_field :: (fn(out : &mut String, field : &String, delimiter : u8) -> unit)
       });
       out.push_byte(_QUOTE);
     },
-    true => out.push_string(field)
+    true => out.push_str(field)
   );
 });
 /// Serialize `records` with `opts`. Every record ends with the configured
@@ -271,7 +271,7 @@ write_with :: (fn(records : &ArrayList(ArrayList(String)), opts : CsvOptions) ->
       if(f > usize(0), {
         out.push_byte(opts.delimiter);
       });
-      _write_field(&mut out, &records(r)(f), opts.delimiter);
+      _write_field(&mut out, records(r)(f).as_str(), opts.delimiter);
     });
     match(
       opts.line_ending,

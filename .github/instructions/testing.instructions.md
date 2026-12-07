@@ -135,9 +135,9 @@ test("my test", {
 ```yo
 test("Async test", {
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 ```
 
@@ -385,7 +385,7 @@ Call sites structurally invisible to `check` and `build`:
 
 | invisible in | why |
 | --- | --- |
-| macro `quote(...)` bodies | not evaluated until expansion |
+| a `derive_rule` body | not evaluated until a `derive` call runs it |
 | generic trait-impl bodies | `check` never instantiates them (`FromIterator.from_iter_add`) |
 | generic helpers in the defining module | same |
 | an `io.async` body inside a GENERIC fn whose `io` is a type variable | checked only at specialization |

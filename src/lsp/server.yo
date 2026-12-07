@@ -97,7 +97,7 @@ derive(DocState, Clone);
 /// Read a string field out of a JSON object; empty string when absent.
 _jfield_str :: (fn(v : &JsonValue, key : &(str, static)) -> String)(
   match(
-    v.get(String.from(key)),
+    v.get(key),
     .Some(f) => match(f, .Str(x) => x, _ => String.new()),
     .None => String.new()
   )
@@ -105,7 +105,7 @@ _jfield_str :: (fn(v : &JsonValue, key : &(str, static)) -> String)(
 /// Read a numeric field as usize; 0 when absent or not a number.
 _jfield_usize :: (fn(v : &JsonValue, key : &(str, static)) -> usize)(
   match(
-    v.get(String.from(key)),
+    v.get(key),
     // LSP integer fields (line, character, id) parse as .Int — without this
     // arm every one of them would silently read 0.
     .Some(f) => match(f, .Int(i) => usize(i), .Number(n) => usize(n), _ => usize(0)),
@@ -115,7 +115,7 @@ _jfield_usize :: (fn(v : &JsonValue, key : &(str, static)) -> usize)(
 /// Read a boolean field; `dflt` when absent or not a boolean.
 _jfield_bool :: (fn(v : &JsonValue, key : &(str, static), dflt : bool) -> bool)(
   match(
-    v.get(String.from(key)),
+    v.get(key),
     .Some(f) => match(f, .Bool(b) => b, _ => dflt),
     .None => dflt
   )
@@ -123,7 +123,7 @@ _jfield_bool :: (fn(v : &JsonValue, key : &(str, static), dflt : bool) -> bool)(
 /// `params.textDocument.uri`; empty string when absent.
 _params_uri :: (fn(params : &JsonValue) -> String)(
   match(
-    params.get(String.from("textDocument")),
+    params.get("textDocument"),
     .Some(td) => _jfield_str(&td, "uri"),
     .None => String.new()
   )
@@ -139,7 +139,7 @@ derive(LspPos, Copy, Clone);
 /// to a RUNE column against the document's line.
 _rune_position :: (fn(params : &JsonValue, lines : &ArrayList(String)) -> LspPos)(
   match(
-    params.get(String.from("position")),
+    params.get("position"),
     .Some(pos) => {
       line := _jfield_usize(&pos, "line");
       character := _jfield_usize(&pos, "character");
@@ -387,10 +387,10 @@ _completion_triggers :: (fn() -> ArrayList(JsonValue))({
 _client_position_encodings :: (fn(params : &JsonValue) -> ArrayList(String))({
   out := ArrayList(String).new();
   encodings := match(
-    params.get(String.from("capabilities")),
+    params.get("capabilities"),
     .Some(caps) => match(
-      caps.get(String.from("general")),
-      .Some(general) => general.get(String.from("positionEncodings")),
+      caps.get("general"),
+      .Some(general) => general.get("positionEncodings"),
       .None => Option(JsonValue).None
     ),
     .None => Option(JsonValue).None
@@ -473,11 +473,11 @@ _negotiated_encoding :: (fn(params : &JsonValue) -> usize)({
 /// hierarchical DocumentSymbol[] (VS Code's client always declares it).
 _client_wants_hierarchical_symbols :: (fn(params : &JsonValue) -> bool)(
   match(
-    params.get(String.from("capabilities")),
+    params.get("capabilities"),
     .Some(caps) => match(
-      caps.get(String.from("textDocument")),
+      caps.get("textDocument"),
       .Some(td) => match(
-        td.get(String.from("documentSymbol")),
+        td.get("documentSymbol"),
         .Some(ds) => _jfield_bool(&ds, "hierarchicalDocumentSymbolSupport", false),
         .None => false
       ),
@@ -492,12 +492,12 @@ _client_wants_hierarchical_symbols :: (fn(params : &JsonValue) -> bool)(
 /// (absent means the protocol default, markdown first).
 _client_accepts_markdown_hover :: (fn(params : &JsonValue) -> bool)({
   fmts := match(
-    params.get(String.from("capabilities")),
+    params.get("capabilities"),
     .Some(caps) => match(
-      caps.get(String.from("textDocument")),
+      caps.get("textDocument"),
       .Some(td) => match(
-        td.get(String.from("hover")),
-        .Some(h) => h.get(String.from("contentFormat")),
+        td.get("hover"),
+        .Some(h) => h.get("contentFormat"),
         .None => Option(JsonValue).None
       ),
       .None => Option(JsonValue).None
@@ -605,7 +605,7 @@ _handle_message :: (
   ) -> i32
 )({
   v := match(
-    json.parse_string(body),
+    json.parse(body.as_str()),
     .Ok(parsed) => parsed,
     .Err(err) => {
       eprintln(`yo-lsp: skipping malformed message: ${err.to_string()}`);
@@ -622,8 +622,8 @@ _handle_message :: (
     }
   );
   method := _jfield_str(&v, "method");
-  id_opt := v.get(String.from("id"));
-  params_opt := v.get(String.from("params"));
+  id_opt := v.get("id");
+  params_opt := v.get("params");
   cond(
     (method == String.from("initialize")) => {
       // One initialize per connection (LSP): a second is InvalidRequest,
@@ -894,7 +894,7 @@ _handle_message :: (
           // declaration, the pre-audit behavior
           // (issues/fixed/lsp-references-ignore-include-declaration.md).
           include_decl := match(
-            params.get(String.from("context")),
+            params.get("context"),
             .Some(ctx) => _jfield_bool(&ctx, "includeDeclaration", true),
             .None => true
           );
@@ -1030,10 +1030,10 @@ _handle_message :: (
               (from_line : usize) = usize(0);
               (to_line : usize) = usize(0);
               match(
-                params.get(String.from("range")),
+                params.get("range"),
                 .Some(rg) => {
-                  from_line = match(rg.get(String.from("start")), .Some(sp) => _jfield_usize(&sp, "line"), .None => usize(0));
-                  to_line = match(rg.get(String.from("end")), .Some(ep) => _jfield_usize(&ep, "line"), .None => from_line);
+                  from_line = match(rg.get("start"), .Some(sp) => _jfield_usize(&sp, "line"), .None => usize(0));
+                  to_line = match(rg.get("end"), .Some(ep) => _jfield_usize(&ep, "line"), .None => from_line);
                 },
                 .None => ()
               );
@@ -1147,7 +1147,7 @@ _handle_message :: (
       match(
         params_opt,
         .Some(params) => match(
-          params.get(String.from("textDocument")),
+          params.get("textDocument"),
           .Some(td) => {
             uri := _jfield_str(&td, "uri");
             text := _jfield_str(&td, "text");
@@ -1171,7 +1171,7 @@ _handle_message :: (
           // `_note_document_change`; publishDiagnostics still follows every
           // analysis, just the idle window after the last edit.
           text_opt := match(
-            params.get(String.from("contentChanges")),
+            params.get("contentChanges"),
             .Some(changes) => match(
               changes,
               .Array(items) => cond(
@@ -1201,7 +1201,7 @@ _handle_message :: (
       match(
         params_opt,
         .Some(params) => match(
-          params.get(String.from("textDocument")),
+          params.get("textDocument"),
           .Some(td) => {
             uri := _jfield_str(&td, "uri");
             if(uri.len() > usize(0), {
@@ -1228,7 +1228,7 @@ _handle_message :: (
       match(
         params_opt,
         .Some(params) => match(
-          params.get(String.from("changes")),
+          params.get("changes"),
           .Some(.Array(changes)) => {
             (ci : usize) = usize(0);
             while(ci < changes.len(), {

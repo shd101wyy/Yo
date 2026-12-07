@@ -237,6 +237,19 @@ ExpectedTypeCtx :: struct(
   env : Environment
 );
 derive(ExpectedTypeCtx, Clone);
+/// The contract a trait member declares, owed by the function literal that
+/// implements it (`target`, the literal's node id) whether or not the literal
+/// repeats the clauses: an `impl` member's value, or a trait's `?=` default.
+/// The clauses are the trait's own nodes, spelled with the member's parameter
+/// names (`param_labels`) and its return label.
+InheritedContract :: struct(
+  target : ExprId,
+  requires : ArrayList(AstExpr),
+  ensures : ArrayList(AstExpr),
+  return_label : Option(String),
+  param_labels : ArrayList(String)
+);
+derive(InheritedContract, Clone);
 // ---------------------------------------------------------------------------
 // Captured variable info
 // ---------------------------------------------------------------------------
@@ -390,6 +403,10 @@ EvalContext :: (
     /// tail while the borrows it declares inside itself are still registered.
     /// A test block's result is discarded, so its bodies do not arm this.
     (local_borrow_result_chain_tail : Option(ExprId)) ?= Option(ExprId).None,
+    /// The trait member contract the function literal being evaluated owes
+    /// (`InheritedContract`); set by the `impl` entry and the trait default
+    /// around that one literal's evaluation.
+    (inherited_contract : Option(InheritedContract)) ?= Option(InheritedContract).None,
     /// Whether we are inside an `impl(...)` block body.
     is_inside_impl_block : bool,
     /// Variables captured from outer scopes in the current closure / async block.
@@ -659,7 +676,7 @@ TypeCallResult :: struct(
 );
 derive(TypeCallResult, Clone);
 // ---------------------------------------------------------------------------
-// Module / trait / macro / numeric / pointer / index call results
+// Module / trait / numeric / pointer / index call results
 // ---------------------------------------------------------------------------
 ModuleTypeCallResult :: struct(
   module_value : EvalValue,
@@ -674,11 +691,6 @@ derive(TraitTypeCallResult, Clone);
 TraitSpecializationResult :: struct(
   specialized_trait_type : TypeValue,
   caller_env : Environment
-);
-MacroFuncCallResult :: struct(
-  callee_env : Environment,
-  caller_env : Environment,
-  return_expr : AstExpr
 );
 NumericTypeCallResult :: struct(
   expr : AstExpr,
@@ -2167,6 +2179,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     ctfe_depth : ctx.ctfe_depth,
     ctfe_untaken_arm_depth : ctx.ctfe_untaken_arm_depth,
     expected_type : ctx.expected_type.clone(),
+    inherited_contract : ctx.inherited_contract.clone(),
     is_evaluating_function_body_or_async_block : ctx.is_evaluating_function_body_or_async_block.clone(),
     is_inside_impl_block : ctx.is_inside_impl_block,
     captured_variables : _clone_captured_variables(&ctx.captured_variables),
@@ -2910,7 +2923,7 @@ begin_module_walk :: (
       match(
         begin_exprs.get_cloned(si),
         .Some(se) => if(walk.*.by_index.get_cloned(&si).is_none(), {
-          stmt_hash_state.push_string(ast_expr_to_string(&se));
+          stmt_hash_state.push_str(ast_expr_to_string(&se).as_str());
           stmt_hash_state.push_str("\n");
         }),
         .None => ()
@@ -3048,7 +3061,7 @@ cyclic_definition_message :: (fn(def : &PendingDef) -> String)({
           started = true;
         });
         if(started, {
-          out.push_string(_def_display(&d));
+          out.push_str(_def_display(&d).as_str());
           out.push_str(" → ");
         });
       },
@@ -3056,7 +3069,7 @@ cyclic_definition_message :: (fn(def : &PendingDef) -> String)({
     );
     i = (i + usize(1));
   });
-  out.push_string(def.*.*.name.clone());
+  out.push_str(def.*.*.name.as_str());
   out.push_str(" — a definition's value depends on itself. Function definitions may reference each other (their signatures bind before their bodies evaluate); a constant or type definition may not name itself. Anonymous `->`/`=>` function literals have no separately evaluated signature: write the recursive function as `(fn(...) -> R)(body)`.");
   out
 });
@@ -3512,7 +3525,7 @@ force_pending_impls_for_type_name :: (fn(type_name : &String, missed : &Option(S
     (stack : String) = String.new();
     (si : usize) = usize(0);
     while(si < g_forcing_stack.with(_vh_forcing_stack_len), {
-      match(g_forcing_stack.with(xs => xs.get_cloned(si)), .Some(fd) => stack.push_string(cond(fd.*.is_derive() => ` derive(${fd.*.name})`, fd.*.is_impl => ` impl(${fd.*.name})`, true => ` ${fd.*.name}`)), .None => ());
+      match(g_forcing_stack.with(xs => xs.get_cloned(si)), .Some(fd) => stack.push_str(cond(fd.*.is_derive() => ` derive(${fd.*.name})`, fd.*.is_impl => ` impl(${fd.*.name})`, true => ` ${fd.*.name}`).as_str()), .None => ());
       si = (si + usize(1));
     });
     eprintln(`[force-miss] ${type_name}.${m} (forcing stack:${stack})`);
@@ -4414,6 +4427,7 @@ export(
   LoopFlowSnapshot,
   LoopBodyCtx,
   ExpectedTypeCtx,
+  InheritedContract,
   CaptureUsage,
   CapturedVarInfo,
   SpecializingFunctionInfo,
@@ -4434,7 +4448,6 @@ export(
   ModuleTypeCallResult,
   TraitTypeCallResult,
   TraitSpecializationResult,
-  MacroFuncCallResult,
   NumericTypeCallResult,
   PointerTypeCallResult,
   IndexCallResult,

@@ -19,7 +19,7 @@ fs_dir :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
 fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 /// Sub-classification for `unsafe(...)` sites: "extern-call", "deref",
 /// "arith", "addr-of", or "other". Plain `String` here so the JSON
@@ -477,9 +477,9 @@ _scan_line :: (
 });
 /// Recursively collect .yo files under `p`, skipping node_modules/.git/dist/
 /// yo-out/build and every dot-directory (but not a `.`/`..` root argument).
-_walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(ArrayList(String), IoExn)))({
+_walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayList(String), AnyError))))({
   owned_root := root.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     // Built on std/fs/walker (its stack loop is the proven async-while
     // shape) with post-filtering: an entry is dropped when ANY path segment
     // below the root matches the skip set (node_modules/.git/dist/yo-out/
@@ -492,21 +492,21 @@ _walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(A
     // with their path-join shape.
     is_dot := (owned_root == ".");
     walk_root := if(is_dot, match(env_cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from(".")), owned_root.clone());
-    exists := e.io.await(fs_file.exists(Path.new(walk_root.clone()), e.io), e.io);
+    exists := e.await(fs_file.exists(Path.new(walk_root.clone()), e));
     if(!exists, {
       // Unreadable/missing root → skip.
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    md := match(e.io.await(fs_metadata.metadata(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    md := try(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e)));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
         single.push(owned_root.clone());
-        return(single);
+        return(.Ok(single));
       });
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    entries := match(e.io.await(fs_walker.walk(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    entries := try(e.await(fs_walker.walk(Path.new(walk_root.clone()), e)));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -542,21 +542,21 @@ _walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(A
     // children walk when a directory name collides with a file-name prefix
     // (e.g. `b/` vs `b.yo`) — acceptable for an audit listing.
     collected.sort();
-    collected
+    .Ok(collected)
   })
 });
 /// Generate the report for every .yo file under `root_path`.
-generate_unsafe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> Impl(Future(UnsafeReport, IoExn)))({
+generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Result(UnsafeReport, AnyError))))({
   owned_root_path := root_path.clone();
-  io.async((e : IoExn) => {
-    yo_files := e.io.await(_walk_yo_files(owned_root_path.clone(), e.io, e.exn), e);
+  io.async((e : Io) => {
+    yo_files := try(e.await(_walk_yo_files(owned_root_path.clone(), e)));
     privileged_files := ArrayList(String).new();
     findings := ArrayList(UnsafeFinding).new();
     // First pass: read every file once; harvest extern "c" names.
     file_srcs := ArrayList(String).new();
     (fi : usize) = usize(0);
     while(fi < yo_files.len(), {
-      src := match(e.io.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      src := try(e.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e)));
       file_srcs.push(src);
       fi = (fi + usize(1));
     });
@@ -687,11 +687,13 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> 
       asm_sites : n_asm,
       extern_sites : n_extern
     );
-    UnsafeReport(
-      privileged_files : privileged_files,
-      findings : findings,
-      totals : totals,
-      top_extern_callees : top
+    .Ok(
+      UnsafeReport(
+        privileged_files : privileged_files,
+        findings : findings,
+        totals : totals,
+        top_extern_callees : top
+      )
     )
   })
 });
@@ -702,15 +704,15 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
   out.write_str("Unsafe surface report\n");
   out.write_str("=====================\n");
   out.write_str("\n");
-  out.write_string(`Scanned ${report.totals.files_scanned} .yo file(s); ${report.totals.privileged} declare pragma(Pragma.AllowUnsafe);.\n`);
-  out.write_string(`  unsafe(...) sites: ${report.totals.unsafe_sites}\n`);
-  out.write_string(`    extern-call: ${report.totals.unsafe_extern_call}\n`);
-  out.write_string(`    deref:       ${report.totals.unsafe_deref}\n`);
-  out.write_string(`    arith:       ${report.totals.unsafe_arith}\n`);
-  out.write_string(`    addr-of:     ${report.totals.unsafe_addr_of}\n`);
-  out.write_string(`    other:       ${report.totals.unsafe_other}\n`);
-  out.write_string(`  asm(...) sites:    ${report.totals.asm_sites}\n`);
-  out.write_string(`  extern(...) sites: ${report.totals.extern_sites}\n`);
+  out.write_str(`Scanned ${report.totals.files_scanned} .yo file(s); ${report.totals.privileged} declare pragma(Pragma.AllowUnsafe);.\n`.as_str());
+  out.write_str(`  unsafe(...) sites: ${report.totals.unsafe_sites}\n`.as_str());
+  out.write_str(`    extern-call: ${report.totals.unsafe_extern_call}\n`.as_str());
+  out.write_str(`    deref:       ${report.totals.unsafe_deref}\n`.as_str());
+  out.write_str(`    arith:       ${report.totals.unsafe_arith}\n`.as_str());
+  out.write_str(`    addr-of:     ${report.totals.unsafe_addr_of}\n`.as_str());
+  out.write_str(`    other:       ${report.totals.unsafe_other}\n`.as_str());
+  out.write_str(`  asm(...) sites:    ${report.totals.asm_sites}\n`.as_str());
+  out.write_str(`  extern(...) sites: ${report.totals.extern_sites}\n`.as_str());
   out.write_str("\n");
   if(report.top_extern_callees.len() > usize(0), {
     top_n := if(report.top_extern_callees.len() > usize(15), usize(15), report.top_extern_callees.len());
@@ -724,11 +726,11 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
         out.write_str(" ");
         pad = (pad + usize(1));
       });
-      out.write_string(`${count_str}  ${report.top_extern_callees(i).callee}\n`);
+      out.write_str(`${count_str}  ${report.top_extern_callees(i).callee}\n`.as_str());
       i = (i + usize(1));
     });
     if(report.top_extern_callees.len() > top_n, {
-      out.write_string(`  ... and ${report.top_extern_callees.len() - top_n} more callee(s)\n`);
+      out.write_str(`  ... and ${report.top_extern_callees.len() - top_n} more callee(s)\n`.as_str());
     });
     out.write_str("\n");
   });
@@ -744,10 +746,10 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
         ),
         `${f.kind}()`
       );
-      out.write_string(`  ${f.file}:${f.line.to_string()}:${f.column.to_string()}: ${label} — ${f.snippet}\n`);
+      out.write_str(`  ${f.file}:${f.line.to_string()}:${f.column.to_string()}: ${label} — ${f.snippet}\n`.as_str());
       match(
         &f.safety_comment,
-        .Some(sc) => out.write_string(`    ${sc}\n`),
+        .Some(sc) => out.write_str(`    ${sc}\n`.as_str()),
         .None => ()
       );
     });
@@ -757,7 +759,7 @@ format_unsafe_report :: (fn(report : &UnsafeReport) -> String)({
     out.write_str("Privileged files (declare pragma):\n");
     (i : usize) = usize(0);
     while(i < report.privileged_files.len(), {
-      out.write_string(`  ${report.privileged_files(i)}\n`);
+      out.write_str(`  ${report.privileged_files(i)}\n`.as_str());
       i = (i + usize(1));
     });
   });
@@ -811,7 +813,7 @@ unsafe_report_to_json :: (fn(report : &UnsafeReport) -> String)({
     if(i > usize(0), {
       out.write_str(",");
     });
-    out.write_string(`\n    ${_json_str(report.privileged_files(i).clone())}`);
+    out.write_str(`\n    ${_json_str(report.privileged_files(i).clone())}`.as_str());
     i = (i + usize(1));
   });
   if(report.privileged_files.len() > usize(0), {
@@ -823,21 +825,21 @@ unsafe_report_to_json :: (fn(report : &UnsafeReport) -> String)({
     if(fi > usize(0), {
       out.write_str(",");
     });
-    out.write_string(`\n    {\n      "file": ${_json_str(f.file.clone())},\n      "line": ${f.line},\n      "column": ${f.column},\n      "kind": ${_json_str(f.kind.clone())}`);
+    out.write_str(`\n    {\n      "file": ${_json_str(f.file.clone())},\n      "line": ${f.line},\n      "column": ${f.column},\n      "kind": ${_json_str(f.kind.clone())}`.as_str());
     match(
       &f.sub_kind,
-      .Some(sk) => out.write_string(`,\n      "subKind": ${_json_str(sk.clone())}`),
+      .Some(sk) => out.write_str(`,\n      "subKind": ${_json_str(sk.clone())}`.as_str()),
       .None => ()
     );
     match(
       &f.callee_name,
-      .Some(cn) => out.write_string(`,\n      "calleeName": ${_json_str(cn.clone())}`),
+      .Some(cn) => out.write_str(`,\n      "calleeName": ${_json_str(cn.clone())}`.as_str()),
       .None => ()
     );
-    out.write_string(`,\n      "snippet": ${_json_str(f.snippet.clone())}`);
+    out.write_str(`,\n      "snippet": ${_json_str(f.snippet.clone())}`.as_str());
     match(
       &f.safety_comment,
-      .Some(sc) => out.write_string(`,\n      "safetyComment": ${_json_str(sc.clone())}`),
+      .Some(sc) => out.write_str(`,\n      "safetyComment": ${_json_str(sc.clone())}`.as_str()),
       .None => ()
     );
     out.write_str("\n    }");
@@ -847,25 +849,25 @@ unsafe_report_to_json :: (fn(report : &UnsafeReport) -> String)({
     out.write_str("\n  ");
   });
   out.write_str("],\n  \"totals\": {\n");
-  out.write_string(`    "filesScanned": ${report.totals.files_scanned},\n`);
-  out.write_string(`    "privileged": ${report.totals.privileged},\n`);
-  out.write_string(`    "unsafeSites": ${report.totals.unsafe_sites},\n`);
+  out.write_str(`    "filesScanned": ${report.totals.files_scanned},\n`.as_str());
+  out.write_str(`    "privileged": ${report.totals.privileged},\n`.as_str());
+  out.write_str(`    "unsafeSites": ${report.totals.unsafe_sites},\n`.as_str());
   out.write_str("    \"unsafeBySubKind\": {\n");
-  out.write_string(`      "extern-call": ${report.totals.unsafe_extern_call},\n`);
-  out.write_string(`      "deref": ${report.totals.unsafe_deref},\n`);
-  out.write_string(`      "arith": ${report.totals.unsafe_arith},\n`);
-  out.write_string(`      "addr-of": ${report.totals.unsafe_addr_of},\n`);
-  out.write_string(`      "other": ${report.totals.unsafe_other}\n`);
+  out.write_str(`      "extern-call": ${report.totals.unsafe_extern_call},\n`.as_str());
+  out.write_str(`      "deref": ${report.totals.unsafe_deref},\n`.as_str());
+  out.write_str(`      "arith": ${report.totals.unsafe_arith},\n`.as_str());
+  out.write_str(`      "addr-of": ${report.totals.unsafe_addr_of},\n`.as_str());
+  out.write_str(`      "other": ${report.totals.unsafe_other}\n`.as_str());
   out.write_str("    },\n");
-  out.write_string(`    "asmSites": ${report.totals.asm_sites},\n`);
-  out.write_string(`    "externSites": ${report.totals.extern_sites}\n`);
+  out.write_str(`    "asmSites": ${report.totals.asm_sites},\n`.as_str());
+  out.write_str(`    "externSites": ${report.totals.extern_sites}\n`.as_str());
   out.write_str("  },\n  \"topExternCallees\": [");
   (ti : usize) = usize(0);
   for(&report.top_extern_callees, entry => {
     if(ti > usize(0), {
       out.write_str(",");
     });
-    out.write_string(`\n    {\n      "callee": ${_json_str(entry.callee.clone())},\n      "count": ${entry.count}\n    }`);
+    out.write_str(`\n    {\n      "callee": ${_json_str(entry.callee.clone())},\n      "count": ${entry.count}\n    }`.as_str());
     ti = (ti + usize(1));
   });
   if(report.top_extern_callees.len() > usize(0), {

@@ -232,7 +232,7 @@ _verdict_of_json :: (fn(v : &JsonValue) -> Option(VerifyVerdict))({
   // bodies nest their match DIRECTLY (a `{ match(...); }` block would make
   // the arm's value unit).
   kind := match(
-    v.get(String.from("verdict")),
+    v.get("verdict"),
     .Some(.Str(s)) => s.clone(),
     .Some(_) => String.new(),
     .None => String.new()
@@ -242,29 +242,29 @@ _verdict_of_json :: (fn(v : &JsonValue) -> Option(VerifyVerdict))({
   });
   cond(
     (kind == "proved") => match(
-      v.get(String.from("core")),
+      v.get("core"),
       .Some(core_json) => Option(VerifyVerdict).Some(VerifyVerdict.Proved(_strs_of_json(&core_json))),
       .None => Option(VerifyVerdict).Some(VerifyVerdict.Proved(ArrayList(String).new()))
     ),
     (kind == "refuted") => match(
-      v.get(String.from("counterexample")),
+      v.get("counterexample"),
       .Some(ce_json) => Option(VerifyVerdict).Some(VerifyVerdict.Refuted(_strs_of_json(&ce_json))),
       .None => Option(VerifyVerdict).None
     ),
     (kind == "unproven") => match(
-      v.get(String.from("reason")),
+      v.get("reason"),
       .Some(.Str(r)) => Option(VerifyVerdict).Some(VerifyVerdict.Unproven(r.clone())),
       .Some(_) => Option(VerifyVerdict).None,
       .None => Option(VerifyVerdict).None
     ),
     (kind == "solver-error") => match(
-      v.get(String.from("message")),
+      v.get("message"),
       .Some(.Str(m)) => Option(VerifyVerdict).Some(VerifyVerdict.SolverError(m.clone())),
       .Some(_) => Option(VerifyVerdict).None,
       .None => Option(VerifyVerdict).None
     ),
     (kind == "infeasible") => match(
-      v.get(String.from("by")),
+      v.get("by"),
       .Some(.Str(b)) => Option(VerifyVerdict).Some(VerifyVerdict.Infeasible(b.clone())),
       .Some(_) => Option(VerifyVerdict).None,
       .None => Option(VerifyVerdict).None
@@ -282,10 +282,10 @@ verify_cache_dir :: (fn() -> String)({
     .Ok(d) => d,
     .Err(_) => match(
       env.var(String.from("XDG_CACHE_HOME")),
-      .Ok(d) => d.concat(String.from("/yo")),
+      .Ok(d) => d.concat("/yo"),
       .Err(_) => match(
         home_dir(),
-        .Some(h) => h.to_string().concat(String.from("/.cache/yo")),
+        .Some(h) => h.to_string().concat("/.cache/yo"),
         .None => String.from(".yo-cache")
       )
     )
@@ -323,12 +323,12 @@ verify_cache_key :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String) 
 );
 _cache_key_of :: (fn(content : &String, cfg : &VerifyRunConfig, solver : &String) -> String)({
   material := StringBuilder.new();
-  material.write_string(`epoch=${VERIFIER_CACHE_EPOCH}\n`);
-  material.write_string(`solver=${solver}\n`);
-  material.write_string(`rlimit=${cfg.encode_opts.rlimit.to_string()}\n`);
-  material.write_string(`seed=${cfg.encode_opts.random_seed.to_string()}\n`);
-  material.write_string(`timeout=${cfg.encode_opts.timeout_ms.to_string()}\n`);
-  material.write_string(content);
+  material.write_str(`epoch=${VERIFIER_CACHE_EPOCH}\n`.as_str());
+  material.write_str(`solver=${solver}\n`.as_str());
+  material.write_str(`rlimit=${cfg.encode_opts.rlimit.to_string()}\n`.as_str());
+  material.write_str(`seed=${cfg.encode_opts.random_seed.to_string()}\n`.as_str());
+  material.write_str(`timeout=${cfg.encode_opts.timeout_ms.to_string()}\n`.as_str());
+  material.write_str(content.as_str());
   sha256_hex(material.to_string().to_bytes())
 });
 // ============================================================================
@@ -371,12 +371,12 @@ _cache_lookup :: (fn(key : &String) -> Option(VerifyVerdict))({
     _z3_read_file_sync(cache_path.clone()),
     .None => Option(VerifyVerdict).None,
     .Some(content) => match(
-      json.parse_string(&content),
+      json.parse(content.as_str()),
       // The store's shape is {query, verdict: {...}} — unwrap the verdict
       // member before parsing it. A corrupt cache entry is a MISS, not an
       // error — the store overwrites.
       .Ok(j) => match(
-        j.get(String.from("verdict")),
+        j.get("verdict"),
         .Some(vj) => _verdict_of_json(&vj),
         .None => Option(VerifyVerdict).None
       ),

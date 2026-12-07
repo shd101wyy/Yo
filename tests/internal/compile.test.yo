@@ -73,8 +73,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
       marker := if(saw_asan_flag, String.from("asan"), String.from("plain"));
       match(
         io.await(
-          write_string(Path.new(log_path.clone()), `${prev}${marker}\n`, io),
-          io
+          write_string(Path.new(log_path.clone()), `${prev}${marker}\n`, io)
         ),
         .Ok(v) => v,
         .Err(err) => child_exn.throw(dyn(Box.new(err)))
@@ -96,10 +95,10 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   );
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-asan-probe-it`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io), io).expect("unexpected error");
+  io.await(create_dir_all(Path.new(scratch.clone()), io)).expect("unexpected error");
   log_path := `${scratch}/fake-cc.log`;
   if(file_exists_sync(log_path.clone()), {
-    io.await(remove_file(Path.new(log_path.clone()), io), io).expect("unexpected error");
+    io.await(remove_file(Path.new(log_path.clone()), io)).expect("unexpected error");
   });
   match(
     io.await(
@@ -107,8 +106,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
         Path.new(`${scratch}/fx.yo`),
         String.from("main :: (fn() -> unit)(());\nexport(main);\n"),
         io
-      ),
-      io
+      )
     ),
     .Ok(v) => v,
     .Err(err) => {
@@ -124,8 +122,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   self_argv := args();
   match(
     io.await(
-      copy(Path.new(&self_argv(usize(0))), Path.new(shim.clone()), io),
-      io
+      copy(Path.new(&self_argv(usize(0))), Path.new(shim.clone()), io)
     ),
     .Ok(v) => v,
     .Err(err) => {
@@ -147,7 +144,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx-out.exe`);
   _sv := env.set_var(String.from("YO_FAKE_CC_MODE"), String.from("1"));
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   log := String.from_bytes(match(read_file_sync(log_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
   assert(
     log == String.from("asan\nplain\n"),
@@ -200,11 +197,11 @@ test("a value enum's drop and dup are one function each, not a switch per site",
   );
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-venum-drop-it`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io), io).expect("unexpected error");
+  io.await(create_dir_all(Path.new(scratch.clone()), io)).expect("unexpected error");
   fixture := String.from(
     "{ ArrayList } :: import(\"std/collections/array-list\");\n{ println } :: import(\"std/fmt\");\nVe :: enum(VeNone, VeHold(p : Rc(i32)), VePair(a : Rc(i32), b : ArrayList(Self)));\nve_make :: (fn(n : i32) -> Ve)({\n  a := Ve.VeHold(p : Rc.new(n));\n  b := Ve.VeHold(p : Rc.new(n));\n  if(n > i32(3), { return(Ve.VeNone); });\n  Ve.VePair(a : Rc.new(n), b : ArrayList(Ve).new())\n});\nve_seen :: (fn(e : &Ve) -> usize)(usize(1));\nve_count :: (fn(xs : &ArrayList(Ve)) -> usize)({\n  (mut(k) : usize) = usize(0);\n  (mut(i) : usize) = usize(0);\n  while(i < xs.len(), i = (i + usize(1)), {\n    k = (k + ve_seen(&(xs(i))));\n  });\n  k\n});\nmain :: (fn() -> unit)({\n  mut(xs) := ArrayList(Ve).new();\n  xs.push(ve_make(i32(1)));\n  xs.push(ve_make(i32(5)));\n  y := ve_make(i32(2));\n  println(ve_count(&xs));\n});\nexport(main);\n"
   );
-  io.await(write_string(Path.new(`${scratch}/fx.yo`), &fixture, io), io).expect("unexpected error");
+  io.await(write_string(Path.new(`${scratch}/fx.yo`), &fixture, io)).expect("unexpected error");
   mut(compile_argv) := ArrayList(String).new();
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
@@ -213,7 +210,7 @@ test("a value enum's drop and dup are one function each, not a switch per site",
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   lines := c_text.split("\n");
   (mut(hold_cases) : usize) = usize(0);
@@ -258,11 +255,11 @@ test("a specialization reached through a call gets the hashed C name, not its ra
   );
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-long-fn-name-it`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io), io).expect("unexpected error");
+  io.await(create_dir_all(Path.new(scratch.clone()), io)).expect("unexpected error");
   fixture := String.from(
     "{ ArrayList } :: import(\"std/collections/array-list\");\n{ println } :: import(\"std/fmt\");\n{ String } :: import(\"std/string\");\nBig :: enum(\n  Alpha(first_field : i32, second_field : i64),\n  Beta(third_field : u8, fourth_field : String),\n  Gamma(fifth_field : bool, sixth_field : f64),\n  Delta(seventh_field : ArrayList(i32))\n);\nbig_tag :: (fn(b : &Big) -> i32)(match(b, .Alpha(_, _) => i32(1), .Beta(_, _) => i32(2), .Gamma(_, _) => i32(3), .Delta(_) => i32(4)));\nmain :: (fn() -> unit)({\n  h := Rc.new(Big.Alpha(first_field : i32(1), second_field : i64(2)));\n  println(big_tag(&h.*));\n});\nexport(main);\n"
   );
-  io.await(write_string(Path.new(`${scratch}/fx.yo`), &fixture, io), io).expect("unexpected error");
+  io.await(write_string(Path.new(`${scratch}/fx.yo`), &fixture, io)).expect("unexpected error");
   mut(compile_argv) := ArrayList(String).new();
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
@@ -271,7 +268,7 @@ test("a specialization reached through a call gets the hashed C name, not its ra
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   // The longest run of identifier characters that starts a `yo_id_` name.
   n := c_text.len();
@@ -312,14 +309,12 @@ test("a specialization reached through a call gets the hashed C name, not its ra
 /// The message `_check_code_spill` throws, "" when the spill checks out (a
 /// handler is capture-free, so the text travels as the fn's value).
 _spill_check_error :: (fn(path : &String, expected : usize, io : Io) -> String)({
-  exn := Exception(throw : (err -> unwind(err.*.to_string())));
-  _check_code_spill(path, expected, io, exn);
+  match(_check_code_spill(path, expected, io), .Ok(v) => v, .Err(err) => return(err.*.to_string()));
   String.new()
 });
 /// The message `_copy_code_spill_into` throws, "" when it copied `expected` bytes.
 _spill_copy_error :: (fn(path : &String, expected : usize, dst : &File, io : Io) -> String)({
-  exn := Exception(throw : (err -> unwind(err.*.to_string())));
-  _copy_code_spill_into(path, expected, dst, io, exn);
+  match(_copy_code_spill_into(path, expected, dst, io), .Ok(v) => v, .Err(err) => return(err.*.to_string()));
   String.new()
 });
 test("a code spill that is gone or holds other bytes fails the compile", {
@@ -334,21 +329,21 @@ test("a code spill that is gone or holds other bytes fails the compile", {
   assert(code_spill_path_for(String.from("out/app")) == `out/app.${process_id().to_string()}.yo-code-spill`, "the spill path carries this process's pid");
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-code-spill-check-it`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io), io).expect("unexpected error");
+  io.await(create_dir_all(Path.new(scratch.clone()), io)).expect("unexpected error");
   spill := `${scratch}/app.spill`;
-  io.await(write_string(Path.new(spill.clone()), String.from("int a;\n"), io), io).expect("unexpected error");
+  io.await(write_string(Path.new(spill.clone()), String.from("int a;\n"), io)).expect("unexpected error");
   assert(_spill_check_error(spill.clone(), usize(7), io) == "", "a spill holding exactly the spilled bytes passes");
   resized := _spill_check_error(spill.clone(), usize(9), io);
   assert(resized.contains("holds 7 bytes, but this compile spilled 9 bytes"), `a resized spill fails; got: ${resized}`);
   gone := _spill_check_error(`${scratch}/missing.spill`, usize(7), io);
   assert(gone.contains("is gone, but this compile spilled 7 bytes"), `a missing spill fails; got: ${gone}`);
-  dst := io.await(File.open(Path.new(`${scratch}/app.c`), .Write, io), io).expect("unexpected error");
+  dst := io.await(File.open(Path.new(`${scratch}/app.c`), .Write, io)).expect("unexpected error");
   truncated := _spill_copy_error(spill.clone(), usize(9), &dst, io);
   assert(truncated.contains("yielded 7 bytes, but this compile spilled 9 bytes"), `a copy that yields fewer bytes fails; got: ${truncated}`);
   assert(_spill_copy_error(spill.clone(), usize(7), &dst, io) == "", "a copy of exactly the spilled bytes passes");
   // `File.close`'s future borrows `dst`, so its bundle must be a place (E0910).
   b := IoExn(io : io, exn : exn);
-  match(io.await(dst.close(io), b.io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+  match(b.io.await(dst.close(io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
 });
 test("a compile splices only its own spill, by its byte count, and removes dead compiles' spills", {
   exn := Exception(
@@ -361,9 +356,9 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   );
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-code-spill-own-it`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io), io).expect("unexpected error");
+  io.await(create_dir_all(Path.new(scratch.clone()), io)).expect("unexpected error");
   fixture := String.from("{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  println(\"hi\");\n});\nexport(main);\n");
-  io.await(write_string(Path.new(`${scratch}/fx.yo`), &fixture, io), io).expect("unexpected error");
+  io.await(write_string(Path.new(`${scratch}/fx.yo`), &fixture, io)).expect("unexpected error");
   // The program is far too small to spill, so nothing may be spliced: not a
   // file at this compile's own (pid) path, nor one at the old shared path.
   planted := String.from("#error a spill this compile never wrote\n");
@@ -372,9 +367,9 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   // No process has this pid: above Linux's pid_max ceiling (2^22) and
   // macOS's, and not a multiple of 4 as every Windows pid is.
   dead := `${scratch}/fx.4294967.yo-code-spill`;
-  io.await(write_string(Path.new(own.clone()), &planted, io), io).expect("unexpected error");
-  io.await(write_string(Path.new(shared.clone()), &planted, io), io).expect("unexpected error");
-  io.await(write_string(Path.new(dead.clone()), &planted, io), io).expect("unexpected error");
+  io.await(write_string(Path.new(own.clone()), &planted, io)).expect("unexpected error");
+  io.await(write_string(Path.new(shared.clone()), &planted, io)).expect("unexpected error");
+  io.await(write_string(Path.new(dead.clone()), &planted, io)).expect("unexpected error");
   mut(compile_argv) := ArrayList(String).new();
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
@@ -382,7 +377,7 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   assert(!c_text.contains("a spill this compile never wrote"), "no planted spill is spliced into the C");
   assert(file_exists_sync(own.clone()) && (String.from_bytes(match(read_file_sync(own.clone()), .Ok(v) => v, .Err(err) => exn.throw(err))) == planted), "the file at this live process's spill path is left alone");

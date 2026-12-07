@@ -98,7 +98,7 @@
 { move_captured_explicit_copy_variable, transfer_value_into, attach_temp_variable_to_expr } :: import("../utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ audit_copy_trait_enabled, audit_record_copy_trait, _rc_clone_spelling } :: import("../utils.yo");
+{ audit_copies_enabled, audit_record_copy_trait, _rc_clone_spelling } :: import("../utils.yo");
 { Exception } :: import("std/error");
 { auto_derive_traits_for_struct_type } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
@@ -993,7 +993,7 @@ validate_capture_trait_requirements :: (
                         details.push_str("\n  ");
                       });
                       fl := match(fls.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-                      details.push_string(`'${fl}' has type ${type_to_string(&_captured_var_shown_type(&fl, &fty, &Option(TypeValue).Some(Rc.clone(capture_type))))} which does not implement ${trait_name}`);
+                      details.push_str(`'${fl}' has type ${type_to_string(&_captured_var_shown_type(&fl, &fty, &Option(TypeValue).Some(Rc.clone(capture_type))))} which does not implement ${trait_name}`.as_str());
                     }),
                     .None => ()
                   );
@@ -1151,7 +1151,7 @@ closure_signature_key :: (fn(fn_ty : &TypeValue) -> String)(
               t_slot_is_borrow(&csk_slot) => out.push_str("&"),
               true => ()
             );
-            match(slot_pointee_at(&csk_pts.*, csk_i), .Some(csk_t) => out.push_string(type_key(&csk_t)), .None => ());
+            match(slot_pointee_at(&csk_pts.*, csk_i), .Some(csk_t) => out.push_str(type_key(&csk_t).as_str()), .None => ());
           },
           .None => ()
         );
@@ -1159,7 +1159,7 @@ closure_signature_key :: (fn(fn_ty : &TypeValue) -> String)(
         csk_i = (csk_i + usize(1));
       });
       out.push_str(")->");
-      out.push_string(type_key(&t_slot_pointee(&csk_ret.*)));
+      out.push_str(type_key(&t_slot_pointee(&csk_ret.*)).as_str());
 
       out
     },
@@ -1245,21 +1245,21 @@ create_capture_type_and_value :: (
       // Stable capture-struct id (see g_capture_struct_ids note): keyed by the
       // closure's source position + capture field signature, reused across evals.
       cap_key := String.from("cap@");
-      cap_key.push_string(closure_tok.*.*.module_path.*.clone());
+      cap_key.push_str(closure_tok.*.*.module_path.*.as_str());
       cap_key.push_str(":");
-      cap_key.push_string(usize(closure_tok.*.*.row).to_string());
+      cap_key.push_str(usize(closure_tok.*.*.row).to_string().as_str());
       cap_key.push_str(":");
-      cap_key.push_string(usize(closure_tok.*.*.column).to_string());
+      cap_key.push_str(usize(closure_tok.*.*.column).to_string().as_str());
       cap_key.push_str(":");
-      cap_key.push_string(usize(closure_tok.*.*.character).to_string());
+      cap_key.push_str(usize(closure_tok.*.*.character).to_string().as_str());
       cap_key.push_str("|sig:");
-      cap_key.push_string(closure_signature.clone());
+      cap_key.push_str(closure_signature.as_str());
       cap_key.push_str("|");
       (csi : usize) = usize(0);
       while(csi < field_labels.len(), {
-        cap_key.push_string(match(field_labels.get_cloned(csi), .Some(l) => l, .None => String.from("")));
+        cap_key.push_str(match(field_labels.get_cloned(csi), .Some(l) => l, .None => String.from("")).as_str());
         cap_key.push_str(":");
-        cap_key.push_string(match(field_types.get_cloned(csi), .Some(t) => type_to_string(&t), .None => String.from("")));
+        cap_key.push_str(match(field_types.get_cloned(csi), .Some(t) => type_to_string(&t), .None => String.from("")).as_str());
         // RESOLUTION-aware key suffix: a SomeT field type renders the SAME
         // `type_to_string` whether abstract (def-era eval — the captured
         // closure param is unbound, field lowers to void*) or resolved
@@ -1278,7 +1278,7 @@ create_capture_type_and_value :: (
               match(
                 ck_rc,
                 .Some(ck_r) => {
-                  cap_key.push_string(type_to_string(&ck_r));
+                  cap_key.push_str(type_to_string(&ck_r).as_str());
                   // And the C identity the chain ends in: two futures of one
                   // generic producer (`JoinHandle(T).join` at two `T`s) print
                   // alike, so the string alone gave a generic body's
@@ -1286,9 +1286,9 @@ create_capture_type_and_value :: (
                   // whose field had the first one's C type
                   // (issues/fixed/2026-10-16-a-generic-io-async-body-shares-one-capture-struct-across-futures-of-one-generic-producer.md).
                   cap_key.push_str("#");
-                  cap_key.push_string(type_key(&resolution_chain_end(&ck_r)));
+                  cap_key.push_str(type_key(&resolution_chain_end(&ck_r)).as_str());
                 },
-                .None => cap_key.push_string(ck_sid.clone())
+                .None => cap_key.push_str(ck_sid.as_str())
               );
             },
             _ => ()
@@ -1519,7 +1519,7 @@ transfer_captured_variables :: (
                 transfer_value_into(&cap_read, ctx, exn, "capture");
               },
               // YO_AUDIT_COPY_TRAIT: a plain-data capture is a copy too.
-              audit_copy_trait_enabled() => audit_record_copy_trait(closure_tok, &ci.ty, "capture", env, generate_expr_from_code(var_name.clone(), exn), ctx, false),
+              audit_copies_enabled() => audit_record_copy_trait(closure_tok, &ci.ty, "capture", env, generate_expr_from_code(var_name.clone(), exn), ctx, false),
               true => ()
             ),
             .None => ()
@@ -1748,7 +1748,7 @@ structural_clone_expansion :: (
       });
       read := `${_CLONE_RECV_HOLE}.${label}`;
       entry := `${label} : ${if(type_implements_trait_bool(&ft, &copy_tt, env), read, _clone_template_of(&read, &ft))}`;
-      code.push_string(&entry);
+      code.push_str(entry.as_str());
       ri = (ri + usize(1));
     });
     code.push_str(")");

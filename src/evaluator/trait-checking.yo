@@ -44,7 +44,9 @@ pragma(Pragma.AllowUnsafe);
   is_type_hierarchy_type
 } :: import("../types/guards.yo");
 { are_types_compatible, set_compat_type_implements_trait_fn } :: import("../types/compatibility.yo");
-{ resolve_enum_shell, resolve_struct_shell, type_binding_name } :: import("../types/creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, type_binding_name, t_future_trait_simple } :: import("../types/creators.yo");
+{ is_box_future_type, box_future_output } :: import("../types/guards.yo");
+{ BK_FUTURE } :: import("../expr.yo");
 {
   get_trait_type_from_env,
   get_value_of_some_type_from_env
@@ -1780,6 +1782,17 @@ type_implements_trait :: (
       );
     });
   });
+  // `BoxFuture(X)`, the erased future (plans/backlog/ALLOCATION_FREE_ASYNC.md
+  // §2), is a `Future(X)` with the row `Io`: its block carries its own table,
+  // so no impl names it.
+  if(is_future_trait_type(trait_type) && is_box_future_type(&target), {
+    bf_ok := match(
+      trait_type,
+      Rc(.FutureTraitT({ output : bf_want })) => (is_some_type(bf_want) || match(box_future_output(&target), .Some(bf_have) => are_types_compatible(&bf_have, bf_want), .None => false)),
+      _ => false
+    );
+    return(TraitCheckResult(implemented : bf_ok, env : Rc.clone(env)));
+  });
   // An extern opaque type (`ExternOpaqueT`: `atomic_bool`, `FILE`) is a C
   // value that holds no Yo-managed reference: it is a runtime type, `Send`
   // (its thread-safety is the C library's contract, as for the C11 atomics
@@ -2424,7 +2437,7 @@ type_implements_trait :: (
     is_enum_type(&target) => enum_instance_node_id(&target),
     guard_id.is_empty() => type_to_string(&target),
     true => guard_id
-  ).concat(`:`).concat(_trait_type_id(trait_type));
+  ).concat(":").concat(_trait_type_id(trait_type).as_str());
   // Recursion guard: return false if already checking this pair.
   (already_checking : bool) = false;
   gn := g_trait_check_recursion_guard.with(_c_len_1);
@@ -2602,7 +2615,7 @@ check_self_constraints_violation_msg :: (
           );
         });
         if(!sc_implemented, {
-          msg := `Type "`.concat(type_to_string(target_type)).concat(`" does not implement required constraint "`).concat(type_to_string(&constraint)).concat(`" from trait "`).concat(&name.*).concat(`"'s where clause.`);
+          msg := `Type "`.concat(type_to_string(target_type).as_str()).concat("\" does not implement required constraint \"").concat(type_to_string(&constraint).as_str()).concat("\" from trait \"").concat(name.*.as_str()).concat("\"'s where clause.");
           return(_coded_violation(msg, E_TRAIT_NOT_IMPLEMENTED));
         });
         ip = (ip + usize(1));
@@ -2620,7 +2633,7 @@ check_self_constraints_violation_msg :: (
           }
         );
         if(type_implements_trait_bool(target_type, &constraint, env), {
-          msg := `Type "`.concat(type_to_string(target_type)).concat(`" implements "`).concat(type_to_string(&constraint)).concat(`" but the trait "`).concat(&name.*).concat(`"'s where clause requires it to NOT implement this trait.`);
+          msg := `Type "`.concat(type_to_string(target_type).as_str()).concat("\" implements \"").concat(type_to_string(&constraint).as_str()).concat("\" but the trait \"").concat(name.*.as_str()).concat("\"'s where clause requires it to NOT implement this trait.");
           return(_uncoded_violation(msg));
         });
         in_ = (in_ + usize(1));
@@ -3340,7 +3353,7 @@ judge_function_argument_markers :: (
 impl_argument_unmet_trait_message :: (
   fn(param_label : &String, param_type : &TypeValue, arg_type : &TypeValue, trait_ty : &TypeValue, env : &Environment) -> String
 )({
-  why := match(bound_origin_tie_reason(arg_type, trait_ty, env), .Some(r) => String.from(": ").concat(&r), .None => String.new());
+  why := match(bound_origin_tie_reason(arg_type, trait_ty, env), .Some(r) => String.from(": ").concat(r.as_str()), .None => String.new());
   `Argument for parameter "${param_label}" does not implement required trait ${type_to_string(trait_ty)}${why}:
 - Parameter: ${type_to_string(param_type)}
 - Argument : ${type_to_string(arg_type)}`
@@ -3360,6 +3373,8 @@ bound_origin_tie_reason :: (fn(target : &TypeValue, trait_ty : &TypeValue, env :
 type_implements_future :: (fn(ty : &TypeValue) -> bool)(
   match(
     ty,
+    // The erased future, `BoxFuture(T)` (ALLOCATION_FREE_ASYNC §2).
+    Rc(.Struct({ field_types : _ })) => is_box_future_type(ty),
     Rc(.SomeT(_, _, _, _, required_trait_types_bounds, _, _)) => {
       required_trait_types := required_trait_types_bounds.required();
       n := required_trait_types.len();
@@ -3595,6 +3610,9 @@ extract_future_trait_from_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   match(
     ty.clone(),
     Rc(.FutureTraitT(base_name : _)) => Option(TypeValue).Some(Rc.clone(ty)),
+    // `BoxFuture(T)` is a `Future(T)`: its row is `Io`, as every bundle-less
+    // future's (the E-6 ruling).
+    Rc(.Struct({ field_types : _ })) => match(box_future_output(ty), .Some(bo) => Option(TypeValue).Some(t_future_trait_simple(&String.from(BK_FUTURE), &bo)), .None => Option(TypeValue).None),
     Rc(.SomeT(_, _, _, _, required_trait_types_bounds, _, _)) => {
       required_trait_types := required_trait_types_bounds.required();
       n := required_trait_types.len();
@@ -3680,7 +3698,7 @@ validate_type_availability :: (
     return(());
   });
   if(!(type_implements_comptime(ty, env) || type_implements_runtime_full(ty, env)), {
-    msg := `Type `.concat(type_to_string(ty)).concat(` has incompatible field contexts and cannot be used in any evaluation context.`);
+    msg := `Type `.concat(type_to_string(ty).as_str()).concat(" has incompatible field contexts and cannot be used in any evaluation context.");
     exn.throw(dyn(Box.new(format_error_message(token, &msg))));
   })
 });

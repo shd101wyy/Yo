@@ -43,11 +43,13 @@
   is_dyn_type,
   unique_box_payload_type,
   is_dyn_cell_type,
-  cell_handle_view
+  cell_handle_view,
+  is_box_future_type,
+  box_future_output
 } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { fn_abi_param_is_ptr, type_is_sized } :: import("../../types/utils.yo");
-{ resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, t_future_trait_simple } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { Environment, Variable, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { Emitter } :: import("../../emitter.yo");
@@ -608,19 +610,19 @@ impl(
   emit_typeid_static : (fn(self : &mut Self, static_var_name : &String, comment : &String) -> unit)({
     if(self.chunk_mode, {
       mut(decl) := String.from("extern const char ");
-      decl.push_string(static_var_name.clone());
+      decl.push_str(static_var_name.as_str());
       decl.push_str(";");
-      decl.push_string(comment.clone());
+      decl.push_str(comment.as_str());
       self.emitter.emit_declaration_string_line(&decl);
       mut(def) := String.from("const char ");
-      def.push_string(static_var_name);
+      def.push_str(static_var_name.as_str());
       def.push_str(" = 0;\n");
-      self.chunk_globals.push_string(&def);
+      self.chunk_globals.push_str(def.as_str());
     }, {
       mut(decl) := String.from("static const char ");
-      decl.push_string(static_var_name);
+      decl.push_str(static_var_name.as_str());
       decl.push_str(" = 0;");
-      decl.push_string(comment);
+      decl.push_str(comment.as_str());
       self.emitter.emit_declaration_string_line(&decl);
     });
   }),
@@ -640,7 +642,7 @@ impl(
         cond(
           self.chunk_mode => {
             self.emitter.emit_declaration_string_line(`extern ${c_type.clone()} ${name.clone()};`);
-            self.chunk_globals.push_string(`${c_type} ${name.clone()} = ${init};\n`);
+            self.chunk_globals.push_str(`${c_type} ${name.clone()} = ${init};\n`.as_str());
           },
           true => self.emitter.emit_declaration_string_line(`static ${c_type} ${name.clone()} = ${init};`)
         );
@@ -713,7 +715,7 @@ impl(
     // Return a CLONE, not the stored String. Yo `String` is reference-
     // semantics, so handing out the registry's own `c_name` lets a caller that
     // builds e.g. a temp declaration `<type> <var>` (via `decl := get_type_string(..);
-    // decl.push_str(" "); decl.push_string(var)`) MUTATE the registry entry in
+    // decl.push_str(" "); decl.push_str(var.as_str())`) MUTATE the registry entry in
     // place — corrupting the type's canonical C name for every later reader (it
     // surfaced as a sibling match arm's enum cast becoming
     // `(__yo_enum_yo_id_N _file____tmp__temp_M)`). See
@@ -1111,14 +1113,14 @@ pattern_literal_arm_guards :: (
                   out.push_str(" && ");
                 });
                 out.push_str("(");
-                out.push_string(matched_value_code.clone());
+                out.push_str(matched_value_code.as_str());
                 out.push_str(access);
                 out.push_str("data.");
-                out.push_string(c_variant_member_name(cvariant.clone()));
+                out.push_str(c_variant_member_name(cvariant.clone()).as_str());
                 out.push_str(".");
-                out.push_string(sanitize_for_c_identifier(field_label.clone(), false));
+                out.push_str(sanitize_for_c_identifier(field_label.clone(), false).as_str());
                 out.push_str(" == ");
-                out.push_string(pattern_literal_param_code(&pp));
+                out.push_str(pattern_literal_param_code(&pp).as_str());
                 out.push_str(")");
               });
             },
@@ -1183,7 +1185,7 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
       sanitized.push_byte(b);
     }, {
       sanitized.push_str("_u");
-      sanitized.push_string(b.to_string());
+      sanitized.push_str(b.to_string().as_str());
       sanitized.push_str("_");
     });
     i = (i + usize(1));
@@ -1216,7 +1218,7 @@ sanitize_for_c_identifier :: (fn(s : &String, is_extern_c : bool) -> String)({
   });
   if(!_is_compiler_shaped_identifier(&sanitized), {
     mut(prefixed) := String.from("__yo_v_");
-    prefixed.push_string(&sanitized);
+    prefixed.push_str(sanitized.as_str());
     return(prefixed);
   });
   _avoid_c_reserved_word(sanitized)
@@ -1232,7 +1234,7 @@ c_symbol_name :: (fn(s : &String) -> String)(
 _avoid_c_reserved_word :: (fn(sanitized : String) -> String)({
   if(_c_reserved_words.contains(&sanitized), {
     mut(prefixed) := String.from("__yo_c_reserved_");
-    prefixed.push_string(&sanitized);
+    prefixed.push_str(sanitized.as_str());
     return(prefixed);
   });
   sanitized
@@ -1844,6 +1846,14 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
     Rc(.Str) => String.from("__yo_str"),
     Rc(.Tuple(_, _)) => _lookup_named_c_type(t, context),
     Rc(.Union(_, _, _)) => _lookup_named_c_type(t, context),
+    // `BoxFuture(T)`, the erased future (ALLOCATION_FREE_ASYNC §2), is the
+    // generic `Future(T)` interface pointer: its block is laid out like a
+    // task, and every task starts with the interface's prefix.
+    (Rc(.Struct({ field_types : _ })) && (is_box_future_type(t))) => match(
+      box_future_output(t),
+      .Some(bo) => _future_interface_pointer(&t_future_trait_simple(&String.from("Future"), &bo), context),
+      .None => String.from("__yo_io_future_t*")
+    ),
     // The cell of an `Rc(Dyn(T))`/`Arc(Dyn(T, ...))` is the fat pointer over
     // its counted block (decision 49 S2).
     (Rc(.Struct({ field_types : dc_fts })) && (is_dyn_cell_type(t))) => get_type_string(match(dc_fts.get(usize(0)), .Some(dp) => dp, .None => Rc.new(TypeValueNode.Unit)), context),
@@ -1884,9 +1894,9 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
       (length_var.len() == usize(0)) => {
         element_type_string := recur(&element.*, context);
         mut(array_type_name) := String.from("Array_");
-        array_type_name.push_string(c_symbol_name(element_type_string.clone()));
+        array_type_name.push_str(c_symbol_name(element_type_string.clone()).as_str());
         array_type_name.push_str("_");
-        array_type_name.push_string(length.to_string());
+        array_type_name.push_str(length.to_string().as_str());
         if(!context.has_array_struct_type(array_type_name.clone()), {
           context.register_array_struct_type(array_type_name.clone(), &element_type_string, i64(length.*));
         });
@@ -1894,7 +1904,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
       },
       true => {
         mut(fallback) := String.from("// Unknown type: ");
-        fallback.push_string(type_to_string(t));
+        fallback.push_str(type_to_string(t).as_str());
         fallback
       }
     ),
@@ -2007,7 +2017,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
     // Comptime-only / type-level types should not reach codegen.
     _ => {
       mut(fallback) := String.from("// Unknown type: ");
-      fallback.push_string(type_to_string(t));
+      fallback.push_str(type_to_string(t).as_str());
       fallback
     }
   )
@@ -2271,7 +2281,7 @@ get_variable_type_string :: (
   // Record the declared C name (choke-point for every typed declaration) so the
   // deferred-drop pass can skip drops for temps that were never materialized.
   declare_c_var_name(context, c_name.clone());
-  result.push_string(&c_name);
+  result.push_str(c_name.as_str());
   result
 });
 /// Record `c_name` as a C declaration of the current function
@@ -2310,7 +2320,7 @@ get_enum_variant_c_name :: (
       clean := if(variant_name.starts_with("."), variant_name.substring(usize(1), variant_name.len()), variant_name.clone());
       mut(result) := enum_c_name.to_uppercase();
       result.push_str("_");
-      result.push_string(clean.to_uppercase());
+      result.push_str(clean.to_uppercase().as_str());
       result
     },
     .None => {

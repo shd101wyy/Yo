@@ -1,7 +1,7 @@
 //! Growable UTF-8 strings: `String`, the read API on `str`, the four string
 //! iterators, and the `Pattern` and `FromStr` traits.
 //!
-//! `String` owns heap bytes and is MUTABLE — `push_str` / `push_string` /
+//! `String` owns heap bytes and is MUTABLE — `push_str` /
 //! `push_byte` / `push` / `insert` / `insert_str` / `remove` / `pop` /
 //! `truncate` / `reserve` / `clear` take `self : &mut Self` and change the value in
 //! place. Everything else (the operators, `trim*`, `to_*case`, `replace*`,
@@ -81,7 +81,7 @@ derive(StringError, Copy, Clone);
 _release_bytes :: (fn(sink(_b) : ArrayList(u8)) -> unit)(());
 /// Growable UTF-8 encoded string — the same shape as Rust's `String`.
 ///
-/// NOT immutable: every mutator (`push_str`, `push_string`, `push_byte`,
+/// NOT immutable: every mutator (`push_str`, `push_byte`,
 /// `push`, `reserve`, `clear`, `truncate`, `insert_str`, `insert`,
 /// `remove`, `pop`) takes `self : &mut Self` and writes in place. `clone()` copies
 /// the bytes (O(n)): the clone is independent of the original. A string is a
@@ -634,9 +634,9 @@ impl(
     self.as_str()._decode_rune_at(index)
   ),
   /// Concatenate two strings (like JavaScript +)
-  concat : (fn(self : &Self, other : &Self) -> Self)({
+  concat : (fn(self : &Self, other : &str) -> Self)({
     (self_len : usize) = self._bytes.len();
-    (other_len : usize) = other._bytes.len();
+    (other_len : usize) = other.len();
     if((self_len == usize(0)) && (other_len == usize(0)), {
       return(Self(_bytes : ArrayList(u8).new()));
     });
@@ -646,32 +646,19 @@ impl(
       .Some(p) => new_bytes.extend_from_ptr(p, self_len),
       .None => ()
     );
-    match(
-      other._bytes.ptr(),
-      .Some(p) => new_bytes.extend_from_ptr(p, other_len),
-      .None => ()
-    );
-    return(Self(_bytes : new_bytes));
-  }),
-  /// Append another `String` to this string in-place (mutates `self`).
-  push_string : (fn(self : &mut Self, other : &Self) -> unit)({
-    (olen : usize) = other._bytes.len();
-    if(olen > usize(0), {
-      // Grow first, then read `other`'s pointer: `other` may share this very
-      // buffer (`s.push_string(s)`), and a pointer taken before the growth
-      // would dangle (issues/fixed/a-string-pushed-onto-itself-reads-its-freed-buffer.md).
-      self._bytes.ensure_total_capacity(self._bytes.len() + olen);
-      match(
-        other._bytes.ptr(),
-        .Some(p) => self._bytes.extend_from_ptr(p, olen),
-        .None => ()
-      );
+    if(other_len > usize(0), {
+      new_bytes.extend_from_ptr(other.ptr(), other_len);
     });
+    return(Self(_bytes : new_bytes));
   }),
   /// Append a `str` slice to this string in-place (mutates `self`).
   push_str : (fn(self : &mut Self, s : &str) -> unit)({
     (slen : usize) = s.len();
     if(slen > usize(0), {
+      // Grow first, then read `s`'s pointer: a `str` reached through a raw
+      // pointer may view this very buffer, and a pointer taken before the
+      // growth would dangle (issues/fixed/a-string-pushed-onto-itself-reads-its-freed-buffer.md).
+      self._bytes.ensure_total_capacity(self._bytes.len() + slen);
       self._bytes.extend_from_ptr(s.ptr(), slen);
     });
   }),
@@ -778,7 +765,7 @@ impl(
   /// Whether every byte is ASCII — `str`'s `is_ascii`.
   is_ascii : (fn(self : &Self) -> bool)(self.as_str().is_ascii()),
   /// ASCII-case-insensitive equality — `str`'s `eq_ignore_ascii_case`.
-  eq_ignore_ascii_case : (fn(self : &Self, other : &Self) -> bool)(self.as_str().eq_ignore_ascii_case(other.as_str())),
+  eq_ignore_ascii_case : (fn(self : &Self, other : &str) -> bool)(self.as_str().eq_ignore_ascii_case(other)),
   /// An owned copy — `str`'s `to_owned` (the same as `clone()`).
   to_owned : (fn(self : &Self) -> Self)(self.as_str().to_owned())
 );
@@ -824,7 +811,7 @@ impl(
   Add(String)(
     Output : String,
     (+) : (fn(self : Self, other : Self) -> Self.Output)({
-      return(self.concat(&other));
+      return(self.concat(other.as_str()));
     })
   )
 );
@@ -1497,20 +1484,20 @@ impl(
   strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(Self))(
     self.as_str().strip_suffix(suffix)
   ),
-  replace : (fn(generic(P : ?Sized), self : &Self, search_value : &P, new_value : &Self, where(P <: Pattern)) -> Self)(
-    self.as_str().replace(search_value, new_value.as_str())
+  replace : (fn(generic(P : ?Sized), self : &Self, search_value : &P, new_value : &str, where(P <: Pattern)) -> Self)(
+    self.as_str().replace(search_value, new_value)
   ),
   replacen : (
     fn(
       generic(P : ?Sized),
       self : &Self,
       search_value : &P,
-      new_value : &Self,
+      new_value : &str,
       count : usize,
       where(P <: Pattern)
     ) -> Self
   )(
-    self.as_str().replacen(search_value, new_value.as_str(), count)
+    self.as_str().replacen(search_value, new_value, count)
   ),
   /// Shorten to `new_len` BYTES, panicking if that is not a char boundary —
   /// Rust's `truncate`. A longer `new_len` is a no-op.
@@ -1533,7 +1520,7 @@ impl(
   /// PANICS when `idx` is past the end or is not a char boundary, as Rust
   /// does; `len()` is bytes, so an index into the middle of a multi-byte rune
   /// would otherwise produce invalid UTF-8.
-  insert_str : (fn(self : &mut Self, idx : usize, s : &Self) -> unit)({
+  insert_str : (fn(self : &mut Self, idx : usize, s : &str) -> unit)({
     if(idx > self.len(), {
       __yo_panic("String.insert_str: index out of bounds");
     });
@@ -1543,16 +1530,16 @@ impl(
     head := self.substring(usize(0), idx);
     tail := self.substring(idx, self.len());
     self.clear();
-    self.push_string(&head);
-    self.push_string(s);
-    self.push_string(&tail);
+    self.push_str(head.as_str());
+    self.push_str(s);
+    self.push_str(tail.as_str());
   }),
   /// Insert one rune at BYTE index `idx` — Rust's `insert`. Same panics as
   /// `insert_str`.
   insert : (fn(self : &mut Self, idx : usize, r : rune) -> unit)({
     mut(one) := Self.new();
     one.push(r);
-    self.insert_str(idx, &one);
+    self.insert_str(idx, one.as_str());
   }),
   /// Remove and return the rune STARTING at byte index `idx` — Rust's
   /// `remove`.
@@ -1570,8 +1557,8 @@ impl(
     head := self.substring(usize(0), idx);
     tail := self.substring(idx + utf8.encoded_len(r), self.len());
     self.clear();
-    self.push_string(&head);
-    self.push_string(&tail);
+    self.push_str(head.as_str());
+    self.push_str(tail.as_str());
     r
   }),
   /// Remove and return the LAST rune, or `.None` when empty — Rust's `pop`.
@@ -2027,9 +2014,9 @@ impl(
   /// items.push(`a`);
   /// items.push(`b`);
   /// items.push(`c`);
-  /// assert(items.join(`, `) == `a, b, c`, "join");
+  /// assert(items.join(", ") == `a, b, c`, "join");
   /// ```
-  join : (fn(self : &Self, sep : &String) -> String)({
+  join : (fn(self : &Self, sep : &str) -> String)({
     n := __yo_slice_len(self);
     p := unsafe(__yo_slice_ptr(self));
     mut(total) := usize(0);
@@ -2045,21 +2032,21 @@ impl(
     mut(i) := usize(0);
     while(i < n, i = (i + usize(1)), {
       if(i > usize(0), {
-        out.push_string(sep);
+        out.push_str(sep);
       });
       // SAFETY: `i < n`, so the element is inside the slice.
-      unsafe(out.push_string(&__yo_ptr_add(&p, i).*));
+      unsafe(out.push_str(__yo_ptr_add(&p, i).*.as_str()));
     });
     out
   }),
   /// The strings in order with nothing between them — Rust's `concat`.
-  concat : (fn(self : &Self) -> String)(self.join(&String.new()))
+  concat : (fn(self : &Self) -> String)(self.join(""))
 );
 /// `join` and `concat` on a list of strings, as on its `[String]` view
 /// (`items.*.join(sep)`), so `items.join(sep)` reads as Rust's `Vec<String>`.
 impl(
   ArrayList(String),
-  join : (fn(self : &Self, sep : &String) -> String)(self.*.*.join(sep)),
+  join : (fn(self : &Self, sep : &str) -> String)(self.*.*.join(sep)),
   concat : (fn(self : &Self) -> String)(self.*.*.concat())
 );
 // === Numeric parsing helpers ===
@@ -2708,7 +2695,7 @@ impl(
     ),
     from_iter_add : (fn(sink(acc) : Self, item : Self.Elem) -> Self)({
       mut(acc_m) := acc;
-      acc_m.push_string(&item);
+      acc_m.push_str(item.as_str());
       acc_m
     })
   )

@@ -1,0 +1,133 @@
+//! `PageAllocator`: whole pages of virtual memory from the operating system,
+//! one system call per allocation and release (Zig's `page_allocator`).
+//!
+//! ```yo
+//! { PageAllocator } :: import("std/heap/page");
+//! main :: (fn() -> unit)({
+//!   a := PageAllocator.allocator();
+//!   b := Box.new(i32(7), alloc : .Some(a)); // a page of its own
+//!   consume(b.*);
+//! });
+//! export(main);
+//! ```
+//!
+//! - **A block is whole pages.** An allocation maps the owner prefix and the
+//!   size, rounded up to the page size; a release unmaps them. Nothing is
+//!   reused in between, so this is the slowest allocator in `std/heap` and
+//!   the one that returns memory to the system at once. A placed `Box.new`
+//!   costs one page.
+//! - **Page-aligned on request.** A mapping starts on a page, and the
+//!   pointer handed out is `max(16, align)` bytes past it: a block is
+//!   page-aligned when it asks for `align = page_size()`, which the first
+//!   page pays for. An alignment above the page size is served too, with
+//!   more pages still.
+//! - **Resizing.** A resize that stays within the block's pages is in
+//!   place. A grow moves by `mremap` on Linux, and elsewhere by mapping,
+//!   copying and unmapping; a shrink releases the pages above.
+//! - **Thread-safe.** The kernel's: no two blocks share a page.
+//! - **Never dropped.** The allocator has no state, so there is nothing to
+//!   outlive and no block to count.
+//! - **Not on wasm.** Importing this module there is a compile error: both
+//!   wasm targets have a libc heap that owns `sbrk`, and a second grower
+//!   under it is unsound.
+pragma(Pragma.AllowUnsafe);
+{ AllocOps } :: import("../allocator");
+{ memcpy } :: import("../libc/string");
+{ platform, Platform } :: import("../process");
+pages :: import("../sys/pages");
+// Both wasm targets have a libc heap that owns `sbrk`: a second grower under
+// it is unsound, and one through `memory.grow` could never give memory back.
+// (VERDICTS-79 Q3.)
+comptime_assert(
+  (platform != Platform.Emscripten) && (platform != Platform.Wasi),
+  "std/heap/page: PageAllocator needs the page primitives, and neither wasm target has them. Both have a libc heap that owns sbrk, and a second grower under it is unsound: allocate through Allocator.global()."
+);
+// A block of `size` bytes whose raw start is aligned to at least a page.
+_page_alloc :: (fn(size : usize, align : usize) -> ?*void)({
+  page := pages.page_size();
+  match(
+    pages.map_aligned(size, cond((align < page) => page, true => align)),
+    .Some(p) => .Some((*void)(p)),
+    .None => .None
+  )
+});
+// A grow by mapping, copying and unmapping.
+_move :: (fn(p : *void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    _page_alloc(new_size, align),
+    .Some(q) => {
+      // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
+      // distinct mappings.
+      unsafe(memcpy(q, p, cond((old_size < new_size) => old_size, true => new_size)));
+      pages.unmap((*u8)(p), pages.round_up(old_size).unwrap());
+      Option(*void).Some(q)
+    },
+    .None => Option(*void).None
+  )
+);
+_page_realloc :: (fn(ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    ptr,
+    .None => _page_alloc(new_size, align),
+    .Some(p) => match(
+      pages.round_up(new_size),
+      .None => Option(*void).None,
+      .Some(new_len) => {
+        page := pages.page_size();
+        old_len := pages.round_up(old_size).unwrap();
+        cond(
+          // The block keeps its pages.
+          (new_len == old_len) => Option(*void).Some(p),
+          // A shrink gives the pages above back.
+          (new_len < old_len) => {
+            pages.unmap_tail((*u8)(p), old_len, new_len);
+            Option(*void).Some(p)
+          },
+          // Linux re-maps in place or moves the mapping, without a copy,
+          // for a block that needs no alignment above the page's.
+          ((platform == Platform.Linux) && (align <= page)) => match(
+            pages.remap((*u8)(p), old_len, new_len),
+            .Some(q) => Option(*void).Some((*void)(q)),
+            .None => _move(p, old_size, new_size, align)
+          ),
+          true => _move(p, old_size, new_size, align)
+        )
+      }
+    )
+  )
+);
+_page_free :: (fn(ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => pages.unmap((*u8)(p), pages.round_up(size).unwrap()),
+    .None => ()
+  )
+);
+/// The operating system's pages as an allocator. It has no state:
+/// `allocator()` is its only member. See the module notes.
+PageAllocator :: struct();
+impl(
+  PageAllocator,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_page_alloc(size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _page_realloc(ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(_page_free(ptr, size, align))
+  )
+);
+// SAFETY: every block is a mapping of its own, so a release on any thread
+// touches what no other thread holds. This is what lets the safe door build
+// the value (T7, plans/backlog/ZIG_STYLE_ALLOCATORS.md §8.3).
+impl(PageAllocator, Sync());
+// The state the value is built over: a module-level binding, so it lives as
+// long as the program and the compiler can check that at `Allocator.from`.
+_STATE := PageAllocator();
+impl(
+  PageAllocator,
+  /// The operating system's pages as an `Allocator` value, for
+  /// `alloc : .Some(a)`. Every call gives the same allocator: the values are
+  /// `same`.
+  allocator : (fn() -> Allocator)(Allocator.from(&_STATE))
+);
+export(PageAllocator);

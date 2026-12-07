@@ -182,7 +182,8 @@ release still happens. What it does buy:
 It is not a general speedup: the global allocator (mimalloc) is already fast
 on its fast path, so measure before expecting a win.
 
-std provides `FixedBufferAllocator`
+std provides `FixedBufferAllocator`, `StackFallbackAllocator`,
+`FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
 ([The std allocators](#the-std-allocators-stdheap)); for anything else, write
 the allocator you need as in
 [Writing your own allocator](#writing-your-own-allocator). For many values of
@@ -247,14 +248,207 @@ export(main);
   `free` routed to it panics the same way.
 - **Bump allocation.** Each block takes the next suitably aligned bytes.
   Releasing the most recent block gives its bytes back; releasing any other
-  gives nothing back until `reset`. Growing the most recent block happens in
-  place; another block that grows moves. When the buffer is full, the
+  gives nothing back until `reset`. The alignment padding in front of a block
+  stays taken until the reset, so a block is the most recent one exactly when
+  it ends at `used_bytes()`. Growing the most recent block happens in place;
+  another block that grows moves. When the buffer is full, the
   allocator returns `.None`: a placed `Box.new` then panics with out of
   memory, and a container's `try_` operation reports
   `AllocError.OutOfMemory`.
 - **Thread-safe.** Every operation takes the allocator's lock, so a block may
   be released on another thread, and several threads may allocate through
   copies of one `Allocator`.
+
+### `StackFallbackAllocator` (`std/heap/stack-fallback`)
+
+A bump allocator over a buffer that you lend to it, with a fallback allocator
+for what the buffer cannot serve: the small allocations of a scope come from
+the buffer, the rest from the fallback allocator.
+
+```yo
+{ StackFallbackAllocator } :: import("std/heap/stack-fallback");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(buf) := Array(u8, 1024).fill(u8(0)); // `buf` is lent until `sfa` is dropped
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  {
+    mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
+    xs.push(i32(1));
+    big := Box.new(Array(u8, 4096).fill(u8(0)), alloc : .Some(sfa.allocator())); // larger than the buffer
+    println(`${sfa.live_blocks()} blocks, ${sfa.used_bytes()} bytes of the buffer`); // 2 blocks, 32 bytes of the buffer
+  };
+  println(`${sfa.live_blocks()} blocks after the scope`); // 0
+});
+export(main);
+```
+
+| Member | What it does |
+| --- | --- |
+| `StackFallbackAllocator.new(buf : &mut [u8], fallback : Allocator) -> Self` | An allocator over `buf`, taking from `fallback` what `buf` cannot serve. |
+| `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
+| `capacity`, `used_bytes`, `live_blocks` (`self : &Self`) | The buffer's length; the bytes of the buffer in use; the blocks placed and not yet released, from the buffer and from the fallback allocator alike. |
+| `reset(self : &mut Self)` | Rewinds to an empty buffer. `Allocator` values made before it stay valid. |
+
+- **The buffer is lent for the allocator's whole life**, under the same rules
+  as `FixedBufferAllocator`'s (E0911, E0912, E0909).
+- **Every block belongs to this allocator**, whichever of the two served it:
+  it is released here and it counts as live here. A container returned out of
+  the function that owns the allocator ends as for `FixedBufferAllocator`, even
+  when its blocks came from the fallback allocator:
+
+  ```text
+  StackFallbackAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
+  ```
+
+- **In the buffer, bump allocation** as for `FixedBufferAllocator`: the most
+  recent buffer block gives its bytes back and grows or shrinks in place; any
+  other buffer block that grows moves, to the buffer or to the fallback
+  allocator. A block the fallback allocator served is resized by the fallback
+  allocator.
+- **A stale `Allocator` value panics**, as for `FixedBufferAllocator`
+  (`allocation through a StackFallbackAllocator that was dropped: ...`).
+- **Thread-safe.** The fallback allocator is called under the allocator's lock.
+
+### `FailingAllocator` (`std/heap/failing`)
+
+A wrapper over another allocator that refuses its calls from a chosen one on,
+for testing out-of-memory paths:
+
+```yo
+{ FailingAllocator } :: import("std/heap/failing");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  failing := FailingAllocator.new(Allocator.global(), usize(1)); // call 1 of each kind fails
+  mut(xs) := ArrayList(i32).new(alloc : .Some(failing.allocator()));
+  mut(i) := i32(0);
+  while(i < i32(5), {
+    match(
+      xs.try_push(i),
+      .Ok(_) => println("pushed"),
+      .Err(_) => println("out of memory")
+    );
+    i = (i + i32(1));
+  }); // pushed, four times; the fifth needs the second buffer, reallocation 1
+});
+export(main);
+```
+
+| Member | What it does |
+| --- | --- |
+| `FailingAllocator.new(child : Allocator, fail_index : usize) -> Self` | An allocator over `child` whose call number `fail_index` is refused. |
+| `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
+| `has_induced_failure(self : &Self) -> bool` | Whether a call was refused yet. |
+| `live_blocks(self : &Self) -> usize` | The blocks placed through this allocator and not yet released. |
+
+- **One failure index, two counters.** `alloc` and `realloc` are counted
+  separately, each from 0. The call whose number is `fail_index` is refused,
+  and so is every later call of that kind: the allocator returns `.None`, which
+  a container's `try_` operation reports as `AllocError.OutOfMemory` and a
+  placed `Box.new` as a panic. `free` is never refused.
+- **Blocks die before the allocator**, and **a stale `Allocator` value panics**,
+  as for `FixedBufferAllocator`.
+- **Thread-safe.**
+
+### `LoggingAllocator` (`std/heap/logging`)
+
+A wrapper over another allocator that writes one line per call to the log:
+
+```yo
+{ LoggingAllocator } :: import("std/heap/logging");
+log :: import("std/log");
+
+main :: (fn() -> unit)({
+  log.set_level(log.Level.Debug); // the default filter, Info, drops a Debug line
+  logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
+  {
+    b := Box.new(i32(7), alloc : .Some(logging.allocator()));
+    consume(b.*);
+  };
+});
+export(main);
+// To stderr:
+// [DEBUG] [heap] alloc 20 bytes, alignment 16
+// [DEBUG] [heap] free 20 bytes, alignment 16
+```
+
+| Member | What it does |
+| --- | --- |
+| `LoggingAllocator.new(child : Allocator, level : log.Level) -> Self` | An allocator over `child` whose calls are logged at `level`. |
+| `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
+
+- **The lines go through `std/log`**, with the target `heap`: the log's level
+  filter, its output and its sinks apply. `new` takes the level every line of
+  this allocator is written at.
+- **A line names the call and the raw block**: `alloc`, `realloc` or `free`,
+  the sizes and the alignment the child allocator is asked for, owner prefix
+  included. A refused call's line ends in `: refused`.
+- **Blocks die before the allocator**, and **a stale `Allocator` value panics**,
+  as for `FixedBufferAllocator`.
+- **Thread-safe.** The line is written after the allocator's lock is released.
+  A log sink may free a block placed in this allocator, but must not free one
+  placed in a `LoggingAllocator` that has another `LoggingAllocator below it:
+  the lower one writes its line while the upper one holds its lock, and waits
+  for the sink.
+
+### `CAllocator` (`std/heap/system`)
+
+The C library's own heap (`malloc`, `realloc`, `free`) as an `Allocator` value:
+
+```yo
+{ CAllocator } :: import("std/heap/system");
+
+main :: (fn() -> unit)({
+  a := CAllocator.allocator();
+  b := Box.new(i32(7), alloc : .Some(a)); // a cell on the C library's heap
+  consume(b.*);
+});
+export(main);
+```
+
+- **libc, whatever `--allocator` says.** Under `--allocator fixed` the global
+  allocator is one region with a size fixed at build time, and `CAllocator`
+  places a block outside it. Under `--allocator mimalloc` it places a block in
+  libc's heap rather than mimalloc's.
+- **A block carries the owner prefix**, as every `Allocator` block does: the
+  pointer handed out is not the one libc allocated. A buffer that a C library
+  will `free` itself, or one it `malloc`ed, is exchanged with `std/libc`'s
+  `malloc` and `free` directly.
+- **No state.** Nothing can outlive it, and no block is counted.
+- **Thread-safe.**
+
+### `PageAllocator` (`std/heap/page`)
+
+Whole pages of virtual memory from the operating system, one system call per
+allocation and release:
+
+```yo
+{ PageAllocator } :: import("std/heap/page");
+
+main :: (fn() -> unit)({
+  a := PageAllocator.allocator();
+  b := Box.new(i32(7), alloc : .Some(a)); // a page of its own
+  consume(b.*);
+});
+export(main);
+```
+
+- **A block is whole pages.** An allocation maps the owner prefix and the size,
+  rounded up to the page size (`std/sys/pages`'s `page_size()`); a release
+  unmaps them. Nothing is reused in between, so this is the slowest allocator
+  in `std/heap` and the one that returns memory to the system at once. A
+  placed `Box.new` costs one page.
+- **Page-aligned on request.** A block is page-aligned when it asks for
+  `align = page_size()`; an alignment above the page size is served with more
+  pages still.
+- **Resizing** that stays within the block's pages is in place; a grow moves by
+  `mremap` on Linux and by copying elsewhere; a shrink releases the pages above.
+- **No state**, and **thread-safe**: no two blocks share a page.
+- **Not on wasm.** Importing the module there is a compile error: both wasm
+  targets have a C library heap, and a second one beside it would be unsound.
 
 ## Threads and async tasks
 
@@ -494,8 +688,9 @@ bytes (the owner and the cell's extent), and a placed container buffer's is
 
 ## Limits
 
-- **No arena allocator in std.** `std/heap` has `FixedBufferAllocator` only
-  ([The std allocators](#the-std-allocators-stdheap)).
+- **No arena allocator in std.** [The std allocators](#the-std-allocators-stdheap)
+  are the bump, wrapper and system allocators listed there, and `MemoryPool(T)`
+  ([A pool for one type](#a-pool-for-one-type-memorypool)).
 - **Over-aligned types.** `Allocator.alloc`, the containers and `Box.new` ask for
   the payload's alignment, so an allocator can serve any power of two, and a
   global `Box` of a type aligned above 16 comes from the aligned family. A

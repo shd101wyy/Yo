@@ -25,7 +25,8 @@
   is_some_type,
   is_struct_type,
   is_unit_type,
-  is_prelude_io_struct
+  is_prelude_io_struct,
+  frame_row_is_io
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -91,7 +92,7 @@ resolve_effect_field_from_scope :: (fn(field_label : &String, context : &Functio
         is_outer := match(cv.kind, .Outer => true, _ => false);
         if((cv.base.name == field_label.*) && is_outer, {
           mut(o) := `sm->${context.sm_capture_slot}.`;
-          o.push_string(sanitize_for_c_identifier(field_label.clone(), false));
+          o.push_str(sanitize_for_c_identifier(field_label.clone(), false).as_str());
           return(Option(String).Some(o));
         });
       });
@@ -175,7 +176,7 @@ emit_effect_record_injection :: (fn(source_namespace_type : &TypeValue, future_t
             is_outer := match(cv.kind, .Outer => true, _ => false);
             if((cv.base.name == flbl) && is_outer, {
               mut(o) := `sm->${context.sm_capture_slot}.`;
-              o.push_string(sanitize_for_c_identifier(flbl.clone(), false));
+              o.push_str(sanitize_for_c_identifier(flbl.clone(), false).as_str());
               member_code = Option(String).Some(o);
               break;
             });
@@ -344,12 +345,10 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     return(codegen_fatal_expr(String.from("await argument must be a Future type")));
   });
   future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(t) => t, .None => return(codegen_fatal_expr(String.from("could not extract Future trait from type"))));
-  // Whether the future's row is exactly `Io` (the stack cell below).
-  row_is_io := match(
-    &future_trait_type,
-    Rc(.FutureTraitT({ effect_types : ets })) => ((ets.len() == usize(1)) && match(ets.get(usize(0)), .Some(e0) => is_prelude_io_struct(&e0), .None => false)),
-    _ => false
-  );
+  // Whether the future's row is `Io` (the stack cell below): a `Future(T)`
+  // names no bundle and means the row `Io` (the E-6 ruling), a `Future(T, Io)`
+  // names it.
+  row_is_io := frame_row_is_io(&future_trait_type);
   // Inside a state machine the task suspends right here, wherever the await
   // sits (the single-pass lowering).
   if(context.sm_inline_lowering.is_some(), {

@@ -34,7 +34,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { exit } :: import("std/process");
 { stdout, fflush } :: import("std/libc/stdio");
 env_mod :: import("std/env");
@@ -56,7 +56,7 @@ sleep_mod :: import("std/sys/timer");
 /// deleted / transient editor rename). One string keeps the sweep's compare
 /// and store to a single map.
 _stat_key :: (fn(p : &String, io : Io) -> Option(String))({
-  md := match(io.await(metadata(Path.new(p.clone()), io), io), .Ok(v) => v, .Err(_e) => return(Option(String).None));
+  md := match(io.await(metadata(Path.new(p.clone()), io)), .Ok(v) => v, .Err(_e) => return(Option(String).None));
   Option(String).Some(`${md.modified_time().to_string()}:${md.len().to_string()}`)
 });
 /// One incremental round: invalidate every changed path (B1+B2), then
@@ -67,9 +67,8 @@ watch_round :: (
     changed : &ArrayList(String),
     files : &ArrayList(String),
     std_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> usize
+    io : Io
+  ) -> Result(usize, AnyError)
 )({
   round_t0 := Instant.now();
   removed := HashSet(String).new();
@@ -86,7 +85,7 @@ watch_round :: (
         // same helper the cache-hit guard uses, then strip the scheme —
         // `mm_invalidate_document` re-prefixes it.
         p_key := mm_resolve_entry_abs(p.clone(), std_path.clone());
-        p_abs := p_key.replace(String.from("file://"), String.new());
+        p_abs := p_key.replace(String.from("file://"), "");
         // Phase 3 (§6): a parse-only diff first. When every definition and
         // the ordered-statement sequence hash the same (a comment-only or
         // whitespace-only edit), NOTHING needs invalidating at any
@@ -124,7 +123,7 @@ watch_round :: (
                   match(
                     pl.fallback_modules.get_cloned(fi0),
                     .Some(mk) => {
-                      m_fs := mk.replace(String.from("file://"), String.new());
+                      m_fs := mk.replace(String.from("file://"), "");
                       if(m_fs.len() > usize(0), {
                         (di : usize) = usize(0);
                         dropped_by_m := mm_invalidate_document(m_fs.clone());
@@ -168,7 +167,7 @@ watch_round :: (
                   match(
                     outcome.fallback_modules.get_cloned(fi1),
                     .Some(mk) => {
-                      m_fs := mk.replace(String.from("file://"), String.new());
+                      m_fs := mk.replace(String.from("file://"), "");
                       if(m_fs.len() > usize(0), {
                         (di : usize) = usize(0);
                         dropped_by_m := mm_invalidate_document(m_fs.clone());
@@ -247,7 +246,7 @@ watch_round :: (
         key := mm_resolve_entry_abs(fp.clone(), std_path.clone());
         if(removed.contains(&key), {
           rechecked = (rechecked + usize(1));
-          ok := mm_load_file(fp.clone(), std_path.clone(), true, io, exn).ok;
+          ok := try(mm_load_file(fp.clone(), std_path.clone(), true, io)).ok;
           cond(
             ok => println(`watch: ${fp} — OK`),
             true => {
@@ -278,7 +277,7 @@ watch_round :: (
   // Surface this round's warnings with the round's report; the stash is
   // taken, so the next round collects fresh (a fixed file stops warning).
   flush_user_warnings(std_path.clone(), get_global_cache_dir());
-  failed
+  .Ok(failed)
 });
 /// Read changed paths from stdin (one per line, until EOF), run ONE round,
 /// exit with the round's failure count. The harness-facing `--watch-once`.
@@ -286,9 +285,8 @@ run_watch_once :: (
   fn(
     files : &ArrayList(String),
     std_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   changed := ArrayList(String).new();
   rd := BufReader(Stdin).new(stdin());
@@ -297,7 +295,7 @@ run_watch_once :: (
     // A read error propagates rather than silently ending the list of
     // changed files.
     match(
-      match(io.await(rd.read_line(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))),
+      try(io.await(rd.read_line(io))),
       .Some(line) => {
         t := line.trim();
         if(t.len() > usize(0), {
@@ -309,8 +307,9 @@ run_watch_once :: (
       }
     );
   });
-  failed := watch_round(&changed, files, std_path, io, exn);
+  failed := try(watch_round(&changed, files, std_path, io));
   exit(failed);
+  .Ok(())
 });
 /// Fill `stats` with the current `"${mtime}:${size}"` per path.
 watch_snapshot :: (
@@ -345,7 +344,7 @@ wait_for_change :: (
   ) -> ArrayList(String)
 )({
   while(true, {
-    _t := io.await(sleep_mod.sleep(poll_ms, io), io);
+    _t := io.await(sleep_mod.sleep(poll_ms, io));
     changed := ArrayList(String).new();
     (wi : usize) = usize(0);
     while(wi < files.len(), {
@@ -373,7 +372,7 @@ wait_for_change :: (
     });
     if(changed.len() > usize(0), {
       // Debounce: editors write-then-rename; give the burst a beat to finish.
-      _d := io.await(sleep_mod.sleep(u64(50), io), io);
+      _d := io.await(sleep_mod.sleep(u64(50), io));
       return(changed);
     });
   });
@@ -385,9 +384,8 @@ run_check_watch :: (
     files : &ArrayList(String),
     std_path : &String,
     poll_ms : u64,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   stats := HashMap(String, String).new();
   watch_snapshot(files, &mut stats, io);
@@ -415,9 +413,10 @@ run_check_watch :: (
       println(String.from("watch: a std/prelude file changed — restart the watch (the cached prelude env cannot be invalidated in-process)"));
       exit(usize(2));
     });
-    _r := watch_round(&changed, files, std_path, io, exn);
+    _r := try(watch_round(&changed, files, std_path, io));
     ()
   });
+  .Ok(())
 });
 /// `yo build --watch`'s round preparation: drop every changed file's module
 /// and its reverse import closure (B1 + B2) from the warm module cache, so the
@@ -436,7 +435,7 @@ invalidate_changed_files :: (fn(changed : &ArrayList(String), std_path : &String
         // Same canonicalization as watch_round: the cache keys absolute
         // `file://` paths, and `mm_invalidate_document` re-prefixes it.
         p_key := mm_resolve_entry_abs(p.clone(), std_path.clone());
-        dropped := mm_invalidate_document(p_key.replace(String.from("file://"), String.new()));
+        dropped := mm_invalidate_document(p_key.replace(String.from("file://"), ""));
         total = (total + dropped.len());
       },
       .None => ()

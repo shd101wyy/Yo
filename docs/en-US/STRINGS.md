@@ -215,6 +215,11 @@ Nothing converts a `&String` to a `&str` at a parameter: `takes(&s)` where
 `takes` wants a `&str` is E0601, and its repair writes `takes(s.as_str())`
 (`yo fix` applies it; a `&String` value `r` becomes `r.as_str()` the same way).
 
+std's own text parameters are `&str`: `push_str`, `concat`, `insert_str`,
+`replace`'s new value, the separator of `join`, `StringBuilder.write_str` and
+`write_line`, and `std/fmt`'s padding. A literal fits as it is
+(`items.join(", ")`) and a `String` lends its text (`s.push_str(t.as_str())`).
+
 The view borrows the string. While it is live the string is frozen: a write
 such as `push_str`, a move or a `drop` is E0911. A function returns it as a
 `&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a
@@ -290,7 +295,7 @@ export(main);
 
 ## Copies, clones and the byte list
 
-Every mutator (`push_str`, `push_string`, `push_byte`, `push`,
+Every mutator (`push_str`, `push_byte`, `push`,
 `reserve`, `clear`, `truncate`, `insert_str`, `insert`, `remove`, `pop`)
 takes `self : &mut Self` and writes in place. A `String` owns its bytes: it is
 a value (`newtype(_bytes : ArrayList(u8))`), never shared. `t := s` MOVES the
@@ -386,7 +391,7 @@ s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ## String (Growable UTF-8 String)
 
 Heap-allocated, growable UTF-8 string — the same shape as Rust's `String`. It is
-NOT immutable: `push_str`, `push_string`, `push_byte`, `push`, `reserve`,
+NOT immutable: `push_str`, `push_byte`, `push`, `reserve`,
 `clear`, `truncate`, `insert_str`, `insert`, `remove` and `pop` take
 `self : &mut Self` and mutate in place. Operators like `+` still produce a new string.
 

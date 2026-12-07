@@ -8,23 +8,23 @@
 //! json :: import("std/encoding/json");
 //! { JsonValue } :: import("std/encoding/json");
 //!
-//! match(json.parse(`{"x": 1}`), .Ok(v) => println(json.stringify(&v)), .Err(_) => println("not JSON"));
+//! match(json.parse("{\"x\": 1}"), .Ok(v) => println(json.stringify(&v)), .Err(_) => println("not JSON"));
 //! ```
 //!
 //! ## Which parse to call
 //!
-//! Three entry points, differing only in what they take: `json.parse(str)`
-//! for a literal, `json.parse_string(String)` for runtime text, and
-//! `json.parse_bytes(ArrayList(u8))` for a network body. All three funnel into
-//! one parser over BYTES and all three return `Result(JsonValue, JsonError)`;
-//! `try(json.parse_string(&body))` passes a failure on.
+//! Two entry points, differing only in what they take: `json.parse(&str)`
+//! for text (a literal, or a runtime `String` through `as_str()`), and
+//! `json.parse_bytes(ArrayList(u8))` for a network body. Both funnel into one
+//! parser over BYTES and both return `Result(JsonValue, JsonError)`;
+//! `try(json.parse(body.as_str()))` passes a failure on.
 //!
 //! Parsing rejects trailing content: `[1,2][3,4]` is an error, not `[1,2]`.
 //!
 //! ## Stability
 //!
 //! unstable — the open question is how strict the string scanner should be.
-//! `parse_string`
+//! The scanner
 //! accepts a raw control byte (U+0000-U+001F) where RFC 8259 §7 requires it
 //! escaped, and copies non-escape bytes through without UTF-8 validation, so
 //! invalid UTF-8 in the input reaches the resulting `String`. `serde_json`
@@ -36,7 +36,6 @@
 //! `as_*` accessors, `pointer`, `insert`/`remove`/`object`, and the
 //! `ToJson`/`FromJson` traits are covered by tests.
 pragma(Pragma.AllowUnsafe);
-pragma(Pragma.AllowMacroDef);
 { String } :: import("../string");
 { ArrayList } :: import("../collections/array-list");
 { HashMap } :: import("../collections/hash-map");
@@ -128,7 +127,7 @@ JsonKV :: struct(
 impl(
   JsonValue,
   /// Get a field from an Object value by key. Returns `.None` if not an Object or key is missing.
-  get : (fn(self : &Self, key : &String) -> Option(JsonValue))(
+  get : (fn(self : &Self, key : &str) -> Option(JsonValue))(
     match(
       self,
       .Object(keys, values) => {
@@ -214,7 +213,7 @@ _json_pointer_at :: (fn(v : &JsonValue, tokens : &ArrayList(String), ti : usize)
   if(ti >= tokens.len(), {
     return(Option(JsonValue).Some(v.clone()));
   });
-  token := tokens(ti).replace(`~1`, `/`).replace(`~0`, `~`);
+  token := tokens(ti).replace(`~1`, "/").replace(`~0`, "~");
   match(
     v,
     .Object(keys, values) => {
@@ -227,7 +226,7 @@ _json_pointer_at :: (fn(v : &JsonValue, tokens : &ArrayList(String), ti : usize)
       Option(JsonValue).None
     },
     .Array(items) => cond(
-      _is_rfc6901_index(&token) => match(
+      _is_rfc6901_index(token.as_str()) => match(
         token.parse(usize),
         .Ok(idx) => cond(
           (idx < items.len()) => _json_pointer_at(&items(idx), tokens, ti + usize(1)),
@@ -240,19 +239,19 @@ _json_pointer_at :: (fn(v : &JsonValue, tokens : &ArrayList(String), ti : usize)
     _ => Option(JsonValue).None
   )
 });
-_is_rfc6901_index :: (fn(token : &String) -> bool)({
-  b := &token.*;
+_is_rfc6901_index :: (fn(token : &str) -> bool)({
+  b := token.as_bytes();
   if(b.len() == usize(0), {
     return(false);
   });
   mut(i) := usize(0);
   while(i < b.len(), i = (i + usize(1)), {
-    c := b.byte_at(i);
+    c := b(i);
     if((c < u8(48)) || (c > u8(57)), {
       return(false);
     });
   });
-  (b.len() == usize(1)) || (b.byte_at(usize(0)) != u8(48))
+  (b.len() == usize(1)) || (b(usize(0)) != u8(48))
 });
 /// Variant predicates and the numeric / mutating batteries
 /// (`serde_json::Value`'s `is_*`, `as_i64`/`as_u64`, `Map::insert`/`remove`,
@@ -372,7 +371,7 @@ impl(
   /// `serde_json`'s `Map::remove`. The remaining keys keep their order.
   ///
   /// Panics when `self` is not an object.
-  remove : (fn(self : &mut Self, key : &String) -> Option(JsonValue))(
+  remove : (fn(self : &mut Self, key : &str) -> Option(JsonValue))(
     match(
       self,
       .Object(keys, values) => {
@@ -408,7 +407,7 @@ impl(
   /// `~1` decoding to `/` and `~0` to `~`. An array index must be `0` or a
   /// digit string with no leading zero, as the RFC requires — `"01"` is not a
   /// valid index and resolves to `.None`, not to element 1.
-  pointer : (fn(self : &Self, path : &String) -> Option(JsonValue))({
+  pointer : (fn(self : &Self, path : &str) -> Option(JsonValue))({
     if(path.is_empty(), {
       return(Option(JsonValue).Some(self.clone()));
     });
@@ -1172,32 +1171,21 @@ parse_bytes :: (fn(bytes : &ArrayList(u8)) -> Result(JsonValue, JsonError))({
     .Err(e) => .Err(e)
   )
 });
-/// Parse a `&str` of JSON into a `JsonValue` tree.
-parse :: (fn(s : &str) -> Result(JsonValue, JsonError))({
-  mut(bytes) := ArrayList(u8).new();
-  n := s.len();
-  (mut(i) : usize) = usize(0);
-  while(i < n, {
-    bytes.push(s.as_bytes()(i));
-    i = (i + usize(1));
-  });
-  parse_bytes(&bytes)
-});
-/// Parse a runtime `String` of JSON into a `JsonValue` tree (runtime input —
-/// an HTTP body, an LSP frame — arrives as `String`).
-parse_string :: (fn(s : &String) -> Result(JsonValue, JsonError))(
-  parse_bytes(s.to_bytes())
+/// Parse a `&str` of JSON into a `JsonValue` tree — a literal, or a runtime
+/// `String` (an HTTP body, an LSP frame) through `as_str()`.
+parse :: (fn(s : &str) -> Result(JsonValue, JsonError))(
+  parse_bytes(&String.from(s).into_bytes())
 );
-export(parse, parse_bytes, parse_string);
+export(parse, parse_bytes);
 // ============================================================================
 // Serialisation
 // ============================================================================
-_write_str_escaped :: (fn(s : &String, out : &mut ArrayList(u8)) -> unit)({
+_write_str_escaped :: (fn(s : &str, out : &mut ArrayList(u8)) -> unit)({
   out.push(u8(34)); // '"'
-  bytes := &s.*;
+  bytes := s.as_bytes();
   mut(i) := usize(0);
   while(i < bytes.len(), i = (i + usize(1)), {
-    b := bytes.byte_at(i);
+    b := bytes(i);
     cond(
       (b == u8(34)) => {
         out.push(u8(92));
@@ -1294,7 +1282,7 @@ _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
       });
     },
     .Str(s) => {
-      _write_str_escaped(&s.*, out);
+      _write_str_escaped(s.as_str(), out);
     },
     .Array(items) => {
       out.push(u8(91)); // '['
@@ -1320,7 +1308,7 @@ _stringify_into :: (fn(value : &JsonValue, out : &mut ArrayList(u8)) -> unit)({
           },
           true => ()
         );
-        _write_str_escaped(&keys(i), out);
+        _write_str_escaped(keys(i).as_str(), out);
         out.push(u8(58)); // ':'
         recur(&values(i), out);
       });
@@ -1393,7 +1381,7 @@ _stringify_pretty_into :: (
             );
             out.push(u8(10)); // '\n'
             _write_spaces(indent * (depth + usize(1)), out);
-            _write_str_escaped(&keys(i), out);
+            _write_str_escaped(keys(i).as_str(), out);
             out.push(u8(58)); // ':'
             out.push(u8(32)); // ' '
             recur(&values(i), indent, depth + usize(1), out);
@@ -1864,8 +1852,8 @@ encode :: (fn(generic(T : Type), v : &T, where(T <: ToJson)) -> String)(
 );
 /// Parse JSON text and decode it into `T`:
 /// `json.decode(Point, s)` → `Result(Point, JsonError)`.
-decode :: (fn(comptime(T) : Type, s : &String, where(T <: FromJson)) -> Result(T, JsonError))(
-  match(parse_string(s), .Ok(v) => T.from_json(&v), .Err(e) => .Err(e))
+decode :: (fn(comptime(T) : Type, s : &str, where(T <: FromJson)) -> Result(T, JsonError))(
+  match(parse(s), .Ok(v) => T.from_json(&v), .Err(e) => .Err(e))
 );
 export(ToJson, FromJson, encode, decode);
 // ============================================================================
@@ -1921,7 +1909,7 @@ __derive_from_json :: (
       // an `Option(T)` / `ArrayList(T)` / any generic field could not derive
       // FromJson at all. Indexing needs no name and no import at the use site.
       ftype :: ("(Type.get_struct_fields(Self).get(" + fi.to_comptime_string() + ").field_type <: FromJson)");
-      acc + ("__djf_" + fname + " := match(v.get(String.from(\"" + fname + "\")), .Some(__djf_j) => match(" + ftype + ".from_json(&__djf_j), .Ok(__djf_ok) => __djf_ok, .Err(__djf_e) => { return(.Err(__djf_e)); }), .None => { return(.Err(JsonError.Other(String.from(\"missing field " + fname + " in " + type_name + "\")))); }); ")
+      acc + ("__djf_" + fname + " := match(v.get(\"" + fname + "\"), .Some(__djf_j) => match(" + ftype + ".from_json(&__djf_j), .Ok(__djf_ok) => __djf_ok, .Err(__djf_e) => { return(.Err(__djf_e)); }), .None => { return(.Err(JsonError.Other(String.from(\"missing field " + fname + " in " + type_name + "\")))); }); ")
     })
   );
   ctor_args :: __yo_comptime_fold_range(

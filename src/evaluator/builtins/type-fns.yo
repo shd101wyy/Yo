@@ -625,8 +625,8 @@ evaluate_yo_type_impls :: (
 // ---------------------------------------------------------------------------
 /// Unwind a string for safe embedding inside a Yo double-quoted string literal.
 _ti_escape_str :: (fn(s : &String) -> String)({
-  s2 := s.replace(String.from("\\"), String.from("\\\\"));
-  s2.replace(String.from("\""), String.from("\\\""))
+  s2 := s.replace(String.from("\\"), "\\\\");
+  s2.replace(String.from("\""), "\\\"")
 });
 /// Format the Yo source for a `TypeFieldInfo("label", ty_var)` call:
 ///   `TypeFieldInfo("<escaped_label>", <ty_var_name>)`
@@ -866,7 +866,7 @@ _ti_bind_trait_info_list :: (
     tt := match(trait_types.get_cloned(i), .Some(t) => t, .None => t_unit());
     tt_name := _ti_bind_type(env_ptr, &tt, ctx);
     code := String.from("TraitInfo(");
-    code.push_string(&tt_name);
+    code.push_str(tt_name.as_str());
     code.push_str(")");
     match(
       _ti_eval_code(env_ptr, &code, ctx, exn),
@@ -879,7 +879,7 @@ _ti_bind_trait_info_list :: (
   });
   {
     pfx := String.from("trl_");
-    pfx.push_string(prefix);
+    pfx.push_str(prefix.as_str());
     _ti_bind_comptime_list(env_ptr, &values, String.from("TraitInfo"), &pfx, ctx, exn)
   }
 });
@@ -897,9 +897,9 @@ _ti_build_param_info :: (
 )({
   ty_name := _ti_bind_type(env_ptr, ty, ctx);
   code := String.from("ParamInfo(\"");
-  code.push_string(_ti_escape_str(label));
+  code.push_str(_ti_escape_str(label).as_str());
   code.push_str("\", ");
-  code.push_string(&ty_name);
+  code.push_str(ty_name.as_str());
   code.push_str(", ");
   code.push_str(cond(is_comptime => "true", true => "false"));
   code.push_str(", false, ");
@@ -961,9 +961,9 @@ _ti_bind_function_info :: (
       fty := match(forall_types.get_cloned(i), .Some(t) => t, .None => t_unit());
       fn_ty_name := _ti_bind_type(env_ptr, &fty, ctx);
       code := String.from("ForallParamInfo(\"");
-      code.push_string(_ti_escape_str(&lbl));
+      code.push_str(_ti_escape_str(&lbl).as_str());
       code.push_str("\", ");
-      code.push_string(&fn_ty_name);
+      code.push_str(fn_ty_name.as_str());
       code.push_str(")");
       match(
         _ti_eval_code(env_ptr, &code, ctx, exn),
@@ -985,9 +985,9 @@ _ti_bind_function_info :: (
       ity := match(implicit_types.get_cloned(i), .Some(t) => t, .None => t_unit());
       it_name := _ti_bind_type(env_ptr, &ity, ctx);
       code := String.from("ImplicitParamInfo(\"");
-      code.push_string(_ti_escape_str(&lbl));
+      code.push_str(_ti_escape_str(&lbl).as_str());
       code.push_str("\", ");
-      code.push_string(&it_name);
+      code.push_str(it_name.as_str());
       code.push_str(")");
       match(
         _ti_eval_code(env_ptr, &code, ctx, exn),
@@ -1001,13 +1001,13 @@ _ti_bind_function_info :: (
   };
   implicits_name := _ti_bind_comptime_list(env_ptr, &implicit_vals, String.from("ImplicitParamInfo"), String.from("ipl"), ctx, exn);
   fni_code := String.from("FunctionInfo(");
-  fni_code.push_string(&params_name);
+  fni_code.push_str(params_name.as_str());
   fni_code.push_str(", ");
-  fni_code.push_string(&ret_name);
+  fni_code.push_str(ret_name.as_str());
   fni_code.push_str(", ");
-  fni_code.push_string(&foralls_name);
+  fni_code.push_str(foralls_name.as_str());
   fni_code.push_str(", ");
-  fni_code.push_string(&implicits_name);
+  fni_code.push_str(implicits_name.as_str());
   fni_code.push_str(", false)");
   fni_name := stable_module_id(String.from("__ti_fni_"), &env_ptr.module_path().*);
   // Bind with the DECLARED `FunctionInfo` type, not a reconstruction from the
@@ -1070,9 +1070,9 @@ _ti_bind_trait_field_info_list :: (
       });
     };
     code := String.from("TraitFieldInfo(\"");
-    code.push_string(_ti_escape_str(&lbl));
+    code.push_str(_ti_escape_str(&lbl).as_str());
     code.push_str("\", ");
-    code.push_string(&ft_name);
+    code.push_str(ft_name.as_str());
     code.push_str(", ");
     code.push_str(cond(is_assoc => "true", true => "false"));
     code.push_str(")");
@@ -1258,13 +1258,13 @@ evaluate_yo_type_get_info :: (
       );
       {
         sc := String.from("TypeInfo.SomeType(\"");
-        sc.push_string(_ti_escape_str(&st_name.*));
+        sc.push_str(_ti_escape_str(&st_name.*).as_str());
         sc.push_str("\", ");
-        sc.push_string(&req_name);
+        sc.push_str(req_name.as_str());
         sc.push_str(", ");
-        sc.push_string(&neg_name);
+        sc.push_str(neg_name.as_str());
         sc.push_str(", ");
-        sc.push_string(&res_name);
+        sc.push_str(res_name.as_str());
         sc.push_str(")");
         sc
       }
@@ -1275,9 +1275,9 @@ evaluate_yo_type_get_info :: (
       neg_name := _ti_bind_trait_info_list(&local_env, &dt_neg.*.*.items, String.from("neg"), ctx, exn);
       {
         dc := String.from("TypeInfo.Dyn(");
-        dc.push_string(&req_name);
+        dc.push_str(req_name.as_str());
         dc.push_str(", ");
-        dc.push_string(&neg_name);
+        dc.push_str(neg_name.as_str());
         dc.push_str(")");
         dc
       }
@@ -1291,7 +1291,7 @@ evaluate_yo_type_get_info :: (
       fl_name := _ti_bind_trait_field_info_list(&local_env, &tt_flabels, &tt_ftypes, &tt_assoc_names, ctx, exn);
       {
         tc := String.from("TypeInfo.Trait(");
-        tc.push_string(&fl_name);
+        tc.push_str(fl_name.as_str());
         tc.push_str(", TraitKind.Normal)");
         tc
       }
@@ -1315,9 +1315,9 @@ evaluate_yo_type_get_info :: (
       empty_fields := _ti_bind_comptime_list(&local_env, ArrayList(EvalValue).new(), String.from("TraitFieldInfo"), String.from("tfl"), ctx, exn);
       {
         fc := String.from("TypeInfo.Trait(");
-        fc.push_string(&empty_fields);
+        fc.push_str(empty_fields.as_str());
         fc.push_str(", TraitKind.Fn(");
-        fc.push_string(&fni_name);
+        fc.push_str(fni_name.as_str());
         fc.push_str("))");
         fc
       }
@@ -1328,11 +1328,11 @@ evaluate_yo_type_get_info :: (
       empty_fields := _ti_bind_comptime_list(&local_env, ArrayList(EvalValue).new(), String.from("TraitFieldInfo"), String.from("tfl"), ctx, exn);
       {
         uc := String.from("TypeInfo.Trait(");
-        uc.push_string(&empty_fields);
+        uc.push_str(empty_fields.as_str());
         uc.push_str(", TraitKind.Future(");
-        uc.push_string(&out_name);
+        uc.push_str(out_name.as_str());
         uc.push_str(", ");
-        uc.push_string(&eff_name);
+        uc.push_str(eff_name.as_str());
         uc.push_str("))");
         uc
       }
@@ -1356,7 +1356,7 @@ evaluate_yo_type_get_info :: (
       );
       {
         nc := String.from("TypeInfo.Function(");
-        nc.push_string(&fni_name);
+        nc.push_str(fni_name.as_str());
         nc.push_str(")");
         nc
       }

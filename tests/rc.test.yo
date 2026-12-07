@@ -402,7 +402,7 @@ test("Test early return of reassigned RC variable does not leak", {
       match(
         parts.get(i),
         .Some(s) => {
-          result = result.concat(String.from(s));
+          result = result.concat(s);
           i = (i + usize(1));
         },
         .None => {
@@ -1589,9 +1589,9 @@ test("a borrowed value is changed through an owned copy", {
 _CowLike :: struct(b : Rc(i32), n : i32);
 // Decision 17: a value holding an `Rc` is copied explicitly, by its `Clone`.
 derive(_CowLike, Clone);
-_cow_task :: (fn(w : &_CowLike, io : Io) -> Impl(Future(usize, Io)))(
+_cow_task :: (fn(w : &_CowLike, io : Io) -> Impl(Future(usize)))(
   io.async({ w : w.clone() }(io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     Rc.strong_count(&w.b)
   })
 );
@@ -1617,7 +1617,7 @@ test("Rc.strong_count: copies of a value holding a handle are counted in every p
   assert(f() >= usize(4), "a closure capture counts");
   task := _cow_task(&w, io);
   assert(Rc.strong_count(&w.b) >= usize(5), "an async task slot counts");
-  assert(io.await(task, io) >= usize(5), "and the task sees a shared count");
+  assert(io.await(task) >= usize(5), "and the task sees a shared count");
   assert((w3.n == i32(1)) && (h.len() == usize(1)), "all copies stay live to here");
 });
 // A borrowed value passed to an `own` parameter — a field place, or a borrowed
@@ -2738,9 +2738,9 @@ _cond_ct_nested_in_runtime :: (fn(k : bool, q : &_CondCtBox) -> _CondCtBox)(
 _cond_ct_if :: (fn(q : &_CondCtBox) -> _CondCtBox)(if(true, Rc.clone(q), Rc.clone(q)));
 _cond_ct_field :: (fn(h : &_CondCtHolder) -> _CondCtBox)(cond(true => Rc.clone(h.r)));
 _cond_ct_take :: (fn(b : _CondCtBox) -> i32)(b.*.n);
-_cond_ct_async :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox, Io)))(
+_cond_ct_async :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox)))(
   io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     cond(
       false => Rc.clone(q),
       true => Rc.clone(q)
@@ -2762,7 +2762,7 @@ test("a compile-time-collapsed cond dups through nesting, if, fields, arguments 
     assert(Rc.strong_count(&r) == usize(6), "a borrowed struct's field");
     t := _cond_ct_take(cond(true => Rc.clone(r)));
     assert(Rc.strong_count(&r) == usize(6), "a call argument: the callee released its own count");
-    e := io.await(_cond_ct_async(Rc.clone(r), io), io);
+    e := io.await(_cond_ct_async(Rc.clone(r), io));
     assert(Rc.strong_count(&r) == usize(7), "an async body after an await");
     assert((a.*.n + b.*.n + (c.*.n + d.*.n) + (e.*.n + t)) == i32(12), "every copy reads the shared object");
   };
@@ -2810,10 +2810,10 @@ test("a compile-time-collapsed cond's return arm keeps the returned value alive"
 });
 // The same collapse in an `io.async` body after an await, where the body
 // owns a local that the return arm releases.
-_cond_ct_async_return :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox, Io)))(
+_cond_ct_async_return :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox)))(
   io.async((io : Io) => {
     x := Rc.new(_CondBoxInner(n : i32(100)));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     cond(true => return(Rc.clone(q)));
     x
   })
@@ -2821,7 +2821,7 @@ _cond_ct_async_return :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_Cond
 test("a compile-time-collapsed cond's return arm in an async body releases the body's locals", {
   r := Rc.new(_CondBoxInner(n : i32(4)));
   {
-    a := io.await(_cond_ct_async_return(Rc.clone(r), io), io);
+    a := io.await(_cond_ct_async_return(Rc.clone(r), io));
     assert(Rc.strong_count(&r) == usize(2), "an async body's return arm after an await");
     assert(a.*.n == i32(4), "the returned handle reads its object");
   };
@@ -2859,27 +2859,27 @@ test("a compile-time-collapsed cond's break and continue arms after a collapsed 
 });
 // A wrapper awaited twice by one task is fused at both await sites: its body,
 // with the collapsed conds, is emitted twice in sibling C blocks.
-_cond_ct_fused :: (fn(q : &_CondCtBox, io : Io) -> Impl(Future(i32, Io)))({
+_cond_ct_fused :: (fn(q : &_CondCtBox, io : Io) -> Impl(Future(i32)))({
   x := cond(
     false => Rc.clone(q),
     true => Rc.clone(q)
   );
   y := cond(true => Rc.clone(q));
   io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     x.*.n + y.*.n
   })
 });
-_cond_ct_fused_twice :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(i32, Io)))(
+_cond_ct_fused_twice :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    a := io.await(_cond_ct_fused(&q, io), io);
-    b := io.await(_cond_ct_fused(&q, io), io);
+    a := io.await(_cond_ct_fused(&q, io));
+    b := io.await(_cond_ct_fused(&q, io));
     a + b
   })
 );
 test("a compile-time-collapsed cond in a wrapper awaited twice by one task", {
   r := Rc.new(_CondBoxInner(n : i32(5)));
-  assert(io.await(_cond_ct_fused_twice(Rc.clone(r), io), io) == i32(20), "each await reads the handle twice");
+  assert(io.await(_cond_ct_fused_twice(Rc.clone(r), io)) == i32(20), "each await reads the handle twice");
   assert(Rc.strong_count(&r) == usize(1), "every collapsed copy released its count");
 });
 // A `&Self` receiver reached through an `Rc`/`Arc` payload, with a closure
@@ -3010,13 +3010,13 @@ _rcv_exit_unwind :: (fn(hs : &ArrayList(Rc(_RcvCell)), k : i32) -> i32)({
   );
   hs(usize(0)).*.peek_k(_rcv_pick(k, raise), () => ())
 });
-_rcv_exit_task :: (fn(o : Option(i32), io : Io) -> Impl(Future(i32, Io)))(
+_rcv_exit_task :: (fn(o : Option(i32), io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     mut(hs) := ArrayList(Rc(_RcvCell)).new();
     hs.push(Rc.new(_RcvCell(n : i32(1))));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     r := hs(usize(0)).*.peek_k(match(o, .Some(v) => v, .None => return(i32(5))), () => ());
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     r
   })
 );
@@ -3036,7 +3036,7 @@ test("an exit from a later argument of a call on a receiver reached through an R
   assert(_rcv_exit_return_field(&fs, .None) == i32(-1), "return, Rc field of an element");
   fs.clear();
   assert(_rcv_drops == i32(2), "the field's payload was destroyed once");
-  assert(io.await(_rcv_exit_task(.None, io), io) == i32(5), "a task's return from a later argument");
+  assert(io.await(_rcv_exit_task(.None, io)) == i32(5), "a task's return from a later argument");
   assert(_rcv_drops == i32(3), "the task's payload was destroyed once");
 });
 

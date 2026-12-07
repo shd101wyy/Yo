@@ -59,11 +59,11 @@ test("base64.encode_url no padding", {
 });
 // ===== Decoding Tests =====
 test("base64.decode empty string", {
-  bytes := base64.decode(String.from("")).unwrap();
+  bytes := base64.decode("").unwrap();
   assert(bytes.len() == usize(0), "empty string should decode to 0 bytes");
 });
 test("base64.decode Hello", {
-  bytes := base64.decode(String.from("SGVsbG8=")).unwrap();
+  bytes := base64.decode("SGVsbG8=").unwrap();
   assert(bytes.len() == usize(5), "SGVsbG8= should decode to 5 bytes");
   assert(bytes(usize(0)) == u8(72), "byte 0 = H");
   assert(bytes(usize(1)) == u8(101), "byte 1 = e");
@@ -72,14 +72,14 @@ test("base64.decode Hello", {
   assert(bytes(usize(4)) == u8(111), "byte 4 = o");
 });
 test("base64.decode no padding", {
-  bytes := base64.decode(String.from("TWFu")).unwrap();
+  bytes := base64.decode("TWFu").unwrap();
   assert(bytes.len() == usize(3), "TWFu should decode to 3 bytes");
   assert(bytes(usize(0)) == u8(77), "byte 0 = M");
   assert(bytes(usize(1)) == u8(97), "byte 1 = a");
   assert(bytes(usize(2)) == u8(110), "byte 2 = n");
 });
 test("base64.decode invalid character error", {
-  assert(base64.decode(String.from("!!!!")).is_err(), "invalid chars are an error");
+  assert(base64.decode("!!!!").is_err(), "invalid chars are an error");
 });
 // ===== Roundtrip Tests =====
 test("base64 roundtrip", {
@@ -90,7 +90,7 @@ test("base64 roundtrip", {
   });
   data.push(u8(255));
   encoded := base64.encode(&data);
-  decoded := base64.decode(&encoded).unwrap();
+  decoded := base64.decode(encoded.as_str()).unwrap();
   assert(decoded.len() == usize(256), "roundtrip should preserve length");
   mut(j) := usize(0);
   while(j < usize(256), j = (j + usize(1)), {
@@ -103,7 +103,7 @@ test("base64 url roundtrip", {
   data.push(u8(0xFF));
   data.push(u8(0xFE));
   encoded := base64.encode_url(&data);
-  decoded := base64.decode_url(&encoded).unwrap();
+  decoded := base64.decode_url(encoded.as_str()).unwrap();
   assert(decoded.len() == usize(3), "url roundtrip should preserve length");
   assert(decoded(usize(0)) == u8(0xFB), "url roundtrip byte 0");
   assert(decoded(usize(1)) == u8(0xFF), "url roundtrip byte 1");
@@ -123,14 +123,14 @@ test("encode a String's bytes", {
   assert(base64.encode(String.from("Hello, World!").to_bytes()) == "SGVsbG8sIFdvcmxkIQ==", "Hello, World!");
 });
 test("decode to a String through from_utf8", {
-  s := String.from_utf8(base64.decode(String.from("SGVsbG8sIFdvcmxkIQ==")).unwrap());
+  s := String.from_utf8(base64.decode("SGVsbG8sIFdvcmxkIQ==").unwrap());
   assert(match(s, .Ok(v) => (v == "Hello, World!"), .Err(_) => false), "Hello, World!");
   // "w6k=" is 0xC3 0xA9 — U+00E9, valid UTF-8.
-  m := String.from_utf8(base64.decode(String.from("w6k=")).unwrap());
+  m := String.from_utf8(base64.decode("w6k=").unwrap());
   assert(match(m, .Ok(v) => ((v.chars().count() == usize(1)) && (v.len() == usize(2))), .Err(_) => false), "one rune, two bytes");
   // "/w==" is the single byte 0xFF, never valid UTF-8: the byte decode is fine,
   // the String conversion is the honest error.
-  bad := String.from_utf8(base64.decode(String.from("/w==")).unwrap());
+  bad := String.from_utf8(base64.decode("/w==").unwrap());
   assert(match(bad, .Ok(_) => false, .Err(_) => true), "a non-UTF-8 payload is a StringError, not a broken String");
 });
 test("whitespace inside base64 text is rejected, like any other non-alphabet byte", {
@@ -143,7 +143,7 @@ test("whitespace inside base64 text is rejected, like any other non-alphabet byt
   // scan ever reaches the space.
   assert(
     match(
-      base64.decode(String.from("Zm9v YmFy")),
+      base64.decode("Zm9v YmFy"),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidLength({ len }) => (len == usize(9)), _ => false)
     ),
@@ -153,7 +153,7 @@ test("whitespace inside base64 text is rejected, like any other non-alphabet byt
   // space itself is reported.
   assert(
     match(
-      base64.decode(String.from("Zm9v YmFyIQ==")),
+      base64.decode("Zm9v YmFyIQ=="),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidChar({ ch }) => (ch == u8(32)), _ => false)
     ),
@@ -164,27 +164,27 @@ test("whitespace inside base64 text is rejected, like any other non-alphabet byt
 // issues/fixed/base64-decode-accepted-impossible-lengths-and-trailing-bits.md
 test("base64.decode rejects a length of 1 mod 4", {
   assert(
-    base64.decode(String.from("QUJDR")).is_err(),
+    base64.decode("QUJDR").is_err(),
     "a lone trailing sextet encodes nothing and is InvalidLength"
   );
 });
 test("base64.decode rejects non-zero trailing bits in a two-symbol group", {
   // "QR": Q=16, R=17 → the second symbol's low four bits are 0001, which no
   // byte can occupy. The canonical encoding of 0x41 is "QQ==".
-  assert(base64.decode(String.from("QR==")).is_err(), "must be InvalidLastSymbol");
+  assert(base64.decode("QR==").is_err(), "must be InvalidLastSymbol");
 });
 test("base64.decode rejects non-zero trailing bits in a three-symbol group", {
   // "QUJ": J=9 → low two bits 01. "AB" encodes canonically as "QUI=".
-  assert(base64.decode(String.from("QUJ=")).is_err(), "must be InvalidLastSymbol");
+  assert(base64.decode("QUJ=").is_err(), "must be InvalidLastSymbol");
 });
 test("base64.decode still accepts the canonical short groups, padded or not", {
-  a := base64.decode(String.from("QQ==")).unwrap();
+  a := base64.decode("QQ==").unwrap();
   assert((a.len() == usize(1)) && (a(usize(0)) == u8(65)), "QQ== is A");
-  b := base64.decode(String.from("QQ")).unwrap();
+  b := base64.decode("QQ").unwrap();
   assert((b.len() == usize(1)) && (b(usize(0)) == u8(65)), "QQ is A without padding");
-  c := base64.decode(String.from("QUI=")).unwrap();
+  c := base64.decode("QUI=").unwrap();
   assert((c.len() == usize(2)) && ((c(usize(0)) == u8(65)) && (c(usize(1)) == u8(66))), "QUI= is AB");
-  d := base64.decode(String.from("QUI")).unwrap();
+  d := base64.decode("QUI").unwrap();
   assert(d.len() == usize(2), "QUI is AB without padding");
 });
 // ===== Offsets =====
@@ -193,7 +193,7 @@ test("base64.decode reports WHERE the bad symbol was", {
   // index 4 of the input.
   assert(
     match(
-      base64.decode(String.from("Zm9v YmFyIQ==")),
+      base64.decode("Zm9v YmFyIQ=="),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidChar({ ch, pos }) => ((ch == u8(32)) && (pos == usize(4))), _ => false)
     ),
@@ -203,7 +203,7 @@ test("base64.decode reports WHERE the bad symbol was", {
   // index — each is decoded separately and passes its own position.
   assert(
     match(
-      base64.decode(String.from("Zm9vYm!yIQ==")),
+      base64.decode("Zm9vYm!yIQ=="),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidChar({ pos }) => (pos == usize(6)), _ => false)
     ),
@@ -214,7 +214,7 @@ test("base64.decode reports WHERE the bad symbol was", {
   // occupy, and R is at index 1.
   assert(
     match(
-      base64.decode(String.from("QR==")),
+      base64.decode("QR=="),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidLastSymbol({ ch, pos }) => ((ch == u8(82)) && (pos == usize(1))), _ => false)
     ),
@@ -223,7 +223,7 @@ test("base64.decode reports WHERE the bad symbol was", {
   // "QUJ=" strips to "QUJ": J's low two bits are 01, and J is at index 2.
   assert(
     match(
-      base64.decode(String.from("QUJ=")),
+      base64.decode("QUJ="),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidLastSymbol({ ch, pos }) => ((ch == u8(74)) && (pos == usize(2))), _ => false)
     ),
@@ -233,7 +233,7 @@ test("base64.decode reports WHERE the bad symbol was", {
   // variant still carries the length that was wrong.
   assert(
     match(
-      base64.decode(String.from("Zm9v YmFy")),
+      base64.decode("Zm9v YmFy"),
       .Ok(_) => false,
       .Err(e) => (
         e.pos().is_none() && match(e, .InvalidLength({ len }) => (len == usize(9)), _ => false)

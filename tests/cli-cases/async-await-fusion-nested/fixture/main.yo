@@ -1,81 +1,82 @@
-//! Nested fusion shapes: depth 2, a chain of five, a recursive pair.
-_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => n));
-_inner :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+//! Nested fusion shapes: depth 2, a chain of five, a recursive pair boxed at
+//! one edge (an unboxed cycle is E0936).
+_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((e : Io) => n));
+_inner :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_leaf(n, e), e);
+    r := e.await(_leaf(n, e));
     r + i32(1)
   })
 );
-_outer :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))({
+_outer :: (fn(n : i32, io : Io) -> Impl(Future(i32)))({
   m := (n * i32(2));
   io.async((e : Io) => {
-    r := e.await(_inner(m, e), e);
+    r := e.await(_inner(m, e));
     r + i32(1)
   })
 });
-_d2 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d2 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_inner(n, e), e);
+    r := e.await(_inner(n, e));
     r + i32(1)
   })
 );
-_d3 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d3 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d2(n, e), e);
+    r := e.await(_d2(n, e));
     r + i32(1)
   })
 );
-_d4 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d4 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d3(n, e), e);
+    r := e.await(_d3(n, e));
     r + i32(1)
   })
 );
-_d5 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d5 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d4(n, e), e);
+    r := e.await(_d4(n, e));
     r + i32(1)
   })
 );
-_ping :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_ping :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_pong(n, e), e);
+    r := e.await(_pong(n, e));
     r
   })
 );
-_pong :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_pong :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_ping(n, e), e);
+    r := e.await(BoxFuture.new(_ping(n, e)));
     r
   })
 );
 // The callers are tasks, where fusion happens: a blocking await in `main` is
 // not lowered.
-_caller2 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_caller2 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    v := e.await(_outer(n, e), e);
+    v := e.await(_outer(n, e));
     v
   })
 );
-_caller5 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_caller5 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    v := e.await(_d5(n, e), e);
+    v := e.await(_d5(n, e));
     v
   })
 );
-_maybe_ping :: (fn(go : bool, io : Io) -> Impl(Future(i32, Io)))(
+_maybe_ping :: (fn(go : bool, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     r := cond(
-      go => e.await(_ping(i32(1), e), e),
+      go => e.await(_ping(i32(1), e)),
       true => i32(0)
     );
     r
   })
 );
 main :: (fn(io : Io) -> unit)({
-  a := io.await(_caller2(i32(3), io), io);
-  b := io.await(_caller5(i32(10), io), io);
-  c := io.await(_maybe_ping(runtime(a > i32(1000)), io), io);
+  a := io.await(_caller2(i32(3), io));
+  b := io.await(_caller5(i32(10), io));
+  c := io.await(_maybe_ping(runtime(a > i32(1000)), io));
   _sum := (a + b + c);
 });
 export(main);

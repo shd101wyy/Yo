@@ -74,7 +74,8 @@ pragma(Pragma.AllowUnsafe);
   is_prelude_allocator_struct,
   is_prelude_io_struct,
   is_counted_handle_value_type,
-  is_fn_trait_type
+  is_fn_trait_type,
+  is_box_future_type
 }
 :: import("./guards.yo");
 { Token } :: import("../token.yo");
@@ -675,7 +676,7 @@ capture_borrow_place_string :: (fn(b : &CaptureBorrow) -> String)({
   (i : usize) = usize(0);
   while(i < b.path.len(), {
     out.push_str(".");
-    out.push_string(match(b.path.get_cloned(i), .Some(f) => f, .None => String.new()));
+    out.push_str(match(b.path.get_cloned(i), .Some(f) => f, .None => String.new()).as_str());
     i = (i + usize(1));
   });
   out
@@ -2736,6 +2737,9 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
     },
     // Direct RC type
     is_rc_type(&ty) => true,
+    // `BoxFuture(T)` owns its task block, released when the box drops
+    // (plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+    is_box_future_type(&ty) => true,
     // A move-only value (§3.4) has a drop to run (its `drop`) and an
     // owner to track, exactly like an RC value; its fields are walked below.
     _nominal_declares_move_only(&ty) => true,
@@ -3983,7 +3987,7 @@ type_mentions_impl_fn_or_future :: (fn(ty : &TypeValue) -> bool)({
 /// `Impl(Future(...))` is exempt: every future lowers to one pointer to a
 /// state machine, so a function type returning one HAS a single
 /// representation (two different async functions through one
-/// `fn(...) -> Impl(Future(i32, Io))` parameter run correctly). A RESOLVED
+/// `fn(...) -> Impl(Future(i32))` parameter run correctly). A RESOLVED
 /// `Impl` (a definition's own type, carrying its hidden concrete type) names
 /// one type and is exempt too.
 fn_type_unrepresentable_impl :: (fn(ty : &TypeValue) -> Option(TypeValue))(
@@ -5310,7 +5314,7 @@ unknown_field_message :: (fn(label : &String, base_ty : &TypeValue, fields : &Ar
     if(fi > usize(0), {
       list.push_str(", ");
     });
-    list.push_string(match(fields.get_cloned(fi), .Some(f) => f, .None => String.new()));
+    list.push_str(match(fields.get_cloned(fi), .Some(f) => f, .None => String.new()).as_str());
     fi = (fi + usize(1));
   });
   // A module is a source-namespace struct: name what it exports, not its
@@ -5351,7 +5355,7 @@ unknown_field_through_deref_message :: (
     if(fi > usize(0), {
       list.push_str(", ");
     });
-    list.push_string(match(payload_fields.get_cloned(fi), .Some(f) => f, .None => String.new()));
+    list.push_str(match(payload_fields.get_cloned(fi), .Some(f) => f, .None => String.new()).as_str());
     fi = (fi + usize(1));
   });
   fields_note := cond(
@@ -5370,7 +5374,7 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
     if(vi > usize(0), {
       list.push_str(", ");
     });
-    list.push_string(match(variants.get_cloned(vi), .Some(v) => v, .None => String.new()));
+    list.push_str(match(variants.get_cloned(vi), .Some(v) => v, .None => String.new()).as_str());
     vi = (vi + usize(1));
   });
   `Enum variant "${variant}" not found in enum ${type_to_string(enum_ty)}. Its variants: ${list}.`

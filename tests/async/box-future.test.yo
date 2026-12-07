@@ -1,9 +1,8 @@
-//! The erased future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md,
-//! AFA-4): `__yo_box_future_new(f)` allocates `f`'s task block, cold, and
-//! erases its type. An await starts the task in that block, a spawn makes the
-//! block the task, and the await or spawn gives it the receiver's `Io` at its
-//! type's `io_offset`. AFA-5 declares `BoxFuture(T)` over the builtin; until
-//! then the tests call it directly.
+//! The erased future, `BoxFuture(T)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
+//! §2): `BoxFuture.new(f)` allocates `f`'s task block, cold, and erases its
+//! type. An await starts the task in that block, a spawn makes the block the
+//! task, and the await or spawn gives it the receiver's `Io` at its type's
+//! `io_offset`. The counting allocator below needs `unsafe`.
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { sleep } :: import("std/time/sleep");
@@ -25,32 +24,53 @@ tells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(
   io.async((ctx : TellCtx) => ctx.tell(i32(3)))
 );
 test("a box awaits to its future's value", {
-  assert(io.await(__yo_box_future_new(one(io))) == i32(1), "a no-await body");
-  assert(io.await(__yo_box_future_new(slow_two(io))) == i32(2), "a body that reads its io");
+  assert(io.await(BoxFuture.new(one(io))) == i32(1), "a no-await body");
+  assert(io.await(BoxFuture.new(slow_two(io))) == i32(2), "a body that reads its io");
 });
 test("a spawned box is its own task", {
-  h := io.spawn(__yo_box_future_new(slow_two(io)));
+  h := io.spawn(BoxFuture.new(slow_two(io)));
   assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(2), "the spawned box's result");
 });
 test("a box is awaited and spawned inside a task", {
   outer := io.async((io : Io) => {
-    a := io.await(__yo_box_future_new(slow_two(io)));
-    b := match(io.spawn(__yo_box_future_new(one(io))).await(io), .Some(v) => v, .None => i32(0));
+    a := io.await(BoxFuture.new(slow_two(io)));
+    b := match(io.spawn(BoxFuture.new(one(io))).await(io), .Some(v) => v, .None => i32(0));
     a + b
   });
   assert(io.await(outer) == i32(3), "awaited and spawned in a task");
 });
 test("boxes of different bodies fit one slot", {
   (flag : bool) = true;
-  b := cond(flag => __yo_box_future_new(slow_two(io)), true => __yo_box_future_new(one(io)));
+  b := cond(flag => BoxFuture.new(slow_two(io)), true => BoxFuture.new(one(io)));
   assert(io.await(b) == i32(2), "the arm that ran");
 });
+/// Rejection 2 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630): an
+/// `Impl(Future(T))` slot holds one future, so two arms, a reassigned local
+/// and two returns of one function cannot give it two different ones.
+/// issues/fixed/cond-arms-with-different-impl-future-types-mix-c-pointer-types.md
+test("two different futures cannot flow into one Impl(Future) slot", {
+  (flag : bool) = true;
+  comptime_expect_error(io.await(cond(flag => slow_two(io), true => one(io))), "Two different futures flow into one `Impl(Future(i32))` slot");
+  comptime_expect_error(match(flag, true => one(io), false => slow_two(io)), "Two different futures");
+  comptime_expect_error({
+    mut(f) := one(io);
+    f = slow_two(io);
+  }, "Two different futures");
+  comptime_expect_error(
+    (fn(b : bool, io : Io) -> Impl(Future(i32)))({
+      if(b, return(one(io)));
+      return(slow_two(io));
+    }),
+    "Two different futures"
+  );
+  assert(io.await(cond(flag => one(io), true => one(io))) == i32(1), "one future in both arms");
+});
 test("a box that is never awaited is released", {
-  _b := __yo_box_future_new(slow_two(io));
+  _b := BoxFuture.new(slow_two(io));
   assert(true, "dropped cold");
 });
 test("a box cannot hold a future bundled with handlers", {
-  comptime_expect_error(__yo_box_future_new(tells(io)), "Name the bundle");
+  comptime_expect_error(BoxFuture.new(tells(io)), "Name the bundle");
   assert(true, "rejected at check time");
 });
 /// `alloc : a` places the box's block in `a` (the AFA-4c ruling, Q-A).
@@ -74,15 +94,83 @@ test("a box placed by its alloc argument goes back to it", {
   counts := _BoxCounts(allocs : usize(0), frees : usize(0));
   heap := Allocator.from_raw(addr_of(counts));
   {
-    a := io.await(__yo_box_future_new(slow_two(io), alloc : .Some(heap)));
-    h := io.spawn(__yo_box_future_new(one(io), alloc : .Some(heap)));
+    a := io.await(BoxFuture.new(slow_two(io), alloc : .Some(heap)));
+    h := io.spawn(BoxFuture.new(one(io), alloc : .Some(heap)));
     b := match(h.await(io), .Some(v) => v, .None => i32(0));
-    _cold := __yo_box_future_new(slow_two(io), alloc : .Some(heap));
+    _cold := BoxFuture.new(slow_two(io), alloc : .Some(heap));
     assert((a == i32(2)) && (b == i32(1)), "awaited and spawned");
   };
   assert((counts.allocs == usize(3)) && (counts.frees == usize(3)), "three blocks placed, three returned");
 });
 test("a box of a box takes no alloc", {
-  comptime_expect_error(__yo_box_future_new(__yo_box_future_new(one(io)), alloc : .None), "cannot place this box");
+  comptime_expect_error(BoxFuture.new(BoxFuture.new(one(io)), alloc : .None), "cannot place this box");
   assert(true, "rejected at check time");
+});
+/// A box holds a future that borrows nothing: `BoxFuture(T)` has no origin,
+/// so a borrowing future stays where it is made (E0909), rejected as a box
+/// rejects ("cannot be boxed"); a future that holds a scoped task's handle is
+/// rejected the same way (tests/async/scoped-child.test.yo, the AFA-4c
+/// ruling's D2).
+_bump :: (fn(c : &mut i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ c : &mut c.* }(io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    c.* = (c.* + i32(1));
+    c.*
+  })
+);
+test("a box holds no borrowing future", {
+  mut(x) := i32(1);
+  comptime_expect_error(BoxFuture.new(_bump(&mut x, io)), "cannot be boxed (a borrowing future is awaited where it is made)");
+  assert(io.await(_bump(&mut x, io)) == i32(2), "awaited where it is made");
+});
+/// The repairs of the slot rejections (E0630–E0632, E0936): a recursive call
+/// boxed, a struct field, a function pointer and a `Dyn` method that hold or
+/// return a `BoxFuture`. A box of a recursive call starts the instance's
+/// value (issues/fixed/2026-12-05-a-box-of-a-recursive-call-fails-in-clang.md).
+_fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(2)) => n,
+    true => (io.await(BoxFuture.new(_fib(n - i32(1), io))) + io.await(BoxFuture.new(_fib(n - i32(2), io))))
+  ))
+);
+_Job :: struct(fut : BoxFuture(i32));
+_boxed_one :: (fn(io : Io) -> BoxFuture(i32))(BoxFuture.new(one(io)));
+_boxed_two :: (fn(io : Io) -> BoxFuture(i32))(BoxFuture.new(slow_two(io)));
+_Make :: trait(make : (fn(self : &Self, io : Io) -> BoxFuture(i32)));
+_MakeTwo :: struct(n : i32);
+impl(_MakeTwo, _Make(make : (fn(self : &Self, io : Io) -> BoxFuture(i32))(BoxFuture.new(slow_two(io)))));
+test("a boxed recursion, field, function pointer and Dyn method", {
+  assert(io.await(_fib(i32(10), io)) == i32(55), "fib(10) through boxed calls");
+  j := _Job(fut : BoxFuture.new(slow_two(io)));
+  assert(match(j, _Job(fut : f) => io.await(f)) == i32(2), "a field holds a box");
+  (mut(mk) : (fn(io : Io) -> BoxFuture(i32))) = _boxed_one;
+  mk = _boxed_two;
+  assert(io.await(mk(io)) == i32(2), "a function pointer returns a box");
+  (d : Box(Dyn(_Make))) = dyn(Box.new(_MakeTwo(n : i32(0))));
+  assert(io.await(d.*.make(io)) == i32(2), "a Dyn method returns a box");
+});
+/// The box's operand is the function's own block: the function still returns
+/// the box (never the block it holds), and a direct call, a function pointer
+/// and a `Dyn` method all see the box's type.
+_boxed_block :: (fn(io : Io) -> BoxFuture(i32))(
+  BoxFuture.new(
+    io.async((io : Io) => {
+      io.await(sleep(Duration.from_millis(i64(1)), io));
+      i32(7)
+    })
+  )
+);
+_MakeThree :: struct(n : i32);
+impl(
+  _MakeThree,
+  _Make(
+    make : (fn(self : &Self, io : Io) -> BoxFuture(i32))(BoxFuture.new(io.async({ n : self.n }(io : Io) => n)))
+  )
+);
+test("a function whose body is the box of its own block", {
+  assert(io.await(_boxed_block(io)) == i32(7), "a direct call");
+  (mut(mk) : (fn(io : Io) -> BoxFuture(i32))) = _boxed_block;
+  assert(io.await(mk(io)) == i32(7), "through a function pointer");
+  (d : Box(Dyn(_Make))) = dyn(Box.new(_MakeThree(n : i32(7))));
+  assert(io.await(d.*.make(io)) == i32(7), "through a Dyn method");
 });

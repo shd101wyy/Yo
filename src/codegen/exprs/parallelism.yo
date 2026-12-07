@@ -60,7 +60,7 @@ _capture_type_c_name :: (fn(capture_type : &TypeValue, context : &FunctionGenera
     .None => {
       cap_id := match(capture_type, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
       mut(o) := String.from("async_capture_");
-      o.push_string(&cap_id);
+      o.push_str(cap_id.as_str());
       o
     }
   )
@@ -105,7 +105,7 @@ _closure_runtime_arg_zeroinits :: (fn(closure_fid : &String, context : &mut Func
           slot_pointee_at(&pts, i),
           .Some(pt) => {
             out.push_str(", ");
-            out.push_string(entry_param_c_value(&pt, &mut context.base));
+            out.push_str(entry_param_c_value(&pt, &mut context.base).as_str());
           },
           .None => ()
         );
@@ -185,9 +185,9 @@ _emit_capture_dispose_lines :: (
             ds_fields.get_cloned(ds_i),
             .Some(ds_f) => {
               mut(ds_ref) := String.from("(");
-              ds_ref.push_string(ref_code.clone());
+              ds_ref.push_str(ref_code.as_str());
               ds_ref.push_str(").");
-              ds_ref.push_string(sanitize_for_c_identifier(ds_f.label.clone(), false));
+              ds_ref.push_str(sanitize_for_c_identifier(ds_f.label.clone(), false).as_str());
               _emit_capture_dispose_lines(&ds_ref, &ds_f.ty, context, depth + u32(1));
             },
             .None => ()
@@ -203,9 +203,9 @@ _emit_capture_dispose_lines :: (
           ds_fts.get(dt_i),
           .Some(dt_ft) => {
             mut(dt_ref) := String.from("(");
-            dt_ref.push_string(ref_code.clone());
+            dt_ref.push_str(ref_code.as_str());
             dt_ref.push_str(")._");
-            dt_ref.push_string(dt_i.to_string());
+            dt_ref.push_str(dt_i.to_string().as_str());
             _emit_capture_dispose_lines(&dt_ref, &dt_ft, context, depth + u32(1));
           },
           .None => ()
@@ -217,19 +217,19 @@ _emit_capture_dispose_lines :: (
       if((ds_lv.len() == usize(0)) && (ds_len.* > usize(0)), {
         ds_loop := fresh_local_name(String.from("i_"), &context.base.current_function_name);
         mut(ds_hdr) := String.from("for (size_t ");
-        ds_hdr.push_string(ds_loop.clone());
+        ds_hdr.push_str(ds_loop.as_str());
         ds_hdr.push_str(" = 0; ");
-        ds_hdr.push_string(ds_loop.clone());
+        ds_hdr.push_str(ds_loop.as_str());
         ds_hdr.push_str(" < ");
-        ds_hdr.push_string(ds_len.to_string());
+        ds_hdr.push_str(ds_len.to_string().as_str());
         ds_hdr.push_str("; ");
-        ds_hdr.push_string(ds_loop.clone());
+        ds_hdr.push_str(ds_loop.as_str());
         ds_hdr.push_str("++) {");
         context.base.emitter.emit_string_line(&ds_hdr);
         mut(ds_eref) := String.from("(");
-        ds_eref.push_string(ref_code.clone());
+        ds_eref.push_str(ref_code.as_str());
         ds_eref.push_str(").data[");
-        ds_eref.push_string(ds_loop.clone());
+        ds_eref.push_str(ds_loop.as_str());
         ds_eref.push_str("]");
         _emit_capture_dispose_lines(&ds_eref, &ds_elem.*, context, depth + u32(1));
         context.base.emitter.emit_string_line(String.from("}"));
@@ -277,11 +277,11 @@ _emit_capture_dispose_lines :: (
                     dv_label := match(dv_labels.get_cloned(dv_k), .Some(l) => l, .None => String.new());
                     dv_fname := sanitize_for_c_identifier(dv_label.clone(), false);
                     mut(dv_access) := String.from("(");
-                    dv_access.push_string(ref_code.clone());
+                    dv_access.push_str(ref_code.as_str());
                     dv_access.push_str(").data.");
-                    dv_access.push_string(c_variant_member_name(dv_name.clone()));
+                    dv_access.push_str(c_variant_member_name(dv_name.clone()).as_str());
                     dv_access.push_str(".");
-                    dv_access.push_string(&dv_fname);
+                    dv_access.push_str(dv_fname.as_str());
                     _emit_capture_dispose_lines(&dv_access, &dv_ft, context, depth + u32(1));
                   }),
                   .None => ()
@@ -356,9 +356,9 @@ _emit_capture_drop_lines :: (
       .Some(cd_f) => {
         cd_ty := resolve_some_type_to_concrete(&cd_f.ty);
         mut(cd_ref) := String.from("(");
-        cd_ref.push_string(target.clone());
+        cd_ref.push_str(target.as_str());
         cd_ref.push_str(").");
-        cd_ref.push_string(sanitize_for_c_identifier(cd_f.label.clone(), false));
+        cd_ref.push_str(sanitize_for_c_identifier(cd_f.label.clone(), false).as_str());
         if(type_contains_rc_cell_or_move_only(&cd_ty), {
           mut(cd_line) := generate_drop_code_for_value(cd_ref.clone(), &cd_ty, context);
           if(cd_line.len() > usize(0), {
@@ -391,7 +391,7 @@ _emit_capture_drop_lines :: (
     if(at_end || is_nl, {
       if(pi > start, {
         mut(line) := String.from("  ");
-        line.push_string(produced_.substring(start, pi));
+        line.push_str(produced_.substring(start, pi).as_str());
         context.base.emitter.emit_declaration_string_line(&line);
       });
       start = (pi + usize(1));
@@ -402,7 +402,7 @@ _emit_capture_drop_lines :: (
   // the RETURN value rather than an emitted line.
   if(tail.len() > usize(0), {
     mut(line) := String.from("  ");
-    line.push_string(&tail);
+    line.push_str(tail.as_str());
     line.push_str(";");
     context.base.emitter.emit_declaration_string_line(&line);
   });
@@ -421,15 +421,15 @@ _generate_spawn_wrapper :: (fn(closure_fn_c_name : &String, capture_struct_c_nam
   context.base.emitter.emit_declaration_string_line(String.from(""));
   context.base.emitter.emit_declaration_string_line(String.from("// Spawn wrapper: handles RC cleanup for thread-spawned closures"));
   mut(open_line) := String.from("static void ");
-  open_line.push_string(wrapper_name.clone());
+  open_line.push_str(wrapper_name.as_str());
   open_line.push_str("(void* closure) {");
   context.base.emitter.emit_declaration_string_line(&open_line);
   // Step 1: call the closure with the closure-context pointer + runtime-param
   // zero-inits.
   mut(call_line) := String.from("  ");
-  call_line.push_string(closure_fn_c_name);
+  call_line.push_str(closure_fn_c_name.as_str());
   call_line.push_str("(closure");
-  call_line.push_string(runtime_args);
+  call_line.push_str(runtime_args.as_str());
   call_line.push_str(");");
   context.base.emitter.emit_declaration_string_line(&call_line);
   // Step 2-3: drop the capture struct (releases the thread's RC refs), free it.
@@ -446,7 +446,7 @@ _generate_spawn_wrapper :: (fn(closure_fn_c_name : &String, capture_struct_c_nam
   // Walk the capture fields. Dropping nothing here is what leaked every
   // spawned closure's captures.
   mut(target) := String.from("*(");
-  target.push_string(capture_struct_c_name.clone());
+  target.push_str(capture_struct_c_name.as_str());
   target.push_str("*)closure");
   _emit_capture_drop_lines(&target, capture_type, context);
   context.base.emitter.emit_declaration_string_line(String.from("  __yo_free(closure);"));
@@ -469,7 +469,7 @@ _generate_spawn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
   (mut(ai) : usize) = usize(0);
   while(ai < (arg_count - usize(1)), {
     leading := match(call_args.get_cloned(ai), .Some(a) => a, .None => return(Option(String).None));
-    leading_args.push_string(_call_generate_expr(&leading, indent.clone(), context));
+    leading_args.push_str(_call_generate_expr(&leading, indent.clone(), context).as_str());
     leading_args.push_str(", ");
     ai = (ai + usize(1));
   });
@@ -519,21 +519,21 @@ _generate_spawn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
   );
   // <capCName>* <heapVar> = (<capCName>*)__yo_malloc(sizeof(<capCName>));
   alloc_line := indent.clone();
-  alloc_line.push_string(capture_c_name.clone());
+  alloc_line.push_str(capture_c_name.as_str());
   alloc_line.push_str("* ");
-  alloc_line.push_string(heap_var.clone());
+  alloc_line.push_str(heap_var.as_str());
   alloc_line.push_str(" = (");
-  alloc_line.push_string(capture_c_name.clone());
+  alloc_line.push_str(capture_c_name.as_str());
   alloc_line.push_str("*)__yo_rc_alloc(sizeof(");
-  alloc_line.push_string(capture_c_name.clone());
+  alloc_line.push_str(capture_c_name.as_str());
   alloc_line.push_str("));");
   context.base.emitter.emit_string_line(&alloc_line);
   // *<heapVar> = <cbVar>;
   copy_line := indent.clone();
   copy_line.push_str("*");
-  copy_line.push_string(heap_var.clone());
+  copy_line.push_str(heap_var.as_str());
   copy_line.push_str(" = ");
-  copy_line.push_string(&cb_var);
+  copy_line.push_str(cb_var.as_str());
   copy_line.push_str(";");
   context.base.emitter.emit_string_line(&copy_line);
   // NO dup of the heap copy: the spawn primitives take the closure OWN
@@ -549,12 +549,12 @@ _generate_spawn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
   if(is_worker, {
     // The pool submissions return void (unit).
     ws := indent.clone();
-    ws.push_string(primitive.clone());
+    ws.push_str(primitive.as_str());
     ws.push_str("(");
-    ws.push_string(&leading_args);
-    ws.push_string(&wrapper);
+    ws.push_str(leading_args.as_str());
+    ws.push_str(wrapper.as_str());
     ws.push_str(", ");
-    ws.push_string(&heap_var);
+    ws.push_str(heap_var.as_str());
     ws.push_str(");");
     context.base.emitter.emit_string_line(&ws);
     Option(String).Some(String.from(""))
@@ -567,14 +567,14 @@ _generate_spawn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
     );
     ts := indent.clone();
     ts.push_str("__yo_thread_t ");
-    ts.push_string(tv.clone());
+    ts.push_str(tv.as_str());
     ts.push_str(" = ");
-    ts.push_string(primitive.clone());
+    ts.push_str(primitive.as_str());
     ts.push_str("(");
-    ts.push_string(&leading_args);
-    ts.push_string(&wrapper);
+    ts.push_str(leading_args.as_str());
+    ts.push_str(wrapper.as_str());
     ts.push_str(", ");
-    ts.push_string(&heap_var);
+    ts.push_str(heap_var.as_str());
     ts.push_str(");");
     context.base.emitter.emit_string_line(&ts);
     Option(String).Some(tv)

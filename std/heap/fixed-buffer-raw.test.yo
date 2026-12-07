@@ -24,6 +24,39 @@ test("freeing the most recent block gives its bytes back, freeing another does n
   Allocator.free(.Some(r), usize(32), usize(16));
   assert(fba.live_blocks() == usize(0), "none left");
 });
+test("a block that became the most recent one gives its bytes back, and grows in place", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  a := fba.allocator();
+  p := a.alloc(usize(32), usize(16)).unwrap();
+  after_p := fba.used_bytes();
+  q := a.alloc(usize(32), usize(16)).unwrap();
+  Allocator.free(.Some(q), usize(32), usize(16));
+  Allocator.free(.Some(p), usize(32), usize(16));
+  assert((fba.used_bytes() == usize(0)) && (fba.live_blocks() == usize(0)), "released in reverse order, the buffer is empty again");
+  r := a.alloc(usize(32), usize(16)).unwrap();
+  s := a.alloc(usize(32), usize(16)).unwrap();
+  Allocator.free(.Some(s), usize(32), usize(16));
+  grown := Allocator.realloc(r, usize(32), usize(64), usize(16)).unwrap();
+  assert(grown == r, "a block that became the most recent one grows in place");
+  assert(fba.used_bytes() == (after_p + usize(32)), "into the bytes the block above it left");
+  Allocator.free(.Some(grown), usize(64), usize(16));
+});
+test("alignment padding in front of a released block stays taken, and keeps the block below it from coming back", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  mut(fba) := FixedBufferAllocator.new(&mut buf.*);
+  a := fba.allocator();
+  // 20 bytes: the next 16-aligned block starts 12 bytes above its end.
+  p := a.alloc(usize(20), usize(16)).unwrap();
+  after_p := fba.used_bytes();
+  q := a.alloc(usize(32), usize(16)).unwrap();
+  Allocator.free(.Some(q), usize(32), usize(16));
+  assert(fba.used_bytes() == (after_p + usize(12)), "the block's bytes come back; the 12 bytes of padding in front of it stay");
+  Allocator.free(.Some(p), usize(20), usize(16));
+  assert((fba.used_bytes() == (after_p + usize(12))) && (fba.live_blocks() == usize(0)), "no block is live, but the one below did not end at the bump offset");
+  fba.reset();
+  assert(fba.used_bytes() == usize(0), "the reset rewinds past the padding");
+});
 test("realloc grows the most recent block in place and moves any other", {
   mut(buf) := Array(u8, 1024).fill(u8(0));
   fba := FixedBufferAllocator.new(&mut buf.*);

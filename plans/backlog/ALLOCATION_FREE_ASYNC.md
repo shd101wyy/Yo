@@ -23,7 +23,13 @@ pointer to the child's task block (one heap block per child until AFA-6
 embeds it, Q-C), bound to the calling frame whatever `f` borrows (Q-B) and
 joined on every path out of its block (Q-D (a)); the abort walk drops a
 handle the frame holds in a local or a capture, which aborts the child and
-lingers until it retires.** The fact base is `origin/develop`
+lingers until it retires. AFA-5 lands in v0.2.85 in two parts: AFA-5a
+rejects two futures at one slot (E0630), an `Impl(Future)` field (E0631)
+and a `Dyn` method or function-pointer type returning `Impl(Future)`
+(E0632), deletes the `Dyn(Fn)` future-result upcast, and codes the AFA-4c
+ruling's D1, D3, D4 and D5 (E0937–E0940); AFA-5b declares `BoxFuture(T)` in
+the prelude (`BoxFuture.new(f)`) and rejects an unboxed cycle of the await
+graph (E0936, which `yo fix` repairs by boxing the closing await).** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -188,12 +194,15 @@ function's one future. These are rejected, each with a one-line fix:
    `Impl(Future(...))`**.
 
 That closes four open issues by one rule: the `cond`-arms S2 and the list of
-async function values (`issues/2026-10-25-a-list-of-async-function-values-does-not-compile.md`),
+async function values (`issues/fixed/2026-10-25-a-list-of-async-function-values-does-not-compile.md`),
 plus VERDICTS-80's `j2` and `j3` (the `Box(Dyn(Fn(...)))` future-result pair
 filed 2026-11-25).
 
-The diagnostic texts below are drafts; their codes are assigned in AFA-5 and
-the cli goldens record the final wording.
+The codes, assigned in AFA-5: E0936 (an unboxed cycle), E0630 (two futures
+at one slot), E0631 (an `Impl(Future)` field), E0632 (a `Dyn` method or
+function-pointer type returning `Impl(Future)`); the AFA-4c ruling's D1, D3,
+D4 and D5 are E0937–E0940. The texts below are the drafts; the cli goldens
+(`tests/cli-cases/check-*` of AFA-5) record the final wording.
 
 ```text
 error: the future of `fib` awaits itself by value (fib -> fib)
@@ -410,7 +419,7 @@ name std must spell (`BoxFuture`, `io.spawn_scoped`, `alloc` on `spawn`,
 | **AFA-2** | v0.2.83 | no | Codegen: the future value is the capture struct; the frame cell is allocated at the start | A future made and dropped costs 0 cells. The async suites. `async-chain` no slower |
 | **AFA-3** | v0.2.83–84 | no | Embedding: the child frame in the await-slot union for a static, acyclic operand; `resume(frame, task)`; the static abort walk; stack frames for sync-context awaits; ASan poisoning; `--max-frame-size`. A cycle still falls back to a cell, and so does a body whose row is not exactly `Io`, or that names a handler type in a literal: no unwind is ported into embedded frames, and any other row stays a cell until AFA-7 ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) amendment 4, widened by E-6). The embedded frame's `Io` slot is written from the await's receiver at child start. `YO_ASYNC_EMBED=0` for one release | `async-chain` ≤ 400 instructions per iteration (model 160). 0 cells per await at static sites. Pools off under valgrind: allocations = tasks + a constant. `std-vs-raw` stays 1.00–1.01; `bench-vs-libuv.sh` rows and `io-floors.env` no worse. Then measure fusion off: if within noise, delete fusion |
 | **AFA-4** | with AFA-3 | A | `BoxFuture` in the compiler (one type parameter, `BoxFuture(T)`): the builtins, await in the box, `io.spawn` of a box reuses its block; `io.spawn_scoped` and the `alloc` argument of `io.spawn`. It carries E-6a ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)): `io.await(f)` and `io.spawn(f)` inject the receiver, both spellings accepted. The abort walk aborts each live `io.spawn_scoped` child of the frame, and the block lingers until every one it could not take back retires (VERDICTS-83) | Tests call the `__yo_*` builtins directly; a cli-case. VERDICTS-83's abort reproducers on `io.spawn_scoped` children, io_uring and epoll: `p1` (safe `select(timeout(read_line), ready)`, then the buffer is freed), `p4` (the holder is aborted while `select` joins its aborted loser), `p5` (`timeout(read)`), `q6h` (`select(read)`), each 0 bytes written after the abort is observed |
-| **AFA-5** | next release, with E-6b | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/`, `src/` and tests box their recursion (`yo fix`). The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo`. Codes, registry entries (both languages) and `yo explain` text for the AFA-4c ruling's D1, D3, D4 and D5, raised uncoded in AFA-4c/4d; the public spelling of `io.spawn_scoped` and `ScopedJoinHandle` in both doc languages and the pack (with AFA-6) | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
+| **AFA-5** | v0.2.85 (AFA-5a, AFA-5b; E-6b lands above it) | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/` and `src/` hold no cycle to box, the tests' cycles are boxed, and `yo fix` writes the repair for E0936. The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo`. Codes, registry entries (both languages) and `yo explain` text for the AFA-4c ruling's D1, D3, D4 and D5, raised uncoded in AFA-4c/4d; the public spelling of `io.spawn_scoped` and `ScopedJoinHandle` in both doc languages and the pack (with AFA-6) | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
 | **AFA-6** | with AFA-5 | B | std: `select`, `timeout` and `both` on scoped children; `_Scoped` and the three `unsafe` go; the prelude's `spawn` takes `alloc`. Embedding a scoped child in the parent's slot union is lowering-only: rules 2–4 of the AFA-4c ruling make one live child per site structural. Its "0 cells" also counts join-wait and timer cells that AFA-8 owns, to be restated when AFA-6 starts | `select` and `timeout`: 0 cells (today, read from `std/async/index.yo`: a task cell per operand, a join-wait cell per wait, two join futures, and for `timeout` a deadline task, its timer and an `Rc`; AFA-0 counts them). The timeout bench |
 | **AFA-7** | next, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED`, and the AFA-4c ruling's D5 (`io.spawn_scoped` in a body that takes a handler bundle or catches an unwind) | `check ./src`; the same files |
 | **AFA-8** | after AFA-7 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0 |
@@ -430,6 +439,7 @@ column is the stage's acceptance number.
 | instructions per channel round trip, two tasks and two capacity-1 channels (mode `pingpong`) | **3,935** | recorded; AFA-8's acceptance is cells | AFA-8 |
 | cells per cold await at a static site | 1 | 0 | AFA-3 |
 | cells per `select` / `timeout` | **7 per `select`** of two no-await operands: 1 `select` future, 2 operand tasks, 2 join futures, 2 join waits. **9 per `timeout`** of a no-await operand: 1 `timeout` future, 1 operand task, 1 deadline task, 2 join futures, its timer future, 2 join waits and the wait on both (an `Rc` besides, which is not a future cell). Counted by a `-D YO_ASYNC_STATS` build of `scripts/bench/async-chain.yo` run with `YO_ASYNC_STATS=1` (AFA-0): 3 state machines + 2 sync futures + 2 I/O-class cells per `select`; 4 + 1 + 4 per `timeout` | 0 | AFA-6 |
+| an unboxed cycle of the await graph (`fib`, `ping`/`pong`) | kept its cell (AFA-3's fallback); printed under `YO_DEBUG_AWAIT_GRAPH=1` | rejected, E0936, with a `yo fix` repair that boxes the closing await | AFA-5 |
 | cells per executor operation (`yield`, `park`, `sleep`, join wait, channel ping-pong, `Mutex.lock`) | 1 | 0 | AFA-8 |
 | mallocs per std I/O call | 1 | 0 | AFA-9 |
 | std I/O versus the raw operation (`std-vs-raw`) | 1.00–1.01 | no worse | every stage |
@@ -520,6 +530,33 @@ AFA-3 replaces both paths at static sites (the child's frame is built in the
 parent's await slot), so the gcc figure is not chased here. The compiler built
 by AFA-2's compiler (stage 2, its own async code on the new lowering) checks
 `./src` and passes `tests/async/combinators.test.yo`.
+
+### AFA-5, built
+
+AFA-5 (2026-12-06, x86_64 WSL2; base: the batch-1 union `integ/v0285-b1`
+`ea751b0da`; the tree-built compiler of `v0285/afa5-b`, seed v0.2.84, both
+parts on one stack). AFA-5a makes `Impl(Future(T))` one future per slot:
+two futures at one slot (E0630), an `Impl(Future)` field (E0631) and a `Dyn`
+method or a function-pointer type returning `Impl(Future)` (E0632) are
+check-time errors, the `Dyn(Fn)` future-result upcast is deleted, and the
+AFA-4c ruling's D1, D3, D4 and D5 are E0937–E0940. AFA-5b declares
+`BoxFuture(T)` in the prelude, rejects an unboxed cycle of the await graph
+(E0936, with a `yo fix` repair that boxes the closing await), and documents
+`io.spawn_scoped` in both languages and the pack. `std/` and `src` needed no
+box: neither holds a cycle (`cycles=0` for both). The cli-case
+`dyn-vtables-registering-futures-are-each-defined-once` is retired here: its
+program is E0632's shape. In the shape E0632 allows the walk it pinned still
+grows the type table, but its resize windows are the old shape's; a follow-up
+measures them and brings the case back.
+
+| Measure | Result |
+| --- | --- |
+| `io.async` instances, `check ./src` / `check ./std` | 270 / 204 |
+| await sites in task bodies with a static child, `check ./src` | 342 of 479 |
+| the same, `check ./std` | 107 of 252 |
+| await sites outside a task with a static child, `check ./src` / `check ./std` | 147 of 198 / 0 of 5 |
+| cycles in the await graph, `src` and `std` | 0 (an unboxed one is E0936 since AFA-5b) |
+| the tests' cycles | boxed where the fixture is about the cycle's shape (`tests/async/fusion.test.yo`, the fusion and await-graph cli-cases); the cycle cli-cases record E0936 and its repair |
 
 ## 6. Rejected
 

@@ -8,7 +8,7 @@
 //! ```yo
 //! html :: import("std/encoding/html");
 //!
-//! result := html.decode(`&amp; &lt; &#38; &#x26;`);
+//! result := html.decode("&amp; &lt; &#38; &#x26;");
 //! assert(result == `& < & &`, "decoded entities");
 //! ```
 //!
@@ -78,7 +78,7 @@ _is_legacy_entity :: (fn(name : &String) -> bool)({
   hit
 });
 // Parse a hex string to i32
-_parse_hex :: (fn(s : &String) -> i32)({
+_parse_hex :: (fn(s : &str) -> i32)({
   (mut(result) : i32) = i32(0);
   mut(it) := s.chars();
   while(true, {
@@ -114,7 +114,7 @@ _parse_hex :: (fn(s : &String) -> i32)({
   result
 });
 // Parse a decimal string to i32
-_parse_dec :: (fn(s : &String) -> i32)({
+_parse_dec :: (fn(s : &str) -> i32)({
   (mut(result) : i32) = i32(0);
   mut(it) := s.chars();
   while(true, {
@@ -153,7 +153,7 @@ _is_alpha_numeric :: (fn(c : rune) -> bool)(
 // file `.unwrap()`ed it). And the O(n) rune walk that every `at(i)` performed
 // happens once instead of per character.
 // ---------------------------------------------------------------------------
-_char_table :: (fn(s : &String) -> ArrayList(Tuple(usize, rune)))({
+_char_table :: (fn(s : &str) -> ArrayList(Tuple(usize, rune)))({
   mut(out) := ArrayList(Tuple(usize, rune)).new();
   mut(it) := s.char_indices();
   while(true, {
@@ -185,7 +185,7 @@ _byte_offset_of :: (
 // result the character-indexed `substring` gives today, and independent of
 // which basis `substring` itself uses.
 _slice_runes :: (
-  fn(s : &String, table : &ArrayList(Tuple(usize, rune)), start : usize, end : usize) -> String
+  fn(s : &str, table : &ArrayList(Tuple(usize, rune)), start : usize, end : usize) -> String
 )({
   if(start >= end, {
     return(String.new());
@@ -196,23 +196,19 @@ _slice_runes :: (
   if(start_byte >= end_byte, {
     return(String.new());
   });
-  match(
-    s.try_substring(start_byte, end_byte),
-    .Some(sub) => sub,
-    .None => String.new()
-  )
+  String.from(&s(start_byte .. end_byte))
 });
 /// Decode HTML entities in a string.
 ///
 /// Supports named (`&amp;`), decimal (`&#38;`), and hexadecimal (`&#x26;`) character
 /// references. Legacy mode — entities without trailing semicolons are also decoded.
-decode :: (fn(input : &String) -> String)({
+decode :: (fn(input : &str) -> String)({
   if(input.len() == usize(0), {
-    return(input.clone());
+    return(input.to_owned());
   });
   // Quick check: if no '&', return as-is
-  if(!input.contains(`&`), {
-    return(input.clone());
+  if(!input.contains("&"), {
+    return(input.to_owned());
   });
   table := _char_table(input);
   (len : usize) = table.len();
@@ -225,7 +221,7 @@ decode :: (fn(input : &String) -> String)({
     c := table(i).1;
     if(c != rune(u32('&')), {
       // Not an entity start, just append the character
-      _a := result.push_string(from_code_point(i32(c.to_u32())));
+      _a := result.push_str(from_code_point(i32(c.to_u32())).as_str());
       i = (i + usize(1));
     }, {
       // Found '&' — try to decode entity
@@ -257,7 +253,7 @@ decode :: (fn(input : &String) -> String)({
               });
               if(digit_end > digit_start, {
                 hex_str := _slice_runes(input, &table, digit_start, digit_end);
-                (code : i32) = _parse_hex(&hex_str);
+                (code : i32) = _parse_hex(hex_str.as_str());
                 // Check for semicolon
                 if((digit_end < len) && (table(digit_end).1 == rune(u32(';'))), {
                   i = (digit_end + usize(1));
@@ -265,16 +261,16 @@ decode :: (fn(input : &String) -> String)({
                   i = digit_end;
                 });
                 if(is_valid_entity_code(code), {
-                  _a := result.push_string(from_code_point(code));
+                  _a := result.push_str(from_code_point(code).as_str());
                 }, {
                   // Invalid code (e.g., surrogates) — keep original entity text
                   (orig_hex : String) = _slice_runes(input, &table, start, i);
-                  _a := result.push_string(&orig_hex);
+                  _a := result.push_str(orig_hex.as_str());
                 });
               }, {
                 // No hex digits — output literally
                 _a := result.push_str("&#");
-                _b := result.push_string(from_code_point(i32(hex_char.to_u32())));
+                _b := result.push_str(from_code_point(i32(hex_char.to_u32())).as_str());
                 i = (i + usize(1));
               });
             }, {
@@ -292,7 +288,7 @@ decode :: (fn(input : &String) -> String)({
               });
               if(digit_end > digit_start, {
                 dec_str := _slice_runes(input, &table, digit_start, digit_end);
-                (code : i32) = _parse_dec(&dec_str);
+                (code : i32) = _parse_dec(dec_str.as_str());
                 // Check for semicolon
                 if((digit_end < len) && (table(digit_end).1 == rune(u32(';'))), {
                   i = (digit_end + usize(1));
@@ -300,11 +296,11 @@ decode :: (fn(input : &String) -> String)({
                   i = digit_end;
                 });
                 if(is_valid_entity_code(code), {
-                  _a := result.push_string(from_code_point(code));
+                  _a := result.push_str(from_code_point(code).as_str());
                 }, {
                   // Invalid code (e.g., surrogates) — keep original entity text
                   (orig_dec : String) = _slice_runes(input, &table, start, i);
-                  _a := result.push_string(&orig_dec);
+                  _a := result.push_str(orig_dec.as_str());
                 });
               }, {
                 // No decimal digits
@@ -334,13 +330,13 @@ decode :: (fn(input : &String) -> String)({
             match(
               _lookup_entity(&name_str),
               .Some(decoded) => {
-                _a := result.push_string(&decoded);
+                _a := result.push_str(decoded.as_str());
                 i = (name_end + usize(1));
               },
               .None => {
                 // Unknown entity — output literally
                 _a := result.push_str("&");
-                _b := result.push_string(&name_str);
+                _b := result.push_str(name_str.as_str());
                 _c := result.push_str(";");
                 i = (name_end + usize(1));
               }
@@ -355,7 +351,7 @@ decode :: (fn(input : &String) -> String)({
                 match(
                   _lookup_entity(&try_name),
                   .Some(decoded) => {
-                    _a := result.push_string(&decoded);
+                    _a := result.push_str(decoded.as_str());
                     i = try_end;
                     matched = true;
                   },
@@ -385,13 +381,13 @@ decode :: (fn(input : &String) -> String)({
 /// multibyte UTF-8 — passes through byte-identically, so
 /// `decode(encode(s)) == s` for any `s`
 /// (plans/archive/STD_API_AUDIT.md D2 + §7 P0).
-encode :: (fn(input : &String) -> String)({
+encode :: (fn(input : &str) -> String)({
   mut(out) := String.with_capacity(input.len());
-  bytes := &input.*;
+  bytes := input.as_bytes();
   n := bytes.len();
   (mut(i) : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
-    b := match(bytes.get_byte(i), .Some(x) => x, .None => u8(0));
+    b := bytes(i);
     cond(
       (b == u8(38)) => out.push_str("&amp;"),
       (b == u8(60)) => out.push_str("&lt;"),

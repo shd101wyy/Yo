@@ -7,7 +7,7 @@
 //! { metadata } :: import("std/fs/metadata");
 //!
 //! main :: (fn(io : Io) -> unit)({
-//!   m := io.await(metadata(Path.new(`/tmp/test.txt`), io), io).expect("stat");
+//!   m := io.await(metadata(Path.new(`/tmp/test.txt`), io)).expect("stat");
 //!   printf("size: %lld\n", m.len());
 //!   printf("is file: %d\n", i32(m.is_file()));
 //! });
@@ -204,14 +204,14 @@ extern(
 // ============================================================================
 // Internal helper to stat a path
 // ============================================================================
-_stat_path :: (fn(path : &Path, flags : i32, io : Io) -> Impl(Future(Result(Metadata, IoError), Io)))({
+_stat_path :: (fn(path : &Path, flags : i32, io : Io) -> Impl(Future(Result(Metadata, IoError))))({
   path_owned := path.clone();
   io.async(e => {
     cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := e.await(IO_file.statx(AT_FDCWD, cstr, flags, STATX_BASIC_STATS, buf, e), e);
+    result := e.await(IO_file.statx(AT_FDCWD, cstr, flags, STATX_BASIC_STATS, buf, e));
     cond(
       (result < i32(0)) => {
         free(.Some((*void)(buf)));
@@ -225,13 +225,13 @@ _stat_path :: (fn(path : &Path, flags : i32, io : Io) -> Impl(Future(Result(Meta
   })
 });
 /// Get metadata for a path (follows symlinks).
-metadata :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Metadata, IoError), Io)))(_stat_path(path, AT_STATX_SYNC_AS_STAT, io));
+metadata :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Metadata, IoError))))(_stat_path(path, AT_STATX_SYNC_AS_STAT, io));
 /// Get metadata for a path given as a raw string (follows symlinks).
-metadata_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(Metadata, IoError), Io)))(metadata(Path.new(String.from(path)), io));
+metadata_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(Metadata, IoError))))(metadata(Path.new(String.from(path)), io));
 /// Get metadata for a path (does NOT follow symlinks).
-symlink_metadata :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Metadata, IoError), Io)))(_stat_path(path, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, io));
+symlink_metadata :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Metadata, IoError))))(_stat_path(path, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, io));
 /// Get metadata for a path given as a raw string (does NOT follow symlinks).
-symlink_metadata_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(Metadata, IoError), Io)))(symlink_metadata(Path.new(String.from(path)), io));
+symlink_metadata_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(Metadata, IoError))))(symlink_metadata(Path.new(String.from(path)), io));
 /// Get metadata for an ALREADY-OPEN descriptor (`fstat`) — Rust's
 /// `File::metadata`. This is the only correct answer for a handle whose path
 /// is unknown (`File.from_fd`) or has been renamed, replaced or unlinked
@@ -240,7 +240,7 @@ symlink_metadata_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(Metadata
 ///
 /// There is no follow/nofollow variant: a descriptor is already an open
 /// inode, so there is no final symlink left to follow.
-metadata_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(Metadata, IoError), Io)))(
+metadata_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(Metadata, IoError))))(
   io.async(e => {
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());

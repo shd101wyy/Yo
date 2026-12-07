@@ -22,7 +22,7 @@ pragma(Pragma.AllowUnsafe);
 fs_file :: import("std/fs/file");
 fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 { is_class1_panic_method_name } :: import("./evaluator/memory-safety.yo");
 PublicSafeFinding :: struct(
@@ -718,25 +718,25 @@ scan_class1_extractions :: (fn(file : &String, src_str : &String, out : &mut Arr
 });
 /// The same .yo tree walk as unsafe-report.yo's (see its comment for the `.`
 /// and skip-set handling); deliberately duplicated rather than shared.
-_psr_walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(ArrayList(String), IoExn)))({
+_psr_walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayList(String), AnyError))))({
   owned_root := root.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     is_dot := (owned_root == ".");
     walk_root := if(is_dot, match(env_cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from(".")), owned_root.clone());
-    exists := e.io.await(fs_file.exists(Path.new(walk_root.clone()), e.io), e.io);
+    exists := e.await(fs_file.exists(Path.new(walk_root.clone()), e));
     if(!exists, {
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    md := match(e.io.await(fs_metadata.metadata(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    md := try(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e)));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
         single.push(owned_root.clone());
-        return(single);
+        return(.Ok(single));
       });
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    entries := match(e.io.await(fs_walker.walk(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    entries := try(e.await(fs_walker.walk(Path.new(walk_root.clone()), e)));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -764,14 +764,14 @@ _psr_walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Futu
       i = (i + usize(1));
     });
     collected.sort();
-    collected
+    .Ok(collected)
   })
 });
 /// Generate the report.
-generate_public_safe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> Impl(Future(PublicSafeReport, IoExn)))({
+generate_public_safe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Result(PublicSafeReport, AnyError))))({
   owned_root_path := root_path.clone();
-  io.async((e : IoExn) => {
-    files := e.io.await(_psr_walk_yo_files(owned_root_path.clone(), e.io, e.exn), e);
+  io.async((e : Io) => {
+    files := try(e.await(_psr_walk_yo_files(owned_root_path.clone(), e)));
     findings := ArrayList(PublicSafeFinding).new();
     class1 := ArrayList(Class1Extraction).new();
     (public_decls_scanned : usize) = usize(0);
@@ -781,7 +781,7 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io, exn : Exception
       file := files(fi).clone();
       if(!_should_skip_file(file.clone()), {
         files_scanned = (files_scanned + usize(1));
-        src := match(e.io.await(fs_file.read_to_string(Path.new(file.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        src := try(e.await(fs_file.read_to_string(Path.new(file.clone()), e)));
         decls := _extract_top_level_fn_decls(src.to_bytes());
         for(&decls, decl => {
           if(!decl.name.starts_with(`_`) && !_name_is_raw_pointer_api(decl.name.clone()), {
@@ -810,10 +810,12 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io, exn : Exception
       findings : findings.len(),
       class1_ungated : class1_ungated
     );
-    PublicSafeReport(
-      findings : findings,
-      class1 : class1,
-      totals : totals
+    .Ok(
+      PublicSafeReport(
+        findings : findings,
+        class1 : class1,
+        totals : totals
+      )
     )
   })
 });
@@ -827,9 +829,9 @@ _format_class1_section :: (fn(report : &PublicSafeReport) -> String)({
   });
   out.write_str("\n\nClass-1 extraction methods (Option/Result methods that trap on the failure case):\n");
   for(&report.class1, c => {
-    out.write_string(`  ${c.file}:${c.line}: ${c.receiver}.${c.method} — ${c.status}\n`);
+    out.write_str(`  ${c.file}:${c.line}: ${c.receiver}.${c.method} — ${c.status}\n`.as_str());
   });
-  out.write_string(`  ungated: ${report.totals.class1_ungated}`);
+  out.write_str(`  ungated: ${report.totals.class1_ungated}`.as_str());
   if(report.totals.class1_ungated > usize(0), {
     out.write_str("\n\nAn UNGATED method traps on the failure case its receiver's type already carries, and a safe file can call it. Add its name to is_class1_panic_method_name (src/evaluator/memory-safety.yo), or make it return the failure instead.");
   });
@@ -841,21 +843,21 @@ format_public_safe_report :: (fn(report : &PublicSafeReport) -> String)({
   out.write_str("Public stdlib safety report\n");
   out.write_str("===========================\n");
   out.write_str("\n");
-  out.write_string(`Scanned ${report.totals.files_scanned} .yo file(s); ${report.totals.public_decls_scanned} public top-level fn declaration(s) inspected.\n`);
-  out.write_string(`  raw-pointer leaks: ${report.totals.findings}\n`);
+  out.write_str(`Scanned ${report.totals.files_scanned} .yo file(s); ${report.totals.public_decls_scanned} public top-level fn declaration(s) inspected.\n`.as_str());
+  out.write_str(`  raw-pointer leaks: ${report.totals.findings}\n`.as_str());
   out.write_str("\n");
   if(report.findings.len() == usize(0), {
     out.write_str("No raw-pointer leaks found in public stdlib signatures.");
-    out.write_string(_format_class1_section(report));
+    out.write_str(_format_class1_section(report).as_str());
     return(out.to_string());
   });
   out.write_str("Findings (file:line:col):\n");
   for(&report.findings, f => {
-    out.write_string(`  ${f.file}:${f.line}:${f.column}: ${f.decl_name} ${f.slot} exposes ${f.pointer_type} — ${f.snippet}\n`);
+    out.write_str(`  ${f.file}:${f.line}:${f.column}: ${f.decl_name} ${f.slot} exposes ${f.pointer_type} — ${f.snippet}\n`.as_str());
   });
   out.write_str("\n");
   out.write_str("These public signatures expose raw pointer types. Migrate to value types (e.g. Slice(u8), name : &T) where the raw pointer is not part of the API contract. Names ending in _cstr, _ptr, _raw, or from_raw_parts / as_ptr are exempt — they signal raw-pointer use by contract. A parameter named witness / written / spare is exempt too — it is a safe-mode privilege token (a pointer only unsafe-capable code can produce), not API surface.");
-  out.write_string(_format_class1_section(report));
+  out.write_str(_format_class1_section(report).as_str());
   out.to_string()
 });
 /// JSON string escaping (same shape as unsafe-report.yo's).
@@ -898,7 +900,7 @@ public_safe_report_to_json :: (fn(report : &PublicSafeReport) -> String)({
     if(i > usize(0), {
       out.write_str(",");
     });
-    out.write_string(`\n    {\n      "file": ${_psr_json_str(f.file.clone())},\n      "line": ${f.line},\n      "column": ${f.column},\n      "declName": ${_psr_json_str(f.decl_name.clone())},\n      "slot": ${_psr_json_str(f.slot.clone())},\n      "pointerType": ${_psr_json_str(f.pointer_type.clone())},\n      "snippet": ${_psr_json_str(f.snippet.clone())}\n    }`);
+    out.write_str(`\n    {\n      "file": ${_psr_json_str(f.file.clone())},\n      "line": ${f.line},\n      "column": ${f.column},\n      "declName": ${_psr_json_str(f.decl_name.clone())},\n      "slot": ${_psr_json_str(f.slot.clone())},\n      "pointerType": ${_psr_json_str(f.pointer_type.clone())},\n      "snippet": ${_psr_json_str(f.snippet.clone())}\n    }`.as_str());
     i = (i + usize(1));
   });
   if(report.findings.len() > usize(0), {
@@ -910,17 +912,17 @@ public_safe_report_to_json :: (fn(report : &PublicSafeReport) -> String)({
     if(ci > usize(0), {
       out.write_str(",");
     });
-    out.write_string(`\n    {\n      "file": ${_psr_json_str(c.file.clone())},\n      "line": ${c.line},\n      "receiver": ${_psr_json_str(c.receiver.clone())},\n      "method": ${_psr_json_str(c.method.clone())},\n      "status": ${_psr_json_str(c.status.clone())}\n    }`);
+    out.write_str(`\n    {\n      "file": ${_psr_json_str(c.file.clone())},\n      "line": ${c.line},\n      "receiver": ${_psr_json_str(c.receiver.clone())},\n      "method": ${_psr_json_str(c.method.clone())},\n      "status": ${_psr_json_str(c.status.clone())}\n    }`.as_str());
     ci = (ci + usize(1));
   });
   if(report.class1.len() > usize(0), {
     out.write_str("\n  ");
   });
   out.write_str("],\n  \"totals\": {\n");
-  out.write_string(`    "filesScanned": ${report.totals.files_scanned},\n`);
-  out.write_string(`    "publicDeclsScanned": ${report.totals.public_decls_scanned},\n`);
-  out.write_string(`    "findings": ${report.totals.findings},\n`);
-  out.write_string(`    "class1Ungated": ${report.totals.class1_ungated}\n`);
+  out.write_str(`    "filesScanned": ${report.totals.files_scanned},\n`.as_str());
+  out.write_str(`    "publicDeclsScanned": ${report.totals.public_decls_scanned},\n`.as_str());
+  out.write_str(`    "findings": ${report.totals.findings},\n`.as_str());
+  out.write_str(`    "class1Ungated": ${report.totals.class1_ungated}\n`.as_str());
   out.write_str("  }\n}");
   out.to_string()
 });

@@ -3,7 +3,7 @@ E0614 — a trait method cannot be called through a Dyn
 
 A `Dyn(Trait)` value erases its concrete type and calls its methods through a vtable, one function per method. A method whose signature mentions `Self` anywhere but the receiver (a `Self` parameter, a `Self` or `Option(Self)` result) has no single C type at the call once the concrete type is erased, and a method with `generic(...)` parameters has no single function to put in the vtable. Such methods get no vtable slot, so calling one through a `Dyn` is an error. Forming the `Dyn` and calling its other methods is fine. A method that takes `self` by value has no slot either, and forming a `Dyn` over its trait is rejected for every payload: a `Dyn` is unsized and lives behind the pointer that owns it, so there is no value to hand the method, and a call would move the payload out of that pointer.
 
-`Future` cannot be listed in a `Dyn`, in any position: a parameter, a field, a list element. A future is one pointer to its state machine, and awaiting or spawning it consumes it. One future is typed `Impl(Future(T, E))`. Several different running tasks are kept as `JoinHandle(T)` (`io.spawn(f, io)`; `join_all` and `race` in `std/async` take an `ArrayList(JoinHandle(T))`).
+`Future` cannot be listed in a `Dyn`, in any position: a parameter, a field, a list element. A future is one pointer to its state machine, and awaiting or spawning it consumes it. One future is typed `Impl(Future(T, E))`. Several different running tasks are kept as `JoinHandle(T)` (`io.spawn(f)`; `join_all` and `race` in `std/async` take an `ArrayList(JoinHandle(T))`).
 
 Call the method on a concrete value instead, or declare it so that `Self` appears only as the receiver and it takes no `generic(...)` parameters. Before this was an error the call passed `check` and failed inside the C compiler.
 
@@ -31,13 +31,13 @@ Example — write this instead:
 Run 'yo explain --list' for all codes.
 rc=0
 $ yo check main.yo
-error[E0614]: `Dyn(Future(i32, Io))` cannot be made: `Future` has no vtable slot. A future is awaited or spawned by value (`io.await(f, e)`, `io.spawn(f, e)`), which consumes it, and a `Dyn` is unsized and lives behind the pointer that owns it. A future is already one pointer to its state machine.
+error[E0614]: `Dyn(Future(i32))` cannot be made: `Future` has no vtable slot. A future is awaited or spawned by value (`io.await(f)`, `io.spawn(f)`), which consumes it, and a `Dyn` is unsized and lives behind the pointer that owns it. The erased future is `BoxFuture`, one pointer to a block that carries its own table.
   --> main.yo:5:12
   |
-5 |   (d : Dyn(Future(i32, Io))) = dyn(&f);
+5 |   (d : Dyn(Future(i32))) = dyn(&f);
   |            ^^^^^^
-help: type one future as `Impl(Future(i32, Io))`: a parameter, a result or a struct field
-help: to keep several different tasks in one collection, spawn each and keep its handle: `ArrayList(JoinHandle(i32))` (`io.spawn(f, io)`; `join_all` and `race` in `std/async` take the list)
+help: type one future as `Impl(Future(i32))` (a parameter or a result), and any future of `i32` as `BoxFuture(i32)` (`BoxFuture.new(f)`): `ArrayList(BoxFuture(i32))` keeps several, not yet started
+help: to keep several running tasks, spawn each and keep its handle: `ArrayList(JoinHandle(i32))` (`io.spawn(f)`; `join_all` and `race` in `std/async` take the list)
 help: run `yo explain E0614` for more information
 yo: error: check: 1 file(s) failed evaluator coverage
 check: parsing <REPO>/std/prelude.yo

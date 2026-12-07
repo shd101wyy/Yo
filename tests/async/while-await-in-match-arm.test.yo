@@ -6,7 +6,7 @@
 //! condition after each awaited `yield_now` — a poll-until-finished race must
 //! actually finish.
 { assert } :: import("std/assert");
-{ Exception, IoExn } :: import("std/error");
+
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/time/sleep");
 { yield_now } :: import("std/async/waker");
@@ -23,28 +23,28 @@
 // Every margin here is now at least 25x the coarsest resolution we run on, so
 // the ORDER these two complete in is a property of the runtime rather than of
 // the host's clock — which is what the test is actually about.
-work :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    e.io.await(sleep(Duration.from_millis(i64(200)), e.io), e.io);
+work :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(200)), io));
     i32(7)
   })
 );
 // .None: one plain await. .Some(l): a poll loop awaiting `yield_now` until either
 // the work or the deadline finishes.
-race :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+race :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(result) : i32) = i32(0);
     match(
       limit,
       .None => {
-        result = e.io.await(work(e.io), e);
+        result = io.await(work(io));
       },
       .Some(l) => {
-        h := e.io.spawn(work(e.io), e);
-        dh := e.io.spawn(sleep(l, e.io), e.io);
+        h := io.spawn(work(io));
+        dh := io.spawn(sleep(l, io));
         (mut(spins) : i32) = i32(0);
         while(!h.is_finished() && !dh.is_finished(), {
-          e.io.await(yield_now(e.io), e.io);
+          io.await(yield_now(io));
           spins = (spins + i32(1));
         });
         result = cond(
@@ -60,57 +60,39 @@ race :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
 );
 // The mirror image: the looping arm FIRST, so the representative point is the
 // looping one and the plain arm must not inherit its loop check.
-race_rev :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+race_rev :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(result) : i32) = i32(0);
     match(
       limit,
       .Some(l) => {
-        h := e.io.spawn(work(e.io), e);
-        dh := e.io.spawn(sleep(l, e.io), e.io);
+        h := io.spawn(work(io));
+        dh := io.spawn(sleep(l, io));
         while(!h.is_finished() && !dh.is_finished(), {
-          e.io.await(yield_now(e.io), e.io);
+          io.await(yield_now(io));
         });
         result = cond(h.is_finished() => i32(100), true => i32(200));
         h.abort();
         dh.abort();
       },
       .None => {
-        result = e.io.await(work(e.io), e);
+        result = io.await(work(io));
       }
     );
     result
   })
 );
 test("plain arm awaits once, looping arm polls to completion", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  a := io.await(race(Option(Duration).None, io), e);
+  a := io.await(race(Option(Duration).None, io));
   assert(a == i32(7), "plain arm returns the awaited value");
-  b := io.await(race(Option(Duration).Some(Duration.from_millis(i64(5000))), io), e);
+  b := io.await(race(Option(Duration).Some(Duration.from_millis(i64(5000))), io));
   assert(b == i32(101), "work (200ms) finishes before the 5s deadline, after at least one yield");
-  c := io.await(race(Option(Duration).Some(Duration.from_millis(i64(1))), io), e);
+  c := io.await(race(Option(Duration).Some(Duration.from_millis(i64(1))), io));
   assert(c == i32(200), "a 1ms deadline beats the 200ms work");
 });
 test("looping arm listed first", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  a := io.await(race_rev(Option(Duration).None, io), e);
+  a := io.await(race_rev(Option(Duration).None, io));
   assert(a == i32(7), "plain arm (second) returns the awaited value");
-  b := io.await(race_rev(Option(Duration).Some(Duration.from_millis(i64(5000))), io), e);
+  b := io.await(race_rev(Option(Duration).Some(Duration.from_millis(i64(5000))), io));
   assert(b == i32(100), "looping arm (first) completes");
 });

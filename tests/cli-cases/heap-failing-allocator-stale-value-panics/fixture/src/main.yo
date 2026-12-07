@@ -1,0 +1,22 @@
+// An `Allocator` leaves the function that owns its FailingAllocator through
+// a `&mut` parameter. A new allocator then takes the same registry slot.
+// Allocating through the stale value panics: it reaches neither the dead
+// allocator nor the new one.
+{ FailingAllocator } :: import("std/heap/failing");
+{ println } :: import("std/fmt");
+set :: (fn(dst : &mut Allocator, a : Allocator) -> unit)({
+  dst.* = a;
+});
+fill :: (fn(dst : &mut Allocator) -> unit)({
+  failing := FailingAllocator.new(Allocator.global(), usize(8));
+  set(dst, failing.allocator());
+});
+main :: (fn() -> unit)({
+  mut(stale) := Allocator.global();
+  fill(&mut stale);
+  fresh := FailingAllocator.new(Allocator.global(), usize(0));
+  println(`the new allocator is not the stale one: ${!fresh.allocator().same(stale)}`);
+  b := Box.new(i32(7), alloc : .Some(stale));
+  println(`unreachable: ${b.*} ${fresh.live_blocks()}`);
+});
+export(main);

@@ -26,19 +26,19 @@ test("pipe read/write", {
   assert(write_fd >= i32(0));
   data := (*u8)("hello pipe");
   data_len := u32(10);
-  wr := io.await(file.write(write_fd, data, data_len, u64(0), io), io);
+  wr := io.await(file.write(write_fd, data, data_len, u64(0), io));
   unsafe(printf("  write = %d\n", wr));
   assert(wr == i32(data_len));
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  rd := io.await(file.read(read_fd, buf, u32(16), u64(0), io), io);
+  rd := io.await(file.read(read_fd, buf, u32(16), u64(0), io));
   unsafe(printf("  read = %d\n", rd));
   assert(rd == i32(data_len));
   assert((buf.add(usize(0))).* == u8(104));
   assert((buf.add(usize(6))).* == u8(112));
   assert((buf.add(usize(9))).* == u8(101));
-  c1 := io.await(file.close(read_fd, io), io);
-  c2 := io.await(file.close(write_fd, io), io);
+  c1 := io.await(file.close(read_fd, io));
+  c2 := io.await(file.close(write_fd, io));
   assert(c1 == i32(0));
   assert(c2 == i32(0));
 });
@@ -52,20 +52,20 @@ test("dup reads from original pipe", {
   dup_fd := pipe_io.dup(read_fd);
   unsafe(printf("  dup = %d\n", dup_fd));
   assert(dup_fd >= i32(0));
-  close_read := io.await(file.close(read_fd, io), io);
+  close_read := io.await(file.close(read_fd, io));
   assert(close_read == i32(0));
   data := (*u8)("dup test");
   data_len := u32(8);
-  wr := io.await(file.write(write_fd, data, data_len, u64(0), io), io);
+  wr := io.await(file.write(write_fd, data, data_len, u64(0), io));
   assert(wr == i32(data_len));
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  rd := io.await(file.read(dup_fd, buf, u32(16), u64(0), io), io);
+  rd := io.await(file.read(dup_fd, buf, u32(16), u64(0), io));
   assert(rd == i32(data_len));
   assert((buf.add(usize(0))).* == u8(100));
   assert((buf.add(usize(7))).* == u8(116));
-  c1 := io.await(file.close(dup_fd, io), io);
-  c2 := io.await(file.close(write_fd, io), io);
+  c1 := io.await(file.close(dup_fd, io));
+  c2 := io.await(file.close(write_fd, io));
   assert(c1 == i32(0));
   assert(c2 == i32(0));
 });
@@ -85,22 +85,22 @@ test("dup2 redirects to target fd", {
   dup2_fd := pipe_io.dup2(write_fd_src, write_fd_dst);
   unsafe(printf("  dup2 = %d\n", dup2_fd));
   assert(dup2_fd == write_fd_dst);
-  c1 := io.await(file.close(write_fd_src, io), io);
-  c2 := io.await(file.close(read_fd_b, io), io);
+  c1 := io.await(file.close(write_fd_src, io));
+  c2 := io.await(file.close(read_fd_b, io));
   assert(c1 == i32(0));
   assert(c2 == i32(0));
   data := (*u8)("dup2 ok");
   data_len := u32(7);
-  wr := io.await(file.write(write_fd_dst, data, data_len, u64(0), io), io);
+  wr := io.await(file.write(write_fd_dst, data, data_len, u64(0), io));
   assert(wr == i32(data_len));
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
-  rd := io.await(file.read(read_fd, buf, u32(16), u64(0), io), io);
+  rd := io.await(file.read(read_fd, buf, u32(16), u64(0), io));
   assert(rd == i32(data_len));
   assert((buf.add(usize(0))).* == u8(100));
   assert((buf.add(usize(6))).* == u8(107));
-  c3 := io.await(file.close(read_fd, io), io);
-  c4 := io.await(file.close(write_fd_dst, io), io);
+  c3 := io.await(file.close(read_fd, io));
+  c4 := io.await(file.close(write_fd_dst, io));
   assert(c3 == i32(0));
   assert(c4 == i32(0));
 });
@@ -131,35 +131,35 @@ test("two concurrent async reads on one pipe end both complete", {
       read_a := Rc.new(RefCell(i32).new(-99));
       read_b := Rc.new(RefCell(i32).new(-99));
       task_a := io.async({ buf_a, read_a : Rc.clone(read_a), read_fd }(io : Io) => {
-        n := io.await(file.read(read_fd, buf_a, u32(8), u64(0), io), io);
+        n := io.await(file.read(read_fd, buf_a, u32(8), u64(0), io));
         read_a.*.with_mut(cur => {
           cur.* = n;
         });
       });
       task_b := io.async({ buf_b, read_b : Rc.clone(read_b), read_fd }(io : Io) => {
-        n := io.await(file.read(read_fd, buf_b, u32(8), u64(0), io), io);
+        n := io.await(file.read(read_fd, buf_b, u32(8), u64(0), io));
         read_b.*.with_mut(cur => {
           cur.* = n;
         });
       });
-      handle_a := io.spawn(task_a, io);
-      handle_b := io.spawn(task_b, io);
+      handle_a := io.spawn(task_a);
+      handle_b := io.spawn(task_b);
       // Let both tasks reach their would-block and register.
-      io.await(sleep(u64(20), io), io);
+      io.await(sleep(u64(20), io));
       data := (*u8)("hi!\n");
-      wr := io.await(file.write(write_fd, data, u32(4), u64(0), io), io);
+      wr := io.await(file.write(write_fd, data, u32(4), u64(0), io));
       assert(wr == i32(4));
-      io.await(sleep(u64(20), io), io);
+      io.await(sleep(u64(20), io));
       // One 4-byte write serves one reader; closing the write end hands the
       // other reader its EOF so BOTH complete.
-      cw := io.await(file.close(write_fd, io), io);
+      cw := io.await(file.close(write_fd, io));
       assert(cw == i32(0));
       ra := handle_a.await(io);
       rb := handle_b.await(io);
       unsafe(printf("  concurrent reads: a=%d b=%d\n", read_a.*.with(cur => cur.*), read_b.*.with(cur => cur.*)));
       assert((read_a.*.with(cur => cur.*) >= i32(0)) && (read_b.*.with(cur => cur.*) >= i32(0)));
       assert((read_a.*.with(cur => cur.*) + read_b.*.with(cur => cur.*)) == i32(4));
-      cr := io.await(file.close(read_fd, io), io);
+      cr := io.await(file.close(read_fd, io));
       assert(cr == i32(0));
     },
     true => ()
@@ -177,20 +177,20 @@ test("two concurrent async reads on one pipe end both complete", {
 // unsanitized half; tests/sys/socketpair.test.yo's recvfrom case is the
 // sanitized one
 // (issues/fixed/2026-11-25-an-aborted-tasks-frame-is-released-while-io-uring-can-still-write-into-it.md).
-_frame_reader :: (fn(fd : i32, mode : i32, io : Io) -> Impl(Future(i32, Io)))(
+_frame_reader :: (fn(fd : i32, mode : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     mut(b_uninit) := MaybeUninit(Array(u8, usize(256))).new();
     b := (*u8)(b_uninit.as_ptr());
     if(mode == i32(0), {
-      n := e.await(file.read(fd, b, u32(256), u64.MAX, e), e);
+      n := e.await(file.read(fd, b, u32(256), u64.MAX, e));
       n + i32(b.*)
     }, {
       (mut(i) : usize) = usize(0);
       while(i < usize(256), i = (i + usize(1)), {
         (b.add(i)).* = u8(66);
       });
-      e.await(yield_now(e), e);
-      e.await(yield_now(e), e);
+      e.await(yield_now(e));
+      e.await(yield_now(e));
       (mut(bad) : i32) = i32(0);
       (mut(j) : usize) = usize(0);
       while(j < usize(256), j = (j + usize(1)), {
@@ -203,7 +203,7 @@ _frame_reader :: (fn(fd : i32, mode : i32, io : Io) -> Impl(Future(i32, Io)))(
   })
 );
 _spawn_fill_and_abort :: (fn(rfd : i32, wfd : i32, io : Io) -> unit)({
-  h := io.spawn(_frame_reader(rfd, i32(0), io), io);
+  h := io.spawn(_frame_reader(rfd, i32(0), io));
   unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
   h.abort();
 });
@@ -218,11 +218,11 @@ _aborted_read_does_not_write_into_a_released_frame :: (fn(io : Io) -> unit)({
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     _spawn_fill_and_abort(rfd, wfd, io);
-    bad = (bad + io.await(_frame_reader(rfd, i32(1), io), io));
+    bad = (bad + io.await(_frame_reader(rfd, i32(1), io)));
   });
   assert(bad == i32(0), "no byte of a live task's buffer was overwritten by an aborted read");
-  io.await(file.close(rfd, io), io);
-  io.await(file.close(wfd, io), io);
+  io.await(file.close(rfd, io));
+  io.await(file.close(wfd, io));
 });
 test("an aborted task's queued read does not write into its released frame", {
   cond(
@@ -242,10 +242,10 @@ test("an aborted task's queued read does not write into its released frame (epol
 // join inside `select` returned at the abort, so the kernel wrote the pipe's
 // bytes into the caller's buffer after `select` had handed it back — visible
 // with or without a sanitizer.
-_read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e), e))
+_read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e)))
 );
-_ready_now :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => i32(1)));
+_ready_now :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(1)));
 _select_loser_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
   fds := (*i32)(fds_uninit.as_ptr());
@@ -260,13 +260,13 @@ _select_loser_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
-    _r := io.await(select(_read_into(rfd, b, io), _ready_now(io), io), io);
+    _r := io.await(select(_read_into(rfd, b, io), _ready_now(io), io));
     (mut(i) : usize) = usize(0);
     while(i < usize(256), i = (i + usize(1)), {
       (b.add(i)).* = u8(66);
     });
-    io.await(yield_now(io), io);
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
+    io.await(yield_now(io));
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
       if((b.add(j)).* != u8(66), {
@@ -277,8 +277,8 @@ _select_loser_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
     _d := unsafe(read(int(rfd), (*void)((*u8)(d_uninit.as_ptr())), usize(4096)));
   });
   assert(bad == i32(0), "the losing read wrote nothing after select returned");
-  io.await(file.close(rfd, io), io);
-  io.await(file.close(wfd, io), io);
+  io.await(file.close(rfd, io));
+  io.await(file.close(wfd, io));
 });
 test("a read select aborted while queued does not write after select returns", {
   cond(
@@ -302,23 +302,23 @@ test("a read select aborted while queued does not write after select returns (ep
 // cancels synchronously and is the control). Visible with or without a
 // sanitizer: the buffer is live memory
 // (issues/fixed/2026-11-25-aborting-a-task-that-awaits-timeout-or-select-returns-its-join-while-the-operands-read-is-in-flight.md).
-_nap_long :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_nap_long :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    e.await(sleep(u64(1000), e), e);
+    e.await(sleep(u64(1000), e));
     i32(0)
   })
 );
-_select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _nap_long(e), e), e), .Some(_) => i32(1), .None => i32(0)))
+_select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 // The join window: the other operand completes at once, so `select` has
 // aborted its losing read and is JOINING it when the holder is aborted. A
 // join wait on an Aborting task cannot be cancelled, so the holder lingers.
-_join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _ready_now(e), e), e), .Some(_) => i32(1), .None => i32(0)))
+_join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
-_timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => match(e.await(timeout(_read_into(fd, buf, e), Duration.from_millis(i64(1000)), e), e), .Ok(_) => i32(1), .Err(_) => i32(0)))
+_timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => match(e.await(timeout(_read_into(fd, buf, e), Duration.from_millis(i64(1000)), e)), .Ok(_) => i32(1), .Err(_) => i32(0)))
 );
 // `kind`: 0 the select holder, 1 the join window, 2 the timeout holder.
 _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -> unit)({
@@ -336,9 +336,9 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
   while(k < i32(20), k = (k + i32(1)), {
     unsafe(write(int(wfd), (*void)((*u8)("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")), usize(32)));
     h := cond(
-      (kind == i32(0)) => io.spawn(_select_holder(rfd, b, io), io),
-      (kind == i32(1)) => io.spawn(_join_window_holder(rfd, b, io), io),
-      true => io.spawn(_timeout_holder(rfd, b, io), io)
+      (kind == i32(0)) => io.spawn(_select_holder(rfd, b, io)),
+      (kind == i32(1)) => io.spawn(_join_window_holder(rfd, b, io)),
+      true => io.spawn(_timeout_holder(rfd, b, io))
     );
     h.abort();
     _hr := h.await(io);
@@ -347,8 +347,8 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
     while(i < usize(256), i = (i + usize(1)), {
       (b.add(i)).* = u8(66);
     });
-    io.await(yield_now(io), io);
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
+    io.await(yield_now(io));
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
       if((b.add(j)).* != u8(66), {
@@ -359,8 +359,8 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
     _d := unsafe(read(int(rfd), (*void)((*u8)(d_uninit.as_ptr())), usize(4096)));
   });
   assert(bad == i32(0), "the operand's read wrote nothing after the aborted holder was joined");
-  io.await(file.close(rfd, io), io);
-  io.await(file.close(wfd, io), io);
+  io.await(file.close(rfd, io));
+  io.await(file.close(wfd, io));
 });
 test("aborting a task that awaits select returns its join after the operand's read retired", {
   cond(
@@ -413,20 +413,20 @@ impl(
     })
   )
 );
-_holds_counted :: (fn(hits : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32, Io)))(
+_holds_counted :: (fn(hits : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32)))(
   io.async({ hits }(e : Io) => {
     c := _Counted(hits : Rc.clone(hits));
-    e.await(sleep(u64(10000), e), e);
+    e.await(sleep(u64(10000), e));
     c.hits.*.with(h => h.*)
   })
 );
 _locals_dropped_at_the_abort :: (fn(io : Io) -> unit)({
   hits := Rc.new(RefCell(i32).new(i32(0)));
-  h := io.spawn(_holds_counted(Rc.clone(hits), io), io);
-  io.await(yield_now(io), io);
+  h := io.spawn(_holds_counted(Rc.clone(hits), io));
+  io.await(yield_now(io));
   h.abort();
   assert(hits.*.with(x => x.*) == i32(1), "the aborted task's local was dropped at the abort");
-  io.await(yield_now(io), io);
+  io.await(yield_now(io));
   _r := h.await(io);
   assert(hits.*.with(x => x.*) == i32(1), "and only once");
 });
@@ -439,11 +439,11 @@ test("an aborted task's locals are dropped at the abort (epoll fallback)", {
     _locals_dropped_at_the_abort(io);
   });
 });
-_ticker :: (fn(ticks : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32, Io)))(
+_ticker :: (fn(ticks : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32)))(
   io.async({ ticks }(e : Io) => {
     (mut(i) : i32) = i32(0);
     while(i < i32(50), i = (i + i32(1)), {
-      e.await(sleep(u64(2), e), e);
+      e.await(sleep(u64(2), e));
       ticks.*.with_mut(t => {
         t.* = (t.* + i32(1));
       });
@@ -453,11 +453,11 @@ _ticker :: (fn(ticks : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32, Io)))(
 );
 _select_operands_stop_at_the_abort :: (fn(io : Io) -> unit)({
   ticks := Rc.new(RefCell(i32).new(i32(0)));
-  h := io.spawn(select(_ticker(Rc.clone(ticks), io), _nap_long(io), io), io);
-  io.await(sleep(u64(5), io), io);
+  h := io.spawn(select(_ticker(Rc.clone(ticks), io), _nap_long(io), io));
+  io.await(sleep(u64(5), io));
   h.abort();
   at_abort := ticks.*.with(t => t.*);
-  io.await(sleep(u64(20), io), io);
+  io.await(sleep(u64(20), io));
   assert(ticks.*.with(t => t.*) == at_abort, "no operand ran after the select task was aborted");
   _r := h.await(io);
 });

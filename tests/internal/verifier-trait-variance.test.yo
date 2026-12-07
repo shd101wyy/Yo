@@ -59,8 +59,8 @@ _load_reports :: (
   set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
-  mm_preload_prelude(std_path.clone(), true, io, exn);
-  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io, exn);
+  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   match(
     _take_load_error(),
     .Some(rendered) => {
@@ -98,9 +98,9 @@ _reports_dump :: (fn(reports : &ArrayList(VerifyFnReport)) -> String)({
   (mut(j) : usize) = usize(0);
   while(j < ids.len(), {
     if(j > usize(0), {
-      sb.write_string(String.from(", "));
+      sb.write_str(", ");
     });
-    sb.write_string(ids(j).clone());
+    sb.write_str(ids(j).as_str());
     j = (j + usize(1));
   });
   sb.to_string()
@@ -177,7 +177,11 @@ test("trait contract INHERITANCE: the impl's own proof needs the trait's require
     io,
     true
   );
-  assert(reports.len() == usize(2), `the inherited-contract own task + the reflexive variance task, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  // One report: the implementation's own task, carrying the inherited
+  // contract. It used to be two: the synthetic `impl-inherits@…` planting
+  // task was the second. The literal holds the contract itself now, and the
+  // variance task skips a literal whose clauses are the trait's own.
+  assert(reports.len() == usize(1), `the implementation's own task alone, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
     match(
@@ -189,6 +193,71 @@ test("trait contract INHERITANCE: the impl's own proof needs the trait's require
     );
     i = (i + usize(1));
   });
+});
+
+test("an inherited contract in verify+: the impl's own task reports subset, the caller proves from it", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/trait-inherit-verify-plus-subset.yo"),
+    io,
+    true
+  );
+  (mut(own_subset) : bool) = false;
+  (mut(share_ok) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get_cloned(i),
+      .Some(rp) => {
+        assert(!rp.fn_id.contains(String.from("impl-inherits@")), `the literal carries the contract itself, no impl-inherits task: [${_reports_dump(&reports)}]`);
+        // The two tasks are told apart by outcome, not by id row: the
+        // implementation's own task cannot verify its body (outside the
+        // subset, so its asserts stay) and the caller proves from the inherited
+        // `ensures`.
+        if(rp.outcome == "subset-error", {
+          own_subset = true;
+        });
+        if(rp.outcome == "ok", {
+          share_ok = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  assert(reports.len() == usize(2), `the implementation's own task + share, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  assert(own_subset, `the implementation's own task reports subset-error (its asserts stay): [${_reports_dump(&reports)}]`);
+  assert(share_ok, `share proves from the inherited ensures: [${_reports_dump(&reports)}]`);
+});
+
+test("a verified caller sees the contract an implementation in a runtime-mode module inherits", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/trait-inherit-cross-module.yo"),
+    io,
+    true
+  );
+  (mut(share_ok) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get_cloned(i),
+      .Some(rp) => {
+        // The implementation lives in a runtime-mode module and gets no task
+        // of its own; the caller's task is the one in the caller's module.
+        if(rp.fn_id.contains(String.from("trait-inherit-cross-module.yo")) && (rp.outcome == "ok"), {
+          share_ok = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  assert(share_ok, `share's divisor is proved from the inherited ensures: [${_reports_dump(&reports)}]`);
 });
 
 // ---------------------------------------------------------------------------

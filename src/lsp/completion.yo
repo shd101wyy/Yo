@@ -546,8 +546,8 @@ _push_star_place_members :: (
   (i : usize) = usize(0);
   while(i < tmp.len(), i = (i + usize(1)), {
     (item : JsonValue) = tmp(i).clone();
-    label := match(item.get(&String.from("label")), .Some(.Str(l)) => l, _ => String.new());
-    insert := match(item.get(&String.from("insertText")), .Some(.Str(t)) => t, _ => label.clone());
+    label := match(item.get("label"), .Some(.Str(l)) => l, _ => String.new());
+    insert := match(item.get("insertText"), .Some(.Str(t)) => t, _ => label.clone());
     item.insert(String.from("insertText"), JsonValue.Str(`${stars}${insert}`));
     item.insert(String.from("insertTextFormat"), JsonValue.Int(i64(2)));
     item.insert(String.from("sortText"), JsonValue.Str(`${depth.to_string()}_${label}`));
@@ -860,7 +860,7 @@ _import_items :: (
     }
   );
 
-  entries := match(io.await(read_dir(Path.new(&base), io), io), .Ok(v) => v, .Err(_e) => return(ArrayList(JsonValue).new()));
+  entries := match(io.await(read_dir(Path.new(&base), io)), .Ok(v) => v, .Err(_e) => return(ArrayList(JsonValue).new()));
   prefix_lower := prefix.to_lowercase();
   // Sorted for a deterministic answer — read_dir order is platform-dependent
   // (the readdir-order lesson).
@@ -1030,12 +1030,8 @@ _module_type_at :: (fn(abs : &String, std_path : &String, io : Io) -> TypeValue)
   if(module_cache_has(abs.clone()), {
     return(Rc.clone(load_module_from_cache(abs).module_type));
   });
-  load_exn := Exception(
-    throw : (
-      _err -> unwind(Rc.new(TypeValueNode.Unit))
-    )
-  );
-  Rc.clone(mm_load_file(uri_to_fs_path(abs), std_path, false, io, load_exn).module_type)
+
+  Rc.clone(match(mm_load_file(uri_to_fs_path(abs), std_path, false, io), .Ok(v) => v, .Err(_err) => return(Rc.new(TypeValueNode.Unit))).module_type)
 });
 /// Completion items for the exports of `import_path` (as written in the
 /// document) not already in `listed`, filtered by the word prefix.

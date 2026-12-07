@@ -16,7 +16,7 @@
 // `*(char)` — same reason `main.yo` carries this pragma.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { eprintln } :: import("std/fmt");
 { panic } :: import("std/assert");
 { Path } :: import("std/path");
@@ -34,6 +34,7 @@ env_mod :: import("std/env");
   AstExpr,
   ast_expr_to_string,
   ast_expr_token,
+  ast_expr_first_token,
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   clone_expr_fresh_ids,
@@ -100,11 +101,13 @@ env_mod :: import("std/env");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
 { TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
 { clear_type_display_names, type_to_string } :: import("./types/string.yo");
-{ render_any_error, stash_error_diagnostics, format_error_message } :: import("./error.yo");
+{ render_any_error, stash_error_diagnostics, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("./error.yo");
+{ await_graph_begin_entry, await_graph_next_cycle } :: import("./evaluator/async/await-analysis.yo");
+{ source_expr_end_byte, source_span_from_anchor } :: import("./evaluator/utils.yo");
 { get_func_type } :: import("./function-value.yo");
 { is_unit_type } :: import("./types/guards.yo");
 { t_unit, clear_type_binding_names } :: import("./types/creators.yo");
-{ emit_rendered_text, emit_chatter } :: import("./diagnostics.yo");
+{ emit_rendered_text, emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span } :: import("./diagnostics.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -176,11 +179,11 @@ mm_keep_module_asts :: (fn() -> unit)({
 });
 /// The AST kept for the module at `abs` (a path with or without `file://`).
 mm_kept_module_ast :: (fn(abs : &String) -> Option(ArrayList(AstExpr)))({
-  key := abs.replace(String.from("file://"), String.new());
+  key := abs.replace(String.from("file://"), "");
   g_kept_module_asts.with({ &key }(m) => match(m, .Some(t) => t.get_cloned(&key.*), .None => Option(ArrayList(AstExpr)).None))
 });
 _keep_module_ast :: (fn(abs : &String, exprs : &ArrayList(AstExpr)) -> unit)({
-  key := abs.replace(String.from("file://"), String.new());
+  key := abs.replace(String.from("file://"), "");
   g_kept_module_asts.with_mut({ k : key, es : exprs.clone() }(m) => match(
     m,
     .Some(t) => {
@@ -718,7 +721,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
       .Some(e) => match(
         classify_pending_def(&e, i),
         .None => {
-          stmt_state.push_string(ast_expr_to_string(&e));
+          stmt_state.push_str(ast_expr_to_string(&e).as_str());
           stmt_state.push_str("\n");
         },
         .Some(_) => ()
@@ -2076,9 +2079,9 @@ get_imports_file_override :: (fn() -> Option(String))(g_imports_file_override.cl
 /// the process cwd (the runner writes absolute paths; the flag is usable by
 /// hand too). Malformed lines (no `=`, empty name or root) are errors — the
 /// file is machine-written, so a bad line means a bug, not a typo.
-_load_imports_file :: (fn(exn : Exception) -> unit)({
+_load_imports_file :: (fn() -> Result(unit, AnyError))({
   if(g_imports_file_loaded, {
-    return(());
+    return(.Ok(()));
   });
   g_imports_file_loaded = true;
   // A snapshot: a borrow of the module-level override cannot stay live
@@ -2088,7 +2091,7 @@ _load_imports_file :: (fn(exn : Exception) -> unit)({
     imports_override,
     .None => (),
     .Some(p) => {
-      text := String.from_bytes(match(read_file_sync(p.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
+      text := String.from_bytes(try(read_file_sync(p.clone())));
       clear_import_roots();
       cwd_str := match(process_current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
       lines := text.split("\n");
@@ -2099,13 +2102,13 @@ _load_imports_file :: (fn(exn : Exception) -> unit)({
           match(
             line.find("="),
             .None => {
-              exn.throw(dyn(Box.new(`--imports ${p}: line ${(i + usize(1)).to_string()} is not "name=/path/to/root.yo": ${line}`)));
+              return(.Err(dyn(Box.new(`--imports ${p}: line ${(i + usize(1)).to_string()} is not "name=/path/to/root.yo": ${line}`))));
             },
             .Some(k) => {
               name := line.substring(usize(0), k).trim();
               root := line.substring(k + usize(1), line.len()).trim();
               if((name.len() == usize(0)) || (root.len() == usize(0)), {
-                exn.throw(dyn(Box.new(`--imports ${p}: line ${(i + usize(1)).to_string()} has an empty name or root: ${line}`)));
+                return(.Err(dyn(Box.new(`--imports ${p}: line ${(i + usize(1)).to_string()} has an empty name or root: ${line}`))));
               });
               abs_root := if(
                 Path.new(root.clone()).is_absolute(),
@@ -2120,6 +2123,7 @@ _load_imports_file :: (fn(exn : Exception) -> unit)({
       });
     }
   );
+  .Ok(())
 });
 /// The manifest whose import-root closure is registered: its path, or "" when
 /// the last entry had none above it. One process serves many entries (`check
@@ -2134,9 +2138,9 @@ _load_imports_file :: (fn(exn : Exception) -> unit)({
 /// `--imports` file is the explicit, complete mapping for an artifact; when
 /// it is set, discovery is skipped. A malformed manifest is an error here —
 /// it is a compile error of the entry, reported once by the owning edge.
-_register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> unit)({
+_register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyError))({
   if(get_imports_file_override().is_some(), {
-    return(());
+    return(.Ok(()));
   });
   entry_dir := match(
     Path.new(fs_path.clone()).parent(),
@@ -2151,7 +2155,7 @@ _register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> un
   match(
     g_manifest_roots_for.clone(),
     .Some(k) => if(k == key, {
-      return(());
+      return(.Ok(()));
     }),
     .None => ()
   );
@@ -2161,23 +2165,17 @@ _register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> un
     found,
     .None => (),
     .Some(manifest_path) => {
-      manifest := match(
-        load_manifest(manifest_path.clone()),
-        .Ok(m) => m,
-        .Err(err) => {
-          // Forget the failed registration so a corrected manifest is re-read.
-          g_manifest_roots_for = Option(String).None;
-          exn.throw(err)
-        }
-      );
-      roots := match(
-        resolve_import_roots(&manifest, match(read_lock_text(&manifest), .Ok(v) => v, .Err(err) => exn.throw(err))),
-        .Ok(r) => r,
-        .Err(err) => {
-          g_manifest_roots_for = Option(String).None;
-          exn.throw(dyn(Box.new(`${manifest.path}: ${err.*.to_string()}`)))
-        }
-      );
+      manifest_r := load_manifest(manifest_path.clone());
+      // Forget the failed registration so a corrected manifest is re-read.
+      if(manifest_r.is_err(), {
+        g_manifest_roots_for = Option(String).None;
+      });
+      manifest := try(manifest_r);
+      roots_r := resolve_import_roots(&manifest, try(read_lock_text(&manifest)));
+      if(roots_r.is_err(), {
+        g_manifest_roots_for = Option(String).None;
+      });
+      roots := match(roots_r, .Ok(r) => r, .Err(err) => return(.Err(dyn(Box.new(`${manifest.path}: ${err.*.to_string()}`)))));
       (i : usize) = usize(0);
       while(i < roots.roots.len(), {
         set_import_root(roots.roots(i).name.clone(), roots.roots(i).root.clone());
@@ -2190,13 +2188,15 @@ _register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> un
       });
     }
   );
+  .Ok(())
 });
 /// Register the import roots of the manifest above `fs_path`, re-reading it
 /// even when the same manifest was registered before: `yo fix
 /// --module-names` rewrites `[modules]` and then resolves through it again.
-mm_register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> unit)({
+mm_register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyError))({
   g_manifest_roots_for = Option(String).None;
-  _register_manifest_import_roots(fs_path, exn);
+  try(_register_manifest_import_roots(fs_path));
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // The demand loader
@@ -2307,7 +2307,7 @@ export(_eval_module_exprs_capturing_error, _take_load_error);
 _record_static_import_edges :: (
   fn(importer : &String, exprs : &ArrayList(AstExpr), std_path : &String) -> unit
 )({
-  current_file := importer.replace(String.from("file://"), String.new());
+  current_file := importer.replace(String.from("file://"), "");
   current_dir := match(
     Path.new(&current_file).parent(),
     .Some(p) => p.to_string(),
@@ -2381,7 +2381,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   });
   touch_mark := module_load_begin();
   std_path := match(g_loader_std_path.clone(), .Some(s) => s, .None => String.from(""));
-  fs_path := abs.replace(String.from("file://"), String.new());
+  fs_path := abs.replace(String.from("file://"), "");
   // Phase 0: this load's read+parse / evaluation walls. `prof_t0` spans the
   // WHOLE load so the parent window subtracts the load's true total.
   prof_t0 := Instant.now();
@@ -2615,10 +2615,10 @@ mm_load_prelude_file :: (
   fn(
     input_path : &String,
     std_path : &String,
-    exprs : &ArrayList(AstExpr),
-    local_exn : Exception
-  ) -> bool
+    exprs : &ArrayList(AstExpr)
+  ) -> Result(bool, AnyError)
 )({
+  local_exn := Exception(throw : (err -> unwind(.Err(err))));
   prelude_env := new_environment(Rc.new(input_path.clone()));
   prelude_ctx := eval_context_new(std_path.clone(), input_path.clone());
   prelude_ctx.is_executing = true;
@@ -2692,7 +2692,7 @@ mm_load_prelude_file :: (
   profile_record_module(
     mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(
       String.from("file://"),
-      String.new()
+      ""
     ),
     i64(0),
     prof_t0.elapsed().as_nanos() - g_prof_child_load_ns
@@ -2721,8 +2721,46 @@ mm_load_prelude_file :: (
     g_cached_prelude_module_value = Option(EvalValue).Some(Rc.clone(prelude_result.module_value));
     _prev_type := g_cached_prelude_module_type.replace(Option(TypeValue).Some(Rc.clone(prelude_result.module_type)));
   });
-  true
+  .Ok(true)
 });
+/// Rejection 1 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0936): a cycle
+/// of the await graph, an `io.async` future that awaits itself by value.
+/// Its frame would contain its own frame, so the recursive call is boxed;
+/// the repair wraps the closing await's operand in `BoxFuture.new(...)` when
+/// it is written on one line.
+_reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
+  match(
+    await_graph_next_cycle(),
+    .Some(c) => {
+      head := c.chain(usize(0)).clone();
+      msg := `The future of \`${head}\` awaits itself by value (${c.chain.join(" -> ")}): its frame would contain its own frame`;
+      operand_text := ast_expr_to_string(&c.operand_expr);
+      tok := ast_expr_first_token(&c.operand_expr);
+      start := usize(tok.*.byte_offset);
+      src_text := match(source_expr_end_byte(&tok.*.input.*, start), .Some(end) => Option(String).Some(tok.*.input.*.substring(start, end)), .None => Option(String).None);
+      shown := match(&src_text, .Some(t) => t.clone(), .None => operand_text);
+      help := `box the recursive call: \`io.await(BoxFuture.new(${shown}))\` (\`yo fix\` writes this)`;
+      span := match(&src_text, .Some(t) => source_span_from_anchor(&tok, start, start + t.len()), .None => Option(Span).None);
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                match(
+                  span,
+                  .Some(sp) => format_error_message_with_repair_at(&tok, &msg, &Option(String).Some(help), &sp, &`BoxFuture.new(${shown})`, &String.from("box the recursive call")),
+                  .None => format_error_message_with_help(&tok, &msg, &Option(String).Some(help))
+                ),
+                E_UNBOXED_AWAIT_CYCLE
+              )
+            )
+          )
+        )
+      );
+    },
+    .None => .Ok(())
+  )
+);
 /// Evaluate the already-parsed top-level `exprs` of the entry module at
 /// `entry_abs`, with the demand loader wired in. Shared by every caller that
 /// has its own parse step (`check`, `compile`, and the library front doors).
@@ -2746,7 +2784,7 @@ mm_load_prelude_file :: (
 /// other. The span is the body's own token — a real position in the right
 /// file. Only the ENTRY module is inspected: a library module that happens to
 /// export a function named `main` is not an entry point.
-_reject_non_unit_main :: (fn(module_value : &EvalValue, exn : Exception) -> unit)({
+_reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError))({
   match(
     module_value,
     Rc(.StructVal(_, labels, values)) => {
@@ -2765,12 +2803,14 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue, exn : Exception) -> unit
                   _ => t_unit()
                 );
                 if(!is_unit_type(&main_result), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(&__main_fvd.*.body),
-                          `"main" must return unit, but this one returns ${type_to_string(&main_result)}. The entry point's result is discarded — it can never become the process exit status. Write \`-> unit\` and call \`exit(code)\` from "std/process" to set a status.`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(&__main_fvd.*.body),
+                            `"main" must return unit, but this one returns ${type_to_string(&main_result)}. The entry point's result is discarded — it can never become the process exit status. Write \`-> unit\` and call \`exit(code)\` from "std/process" to set a status.`
+                          )
                         )
                       )
                     )
@@ -2797,12 +2837,14 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue, exn : Exception) -> unit
                             _ => false
                           );
                           if(!pt_is_io, {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&__main_fvd.*.body),
-                                    `"main" accepts at most an \`io : Io\` parameter, but this one takes ${type_to_string(&pt)}. The runtime can only provide the Io record; any other effect record would carry NULL handler pointers and crash on first use. Bind handlers inside main instead (for example: exn := Exception(throw : ((err) -> { unwind(()); }));).`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&__main_fvd.*.body),
+                                      `"main" accepts at most an \`io : Io\` parameter, but this one takes ${type_to_string(&pt)}. The runtime can only provide the Io record; any other effect record would carry NULL handler pointers and crash on first use. Bind handlers inside main instead (for example: exn := Exception(throw : ((err) -> { unwind(()); }));).`
+                                    )
                                   )
                                 )
                               )
@@ -2827,18 +2869,18 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue, exn : Exception) -> unit
     },
     _ => ()
   );
+  .Ok(())
 });
 mm_eval_entry_exprs :: (
   fn(
     entry_abs : &String,
     std_path : &String,
-    exprs : &ArrayList(AstExpr),
-    exn : Exception
-  ) -> ModuleLoadOutcome
+    exprs : &ArrayList(AstExpr)
+  ) -> Result(ModuleLoadOutcome, AnyError)
 )({
   mm_set_loader_context(std_path.clone());
-  _load_imports_file(exn);
-  _register_manifest_import_roots(entry_abs.replace(String.from("file://"), String.new()), exn);
+  try(_load_imports_file());
+  try(_register_manifest_import_roots(entry_abs.replace(String.from("file://"), "")));
   env := mm_fresh_module_env(entry_abs.clone());
   ctx := eval_context_new(std_path.clone(), entry_abs.clone());
   ctx.is_executing = true;
@@ -2857,6 +2899,7 @@ mm_eval_entry_exprs :: (
   prof_t0 := Instant.now();
   g_prof_child_load_ns = i64(0);
   register_loading(entry_abs.clone(), &env);
+  await_graph_begin_entry();
   out_vals := ArrayList(EvalValue).new();
   out_tys := ArrayList(TypeValue).new();
   // check: the specializations this entry mints are cached for every later
@@ -2872,7 +2915,7 @@ mm_eval_entry_exprs :: (
     });
   });
   profile_record_module(
-    entry_abs.clone().replace(String.from("file://"), String.new()),
+    entry_abs.clone().replace(String.from("file://"), ""),
     i64(0),
     prof_t0.elapsed().as_nanos() - g_prof_child_load_ns
   );
@@ -2883,13 +2926,16 @@ mm_eval_entry_exprs :: (
   match(
     out_vals.get_cloned(usize(0)),
     .Some(mv) => {
-      _reject_non_unit_main(&mv, exn);
-      ModuleLoadOutcome(
-        ok : true,
-        module_value : mv,
-        module_type : match(out_tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
-        env : env,
-        ctx : ctx
+      try(_reject_non_unit_main(&mv));
+      try(_reject_unboxed_await_cycle());
+      .Ok(
+        ModuleLoadOutcome(
+          ok : true,
+          module_value : mv,
+          module_type : match(out_tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
+          env : env,
+          ctx : ctx
+        )
       )
     },
     // Not ok, but with the REAL env/ctx: the evaluation stopped at its first
@@ -2898,12 +2944,14 @@ mm_eval_entry_exprs :: (
     // serves hover/completion/signature help from that table while the
     // document has an error (issues/fixed/lsp-analysis-state-lost-on-parse-and-eval-errors.md);
     // `check`/`build` read only `ok` on this path.
-    .None => ModuleLoadOutcome(
-      ok : false,
-      module_value : Rc.new(EvalValueNode.UnitVal),
-      module_type : Rc.new(TypeValueNode.Unit),
-      env : env,
-      ctx : ctx
+    .None => .Ok(
+      ModuleLoadOutcome(
+        ok : false,
+        module_value : Rc.new(EvalValueNode.UnitVal),
+        module_type : Rc.new(TypeValueNode.Unit),
+        env : env,
+        ctx : ctx
+      )
     )
   )
 });
@@ -2966,9 +3014,8 @@ mm_load_file :: (
     input_path : &String,
     std_path : &String,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> ModuleLoadOutcome
+    io : Io
+  ) -> Result(ModuleLoadOutcome, AnyError)
 )({
   // Local exception handler escapes the function body with a failed outcome.
   // Effect-handler bodies cannot capture outer runtime vars (per Yo's `->`
@@ -2980,12 +3027,12 @@ mm_load_file :: (
       err -> {
         _stash_load_error(render_any_error(&err));
         stash_error_diagnostics(&err);
-        unwind(_failed_outcome())
+        unwind(.Ok(_failed_outcome()))
       }
     )
   );
-  _load_imports_file(exn);
-  _register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), String.new()), exn);
+  try(_load_imports_file());
+  try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), "")));
   // A prelude that is already cached is a HIT — never re-evaluate it. The env
   // cache below is populate-once, but before this guard the prelude BODY was
   // still re-evaluated, registering every impl a second time into the
@@ -2996,7 +3043,7 @@ mm_load_file :: (
     if(verbose, {
       emit_chatter(`check: ${input_path} — evaluator OK`);
     });
-    return(_prelude_load_outcome(input_path.clone(), std_path.clone()));
+    return(.Ok(_prelude_load_outcome(input_path.clone(), std_path.clone())));
   });
   // ANY already-cached module is a HIT — never re-evaluate it: a file already
   // loaded as a DEPENDENCY of an earlier file is a cache hit on the second
@@ -3016,12 +3063,14 @@ mm_load_file :: (
     });
     mm_hit := load_module_from_cache(mm_hit_abs.clone());
     return(
-      ModuleLoadOutcome(
-        ok : true,
-        module_value : Rc.clone(mm_hit.module_value),
-        module_type : Rc.clone(mm_hit.module_type),
-        env : match(g_cached_prelude_env.clone(), .Some(pe) => Rc.clone(pe), .None => new_environment(Rc.new(input_path.clone()))),
-        ctx : eval_context_new(std_path.clone(), input_path.clone())
+      .Ok(
+        ModuleLoadOutcome(
+          ok : true,
+          module_value : Rc.clone(mm_hit.module_value),
+          module_type : Rc.clone(mm_hit.module_type),
+          env : match(g_cached_prelude_env.clone(), .Some(pe) => Rc.clone(pe), .None => new_environment(Rc.new(input_path.clone()))),
+          ctx : eval_context_new(std_path.clone(), input_path.clone())
+        )
       )
     );
   });
@@ -3033,7 +3082,7 @@ mm_load_file :: (
   // run_build's async task, where the async read's blocking poll loop would
   // nest the event loop (C37/C42).
   entry_touch_mark := module_load_begin();
-  src_bytes := match(read_file_sync(input_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
+  src_bytes := try(read_file_sync(input_path.clone()));
   record_input_file(
     input_path.clone(),
     cond(
@@ -3051,18 +3100,18 @@ mm_load_file :: (
     if(verbose, {
       emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);
     });
-    _pr := mm_load_prelude_file(input_path.clone(), std_path.clone(), &exprs, local_exn);
+    _pr := match(mm_load_prelude_file(input_path.clone(), std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => local_exn.throw(err));
     if(verbose, {
       emit_chatter(`check: ${input_path} — evaluator OK`);
     });
     // The FIRST load of the prelude answers with the same namespace the cache
     // hit above does — `yo doc <one file>` reaches the prelude by this path,
     // not by that one.
-    return(_prelude_load_outcome(input_path.clone(), std_path.clone()));
+    return(.Ok(_prelude_load_outcome(input_path.clone(), std_path.clone())));
   });
   // Ensure the prelude env is cached (single-file loads skip any pre-load step).
   if(!mm_has_prelude_env(), {
-    _pre := recur(`${std_path}/prelude.yo`, std_path.clone(), verbose, io, exn);
+    _pre := try(recur(`${std_path}/prelude.yo`, std_path.clone(), verbose, io));
   });
   entry_abs := mm_resolve_entry_abs(input_path.clone(), std_path.clone());
   if(verbose, {
@@ -3070,7 +3119,7 @@ mm_load_file :: (
   });
   // The demand loader must use the LOCAL exn: a nested import's failure has to
   // unwind this file's handler, not the driver's.
-  outcome := mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs, local_exn);
+  outcome := match(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => local_exn.throw(err));
   if(outcome.ok, {
     module_load_end(&entry_abs, entry_touch_mark);
     // The entry is cached like a demand-loaded module, so a later target
@@ -3086,7 +3135,7 @@ mm_load_file :: (
   if(outcome.ok && verbose, {
     emit_chatter(`check: ${input_path} — evaluator OK`);
   });
-  outcome
+  .Ok(outcome)
 });
 /// Ensure the prelude env is cached AND its O(1) variable cache is built. Call
 /// once per run before checking a corpus, so the cached env is free of the first
@@ -3110,9 +3159,8 @@ mm_preload_prelude :: (
   fn(
     std_path : &String,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> bool
+    io : Io
+  ) -> Result(bool, AnyError)
 )({
   (ok : bool) = true;
   if(!mm_has_prelude_env(), {
@@ -3120,7 +3168,7 @@ mm_preload_prelude :: (
     // inside mm_load_prelude_file, together with the registration-owner stamp,
     // so EVERY path that evaluates the prelude — this one and the single-file
     // self-bootstrap in mm_load_file — gets both.
-    pre_outcome := mm_load_file(`${std_path}/prelude.yo`, std_path.clone(), verbose, io, exn);
+    pre_outcome := try(mm_load_file(`${std_path}/prelude.yo`, std_path.clone(), verbose, io));
     // Print its diagnostic here, once, at this edge (the P1 single-print rule;
     // the loader's handlers only stash).
     if(!pre_outcome.ok, {
@@ -3143,7 +3191,7 @@ mm_preload_prelude :: (
     // `mm_load_file`, to avoid interference with the compile path.
     match(g_cached_prelude_env.clone(), .Some(pe) => build_prelude_var_cache(&pe), .None => ());
   });
-  ok
+  .Ok(ok)
 });
 /// The front door for a subcommand that just needs a `.yo` file evaluated for
 /// its exports / registry side effects (callers that want a clean universe
@@ -3153,12 +3201,11 @@ mm_preload_prelude :: (
 mm_load_yo_file :: (
   fn(
     input_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> ModuleLoadOutcome
+    io : Io
+  ) -> Result(ModuleLoadOutcome, AnyError)
 )({
   std_path := resolve_std_path();
-  mm_load_file(input_path, &std_path, false, io, exn)
+  .Ok(try(mm_load_file(input_path, &std_path, false, io)))
 });
 export(
   ModuleLoadOutcome,

@@ -320,7 +320,7 @@ control_flow_to_string :: (fn(cf : ControlFlowFlags) -> String)({
   if(cf.continue_flag, {
     parts.push(String.from("continue"));
   });
-  parts.join(String.from("+"))
+  parts.join("+")
 });
 // ---------------------------------------------------------------------------
 // ComptimeRef
@@ -2083,6 +2083,16 @@ future_io_row_recording_start :: (fn() -> unit)({
 });
 /// Whether the evaluator records `FutureIoRowSite`s.
 future_io_row_recording :: (fn() -> bool)(g_future_io_row_on);
+/// A two-argument `a.await(f, b)` / `a.spawn(f, b)` written in a `cond` arm
+/// that no evaluation of that `cond` reaches: a compile-time condition
+/// selects another arm, or its own is false at compile time. The evaluator
+/// records a site when it evaluates the call, so the arm's calls are noted
+/// when the arm is skipped, and `yo fix --future-io-row` reports them
+/// (issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-an-await-in-an-arm-the-host-never-evaluates-and-reports-nothing.md).
+/// An evaluation of the call forgets the note (`record_future_io_row_site`).
+FutureIoRowUnreached :: struct(module : String, row : u32, column : u32, method : String);
+derive(FutureIoRowUnreached, Clone);
+(g_future_io_row_unreached : RefCell(HashMap(String, FutureIoRowUnreached))) = RefCell(HashMap(String, FutureIoRowUnreached)).new(HashMap(String, FutureIoRowUnreached).new());
 /// Record the evaluation of a site; `call` is the `Future(...)` or
 /// `a.await(...)` call. `.None` vetoes it: one evaluation of the call (a
 /// generic body's specialization) reads another bundle, so its `Io` is not
@@ -2090,6 +2100,8 @@ future_io_row_recording :: (fn() -> bool)(g_future_io_row_on);
 record_future_io_row_site :: (fn(call : &AstExpr, site : Option(FutureIoRowSite)) -> unit)({
   tok := ast_expr_token(call);
   key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  // The call was evaluated, so it is reached: forget the note that said otherwise.
+  _gone := g_future_io_row_unreached.with_mut({ key : key.clone() }(um) => um.remove(&key));
   g_future_io_row_sites.with_mut({ key, site }(m) => {
     vetoed := match(m.get_cloned(&key), .Some(prev) => prev.is_none(), .None => false);
     if(!vetoed, {
@@ -2108,6 +2120,47 @@ future_io_row_sites :: (fn() -> ArrayList(FutureIoRowSite))(
     });
     out
   })
+);
+/// Note `call`, an await or spawn in an arm no evaluation reached. Keyed like
+/// a site.
+record_future_io_row_unreached :: (fn(call : &AstExpr, method : &String) -> unit)({
+  tok := ast_expr_token(call);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  g_future_io_row_unreached.with_mut({ key, module : tok.*.module_path.*.clone(), row : tok.*.row, column : tok.*.column, method : method.clone() }(m) => {
+    _old := m.insert(key, FutureIoRowUnreached(module : module, row : row, column : column, method : method));
+  });
+});
+/// The noted calls no evaluation reached.
+future_io_row_unreached :: (fn() -> ArrayList(FutureIoRowUnreached))(
+  g_future_io_row_unreached.with(m => m.values().cloned().collect(ArrayList(FutureIoRowUnreached)))
+);
+/// A `test(...)` whose trial evaluation failed at some point of its body. The
+/// trial swallows its error (`_trial_eval_test_body`), so nothing after that
+/// point is evaluated: an await there is never recorded as a site and would
+/// stay two-argument without a word. `yo fix --future-io-row` reports the test
+/// with the error instead (issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-every-await-after-a-failed-test-trial-and-reports-nothing.md).
+/// A later evaluation of the same test that succeeds forgets the note.
+FutureIoRowTrialFailure :: struct(module : String, row : u32, column : u32, name : String, message : String);
+derive(FutureIoRowTrialFailure, Clone);
+(g_future_io_row_trial_failures : RefCell(HashMap(String, FutureIoRowTrialFailure))) = RefCell(HashMap(String, FutureIoRowTrialFailure)).new(HashMap(String, FutureIoRowTrialFailure).new());
+/// Note that the trial evaluation of `test_expr` (the test named `name`)
+/// stopped at `message`. Keyed like a site.
+record_future_io_row_trial_failure :: (fn(test_expr : &AstExpr, name : &String, message : &String) -> unit)({
+  tok := ast_expr_token(test_expr);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  g_future_io_row_trial_failures.with_mut({ key, module : tok.*.module_path.*.clone(), row : tok.*.row, column : tok.*.column, name : name.clone(), message : message.clone() }(m) => {
+    _old := m.insert(key, FutureIoRowTrialFailure(module : module, row : row, column : column, name : name, message : message));
+  });
+});
+/// Forget the note for `test_expr`: its trial evaluation succeeded.
+forget_future_io_row_trial_failure :: (fn(test_expr : &AstExpr) -> unit)({
+  tok := ast_expr_token(test_expr);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  _gone := g_future_io_row_trial_failures.with_mut({ key }(m) => m.remove(&key));
+});
+/// The noted tests.
+future_io_row_trial_failures :: (fn() -> ArrayList(FutureIoRowTrialFailure))(
+  g_future_io_row_trial_failures.with(m => m.values().cloned().collect(ArrayList(FutureIoRowTrialFailure)))
 );
 // Method-callee VALUE side-table (parallel to g_method_callee_types). Codegen's
 // generate_other_function_call dispatches via the callee's ExprInfo value, but a
@@ -2376,7 +2429,7 @@ _mg_canon :: (fn(module_path : &String) -> String)({
   // `/C:/a/b` while the CLI spelling `./x` prepends a backslashed cwd
   // (`C:\a\b/x`) — the module-global registry (the capture exclusion and
   // the C-name mangling both key on this) then missed on windows only.
-  (p : String) = module_path.replace(String.from("\\"), String.from("/")).replace(String.from("file://"), String.from(""));
+  (p : String) = module_path.replace(String.from("\\"), "/").replace(String.from("file://"), "");
   if(!p.starts_with(String.from("/")), {
     // A drive-letter absolute (C:/...) skips the cwd-prepend and joins the
     // file:// spelling's shape below; a relative path takes the prepend.
@@ -2385,7 +2438,7 @@ _mg_canon :: (fn(module_path : &String) -> String)({
       base := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
       // current_dir() is backslashed on Windows — normalize to match the file://
       // spelling's separators.
-      base = base.replace(String.from("\\"), String.from("/"));
+      base = base.replace(String.from("\\"), "/");
       p = `${base}/${p}`;
     });
   });
@@ -2397,7 +2450,7 @@ _mg_canon :: (fn(module_path : &String) -> String)({
   // are the CLI arg and the loader's file:// key, and neither emits `..`
   // after the loader's `Path.normalize()`.
   while(p.contains(String.from("/./")), {
-    p = p.replace(String.from("/./"), String.from("/"));
+    p = p.replace(String.from("/./"), "/");
   });
   p
 });
@@ -3309,7 +3362,7 @@ export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
-export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites);
+export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites, FutureIoRowUnreached, record_future_io_row_unreached, future_io_row_unreached, FutureIoRowTrialFailure, record_future_io_row_trial_failure, forget_future_io_row_trial_failure, future_io_row_trial_failures);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
