@@ -95,4 +95,25 @@ decided after the splice.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Branch `v0286/fix-lambda-member-ensures` on develop `81e9bd694`; stage 1 built from `baf3609bd` (`src/` is
+byte-identical at the branch tip) by the v0.2.84 seed (`--cc clang`, rc 0). Z3 5.1.0. Logs under
+`~/Workspace/Yo-wt/v86-bugs-logs/fix2/`.
+
+- The reproducer, `yo verify` with the stage 1: `refuted  fn@tmp/lam.yo:9:26`, `ensures#0: REFUTED (folded)`,
+  rc 1 (develop: "no functions to verify", rc 0). The lambda on `i32`: refuted (`fn@…:9:28`). The
+  full-signature twin: refuted as before (`fn@…:9`).
+- `tests/spec/fixtures/negative/trait-inherit-lambda-false.yo`: the enum member and the `match` member are
+  refuted (the `match`'s counter-example is `self = …B`); the struct member reports `subset` ("parameter
+  outside the integer/bool/array subset"), exactly as its full-signature twin `impl(S, Flag(flag : (fn(self :
+  Self) -> (r : i32))(i32(2))))` does. Develop reports nothing for all three.
+- `tests/spec/fixtures/valid/trait-inherit-lambda.yo`: 2 ok, rc 0; `scripts/verify-both-modes.py --only
+  trait-inherit-lambda.yo --only trait-inherit.yo`: 0 diverging (verify = verify+ = 3 proved).
+- `yo verify ./std/spec` and `./std/collections` with the stage 1 and with develop: identical summaries (0;
+  1 ok, 9 assumed, 3 outside-subset): no std member is an inheriting arrow function in a verified module.
+- Stage 1 `yo check ./src --std-path ./std` 270/270; `yo check ./std --std-path ./std` 197/197;
+  `yo compile src/main.yo --std-path ./std --skip-c-compiler` rc 0 (three pre-existing unused-variable
+  warnings, none in a changed file).
+- Language files with the stage 1 (`YO_TEST_Z3=1`), one call each: `contracts-inherited` 6 passed,
+  `contracts-every-return` 13, `spec/contracts-phase0` 44, `spec/pragma-verify` 1.
+- `yo fmt --check` (stage 1) on every changed file, `scripts/check-issue-refs.sh`,
+  `scripts/check-embedded-yo.sh <stage 1>` (12 sites, 0 failures): rc 0.
