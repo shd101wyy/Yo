@@ -726,10 +726,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- A `Copy` element is copied out by `xs(i)` and by `xs.get(i)`, which returns
-  `.None` out of bounds. An element that is not `Copy` is copied with
-  `xs.get_cloned(i)`, borrowed with `r := xs.index(i)`, or written in place
-  with `xs.with(i, e => …)`.
+- A `Copy` element is copied out by `xs(i)`. `xs.get(i)` lends it as
+  `Option(&T)` and returns `.None` out of bounds; `.copied()` or `.cloned()`
+  turns the lend into an owned `Option(T)`. An element that is not `Copy` is
+  cloned with `xs.get(i).cloned()`, borrowed with `r := xs.index(i)`, or
+  written in place with `xs.with(i, e => …)`.
 - `&xs(i)` is not a place you can bind (E0927); borrow an element with
   `xs.index(i)` or through the borrowed `for` below.
 

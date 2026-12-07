@@ -624,8 +624,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- `Copy` 元素由 `xs(i)` 和 `xs.get(i)` 拷贝出来，后者越界时返回 `.None`。非 `Copy` 元素用
-  `xs.get_cloned(i)` 拷贝，用 `r := xs.index(i)` 借用，或用 `xs.with(i, e => …)` 原地写入。
+- `Copy` 元素由 `xs(i)` 拷贝出来。`xs.get(i)` 以 `Option(&T)` 借出元素，越界时返回 `.None`；
+  `.copied()` 或 `.cloned()` 把借用变成拥有的 `Option(T)`。非 `Copy` 元素用 `xs.get(i).cloned()` 克隆，
+  用 `r := xs.index(i)` 借用，或用 `xs.with(i, e => …)` 原地写入。
 - `&xs(i)` 不是可以绑定的位置（E0927）；用 `xs.index(i)` 或下面的借用式 `for` 借用元素。
 
 ### 迭代
