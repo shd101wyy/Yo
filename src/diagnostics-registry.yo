@@ -108,6 +108,7 @@ json :: import("std/encoding/json");
   E_COMPTIME_RUNTIME_BINDING,
   E_COMPTIME_PARAM_DEFAULT,
   E_SPECIALIZATION_DEPTH,
+  E_UNUSABLE_PARAM_DEFAULT,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -489,8 +490,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "参数数量不匹配",
       "The call passes a different number of arguments than the callee takes.",
       "调用传入的参数数量与被调用方不一致。",
-      "The message shows `expected N, got M` against the resolved callee, or names the one missing field of a constructor call (`P(x : 1)` for a `P` with fields `x` and `y`). Only a parameter or field declared with a default (`(x : T) ?= v`) may be left out. For closures note that the count includes every parameter, including the receiver for methods.",
-      "错误信息会针对解析到的被调用方显示 `expected N, got M`，或指出构造器调用缺少的那个字段（`P` 有字段 `x` 和 `y` 时的 `P(x : 1)`）。只有声明了默认值的参数或字段（`(x : T) ?= v`）可以省略。注意计数包括所有参数（方法的计数含接收者）。",
+      "The message shows `expected N, got M` against the resolved callee, or names the one missing field of a constructor call (`P(x : 1)` for a `P` with fields `x` and `y`). Only a parameter or field declared with a default (`(x : T) ?= v`) may be left out, and a parameter only in a call of the function or `extern` name that declares it: a call through a function value, a field or a function-typed parameter passes every argument (E1107 rejects a default written in such a type). For closures note that the count includes every parameter, including the receiver for methods.",
+      "错误信息会针对解析到的被调用方显示 `expected N, got M`，或指出构造器调用缺少的那个字段（`P` 有字段 `x` 和 `y` 时的 `P(x : 1)`）。只有声明了默认值的参数或字段（`(x : T) ?= v`）可以省略，而参数只能在调用声明它的函数或 `extern` 名字时省略：通过函数值、字段或函数类型参数的调用要传入每一个参数（写在这类类型中的默认值由 E1107 拒绝）。注意计数包括所有参数（方法的计数含接收者）。",
       "f :: (fn(a : i32, b : i32) -> i32)(a + b);\nr := f(i32(1), i32(2), i32(3));\n",
       "f :: (fn(a : i32, b : i32) -> i32)(a + b);\nr := f(i32(1), i32(2));\n",
       "`f` takes two arguments; three were passed.",
@@ -1140,6 +1141,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "up :: (fn(start : usize, acc : usize) -> usize)(\n  cond((acc == usize(0)) => start, true => up(start + usize(1), acc - usize(1)))\n);\nmain :: (fn() -> unit)({\n  _n := up(usize(0), usize(3));\n});\nexport(main);\n",
       "The growing count is a run-time parameter, so `up` is one function.",
       "增长的计数是运行时参数，因此 `up` 只是一个函数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_UNUSABLE_PARAM_DEFAULT,
+      "parameter default no call can use",
+      "没有调用能使用的参数默认值",
+      "A parameter's `?=` default is written where no call can leave the argument out: in the `fn` type of a parameter or a field, on a parameter of a trait method requirement, or in a variadic signature.",
+      "参数的 `?=` 默认值写在没有调用能省略该参数的位置：参数或字段的 `fn` 类型中、trait 方法要求的参数上，或可变参数签名中。",
+      "A default belongs to a declared name: a function definition (`f :: (fn(..., (k : i32) ?= i32(7)) -> T)(body)`) or an `extern` declaration, `\"C\"` and `\"Yo\"` alike. A call of that name may leave the argument out, and the compiler passes the default. A `fn` type that is only the type of a parameter or a field declares no name, so a call through the parameter or the field passes every argument, and a default written in it would never be used. A trait method requirement is not called either: a call reaches the impl's method, and its own signature decides. A variadic call is not counted, so an omitted argument cannot be told from a variadic one. Write the parameter without `?= ...` there, and pass the argument at each call. The trait member default, `(m : (fn(...) -> T)) ?= body`, is a different `?=` and is unaffected.",
+      "默认值属于一个声明的名字：函数定义（`f :: (fn(..., (k : i32) ?= i32(7)) -> T)(body)`）或 `extern` 声明，`\"C\"` 与 `\"Yo\"` 都一样。调用这个名字时可以省略该参数，编译器会传入默认值。仅作为参数或字段类型的 `fn` 类型没有声明名字，所以通过该参数或字段的调用要传入每一个参数，写在其中的默认值永远不会被使用。trait 方法要求也不会被直接调用：调用到达的是 impl 的方法，由它自己的签名决定。可变参数调用不计数，因此无法区分省略的参数和可变参数。在这些位置请不写 `?= ...`，并在每次调用时传入参数。trait 成员默认值 `(m : (fn(...) -> T)) ?= body` 是另一种 `?=`，不受影响。",
+      "apply :: (fn(f : (fn(n : i32, (k : i32) ?= i32(7)) -> i32)) -> i32)(f(i32(1)));\n",
+      "apply :: (fn(f : (fn(n : i32, k : i32) -> i32)) -> i32)(f(i32(1), i32(7)));\n",
+      "A call through the parameter `f` passes both arguments, so the `fn` type does not declare a default.",
+      "通过参数 `f` 的调用传入两个参数，因此该 `fn` 类型不声明默认值。"
     )
   );
   out.push(

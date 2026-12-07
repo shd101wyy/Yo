@@ -1,0 +1,36 @@
+//! A parameter default on an `extern` declaration is honored as on a function
+//! definition (rule 1 of the default-parameter ruling,
+//! issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
+//! a call of the declared name may leave the argument out, and C receives the
+//! default as an ordinary argument
+//! (issues/fixed/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md).
+{ assert } :: import("std/assert");
+pragma(Pragma.AllowUnsafe);
+extern(
+  "C",
+  // A payload-free variant and a literal are compile-time known defaults
+  // (rule 2); a default that needs a call or a global's address is E1105, as
+  // on a definition (tests/cli-cases/an-extern-parameter-default-is-compile-time-known).
+  strtol : (fn(nptr : *char, (endptr : ?*?*char) ?= .None, (base : int) ?= int(10)) -> long)
+);
+// Rule 4: a default belongs to the declared name, so a call through a function
+// value passes every argument (E0603 names the count).
+comptime_expect_error(
+  {
+    f := strtol;
+    unsafe(f((*char)("17")))
+  },
+  "Argument count mismatch"
+);
+test("an omitted extern argument is the declared default", {
+  n := unsafe(strtol((*char)("17")));
+  assert(n == long(17), "endptr .None and base 10 by default");
+  m := unsafe(strtol((*char)("17"), .None));
+  assert(m == long(17), "base 10 by default");
+});
+test("a labelled or positional extern argument overrides the default", {
+  a := unsafe(strtol((*char)("ff"), .None, base : int(16)));
+  assert(a == long(255), "base 16 by label");
+  b := unsafe(strtol((*char)("17"), .None, int(8)));
+  assert(b == long(15), "base 8 by position");
+});
