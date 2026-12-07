@@ -10736,6 +10736,17 @@ _probe_operand_type :: (
 _is_lowered_async_builtin :: (fn(name : &String) -> bool)(
   (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_state") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
 );
+/// Does a call with no function value reach an `extern` declaration by its
+/// declared name, so the declaration's parameter defaults apply (rule 1 of the
+/// default-parameter ruling,
+/// issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md)?
+/// The declaration's own value is a compile-time placeholder; a runtime
+/// function value (`f := ext`) passes every argument (rule 4). The lowered io
+/// builtins are the prelude's methods (`io.spawn` is `Io`'s `spawn :
+/// __yo_io_spawn`), typed as their declaration on a runtime receiver.
+_callee_is_declared_extern :: (fn(callee_value : &Option(EvalValue), callee_ty : &TypeValue) -> bool)(
+  match(callee_value, .Some(Rc(.UnknownVal(_, cv_rt))) => !cv_rt.*, _ => false) || _is_lowered_async_builtin_type(callee_ty)
+);
 /// Is `ty` the type of a builtin codegen lowers at its call?
 _is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
   match(
@@ -16912,9 +16923,7 @@ Fix: wrap the call:
             false,
             false,
             false,
-            // A runtime function value (`f := ext`) passes every argument;
-            // the declaration's own placeholder is a compile-time value.
-            match(&callee_value, .Some(Rc(.UnknownVal(_, cv_rt))) => !cv_rt.*, _ => false)
+            _callee_is_declared_extern(&callee_value, &callee_ty_call_rt)
           )
         );
         (ret_type_rt : TypeValue) = Rc.clone(call_result_rt.return_type);
@@ -17714,7 +17723,8 @@ Fix: wrap the call:
               ctx,
               false,
               false,
-              false
+              false,
+              _callee_is_declared_extern(&Option(EvalValue).None, &callee_ty_call_none)
             )
           );
           (ret_type_none : TypeValue) = Rc.clone(call_result_none.return_type);
