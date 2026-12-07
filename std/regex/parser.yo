@@ -88,10 +88,10 @@ RegexParser :: struct(
 impl(
   RegexParser,
   /// A parser positioned at the start of `pattern`, with no groups seen yet.
-  new : (fn(pattern : &String) -> Self)(
+  new : (fn(pattern : &str) -> Self)(
     Self(
-      _source : pattern.clone(),
-      _bytes : pattern.to_bytes(),
+      _source : pattern.to_owned(),
+      _bytes : pattern.to_owned().into_bytes(),
       _pos : usize(0),
       _group_count : usize(0),
       _group_names : ArrayList(GroupNameEntry).new()
@@ -146,11 +146,11 @@ impl(
   group_names : (fn(self : &mut Self) -> &ArrayList(GroupNameEntry))(
     &self._group_names
   ),
-  _lookup_group_name : (fn(self : &mut Self, name : &String) -> Option(usize))({
+  _lookup_group_name : (fn(self : &mut Self, name : &str) -> Option(usize))({
     mut(i) := usize(0);
     while(i < self._group_names.len(), i = (i + usize(1)), {
       cond(
-        (self._group_names(i).name == name.*) => {
+        (name == self._group_names(i).name) => {
           return(.Some(self._group_names(i).index));
         },
         true => ()
@@ -494,7 +494,7 @@ impl(
         (nb_val == u8(125)) => {
           self._pos = (self._pos + usize(1));
           name_str := String.from_bytes(name_bytes);
-          lookup := unicode_property_ranges(&name_str);
+          lookup := unicode_property_ranges(name_str.as_str());
           return(
             match(
               lookup,
@@ -563,7 +563,7 @@ impl(
                 (nb_val == u8(62)) => {
                   self._pos = (self._pos + usize(1));
                   name_str := String.from_bytes(name_bytes);
-                  lookup := self._lookup_group_name(&name_str);
+                  lookup := self._lookup_group_name(name_str.as_str());
                   return(
                     match(
                       lookup,
