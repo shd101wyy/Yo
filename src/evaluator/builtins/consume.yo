@@ -34,7 +34,7 @@
 } :: import("../../error.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { is_own_fnonce_capture, access_move } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// Mark the variable identified by `variable_name` in `env` as consumed at `token`.
 /// If the variable is already consumed and `allow_consume_again` is false, throws.
 /// If `is_type_val` is true, skips consumption (type values are always reusable).
@@ -48,23 +48,24 @@ set_variable_as_consumed :: (
     token : &Token,
     env : &Environment,
     allow_consume_again : bool,
-    is_type_val : bool,
-    exn : Exception
-  ) -> unit
+    is_type_val : bool
+  ) -> Result(unit, AnyError)
 )({
   // Don't consume type values — they should be reusable.
   if(is_type_val, {
-    return(());
+    return(.Ok(()));
   });
   variables := get_variables_from_env(env, variable_name);
   n_vars := variables.len();
   if(n_vars == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            token,
-            `Variable "${variable_name}" is not defined.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              token,
+              `Variable "${variable_name}" is not defined.`
+            )
           )
         )
       )
@@ -74,7 +75,7 @@ set_variable_as_consumed :: (
     variables.get_cloned(n_vars - usize(1)),
     .Some(v) => v,
     .None => {
-      return(());
+      return(.Ok(()));
     }
   );
   match(
@@ -94,7 +95,7 @@ set_variable_as_consumed :: (
             error_message : String.from("value moved here")
           )
         );
-        exn.throw(dyn(Box.new(format_error_messages(&entries))));
+        return(.Err(dyn(Box.new(format_error_messages(&entries)))));
       });
     },
     .None => {
@@ -112,6 +113,7 @@ set_variable_as_consumed :: (
       variable.*.set_consumed_at_token(Option(Token).Some(token.clone()));
     }
   );
+  .Ok(())
 });
 /// `consume(p.* = v)` (also spelled inside `unsafe(...)`): initialization
 /// through a raw pointer. The assignment's value is the slot's OLD content,
@@ -157,9 +159,8 @@ evaluate_consume :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_expr := match(
     expr,
@@ -167,14 +168,14 @@ evaluate_consume :: (
       fargs.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  // Through the caller's `exn`: the 3-argument `evaluate_expression` swallows
+  // Through the caller's `Result`: the 3-argument `evaluate_expression` swallows
   // any throw and hands back an error node whose env is not the caller's, so
   // an error in the argument vanished and the enclosing block went on in the
   // wrong environment (issues/fixed/consume-swallows-its-arguments-error-and-its-env.md).
@@ -186,7 +187,7 @@ evaluate_consume :: (
   eval_arg_gout := ArrayList(AstExpr).new();
   eval_arg_gerr := evaluate_expression_guarded(&arg_expr, env, ctx, &mut eval_arg_gout);
   ctx.expected_type = saved_expected;
-  match(eval_arg_gerr, .Some(eval_arg_ge) => exn.throw(eval_arg_ge), .None => ());
+  match(eval_arg_gerr, .Some(eval_arg_ge) => return(.Err(eval_arg_ge)), .None => ());
   eval_arg := match(eval_arg_gout.get_cloned(usize(0)), .Some(eval_arg_g) => eval_arg_g, .None => make_err_expr());
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg));
   (cur_env : Environment) = match(&arg_info_opt, .Some(i) => expr_info_adopt_env(&i.*), .None => Rc.clone(env));
@@ -194,12 +195,14 @@ evaluate_consume :: (
     &arg_info_opt,
     .Some(_) => (),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("consume: failed to evaluate expression.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("consume: failed to evaluate expression.")
+              )
             )
           )
         )
@@ -239,9 +242,9 @@ evaluate_consume :: (
       // parameter is (BORROW_CHECKER_COMPLETENESS.md §5: a consumed argument
       // is `access(place, drop)`; audit A13).
       if(!is_tv, {
-        match(get_variables_from_env(&cur_env, &vname).last_cloned(), .Some(cv) => access_move(&cv, ast_expr_token(&arg_expr), &cur_env, ctx, exn), .None => ());
+        match(get_variables_from_env(&cur_env, &vname).last_cloned(), .Some(cv) => try(access_move(&cv, ast_expr_token(&arg_expr), &cur_env, ctx)), .None => ());
       });
-      set_variable_as_consumed(&vname, ast_expr_token(&arg_expr), &cur_env, false, is_tv, exn);
+      try(set_variable_as_consumed(&vname, ast_expr_token(&arg_expr), &cur_env, false, is_tv));
     },
     .None => ()
   );
@@ -257,6 +260,6 @@ evaluate_consume :: (
     out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   });
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_consume, set_variable_as_consumed);

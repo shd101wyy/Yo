@@ -74,7 +74,7 @@ pragma(Pragma.AllowUnsafe);
 { deref_target_type, deref_owner_target, is_deref_handle, implements_deref_mut_without_deref } :: import("../trait-checking.yo");
 { gadt_branch_reachable } :: import("../../pattern.yo");
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { find_methods_from_generic_impls, MethodCandidate, get_base_trait_key, _substitute_self_in_method_ty }
 :: import("../values/impl.yo");
@@ -87,13 +87,15 @@ pragma(Pragma.AllowUnsafe);
 /// reference (decision 43 step 3): an INLINE composite (O4 row 2) is N2b's
 /// and builds; a container or a cell stays named-only
 /// (`origin_beyond_n2b_error`).
-_reject_origin_carrying_unit_variant :: (fn(en_ty : &TypeValue, at : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit)(
-  // In a std body (specialized for a type holding a reference) the user's
-  // call that reached it is walled instead, naming the user's type.
+_reject_origin_carrying_unit_variant :: (fn(en_ty : &TypeValue, at : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(
+// In a std body (specialized for a type holding a reference) the user's
+// call that reached it is walled instead, naming the user's type.
+{
   if(origin_beyond_n2b(en_ty) && !is_std_module_path(&ast_expr_token(at).*.module_path.*, ctx.std_path.clone()), {
-    exn.throw(dyn(Box.new(origin_beyond_n2b_error(en_ty, ast_expr_token(at)))));
-  })
-);
+    return(.Err(dyn(Box.new(origin_beyond_n2b_error(en_ty, ast_expr_token(at))))));
+  });
+  .Ok(())
+});
 /// A read of a reference FIELD (decision 43 step 2, N1e-2): `v.at` with
 /// `at : &(T, p)` reads as the place it refers to, of type `T`, as a
 /// reference binding does (VERDICTS-13 §11's check layer): `v.at.*` is that
@@ -102,16 +104,16 @@ _reject_origin_carrying_unit_variant :: (fn(en_ty : &TypeValue, at : &AstExpr, c
 /// as it is read: the pointee for a reference field. A `v.at.*` evaluated
 /// before reads with its label at the `*` (`is_reference_deref_site`) and is
 /// a plain read.
-_reference_field_read_type :: (fn(ft : &TypeValue, expr : &AstExpr, property_expr : &AstExpr, exempt : bool, ctx : &EvalContext, exn : Exception) -> TypeValue)(
+_reference_field_read_type :: (fn(ft : &TypeValue, expr : &AstExpr, property_expr : &AstExpr, exempt : bool, ctx : &EvalContext) -> Result(TypeValue, AnyError))(
   // A `&str` field's read is the reference itself (the R1 read rule, complete
   // only for `&str` so far, issues/2026-11-30-the-reference-is-copy-read-rule-is-complete-only-for-str.md), except
   // where a `&str` slot expects the `str` place it lends (as for a `&str`
   // binding, exprs/identifer-and-operator.yo), and as a receiver or a lend
   // (`exempt`).
-  if(is_str_reference_type(ft) && !exempt && !match(&ctx.expected_type, .Some(sp_et) => match(t_refine_inner(&sp_et.ty), Rc(.Str) => true, _ => false), .None => false), Rc.clone(ft), _reference_field_read_place(ft, expr, property_expr, exempt, ctx, exn))
+  if(is_str_reference_type(ft) && !exempt && !match(&ctx.expected_type, .Some(sp_et) => match(t_refine_inner(&sp_et.ty), Rc(.Str) => true, _ => false), .None => false), .Ok(Rc.clone(ft)), .Ok(try(_reference_field_read_place(ft, expr, property_expr, exempt, ctx))))
 );
 /// `_reference_field_read_type` for every field but a `&str` one.
-_reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_expr : &AstExpr, exempt : bool, ctx : &EvalContext, exn : Exception) -> TypeValue)(
+_reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_expr : &AstExpr, exempt : bool, ctx : &EvalContext) -> Result(TypeValue, AnyError))(
   match(
     ft,
     Rc(.Reference(rf_pointee, rf_mut, _)) => {
@@ -125,7 +127,7 @@ _reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_ex
       cond(
         rf_is_slot => {
           mark_reference_self_place(ast_expr_id(expr));
-          Rc.clone(ft)
+          .Ok(Rc.clone(ft))
         },
         true => {
           if(!is_reference_deref_site(&rf_tok), {
@@ -133,14 +135,14 @@ _reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_ex
             // Where the position expects a reference, the read is the reference
             // (the read rule, decision 43 step 2 N1e-2b): no whole-value read.
             if(!exempt && deref_rule_applies(&rf_tok, ctx) && !reference_read_wanted(&rf_tok, false, ctx), {
-              reject_reference_field_without_deref(&local_borrow_place_text(expr), &rf_tok.*.value.*, ft, &rf_tok, ctx, exn);
+              try(reject_reference_field_without_deref(&local_borrow_place_text(expr), &rf_tok.*.value.*, ft, &rf_tok, ctx));
             });
           });
-          Rc.clone(rf_pointee)
+          .Ok(Rc.clone(rf_pointee))
         }
       )
     },
-    _ => Rc.clone(ft)
+    _ => .Ok(Rc.clone(ft))
   )
 );
 /// A payload-free variant of a reference-semantics enum (`ref(enum(UnitVal, …))`)
@@ -208,7 +210,7 @@ _attach_owned_temp_for_rc_unit_variant :: (
 /// An instantiation whose index is still a SomeT (a generic body) is not
 /// judged here: `gadt_branch_reachable` treats unresolved positions as a match.
 _reject_gadt_unreachable_variant :: (
-  fn(enum_ty : &TypeValue, enum_id : &String, variant_idx : usize, variant_name : &String, at : &AstExpr, exn : Exception) -> unit
+  fn(enum_ty : &TypeValue, enum_id : &String, variant_idx : usize, variant_name : &String, at : &AstExpr) -> Result(unit, AnyError)
 )({
   if(!gadt_branch_reachable(enum_id.clone(), variant_idx), {
     idx := match(
@@ -225,18 +227,21 @@ _reject_gadt_unreachable_variant :: (
       idx_s.push_str(type_to_string(match(idx.get_cloned(ii), .Some(t) => t, .None => t_unit())).as_str());
       ii = (ii + usize(1));
     });
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            ast_expr_token(at),
-            `Incompatible types: GADT variant "${variant_name}" is declared \`-> recur(${idx_s})\`, so it cannot construct a ${type_to_string(enum_ty)}`,
-            Option(String).Some(String.from("construct the variant through the instantiation its index names, or pick a variant whose `-> recur(...)` index matches"))
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(at),
+              `Incompatible types: GADT variant "${variant_name}" is declared \`-> recur(${idx_s})\`, so it cannot construct a ${type_to_string(enum_ty)}`,
+              Option(String).Some(String.from("construct the variant through the instantiation its index names, or pick a variant whose `-> recur(...)` index matches"))
+            )
           )
         )
       )
     );
   });
+  .Ok(())
 });
 find_last_field_index :: (fn(labels : &ArrayList(String), name : &String) -> Option(usize))({
   n := labels.len();
@@ -586,10 +591,10 @@ build_field_path_collection :: (
 /// when recorded, else the type's own declaring module. Throws when the
 /// access token's module may not see a private member.
 _reject_private_static_member :: (
-  fn(type_id_ : &String, prop_name : &String, type_val_inner : &TypeValue, property_expr : &AstExpr, exn : Exception) -> unit
+  fn(type_id_ : &String, prop_name : &String, type_val_inner : &TypeValue, property_expr : &AstExpr) -> Result(unit, AnyError)
 )({
   if(!is_private_member_name(prop_name.clone()), {
-    return(());
+    return(.Ok(()));
   });
   entries := get_type_trait_methods_by_name(type_id_.clone(), prop_name.clone());
   entry_owner := match(entries.get_cloned(usize(0)), .Some(e) => e.owner.clone(), .None => String.new());
@@ -598,17 +603,20 @@ _reject_private_static_member :: (
     true => type_decl_module(type_id_)
   );
   if(private_member_blocked(prop_name.clone(), &decl, &ast_expr_token(property_expr).*.module_path.*), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(property_expr),
-            `Method "${prop_name}" of ${type_to_string(type_val_inner)} is private to its declaring module`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(property_expr),
+              `Method "${prop_name}" of ${type_to_string(type_val_inner)} is private to its declaring module`
+            )
           )
         )
       )
     );
   });
+  .Ok(())
 });
 _try_resolve_associated_type :: (
   fn(
@@ -702,9 +710,8 @@ evaluate_property_access :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )(
   // A node recorded as rewritten reads as its rewrite
   // (`ast_rewritten_node`), so a re-evaluation does not rewrite it again.
@@ -712,13 +719,13 @@ evaluate_property_access :: (
     ast_rewritten_node(expr),
     // `r.*` on a reference binding (N1e-1) was rewritten to the name `r`
     // itself: a re-evaluation reads the name.
-    Rc(.Atom(rw_id, rw_tok)) => evaluate_expression_raw(&Rc.new(AstExprNode.Atom(rw_id, Rc.clone(rw_tok))), env_in, ctx, exn),
+    Rc(.Atom(rw_id, rw_tok)) => .Ok(try(evaluate_expression_raw(&Rc.new(AstExprNode.Atom(rw_id, Rc.clone(rw_tok))), env_in, ctx))),
     // `f(x).*` on a projection call was rewritten to the call: a
     // re-evaluation evaluates the call and keeps the `.*` node, a value.
-    rw_node => if(ast_expr_is_fn_call_of(&rw_node, BF_DOT, Option(usize).None), _evaluate_property_access_node(&rw_node, env_in, ctx, exn), {
-      rw_call := evaluate_expression_raw(&rw_node, env_in, ctx, exn);
+    rw_node => if(ast_expr_is_fn_call_of(&rw_node, BF_DOT, Option(usize).None), .Ok(try(_evaluate_property_access_node(&rw_node, env_in, ctx))), {
+      rw_call := try(evaluate_expression_raw(&rw_node, env_in, ctx));
       note_projection_call_deref(expr, &rw_call, env_in, ctx);
-      expr.clone()
+      .Ok(expr.clone())
     })
   )
 );
@@ -749,7 +756,7 @@ note_projection_call_deref :: (fn(deref : &AstExpr, call : &AstExpr, env : &Envi
 /// the node is recorded as an owner's deref (`note_owner_deref`), so a
 /// write through it re-dispatches the call to `deref_mut`
 /// (`promote_index_places_for_write`).
-_evaluate_owner_deref :: (fn(deref : &AstExpr, object : &AstExpr, star_tok : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+_evaluate_owner_deref :: (fn(deref : &AstExpr, object : &AstExpr, star_tok : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   call := make_owner_deref_call(object, star_tok, false);
   obj_id := ast_expr_id(object);
   // The ambient expected type is the place's reader's (an operand's, an
@@ -760,19 +767,18 @@ _evaluate_owner_deref :: (fn(deref : &AstExpr, object : &AstExpr, star_tok : &To
   od_err := evaluate_expression_guarded(&call, env, ctx, &mut od_out);
   unmark_node_preevaluated(obj_id);
   ctx.expected_type = od_saved_expected;
-  match(od_err, .Some(od_e) => exn.throw(od_e), .None => ());
+  match(od_err, .Some(od_e) => return(.Err(od_e)), .None => ());
   evaluated_call := match(od_out.get_cloned(usize(0)), .Some(c) => c, .None => call);
   note_owner_deref(ast_expr_id(deref), object);
   note_projection_call_deref(deref, &evaluated_call, env, ctx);
-  deref.clone()
+  .Ok(deref.clone())
 });
 _evaluate_property_access_node :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   // The receiver of an enclosing `.` place chain reports no access of its
@@ -784,17 +790,18 @@ _evaluate_property_access_node :: (
   pa_deref_exempt := deref_exempt_take(expr);
   // Guard: must be a "." function call.
   if(!ast_expr_is_fn_call_of(expr, BF_DOT, .None), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "." for property access, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "." for property access, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   // -------------------------------------------------------------------------
   // Short-circuit: Type.<KindName> — kind-constraint syntactic sugar.
@@ -818,8 +825,8 @@ _evaluate_property_access_node :: (
         // catches + prints + CONTINUES with a missing ExprInfo, and the
         // caller then proceeds on corrupted state (the SIGTRAP-in-malloc
         // crash class).
-        evaluated := evaluate_expression_raw(&obj_expr, &env, ctx, exn);
-        return(evaluated);
+        evaluated := try(evaluate_expression_raw(&obj_expr, &env, ctx));
+        return(.Ok(evaluated));
       });
     });
   });
@@ -836,43 +843,30 @@ _evaluate_property_access_node :: (
       all_args_1.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     // Property must be an identifier atom.
     if(!ast_expr_is_atom(&prop_expr_1) || !is_valid_variable_name(&prop_expr_1), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&prop_expr_1),
-              `Expected identifier for enum variant access, got:\n${ast_expr_to_string(&prop_expr_1)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&prop_expr_1),
+                `Expected identifier for enum variant access, got:\n${ast_expr_to_string(&prop_expr_1)}`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     });
     // Need an expected enum type from context.
     match(
       &ctx.expected_type,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message_with_help(
-                ast_expr_token(expr),
-                String.from("Failed to infer enum variant type."),
-                Option(String).Some(String.from("name the enum: `MyEnum.Variant(...)`, annotate the binding: `(x : MyEnum) = .Variant(...)`, or return the value directly"))
-              )
-            )
-          )
-        );
-        return(Rc.clone(expr.*));
-      },
-      .Some(exp_ctx_1) => {
-        if(!is_enum_type(&exp_ctx_1.ty), {
-          exn.throw(
+        return(
+          .Err(
             dyn(
               Box.new(
                 format_error_message_with_help(
@@ -882,8 +876,24 @@ _evaluate_property_access_node :: (
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          )
+        )
+      },
+      .Some(exp_ctx_1) => {
+        if(!is_enum_type(&exp_ctx_1.ty), {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message_with_help(
+                    ast_expr_token(expr),
+                    String.from("Failed to infer enum variant type."),
+                    Option(String).Some(String.from("name the enum: `MyEnum.Variant(...)`, annotate the binding: `(x : MyEnum) = .Variant(...)`, or return the value directly"))
+                  )
+                )
+              )
+            )
+          )
         });
         variant_name_1 := ast_expr_text(&prop_expr_1).*.clone();
         match(
@@ -898,25 +908,26 @@ _evaluate_property_access_node :: (
             match(
               fidx_1,
               .None => {
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message_with_help(
-                        ast_expr_token(&prop_expr_1),
-                        unknown_variant_message(variant_name_1.clone(), resolve_enum_shell(&exp_ctx_1.ty), &en_vnames_1.*.items),
-                        match(
-                          suggest_name(&variant_name_1, &en_vnames_1.*.items),
-                          .Some(h) => Option(String).Some(`did you mean ".${h}"?`),
-                          .None => Option(String).None
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message_with_help(
+                          ast_expr_token(&prop_expr_1),
+                          unknown_variant_message(variant_name_1.clone(), resolve_enum_shell(&exp_ctx_1.ty), &en_vnames_1.*.items),
+                          match(
+                            suggest_name(&variant_name_1, &en_vnames_1.*.items),
+                            .Some(h) => Option(String).Some(`did you mean ".${h}"?`),
+                            .None => Option(String).None
+                          )
                         )
                       )
                     )
                   )
-                );
-                return(Rc.clone(expr.*));
+                )
               },
               .Some(vi_1) => {
-                _reject_gadt_unreachable_variant(&exp_ctx_1.ty, en_id_1.clone(), vi_1, variant_name_1.clone(), &prop_expr_1, exn);
+                try(_reject_gadt_unreachable_variant(&exp_ctx_1.ty, en_id_1.clone(), vi_1, variant_name_1.clone(), &prop_expr_1));
                 new_en_ty_1 := Rc.new(
                   TypeValueNode.EnumT(
                     en_id_1.clone(),
@@ -938,7 +949,7 @@ _evaluate_property_access_node :: (
                 );
                 if(!has_fields_1, {
                   // Fieldless variant: Color.Red
-                  _reject_origin_carrying_unit_variant(&new_en_ty_1, expr, ctx, exn);
+                  try(_reject_origin_carrying_unit_variant(&new_en_ty_1, expr, ctx));
                   dot_vname_1 := `.${ variant_name_1 }`;
                   ev_1 := Rc.new(EvalValueNode.EnumVal(dot_vname_1, no_values()));
                   out_1 := new_expr_info(&env, &new_en_ty_1);
@@ -954,44 +965,46 @@ _evaluate_property_access_node :: (
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_tv_1);
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&prop_expr_1), &out_tv_1);
                 });
-                return(Rc.clone(expr.*));
+                return(.Ok(Rc.clone(expr.*)));
               }
             );
           },
           _ => {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message_with_help(
-                    ast_expr_token(expr),
-                    String.from("Failed to infer enum variant type."),
-                    Option(String).Some(String.from("name the enum: `MyEnum.Variant(...)`, annotate the binding: `(x : MyEnum) = .Variant(...)`, or return the value directly"))
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message_with_help(
+                      ast_expr_token(expr),
+                      String.from("Failed to infer enum variant type."),
+                      Option(String).Some(String.from("name the enum: `MyEnum.Variant(...)`, annotate the binding: `(x : MyEnum) = .Variant(...)`, or return the value directly"))
+                    )
                   )
                 )
               )
-            );
-            return(Rc.clone(expr.*));
+            )
           }
         );
       }
     );
-    return(expr);
+    return(.Ok(expr));
   });
   // -------------------------------------------------------------------------
   // 2-arg form: `.(object, property)`
   // -------------------------------------------------------------------------
   if(!ast_expr_is_fn_call_of(expr, BF_DOT, .Some(usize(2))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "." with 2 arguments, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "." with 2 arguments, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   all_args := match(
     expr,
@@ -1017,7 +1030,7 @@ _evaluate_property_access_node :: (
   // RAW — see the comment at the `is_kind` early-return above.
   local_borrow_mark_receiver(&object_expr);
   deref_exempt_mark(&object_expr);
-  object_expr = evaluate_expression_raw(&object_expr, &env, ctx, exn);
+  object_expr = try(evaluate_expression_raw(&object_expr, &env, ctx));
   deref_exempt_clear();
   local_borrow_clear_receiver();
   ctx.expected_type = old_expected_type;
@@ -1025,7 +1038,7 @@ _evaluate_property_access_node :: (
   // `mut` borrow of an overlapping place is live (decision 18; siblings stay
   // free).
   if(!lb_is_receiver && local_borrows_active(), {
-    local_borrow_access_expr(expr, LocalBorrowAccess.Read, ast_expr_token(&property_expr), &env, ctx, exn);
+    try(local_borrow_access_expr(expr, LocalBorrowAccess.Read, ast_expr_token(&property_expr), &env, ctx));
   });
   // Update env from the evaluated object's ExprInfo.
   obj_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object_expr));
@@ -1046,14 +1059,15 @@ _evaluate_property_access_node :: (
   if(ast_expr_is_atom(&property_expr) && is_class1_panic_method_name(ast_expr_token(&property_expr).*.value.*), {
     pa_c1_banned := match(&obj_info_opt, .Some(oi_c1) => is_class1_panic_receiver_type(&oi_c1.ty()), .None => false);
     if(pa_c1_banned && !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-      raise_flow_violation(
-        format_error_message_with_help(
-          ast_expr_token(&property_expr),
-          `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-          Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-        ),
-        ctx,
-        exn
+      try(
+        raise_flow_violation(
+          format_error_message_with_help(
+            ast_expr_token(&property_expr),
+            `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
+            Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
+          ),
+          ctx
+        )
       );
     });
   });
@@ -1089,7 +1103,7 @@ _evaluate_property_access_node :: (
           note_rewritten_node(&dd_atom);
           note_dyn_place(ast_expr_id(expr));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_dd);
-          return(dd_atom);
+          return(.Ok(dd_atom));
         }),
         .None => ()
       ),
@@ -1143,7 +1157,7 @@ _evaluate_property_access_node :: (
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_rd);
           // The caller keeps the node it is handed (an argument list, a
           // stored result): hand it the name.
-          return(rd_atom);
+          return(.Ok(rd_atom));
         }),
         .None => ()
       ),
@@ -1203,7 +1217,7 @@ _evaluate_property_access_node :: (
             },
             .None => ()
           );
-          return(rf_node);
+          return(.Ok(rf_node));
         },
         Rc(.Atom(_, _)) => ()
       );
@@ -1227,7 +1241,7 @@ _evaluate_property_access_node :: (
       note_projection_call_deref(expr, &object_expr, &env, ctx);
       // The caller keeps the `.*` node: a read of the referent, a value, so
       // `n := f(x).*` binds a copy where `n := f(x)` binds the reference.
-      return(expr.clone());
+      return(.Ok(expr.clone()));
     });
     // `.*` on a place whose type IS a reference (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
     // §7 P3): the referent of a `&&T`'s referent (`rr.*.*`, `v.*.*` on a
@@ -1258,7 +1272,7 @@ _evaluate_property_access_node :: (
           );
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &rr_out);
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &rr_out);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         },
         _ => ()
       );
@@ -1268,7 +1282,7 @@ _evaluate_property_access_node :: (
     match(
       &obj_ty_deref,
       .Some(ow_ty) => if(!is_pointer_type(&ow_ty.*) && deref_owner_target(&resolve_struct_shell(&ow_ty.*), &env).is_some(), {
-        return(_evaluate_owner_deref(expr, &object_expr, ast_expr_token(&property_expr), &env, ctx, exn));
+        return(.Ok(try(_evaluate_owner_deref(expr, &object_expr, ast_expr_token(&property_expr), &env, ctx))));
       }),
       .None => ()
     );
@@ -1319,7 +1333,7 @@ _evaluate_property_access_node :: (
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_hv);
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_hv);
             attach_temp_variable_to_expr(expr, false, ctx);
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           },
           .None => ()
         );
@@ -1331,16 +1345,18 @@ _evaluate_property_access_node :: (
           // Memory-safety gate: pointer dereference requires `unsafe(...)`.
           // Files under std/ and src/ are implicitly unsafe-capable.
           if(deref_box_payload.is_none() && !ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&property_expr),
-                    `Pointer dereference requires 'unsafe(...)'.
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&property_expr),
+                      `Pointer dereference requires 'unsafe(...)'.
 
 Wrap as: unsafe(${ast_expr_to_string(&object_expr)}.*)
 
 Raw pointer operations may dereference invalid memory.`
+                    )
                   )
                 )
               )
@@ -1404,7 +1420,7 @@ Raw pointer operations may dereference invalid memory.`
                   );
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ptr);
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_ptr);
-                  return(Rc.clone(expr.*));
+                  return(.Ok(Rc.clone(expr.*)));
                 },
                 Rc(.UnknownVal(_, ptr_ro)) => {
                   // CHECKING PHASE ONLY: keep the comptime Unknown placeholder.
@@ -1427,7 +1443,7 @@ Raw pointer operations may dereference invalid memory.`
                     out_unk.set_is_accessing_property(Option(bool).Some(true));
                     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_unk);
                     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_unk);
-                    return(Rc.clone(expr.*));
+                    return(.Ok(Rc.clone(expr.*)));
                   });
                 },
                 _ => ()
@@ -1442,7 +1458,7 @@ Raw pointer operations may dereference invalid memory.`
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_rt);
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_rt);
           attach_temp_variable_to_expr(expr, false, ctx);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
       },
       .None => ()
@@ -1470,16 +1486,18 @@ Raw pointer operations may dereference invalid memory.`
           ), {
           deref_b_name := ast_expr_token(&object_expr).*.value.*.clone();
           deref_b_mode := cond(deref_b_v.*.is_ref() => "&mut", true => "&");
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message_with_help(
-                    ast_expr_token(expr),
-                    `\`${deref_b_name}\` is a \`${deref_b_mode}\` borrow: a borrow reads as its value, and \`.*\` does not apply to a borrow.`,
-                    Option(String).Some(`read the value directly — \`${deref_b_name}\` already is the value (\`${deref_b_name}.field\` for a field, \`${deref_b_name}(i)\` for an element); \`.*\` is for raw pointers (\`unsafe(p.*)\`), \`Deref\` wrappers (\`b.*\`) and a type's own \`*\` field (std's atomics)`)
-                  ),
-                  E_DEREF_OF_BORROW
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      ast_expr_token(expr),
+                      `\`${deref_b_name}\` is a \`${deref_b_mode}\` borrow: a borrow reads as its value, and \`.*\` does not apply to a borrow.`,
+                      Option(String).Some(`read the value directly — \`${deref_b_name}\` already is the value (\`${deref_b_name}.field\` for a field, \`${deref_b_name}(i)\` for an element); \`.*\` is for raw pointers (\`unsafe(p.*)\`), \`Deref\` wrappers (\`b.*\`) and a type's own \`*\` field (std's atomics)`)
+                    ),
+                    E_DEREF_OF_BORROW
+                  )
                 )
               )
             )
@@ -1501,15 +1519,17 @@ Raw pointer operations may dereference invalid memory.`
         dv_ty_text := type_to_string(&dv_oi.ty());
         // A `DerefMut` impl with no `Deref` (VERDICTS-63 decision 2).
         if(implements_deref_mut_without_deref(&resolve_struct_shell(&dv_oi.ty()), &env), {
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message(
-                    ast_expr_token(expr),
-                    `\`${dv_ty_text}\` implements \`DerefMut\` but not \`Deref\`: a \`DerefMut\` impl needs a \`Deref\` impl with the same \`Target\`, and \`.*\` is read through \`deref\`. Implement \`Deref\` for \`${dv_ty_text}\`.`
-                  ),
-                  E_TRAIT_NOT_IMPLEMENTED
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message(
+                      ast_expr_token(expr),
+                      `\`${dv_ty_text}\` implements \`DerefMut\` but not \`Deref\`: a \`DerefMut\` impl needs a \`Deref\` impl with the same \`Target\`, and \`.*\` is read through \`deref\`. Implement \`Deref\` for \`${dv_ty_text}\`.`
+                    ),
+                    E_TRAIT_NOT_IMPLEMENTED
+                  )
                 )
               )
             )
@@ -1523,16 +1543,18 @@ Raw pointer operations may dereference invalid memory.`
           ast_expr_is_atom(&object_expr) => `read \`${ast_expr_to_string(&object_expr)}\` itself; to bind a reference to it write \`r := &${ast_expr_to_string(&object_expr)}\` and read \`r.*\``,
           true => String.from("read the value itself; to bind a reference to a place write `r := &place` and read `r.*`")
         );
-        exn.throw(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  ast_expr_token(expr),
-                  `${dv_subject}, a value: \`.*\` reads through a reference (\`&T\`, \`&mut T\`), a raw pointer (\`*T\`) or a \`Deref\` type (\`Box\`, \`Rc\`, \`Arc\`), and \`${dv_ty_text}\` is none of them.`,
-                  Option(String).Some(dv_help)
-                ),
-                E_DEREF_OF_VALUE
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_token(expr),
+                    `${dv_subject}, a value: \`.*\` reads through a reference (\`&T\`, \`&mut T\`), a raw pointer (\`*T\`) or a \`Deref\` type (\`Box\`, \`Rc\`, \`Arc\`), and \`${dv_ty_text}\` is none of them.`,
+                    Option(String).Some(dv_help)
+                  ),
+                  E_DEREF_OF_VALUE
+                )
               )
             )
           )
@@ -1570,7 +1592,7 @@ Raw pointer operations may dereference invalid memory.`
       prim_type_id := type_id_or_empty(&type_val_inner);
       if(prim_type_id != "", {
         prim_prop_name := ast_expr_text(&property_expr).*.clone();
-        _reject_private_static_member(prim_type_id.clone(), prim_prop_name.clone(), &type_val_inner, &property_expr, exn);
+        try(_reject_private_static_member(prim_type_id.clone(), prim_prop_name.clone(), &type_val_inner, &property_expr));
         prim_methods := get_type_trait_methods_by_name(&prim_type_id, &prim_prop_name);
         if(prim_methods.len() > usize(0), {
           (pm_idx : usize) = usize(0);
@@ -1595,7 +1617,7 @@ Raw pointer operations may dereference invalid memory.`
             pm_idx = (pm_idx + usize(1));
           });
           if(pm_done, {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           });
         });
       });
@@ -1616,14 +1638,15 @@ Raw pointer operations may dereference invalid memory.`
         is_class1_panic_method_name(pr_prop_name.clone()) &&
           is_class1_panic_receiver_type(&type_val_inner) &&
             !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-        raise_flow_violation(
-          format_error_message_with_help(
-            ast_expr_token(&property_expr),
-            `\`${pr_prop_name}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-            Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-          ),
-          ctx,
-          exn
+        try(
+          raise_flow_violation(
+            format_error_message_with_help(
+              ast_expr_token(&property_expr),
+              `\`${pr_prop_name}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
+              Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
+            ),
+            ctx
+          )
         );
       });
       generic_methods_pr := find_methods_from_generic_impls(&type_val_inner, &pr_prop_name, &env);
@@ -1632,7 +1655,7 @@ Raw pointer operations may dereference invalid memory.`
           generic_methods_pr.get_cloned(usize(0)),
           .Some(m) => m,
           .None => {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
         out_gm_pr := new_expr_info(&env, &method_pr.method_type);
@@ -1640,7 +1663,7 @@ Raw pointer operations may dereference invalid memory.`
         out_gm_pr.set_is_accessing_property(Option(bool).Some(true));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_gm_pr);
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_gm_pr);
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       });
     });
     // --- TypeVal + working-trait associated-type fallback ------------------
@@ -1673,7 +1696,7 @@ Raw pointer operations may dereference invalid memory.`
               out_wt.set_is_accessing_property(Option(bool).Some(true));
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_wt);
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_wt);
-              return(Rc.clone(expr.*));
+              return(.Ok(Rc.clone(expr.*)));
             },
             .None => ()
           );
@@ -1690,28 +1713,30 @@ Raw pointer operations may dereference invalid memory.`
         is_class1_panic_method_name(ast_expr_token(&property_expr).*.value.*) &&
           is_class1_panic_receiver_type(&type_val_inner) &&
             !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-        raise_flow_violation(
-          format_error_message_with_help(
-            ast_expr_token(&property_expr),
-            `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-            Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-          ),
-          ctx,
-          exn
+        try(
+          raise_flow_violation(
+            format_error_message_with_help(
+              ast_expr_token(&property_expr),
+              `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
+              Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
+            ),
+            ctx
+          )
         );
       });
       if(!ast_expr_is_atom(&property_expr), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&property_expr),
-                `Expected identifier for enum variant, got:\n${ast_expr_to_string(&property_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&property_expr),
+                  `Expected identifier for enum variant, got:\n${ast_expr_to_string(&property_expr)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       variant_name_tv := ast_expr_text(&property_expr).*.clone();
       match(
@@ -1726,7 +1751,7 @@ Raw pointer operations may dereference invalid memory.`
               // (e.g. `Self.Output` from `impl(JsonValue, Index(String)(
               // Output : JsonValue, …))`). Only throw if that also fails.
               if(_try_resolve_associated_type(&type_val_inner, &variant_name_tv, expr, &property_expr, &env, ctx), {
-                return(Rc.clone(expr.*));
+                return(.Ok(Rc.clone(expr.*)));
               });
               // Still unresolved — consult the GENERIC-impl registry before
               // erroring. `Option(i32).unwrap` comes from
@@ -1746,7 +1771,7 @@ Raw pointer operations may dereference invalid memory.`
                   generic_methods_en.get_cloned(usize(0)),
                   .Some(m) => m,
                   .None => {
-                    return(Rc.clone(expr.*));
+                    return(.Ok(Rc.clone(expr.*)));
                   }
                 );
                 out_gm_en := new_expr_info(&env, &method_en.method_type);
@@ -1754,30 +1779,31 @@ Raw pointer operations may dereference invalid memory.`
                 out_gm_en.set_is_accessing_property(Option(bool).Some(true));
                 expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_gm_en);
                 expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_gm_en);
-                return(Rc.clone(expr.*));
+                return(.Ok(Rc.clone(expr.*)));
               });
               if(generic_methods_en.len() > usize(1), {
-                return(Rc.clone(expr.*));
+                return(.Ok(Rc.clone(expr.*)));
               });
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message_with_help(
-                      ast_expr_token(&property_expr),
-                      unknown_variant_message(variant_name_tv.clone(), &type_val_inner, &tv_en_vnames.*.items),
-                      match(
-                        suggest_name(&variant_name_tv, &tv_en_vnames.*.items),
-                        .Some(h) => Option(String).Some(`did you mean ".${h}"?`),
-                        .None => Option(String).None
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message_with_help(
+                        ast_expr_token(&property_expr),
+                        unknown_variant_message(variant_name_tv.clone(), &type_val_inner, &tv_en_vnames.*.items),
+                        match(
+                          suggest_name(&variant_name_tv, &tv_en_vnames.*.items),
+                          .Some(h) => Option(String).Some(`did you mean ".${h}"?`),
+                          .None => Option(String).None
+                        )
                       )
                     )
                   )
                 )
-              );
-              return(Rc.clone(expr.*));
+              )
             },
             .Some(tv_vi) => {
-              _reject_gadt_unreachable_variant(&type_val_inner, tv_en_id.clone(), tv_vi, variant_name_tv.clone(), &property_expr, exn);
+              try(_reject_gadt_unreachable_variant(&type_val_inner, tv_en_id.clone(), tv_vi, variant_name_tv.clone(), &property_expr));
               new_en_tv := Rc.new(
                 TypeValueNode.EnumT(
                   tv_en_id.clone(),
@@ -1798,7 +1824,7 @@ Raw pointer operations may dereference invalid memory.`
                 .None => false
               );
               if(!has_fields_tv, {
-                _reject_origin_carrying_unit_variant(&new_en_tv, expr, ctx, exn);
+                try(_reject_origin_carrying_unit_variant(&new_en_tv, expr, ctx));
                 dot_tv_vname := `.${ variant_name_tv }`;
                 ev_tv_en := Rc.new(EvalValueNode.EnumVal(dot_tv_vname, no_values()));
                 out_tv_en := new_expr_info(&env, &new_en_tv);
@@ -1815,29 +1841,30 @@ Raw pointer operations may dereference invalid memory.`
                 expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_tv_en2);
                 expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_tv_en2);
               });
-              return(Rc.clone(expr.*));
+              return(.Ok(Rc.clone(expr.*)));
             }
           );
         },
         _ => {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       );
     });
     // --- TypeVal + Struct or Union ---
     if(is_struct_type(&type_val_inner) || is_union_type(&type_val_inner), {
       if(!is_valid_variable_name(&property_expr), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&property_expr),
-                `Expected identifier for type method, got:\n${ast_expr_to_string(&property_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&property_expr),
+                  `Expected identifier for type method, got:\n${ast_expr_to_string(&property_expr)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       prop_name_su := ast_expr_text(&property_expr).*.clone();
       // A member of a type holding a reference beyond N2b (a container or a
@@ -1847,7 +1874,7 @@ Raw pointer operations may dereference invalid memory.`
       // composite is N2b's and passes (a variant constructor, a user
       // static).
       if(origin_beyond_n2b(&type_val_inner) && !is_std_module_path(&ast_expr_token(expr).*.module_path.*, ctx.std_path.clone()), {
-        exn.throw(dyn(Box.new(origin_beyond_n2b_error(&type_val_inner, ast_expr_token(&property_expr)))));
+        return(.Err(dyn(Box.new(origin_beyond_n2b_error(&type_val_inner, ast_expr_token(&property_expr))))));
       });
       su_labels := match(
         &type_val_inner,
@@ -1872,7 +1899,7 @@ Raw pointer operations may dereference invalid memory.`
           out_su.set_is_accessing_property(Option(bool).Some(true));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_su);
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_su);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         },
         .None => ()
       );
@@ -1886,7 +1913,7 @@ Raw pointer operations may dereference invalid memory.`
           generic_methods_su.get_cloned(usize(0)),
           .Some(m) => m,
           .None => {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
         out_gm_su := new_expr_info(&env, &method_su.method_type);
@@ -1894,7 +1921,7 @@ Raw pointer operations may dereference invalid memory.`
         out_gm_su.set_is_accessing_property(Option(bool).Some(true));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_gm_su);
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_gm_su);
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       });
       // During generic impl specialization, the associated type may be in env.
       if(ctx.is_evaluating_generic_impl_specialization, {
@@ -1914,7 +1941,7 @@ Raw pointer operations may dereference invalid memory.`
                     out_spec_su.set_is_accessing_property(Option(bool).Some(true));
                     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_spec_su);
                     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_spec_su);
-                    return(Rc.clone(expr.*));
+                    return(.Ok(Rc.clone(expr.*)));
                   },
                   .None => ()
                 );
@@ -1932,7 +1959,7 @@ Raw pointer operations may dereference invalid memory.`
       // function dispatch path handles method overload resolution.
       su_type_id := type_id_or_empty(&type_val_inner);
       if(su_type_id != "", {
-        _reject_private_static_member(su_type_id.clone(), prop_name_su.clone(), &type_val_inner, &property_expr, exn);
+        try(_reject_private_static_member(su_type_id.clone(), prop_name_su.clone(), &type_val_inner, &property_expr));
         registry_methods := get_assoc_type_entries(&type_val_inner, prop_name_su.clone());
         // OVERLOAD DEFER — the struct-arm twin of
         // _try_resolve_associated_type's rule (:216-231): when the type
@@ -1959,7 +1986,7 @@ Raw pointer operations may dereference invalid memory.`
           });
         };
         if(su_fn_overloads > usize(1), {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
         if(registry_methods.len() > usize(0), {
           (rm_idx : usize) = usize(0);
@@ -1992,27 +2019,28 @@ Raw pointer operations may dereference invalid memory.`
             rm_idx = (rm_idx + usize(1));
           });
           if(rm_done, {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           });
         });
       });
       // Not found — let function.yo handle it as a method call.
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     });
     // --- TypeVal + ModuleT ------------------------------------------------
     if(is_module_type(&type_val_inner), {
       if(!is_valid_variable_name(&property_expr), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&property_expr),
-                `Expected identifier for type method, got:\n${ast_expr_to_string(&property_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&property_expr),
+                  `Expected identifier for type method, got:\n${ast_expr_to_string(&property_expr)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       prop_name_mt := ast_expr_text(&property_expr).*.clone();
       mt_labels := match(
@@ -2035,11 +2063,11 @@ Raw pointer operations may dereference invalid memory.`
           out_mt.set_is_accessing_property(Option(bool).Some(true));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_mt);
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_mt);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         },
         .None => {
           // Not found — let function.yo handle it.
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       );
     });
@@ -2047,17 +2075,18 @@ Raw pointer operations may dereference invalid memory.`
     is_plain_trait_type := match(&type_val_inner, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false);
     if(is_plain_trait_type, {
       if(!is_valid_variable_name(&property_expr), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&property_expr),
-                `Expected identifier for type method, got:\n${ast_expr_to_string(&property_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&property_expr),
+                  `Expected identifier for type method, got:\n${ast_expr_to_string(&property_expr)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       prop_name_tt := ast_expr_text(&property_expr).*.clone();
       // `<:` WITNESS member access:
@@ -2107,7 +2136,7 @@ Raw pointer operations may dereference invalid memory.`
                   out_wc.set_is_accessing_property(Option(bool).Some(true));
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_wc);
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_wc);
-                  return(Rc.clone(expr.*));
+                  return(.Ok(Rc.clone(expr.*)));
                 }),
                 .None => ()
               );
@@ -2134,7 +2163,7 @@ Raw pointer operations may dereference invalid memory.`
               out_w.set_is_accessing_property(Option(bool).Some(true));
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_w);
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_w);
-              return(Rc.clone(expr.*));
+              return(.Ok(Rc.clone(expr.*)));
             });
             tt_ci = (tt_ci + usize(1));
           });
@@ -2172,7 +2201,7 @@ Raw pointer operations may dereference invalid memory.`
               note_dyn_clone_into_witness(ast_expr_id(expr));
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ci);
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_ci);
-              return(Rc.clone(expr.*));
+              return(.Ok(Rc.clone(expr.*)));
             },
             .None => ()
           );
@@ -2181,11 +2210,11 @@ Raw pointer operations may dereference invalid memory.`
           out_tt.set_is_accessing_property(Option(bool).Some(true));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_tt);
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_tt);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         },
         .None => {
           // Not found — let the function-call path handle it.
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       );
     });
@@ -2317,7 +2346,7 @@ Raw pointer operations may dereference invalid memory.`
         if(st_found, {
           // The generic-bounds census: `T.member` read through a bound.
           if(generic_bounds_census_on(), gbc_member_site("smember", &st_prop_name, &type_val_inner, &env, &st_prop_tok, ctx, usize(1)));
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
         // Property not found in any constraint trait — fall through.
         if(generic_bounds_census_on(), gbc_member_site("smember", &st_prop_name, &type_val_inner, &env, &st_prop_tok, ctx, usize(0)));
@@ -2386,7 +2415,7 @@ Raw pointer operations may dereference invalid memory.`
       out_io.set_is_accessing_property(Option(bool).Some(true));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_io);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_io);
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     });
   });
   // -------------------------------------------------------------------------
@@ -2434,57 +2463,59 @@ Raw pointer operations may dereference invalid memory.`
       // A write (`u.x = v`, evaluated with is_lhs_of_assignment) stays legal.
       pa_union_member := ast_expr_text(&property_expr).*.clone();
       if(is_union_type(&base_ty) && !ctx.is_lhs_of_assignment && (fields_labels.*.items.contains(pa_union_member.clone()) && !is_union_member_read_capable(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone()), ctx.unsafe_context)), {
-        exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&property_expr), union_member_read_error_message(pa_union_member.clone(), type_to_string(&base_ty))))));
-        return(Rc.clone(expr.*));
+        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&property_expr), union_member_read_error_message(pa_union_member.clone(), type_to_string(&base_ty)))))))
       });
       // --- Integer index access (tuple fields only) -----------------------
       if(ast_expr_token(&property_expr).*.kind == TokenKind.Integer, {
         if(!is_tuple_type(match(&obj_info_opt, .Some(oi) => Rc.clone(oi.ty()), .None => t_unit())), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&property_expr),
-                  String.from("Accessing tuple field by index is only allowed for tuples.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&property_expr),
+                    String.from("Accessing tuple field by index is only allowed for tuples.")
+                  )
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          )
         });
         idx_str := ast_expr_text(&property_expr).*.clone();
         match(
           idx_str.parse(i64).ok(),
           .None => {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&property_expr),
-                    `Expected integer for tuple index, got:\n${ast_expr_to_string(&property_expr)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&property_expr),
+                      `Expected integer for tuple index, got:\n${ast_expr_to_string(&property_expr)}`
+                    )
                   )
                 )
               )
-            );
-            return(Rc.clone(expr.*));
+            )
           },
           .Some(idx_val) => {
             idx := usize(idx_val);
             field_count := fields_labels.len();
             if(idx >= field_count, {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&property_expr),
-                      `Index out of bounds: ${idx_str} for accessing field in:\n${type_to_string(&base_ty)}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&property_expr),
+                        `Index out of bounds: ${idx_str} for accessing field in:\n${type_to_string(&base_ty)}`
+                      )
                     )
                   )
                 )
-              );
-              return(Rc.clone(expr.*));
+              )
             });
-            ft_idx := _reference_field_read_type(&match(fields_types.get(idx), .Some(t) => t, .None => t_unit()), expr, &property_expr, pa_deref_exempt, ctx, exn);
+            ft_idx := try(_reference_field_read_type(&match(fields_types.get(idx), .Some(t) => t, .None => t_unit()), expr, &property_expr, pa_deref_exempt, ctx));
             field_origin_idx := match(
               match(&obj_info_opt, .Some(oi) => expr_info_origin_type(&oi.*), .None => Option(TypeValue).None),
               .Some(ot) => ot,
@@ -2531,7 +2562,7 @@ Raw pointer operations may dereference invalid memory.`
               .None => ()
             );
             attach_temp_variable_to_expr(expr, false, ctx);
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
       });
@@ -2543,17 +2574,18 @@ Raw pointer operations may dereference invalid memory.`
           field_idx_lbl,
           .None => {
             if(is_module_type(match(obj_info_opt, .Some(oi) => Rc.clone(oi.ty()), .None => t_unit())), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&property_expr),
-                      `Module field "${label_str}" not found in module type`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&property_expr),
+                        `Module field "${label_str}" not found in module type`
+                      )
                     )
                   )
                 )
-              );
-              return(Rc.clone(expr.*));
+              )
             });
             // A member of the place `w.*` names (VERDICTS-73): `.` reads a
             // member of `w`'s own type only, so a field a `Deref` type lacks
@@ -2568,24 +2600,24 @@ Raw pointer operations may dereference invalid memory.`
               match(
                 _deref_chain_has_field(&base_ty, label_str.clone(), &env),
                 .Ok((pa_stars, pa_landed)) => if(!pa_is_callee || (get_receiver_methods_by_name_from_env(&env, label_str.clone(), &base_ty, false).len() == usize(0)), {
-                  exn.throw(dyn(Box.new(member_behind_deref_error(&object_expr, &original_obj_ty, &ast_expr_token(&property_expr), pa_stars, &pa_landed, pa_is_callee, false, &env))));
-                  return(Rc.clone(expr.*));
+                  return(.Err(dyn(Box.new(member_behind_deref_error(&object_expr, &original_obj_ty, &ast_expr_token(&property_expr), pa_stars, &pa_landed, pa_is_callee, false, &env)))))
                 }),
                 .Err(innermost) => if(!pa_is_callee, {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        with_code(
-                          format_error_message(
-                            ast_expr_token(&property_expr),
-                            unknown_field_through_deref_message(label_str.clone(), ast_expr_to_string(&object_expr), &base_ty, &innermost, &_field_labels_of(&innermost).*.items)
-                          ),
-                          unknown_field_code(&base_ty)
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          with_code(
+                            format_error_message(
+                              ast_expr_token(&property_expr),
+                              unknown_field_through_deref_message(label_str.clone(), ast_expr_to_string(&object_expr), &base_ty, &innermost, &_field_labels_of(&innermost).*.items)
+                            ),
+                            unknown_field_code(&base_ty)
+                          )
                         )
                       )
                     )
-                  );
-                  return(Rc.clone(expr.*));
+                  )
                 })
               );
             });
@@ -2597,8 +2629,7 @@ Raw pointer operations may dereference invalid memory.`
             // read "arg not evaluated", and `(p.xx + i32(1))` passed `check`
             // (issues/fixed/unknown-struct-field-has-no-diagnostic.md).
             if(!pa_is_callee, {
-              exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(&property_expr), unknown_field_message(&label_str, &base_ty, &fields_labels.*.items)), unknown_field_code(&base_ty)))));
-              return(Rc.clone(expr.*));
+              return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(&property_expr), unknown_field_message(&label_str, &base_ty, &fields_labels.*.items)), unknown_field_code(&base_ty))))))
             });
             // A method of the prelude's `Io` bound to an io builtin
             // (`impl(Io, await : __yo_io_await, ...)`,
@@ -2619,25 +2650,27 @@ Raw pointer operations may dereference invalid memory.`
                   );
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ibm);
                   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_ibm);
-                  return(Rc.clone(expr.*));
+                  return(.Ok(Rc.clone(expr.*)));
                 },
                 .None => ()
               );
             });
             // A method call — return without setting ExprInfo.
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           },
           .Some(fi_lbl) => {
             // The access site is the label TOKEN's module (lexical) — never
             // `env.module_path`, which inside a generic impl body evaluated at
             // call time is the CALLER's module.
             if(private_member_blocked(label_str.clone(), type_decl_module(pa_vis_type_id.clone()), &ast_expr_token(&property_expr).*.module_path.*), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&property_expr),
-                      `Field "${label_str}" of ${type_to_string(&base_ty)} is private to its declaring module`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&property_expr),
+                        `Field "${label_str}" of ${type_to_string(&base_ty)} is private to its declaring module`
+                      )
                     )
                   )
                 )
@@ -2649,7 +2682,7 @@ Raw pointer operations may dereference invalid memory.`
             // own method of that name is the member (`p.clone()` is the
             // pointer's clone, one namespace): the call resolves it.
             if(is_pointer_type(&original_obj_ty) && is_dot_callee(ast_expr_id(expr)) && (get_receiver_methods_by_name_from_env(&env, label_str.clone(), &original_obj_ty, false).len() > usize(0)), {
-              return(Rc.clone(expr.*));
+              return(.Ok(Rc.clone(expr.*)));
             });
             if(is_pointer_type(&original_obj_ty), {
               (pp_stars : usize) = usize(0);
@@ -2658,10 +2691,9 @@ Raw pointer operations may dereference invalid memory.`
                 pp_cur = match(Rc.clone(pp_cur), Rc(.Pointer(pt)) => Rc.clone(pt), _ => t_unit());
                 pp_stars = (pp_stars + usize(1));
               });
-              exn.throw(dyn(Box.new(member_behind_deref_error(&object_expr, &original_obj_ty, &ast_expr_token(&property_expr), pp_stars, &base_ty, is_dot_callee(ast_expr_id(expr)), false, &env))));
-              return(Rc.clone(expr.*));
+              return(.Err(dyn(Box.new(member_behind_deref_error(&object_expr, &original_obj_ty, &ast_expr_token(&property_expr), pp_stars, &base_ty, is_dot_callee(ast_expr_id(expr)), false, &env)))))
             });
-            ft_lbl := _reference_field_read_type(&match(fields_types.get(fi_lbl), .Some(t) => t, .None => t_unit()), expr, &property_expr, pa_deref_exempt, ctx, exn);
+            ft_lbl := try(_reference_field_read_type(&match(fields_types.get(fi_lbl), .Some(t) => t, .None => t_unit()), expr, &property_expr, pa_deref_exempt, ctx));
             field_origin_lbl := match(
               match(&obj_info_opt, .Some(oi) => expr_info_origin_type(&oi.*), .None => Option(TypeValue).None),
               .Some(ot) => ot,
@@ -2779,7 +2811,7 @@ Raw pointer operations may dereference invalid memory.`
               .None => ()
             );
             attach_temp_variable_to_expr(expr, false, ctx);
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
       });
@@ -2792,17 +2824,18 @@ Raw pointer operations may dereference invalid memory.`
   if(is_module_type(&base_ty), {
     if(ast_expr_is_atom(&property_expr), {
       if(ast_expr_token(&property_expr).*.kind == TokenKind.Integer, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&property_expr),
-                `Accessing module field by index is not allowed, got:\n${ast_expr_to_string(&property_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&property_expr),
+                  `Accessing module field by index is not allowed, got:\n${ast_expr_to_string(&property_expr)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       if(is_valid_variable_name(&property_expr), {
         mod_label := ast_expr_text(&property_expr).*.clone();
@@ -2837,20 +2870,21 @@ Raw pointer operations may dereference invalid memory.`
           .None => {
             if(is_module_type(match(obj_info_opt, .Some(oi) => Rc.clone(oi.ty()), .None => t_unit())), {
               // (No ModuleVal.isLoading check — there is no such field.)
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&property_expr),
-                      `Module field "${mod_label}" not found in module type`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&property_expr),
+                        `Module field "${mod_label}" not found in module type`
+                      )
                     )
                   )
                 )
-              );
-              return(Rc.clone(expr.*));
+              )
             });
             // Could be a method call.
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           },
           .Some(fi_mod) => {
             ft_mod := match(mod_types_rt.get(fi_mod), .Some(t) => t, .None => t_unit());
@@ -2928,7 +2962,7 @@ Raw pointer operations may dereference invalid memory.`
                 );
               }
             );
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
       });
@@ -2940,17 +2974,18 @@ Raw pointer operations may dereference invalid memory.`
   if(is_enum_type(&base_ty), {
     if(ast_expr_is_atom(&property_expr), {
       if(!is_valid_variable_name(&property_expr), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&property_expr),
-                `Expected identifier for enum variant property, got:\n${ast_expr_to_string(&property_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&property_expr),
+                  `Expected identifier for enum variant property, got:\n${ast_expr_to_string(&property_expr)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       prop_name_ev := ast_expr_text(&property_expr).*.clone();
       match(
@@ -3018,7 +3053,7 @@ Raw pointer operations may dereference invalid memory.`
                         },
                         .None => ()
                       );
-                      return(Rc.clone(expr.*));
+                      return(.Ok(Rc.clone(expr.*)));
                     }
                   );
                 },
@@ -3092,7 +3127,7 @@ Raw pointer operations may dereference invalid memory.`
                   ),
                   .None => ()
                 );
-                return(Rc.clone(expr.*));
+                return(.Ok(Rc.clone(expr.*)));
               });
             }
           );
@@ -3127,7 +3162,7 @@ Raw pointer operations may dereference invalid memory.`
       .None => ()
     );
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// The function type of the prelude `Io`'s method `label` when that method
 /// IS an io builtin (bound to `extern("Yo") __yo_io_async` / `__yo_io_await`

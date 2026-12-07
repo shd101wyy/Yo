@@ -4,10 +4,12 @@
 
 Filed 2026-12-06 by lane v85-e6b (ERRORS_AS_VALUES E-6b), which was recording
 the tool's cli case when the v0.2.85 tree moved to the one-argument forms.
-**Status: OPEN.** The coordinator split the fix out of that lane into
-`v0285/fixeav-tool` (round B), which lands on top of the E-6b tip: the tool,
-its header table, the `--errors-as-values` paragraph of the manual in both
-languages and the goldens of its two cli cases.
+**Status: RETIRED (2026-12-06).** E-4d deletes `yo fix --errors-as-values` with its
+`--errors-as-values` / `--callers` options, its two cli cases and the manual
+paragraph, so the tool's retired-form output no longer exists in v0.2.85. The
+fix the coordinator had split out of that lane into `v0285/fixeav-tool`
+(round B) is not needed: nothing in the tree writes those two spellings through
+the tool. See `## Verification` at the end.
 
 ## Symptom
 
@@ -128,3 +130,25 @@ whose recorded golden is no output and rc=1 (today the pattern prints exactly
 those seven lines and exits 0). A second check of the same kind: after the
 fix, `yo fix lib.yo main.yo --future-io-row` over the rewritten files
 reports `made 0 edit(s)`.
+
+## Verification (E-4d: the tool is retired)
+
+Lane v85-e4d (ERRORS_AS_VALUES E-4d, branch `v0285/e4d-evaluator`, on
+`v0285/e4c2-drivers`): E-4d's census found no definition left in `src/` for the
+tool to convert, so the tool is retired in the same release
+(`plans/backlog/ERRORS_AS_VALUES.md` §2). On that branch:
+
+- `src/fix-errors-as-values.yo` is deleted, and with it `--errors-as-values`
+  and `--callers`: their usage strings and the example line are gone from
+  `src/main.yo`'s help in both languages.
+- `tests/cli-cases/fix-errors-as-values` and
+  `tests/cli-cases/fix-errors-as-values-reports` are deleted; the goldens of
+  `tests/cli-cases/fix-help` and `tests/cli-cases/fix-help-zh` no longer list
+  the option.
+- The tool's paragraph is gone from `docs/en-US/ERROR_DIAGNOSTICS.md` and
+  `docs/zh-CN/ERROR_DIAGNOSTICS.md`.
+
+`yo fix <path>` (the diagnostics' repairs) and `yo fix <path> --future-io-row`
+(E-6b's sweep) remain. What the retired tool could not do, this output among
+the shapes E-4d met, is recorded in
+`issues/retired/2026-12-05-yo-fix-errors-as-values-drops-a-tuple-tails-parens-omits-the-adapters-import-and-misses-an-rc-receivers-method.md`.

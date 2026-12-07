@@ -40,7 +40,7 @@ import("std/string");
 { are_values_equal } :: import("../utils.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // evaluate_yo_expr_is_atom
 // ---------------------------------------------------------------------------
@@ -48,9 +48,8 @@ evaluate_yo_expr_is_atom :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_e := match(
     expr,
@@ -58,43 +57,45 @@ evaluate_yo_expr_is_atom :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg_e, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_e, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_e),
-              `Failed to evaluate argument for "${BF_YO_EXPR_IS_ATOM}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_e),
+                `Failed to evaluate argument for "${BF_YO_EXPR_IS_ATOM}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_e),
-            `Expected expression type for "${BF_YO_EXPR_IS_ATOM}" argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_e),
+              `Expected expression type for "${BF_YO_EXPR_IS_ATOM}" argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   bool_val := match(
     arg_info.value(),
@@ -104,23 +105,24 @@ evaluate_yo_expr_is_atom :: (
       create_unknown_val(t_bool())
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_e),
-              `Expected expression value for "${BF_YO_EXPR_IS_ATOM}" argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_e),
+                `Expected expression value for "${BF_YO_EXPR_IS_ATOM}" argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   out_info := new_expr_info(&arg_info.env(), t_bool());
   out_info.set_value(Option(EvalValue).Some(bool_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // evaluate_yo_expr_is_fn_call
@@ -129,9 +131,8 @@ evaluate_yo_expr_is_fn_call :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_e := match(
     expr,
@@ -139,43 +140,45 @@ evaluate_yo_expr_is_fn_call :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg_e, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_e, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_e),
-              `Failed to evaluate argument for "${BF_YO_EXPR_IS_FN_CALL}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_e),
+                `Failed to evaluate argument for "${BF_YO_EXPR_IS_FN_CALL}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_e),
-            `Expected expression type for "${BF_YO_EXPR_IS_FN_CALL}" argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_e),
+              `Expected expression type for "${BF_YO_EXPR_IS_FN_CALL}" argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   bool_val := match(
     arg_info.value(),
@@ -185,23 +188,24 @@ evaluate_yo_expr_is_fn_call :: (
       create_unknown_val(t_bool())
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_e),
-              `Expected expression value for "${BF_YO_EXPR_IS_FN_CALL}" argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_e),
+                `Expected expression value for "${BF_YO_EXPR_IS_FN_CALL}" argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   out_info := new_expr_info(&arg_info.env(), t_bool());
   out_info.set_value(Option(EvalValue).Some(bool_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // evaluate_yo_expr_get_callee
@@ -210,9 +214,8 @@ evaluate_yo_expr_get_callee :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_e := match(
     expr,
@@ -220,43 +223,45 @@ evaluate_yo_expr_get_callee :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg_e, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_e, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_e),
-              `Failed to evaluate argument for "${BF_YO_EXPR_GET_CALLEE}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_e),
+                `Failed to evaluate argument for "${BF_YO_EXPR_GET_CALLEE}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_e),
-            `Expected expression type for "${BF_YO_EXPR_GET_CALLEE}" argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_e),
+              `Expected expression type for "${BF_YO_EXPR_GET_CALLEE}" argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   out_info := new_expr_info(&arg_info.env(), t_expr_t());
   // Default: unknown value; will be replaced if arg is a known ExprVal FnCall.
@@ -274,38 +279,40 @@ evaluate_yo_expr_get_callee :: (
           },
           _ => ()
         ), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&arg_e),
-                  `Expected function call expression for argument to "${BF_YO_EXPR_GET_CALLEE}"`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&arg_e),
+                    `Expected function call expression for argument to "${BF_YO_EXPR_GET_CALLEE}"`
+                  )
                 )
               )
             )
-          );
-          return(make_err_expr());
+          )
         });
         ()
       },
       _ => ()
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_e),
-              `Expected expression value for "${BF_YO_EXPR_GET_CALLEE}" argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_e),
+                `Expected expression value for "${BF_YO_EXPR_GET_CALLEE}" argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // evaluate_yo_expr_get_args
@@ -314,9 +321,8 @@ evaluate_yo_expr_get_args :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_e := match(
     expr,
@@ -324,43 +330,45 @@ evaluate_yo_expr_get_args :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg_e, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_e, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_e),
-              `Failed to evaluate argument for "${BF_YO_EXPR_GET_ARGS}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_e),
+                `Failed to evaluate argument for "${BF_YO_EXPR_GET_ARGS}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_e),
-            `Expected expression type for "${BF_YO_EXPR_GET_ARGS}" argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_e),
+              `Expected expression type for "${BF_YO_EXPR_GET_ARGS}" argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   list_ty := t_comptime_list(t_expr_t());
   out_info := new_expr_info(&arg_info.env(), &list_ty);
@@ -385,38 +393,40 @@ evaluate_yo_expr_get_args :: (
           },
           _ => ()
         ), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&arg_e),
-                  `Expected function call expression for argument to "${BF_YO_EXPR_GET_ARGS}"`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&arg_e),
+                    `Expected function call expression for argument to "${BF_YO_EXPR_GET_ARGS}"`
+                  )
                 )
               )
             )
-          );
-          return(make_err_expr());
+          )
         });
         ()
       },
       _ => ()
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_e),
-              `Expected expression value for "${BF_YO_EXPR_GET_ARGS}" argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_e),
+                `Expected expression value for "${BF_YO_EXPR_GET_ARGS}" argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // evaluate_yo_expr_to_string
@@ -425,9 +435,8 @@ evaluate_yo_expr_to_string :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_e := match(
     expr,
@@ -435,43 +444,45 @@ evaluate_yo_expr_to_string :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg_e, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_e, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_e),
-              `Failed to evaluate argument for "${BF_YO_EXPR_TO_STRING}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_e),
+                `Failed to evaluate argument for "${BF_YO_EXPR_TO_STRING}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_e),
-            `Expected expression type for "${BF_YO_EXPR_TO_STRING}" argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_e),
+              `Expected expression type for "${BF_YO_EXPR_TO_STRING}" argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   out_info := new_expr_info(&arg_info.env(), t_comptime_string());
   out_info.set_value(Option(EvalValue).Some(create_unknown_val(t_comptime_string())));
@@ -487,21 +498,22 @@ evaluate_yo_expr_to_string :: (
       _ => ()
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_e),
-              `Expected expression value for "${BF_YO_EXPR_TO_STRING}" argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_e),
+                `Expected expression value for "${BF_YO_EXPR_TO_STRING}" argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // evaluate_yo_expr_eq
@@ -510,9 +522,8 @@ evaluate_yo_expr_eq :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   first_e := match(
     expr,
@@ -520,11 +531,11 @@ evaluate_yo_expr_eq :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   second_e := match(
@@ -533,108 +544,114 @@ evaluate_yo_expr_eq :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_first := evaluate_expression_raw(&first_e, env, ctx, exn);
+  eval_first := try(evaluate_expression_raw(&first_e, env, ctx));
   first_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_first)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&first_e),
-              `Failed to evaluate first argument for "${BF_YO_EXPR_EQ}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&first_e),
+                `Failed to evaluate first argument for "${BF_YO_EXPR_EQ}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&first_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&first_e),
-            `Expected expression type for "${BF_YO_EXPR_EQ}" first argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&first_e),
+              `Expected expression type for "${BF_YO_EXPR_EQ}" first argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   first_val := match(
     first_info.value(),
     .Some(v) => v,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&first_e),
-              `Expected expression value for "${BF_YO_EXPR_EQ}" first argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&first_e),
+                `Expected expression value for "${BF_YO_EXPR_EQ}" first argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   cur_env := expr_info_adopt_env(&first_info);
-  eval_second := evaluate_expression_raw(&second_e, &cur_env, ctx, exn);
+  eval_second := try(evaluate_expression_raw(&second_e, &cur_env, ctx));
   second_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_second)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&second_e),
-              `Failed to evaluate second argument for "${BF_YO_EXPR_EQ}"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&second_e),
+                `Failed to evaluate second argument for "${BF_YO_EXPR_EQ}"`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   if(!is_expr_type(&second_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&second_e),
-            `Expected expression type for "${BF_YO_EXPR_EQ}" second argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&second_e),
+              `Expected expression type for "${BF_YO_EXPR_EQ}" second argument`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   second_val := match(
     second_info.value(),
     .Some(v) => v,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&second_e),
-              `Expected expression value for "${BF_YO_EXPR_EQ}" second argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&second_e),
+                `Expected expression value for "${BF_YO_EXPR_EQ}" second argument`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   final_env := expr_info_adopt_env(&second_info);
@@ -647,7 +664,7 @@ evaluate_yo_expr_eq :: (
   out_info := new_expr_info(&final_env, t_bool());
   out_info.set_value(Option(EvalValue).Some(bool_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(
   evaluate_yo_expr_eq,

@@ -13,8 +13,11 @@ The program passes `yo check`, compiles with rc 0 and runs without it.
   `33dd35a9b` none of the 123 `.Ok(<call>)` sites in `src/` calls a function declared
   `-> unit` or `-> Result(unit, _)` (callees resolved by name); E-4d's conversion writes
   `.Ok(try(f(...)))` for every converted `f`, and its tip has 16 such call sites and two
-  `.Ok(if(…))` sites, each a lost call in a seed-built binary (that conversion is planned for v0.2.86 and is
-  not in this tree).
+  `.Ok(if(…))` sites, each a lost call in a seed-built binary (a later scan of every `.Ok(`/`Some(` argument
+  found 38: 22 calls and 16 `.Ok(if(…))`, most spanning lines). E-4d lands in v0.2.85 with all 38 respelled so
+  that no constructor argument has type `unit`, because the v0.2.84 seed that builds the release still has
+  this defect
+  (`issues/fixed/2026-12-07-after-e-4d-a-comptime-trial-no-longer-observes-an-error-raised-in-a-function-bodys-definition-time-evaluation.md`).
 - `tests/unit-value-side-effects.test.yo` covers the neighbouring positions (a binding, a
   tuple element, a valued block;
   `issues/fixed/2026-11-20-a-side-effecting-builtin-is-deleted-when-its-unit-value-is-bound-or-folded.md`).

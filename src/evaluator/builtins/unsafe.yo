@@ -27,7 +27,7 @@ import("std/fmt");
 { t_i32 } :: import("../../types/creators.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 /// Evaluate the `unsafe(expr)` builtin. Evaluates the inner expression with
 /// `ctx.unsafe_context = true` (permitting raw-pointer ops within), then
@@ -37,18 +37,19 @@ evaluate_unsafe :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Validate shape: `unsafe` with exactly 1 argument.
   if(!ast_expr_is_fn_call_of(expr, BF_UNSAFE, .Some(usize(1))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected unsafe(expr), got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected unsafe(expr), got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -60,12 +61,14 @@ evaluate_unsafe :: (
   // in `unsafe(...)`. See Phase C of plans/reference/MEMORY_SAFETY.md.
   tok := ast_expr_token(expr);
   if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("'unsafe(...)' is not available in safe code.\n\nTo use raw pointer operations in this file, declare at the top:\n\n    pragma(Pragma.AllowUnsafe);\n\nThis marks the file as unsafe-capable and accepts responsibility for\nthe raw memory operations it contains.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("'unsafe(...)' is not available in safe code.\n\nTo use raw pointer operations in this file, declare at the top:\n\n    pragma(Pragma.AllowUnsafe);\n\nThis marks the file as unsafe-capable and accepts responsibility for\nthe raw memory operations it contains.")
+            )
           )
         )
       )
@@ -84,18 +87,20 @@ evaluate_unsafe :: (
   // Evaluate the argument with the unsafe context enabled, then restore.
   old_unsafe := ctx.unsafe_context;
   ctx.unsafe_context = true;
-  evaluated_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  evaluated_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   ctx.unsafe_context = old_unsafe;
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
   match(
     &info_opt,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("Failed to evaluate the argument of 'unsafe(...)'.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("Failed to evaluate the argument of 'unsafe(...)'.")
+              )
             )
           )
         )
@@ -110,6 +115,6 @@ evaluate_unsafe :: (
   // see the inner temp variable as if `unsafe(...)` weren't there. Reusing the
   // same ExprInfo object preserves all of it.
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &arg_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_unsafe);

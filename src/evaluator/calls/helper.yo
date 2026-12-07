@@ -181,7 +181,6 @@ pragma(Pragma.AllowUnsafe);
   PathCollection,
   path_collection_new,
   ExprInfo,
-  new_expr_info,
   expr_info_table_get,
   expr_info_set_converted_runtime_type,
   expr_info_table_set,
@@ -262,7 +261,7 @@ pragma(Pragma.AllowUnsafe);
   ClosureCaptureInfo
 } :: import("../../function-value.yo");
 { enrich_captured_variables, create_capture_type_and_value, FuncCapturedVarInfo, alias_closure_some_id, note_closure_for_some_id } :: import("../utils/closure.yo");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 { registration_owner } :: import("../values/type-trait-methods.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -313,13 +312,12 @@ generate_deferred_drop_expressions :: (
   fn(
     variables_to_drop : &ArrayList(Variable),
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(ArrayList(AstExpr))
+    ctx : &mut EvalContext
+  ) -> Result(Option(ArrayList(AstExpr)), AnyError)
 )({
   n := variables_to_drop.len();
   if(n == usize(0), {
-    return(Option(ArrayList(AstExpr)).None);
+    return(.Ok(Option(ArrayList(AstExpr)).None));
   });
   deferred := ArrayList(AstExpr).new();
   (cur_env : Environment) = Rc.clone(env);
@@ -328,8 +326,8 @@ generate_deferred_drop_expressions :: (
     match(
       variables_to_drop.get_cloned(i),
       .Some(variable) => {
-        drop_expr := synthesized_drop_expr(&variable.*.name, exn);
-        evaluated := evaluate_expression_raw(&drop_expr, &cur_env, ctx, exn);
+        drop_expr := try(synthesized_drop_expr(&variable.*.name));
+        evaluated := try(evaluate_expression_raw(&drop_expr, &cur_env, ctx));
         // Phase 3: env update from ExprInfo is skipped; cur_env stays unchanged.
         evaluated;
         deferred.push(evaluated);
@@ -340,8 +338,8 @@ generate_deferred_drop_expressions :: (
   });
   if(
     deferred.len() == usize(0),
-    Option(ArrayList(AstExpr)).None,
-    Option(ArrayList(AstExpr)).Some(deferred)
+    .Ok(Option(ArrayList(AstExpr)).None),
+    .Ok(Option(ArrayList(AstExpr)).Some(deferred))
   )
 });
 // ---------------------------------------------------------------------------
@@ -350,7 +348,7 @@ generate_deferred_drop_expressions :: (
 /// Validate that the return type does not contain unresolved SomeType variables
 /// that cannot be inferred from the caller's environment.
 ///
-/// Throws an Exception if a SomeType is found in the return type that has no
+/// Fails if a SomeType is found in the return type that has no
 /// corresponding variable in the env AND is not a Future/Fn impl type.
 ///
 ///
@@ -359,16 +357,15 @@ validate_function_return_type :: (
     return_type : &TypeValue,
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   // Skip validation if inside function-type evaluation or when expected type is set.
   if(ctx.is_evaluating_function_type, {
-    return(());
+    return(.Ok(()));
   });
   if(ctx.expected_type.is_some(), {
-    return(());
+    return(.Ok(()));
   });
   some_types := get_all_some_types(return_type);
   n := some_types.len();
@@ -446,12 +443,14 @@ validate_function_return_type :: (
                 });
                 // Not found even transitively — throw error.
                 if(!found_transitively, {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(expr),
-                          String.from("Failed to infer the function call return type.\nPlease consider providing the expected type.")
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(expr),
+                            String.from("Failed to infer the function call return type.\nPlease consider providing the expected type.")
+                          )
                         )
                       )
                     )
@@ -465,6 +464,7 @@ validate_function_return_type :: (
     );
     i = (i + usize(1));
   });
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // Local helper: extract the args ArrayList from a FnCall AstExpr.
@@ -551,7 +551,7 @@ _type_has_array_len_var_d :: (fn(t : &TypeValue, d : usize) -> bool)(
 );
 _type_has_array_len_var :: (fn(t : &TypeValue) -> bool)(_type_has_array_len_var_d(t, usize(0)));
 /// Trial-evaluate a declared return-type EXPR in the mint env (SWALLOWING —
-/// the local `->` exn cannot capture, so a failing eval just leaves `out`
+/// the failing eval's error is caught, so it just leaves `out`
 /// empty). On success pushes the evaluated TypeValue. Re-EVALUATING the
 /// expr (vs substituting the def-era TypeValue) routes generic instantiations
 /// in the return (`*(Pair(K, V))`) through the SAME memoized type-constructor
@@ -560,8 +560,7 @@ _type_has_array_len_var :: (fn(t : &TypeValue) -> bool)(_type_has_array_len_var_
 _trial_eval_ret_type_expr :: (
   fn(ret_texpr : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(TypeValue)) -> unit
 )({
-  inner_exn := Exception(throw : (_err -> unwind(())));
-  evaluated := evaluate_expression_raw(ret_texpr, env, ctx, inner_exn);
+  evaluated := match(evaluate_expression_raw(ret_texpr, env, ctx), .Ok(v) => v, .Err(_err) => return(()));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(rte_ei) => match(
@@ -659,19 +658,21 @@ _refine_wrapper_fn_result :: (fn(ty : &TypeValue, new_result : &TypeValue) -> Ty
 /// Strip and validate a `label : value` argument. Labels are readability-only:
 /// a label that is written must match the declared parameter label at that
 /// position. Returns the value expression (the argument itself when unlabeled).
-strip_argument_label :: (fn(arg : &AstExpr, param_label : &String, exn : Exception) -> AstExpr)({
+strip_argument_label :: (fn(arg : &AstExpr, param_label : &String) -> Result(AstExpr, AnyError))({
   if(!ast_expr_is_fn_call_of(arg, ":", .Some(usize(2))), {
-    return(Rc.clone(arg.*));
+    return(.Ok(Rc.clone(arg.*)));
   });
   cl_args := _h_get_fn_call_args(arg);
   cl_label_expr := match(cl_args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(arg.*));
   if(!ast_expr_is_atom(&cl_label_expr), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&cl_label_expr),
-            `Expected identifier for label, got:\n${ast_expr_to_string(&cl_label_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&cl_label_expr),
+              `Expected identifier for label, got:\n${ast_expr_to_string(&cl_label_expr)}`
+            )
           )
         )
       )
@@ -679,36 +680,40 @@ strip_argument_label :: (fn(arg : &AstExpr, param_label : &String, exn : Excepti
   });
   cl_label := ast_expr_token(&cl_label_expr).*.value.*.clone();
   if(param_label.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              ast_expr_token(&cl_label_expr),
-              `The parameter at this position has no label, so its argument cannot be labeled "${cl_label}".`
-            ),
-            E_ARGUMENT_LABEL_MISMATCH
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(&cl_label_expr),
+                `The parameter at this position has no label, so its argument cannot be labeled "${cl_label}".`
+              ),
+              E_ARGUMENT_LABEL_MISMATCH
+            )
           )
         )
       )
     );
   });
   if(param_label.* != cl_label, {
-    exn.throw(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              ast_expr_token(&cl_label_expr),
-              `Argument label "${cl_label}" does not match the parameter "${param_label}" at this position. Labels document a call and never reorder it: pass the arguments in declaration order.`
-            ),
-            E_ARGUMENT_LABEL_MISMATCH
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(&cl_label_expr),
+                `Argument label "${cl_label}" does not match the parameter "${param_label}" at this position. Labels document a call and never reorder it: pass the arguments in declaration order.`
+              ),
+              E_ARGUMENT_LABEL_MISMATCH
+            )
           )
         )
       )
     );
   });
-  match(cl_args.get_cloned(usize(1)), .Some(a) => a, .None => Rc.clone(arg.*))
+  match(cl_args.get_cloned(usize(1)), .Some(a) => .Ok(a), .None => .Ok(Rc.clone(arg.*)))
 });
 // ---------------------------------------------------------------------------
 // Decision 33's mismatch error for a BARE argument (E0914)
@@ -801,21 +806,21 @@ peeled_lend_marker :: (fn(place_id : usize) -> Option(AstExpr))(
 /// pointee is itself that reference (`& &U`, §7 P3), a generic one other
 /// than the referent itself, a receiver (evaluated before its call, `node_is_preevaluated`) and a
 /// `&mut U` argument (not `Copy` below a `&`, E0901) keep `evaled_arg`.
-reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstExpr, resolved_pt : &TypeValue, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstExpr, resolved_pt : &TypeValue, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   // `&r` / `&lhs.*` written with its marker lends that place (a `&&U`):
   // nothing coerces it to the referent (§7 P3's E0601 stays).
   if(peeled_lend_marker(ast_expr_id(written_arg)).is_some(), {
-    return(evaled_arg);
+    return(.Ok(evaled_arg));
   });
-  ra_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)), .Some(ra_info) => ra_info.ty(), .None => return(evaled_arg));
+  ra_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)), .Some(ra_info) => ra_info.ty(), .None => return(.Ok(evaled_arg)));
   if(!t_slot_is_borrow(&ra_ty) || t_slot_is_mut_ref(&ra_ty) || node_is_preevaluated(ast_expr_id(&evaled_arg)), {
-    return(evaled_arg);
+    return(.Ok(evaled_arg));
   });
   // A `&str` value at a `&str` slot (decision 49 S2): the fat reference is
   // what the slot passes in C, so the argument is kept as it is and
   // `check_argument_for_parameter` takes it as the `str` it refers to.
   if(is_str_reference_type(&ra_ty) && is_unsized_str_type(resolved_pt), {
-    return(evaled_arg);
+    return(.Ok(evaled_arg));
   });
   // A generic slot keeps the argument (its binder may be the reference),
   // unless the slot's type IS the referent, type variables included: inside
@@ -824,7 +829,7 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   // (issues/fixed/2026-11-13-a-blanket-hash-impl-over-a-reference-rebinds-a-generic-impls-key-to-a-reference-of-itself.md).
   referent_is_slot := (type_key(&t_slot_pointee(&ra_ty)) == type_key(resolved_pt));
   if(!referent_is_slot && (is_some_type(resolved_pt) || (get_all_some_types(resolved_pt).len() > usize(0)) || are_types_compatible(&ra_ty, resolved_pt) || !are_types_compatible(&t_slot_pointee(&ra_ty), resolved_pt)), {
-    return(evaled_arg);
+    return(.Ok(evaled_arg));
   });
   // The node `arg.*` as a user's `lhs.*.*` reads: a written star (not
   // `make_deref_expr`'s synthesized one, which the deref evaluator reads as a
@@ -863,10 +868,10 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   ra_saved_exp := ctx.expected_type.clone();
   ctx.expected_type = Option(ExpectedTypeCtx).None;
   mark_node_preevaluated(ast_expr_id(&evaled_arg));
-  ra_out := evaluate_expression_raw(&ra_deref, env, ctx, exn);
+  ra_out := try(evaluate_expression_raw(&ra_deref, env, ctx));
   unmark_node_preevaluated(ast_expr_id(&evaled_arg));
   ctx.expected_type = ra_saved_exp;
-  ra_out
+  .Ok(ra_out)
 });
 _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> _MarkerPlace)(
   match(
@@ -939,43 +944,44 @@ check_call_site_borrow_marker :: (
     param_is_owning : bool,
     param_is_ct : bool,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   if(param_is_owning || param_is_ct || ctx.is_in_function_call_checking_phase || in_ghost_context(ctx), {
-    return(());
+    return(.Ok(()));
   });
   if(is_type_parameter_type(param_ty) || is_pointer_type(param_ty), {
-    return(());
+    return(.Ok(()));
   });
   if(ast_expr_is_fn_call_of(written_arg, BK_BORROW_MUT, .Some(usize(1))) || ast_expr_is_fn_call_of(written_arg, BF_ADDRESS_OF, .Some(usize(1))), {
-    return(());
+    return(.Ok(()));
   });
   // A reference passed whole to a `&mut T` slot writes what it refers to:
   // not through a `&` reference field (N1e-2).
   if(param_is_ref, {
-    reject_write_through_shared_reference_field(place_arg, &ast_expr_token(place_arg), false, ctx, exn);
+    try(reject_write_through_shared_reference_field(place_arg, &ast_expr_token(place_arg), false, ctx));
   });
   match(
     _marker_place_of(place_arg, env, ctx),
     .Place => (),
-    _ => return(())
+    _ => return(.Ok(()))
   );
   marker := if(param_is_ref, String.from("&mut "), String.from("&"));
   place_text := ast_place_text(place_arg);
   mode := if(param_is_ref, String.from("&mut"), String.from("&"));
   mode_ty := if(param_is_ref, String.from("&mut T"), String.from("&T"));
   keeps := if(param_is_ref, String.from("lends it exclusively and the callee may write it"), String.from("lends it read-only and the caller keeps it"));
-  exn.throw(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(
-            ast_expr_token(place_arg),
-            `Parameter "${param_label}" is a \`${mode}\` borrow (\`${param_label} : ${mode_ty}\`): lend \`${place_text}\` with \`${marker}${place_text}\`. The call-site marker says what the call does to its argument: a bare \`${place_text}\` would pass it by value; \`${marker}${place_text}\` ${keeps}.`
-          ),
-          E_BORROW_MARKER_MISMATCH
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              ast_expr_token(place_arg),
+              `Parameter "${param_label}" is a \`${mode}\` borrow (\`${param_label} : ${mode_ty}\`): lend \`${place_text}\` with \`${marker}${place_text}\`. The call-site marker says what the call does to its argument: a bare \`${place_text}\` would pass it by value; \`${marker}${place_text}\` ${keeps}.`
+            ),
+            E_BORROW_MARKER_MISMATCH
+          )
         )
       )
     )
@@ -990,9 +996,9 @@ check_call_site_borrow_marker :: (
 /// slots and receivers (`deref_exempt_mark`), and a pre-evaluated argument
 /// (`_sai_arg_type`) reaches here without the identifier check, so this is
 /// where a by-value slot is judged for both.
-_check_reference_argument :: (fn(written_arg : &AstExpr, place_arg : &AstExpr, by_value : bool, is_receiver : bool, is_ct : bool, ctx : &EvalContext, exn : Exception) -> unit)({
+_check_reference_argument :: (fn(written_arg : &AstExpr, place_arg : &AstExpr, by_value : bool, is_receiver : bool, is_ct : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(is_ct || !ast_expr_is_atom(place_arg), {
-    return(());
+    return(.Ok(()));
   });
   rv := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place_arg)),
@@ -1000,26 +1006,27 @@ _check_reference_argument :: (fn(written_arg : &AstExpr, place_arg : &AstExpr, b
     // step 2 N1e-2b) is no whole-value read.
     .Some(ai) => if(
       t_slot_is_borrow(&ai.ty()),
-      return(()),
+      return(.Ok(())),
       match(
         ai.source_variable(),
-        .Some(v) => if(variable_is_reference_binding(&v), v, return(())),
-        .None => return(())
+        .Some(v) => if(variable_is_reference_binding(&v), v, return(.Ok(()))),
+        .None => return(.Ok(()))
       )
     ),
-    .None => return(())
+    .None => return(.Ok(()))
   );
   tok := ast_expr_token(place_arg);
   // The evaluated `r.*` is the name `r` at the `*` (property-access.yo):
   // the deref was written.
   if(!deref_rule_applies(&tok, ctx) || is_reference_deref_site(&tok), {
-    return(());
+    return(.Ok(()));
   });
   cond(
-    (ast_expr_is_fn_call_of(written_arg, BK_BORROW_MUT, .Some(usize(1))) || ast_expr_is_fn_call_of(written_arg, BF_ADDRESS_OF, .Some(usize(1)))) => reject_reference_without_deref(&rv, &tok, u8(2), ctx, exn),
-    (by_value && !is_receiver) => reject_reference_without_deref(&rv, &tok, u8(0), ctx, exn),
+    (ast_expr_is_fn_call_of(written_arg, BK_BORROW_MUT, .Some(usize(1))) || ast_expr_is_fn_call_of(written_arg, BF_ADDRESS_OF, .Some(usize(1)))) => try(reject_reference_without_deref(&rv, &tok, u8(2), ctx)),
+    (by_value && !is_receiver) => try(reject_reference_without_deref(&rv, &tok, u8(0), ctx)),
     true => ()
   );
+  .Ok(())
 });
 /// Call-site borrow markers (plans/reference/VALUES_AND_OWNERSHIP.md decision 33, V3b
 /// Generation A). In argument position the parameter's mode selects what a
@@ -1104,20 +1111,22 @@ t9_lend_type :: (fn(slot : &TypeValue, evaled_arg : &AstExpr, actual_arg : &AstE
 );
 /// Decision 33's mismatch for a lend at a by-value parameter (E0914): the
 /// marker always tells the truth, so the parameter is given the value.
-_by_value_lend_mismatch :: (fn(is_mut_marker : bool, p_label : &String, bare : &AstExpr, place_text : &String, exn : Exception) -> unit)({
-  exn.throw(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(
-            ast_expr_token(bare),
-            if(
-              is_mut_marker,
-              `\`&mut ${place_text}\` lends an exclusive borrow, but parameter "${p_label}" is not \`&mut T\`: it takes its argument by value: pass \`${place_text}\`, or \`${place_text}.clone()\` to keep \`${place_text}\`.`,
-              `\`&${place_text}\` lends a borrow, but parameter "${p_label}" takes its argument by value: pass \`${place_text}\` (it moves, or is copied when it is \`Copy\`), or \`${place_text}.clone()\` to keep \`${place_text}\`. A raw pointer is \`addr_of(${place_text})\`.`
-            )
-          ),
-          E_BORROW_MARKER_MISMATCH
+_by_value_lend_mismatch :: (fn(is_mut_marker : bool, p_label : &String, bare : &AstExpr, place_text : &String) -> Result(unit, AnyError))({
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              ast_expr_token(bare),
+              if(
+                is_mut_marker,
+                `\`&mut ${place_text}\` lends an exclusive borrow, but parameter "${p_label}" is not \`&mut T\`: it takes its argument by value: pass \`${place_text}\`, or \`${place_text}.clone()\` to keep \`${place_text}\`.`,
+                `\`&${place_text}\` lends a borrow, but parameter "${p_label}" takes its argument by value: pass \`${place_text}\` (it moves, or is copied when it is \`Copy\`), or \`${place_text}.clone()\` to keep \`${place_text}\`. A raw pointer is \`addr_of(${place_text})\`.`
+              )
+            ),
+            E_BORROW_MARKER_MISMATCH
+          )
         )
       )
     )
@@ -1131,20 +1140,22 @@ LendSlotSource :: struct(binder : String, from : String);
 /// non-reference `solved` (VERDICTS-90 R3, §5): the text names the solved type
 /// and where it came from.
 _binder_value_lend_mismatch :: (
-  fn(is_mut_marker : bool, p_label : &String, bare : &AstExpr, place_text : &String, solved : &TypeValue, source : &LendSlotSource, exn : Exception) -> unit
+  fn(is_mut_marker : bool, p_label : &String, bare : &AstExpr, place_text : &String, solved : &TypeValue, source : &LendSlotSource) -> Result(unit, AnyError)
 )({
   sig := if(is_mut_marker, "&mut ", "&");
   what := if(is_mut_marker, "an exclusive borrow", "a borrow");
   st := type_to_string(solved);
-  exn.throw(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(
-            ast_expr_token(bare),
-            `\`${sig}${place_text}\` lends ${what}, but parameter "${p_label}" takes \`${st}\` by value (\`${source.binder}\` is \`${st}\` from ${source.from}): pass \`${place_text}\` (it moves, or is copied when it is \`Copy\`), or \`${place_text}.clone()\` to keep \`${place_text}\`; to lend \`${place_text}\`, make \`${source.binder}\` \`${sig}${st}\` at ${source.from}.`
-          ),
-          E_BORROW_MARKER_MISMATCH
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              ast_expr_token(bare),
+              `\`${sig}${place_text}\` lends ${what}, but parameter "${p_label}" takes \`${st}\` by value (\`${source.binder}\` is \`${st}\` from ${source.from}): pass \`${place_text}\` (it moves, or is copied when it is \`Copy\`), or \`${place_text}.clone()\` to keep \`${place_text}\`; to lend \`${place_text}\`, make \`${source.binder}\` \`${sig}${st}\` at ${source.from}.`
+            ),
+            E_BORROW_MARKER_MISMATCH
+          )
         )
       )
     )
@@ -1154,7 +1165,7 @@ _binder_value_lend_mismatch :: (
 /// `&xs(i)`) to a by-value parameter whose type is a reference (VERDICTS-90
 /// R4): the parameter would hold the reference by value, past a temporary
 /// that ends with the statement or into storage no name roots.
-lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalContext, exn : Exception) -> unit)({
+lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   sig := if(ast_expr_is_fn_call_of(marker, BK_BORROW_MUT, .Some(usize(1))), "&mut ", "&");
   operand_expr := ast_expr_strip_borrow_marker(marker);
   operand := ast_place_text(&operand_expr);
@@ -1163,15 +1174,17 @@ lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalC
     .Some(oi) => if(expr_info_index_trait_ptr_type(&oi).is_some(), "an element of a collection", "a temporary"),
     .None => "a temporary"
   );
-  exn.throw(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(
-            ast_expr_token(marker),
-            `\`${sig}${operand}\` lends ${noun}, and parameter "${p_label}" would hold that reference by value: bind the value to a local and lend the local, or pass \`${operand}\` itself.`
-          ),
-          E_BORROW_MARKER_MISMATCH
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              ast_expr_token(marker),
+              `\`${sig}${operand}\` lends ${noun}, and parameter "${p_label}" would hold that reference by value: bind the value to a local and lend the local, or pass \`${operand}\` itself.`
+            ),
+            E_BORROW_MARKER_MISMATCH
+          )
         )
       )
     )
@@ -1187,50 +1200,51 @@ lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalC
 /// mismatch; a non-reference takes its argument by value (E0914), named with
 /// the binder and its source when the declared slot was a binder (`source`).
 judge_lend_at_solved_slot :: (
-  fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource), exn : Exception) -> TypeValue
+  fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource)) -> Result(TypeValue, AnyError)
 )({
   is_mut_marker := ast_expr_is_fn_call_of(marker, BK_BORROW_MUT, .Some(usize(1)));
   if(is_some_type(solved), {
-    return(t_reference(place_ty, is_mut_marker));
+    return(.Ok(t_reference(place_ty, is_mut_marker)));
   });
   place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
-  if(!_t9_reference_param_takes_lend(solved, is_mut_marker, p_label, marker, &place_text, exn), {
+  if(!try(_t9_reference_param_takes_lend(solved, is_mut_marker, p_label, marker, &place_text)), {
     match(
       source,
-      .Some(src) => _binder_value_lend_mismatch(is_mut_marker, p_label, marker, &place_text, solved, src, exn),
-      .None => _by_value_lend_mismatch(is_mut_marker, p_label, marker, &place_text, exn)
+      .Some(src) => try(_binder_value_lend_mismatch(is_mut_marker, p_label, marker, &place_text, solved, src)),
+      .None => try(_by_value_lend_mismatch(is_mut_marker, p_label, marker, &place_text))
     );
   });
-  Rc.clone(solved)
+  .Ok(Rc.clone(solved))
 });
 /// N2b (decision 43 step 3, T9): the parameter's type is a by-value
 /// reference (an inline composite's `&`/`&mut` field) and the marker's mode
 /// matches it, so the marker lends. A mode mismatch is the marker-mismatch
 /// error; a non-reference parameter answers false (the caller's later arms
 /// report it).
-_t9_reference_param_takes_lend :: (fn(p_ty : &TypeValue, is_mut_marker : bool, p_label : &String, bare : &AstExpr, place_text : &String, exn : Exception) -> bool)(
+_t9_reference_param_takes_lend :: (fn(p_ty : &TypeValue, is_mut_marker : bool, p_label : &String, bare : &AstExpr, place_text : &String) -> Result(bool, AnyError))(
   match(
     p_ty,
     Rc(.Reference(_, pr_mut, _)) => cond(
-      (is_mut_marker == pr_mut.*) => true,
+      (is_mut_marker == pr_mut.*) => .Ok(true),
       true => {
-        exn.throw(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message(
-                  ast_expr_token(bare),
-                  `Parameter "${p_label}" takes \`${type_to_string(p_ty)}\` by value: lend the place with \`${if(pr_mut.*, "&mut ", "&")}${place_text}\`.`
-                ),
-                E_BORROW_MARKER_MISMATCH
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message(
+                    ast_expr_token(bare),
+                    `Parameter "${p_label}" takes \`${type_to_string(p_ty)}\` by value: lend the place with \`${if(pr_mut.*, "&mut ", "&")}${place_text}\`.`
+                  ),
+                  E_BORROW_MARKER_MISMATCH
+                )
               )
             )
           )
-        );
-        false
+        )
       }
     ),
-    _ => false
+    _ => .Ok(false)
   )
 );
 apply_call_site_borrow_markers :: (
@@ -1240,9 +1254,8 @@ apply_call_site_borrow_markers :: (
     param_is_ref : &ArrayList(bool),
     param_is_owning : &ArrayList(bool),
     param_labels : &ArrayList(String),
-    first_is_receiver : bool,
-    exn : Exception
-  ) -> ArrayList(AstExpr)
+    first_is_receiver : bool
+  ) -> Result(ArrayList(AstExpr), AnyError)
 )({
   // A temporary LENT to a reference parameter (`show(&make())`, the exempt
   // `show(make())`, a `&self` receiver, `&mut` alike) is dropped at the end
@@ -1279,7 +1292,7 @@ apply_call_site_borrow_markers :: (
     mi = (mi + usize(1));
   });
   if(!any_marker, {
-    return(args.clone());
+    return(.Ok(args.clone()));
   });
   out := ArrayList(AstExpr).new();
   (ai : usize) = usize(0);
@@ -1310,7 +1323,7 @@ apply_call_site_borrow_markers :: (
         // the argument's type is the parameter's reference over that place.
         // The mode must match the parameter's (the helper throws the
         // marker-mismatch error when it does not).
-        _t9_reference_param_takes_lend(&p_ty, is_mut_marker, &p_label, &bare, &place_text, exn) => {
+        try(_t9_reference_param_takes_lend(&p_ty, is_mut_marker, &p_label, &bare, &place_text)) => {
           peel = true;
         },
         // A by-value parameter typed by a bare binder (`v : T`,
@@ -1322,7 +1335,7 @@ apply_call_site_borrow_markers :: (
         },
         // Decision 33's mismatch rule: the marker always tells the truth, so
         // a by-value parameter (plain or `sink`) is given the value.
-        (p_is_owning && !is_pointer_type(&p_ty)) => _by_value_lend_mismatch(is_mut_marker, &p_label, &bare, &place_text, exn),
+        (p_is_owning && !is_pointer_type(&p_ty)) => try(_by_value_lend_mismatch(is_mut_marker, &p_label, &bare, &place_text)),
         is_mut_marker => {
           // Name the marker the parameter does take: `addr_of(x)` for a raw
           // pointer, `&x` for an `imm` one.
@@ -1330,30 +1343,34 @@ apply_call_site_borrow_markers :: (
             is_pointer_type(&p_ty) => `it is a raw pointer (\`${type_to_string(&p_ty)}\`): take the address with \`addr_of(${place_text})\``,
             true => `it is \`&T\`: lend it read-only with \`&${place_text}\``
           );
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message(
-                    ast_expr_token(&bare),
-                    `\`&mut ${place_text}\` lends an exclusive borrow, but parameter "${p_label}" is not \`&mut T\`: ${mut_fix}.`
-                  ),
-                  E_BORROW_MARKER_MISMATCH
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message(
+                      ast_expr_token(&bare),
+                      `\`&mut ${place_text}\` lends an exclusive borrow, but parameter "${p_label}" is not \`&mut T\`: ${mut_fix}.`
+                    ),
+                    E_BORROW_MARKER_MISMATCH
+                  )
                 )
               )
             )
           );
         },
         p_is_ref => {
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message(
-                    ast_expr_token(&bare),
-                    `Parameter "${p_label}" is \`&mut T\`: lend the place with \`&mut ${place_text}\`, not \`&${place_text}\`.`
-                  ),
-                  E_BORROW_MARKER_MISMATCH
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message(
+                      ast_expr_token(&bare),
+                      `Parameter "${p_label}" is \`&mut T\`: lend the place with \`&mut ${place_text}\`, not \`&${place_text}\`.`
+                    ),
+                    E_BORROW_MARKER_MISMATCH
+                  )
                 )
               )
             )
@@ -1361,15 +1378,17 @@ apply_call_site_borrow_markers :: (
         },
         // A raw-pointer parameter receives an address, whatever its mode.
         is_pointer_type(&p_ty) => {
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message(
-                    ast_expr_token(&bare),
-                    `Parameter "${p_label}" is a raw pointer (\`${type_to_string(&p_ty)}\`): take the address with \`addr_of(${place_text})\`. \`&${place_text}\` lends a borrow to a \`&T\` parameter and never makes a pointer.`
-                  ),
-                  E_BORROW_MARKER_MISMATCH
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message(
+                      ast_expr_token(&bare),
+                      `Parameter "${p_label}" is a raw pointer (\`${type_to_string(&p_ty)}\`): take the address with \`addr_of(${place_text})\`. \`&${place_text}\` lends a borrow to a \`&T\` parameter and never makes a pointer.`
+                    ),
+                    E_BORROW_MARKER_MISMATCH
+                  )
                 )
               )
             )
@@ -1419,7 +1438,7 @@ apply_call_site_borrow_markers :: (
     });
     ai = (ai + usize(1));
   });
-  out
+  .Ok(out)
 });
 /// The argument without its readability label (`x : e` → `e`).
 _unlabeled_argument :: (fn(arg : &AstExpr) -> AstExpr)(
@@ -1491,7 +1510,6 @@ consume_argument_for_parameter :: (
     param_is_ct : bool,
     caller_env : &Environment,
     ctx : &mut EvalContext,
-    exn : Exception,
     /// The parameter is declared `sink(x)`: the argument moves, never shared.
     (param_is_sink : bool) ?= false,
     /// The slot accepts a second-class argument (`_param_accepts_second_class`:
@@ -1506,9 +1524,9 @@ consume_argument_for_parameter :: (
     /// diagnostic ("boxed" for a box's operand). Empty: the parameter's own
     /// move is named.
     (second_class_how : &(str, static)) ?= ""
-  ) -> unit
+  ) -> Result(unit, AnyError)
 )({
-  require_expr_not_consumed(evaled_arg, caller_env, ctx, exn);
+  try(require_expr_not_consumed(evaled_arg, caller_env, ctx));
   // Decision 38 A: a second-class value is never moved into a by-value
   // parameter: the callee could keep it past the borrow. `io.async`'s body,
   // `io.await`'s future and a combinator's future operand are the exceptions
@@ -1524,7 +1542,7 @@ consume_argument_for_parameter :: (
       type_holds_scoped_handle(&arg_info.ty()) => String.from(second_class_how),
       true => `${second_class_how} (a borrowing future is awaited where it is made)`
     );
-    reject_second_class_escape(&arg_info.ty(), &second_class_text, ast_expr_token(actual_arg), ctx, exn);
+    try(reject_second_class_escape(&arg_info.ty(), &second_class_text, ast_expr_token(actual_arg), ctx));
   });
   // A value with nothing to transfer — no counted payload and implicitly
   // copyable, a `Copy` value — is COPIED into a by-value parameter and stays
@@ -1547,37 +1565,38 @@ consume_argument_for_parameter :: (
             // copy is E0901 (a borrow, an `inout` binding, a projection, a
             // module-level binding).
             type_requires_explicit_copy(&arg_info.ty()) => {
-              transfer_value_into(evaled_arg, ctx, exn);
+              try(transfer_value_into(evaled_arg, ctx));
             },
             // An `inout` parameter or `name := &mut place` binding names a
             // slot it does not own: the callee gets a copy of the implicitly
             // copyable value, and the binding stays usable — nothing is moved.
             arg_var.*.is_ref() => {
-              transfer_value_into(evaled_arg, ctx, exn, "param");
+              try(transfer_value_into(evaled_arg, ctx, "param"));
             },
             // A `sink(x)` parameter takes the value, and so does every
             // parameter for a closure or function value: sharing an `FnOnce`
             // closure would let it run twice.
             (param_is_sink || _is_callable_value_type(&arg_info.ty())) => cond(
               arg_var.*.is_owning_the_rc_value() => {
-                set_expr_as_consumed(evaled_arg, caller_env, true, ctx, exn);
+                try(set_expr_as_consumed(evaled_arg, caller_env, true, ctx));
               },
               true => {
-                transfer_value_into(evaled_arg, ctx, exn, "param");
-                set_expr_as_consumed(evaled_arg, caller_env, true, ctx, exn);
+                try(transfer_value_into(evaled_arg, ctx, "param"));
+                try(set_expr_as_consumed(evaled_arg, caller_env, true, ctx));
               }
             ),
             // An implicitly copyable value is passed to a plain by-value
             // parameter the way `t := s` binds it: a copy, and the caller
             // keeps its value.
             true => {
-              transfer_value_into(evaled_arg, ctx, exn, "param");
+              try(transfer_value_into(evaled_arg, ctx, "param"));
             }
           );
         });
       }
     );
   });
+  .Ok(())
 });
 /// The parameter slot accepts a second-class argument (decision 38 A's
 /// exceptions):
@@ -1623,14 +1642,16 @@ _fn_trait_base_of :: (fn(ty : &TypeValue) -> String)(
     .None => String.from("")
   )
 );
-_arg_rule_throw :: (fn(tok : &Token, msg : &String, ctx : &EvalContext, exn : Exception) -> unit)({
-  raise_flow_violation(format_error_message(tok, msg), ctx, exn);
+_arg_rule_throw :: (fn(tok : &Token, msg : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
+  try(raise_flow_violation(format_error_message(tok, msg), ctx));
+  .Ok(())
 });
 /// `_arg_rule_throw` for a mismatch between the two types `a` and `b`
 /// (`mark_generic_independent`: a generic body's trial re-raises it when
 /// neither contains a type variable).
-_arg_rule_throw_types :: (fn(tok : &Token, msg : &String, a : &TypeValue, b : &TypeValue, ctx : &EvalContext, exn : Exception) -> unit)({
-  raise_flow_violation(mark_generic_independent(format_error_message(tok, msg), a, b), ctx, exn);
+_arg_rule_throw_types :: (fn(tok : &Token, msg : &String, a : &TypeValue, b : &TypeValue, ctx : &EvalContext) -> Result(unit, AnyError))({
+  try(raise_flow_violation(mark_generic_independent(format_error_message(tok, msg), a, b), ctx));
+  .Ok(())
 });
 /// The token a place's source text starts at: its first name, through field
 /// and dereference steps (`p.name`, `r.*`) and element calls (`xs(i)`).
@@ -1774,9 +1795,8 @@ check_argument_for_parameter :: (
     arg_tok : &Token,
     arg_expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> TypeValue
+    ctx : &EvalContext
+  ) -> Result(TypeValue, AnyError)
 )({
   // An `Impl(Future(T))` parameter binds per call through the trait check,
   // which matches `Future` by name; the bundle direction rule
@@ -1786,7 +1806,7 @@ check_argument_for_parameter :: (
   // VERDICTS-68).
   match(
     future_view_error(arg_tok, &`Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(arg_ty)}`, arg_ty, resolved_pt),
-    .Some(fv_err) => exn.throw(dyn(Box.new(fv_err))),
+    .Some(fv_err) => return(.Err(dyn(Box.new(fv_err)))),
     .None => ()
   );
   // A generic fn item is instantiated only by a call: a run-time parameter
@@ -1794,16 +1814,18 @@ check_argument_for_parameter :: (
   // that calls it; a bare type parameter names nothing to infer its
   // binders from (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
   if(!param_is_ct, {
-    reject_generic_fn_item_at_slot(resolved_pt, arg_ty, &arg_info.value(), arg_expr, arg_tok, exn, false);
+    try(reject_generic_fn_item_at_slot(resolved_pt, arg_ty, &arg_info.value(), arg_expr, arg_tok, false));
   });
   if(param_is_ct && (!in_def_time_trial() && !ctx.is_analyzing_ctfe_capability) && runtime_value_for_comptime_param(arg_ty, &arg_info.value()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            arg_tok,
-            `Parameter \`${param_label}\` is \`comptime\` and requires a compile-time argument, but the argument is a runtime value of type ${type_to_string(arg_ty)}`,
-            Option(String).Some(String.from("pass a literal or a `::` constant, or compute the value with a comptime function; drop `comptime(...)` from the parameter if it may be runtime"))
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              arg_tok,
+              `Parameter \`${param_label}\` is \`comptime\` and requires a compile-time argument, but the argument is a runtime value of type ${type_to_string(arg_ty)}`,
+              Option(String).Some(String.from("pass a literal or a `::` constant, or compute the value with a comptime function; drop `comptime(...)` from the parameter if it may be runtime"))
+            )
           )
         )
       )
@@ -1819,24 +1841,25 @@ check_argument_for_parameter :: (
   // (`comptime(n) : u8` given `300`); only the lowering below skips it.
   if(arg_is_comptime_lit && !pt_is_comptime, {
     if(lit_concrete && !are_types_compatible(arg_ty, resolved_pt), {
-      raise_flow_violation(
-        mark_generic_independent(
-          format_error_message_with_help(
-            arg_tok,
-            &`Cannot unify incompatible types:\nExpected: "${type_to_string(resolved_pt)}"\nGiven: "${type_to_string(arg_ty)}"${same_name_note(resolved_pt, arg_ty)}`,
-            &string_literal_slot_help(resolved_pt, arg_ty)
+      try(
+        raise_flow_violation(
+          mark_generic_independent(
+            format_error_message_with_help(
+              arg_tok,
+              &`Cannot unify incompatible types:\nExpected: "${type_to_string(resolved_pt)}"\nGiven: "${type_to_string(arg_ty)}"${same_name_note(resolved_pt, arg_ty)}`,
+              &string_literal_slot_help(resolved_pt, arg_ty)
+            ),
+            resolved_pt,
+            arg_ty
           ),
-          resolved_pt,
-          arg_ty
-        ),
-        ctx,
-        exn
+          ctx
+        )
       );
     });
     if(lit_concrete && is_comptime_int_type(arg_ty), {
       match(
         match(arg_info.value(), .Some(ci_av) => match(ci_av, Rc(.IntLit(ci_raw)) => comptime_int_value_misfit(&ci_raw, resolved_pt), _ => Option(String).None), .None => Option(String).None),
-        .Some(fit_msg) => _arg_rule_throw(arg_tok, &fit_msg, ctx, exn),
+        .Some(fit_msg) => try(_arg_rule_throw(arg_tok, &fit_msg, ctx)),
         .None => ()
       );
     });
@@ -1857,12 +1880,12 @@ check_argument_for_parameter :: (
       || match(arg_info.value(), .Some(nc_av) => is_func_val(&nc_av), .None => false)
     );
     if(!nc_callable, {
-      _arg_rule_throw(arg_tok, fn_argument_not_callable_message(param_label.clone(), resolved_pt, &lowered), ctx, exn);
+      try(_arg_rule_throw(arg_tok, fn_argument_not_callable_message(param_label.clone(), resolved_pt, &lowered), ctx));
     });
   });
   // Decision 44: a callable into a `Dyn(Fn(...))` parameter is `dyn(f)`.
   if(!param_is_ct, {
-    reject_bare_callable_into_dyn_fn(resolved_pt, &lowered, arg_expr, `the argument for parameter "${param_label}"`, ctx, exn);
+    try(reject_bare_callable_into_dyn_fn(resolved_pt, &lowered, arg_expr, `the argument for parameter "${param_label}"`, ctx));
   });
   // A function value fills a function-typed slot only when its type is the
   // slot's, modes included — the binding rule (`(h : Hook) = f`). A by-value
@@ -1870,7 +1893,7 @@ check_argument_for_parameter :: (
   // only lent (issues/fixed/a-function-argument-is-not-checked-against-a-function-typed-parameter.md).
   match(
     function_value_slot_mismatch(resolved_pt, &lowered),
-    .Some(fv_note) => _arg_rule_throw_types(arg_tok, `Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(&lowered)}${fv_note}`, resolved_pt, &lowered, ctx, exn),
+    .Some(fv_note) => try(_arg_rule_throw_types(arg_tok, `Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(&lowered)}${fv_note}`, resolved_pt, &lowered, ctx)),
     .None => ()
   );
   // O7 for the same route (audit A48): the value's result origin within the
@@ -1878,7 +1901,7 @@ check_argument_for_parameter :: (
   // closure LITERAL adopts the slot's signature, so only a value whose type
   // is its own definition's is judged here.
   if(!param_is_ct, {
-    raise_function_value_origin_mismatch(resolved_pt, &lowered, arg_expr, arg_tok, &`Argument for parameter "${param_label}"`, ctx, exn);
+    try(raise_function_value_origin_mismatch(resolved_pt, &lowered, arg_expr, arg_tok, &`Argument for parameter "${param_label}"`, ctx));
   });
   // Decision 37: `Fn` implies `FnMut`, which implies `FnOnce`, never the
   // reverse (`fn_trait_base_serves`). A closure typed `FnOnce(...)` may be
@@ -1891,29 +1914,30 @@ check_argument_for_parameter :: (
   pt_base := _fn_trait_base_of(resolved_pt);
   arg_base := _fn_trait_base_of(&lowered);
   if(!pt_base.is_empty() && (!arg_base.is_empty() && !fn_trait_base_serves(&arg_base, &pt_base)), {
-    raise_flow_violation(
-      with_code(
-        format_error_message_with_help(
-          arg_tok,
-          `Argument for parameter "${param_label}" is an \`${arg_base}(...)\` closure, ${fn_trait_call_contract(&arg_base)}, and the parameter is \`${pt_base}(...)\`: ${fn_trait_slot_contract(&pt_base)}.`,
-          Option(String).Some(
-            cond(
-              (arg_base == "FnOnce") => `pass an \`${pt_base}(...)\` closure (one whose body moves no capture out), or declare the parameter \`sink(f) : Impl(FnOnce(...))\` if the callee calls it once`,
-              true => String.from("pass an `Fn(...)` closure (one whose body writes no capture), or declare the parameter `f : &mut Impl(FnMut(...))` if the callee calls it one call at a time")
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            arg_tok,
+            `Argument for parameter "${param_label}" is an \`${arg_base}(...)\` closure, ${fn_trait_call_contract(&arg_base)}, and the parameter is \`${pt_base}(...)\`: ${fn_trait_slot_contract(&pt_base)}.`,
+            Option(String).Some(
+              cond(
+                (arg_base == "FnOnce") => `pass an \`${pt_base}(...)\` closure (one whose body moves no capture out), or declare the parameter \`sink(f) : Impl(FnOnce(...))\` if the callee calls it once`,
+                true => String.from("pass an `Fn(...)` closure (one whose body writes no capture), or declare the parameter `f : &mut Impl(FnMut(...))` if the callee calls it one call at a time")
+              )
             )
-          )
+          ),
+          E_CLOSURE_TRAIT_TOO_WEAK
         ),
-        E_CLOSURE_TRAIT_TOO_WEAK
-      ),
-      ctx,
-      exn
+        ctx
+      )
     );
   });
   // A closure value with no trait of its own (its literal was typed by no
   // slot) that is `FnMut` by its `&mut` captures, reaching an `Fn(...)`
   // parameter: E0913 (VERDICTS-15 Q4/Q4′).
   if((pt_base == "Fn") && arg_base.is_empty(), {
-    judge_capture_fnmut_at_fn_slot(arg_tok, resolved_pt, &lowered, ctx, exn);
+    try(judge_capture_fnmut_at_fn_slot(arg_tok, resolved_pt, &lowered, ctx));
   });
   // A FUNCTION argument's marker traits come from its value first — what it
   // captures and what its code reaches (rules D4 + D9,
@@ -1922,15 +1946,15 @@ check_argument_for_parameter :: (
   fam := judge_function_argument_markers(resolved_pt, &lowered, &arg_info.value(), env, ctx);
   match(
     &fam.offense,
-    .Some(fam_o) => _arg_rule_throw(arg_tok, `Argument for parameter "${param_label}" (type ${type_to_string(&lowered)}) cannot be passed as ${type_to_string(resolved_pt)}: ${fam_o}.`, ctx, exn),
+    .Some(fam_o) => try(_arg_rule_throw(arg_tok, `Argument for parameter "${param_label}" (type ${type_to_string(&lowered)}) cannot be passed as ${type_to_string(resolved_pt)}: ${fam_o}.`, ctx)),
     .None => ()
   );
   match(
     impl_param_unmet_trait(resolved_pt, &lowered, env, fam.judged),
-    .Some(um_tr) => _arg_rule_throw(arg_tok, impl_argument_unmet_trait_message(param_label.clone(), resolved_pt, &lowered, &um_tr, env), ctx, exn),
+    .Some(um_tr) => try(_arg_rule_throw(arg_tok, impl_argument_unmet_trait_message(param_label.clone(), resolved_pt, &lowered, &um_tr, env), ctx)),
     .None => ()
   );
-  lowered
+  .Ok(lowered)
 });
 /// Check that one function parameter matches its argument expression.
 /// Evaluates the arg, synthesizes type bindings into callee_env, and adds
@@ -1949,7 +1973,6 @@ check_if_function_parameter_matches_argument :: (
     caller_env : &Environment,
     ctx : &mut EvalContext,
     runtime_arg_exprs_in_order : &mut ArrayList(AstExpr),
-    exn : Exception,
     /// The parameter's `= <value>` ASSIGNED value, or `.None`. Appended last
     /// with a default so existing call sites need no change. See the Step-5b
     /// guard below.
@@ -1969,10 +1992,10 @@ check_if_function_parameter_matches_argument :: (
     /// diagnostic (`consume_argument_for_parameter`): "boxed" for a box's
     /// operand.
     (second_class_how : &(str, static)) ?= ""
-  ) -> CheckParamResult
+  ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
-  (actual_arg : AstExpr) = strip_argument_label(arg_expr_raw, param_label, exn);
+  (actual_arg : AstExpr) = try(strip_argument_label(arg_expr_raw, param_label));
   // Step 2: Evaluate param type in callee_env.
   //
   // io.async's params SKIP this name-based re-evaluation
@@ -2037,15 +2060,15 @@ check_if_function_parameter_matches_argument :: (
   });
   evaled_arg0 := if(
     is_ct_only && is_origin_kind(&resolved_pt),
-    evaluate_origin_argument(&actual_arg, caller_env, ctx, exn),
-    evaluate_expression_raw(&actual_arg, caller_env, ctx, exn)
+    try(evaluate_origin_argument(&actual_arg, caller_env, ctx)),
+    try(evaluate_expression_raw(&actual_arg, caller_env, ctx))
   );
   deref_exempt_clear();
   binder_read_clear();
   ctx.expected_type = saved_exp;
   // A shared reference passed bare to a `&U` slot binds as the place it
   // refers to (VERDICTS-49 gap 4).
-  evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, reference_argument_as_referent(&actual_arg, evaled_arg0, &resolved_pt, caller_env, ctx, exn));
+  evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &resolved_pt, caller_env, ctx)));
   // A `comptime(V) : Type` parameter carries `where(V <: Sized)` (decision
   // 49): an unsized type argument is E0619 at the call; `comptime(V) : ?Sized`
   // takes it.
@@ -2056,11 +2079,11 @@ check_if_function_parameter_matches_argument :: (
         us_info.value(),
         .Some(Rc(.TypeVal(us_t))) => {
           if(!type_is_sized(&us_t), {
-            exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg)))));
+            return(.Err(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg))))));
           });
           // A type argument `fn(...) -> Impl(Future(...))` (rejection 4,
           // E0632).
-          reject_fn_pointer_future_result(&us_t, &`the type parameter \`${param_label}\``, ast_expr_token(&actual_arg), exn);
+          try(reject_fn_pointer_future_result(&us_t, &`the type parameter \`${param_label}\``, ast_expr_token(&actual_arg)));
         },
         _ => ()
       ),
@@ -2069,15 +2092,15 @@ check_if_function_parameter_matches_argument :: (
   });
   // A `Dyn` place (`b.*`) passed into a by-value slot: E0619.
   if(!param_is_ref && !is_ct_only && !is_some_type(&resolved_pt) && !t_slot_is_borrow(&resolved_pt), {
-    reject_dyn_place_by_value(ast_expr_id(&evaled_arg), &`the by-value parameter \`${param_label}\``, &ast_expr_token(&actual_arg), exn);
-    reject_dyn_place_by_value(ast_expr_id(&actual_arg), &`the by-value parameter \`${param_label}\``, &ast_expr_token(&actual_arg), exn);
+    try(reject_dyn_place_by_value(ast_expr_id(&evaled_arg), &`the by-value parameter \`${param_label}\``, &ast_expr_token(&actual_arg)));
+    try(reject_dyn_place_by_value(ast_expr_id(&actual_arg), &`the by-value parameter \`${param_label}\``, &ast_expr_token(&actual_arg)));
   });
   // A `&mut` argument or receiver writes the place it names: an element
   // access on it dispatches `IndexMut` (decision 34, V2b).
   if(param_is_ref, {
-    call_promote_index_places_for_write(&evaled_arg, caller_env, ctx, exn);
+    try(call_promote_index_places_for_write(&evaled_arg, caller_env, ctx));
     // Decision 46 (E0919): an `Rc`'s payload is read-only through the handle.
-    reject_write_through_rc(&evaled_arg, if(param_label.* == "self", "mut-recv", "mut-arg"), Option(TypeValue).Some(Rc.clone(resolved_pt)), ctx, exn);
+    try(reject_write_through_rc(&evaled_arg, if(param_label.* == "self", "mut-recv", "mut-arg"), Option(TypeValue).Some(Rc.clone(resolved_pt)), ctx));
   });
   // Extract ExprInfo for the evaluated arg.
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg));
@@ -2085,17 +2108,18 @@ check_if_function_parameter_matches_argument :: (
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_arg),
-              String.from("check_if_function_parameter_matches_argument: arg has no ExprInfo")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&actual_arg),
+                String.from("check_if_function_parameter_matches_argument: arg has no ExprInfo")
+              )
             )
           )
         )
-      );
-      new_expr_info(caller_env, t_unit())
+      )
     }
   );
   (caller_env_r : Environment) = expr_info_adopt_env(&arg_info);
@@ -2113,7 +2137,7 @@ check_if_function_parameter_matches_argument :: (
         t9_binder := match(&resolved_pt, Rc(.SomeT({ name : t9_bn })) => Option(String).Some(t9_bn.clone()), _ => Option(String).None);
         t9_solved := match(&t9_binder, .Some(_) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), .None => Rc.clone(resolved_pt));
         t9_source := match(t9_binder, .Some(t9_b) => Option(LendSlotSource).Some(LendSlotSource(binder : t9_b, from : String.from("an earlier argument or the receiver"))), .None => Option(LendSlotSource).None);
-        t9_slot = judge_lend_at_solved_slot(t9_m, param_label, &t9_solved, &arg_info.ty(), &t9_source, exn);
+        t9_slot = try(judge_lend_at_solved_slot(t9_m, param_label, &t9_solved, &arg_info.ty(), &t9_source));
         // The lend solved the binder: a bound or a wall that then fails
         // explains it (VERDICTS-90 §5).
         if(is_some_type(&t9_solved), {
@@ -2136,7 +2160,7 @@ check_if_function_parameter_matches_argument :: (
   match(
     &t9_marker,
     .Some(t9_np) => if(t9_lend_ty.is_none() && t_slot_is_borrow(&t9_slot) && !t_slot_is_borrow(&arg_info.ty()) && !is_comptime_string_type(&arg_info.ty()), {
-      lend_needs_place_error(t9_np, param_label, ctx, exn);
+      try(lend_needs_place_error(t9_np, param_label, ctx));
     }),
     .None => ()
   );
@@ -2169,17 +2193,18 @@ check_if_function_parameter_matches_argument :: (
   if(t9_lend_ty.is_none() && !is_ct_only && is_reference_self_place(ast_expr_id(&evaled_arg)) && !is_some_type(&resolved_pt) && !are_types_compatible(&arg_info.ty(), &resolved_pt) && are_types_compatible(&t_slot_pointee(&arg_info.ty()), &resolved_pt), {
     sl_name := ast_expr_token(&evaled_arg).*.value.*.clone();
     sl_sig := if(param_is_ref, "&mut ", "&");
-    raise_flow_violation(
-      with_code(
-        format_error_message_with_help(
-          ast_expr_token(&evaled_arg),
-          `\`${sl_sig}${sl_name}\` lends the reference \`${sl_name}\` itself (a \`${sl_sig}${type_to_string(&arg_info.ty())}\`), and parameter "${param_label}" takes \`${sl_sig}${type_to_string(&resolved_pt)}\`: nothing coerces a reference to a reference into a reference to its referent.`,
-          Option(String).Some(`lend the value \`${sl_name}\` refers to with \`${sl_sig}${sl_name}.*\`, or pass \`${sl_name}\` itself`)
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(&evaled_arg),
+            `\`${sl_sig}${sl_name}\` lends the reference \`${sl_name}\` itself (a \`${sl_sig}${type_to_string(&arg_info.ty())}\`), and parameter "${param_label}" takes \`${sl_sig}${type_to_string(&resolved_pt)}\`: nothing coerces a reference to a reference into a reference to its referent.`,
+            Option(String).Some(`lend the value \`${sl_name}\` refers to with \`${sl_sig}${sl_name}.*\`, or pass \`${sl_name}\` itself`)
+          ),
+          E_INCOMPATIBLE_TYPES
         ),
-        E_INCOMPATIBLE_TYPES
-      ),
-      ctx,
-      exn
+        ctx
+      )
     );
   });
   // A string literal or a `&str` value lent to a `&P` slot whose `P` is a
@@ -2192,7 +2217,7 @@ check_if_function_parameter_matches_argument :: (
   (arg_type : TypeValue) = match(
     t9_lend_ty,
     .Some(t9_w) => Rc.clone(t9_w),
-    .None => if(str_place_at_binder, t_str(), check_argument_for_parameter(param_label.clone(), &resolved_pt, is_ct_only, &arg_info.ty(), &arg_info, ast_expr_token(&actual_arg), &actual_arg, &caller_env_r, ctx, exn))
+    .None => if(str_place_at_binder, t_str(), try(check_argument_for_parameter(param_label.clone(), &resolved_pt, is_ct_only, &arg_info.ty(), &arg_info, ast_expr_token(&actual_arg), &actual_arg, &caller_env_r, ctx)))
   );
   // Record the runtime type a comptime literal lowered to, so codegen renders
   // the right C form (comptime_str → `*(char)` emits a bare string literal,
@@ -2221,7 +2246,7 @@ check_if_function_parameter_matches_argument :: (
     },
     .None => ()
   );
-  consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, exn, param_is_sink, second_class_slot, arg_is_t9_lend, second_class_how);
+  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, param_is_sink, second_class_slot, arg_is_t9_lend, second_class_how));
   arg_info.set_ty(arg_ty_as_written);
   // Step 5b: assigned-value check — if the parameter has an assigned value,
   // check that the argument value matches it. This is used for overload
@@ -2253,7 +2278,7 @@ check_if_function_parameter_matches_argument :: (
           // would silently hollow (rc=0 + "// Failed to transpile") —
           // issues/fixed/yo-self-no-matching-overload-silent-drop.md. Flag it on
           // the flow-violation channel so the def-time caller re-raises it
-          // via the real exn (function-type.yo's flow_violation_pending
+          // to its caller (function-type.yo's flow_violation_pending
           // re-raise). Skipped during trials (checking phase — rejection
           // is HOW candidates are filtered), in cee propagate mode (the
           // throw itself reaches the comptime_expect_error catch), and
@@ -2268,12 +2293,14 @@ ${ast_expr_to_string(&actual_arg)}`
               )
             );
           });
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&actual_arg),
-                  `Value mismatch for parameter "${param_label}"`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&actual_arg),
+                    `Value mismatch for parameter "${param_label}"`
+                  )
                 )
               )
             )
@@ -2380,18 +2407,19 @@ ${ast_expr_to_string(&actual_arg)}`
         &`Cannot unify incompatible types:\nExpected: "${type_to_string(&resolved_pt)}"\nGiven: "${type_to_string(&arg_type_for_synth)}"`,
         caller_env
       ),
-      .Some(asv_err) => exn.throw(dyn(Box.new(asv_err))),
+      .Some(asv_err) => return(.Err(dyn(Box.new(asv_err)))),
       .None => ()
     );
   });
-  synth := synthesize_types(
-    &resolved_pt,
-    &callee_env_r,
-    &arg_type_for_synth,
-    &caller_env_r,
-    &mut checked,
-    &synth_opts,
-    exn
+  synth := try(
+    synthesize_types(
+      &resolved_pt,
+      &callee_env_r,
+      &arg_type_for_synth,
+      &caller_env_r,
+      &mut checked,
+      &synth_opts
+    )
   );
   callee_env_r = Rc.clone(synth.expected_env);
   // Step 7: Re-evaluate param type with the updated callee_env.
@@ -2402,12 +2430,14 @@ ${ast_expr_to_string(&actual_arg)}`
   });
   // Step 8: Type-compatibility check.
   if(!are_types_compatible(&arg_type, &final_pt), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&actual_arg),
-            `Type mismatch for parameter "${param_label}":\n- Expected: ${type_to_string(&final_pt)}\n- Got     : ${type_to_string(&arg_type)}${dyn_upcast_note(&final_pt, &arg_type)}${same_name_note(&final_pt, &arg_type)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&actual_arg),
+              `Type mismatch for parameter "${param_label}":\n- Expected: ${type_to_string(&final_pt)}\n- Got     : ${type_to_string(&arg_type)}${dyn_upcast_note(&final_pt, &arg_type)}${same_name_note(&final_pt, &arg_type)}`
+            )
           )
         )
       )
@@ -2463,12 +2493,14 @@ ${ast_expr_to_string(&actual_arg)}`
     .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow)
   );
   bound_param_opt;
-  CheckParamResult(
-    callee_env : callee_env_r,
-    caller_env : caller_env_r,
-    arg_value : arg_value,
-    arg_type : arg_type,
-    resolved_param_type : final_pt
+  .Ok(
+    CheckParamResult(
+      callee_env : callee_env_r,
+      caller_env : caller_env_r,
+      arg_value : arg_value,
+      arg_type : arg_type,
+      resolved_param_type : final_pt
+    )
   )
 });
 // ---------------------------------------------------------------------------
@@ -2595,8 +2627,7 @@ compute_compile_time_signature :: (
     arg_values : &ArgValues,
     callee_env : &Environment,
     runtime_param_tys : &ArrayList(TypeValue),
-    param_comptime : &ArrayList(bool),
-    exn : Exception
+    param_comptime : &ArrayList(bool)
   ) -> String
 )({
   parts := ArrayList(String).new();
@@ -3529,10 +3560,10 @@ _bake_record_slots :: (fn(ty : &TypeValue) -> TypeValue)(
   )
 );
 /// Containment shell for the mint-side closure-body RE-EVALUATION (see the
-/// call site in create_specialized_function_inline): the swallow handler is a
-/// capture-free `->` unwind, which exits THIS fn only — same pattern as
+/// call site in create_specialized_function_inline): the error is caught
+/// HERE, and the early return exits THIS fn only — same pattern as
 /// function-type.yo's `_trial_eval_fn_body`.
-/// The error `_reeval_closure_body_swallow` ate (capture-free handler, so a
+/// The error `_reeval_closure_body_swallow` ate (the shell returns `unit`, so a
 /// module-level channel), for its caller's re-raise.
 (g_reeval_closure_err : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
 _reeval_closure_body_swallow :: (
@@ -3541,18 +3572,18 @@ _reeval_closure_body_swallow :: (
   g_reeval_closure_err.with_mut(xs => xs.clear());
   // YO_DEBUG_SWALLOW=1 prints `[reeval-swallow] <err>` (Phase 6 census: this
   // swallow runs with the closure's parameter types already substituted).
-  rcb_exn := Exception(
-    throw : (
-      _rcb_e -> {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[reeval-swallow] ${_rcb_e.*.to_string()}`);
-        });
-        match(downcast(&_rcb_e.*, YoError), .Some(ye) => g_reeval_closure_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
-        unwind(())
-      }
-    )
+
+  rcb_out := match(
+    evaluate_expression_raw(wrap_body_in_begin(body), benv, ctx),
+    .Ok(v) => v,
+    .Err(_rcb_e) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[reeval-swallow] ${_rcb_e.*.to_string()}`);
+      });
+      match(downcast(&_rcb_e.*, YoError), .Some(ye) => g_reeval_closure_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
+      return(())
+    }
   );
-  rcb_out := evaluate_expression_raw(wrap_body_in_begin(body), benv, ctx, rcb_exn);
   rcb_out;
 });
 /// Does the call bind every type variable concretely: no forall binding and no
@@ -3711,14 +3742,14 @@ _somes_are_closure_forall_args :: (fn(somes : &ArrayList(TypeValue), forall_args
   true
 });
 /// The specialized body's evaluation plus its result-type checks (E0604),
-/// run under a TRAP: any error unwinds out of THIS fn carrying the error
+/// run under a TRAP: any error is returned from THIS fn carrying the error
 /// (`_create_specialization_trapped`'s trap pattern), so
 /// `create_specialized_function_inline` can restore the evaluation context
 /// it mutated (ctx.self_type, expected_type, captured_variables, the
-/// where-trait stack, ...) on EVERY exit before re-raising through its real
-/// `exn`. Without the trap, a handler installed far above — a verify-mode
+/// where-trait stack, ...) on EVERY exit before returning its `Result`.
+/// Without the trap, a catcher far above — a verify-mode
 /// callsite-ensures drop (`_callsite_ensures_or_drop`), a definition-time
-/// body-trial swallow — catches the throw directly and the restores are
+/// body-trial swallow — catches the error directly and the restores are
 /// skipped: the cleared `ctx.self_type` then leaks into every later
 /// evaluation of the file
 /// (issues/fixed/2026-11-18-a-dropped-callsite-ensures-clause-leaks-a-cleared-self-type-into-later-evaluations.md).
@@ -3735,23 +3766,16 @@ _eval_and_check_specialized_body :: (
     out : &mut ArrayList(AstExpr)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  spec_trap := Exception(
-    throw : (
-      e -> {
-        unwind(Option(AnyError).Some(e));
-      }
-    )
-  );
-  specialized_body := evaluate_begin_expression(
-    cloned_body,
-    callee_env,
-    ctx,
-    ArrayList(Variable).new(),
-    true,
-    spec_trap
+  specialized_body := match(
+    evaluate_begin_expression(
+      cloned_body,
+      callee_env,
+      ctx,
+      ArrayList(Variable).new(),
+      true
+    ),
+    .Ok(v) => v,
+    .Err(e) => return(Option(AnyError).Some(e))
   );
   out.push(Rc.clone(specialized_body));
   // Result-type check for a SPECIALIZED body (E0604): the concrete
@@ -3781,9 +3805,9 @@ _eval_and_check_specialized_body :: (
       if(!has_any_control_flow(sb_info.control_flow()), {
         // Decision 44: a callable result into `Dyn(Fn(...))` is `dyn(f)`.
         if(!sb_ret_is_ref, {
-          reject_bare_callable_result(spec_ret_ty, &sb_ty, cloned_body, ctx, spec_trap);
+          match(reject_bare_callable_result(spec_ret_ty, &sb_ty, cloned_body, ctx), .Ok(v) => v, .Err(e) => return(Option(AnyError).Some(e)));
         });
-        reject_second_class_return(&sb_ty, ast_expr_token(cloned_body), callee_env, ctx, spec_trap);
+        match(reject_second_class_return(&sb_ty, ast_expr_token(cloned_body), callee_env, ctx), .Ok(v) => v, .Err(e) => return(Option(AnyError).Some(e)));
       });
       // `> usize(0)`, the pre-move guard's direction: skip only while a side
       // still carries an OPEN SomeT (an impl-level binder this call does not
@@ -3800,7 +3824,7 @@ _eval_and_check_specialized_body :: (
       if(!has_any_control_flow(sb_info.control_flow()), {
         match(
           future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty),
-          .Some(sb_fv) => spec_trap.throw(dyn(Box.new(sb_fv))),
+          .Some(sb_fv) => return(Option(AnyError).Some(dyn(Box.new(sb_fv)))),
           .None => ()
         );
       });
@@ -3815,7 +3839,7 @@ _eval_and_check_specialized_body :: (
       // mode noted) is the projection of the lent place: the fat pair
       // it lowers to is the reference result, with no rewrite.
       if(sb_ret_is_ref && !has_any_control_flow(sb_info.control_flow()) && (get_all_some_types(spec_ret_ty).len() == usize(0)) && (get_all_some_types(&sb_ty).len() == usize(0)) && unsize_reference_mode(ast_expr_id(&specialized_body)).is_none() && !are_types_compatible(&sb_ty, &t_ptr(spec_ret_ty)), {
-        spec_trap.throw(dyn(Box.new(format_error_message(projection_tail_diag_token(cloned_body), projection_body_mismatch_message(spec_ret_ty, fn_result_is_mut_ref(func_type), &sb_ty, &specialized_body, ctx)))));
+        return(Option(AnyError).Some(dyn(Box.new(format_error_message(projection_tail_diag_token(cloned_body), projection_body_mismatch_message(spec_ret_ty, fn_result_is_mut_ref(func_type), &sb_ty, &specialized_body, ctx))))));
       });
       if(!sb_skip && !are_types_compatible(&sb_ty, spec_ret_ty), {
         sb_inst := String.new();
@@ -3840,12 +3864,14 @@ _eval_and_check_specialized_body :: (
         if(sb_inst.len() > usize(0), {
           sb_inst.push_str(")");
         });
-        spec_trap.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(cloned_body),
-                `Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`${sb_inst}.`
+        return(
+          Option(AnyError).Some(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(cloned_body),
+                  `Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`${sb_inst}.`
+                )
               )
             )
           )
@@ -3863,9 +3889,8 @@ create_specialized_function_inline :: (
     arg_values : &ArgValues,
     callee_env : &Environment,
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> EvalValue
+    ctx : &mut EvalContext
+  ) -> Result(EvalValue, AnyError)
 )({
   result := match(
     original_func_val,
@@ -3985,7 +4010,7 @@ create_specialized_function_inline :: (
           _ => ()
         );
         if(degenerate_unit_arg, {
-          return(Rc.clone(original_func_val.*));
+          return(.Ok(Rc.clone(original_func_val.*)));
         });
       };
       // Bind explicit `comptime(K) : Type` params into the mint env EARLY —
@@ -4181,7 +4206,7 @@ create_specialized_function_inline :: (
           // Cache miss: create the specialization
           // ------------------------------------------------------------------
           // Compute specialized func_id
-          sig := compute_compile_time_signature(func_type, arg_values, callee_env, &runtime_param_tys, &spec_param_ct_flags, exn);
+          sig := compute_compile_time_signature(func_type, arg_values, callee_env, &runtime_param_tys, &spec_param_ct_flags);
           // Resolved-return segment — must vary exactly when the cache-key
           // extra value above varies, so distinct receivers get distinct
           // emitted func_ids (same gate).
@@ -4233,7 +4258,7 @@ create_specialized_function_inline :: (
                     .None => ()
                   );
                 });
-                return(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id));
+                return(.Ok(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id)));
               },
               .None => ()
             );
@@ -5495,9 +5520,9 @@ create_specialized_function_inline :: (
           push_active_where_trait_ids(&spec_where_ids);
           // The body eval and its result-type checks run under a trap (the
           // `_create_specialization_trapped` pattern): an error unwinds out
-          // of the helper carrying the error, so the context restores below
-          // run on EVERY exit before it is re-raised through the real `exn`.
-          // A handler installed far above — a verify-mode callsite-ensures
+          // of the helper as its `Result`, so the context restores below
+          // run on EVERY exit before it is returned to the caller.
+          // A catcher far above — a verify-mode callsite-ensures
           // drop, a definition-time body-trial swallow — would otherwise
           // catch the throw with this fn's ctx mutations still in place:
           // the `ctx.self_type` cleared by the b1 branch above stayed
@@ -5540,13 +5565,13 @@ create_specialized_function_inline :: (
           );
           spec_stack_r.pop();
           ctx.currently_specializing_function_stack = Option(ArrayList(SpecializingFunctionInfo)).Some(spec_stack_r);
-          // A trapped error re-raises through the real `exn` only NOW, after
-          // the restores: the throw's catcher (a verify-mode callsite-ensures
+          // A trapped error is returned to the caller only NOW, after
+          // the restores: whoever catches it (a verify-mode callsite-ensures
           // drop, a body-trial swallow far above) must not observe this fn's
           // ctx mutations.
           match(
             sb_err,
-            .Some(spec_e) => exn.throw(spec_e),
+            .Some(spec_e) => return(.Err(spec_e)),
             .None => ()
           );
           // CLOSURE spec: build + register the capture struct from what THIS
@@ -6049,7 +6074,7 @@ create_specialized_function_inline :: (
                                     g_reeval_closure_err.with(_c_first_yoerror),
                                     .Some(rc_err) => if(!propagate_def_time_errors() && match(rc_err.diagnostics.get_cloned(usize(0)), .Some(d) => d.generic_independent, .None => false), {
                                       g_reeval_closure_err.with_mut(xs => xs.clear());
-                                      exn.throw(dyn(Box.new(rc_err)));
+                                      return(.Err(dyn(Box.new(rc_err))));
                                     }),
                                     .None => ()
                                   );
@@ -6430,7 +6455,7 @@ create_specialized_function_inline :: (
     },
     _ => Rc.clone(original_func_val.*)
   );
-  result
+  .Ok(result)
 });
 /// "`twice` with T = bool": the instantiation a call asked for, for the
 /// note that names it.
@@ -6587,7 +6612,7 @@ _instantiation_description :: (fn(callee : &String, names : &ArrayList(String), 
 /// variable, bound to it at a call is rejected there, naming the binder to
 /// relax. A `?Sized` binder (`generic(T : ?Sized)`) accepts both.
 _reject_unsized_type_binder_arguments :: (
-  fn(ft : &TypeValue, av : &ArgValues, call_tok : &Token, callee_name : &String, names : &ArrayList(String), exn : Exception) -> unit
+  fn(ft : &TypeValue, av : &ArgValues, call_tok : &Token, callee_name : &String, names : &ArrayList(String)) -> Result(unit, AnyError)
 )({
   kinds := match(ft, Rc(.Func({ forall_types : uk_fts })) => Rc.clone(uk_fts), _ => no_types());
   (i : usize) = usize(0);
@@ -6599,7 +6624,7 @@ _reject_unsized_type_binder_arguments :: (
           uk_fa.value.clone(),
           .Some(Rc(.TypeVal(uk_t))) => if(!type_is_sized(&uk_t), {
             uk_name := match(names.get_cloned(i), .Some(n) => n, .None => String.from("T"));
-            exn.throw(dyn(Box.new(unsized_by_value_error(&uk_t, &`\`${callee_name}\`'s type binder \`${uk_name}\``, &Option(String).Some(uk_name.clone()), call_tok))));
+            return(.Err(dyn(Box.new(unsized_by_value_error(&uk_t, &`\`${callee_name}\`'s type binder \`${uk_name}\``, &Option(String).Some(uk_name.clone()), call_tok)))));
           }),
           _ => ()
         ),
@@ -6607,6 +6632,7 @@ _reject_unsized_type_binder_arguments :: (
       );
     });
   });
+  .Ok(())
 });
 /// `create_specialized_function_inline` under a trap that hands the error back;
 /// the specialization goes to `out`.
@@ -6621,27 +6647,25 @@ _create_specialization_trapped :: (
     out : &mut ArrayList(EvalValue)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  trap := Exception(
-    throw : (
-      e -> {
-        unwind(Option(AnyError).Some(e));
+  out.push(
+    match(
+      create_specialized_function_inline(fv, ft, av, callee_env, caller_env, ctx),
+      .Ok(v) => v,
+      .Err(e) => {
+        return(Option(AnyError).Some(e));
       }
     )
   );
-  out.push(create_specialized_function_inline(fv, ft, av, callee_env, caller_env, ctx, trap));
   Option(AnyError).None
 });
 /// `try_to_call_function_with_arguments` under a trap that hands the error
 /// back, the result to `out` — `_create_specialization_trapped`'s pattern
 /// for the operator dispatch: it threads `Self` = the receiver into the
 /// call by SETTING `ctx.self_type` around it, and an error raised INSIDE
-/// the call (a matched operator whose specialized body throws, e.g. `Rc`'s
+/// the call (a matched operator whose specialized body fails, e.g. `Rc`'s
 /// `==` on a payload without `Eq`) must not skip that restore. The catcher
-/// can be a handler far above (a verify-mode callsite-ensures drop, a
-/// body-trial swallow), and the leaked receiver type then retypes `Self`
+/// can be far above (a verify-mode callsite-ensures drop, a body-trial
+/// swallow), and the leaked receiver type then retypes `Self`
 /// for everything evaluated after it — the second layer of
 /// issues/fixed/2026-11-18-a-dropped-callsite-ensures-clause-leaks-a-cleared-self-type-into-later-evaluations.md.
 _try_call_fn_with_args_trapped :: (
@@ -6659,29 +6683,24 @@ _try_call_fn_with_args_trapped :: (
     out : &mut ArrayList(FuncCallResult)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  trap := Exception(
-    throw : (
-      e -> {
-        unwind(Option(AnyError).Some(e));
-      }
-    )
-  );
   out.push(
-    try_to_call_function_with_arguments(
-      func_val,
-      func_type,
-      expr,
-      callee_expr,
-      arg_exprs,
-      caller_env,
-      ctx,
-      is_method_call,
-      skip_specialization,
-      skip_ctfe_execution,
-      trap
+    match(
+      try_to_call_function_with_arguments(
+        func_val,
+        func_type,
+        expr,
+        callee_expr,
+        arg_exprs,
+        caller_env,
+        ctx,
+        is_method_call,
+        skip_specialization,
+        skip_ctfe_execution
+      ),
+      .Ok(v) => v,
+      .Err(e) => {
+        return(Option(AnyError).Some(e));
+      }
     )
   );
   Option(AnyError).None
@@ -6749,11 +6768,10 @@ create_specialization_at_call :: (
     call_tok : &Token,
     callee_name : &String,
     names : &ArrayList(String),
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> EvalValue
+    ctx : &mut EvalContext
+  ) -> Result(EvalValue, AnyError)
 )({
-  _reject_unsized_type_binder_arguments(ft, av, call_tok, callee_name, names, exn);
+  try(_reject_unsized_type_binder_arguments(ft, av, call_tok, callee_name, names));
   callee_in_std := match(fv, Rc(.FuncVal(fvd, _)) => is_std_module_path(&ast_expr_token(&fvd.*.*.body).*.module_path.*, ctx.std_path.clone()), _ => false);
   description := _instantiation_description(callee_name, names, &av.forall_args);
   // E1106: a recursion at a growing instantiation never reaches one in
@@ -6789,14 +6807,14 @@ create_specialization_at_call :: (
     }, {
       match(
         _spec_depth_exceeded_error(&spec_fid),
-        .Some(prev) => exn.throw(dyn(Box.new(prev.error.clone()))),
+        .Some(prev) => return(.Err(dyn(Box.new(prev.error.clone())))),
         .None => ()
       );
     });
     if(sd_count >= SPECIALIZATION_DEPTH_LIMIT, {
       depth_err := _specialization_depth_error(call_tok, callee_name, &sd_first, &elided);
       g_spec_depth_exceeded.with_mut({ ex : SpecDepthExceeded(fid : spec_fid.clone(), error : depth_err.clone()) }(xs) => xs.push(ex));
-      exn.throw(dyn(Box.new(depth_err)));
+      return(.Err(dyn(Box.new(depth_err))));
     });
   });
   frames_len := frames.len();
@@ -6835,16 +6853,15 @@ create_specialization_at_call :: (
         },
         .None => ()
       );
-      exn.throw(_with_instantiation_note(err, call_tok, &description, callee_in_std));
-      Rc.new(EvalValueNode.UnitVal)
+      return(.Err(_with_instantiation_note(err, call_tok, &description, callee_in_std)))
     },
     .None => match(
       out.get_cloned(usize(0)),
       .Some(spec) => {
         match(Rc.clone(spec), Rc(.FuncVal(sfvd, _)) => record_spec_instantiation(sfvd.*.func_id.clone(), call_tok, &description), _ => ());
-        spec
+        .Ok(spec)
       },
-      .None => Rc.new(EvalValueNode.UnitVal)
+      .None => .Ok(Rc.new(EvalValueNode.UnitVal))
     )
   )
 });
@@ -6864,9 +6881,8 @@ evaluate_ctl_function_body_inline :: (
     func_type : &TypeValue,
     callee_env : &Environment,
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> EvalValue
+    ctx : &mut EvalContext
+  ) -> Result(EvalValue, AnyError)
 )({
   // Extract FuncVal fields individually to avoid tuple destructuring.
   orig_forall_labels := match(original_func_val, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.forall_names.clone(), _ => ArrayList(String).new());
@@ -6935,7 +6951,7 @@ evaluate_ctl_function_body_inline :: (
     .None => ()
   );
   if(found_cached, {
-    return(cached_val);
+    return(.Ok(cached_val));
   });
   // -------------------------------------------------------------------------
   // Build specialized env: snapshot callee_env (SHARE the frames — the
@@ -7055,13 +7071,14 @@ evaluate_ctl_function_body_inline :: (
   // -------------------------------------------------------------------------
   // Evaluate the body.
   // -------------------------------------------------------------------------
-  ctl_body := evaluate_begin_expression(
-    &orig_body,
-    &specialized_env,
-    ctx,
-    ArrayList(Variable).new(),
-    true,
-    exn
+  ctl_body := try(
+    evaluate_begin_expression(
+      &orig_body,
+      &specialized_env,
+      ctx,
+      ArrayList(Variable).new(),
+      true
+    )
   );
   // Restore context fields.
   ctx.expected_type = prev_expected_type;
@@ -7181,7 +7198,7 @@ evaluate_ctl_function_body_inline :: (
     ArrayList(TypeValue).new(),
     &ctl_func_val
   );
-  ctl_func_val
+  .Ok(ctl_func_val)
 });
 // ---------------------------------------------------------------------------
 // try_to_call_function_with_arguments
@@ -7216,9 +7233,8 @@ validate_where_constraints_for_call :: (
     func_id : &String,
     callee_env : &Environment,
     tok : &Token,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   where_constraint_list := get_func_where_constraints(func_id);
   (wcl_i : usize) = usize(0);
@@ -7300,12 +7316,14 @@ validate_where_constraints_for_call :: (
                     match(
                       fvm,
                       .Some(fvm_o) => {
-                        exn.throw(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                tok,
-                                `The function type ${type_to_string(&bound_ty)} does not implement required trait ${type_to_string(&wce.trait_ty)}: ${fvm_o}.`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  tok,
+                                  `The function type ${type_to_string(&bound_ty)} does not implement required trait ${type_to_string(&wce.trait_ty)}: ${fvm_o}.`
+                                )
                               )
                             )
                           )
@@ -7333,19 +7351,21 @@ validate_where_constraints_for_call :: (
                       wc_implemented = type_implements_trait_bool(&bound_ty, &wce.trait_ty, callee_env);
                     },
                     .Error({ msg : wc_force_msg }) => {
-                      exn.throw(dyn(Box.new(wc_force_msg)));
+                      return(.Err(dyn(Box.new(wc_force_msg))));
                     },
                     .NoneForced => ()
                   );
                 });
                 if(wce.is_negated, {
                   if(wc_implemented, {
-                    exn.throw(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            tok,
-                            `Type ${type_to_string(&bound_ty)} must NOT implement ${type_to_string(&wce.trait_ty)}, but it does.`
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              tok,
+                              `Type ${type_to_string(&bound_ty)} must NOT implement ${type_to_string(&wce.trait_ty)}, but it does.`
+                            )
                           )
                         )
                       )
@@ -7354,15 +7374,17 @@ validate_where_constraints_for_call :: (
                 }, {
                   // An `Escapable` bound is E0909 (decision 43, O10).
                   if(!wc_implemented && is_escapable_trait(&wce.trait_ty, callee_env), {
-                    exn.throw(dyn(Box.new(escapable_bound_error(&bound_ty, &wce.lhs_label, tok))));
+                    return(.Err(dyn(Box.new(escapable_bound_error(&bound_ty, &wce.lhs_label, tok)))));
                   });
                   if(!wc_implemented, {
-                    exn.throw(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            tok,
-                            `Type ${type_to_string(&bound_ty)} does not implement required trait ${type_to_string(&wce.trait_ty)}.`
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              tok,
+                              `Type ${type_to_string(&bound_ty)} does not implement required trait ${type_to_string(&wce.trait_ty)}.`
+                            )
                           )
                         )
                       )
@@ -7380,6 +7402,7 @@ validate_where_constraints_for_call :: (
     });
     wcl_i = (wcl_i + usize(1));
   });
+  .Ok(())
 });
 /// Re-apply the function's where-clause constraint EXPRESSIONS in the bound
 /// callee env at every call site. Re-evaluating the expr is what the evaluated
@@ -7394,9 +7417,8 @@ reapply_where_clause_exprs_for_call :: (
   fn(
     func_id : &String,
     callee_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   wce_exprs := get_func_where_clause_exprs(func_id);
   if(wce_exprs.len() > usize(0), {
@@ -7462,10 +7484,11 @@ reapply_where_clause_exprs_for_call :: (
       });
       wce_prev := ctx.is_evaluating_function_type;
       ctx.is_evaluating_function_type = true;
-      apply_where_clause_constraints(&cloned_wces, callee_env, ctx, exn);
+      try(apply_where_clause_constraints(&cloned_wces, callee_env, ctx));
       ctx.is_evaluating_function_type = wce_prev;
     });
   });
+  .Ok(())
 });
 /// Resolve a function's parameter types by synthesizing its `generic` parameters
 /// from the expected return type. For the FuncVal-arm call path (`function.yo`),
@@ -7478,9 +7501,8 @@ reapply_where_clause_exprs_for_call :: (
 ///
 /// The resolved types are pushed to `out` (which the caller pre-creates empty);
 /// on synthesis failure `out` stays empty and the caller keeps the declared
-/// types. The synthesis runs under a capture-free swallow `Exception` (a `->`
-/// effect handler cannot close over outer variables, so it just unwinds `()` —
-/// the results ride out via `out`, exactly like `_trial_eval_fn_body`).
+/// types. The synthesis swallows its own errors (the results ride out via
+/// `out`, exactly like `_trial_eval_fn_body`).
 resolve_param_types_from_expected :: (
   fn(
     func_type : &TypeValue,
@@ -7502,9 +7524,8 @@ resolve_param_types_from_expected :: (
   if(forall_lbls.len() == usize(0), {
     return(());
   });
-  // Capture-free swallow: on any synthesis error, unwind `()` (the loop that
+  // On any synthesis error, return (the loop that
   // fills `out` runs only after a successful synth, so `out` stays empty).
-  rps_exn := Exception(throw : (_e -> unwind(())));
   // Seed every signature SomeT as a self-binding placeholder so
   // `synthesize_types` has a slot to rebind (mirrors the generic-placeholder
   // setup in `try_to_call_function_with_arguments`).
@@ -7534,7 +7555,7 @@ resolve_param_types_from_expected :: (
   rps_checked := ArrayList(TypePair).new();
   // Return type against the expected type: (source, destination).
   (rps_opts : Option(SynthesizeOptions)) = Option(SynthesizeOptions).Some(SynthesizeOptions(token : Option(Token).None, expected_is_source : true));
-  rps_synth := synthesize_types(&temp_ret, &synth_env, expected_ty, expected_env, &mut rps_checked, &rps_opts, rps_exn);
+  rps_synth := match(synthesize_types(&temp_ret, &synth_env, expected_ty, expected_env, &mut rps_checked, &rps_opts), .Ok(v) => v, .Err(_e) => return(()));
   resolved_env := Rc.clone(rps_synth.expected_env);
   (fo_i : usize) = usize(0);
   while(fo_i < forall_lbls.len(), {
@@ -7580,14 +7601,14 @@ _func_type_has_runtime_some_param :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// Apply early where-clause constraint exprs under a capture-free SWALLOW
-/// `Exception` (the `_trial_eval_ret_type_expr` idiom). The Step-6c early
+/// Apply early where-clause constraint exprs, SWALLOWING errors
+/// (the `_trial_eval_ret_type_expr` idiom). The Step-6c early
 /// application is strictly ADDITIVE — it exists to bind constraint-derived
 /// generics (`Iterator(Item := A)` → `A`) before the argument loop; when a
 /// constraint's embedded generics are still UnknownVal placeholders the
-/// trait-application eval throws ("Expected type for associated type
-/// constraint"), and that throw must not fail the CALL (measured: the batch
-/// `__yo_user_main` validation pass has no retry, so an escaping throw
+/// trait-application eval fails ("Expected type for associated type
+/// constraint"), and that error must not fail the CALL (measured: the batch
+/// `__yo_user_main` validation pass has no retry, so an escaping error
 /// hollows the whole file; a plain `main` recovers on the later
 /// specialization pass). Validation still happens at Step 8b.
 /// Collect every Atom token value in `e` into `out` (pre-order). Used by the
@@ -7615,8 +7636,7 @@ _collect_atom_names_into :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> u
 _try_apply_early_where_clauses :: (
   fn(constraint_exprs : &ArrayList(AstExpr), callee_env : &Environment, ctx : &mut EvalContext) -> unit
 )({
-  eaw_exn := Exception(throw : (_eaw_e -> unwind(())));
-  apply_where_clause_constraints(constraint_exprs, callee_env, ctx, eaw_exn);
+  match(apply_where_clause_constraints(constraint_exprs, callee_env, ctx), .Ok(v) => v, .Err(_eaw_e) => return(()));
 });
 /// C60 (issues/fixed/nested-io-async-inside-io-async-body-fails-def-eval.md):
 /// for an `X.async(closure)` call, the expression whose TYPE is the effect
@@ -7759,10 +7779,10 @@ runtime_value_for_comptime_param :: (fn(ty : &TypeValue, value : &Option(EvalVal
 /// A definition-time trial and a CTFE-capability analysis bind the caller's
 /// own parameters to unknowns by construction, so only a real call is judged.
 reject_runtime_comptime_arguments :: (
-  fn(fv : &EvalValue, args : &ArrayList(ArgEntry), tok : &Token, ctx : &EvalContext, exn : Exception) -> unit
+  fn(fv : &EvalValue, args : &ArrayList(ArgEntry), tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if(in_def_time_trial() || ctx.is_analyzing_ctfe_capability, {
-    return(());
+    return(.Ok(()));
   });
   match(
     fv,
@@ -7776,13 +7796,15 @@ reject_runtime_comptime_arguments :: (
             args.get_cloned(rci),
             .Some(rc_ae) => if(runtime_value_for_comptime_param(&rc_ae.arg_type, &rc_ae.value), {
               rc_pname := match(rc_params.get_cloned(rci), .Some(l) => l, .None => String.from("?"));
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message_with_help(
-                      tok,
-                      `Parameter \`${rc_pname}\` is \`comptime\` and requires a compile-time argument, but the argument is a runtime value of type ${type_to_string(&rc_ae.arg_type)}`,
-                      Option(String).Some(String.from("pass a literal or a `::` constant, or compute the value with a comptime function; drop `comptime(...)` from the parameter if it may be runtime"))
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message_with_help(
+                        tok,
+                        `Parameter \`${rc_pname}\` is \`comptime\` and requires a compile-time argument, but the argument is a runtime value of type ${type_to_string(&rc_ae.arg_type)}`,
+                        Option(String).Some(String.from("pass a literal or a `::` constant, or compute the value with a comptime function; drop `comptime(...)` from the parameter if it may be runtime"))
+                      )
                     )
                   )
                 )
@@ -7796,6 +7818,7 @@ reject_runtime_comptime_arguments :: (
     },
     _ => ()
   );
+  .Ok(())
 });
 /// Is `arg` (a colon label stripped) a closure (`x => …`) or a regular
 /// function literal (`(x) -> …`)? Only `=>` makes a closure, but both take
@@ -8115,9 +8138,8 @@ _check_forall_bindings_after_arg :: (
     arg_index : usize,
     param_labels : &ArrayList(String),
     seen : &mut ArrayList(ForallBindingSeen),
-    tok : &Token,
-    exn : Exception
-  ) -> unit
+    tok : &Token
+  ) -> Result(unit, AnyError)
 )({
   (fi : usize) = usize(0);
   while(fi < forall_labels.len(), {
@@ -8143,12 +8165,14 @@ _check_forall_bindings_after_arg :: (
             .Some(nl) => match(
               &prev.len_value,
               .Some(pl) => if(pl.* != nl.*, {
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        tok,
-                        `Incompatible types for generic parameter "${label}": it is length ${pl} from argument ${(prev.arg_index + usize(1)).to_string()} (${prev_name}) but length ${nl} from argument ${(arg_index + usize(1)).to_string()} (${now_name}). Every mention of a generic parameter in one call stands for one value.`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          tok,
+                          `Incompatible types for generic parameter "${label}": it is length ${pl} from argument ${(prev.arg_index + usize(1)).to_string()} (${prev_name}) but length ${nl} from argument ${(arg_index + usize(1)).to_string()} (${now_name}). Every mention of a generic parameter in one call stands for one value.`
+                        )
                       )
                     )
                   )
@@ -8157,12 +8181,14 @@ _check_forall_bindings_after_arg :: (
               .None => ()
             ),
             .None => if(prev.len_value.is_none() && (!are_types_compatible(&prev.ty, &now) && !are_types_compatible(&now, &prev.ty)), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      tok,
-                      `Incompatible types for generic parameter "${label}": it is ${type_to_string(&prev.ty)} from argument ${(prev.arg_index + usize(1)).to_string()} (${prev_name}) but ${type_to_string(&now)} from argument ${(arg_index + usize(1)).to_string()} (${now_name}). Every mention of a type parameter in one call stands for one type.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        tok,
+                        `Incompatible types for generic parameter "${label}": it is ${type_to_string(&prev.ty)} from argument ${(prev.arg_index + usize(1)).to_string()} (${prev_name}) but ${type_to_string(&now)} from argument ${(arg_index + usize(1)).to_string()} (${now_name}). Every mention of a type parameter in one call stands for one type.`
+                      )
                     )
                   )
                 )
@@ -8178,6 +8204,7 @@ _check_forall_bindings_after_arg :: (
       seen.push(ForallBindingSeen(label : label, ty : now, arg_index : arg_index, len_value : now_len));
     });
   });
+  .Ok(())
 });
 /// The result of a call through an `Impl(Fn(...) -> R)` callee whose declared
 /// `R` is still open (an inner `Impl(Fn() -> i32)`, a `generic` `G`): the
@@ -8236,9 +8263,8 @@ try_to_call_function_with_arguments :: (
     ctx : &mut EvalContext,
     is_method_call : bool,
     skip_specialization : bool,
-    skip_ctfe_execution : bool,
-    exn : Exception
-  ) -> FuncCallResult
+    skip_ctfe_execution : bool
+  ) -> Result(FuncCallResult, AnyError)
 )({
   callee_expr.*;
   skip_ctfe_execution;
@@ -8408,7 +8434,7 @@ try_to_call_function_with_arguments :: (
       // The arguments as written, for decision 33's bare-argument rule
       // (`check_call_site_borrow_marker`), which must tell `&x` from `x`.
       written_args := adjusted_args.clone();
-      adjusted_args = apply_call_site_borrow_markers(&adjusted_args, &pt.*.*.items, &pref.*.items, &pio.*.items, &pl.*.items, is_method_call, exn);
+      adjusted_args = try(apply_call_site_borrow_markers(&adjusted_args, &pt.*.*.items, &pref.*.items, &pio.*.items, &pl.*.items, is_method_call));
       // An operator's operands take no marker (decision 34).
       call_is_operator := match(expr, Rc(.FnCall(_, op_f, _, op_infix, _)) => (op_infix.* || match(op_f, Rc(.Atom(_, op_t)) => (op_t.*.*.kind == TokenKind.Operator), _ => false)), Rc(.Atom(_, _)) => false);
       // ----------------------------------------------------------------
@@ -8479,12 +8505,14 @@ try_to_call_function_with_arguments :: (
         if(n_required != n_params, {
           count_msg = `Argument count mismatch: expected ${n_required.to_string()}..${n_params.to_string()} arguments, got ${n_args.to_string()}`;
         });
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &tok,
-                &count_msg
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &tok,
+                  &count_msg
+                )
               )
             )
           )
@@ -8864,7 +8892,7 @@ try_to_call_function_with_arguments :: (
               fas.get_cloned(fpi),
               .Some(fa) => {
                 if(!ast_expr_is_atom_of(&fa, "_"), {
-                  evaled_fa := evaluate_expression_raw(&fa, caller_env, ctx, exn);
+                  evaled_fa := try(evaluate_expression_raw(&fa, caller_env, ctx));
                   fa_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_fa));
                   match(
                     fa_info_opt,
@@ -9566,28 +9594,29 @@ try_to_call_function_with_arguments :: (
                 Option(Environment).Some(Rc.clone(callee_env_m)),
                 &callee_env_m
               );
-              dpr := check_if_function_parameter_matches_argument(
-                &plabel,
-                &ptype,
-                // is_ct_only: honour the param's comptime modifier here too, so
-                // a comptime param's default keeps its raw comptime type.
-                match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
-                // param_is_owning: move-ownership never runs for defaults
-                false,
-                match(pref.get(pi), .Some(b) => b, .None => false),
-                false,
-                io_async_param_direct,
-                &cloned_de,
-                &callee_env_m,
-                &de_env,
-                ctx,
-                &mut rt_args,
-                exn,
-                Option(EvalValue).None,
-                false,
-                false,
-                false,
-                match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
+              dpr := try(
+                check_if_function_parameter_matches_argument(
+                  &plabel,
+                  &ptype,
+                  // is_ct_only: honour the param's comptime modifier here too, so
+                  // a comptime param's default keeps its raw comptime type.
+                  match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
+                  // param_is_owning: move-ownership never runs for defaults
+                  false,
+                  match(pref.get(pi), .Some(b) => b, .None => false),
+                  false,
+                  io_async_param_direct,
+                  &cloned_de,
+                  &callee_env_m,
+                  &de_env,
+                  ctx,
+                  &mut rt_args,
+                  Option(EvalValue).None,
+                  false,
+                  false,
+                  false,
+                  match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
+                )
               );
               callee_env_m = Rc.clone(dpr.callee_env);
               arg_vals.push(
@@ -9643,56 +9672,59 @@ try_to_call_function_with_arguments :: (
         if(match(pref.get(pi), .Some(b) => b, .None => false), {
           d3_record_inout_place(&mut d3_pending, pi, plabel.clone(), &parg, &caller_env_m);
         });
-        pr := check_if_function_parameter_matches_argument(
-          &plabel,
-          &ptype,
-          // is_ct_only: the parameter's `comptime(...)` modifier (from the
-          // per-param comptime side-table). A comptime param keeps its raw
-          // comptime arg type; a runtime param lowers a comptime-only arg to
-          // its runtime type.
-          match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
-          p_owning,
-          match(pref.get(pi), .Some(b) => b, .None => false),
-          io_builtin_skip_expected,
-          io_async_param_direct,
-          &parg,
-          &callee_env_m,
-          &caller_env_m,
-          ctx,
-          &mut rt_args,
-          exn,
-          match(call_param_assigned.get_cloned(pi), .Some(a) => a, .None => Option(EvalValue).None),
-          p_sink,
-          fn_param_is_ptr_borrow(&norm_func_type2, pi),
-          _param_accepts_second_class(expr, &ptype, &ret_b, ft.len() > usize(0), ctx),
-          match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
-          // A box's operand is judged as a box: a future that holds a scoped
-          // task's handle, or a borrowing one, "cannot be boxed" (the AFA-4c
-          // ruling's D2), not "moved into a by-value parameter".
-          if(is_box_future_new_call(expr), "boxed", "")
+        pr := try(
+          check_if_function_parameter_matches_argument(
+            &plabel,
+            &ptype,
+            // is_ct_only: the parameter's `comptime(...)` modifier (from the
+            // per-param comptime side-table). A comptime param keeps its raw
+            // comptime arg type; a runtime param lowers a comptime-only arg to
+            // its runtime type.
+            match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
+            p_owning,
+            match(pref.get(pi), .Some(b) => b, .None => false),
+            io_builtin_skip_expected,
+            io_async_param_direct,
+            &parg,
+            &callee_env_m,
+            &caller_env_m,
+            ctx,
+            &mut rt_args,
+            match(call_param_assigned.get_cloned(pi), .Some(a) => a, .None => Option(EvalValue).None),
+            p_sink,
+            fn_param_is_ptr_borrow(&norm_func_type2, pi),
+            _param_accepts_second_class(expr, &ptype, &ret_b, ft.len() > usize(0), ctx),
+            match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
+            // A box's operand is judged as a box: a future that holds a scoped
+            // task's handle, or a borrowing one, "cannot be boxed" (the AFA-4c
+            // ruling's D2), not "moved into a by-value parameter".
+            if(is_box_future_new_call(expr), "boxed", "")
+          )
         );
-        _check_reference_argument(
-          _unlabeled_argument(match(written_args.get_cloned(pi), .Some(w) => w, .None => Rc.clone(parg))),
-          _unlabeled_argument(&parg),
-          ((p_owning || call_is_operator) && !t_slot_is_borrow(&ptype)),
-          (is_method_call && (pi == usize(0))),
-          match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
-          ctx,
-          exn
+        try(
+          _check_reference_argument(
+            _unlabeled_argument(match(written_args.get_cloned(pi), .Some(w) => w, .None => Rc.clone(parg))),
+            _unlabeled_argument(&parg),
+            ((p_owning || call_is_operator) && !t_slot_is_borrow(&ptype)),
+            (is_method_call && (pi == usize(0))),
+            match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
+            ctx
+          )
         );
         if(!(is_method_call && (pi == usize(0))), {
           if(!call_is_operator, {
-            check_call_site_borrow_marker(
-              _unlabeled_argument(match(written_args.get_cloned(pi), .Some(w) => w, .None => Rc.clone(parg))),
-              _unlabeled_argument(&parg),
-              &plabel,
-              &ptype,
-              match(pref.get(pi), .Some(b) => b, .None => false),
-              p_owning,
-              match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
-              &caller_env_m,
-              ctx,
-              exn
+            try(
+              check_call_site_borrow_marker(
+                _unlabeled_argument(match(written_args.get_cloned(pi), .Some(w) => w, .None => Rc.clone(parg))),
+                _unlabeled_argument(&parg),
+                &plabel,
+                &ptype,
+                match(pref.get(pi), .Some(b) => b, .None => false),
+                p_owning,
+                match(call_param_comptime.get(pi), .Some(f) => f, .None => false),
+                &caller_env_m,
+                ctx
+              )
             );
           });
           // YO_AUDIT_COPY_TRAIT: a plain-data argument to a by-value
@@ -9704,7 +9736,7 @@ try_to_call_function_with_arguments :: (
         });
         callee_env_m = Rc.clone(pr.callee_env);
         caller_env_m = Rc.clone(pr.caller_env);
-        _check_forall_bindings_after_arg(&fl.*.items, &callee_env_m, pi, &pl.*.items, &mut forall_seen, ast_expr_token(&parg), exn);
+        try(_check_forall_bindings_after_arg(&fl.*.items, &callee_env_m, pi, &pl.*.items, &mut forall_seen, ast_expr_token(&parg)));
         arg_vals.push(
           ArgEntry(
             value : pr.arg_value.clone(),
@@ -9735,7 +9767,7 @@ try_to_call_function_with_arguments :: (
         while(vai < n_args, {
           varg := match(adjusted_args.get_cloned(vai), .Some(a) => a, .None => make_err_expr());
           v_saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-          v_evaled := evaluate_expression_raw(&varg, &caller_env_m, ctx, exn);
+          v_evaled := try(evaluate_expression_raw(&varg, &caller_env_m, ctx));
           ctx.expected_type = v_saved_expected;
           match(
             expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&v_evaled)),
@@ -9754,12 +9786,14 @@ try_to_call_function_with_arguments :: (
                 match(
                   &vinfo.ty(),
                   Rc(.Unit) => {
-                    exn.throw(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            ast_expr_token(&v_evaled),
-                            `A unit value cannot be passed as a variadic argument (a block tail followed by ";" yields unit — end the block with the value, or return(...))`
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              ast_expr_token(&v_evaled),
+                              `A unit value cannot be passed as a variadic argument (a block tail followed by ";" yields unit — end the block with the value, or return(...))`
+                            )
                           )
                         )
                       )
@@ -9856,13 +9890,15 @@ try_to_call_function_with_arguments :: (
                         ),
                         .None => Option(String).None
                       );
-                      exn.throw(
-                        dyn(
-                          Box.new(
-                            format_error_message_with_help(
-                              ast_expr_token(&ebc_arg),
-                              &`Effect argument does not match the future's effect bundle:\n- The future's effect type: ${type_to_string(&ebc_te)}\n- The argument's type      : ${type_to_string(&ebc_eff_ty)}\nPass the future's own bundle (a value of its bundle type, a record with exactly its fields, or \`e\` forwarded inside a handler) — a mismatched record corrupts the task's effect state.`,
-                              &ebc_help
+                      return(
+                        .Err(
+                          dyn(
+                            Box.new(
+                              format_error_message_with_help(
+                                ast_expr_token(&ebc_arg),
+                                &`Effect argument does not match the future's effect bundle:\n- The future's effect type: ${type_to_string(&ebc_te)}\n- The argument's type      : ${type_to_string(&ebc_eff_ty)}\nPass the future's own bundle (a value of its bundle type, a record with exactly its fields, or \`e\` forwarded inside a handler) — a mismatched record corrupts the task's effect state.`,
+                                &ebc_help
+                              )
                             )
                           )
                         )
@@ -9905,22 +9941,23 @@ try_to_call_function_with_arguments :: (
         Rc(.Func({ result : vrf_fr })) => is_future_value_type(&t_slot_pointee(&vrf_fr.*)),
         _ => false
       );
-      require_ref_own_argument_exclusivity(
-        &vrf_param_labels.*.items,
-        &vrf_param_is_ref.*.items,
-        &vrf_param_is_owning.*.items,
-        &adjusted_args,
-        &caller_env_m,
-        ctx,
-        exn
+      try(
+        require_ref_own_argument_exclusivity(
+          &vrf_param_labels.*.items,
+          &vrf_param_is_ref.*.items,
+          &vrf_param_is_owning.*.items,
+          &adjusted_args,
+          &caller_env_m,
+          ctx
+        )
       );
-      require_valid_ref_argument_places(&vrf_param_is_ref.*.items, &vrf_param_is_owning.*.items, vrf_future_callee, ast_expr_id(expr), &vrf_param_labels.*.items, &adjusted_args, &caller_env_m, ctx, exn);
+      try(require_valid_ref_argument_places(&vrf_param_is_ref.*.items, &vrf_param_is_owning.*.items, vrf_future_callee, ast_expr_id(expr), &vrf_param_labels.*.items, &adjusted_args, &caller_env_m, ctx));
       // A raw-pointer-carrying argument the callee can store through a `&mut`
       // argument must outlive that place.
-      require_raw_ptr_arguments_outlive_written_places(&vrf_param_is_ref.*.items, expr, &adjusted_args, &match(func_type, Rc(.Func({ result : _ })) => Option(AstExpr).None, _ => Option(AstExpr).Some(Rc.clone(callee_expr.*))), &caller_env_m, ctx, exn);
+      try(require_raw_ptr_arguments_outlive_written_places(&vrf_param_is_ref.*.items, expr, &adjusted_args, &match(func_type, Rc(.Func({ result : _ })) => Option(AstExpr).None, _ => Option(AstExpr).Some(Rc.clone(callee_expr.*))), &caller_env_m, ctx));
       // A closure value's call lends the closure itself (its receiver,
       // decision 38 B): it joins the overlap test.
-      require_capture_borrow_exclusivity(&vrf_param_is_ref.*.items, &vrf_param_is_owning.*.items, &adjusted_args, match(func_type, Rc(.Func({ result : _ })) => Option(AstExpr).None, _ => Option(AstExpr).Some(Rc.clone(callee_expr.*))), &caller_env_m, ctx, exn);
+      try(require_capture_borrow_exclusivity(&vrf_param_is_ref.*.items, &vrf_param_is_owning.*.items, &adjusted_args, match(func_type, Rc(.Func({ result : _ })) => Option(AstExpr).None, _ => Option(AstExpr).Some(Rc.clone(callee_expr.*))), &caller_env_m, ctx));
       // The modes come from the normalized signature: a closure-trait callee
       // (`cb : &Dyn(Fn(n : &mut i32) -> unit)`) is no `Func`, so `vrf_*` are
       // empty for it, and a borrowed place lent to its `&mut` parameter was
@@ -10028,8 +10065,8 @@ try_to_call_function_with_arguments :: (
       match(
         func_val,
         .Some(Rc(.FuncVal(__fvd12, _))) => {
-          validate_where_constraints_for_call(__fvd12.*.*.func_id.clone(), &callee_env_m, &tok, ctx, exn);
-          reapply_where_clause_exprs_for_call(__fvd12.*.*.func_id.clone(), &callee_env_m, ctx, exn);
+          try(validate_where_constraints_for_call(__fvd12.*.*.func_id.clone(), &callee_env_m, &tok, ctx));
+          try(reapply_where_clause_exprs_for_call(__fvd12.*.*.func_id.clone(), &callee_env_m, ctx));
         },
         .Some(_) => (),
         .None => ()
@@ -10313,14 +10350,15 @@ try_to_call_function_with_arguments :: (
             synth_ret := cond(
               st10_skip => Option(SynthesizeResult).None,
               true => Option(SynthesizeResult).Some(
-                synthesize_types(
-                  &return_type,
-                  &callee_env_m,
-                  &st10_expected,
-                  &et.env,
-                  &mut checked_ret,
-                  &synth_ret_opts,
-                  exn
+                try(
+                  synthesize_types(
+                    &return_type,
+                    &callee_env_m,
+                    &st10_expected,
+                    &et.env,
+                    &mut checked_ret,
+                    &synth_ret_opts
+                  )
                 )
               )
             );
@@ -10477,7 +10515,7 @@ try_to_call_function_with_arguments :: (
             match(
               uas.get_cloned(impl_i),
               .Some(ua_expr) => {
-                evaled_ua := evaluate_expression_raw(&ua_expr, &caller_env_m, ctx, exn);
+                evaled_ua := try(evaluate_expression_raw(&ua_expr, &caller_env_m, ctx));
                 ua_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_ua));
                 match(
                   ua_info_opt,
@@ -10487,12 +10525,14 @@ try_to_call_function_with_arguments :: (
                       ua_info.value(),
                       .Some(ua_val) => {
                         if(!are_types_compatible(&ua_info.ty(), &resolved_impl_type), {
-                          exn.throw(
-                            dyn(
-                              Box.new(
-                                format_error_message(
-                                  ast_expr_token(&ua_expr),
-                                  `Incompatible type for implicit parameter "${impl_label}"`
+                          return(
+                            .Err(
+                              dyn(
+                                Box.new(
+                                  format_error_message(
+                                    ast_expr_token(&ua_expr),
+                                    `Incompatible type for implicit parameter "${impl_label}"`
+                                  )
                                 )
                               )
                             )
@@ -10558,12 +10598,14 @@ try_to_call_function_with_arguments :: (
             vi = (vi + usize(1));
           });
           if(!found_given, {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &tok,
-                    `No "given" variable found for implicit parameter "${impl_label}"`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &tok,
+                      `No "given" variable found for implicit parameter "${impl_label}"`
+                    )
                   )
                 )
               )
@@ -10595,12 +10637,14 @@ try_to_call_function_with_arguments :: (
               );
             },
             .None => {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      &tok,
-                      `The "given" variable "${given_name}" has no compile-time value`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        &tok,
+                        `The "given" variable "${given_name}" has no compile-time value`
+                      )
                     )
                   )
                 )
@@ -10613,7 +10657,7 @@ try_to_call_function_with_arguments :: (
       // ----------------------------------------------------------------
       // Step 12: Validate return type and build FuncCallResult.
       // ----------------------------------------------------------------
-      validate_function_return_type(&return_type, expr, &callee_env_m, ctx, exn);
+      try(validate_function_return_type(&return_type, expr, &callee_env_m, ctx));
       // A result that still mentions one of this callee's own binders,
       // unresolved, with the binder's env binding still the signature's own
       // SomeT: nothing — no argument, no expected type (Step 10/10b), no
@@ -10661,12 +10705,14 @@ try_to_call_function_with_arguments :: (
               s12_k = (s12_k + usize(1));
             });
             if(s12_env_unbound, {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      &tok,
-                      `Cannot infer the type parameter "${s12_name}" of this call: it appears in the result type ${type_to_string(&ret_b)}, and neither an argument nor the expected type determines it. Annotate the binding the result lands in, or pass the type with generic(...).`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        &tok,
+                        `Cannot infer the type parameter "${s12_name}" of this call: it appears in the result type ${type_to_string(&ret_b)}, and neither an argument nor the expected type determines it. Annotate the binding the result lands in, or pass the type with generic(...).`
+                      )
                     )
                   )
                 )
@@ -10816,13 +10862,14 @@ try_to_call_function_with_arguments :: (
           has_forall := (fl.len() > usize(0));
           if(is_ctl && has_forall, {
             spec_func_val = Option(EvalValue).Some(
-              evaluate_ctl_function_body_inline(
-                &fv2,
-                func_type,
-                &callee_env_m,
-                &caller_env_m,
-                ctx,
-                exn
+              try(
+                evaluate_ctl_function_body_inline(
+                  &fv2,
+                  func_type,
+                  &callee_env_m,
+                  &caller_env_m,
+                  ctx
+                )
               )
             );
             // The ctl call's RESULT is the generic ResumeType, concrete per
@@ -10880,19 +10927,20 @@ try_to_call_function_with_arguments :: (
           });
           // Regular specialization if ctl path did not produce a result.
           if(spec_func_val.is_none(), {
-            reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx, exn);
+            try(reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx));
             spec_func_val = Option(EvalValue).Some(
-              create_specialization_at_call(
-                &fv2,
-                &spec_template_type,
-                &call_av,
-                &callee_env_m,
-                &caller_env_m,
-                &tok,
-                ast_expr_to_string(callee_expr),
-                forall_arg_labels.clone(),
-                ctx,
-                exn
+              try(
+                create_specialization_at_call(
+                  &fv2,
+                  &spec_template_type,
+                  &call_av,
+                  &callee_env_m,
+                  &caller_env_m,
+                  &tok,
+                  ast_expr_to_string(callee_expr),
+                  forall_arg_labels.clone(),
+                  ctx
+                )
               )
             );
           });
@@ -10908,24 +10956,26 @@ try_to_call_function_with_arguments :: (
         });
         match(
           d3_target,
-          .Some(Rc(.FuncVal(d3_fvd, _))) => d3_check_pending(&d3_pending, d3_fvd.*.func_id.clone(), &d3_fvd.*.body, expr, ctx, exn),
+          .Some(Rc(.FuncVal(d3_fvd, _))) => try(d3_check_pending(&d3_pending, d3_fvd.*.func_id.clone(), &d3_fvd.*.body, expr, ctx)),
           // No body to read (a `Dyn(Fn)` value, a function pointer): an
           // unknown mask is a write.
-          _ => d3_check_pending_unresolved_callee(&d3_pending, &ast_expr_to_string(callee_expr), expr, ctx, exn)
+          _ => try(d3_check_pending_unresolved_callee(&d3_pending, &ast_expr_to_string(callee_expr), expr, ctx))
         );
       });
       if(s9_dbg, {
         eprintln(`[s-final] ret=${type_to_string(&return_type)}`);
       });
-      FuncCallResult(
-        callee_env : callee_env_m,
-        caller_env : caller_env_m,
-        path_collection : path_collection_new(),
-        return_type : return_type,
-        return_value : Option(EvalValue).None,
-        arg_values : call_av,
-        runtime_arg_exprs_in_order : rt_args,
-        specialized_function_value : spec_func_val
+      .Ok(
+        FuncCallResult(
+          callee_env : callee_env_m,
+          caller_env : caller_env_m,
+          path_collection : path_collection_new(),
+          return_type : return_type,
+          return_value : Option(EvalValue).None,
+          arg_values : call_av,
+          runtime_arg_exprs_in_order : rt_args,
+          specialized_function_value : spec_func_val
+        )
       )
     },
     _ => {
@@ -10939,20 +10989,22 @@ try_to_call_function_with_arguments :: (
       // patterns the bootstrap doesn't yet model. Tracked as an
       // evaluator coverage gap in `issues/retired/yo-self-evaluator-gaps.md`.
       tok;
-      FuncCallResult(
-        callee_env : Rc.clone(caller_env),
-        caller_env : Rc.clone(caller_env),
-        path_collection : path_collection_new(),
-        return_type : t_unit(),
-        return_value : Option(EvalValue).None,
-        arg_values : ArgValues(
-          forall_args : ArrayList(ArgEntry).new(),
-          args : ArrayList(ArgEntry).new(),
-          implicit_args : Option(ArrayList(ArgEntry)).None,
-          variadic_args : ArrayList(VarArgEntry).new()
-        ),
-        runtime_arg_exprs_in_order : ArrayList(AstExpr).new(),
-        specialized_function_value : Option(EvalValue).None
+      .Ok(
+        FuncCallResult(
+          callee_env : Rc.clone(caller_env),
+          caller_env : Rc.clone(caller_env),
+          path_collection : path_collection_new(),
+          return_type : t_unit(),
+          return_value : Option(EvalValue).None,
+          arg_values : ArgValues(
+            forall_args : ArrayList(ArgEntry).new(),
+            args : ArrayList(ArgEntry).new(),
+            implicit_args : Option(ArrayList(ArgEntry)).None,
+            variadic_args : ArrayList(VarArgEntry).new()
+          ),
+          runtime_arg_exprs_in_order : ArrayList(AstExpr).new(),
+          specialized_function_value : Option(EvalValue).None
+        )
       )
     }
   )

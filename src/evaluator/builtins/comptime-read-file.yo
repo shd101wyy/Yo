@@ -34,7 +34,7 @@
 { file_exists_sync, read_file_sync, find_manifest } :: import("../../manifest.yo");
 { record_input_file, input_hashing_enabled } :: import("../../input-record.yo");
 { sha256_hex } :: import("std/crypto/sha256");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// Absolutize against `base` (when relative) and fold `.`/`..` LEXICALLY.
 /// Lexical on purpose: the boundary check below compares prefixes, and a
 /// symlink resolved after the check could still point outside.
@@ -93,23 +93,25 @@ _is_inside :: (fn(root : &String, child : &String) -> bool)({
   child.starts_with(`${root}/`) || child.starts_with(`${root}\\`)
 });
 evaluate_comptime_read_file :: (
-  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
   if(args.len() != usize(1), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected exactly 1 argument for "${BF_COMPTIME_READ_FILE}", got ${args.len().to_string()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected exactly 1 argument for "${BF_COMPTIME_READ_FILE}", got ${args.len().to_string()}`
+            )
           )
         )
       )
     );
   });
   arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
-  evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
   arg_value := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(info) => info.value(),
@@ -126,31 +128,33 @@ evaluate_comptime_read_file :: (
         if((n >= usize(2)) && raw.starts_with("\"") && raw.ends_with("\""), raw.substring(usize(1), n - usize(1)), raw.clone())
       },
       _ => {
-        exn.throw(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `"${BF_COMPTIME_READ_FILE}" needs a compile-time string path, got a value of another kind`
+                )
+              )
+            )
+          )
+        )
+      }
+    ),
+    .None => {
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(expr),
-                `"${BF_COMPTIME_READ_FILE}" needs a compile-time string path, got a value of another kind`
+                `"${BF_COMPTIME_READ_FILE}" needs a compile-time string path; this one is only known at run time`
               )
             )
           )
-        );
-        String.new()
-      }
-    ),
-    .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `"${BF_COMPTIME_READ_FILE}" needs a compile-time string path; this one is only known at run time`
-            )
-          )
         )
-      );
-      String.new()
+      )
     }
   );
   // Resolve against the IMPORTING FILE's directory (never the process cwd).
@@ -159,12 +163,14 @@ evaluate_comptime_read_file :: (
   resolved := _abs_norm(module_dir.clone(), rel.clone());
   root := _package_root_for(module_dir.clone());
   if(!_is_inside(root.clone(), resolved.clone()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `"${BF_COMPTIME_READ_FILE}" may only read inside its own package: "${rel}" resolves to "${resolved}", which is outside "${root}"`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `"${BF_COMPTIME_READ_FILE}" may only read inside its own package: "${rel}" resolves to "${resolved}", which is outside "${root}"`
+            )
           )
         )
       )
@@ -178,18 +184,20 @@ evaluate_comptime_read_file :: (
   (content : String) = String.new();
   if(!is_trial, {
     if(!file_exists_sync(resolved.clone()), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `"${BF_COMPTIME_READ_FILE}" cannot read "${rel}": no such file (resolved to "${resolved}")`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `"${BF_COMPTIME_READ_FILE}" cannot read "${rel}": no such file (resolved to "${resolved}")`
+              )
             )
           )
         )
       );
     });
-    data_bytes := match(read_file_sync(resolved.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
+    data_bytes := try(read_file_sync(resolved.clone()));
     // Hash before the bytes are moved into the String (`from_bytes(own)`).
     data_hash := cond(
       input_hashing_enabled() => sha256_hex(&data_bytes),
@@ -215,6 +223,6 @@ evaluate_comptime_read_file :: (
     )
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_read_file);

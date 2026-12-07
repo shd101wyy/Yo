@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 { Token } :: import("../token.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
 { suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, Diagnostic } :: import("../diagnostics.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -229,22 +229,24 @@ can_comptime_float_cast_to :: (fn(target_type : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 /// Throw if `ty` is the `Void` type.
 ///
-prohibit_void_type :: (fn(ty : &TypeValue, token : &Token, exn : Exception) -> unit)(
+prohibit_void_type :: (fn(ty : &TypeValue, token : &Token) -> Result(unit, AnyError))(
   match(
     ty,
     Rc(.Void) => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              token,
-              `Void type is not allowed here. Void is only usable as a function return type.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                token,
+                `Void type is not allowed here. Void is only usable as a function return type.`
+              )
             )
           )
         )
       );
     },
-    _ => ()
+    _ => .Ok(())
   )
 );
 /// Tag-only fast path. Unlike the env-aware full walk (which recurses
@@ -1897,30 +1899,33 @@ origin_beyond_n2b_error :: (fn(ty : &TypeValue, tok : &Token) -> YoError)(
 /// type carries an origin BEYOND N2b (a container or a cell — inline
 /// composites are N2b's values; the `&T` / `-> &T` slots are N1's) would
 /// hold a value the remaining pieces build.
-reject_origin_carrying_signature :: (fn(ft : &TypeValue, tok : &Token, exn : Exception) -> unit)(
+reject_origin_carrying_signature :: (fn(ft : &TypeValue, tok : &Token) -> Result(unit, AnyError))(
   match(
     ft,
-    Rc(.Func({ param_types : ps, result : r, meta : m })) => if(g_origin_types_exist && !m.*.*.result_is_comptime_only, {
-      (i : usize) = usize(0);
-      while(i < ps.len(), {
-        match(
-          ps.get(i),
-          .Some(p) => {
-            pp := t_slot_pointee(&p);
-            if(origin_beyond_n2b(&pp), {
-              exn.throw(dyn(Box.new(origin_beyond_n2b_error(&pp, tok))));
-            });
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
+    Rc(.Func({ param_types : ps, result : r, meta : m })) => {
+      if(g_origin_types_exist && !m.*.*.result_is_comptime_only, {
+        (i : usize) = usize(0);
+        while(i < ps.len(), {
+          match(
+            ps.get(i),
+            .Some(p) => {
+              pp := t_slot_pointee(&p);
+              if(origin_beyond_n2b(&pp), {
+                return(.Err(dyn(Box.new(origin_beyond_n2b_error(&pp, tok)))));
+              });
+            },
+            .None => ()
+          );
+          i = (i + usize(1));
+        });
+        rp := t_slot_pointee(&r.*);
+        if(origin_beyond_n2b(&rp), {
+          return(.Err(dyn(Box.new(origin_beyond_n2b_error(&rp, tok)))));
+        });
       });
-      rp := t_slot_pointee(&r.*);
-      if(origin_beyond_n2b(&rp), {
-        exn.throw(dyn(Box.new(origin_beyond_n2b_error(&rp, tok))));
-      });
-    }),
-    _ => ()
+      .Ok(())
+    },
+    _ => .Ok(())
   )
 );
 /// E0909 restated (plans/backlog/REFERENCES_AND_ORIGINS.md O4, O10): `ty`

@@ -10,7 +10,7 @@
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
-{ AnyError, Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { read, write_string, exists } :: import("std/fs/file");
 { metadata } :: import("std/fs/metadata");
 { read_dir, create_dir_all } :: import("std/fs/dir");
@@ -350,7 +350,7 @@ DocumentedFile :: struct(
   export_types : ArrayList(TypeValue)
 );
 /// Document a single `.yo` file. `mm_load_file` already catches evaluator
-/// throws (its local exception handler returns a not-ok outcome) — a failed
+/// errors (it returns a not-ok outcome) — a failed
 /// load goes straight to the token-only fallback with `degraded` set.
 document_one_file :: (
   fn(
@@ -368,14 +368,14 @@ document_one_file :: (
   src_bytes := try(io.await(read(Path.new(file_path.clone()), io)));
   src := String.from_bytes(src_bytes);
   // A lexer failure is caught locally so the walk continues.
-  lex_exn := Exception(
-    throw : (
-      err -> {
-        unwind(.Ok(Option(DocumentedFile).None));
-      }
-    )
+
+  tokens := match(
+    tokenize(&src, `file://${file_path}`),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(.Ok(Option(DocumentedFile).None));
+    }
   );
-  tokens := tokenize(&src, `file://${file_path}`, lex_exn);
   extraction := extract_doc_comments(&tokens);
   outcome := try(mm_load_file(file_path.clone(), std_path.clone(), false, io));
   if(outcome.ok, {

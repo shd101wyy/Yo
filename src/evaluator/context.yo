@@ -51,7 +51,7 @@
 { PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { fnv1a64, debug_knob, canonical_module_path, TopLevelAnchor, register_top_level_anchors } :: import("../utils.yo");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -1004,7 +1004,7 @@ track_variable_usage_resolved :: (
 // therefore re-run after the forward declaration is FILLED (assignment.yo
 // calls through this hook into function-type.yo's pending table).
 /// Returns the first re-run that still fails once every forward declaration
-/// it waited for is filled — the caller, which has `exn`, raises it.
+/// it waited for is filled — the caller returns it as its `.Err`.
 RerunPendingDefEvalsFn :: (fn(env : &Environment, ctx : &EvalContext) -> Option(YoError));
 (mut(g_rerun_pending_def_evals_fn) : Option(RerunPendingDefEvalsFn)) = Option(RerunPendingDefEvalsFn).None;
 set_rerun_pending_def_evals_fn :: (fn(f : RerunPendingDefEvalsFn) -> unit)({
@@ -1025,17 +1025,17 @@ call_rerun_pending_def_evals :: (fn(env : &Environment, ctx : &EvalContext) -> O
 // cannot import calls/index-trait.yo without a cycle, so they call through
 // this hook, installed by `register_evaluate_expression`.
 /// `is_addr_of`: the write is `addr_of(place)`, which a diagnostic names.
-PromoteIndexPlacesFn :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception, is_addr_of : bool) -> unit);
+PromoteIndexPlacesFn :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext, is_addr_of : bool) -> Result(unit, AnyError));
 (mut(g_promote_index_places_fn) : Option(PromoteIndexPlacesFn)) = Option(PromoteIndexPlacesFn).None;
 set_promote_index_places_fn :: (fn(f : PromoteIndexPlacesFn) -> unit)({
   g_promote_index_places_fn = Option(PromoteIndexPlacesFn).Some(f);
   ()
 });
-call_promote_index_places_for_write :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception, (is_addr_of : bool) ?= false) -> unit)(
+call_promote_index_places_for_write :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext, (is_addr_of : bool) ?= false) -> Result(unit, AnyError))(
   match(
     g_promote_index_places_fn,
-    .Some(f) => f(place, env, ctx, exn, is_addr_of),
-    .None => ()
+    .Some(f) => f(place, env, ctx, is_addr_of),
+    .None => .Ok(())
   )
 );
 // --- index-place detection hook (a marked match scrutinee's route) ---------
@@ -1061,16 +1061,16 @@ call_is_index_place :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext)
 // bare `return(...)` body resolves `return`), for modules that cannot import
 // exprs/begin.yo without a cycle (values/impl.yo's trait-default
 // materialization). Installed by calls/function-type.yo.
-EvaluateFnBodyFn :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr);
+EvaluateFnBodyFn :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError));
 (mut(g_evaluate_fn_body_fn) : Option(EvaluateFnBodyFn)) = Option(EvaluateFnBodyFn).None;
 set_evaluate_fn_body_fn :: (fn(f : EvaluateFnBodyFn) -> unit)({
   g_evaluate_fn_body_fn = Option(EvaluateFnBodyFn).Some(f);
   ()
 });
-call_evaluate_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
+call_evaluate_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
   match(
     g_evaluate_fn_body_fn,
-    .Some(f) => f(body, env, ctx, exn),
+    .Some(f) => f(body, env, ctx),
     .None => __yo_panic("call_evaluate_fn_body before set_evaluate_fn_body_fn")
   )
 );
@@ -1309,9 +1309,8 @@ hard_swallow_diagnostic_in_generic_trial :: (fn(msg : &String) -> Option(String)
 // The model lives HERE (every evaluator module imports context.yo) while the
 // forcing itself — which needs `evaluate_expression_raw` — is installed by
 // anonymous-module.yo through `set_force_pending_def_fn` (the
-// g_rerun_pending_def_evals_fn pattern: a fn slot cannot take the propagating
-// `Exception`, so the forcer reports failure as a message and the caller, which
-// has `exn` in scope, throws it).
+// g_rerun_pending_def_evals_fn pattern: the forcer reports failure as a
+// message and the caller returns it as its `.Err`).
 PendingDefState :: enum(Unforced, Forcing, Done, Failed);
 derive(PendingDefState, Copy, Clone);
 /// What a deferred statement's forcing and its re-validation write: one cell
@@ -4153,8 +4152,9 @@ impl_forcible_field_index_at :: (fn(index : usize, label : &String) -> Option(us
   })
 );
 /// A pending-impl / impl-field force that FAILED while answering a method
-/// miss. The lookup helpers have no `exn`, so the failure is parked here and
-/// thrown by the no-method arm of `evaluate_function_call` (calls/function.yo),
+/// miss. The lookup helpers return no error, so the failure is parked here and
+/// returned by the no-method arm of `evaluate_function_call`
+/// (calls/function.yo),
 /// which otherwise would report a misleading "No matching call found".
 (mut(g_pending_impl_force_error) : Option(String)) = Option(String).None;
 flag_pending_impl_force_error :: (fn(msg : &String) -> unit)({
@@ -4168,7 +4168,7 @@ take_pending_impl_force_error :: (fn() -> Option(String))({
 });
 /// True while a DEFINITION-time body trial is running
 /// (`_trial_eval_fn_body`, calls/function-type.yo — set/restored at its
-/// call sites, since a swallowed error unwinds out of the helper itself).
+/// call sites: the helper returns early on a swallowed error).
 /// Read by impl.yo's `_resolve_one_forall_binding`: the NAME-channel
 /// acceptance of an abstract (different-SomeT) generic binding is scoped
 /// to def-time trials — unscoped it broke std module evaluation

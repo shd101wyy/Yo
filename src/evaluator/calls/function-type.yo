@@ -114,7 +114,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried } :: import("../../error.yo");
 { Diagnostic, E_COMPTIME_RUNTIME_BINDING } :: import("../../diagnostics.yo");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { analyze_ctfe_capability } :: import("../ctfe/ctfe-analysis.yo");
 { panic, assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
@@ -139,7 +139,7 @@ _c_len_3 :: (fn(xs : &ArrayList(PendingDefEval)) -> usize)(xs.len());
 /// measure is the `decreases(M1, M2, ...)` call itself (see the signature
 /// parser): each component is evaluated for its ExprInfo and the call node
 /// is kept, so the verifier reads the components back.
-_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
+_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
   cond(
     ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None) => {
       match(
@@ -147,20 +147,20 @@ _evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &m
         Rc(.FnCall(_, _, Rc(comps), _, _)) => {
           (mci : usize) = usize(0);
           while(mci < comps.len(), {
-            _ := evaluated_for_verify(comps.get_cloned(mci).unwrap(), env, ctx, exn);
+            _ := try(evaluated_for_verify(comps.get_cloned(mci).unwrap(), env, ctx));
             mci = (mci + usize(1));
           });
         },
         Rc(.Atom(_, _)) => ()
       );
-      Rc.clone(dm.*)
+      .Ok(Rc.clone(dm.*))
     },
-    true => evaluated_for_verify(dm, env, ctx, exn)
+    true => .Ok(try(evaluated_for_verify(dm, env, ctx)))
   )
 );
-// V6 task 2: the per-clause predicate-evaluation swallow flag (the
-// capture-free-handler pattern — the handler cannot close over locals, so
-// the outcome rides a module global; reset before each clause).
+// V6 task 2: the per-clause predicate-evaluation failure flag (the soft
+// arm has only the error in scope, so its text rides a module global; reset
+// before each clause).
 (mut(g_pred_eval_failed) : bool) = false;
 /// Definition sites whose diagnostics-only deferred trial ran clean (see the
 /// deferred-definition trial in `try_to_implement_function_by_function_type`).
@@ -185,20 +185,14 @@ _flag_pred_eval_failed :: (fn(_msg : &String) -> unit)({
 });
 
 _pred_eval_failed :: (fn() -> bool)(g_pred_eval_failed);
-/// Evaluate one contract predicate for the verifier, SOFTLY: a throw flags
+/// Evaluate one contract predicate for the verifier, SOFTLY: an error flags
 /// `g_pred_eval_failed` and yields `.None` instead of propagating.
 ///
-/// The handler's `unwind` exits the fn that DEFINES it, so it needs a fn of
-/// its own to exit — this one, returning `Option(AstExpr)`. The two call
-/// sites used to define the handler inline, where `unwind(())` exited the
-/// caller (which returns `AstExpr`) with `unit`. That mismatch was swallowed
-/// by the handler's definition-time trial, so the handler compiled to an
-/// abort() stub: a deferred predicate that failed to evaluate killed the
-/// compiler instead of soft-failing
-/// (issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md).
-///
-/// An unwind also skips `evaluated_for_verify`'s own restore of
-/// `ctx.spec_context`, so this fn restores it on both paths.
+/// The `Result` is matched in the inner fn, so its early `return` leaves
+/// that one, not this wrapper, which restores `ctx.spec_context` on both
+/// paths: an error return can skip `evaluated_for_verify`'s own restore.
+/// (The handler this replaces had the same two-fn shape, for the reason in
+/// issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md.)
 _soft_evaluated_for_verify :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Option(AstExpr)
 )({
@@ -211,15 +205,16 @@ _soft_evaluated_for_verify :: (
 _soft_evaluated_for_verify_inner :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Option(AstExpr)
 )({
-  soft_exn := Exception(
-    throw : (
-      _err -> {
+  Option(AstExpr).Some(
+    match(
+      evaluated_for_verify(p, env, ctx),
+      .Ok(v) => v,
+      .Err(_err) => {
         _flag_pred_eval_failed(_err.*.to_string());
-        unwind(Option(AstExpr).None);
+        return(Option(AstExpr).None);
       }
     )
-  );
-  Option(AstExpr).Some(evaluated_for_verify(p, env, ctx, soft_exn))
+  )
 });
 /// E0602 text for a body whose type misses a trait of its `Impl(...)` result.
 _impl_result_unmet_message :: (fn(body_ty : &TypeValue, trait_ty : &TypeValue, result_ty : &TypeValue) -> String)(
@@ -253,30 +248,27 @@ derive(PendingDefEval, Clone);
 (mut(g_rerunning_def_evals) : bool) = false;
 /// Trial-evaluates a definition-time body, non-fatally. On success the
 /// evaluated body is
-/// pushed to `out`; on error the swallowing `Exception` unwinds THIS helper
-/// (returning unit, `out` stays empty). IMPORTANT: the swallow handler unwinds
-/// `()` (unit) — NOT a large value — because `unwind(v)` memcpys `v` into the
-/// fixed 64-byte `__yo_unwind_value` buffer (codegen), so unwinding a large
-/// enum like `Option(AstExpr)` would overflow it. The evaluated body therefore
-/// rides out via the `out` param, not the unwind value.
+/// pushed to `out`; on error the trial's `.Err` is flagged in the swallow
+/// cell and THIS helper returns (`out` stays empty). The evaluated body rides
+/// out via the `out` param.
 // ---------------------------------------------------------------------------
 // Trial-swallow cell — the FATAL-endgame channel.
 //
 // Definition-time body evaluation has TWO dispositions:
 //
-//   - the DEFERRED-GENERIC trial (the `.None` arm of the def-time body eval) wraps
-//     its body eval in a swallowing handler — errors are
+//   - the DEFERRED-GENERIC trial (the `.None` arm of the def-time body eval) runs
+//     its body eval through the swallowing trial — errors are
 //     DISCARDED.
 //   - the CONCRETE path has NO swallow — a body-eval error is FATAL.
 //
-// `_trial_eval_fn_body`'s handler is a capture-free `->` (it cannot close over
-// the propagating `exn`), so the CONCRETE call site re-raises through this
-// cell instead: the handler flags the formatted message, the flow site checks
-// it after the trial returns (same pattern as flowability.yo's
+// `_trial_eval_fn_body` swallows the body's error (it returns `unit`), so the
+// CONCRETE call site re-raises through this cell instead: the trial's catch
+// flags the formatted message, the flow site checks it after the trial
+// returns (same pattern as flowability.yo's
 // flag_flow_violation). The dg and pending-re-run sites clear it and move on.
 (g_trial_swallow_msg : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// The swallowed error's STRUCTURED diagnostics, written and cleared in
-/// lockstep with the text above. The trial handler renders the error to text
+/// lockstep with the text above. The trial's `.Err` arm renders the error to text
 /// (`_err.to_string()`), and the re-raise below used to throw that string —
 /// so a body-level evaluator error reached the typed stash as a plain error,
 /// `downcast(err, YoError)` failed, and every structured consumer saw nothing.
@@ -296,7 +288,7 @@ _flag_trial_swallow :: (fn(msg : &String) -> unit)({
   g_trial_swallow_msg.with_mut({ swallowed }(xs) => xs.push(swallowed));
 });
 /// Record the swallowed error's diagnostics. A non-`YoError` (a plain string
-/// thrown by some other layer) carries none, and then every site below
+/// some other layer returns as its error) carries none, and then every site below
 /// behaves exactly as it did before.
 _flag_trial_swallow_diags :: (fn(err : &AnyError) -> unit)({
   g_trial_swallow_diags.with_mut(xs => xs.clear());
@@ -379,19 +371,18 @@ _trial_eval_fn_body :: (
   clear_flow_violation();
   _clear_trial_swallow();
   // The generic-bounds census: this trial is a frame (`gbc_push_frame`); the
-  // handler below pops it on the swallow path.
+  // `.Err` arm below pops it on the swallow path.
   if(generic_bounds_census_on(), gbc_push_frame(env, body));
-  // The swallow handler is a capture-free `->` effect handler (it cannot close
-  // over a propagating `exn`), so it always swallows. A deliberate
-  // flow-soundness rejection sets `flow_violation_pending()` BEFORE throwing;
-  // the def-time caller re-raises it via the real `exn` after this returns.
+  // The trial swallows every error of the body it evaluates. A deliberate
+  // flow-soundness rejection sets `flow_violation_pending()` BEFORE returning
+  // it; the def-time caller re-raises it to its own caller after this returns.
   // YO_DEBUG_SWALLOW=1 prints every def-time-trial swallowed error to stderr
   // — the fastest way to see WHY a test arm hollows (measure-rule 4's
-  // module-level extraction without the extraction). The handler is a
-  // capture-free `->`, so the gate reads the process env directly.
+  // module-level extraction without the extraction). The catch below prints
+  // only the error, so the gate reads the process env directly.
   // Under YO_DEBUG_SWALLOW, announce WHOSE body is about to be trialled before
-  // running it. The handler below is a capture-free `->` and therefore cannot
-  // capture `body`, so the owner cannot be printed from inside it — and many
+  // running it. The catch below prints only the error, so the owner cannot be
+  // printed from inside it — and many
   // swallowed errors carry a token pointing at line 1, which makes the
   // `[swallow]` line alone unattributable. Any `[swallow]` in the log belongs to
   // the most recent `[trial]` above it.
@@ -399,19 +390,7 @@ _trial_eval_fn_body :: (
     dbg_tok := ast_expr_token(body);
     eprintln(`[trial] ${dbg_tok.*.module_path.*}:${dbg_tok.*.row.to_string()}:${dbg_tok.*.column.to_string()}`);
   });
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[swallow] ${_err.*.to_string()}`);
-        });
-        _flag_trial_swallow(_err.*.to_string());
-        _flag_trial_swallow_diags(&_err);
-        gbc_pop_frame_if_on();
-        unwind(());
-      }
-    )
-  );
+
   // Route the body through evaluate_begin_expression DIRECTLY — with the
   // function-body-begin-block flag set — for
   // EVERY body shape (a non-begin body is wrapped into
@@ -427,7 +406,19 @@ _trial_eval_fn_body :: (
   // no drops at all. Matches the closure path (closure-type.yo:255), which
   // already calls evaluate_begin_expression directly. See
   // issues/fixed/yo-self-tail-expression-arg-temp-drop-missing.md.
-  evaluated := evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true, inner_exn);
+  evaluated := match(
+    evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true),
+    .Ok(v) => v,
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[swallow] ${_err.*.to_string()}`);
+      });
+      _flag_trial_swallow(_err.*.to_string());
+      _flag_trial_swallow_diags(&_err);
+      gbc_pop_frame_if_on();
+      return(());
+    }
+  );
   gbc_pop_frame_if_on();
   out.push(evaluated);
 });
@@ -544,12 +535,13 @@ _ctor_binder_some_ids :: (
 });
 /// Record a type constructor's PHANTOM positions from its definition-time
 /// `prepare_callsite_contracts` over each evaluated contract clause.
-_stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+_stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   (i : usize) = usize(0);
   while(i < clauses.len(), {
-    match(clauses.get_cloned(i), .Some(c) => prepare_callsite_contracts(&c, env, ctx, exn), .None => ());
+    match(clauses.get_cloned(i), .Some(c) => try(prepare_callsite_contracts(&c, env, ctx)), .None => ());
     i = (i + usize(1));
   });
+  .Ok(())
 });
 /// trial (types/creators.yo `g_ctor_phantom_positions`). The trial evaluated
 /// the body with each type binder bound to the SomeT in `binder_ids`; when the
@@ -1215,7 +1207,7 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
           (!rp_failed && rp_all_filled) => (),
           // Still failing with nothing left to wait for: the body's own
           // error, which the first trial could not tell from a forward
-          // reference. Reported through the filling assignment's `exn`.
+          // reference. Returned as the filling assignment's `.Err`.
           (rp_failed && rp_all_filled) => {
             if(rp_failure.is_none() && !propagate_def_time_errors(), {
               rp_failure = Option(YoError).Some(
@@ -1254,8 +1246,8 @@ register_rerun_pending_def_evals :: (fn() -> unit)({
   set_evaluate_fn_body_fn(_evaluate_as_fn_body);
 });
 /// `call_evaluate_fn_body`'s implementation (evaluator/context.yo).
-_evaluate_as_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true, exn)
+_evaluate_as_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true)))
 );
 /// Register a function body expression against a function type, producing a
 /// typed `FuncVal`.
@@ -1278,9 +1270,8 @@ try_to_implement_function_by_function_type :: (
     expr : &AstExpr,
     function_type : &TypeValue,
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )(
   match(
     function_type,
@@ -1311,14 +1302,16 @@ try_to_implement_function_by_function_type :: (
       // (`Impl(Future(...))`) results pass. The `->`/`=>` literal path has
       // the same check (values/anonymous-function.yo).
       if(!(__fm2.*.*.is_control) && !in_derive_impl() && type_is_control_bound(&result_box), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &tok,
-                `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &tok,
+                  `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
 
 Result type: ${type_to_string(&result_box)}`
+                )
               )
             )
           )
@@ -1327,7 +1320,7 @@ Result type: ${type_to_string(&result_box)}`
       // Decision 43 step 3, N2a: a run-time function whose parameter or
       // result holds a reference outside a `&T` slot would hold a value no
       // build makes yet. The `->`/`=>` literal path has the same check.
-      reject_origin_carrying_signature(function_type, &tok, exn);
+      try(reject_origin_carrying_signature(function_type, &tok));
       // Extract the function body from args[0] of the outer call expression.
       // D6: the argument list is read where it is bound (inside each arm) —
       // the ArrayList handle never escapes the match as a copy.
@@ -1337,12 +1330,14 @@ Result type: ${type_to_string(&result_box)}`
         Rc(.Atom(_, _)) => usize(0)
       );
       if(body_arg_len != usize(1), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &tok,
-                `Expected 1 argument for function body, got ${body_arg_len.to_string()}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &tok,
+                  `Expected 1 argument for function body, got ${body_arg_len.to_string()}`
+                )
               )
             )
           )
@@ -1367,15 +1362,17 @@ Result type: ${type_to_string(&result_box)}`
         match(
           proj_mismatches.get_cloned(usize(0)),
           .Some(mt) => {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &mt,
-                    if(
-                      result_is_mut_ref,
-                      String.from("This function returns `&mut T`, so its result is a mutable place: write `&mut place`. A `&place` is a shared borrow and cannot be handed out as `&mut`."),
-                      String.from("This function returns `&T`, so its result is a shared place: write `&place`, not `&mut place`.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &mt,
+                      if(
+                        result_is_mut_ref,
+                        String.from("This function returns `&mut T`, so its result is a mutable place: write `&mut place`. A `&place` is a shared borrow and cannot be handed out as `&mut`."),
+                        String.from("This function returns `&T`, so its result is a shared place: write `&place`, not `&mut place`.")
+                      )
                     )
                   )
                 )
@@ -1428,7 +1425,7 @@ Result type: ${type_to_string(&result_box)}`
       });
       // ERRORS_AS_VALUES E-0b: an `ensures` is a claim about every exit, and
       // a handler that unwinds out of this function exits it unchecked.
-      reject_ensures_on_unwinding_installer(&body_expr_raw, &ck_ensures, exn);
+      try(reject_ensures_on_unwinding_installer(&body_expr_raw, &ck_ensures));
       body_expr := wrap_function_body_with_contracts(
         &body_expr_raw,
         &ck_requires,
@@ -1807,7 +1804,7 @@ Result type: ${type_to_string(&result_box)}`
                     _pred_soft_fail = true;
                   });
                 }, {
-                  evd_reqs.push(evaluated_for_verify(rp.clone(), &pred_env, ctx, exn));
+                  evd_reqs.push(try(evaluated_for_verify(rp.clone(), &pred_env, ctx)));
                 });
               },
               .None => ()
@@ -1833,7 +1830,7 @@ Result type: ${type_to_string(&result_box)}`
                     _pred_soft_fail = true;
                   });
                 }, {
-                  evd_enss.push(evaluated_for_verify(ep.clone(), &pred_env, ctx, exn));
+                  evd_enss.push(try(evaluated_for_verify(ep.clone(), &pred_env, ctx)));
                 });
               },
               .None => ()
@@ -1849,14 +1846,14 @@ Result type: ${type_to_string(&result_box)}`
           // deferred (generic) fn's clauses are soft-evaluated and may be
           // hollow; its call sites are stashed per instance instead.
           if(!should_defer_ft, {
-            _stash_clause_callsite_contracts(&evd_reqs, &pred_env, ctx, exn);
-            _stash_clause_callsite_contracts(&evd_enss, &pred_env, ctx, exn);
+            try(_stash_clause_callsite_contracts(&evd_reqs, &pred_env, ctx));
+            try(_stash_clause_callsite_contracts(&evd_enss, &pred_env, ctx));
           });
           // V6 task 2: the DIAGNOSTIC TRIAL of the deferred (generic)
           // body — evaluate it once with the parameters bound to unknowns
           // of their declared types so the body's nodes get ExprInfo for
           // the abstract walk. Operator dispatch that cannot resolve over
-          // the type variable fails INSIDE the trial's swallow handler
+          // the type variable fails INSIDE the trial, which swallows it
           // (those nodes stay hollow — the WALK reports them loudly as
           // untyped, task 2's loud-failure scope).
           if(should_defer_ft && !is_assumed, {
@@ -1877,7 +1874,7 @@ Result type: ${type_to_string(&result_box)}`
               ensures_exprs : evd_enss,
               decreases_expr : match(
                 get_func_decreases_expr(fn_val_id.clone()),
-                .Some(dm) => Option(AstExpr).Some(_evaluated_measure_for_verify(dm.clone(), &pred_env, ctx, exn)),
+                .Some(dm) => Option(AstExpr).Some(try(_evaluated_measure_for_verify(dm.clone(), &pred_env, ctx))),
                 .None => Option(AstExpr).None
               ),
               return_label : get_func_return_label(fn_val_id.clone()),
@@ -2077,8 +2074,8 @@ Result type: ${type_to_string(&result_box)}`
           // the call-site ExprInfo the stash reads (argument types, callee
           // FuncVal) is exactly what the failed trial did not stamp — so the
           // stash evaluates a contracted callee's predicates against unbound
-          // parameters and raises a SECOND, DERIVED error. It is raised through
-          // the real `exn`, here, BEFORE the fatal re-raise below, so the
+          // parameters and raises a SECOND, DERIVED error. It is raised to the
+          // caller, here, BEFORE the fatal re-raise below, so the
           // derived error is the one the user sees and the real cause is lost.
           //
           // Measured: a contracted spec function called from a runtime body
@@ -2097,7 +2094,7 @@ Result type: ${type_to_string(&result_box)}`
           // stashing.
           __cs_trial_failed := (_trial_swallow_pending() && (flow_out.len() == usize(0)));
           if(_is_verify_target(&tok.*.module_path.*) && ((__cs_mode == "verify") || (__cs_mode == "verify+")) && !__cs_trial_failed, {
-            prepare_callsite_contracts(body_expr_raw.clone(), caller_env, ctx, exn);
+            try(prepare_callsite_contracts(body_expr_raw.clone(), caller_env, ctx));
           });
           if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
             eprintln(`[flow-post] out=${flow_out.len().to_string()} pending=${_trial_swallow_pending().to_string()} fwd=${has_fwd_comptime_fn_cap.to_string()}`);
@@ -2129,10 +2126,10 @@ Result type: ${type_to_string(&result_box)}`
           });
           // Re-raise a deliberate rejection that the trial-eval swallowed
           // (a `name := &mut <non-flowable>` binding, an argument that does
-          // not fit its parameter, … anywhere in the body). The handler is
-          // capture-free so it could not propagate it directly; the raise site
-          // flagged the error instead, and we re-throw that same error, at its
-          // own span, via the real `exn`, flagged again for an enclosing
+          // not fit its parameter, … anywhere in the body). The trial swallows
+          // the error; the raise site flagged it instead, and we re-raise that
+          // same error, at its own span, to the caller, flagged again for an
+          // enclosing
           // trial (`reraise_flow_violation`). Unconditional (NOT under
           // `result_is_ref`) because the enclosing function may return any
           // type — e.g. `fn() -> unit`.
@@ -2149,24 +2146,23 @@ Result type: ${type_to_string(&result_box)}`
           match(
             flow_violation_error(),
             .Some(viol_err) => {
-              reraise_flow_violation(&viol_err, ctx, exn);
+              try(reraise_flow_violation(&viol_err, ctx));
             },
             .None => ()
           );
           // FATAL: this is the CONCRETE-fn
           // path — a definition-time body-eval error is a compile error, not a
           // silent "Failed to transpile" hollow. Re-raise the swallowed error
-          // via the real exn (the trial handler is capture-free and flagged it
-          // into the cell instead). EXCEPTION: a body that captured a VALUELESS
+          // to the caller (the trial flagged it into the cell instead). EXCEPTION: a body that captured a VALUELESS
           // forward-declared comptime fn (has_fwd_comptime_fn_cap) is an
           // EXPECTED intermediate failure — the bounded re-run above fills it
           // once the declaration is assigned (fn arm 14's mutual recursion).
           // Gated on an EMPTY flow_out: `_trial_eval_fn_body` pushes only on
           // success, so a non-empty out means THIS body succeeded and any
           // pending flag is a NESTED trial's leftover (a dg trial inside this
-          // body eval — its handler flags after the nested entry-clear, and
-          // those are discarded). When the outer body itself threw, its
-          // own handler flagged LAST, so the message is the outer error.
+          // body eval — its trial flags after the nested entry-clear, and
+          // those are discarded). When the outer body itself failed, its
+          // own trial flagged LAST, so the message is the outer error.
           if(_trial_swallow_pending() && (flow_out.len() == usize(0)) && !has_fwd_comptime_fn_cap, {
             ts_fatal_msg := _trial_swallow_message();
             // Read BEFORE the clear — the clear empties both channels.
@@ -2179,7 +2175,7 @@ Result type: ${type_to_string(&result_box)}`
             match(
               forward_ref_diagnostic(ts_fatal_msg.clone()),
               .Some(ts_fwd_msg) => {
-                exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ts_fwd_msg))));
+                return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ts_fwd_msg)))));
               },
               .None => ()
             );
@@ -2190,11 +2186,11 @@ Result type: ${type_to_string(&result_box)}`
             match(
               ts_fatal_diags,
               .Some(ts_ds) => {
-                exn.throw(dyn(Box.new(yo_error_from_diagnostics(&ts_ds))));
+                return(.Err(dyn(Box.new(yo_error_from_diagnostics(&ts_ds)))));
               },
               .None => ()
             );
-            exn.throw(dyn(Box.new(ts_fatal_msg)));
+            return(.Err(dyn(Box.new(ts_fatal_msg))));
           });
           // Census (Phase 6): the one concrete-fn swallow that survives, a
           // body waiting for a forward-declared comptime fn.
@@ -2236,16 +2232,16 @@ Result type: ${type_to_string(&result_box)}`
                     if(is_bare_callable_into_dyn_fn(&result_box, &ub_ty), {
                       mark_fn_unemittable(fn_val_id.clone());
                     });
-                    reject_bare_callable_result(&result_box, &ub_ty, &fb, ctx, exn);
+                    try(reject_bare_callable_result(&result_box, &ub_ty, &fb, ctx));
                   });
                   // A generic fn item is instantiated only by a call: a
                   // run-time result cannot carry it uninstantiated.
                   if(!result_is_ref && !result_is_comptime_only && is_uninstantiated_generic_fn(&ub_ty, &ub_info.value()), {
                     mark_fn_unemittable(fn_val_id.clone());
-                    reject_generic_fn_item_at_slot(&result_box, &ub_ty, &ub_info.value(), &ub_body, ast_expr_token(&fb), exn, true);
+                    try(reject_generic_fn_item_at_slot(&result_box, &ub_ty, &ub_info.value(), &ub_body, ast_expr_token(&fb), true));
                   });
                   // Decision 38 A: a second-class value is never returned.
-                  reject_second_class_return(&ub_ty, ast_expr_token(&fb), &flow_env, ctx, exn);
+                  try(reject_second_class_return(&ub_ty, ast_expr_token(&fb), &flow_env, ctx));
                   // A FUNCTION result's marker traits come from the returned
                   // value (rules D4 + D1, `judge_function_argument_markers`).
                   ub_fam := judge_function_argument_markers(&result_box, &ub_ty, &ub_info.value(), &flow_env, ctx);
@@ -2253,7 +2249,7 @@ Result type: ${type_to_string(&result_box)}`
                     &ub_fam.offense,
                     .Some(ub_fo) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), `The body's value (type ${type_to_string(&ub_ty)}) cannot be returned as ${type_to_string(&result_box)}: ${ub_fo}.`))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), `The body's value (type ${type_to_string(&ub_ty)}) cannot be returned as ${type_to_string(&result_box)}: ${ub_fo}.`)))));
                     },
                     .None => ()
                   );
@@ -2261,7 +2257,7 @@ Result type: ${type_to_string(&result_box)}`
                     impl_param_unmet_trait(&result_box, &ub_ty, &flow_env, ub_fam.judged),
                     .Some(ub_rt) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), _impl_result_unmet_message(&ub_ty, &ub_rt, &result_box)))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), _impl_result_unmet_message(&ub_ty, &ub_rt, &result_box))))));
                     },
                     .None => ()
                   );
@@ -2277,7 +2273,7 @@ Result type: ${type_to_string(&result_box)}`
                 ub_dyn_lend_body := unsize_reference_mode(ast_expr_id(&ub_body)).is_some();
                 if(!ub_skip && result_is_ref && !ub_dyn_lend_body && !are_types_compatible(&ub_ty, &ub_place_ptr), {
                   mark_fn_unemittable(fn_val_id.clone());
-                  exn.throw(dyn(Box.new(format_error_message(projection_tail_diag_token(&fb), projection_body_mismatch_message(&result_box, result_is_mut_ref, &ub_ty, &ub_body, ctx)))));
+                  return(.Err(dyn(Box.new(format_error_message(projection_tail_diag_token(&fb), projection_body_mismatch_message(&result_box, result_is_mut_ref, &ub_ty, &ub_body, ctx))))));
                 });
                 // A bundled future returned as a bundle-less
                 // `Impl(Future(T))` (VERDICTS-68, E0605).
@@ -2286,7 +2282,7 @@ Result type: ${type_to_string(&result_box)}`
                     future_view_error(ast_expr_token(&fb), &`Function body has type \`${type_to_string(&ub_ty)}\`, but the declared result type is \`${type_to_string(&result_box)}\`.`, &ub_ty, &result_box),
                     .Some(ub_fv) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(ub_fv)));
+                      return(.Err(dyn(Box.new(ub_fv))));
                     },
                     .None => ()
                   );
@@ -2301,12 +2297,14 @@ Result type: ${type_to_string(&result_box)}`
                     is_unit_type(&ub_ty) => String.from(" A `{ ... }` block whose last statement ends with `;` has the value `()` — remove the semicolon after the tail expression, or return the value explicitly."),
                     true => String.new()
                   );
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(&fb),
-                          `Function body has type \`${type_to_string(&ub_ty)}\`, but the declared result type is \`${type_to_string(&result_box)}\`.${ub_hint}`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(&fb),
+                            `Function body has type \`${type_to_string(&ub_ty)}\`, but the declared result type is \`${type_to_string(&result_box)}\`.${ub_hint}`
+                          )
                         )
                       )
                     )
@@ -2320,7 +2318,7 @@ Result type: ${type_to_string(&result_box)}`
                     match(ub_info.value(), .Some(ub_v) => match(ub_v, Rc(.IntLit(ub_raw)) => comptime_int_value_misfit(&ub_raw, &result_box), _ => Option(String).None), .None => Option(String).None),
                     .Some(ub_fit_msg) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ub_fit_msg))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ub_fit_msg)))));
                     },
                     .None => ()
                   );
@@ -2335,16 +2333,18 @@ Result type: ${type_to_string(&result_box)}`
           // `comptime_expect_error` argument eval), a body whose trial-eval THREW
           // — detected by an empty `flow_out`, since `_trial_eval_fn_body` pushes
           // the evaluated body only on success — must NOT be silently swallowed.
-          // Re-raise via the real `exn` so the error reaches the
+          // Re-raise to the caller so the error reaches the
           // `comptime_expect_error` catch. The message is generic:
           // `comptime_expect_error` discards it without inspecting it.
           if(propagate_def_time_errors() && (flow_out.len() == usize(0)), {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&fb),
-                    String.from("Function body raised a compile-time error during definition-time evaluation.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&fb),
+                      String.from("Function body raised a compile-time error during definition-time evaluation.")
+                    )
                   )
                 )
               )
@@ -2368,12 +2368,14 @@ Result type: ${type_to_string(&result_box)}`
               ground_local_references : true
             );
             if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&seb),
-                      `Function returning '${type_to_string(&result_box)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The body's final expression is not flowable:\n  ${ast_expr_to_string(&seb)}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&seb),
+                        `Function returning '${type_to_string(&result_box)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The body's final expression is not flowable:\n  ${ast_expr_to_string(&seb)}`
+                      )
                     )
                   )
                 )
@@ -2524,7 +2526,7 @@ Result type: ${type_to_string(&result_box)}`
             };
             push_active_where_trait_ids(&dg_where_ids);
             dg_prev_trial := set_in_def_time_trial(true);
-            // A swallowed throw strands whatever the body pushed on the forcing
+            // A swallowed error strands whatever the body pushed on the forcing
             // stacks (an impl abandoned inside the body) — truncate back.
             dg_depths := forcing_depths();
             // A trial kept only for its diagnostics (the result mentions no
@@ -2553,7 +2555,7 @@ Result type: ${type_to_string(&result_box)}`
               if(!dg_fv_was, {
                 clear_flow_violation();
               });
-              exn.throw(dyn(Box.new(yo_error_from_diagnostics(&dg_ct_diags))));
+              return(.Err(dyn(Box.new(yo_error_from_diagnostics(&dg_ct_diags)))));
             });
             // P0 (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.6): this is the SILENT
             // swallow — but an unbound name that
@@ -2567,7 +2569,7 @@ Result type: ${type_to_string(&result_box)}`
                 .Some(fwd_msg) => {
                   fwd_code := _trial_swallow_code();
                   _clear_trial_swallow();
-                  exn.throw(dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(&body_expr), &fwd_msg), &fwd_code))));
+                  return(.Err(dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(&body_expr), &fwd_msg), &fwd_code)))));
                 },
                 .None => ()
               );
@@ -2601,7 +2603,7 @@ Result type: ${type_to_string(&result_box)}`
                   if(!dg_fv_was, {
                     clear_flow_violation();
                   });
-                  exn.throw(dyn(Box.new(dg_indep)));
+                  return(.Err(dyn(Box.new(dg_indep))));
                 },
                 .None => ()
               );
@@ -2691,14 +2693,14 @@ Result type: ${type_to_string(&result_box)}`
                         &dg_fam.offense,
                         .Some(dg_fo) => {
                           dg_fam_msg := `The body's value (type ${type_to_string(&dg_trial_ty)}) cannot be returned as ${type_to_string(&dg_expected)}: ${dg_fo}.`;
-                          raise_flow_violation(format_error_message(&tok, &dg_fam_msg), ctx, exn);
+                          try(raise_flow_violation(format_error_message(&tok, &dg_fam_msg), ctx));
                         },
                         .None => ()
                       );
                       match(
                         impl_param_unmet_trait(&dg_expected, &dg_trial_ty, &dg_env, dg_fam.judged),
                         .Some(dg_rt) => {
-                          raise_flow_violation(format_error_message(&tok, _impl_result_unmet_message(&dg_trial_ty, &dg_rt, &dg_expected)), ctx, exn);
+                          try(raise_flow_violation(format_error_message(&tok, _impl_result_unmet_message(&dg_trial_ty, &dg_rt, &dg_expected)), ctx));
                         },
                         .None => ()
                       );
@@ -2708,13 +2710,14 @@ Result type: ${type_to_string(&result_box)}`
                       dg_got_str := type_to_string(&dg_trial_ty);
                       // Deliberate user-facing rejection — flagged for the def-time
                       // re-raise (see the anon twin in values/anonymous-function.yo).
-                      raise_flow_violation(
-                        format_error_message(
-                          &tok,
-                          `Incompatible function return type for:\n- Expected: ${dg_exp_str}\n- Given  : ${dg_got_str}`
-                        ),
-                        ctx,
-                        exn
+                      try(
+                        raise_flow_violation(
+                          format_error_message(
+                            &tok,
+                            `Incompatible function return type for:\n- Expected: ${dg_exp_str}\n- Given  : ${dg_got_str}`
+                          ),
+                          ctx
+                        )
                       );
                     });
                   },
@@ -2726,20 +2729,21 @@ Result type: ${type_to_string(&result_box)}`
           });
         }
       );
-      Rc.clone(expr.*)
+      .Ok(Rc.clone(expr.*))
     },
     _ => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("try_to_implement_function_by_function_type: expected Func type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("try_to_implement_function_by_function_type: expected Func type")
+              )
             )
           )
         )
-      );
-      make_err_expr()
+      )
     }
   )
 );

@@ -13,7 +13,7 @@
 //!   Only supports pure tests (no Io effects, no struct methods).
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
-{ AnyError, Error, Exception } :: import("std/error");
+{ AnyError, Error } :: import("std/error");
 { StringBuilder, println, print, eprint, eprintln } :: import("std/fmt");
 { args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
@@ -203,7 +203,6 @@ json :: import("std/encoding/json");
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
-{ run_fix_errors_as_values } :: import("./fix-errors-as-values.yo");
 { run_fix_future_io_row } :: import("./fix-future-io-row.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
@@ -350,11 +349,7 @@ try_populate_expr_info_table :: (
   // Local exception handler: on any throw from the evaluator, unwind this
   // helper with `.None`. The handler is scoped to this function so the
   // outer compile / test pipeline keeps its own top-level handler intact.
-  local_exn := Exception(
-    throw : (
-      _err -> unwind(Option(ExprInfoTable).None)
-    )
-  );
+
   // Build a fresh Environment + EvalContext for this compilation. std_path
   // is resolved from `YO_STD` (or `./std` fallback) so the modular import
   // handler can find `std/...` modules. The local exception unwind catches
@@ -367,14 +362,17 @@ try_populate_expr_info_table :: (
   // Drive the module body through the proper evaluator. We discard the
   // returned AnonModuleResult and just keep the table that
   // `ctx.expr_info_table` accumulated as a side effect.
-  _r := evaluate_anonymous_module_begin_exprs(
-    exprs,
-    &env,
-    &mut ctx,
-    false,
-    false,
-    true,
-    local_exn
+  _r := match(
+    evaluate_anonymous_module_begin_exprs(
+      exprs,
+      &env,
+      &mut ctx,
+      false,
+      false,
+      true
+    ),
+    .Ok(v) => v,
+    .Err(_err) => return(Option(ExprInfoTable).None)
   );
   Option(ExprInfoTable).Some(ctx.expr_info_table.clone())
 });
@@ -460,7 +458,6 @@ collect_module_deps :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   // Standard library imports: when std_base is empty, skip (legacy behavior —
   // codegen handles std symbols via the C preamble). When std_base is set,
   // rewrite `std/foo` → `{std_base}/foo` and follow it like a regular dep so
@@ -538,7 +535,7 @@ collect_module_deps :: (
   // Read and parse the imported module
   src_bytes := try(io.await(read(Path.new(abs_path.clone()), io)));
   src := String.from_bytes(src_bytes);
-  mod_exprs := parse(&src, mod_base_dir.clone(), exn);
+  mod_exprs := try(parse(&src, mod_base_dir.clone()));
   // Recursively collect dependencies of this module first (post-order DFS)
   nm := mod_exprs.len();
   (im : usize) = usize(0);
@@ -1112,8 +1109,7 @@ _apply_fixes_to_file :: (
 });
 /// `parse`, or `.None` when the file does not parse.
 _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr)))({
-  local_exn := Exception(throw : (_err -> unwind(Option(ArrayList(AstExpr)).None)));
-  Option(ArrayList(AstExpr)).Some(parse(src, file, local_exn))
+  Option(ArrayList(AstExpr)).Some(match(parse(src, file), .Ok(v) => v, .Err(_err) => return(Option(ArrayList(AstExpr)).None)))
 });
 // ── Module file and directory names (plans/archive/KEBAB_CASE_NAMES.md Part C) ──
 /// Paths whose NAMES the naming rule leaves alone even inside a project:
@@ -1876,14 +1872,12 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
-  (errors_as_values : bool) = false;
   (future_io_row : bool) = false;
-  mut(caller_paths) := ArrayList(String).new();
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1906,21 +1900,9 @@ run_fix :: (
         module_names = true;
         ai = (ai + usize(1));
       },
-      (a == "--errors-as-values") => {
-        errors_as_values = true;
-        ai = (ai + usize(1));
-      },
       (a == "--future-io-row") => {
         future_io_row = true;
         ai = (ai + usize(1));
-      },
-      (a == "--callers") => {
-        next_c := (ai + usize(1));
-        if(next_c >= argv.len(), {
-          return(.Err(dyn(Box.new(`fix: --callers takes a path whose calls of the converted functions are adapted`))));
-        });
-        caller_paths.push(argv(next_c).clone());
-        ai = (ai + usize(2));
       },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
@@ -1932,7 +1914,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -1996,50 +1978,6 @@ run_fix :: (
         fmt_argv_io.push(String.from("fmt"));
         fmt_argv_io.push(rewritten_io(rii).clone());
         try(run_fmt(&fmt_argv_io, io));
-      });
-    });
-    return(.Ok(()));
-  });
-  // `--errors-as-values` converts the definitions in the paths and adapts
-  // their calls there and under `--callers` (plans/backlog/ERRORS_AS_VALUES.md
-  // §2, src/fix-errors-as-values.yo).
-  if(errors_as_values, {
-    mut(callers) := ArrayList(String).new();
-    (cpi : usize) = usize(0);
-    while(cpi < caller_paths.len(), cpi = (cpi + usize(1)), {
-      found_c := try(collect_check_files(&caller_paths(cpi), &excludes, io));
-      (fci : usize) = usize(0);
-      while(fci < found_c.len(), fci = (fci + usize(1)), {
-        if(!seen_files.contains(&found_c(fci)), {
-          seen_files.insert(found_c(fci).clone());
-          callers.push(found_c(fci).clone());
-        });
-      });
-    });
-    if(target_triple.len() > usize(0), {
-      match(
-        parse_target(&target_triple),
-        .Ok(t) => {
-          set_current_target(&t);
-          set_target_pointer_size(t.pointer_size_bits);
-        },
-        .Err(e) => return(.Err(dyn(Box.new(`fix: ${e}`))))
-      );
-    });
-    rewritten := try(run_fix_errors_as_values(&files, &callers, dry_run, io));
-    if(!dry_run, {
-      (rwi : usize) = usize(0);
-      while(rwi < rewritten.len(), rwi = (rwi + usize(1)), {
-        fixed_src := String.from_bytes(try(io.await(read(Path.new(rewritten(rwi).clone()), io))));
-        if(_parse_or_none(&fixed_src, &rewritten(rwi)).is_some(), {
-          mut(fmt_argv) := ArrayList(String).new();
-          fmt_argv.push(String.from("yo"));
-          fmt_argv.push(String.from("fmt"));
-          fmt_argv.push(rewritten(rwi).clone());
-          try(run_fmt(&fmt_argv, io));
-        }, {
-          println(`fix: errors-as-values: ${rewritten(rwi)} does not parse after the rewrite; fix it by hand`);
-        });
       });
     });
     return(.Ok(()));
@@ -2242,17 +2180,16 @@ run_fix :: (
 /// string literal naming the pragma (this one does) must not switch the arms
 /// table on. A file that fails to lex answers `true`, the safe side.
 _check_files_may_verify :: (fn(files : &ArrayList(String)) -> Result(bool, AnyError))({
-  lex_exn := Exception(
-    throw : (
-      err -> {
-        unwind(.Ok(true));
-      }
-    )
-  );
   (fi : usize) = usize(0);
   while(fi < files.len(), {
     src := String.from_bytes(try(read_file_sync(files(fi).clone())));
-    tokens := tokenize(&src, &files(fi), lex_exn);
+    tokens := match(
+      tokenize(&src, &files(fi)),
+      .Ok(v) => v,
+      .Err(err) => {
+        return(.Ok(true));
+      }
+    );
     (code : ArrayList(Token)) = ArrayList(Token).new();
     (ti : usize) = usize(0);
     while(ti < tokens.len(), {
@@ -4934,7 +4871,6 @@ run_compile :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
@@ -5725,7 +5661,7 @@ run_compile :: (
       )
     );
     src := String.from_bytes(src_bytes);
-    exprs := parse(&src, input_path.clone(), exn);
+    exprs := try(parse(&src, input_path.clone()));
     profile_record_phase(String.from("read+parse entry"), prof_parse_t0.elapsed().as_nanos());
     // Demand-driven module loading. The entry module's eval context reuses the
     // shared ExprInfoTable (created above, also used by the prelude load and every
@@ -6569,12 +6505,11 @@ _collect_test_files :: (
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
 _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   src := String.from_bytes(try(io.await(read(Path.new(path.clone()), io))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(.Ok(false));
   });
-  prog := parse(&src, path, exn);
+  prog := try(parse(&src, path));
   (found : bool) = false;
   (pi : usize) = usize(0);
   while((pi < prog.len()) && !found, {
@@ -7196,7 +7131,6 @@ run_test :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   // The positional path defaults to "." — a bare `yo test` runs the current
   // directory.
   (target_path : String) = String.from(".");
@@ -7855,8 +7789,8 @@ run_test :: (
     // parsed again, so it must keep what the desugar strips and records by
     // token (decision 47's `mut(name)` and `thread_local(name)`,
     // `desugar_if_calls`); the batch's own parse desugars it.
-    batch_parser := Parser.new(&src, &file, exn);
-    prog := batch_parser.get_program(exn);
+    batch_parser := try(Parser.new(&src, &file));
+    prog := try(batch_parser.get_program());
     tests := ArrayList(TestDecl).new();
     non_test := ArrayList(String).new();
     // The `__yo_` names the parser minted into the AST printed below, which
@@ -10056,7 +9990,7 @@ run_version_cmd :: (
 // (plans/reference/VERSION_MANAGEMENT.md, "Update notice and yo upgrade")
 // ---------------------------------------------------------------------------
 /// The recorded answer in `<cache>/latest.json`, or `.None` when there is
-/// none or it is damaged. Never throws.
+/// none or it is damaged. Never fails.
 _read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
   path := update_check_cache_path();
   present := io.await(exists(Path.new(&path), io));
@@ -11006,17 +10940,6 @@ Options:
                             with b an Io becomes b.await(f) / b.spawn(f).
                             Sites are found by the evaluator; one it cannot
                             place is reported, and the run exits non-zero
-  --errors-as-values        Convert the handler-style functions in the
-                            paths to Result-returning ones: an Exception
-                            parameter or an IoExn future row goes, the
-                            result becomes Result(T, AnyError), a throw
-                            returns .Err, a call passes on with try(...),
-                            and a local catch handler becomes a match at
-                            its call. Calls are resolved by the evaluator.
-                            Reports, and exits non-zero on, each site it
-                            leaves to a hand edit
-  --callers <path>          With --errors-as-values: also adapt the calls of
-                            the converted functions here (repeatable)
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -11026,8 +10949,7 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row
-  $ yo fix std/fs --errors-as-values --callers src`,
+  $ yo fix . --future-io-row`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -11048,14 +10970,6 @@ Examples:
                             a.spawn(f, b) 改为 b.await(f) / b.spawn(f)。
                             位置由求值器找出；无法定位的位置会逐一报告，
                             并以非零状态退出
-  --errors-as-values        把路径中处理器风格的函数改写为返回 Result 的
-                            函数：去掉 Exception 参数或 IoExn future 行，
-                            结果变为 Result(T, AnyError)，throw 改为返回
-                            .Err，调用用 try(...) 向上传递，本地捕获处理器
-                            改为调用处的 match。调用由求值器解析。需要手工
-                            修改的位置会逐一报告，并以非零状态退出
-  --callers <path>          与 --errors-as-values 一起使用：同时改写此处对
-                            已转换函数的调用（可重复）
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -11064,8 +10978,7 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row
-  $ yo fix std/fs --errors-as-values --callers src`
+  $ yo fix . --future-io-row`
       )
     ),
     "check" => Option(String).Some(

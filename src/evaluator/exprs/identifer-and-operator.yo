@@ -36,7 +36,7 @@
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
 { suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
 { mark_fn_unemittable } :: import("../../function-value.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name } :: import("../../utils.yo");
 { use_of_moved_value_error, moved_value_type, check_capture_freeze_access, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
@@ -51,9 +51,8 @@ evaluate_identifier_and_operator :: (
     expr : &AstExpr,
     env : &Environment,
     ctx : &mut EvalContext,
-    throw_error_on_undefined : bool,
-    exn : Exception
-  ) -> AstExpr
+    throw_error_on_undefined : bool
+  ) -> Result(AstExpr, AnyError)
 )({
   token := ast_expr_token(expr);
   // The receiver of an enclosing `.` place chain reports no access of its
@@ -87,7 +86,7 @@ evaluate_identifier_and_operator :: (
         info := new_expr_info(env, t_type());
         info.set_value(Option(EvalValue).Some(ev));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       });
     },
     .None => ()
@@ -114,7 +113,7 @@ evaluate_identifier_and_operator :: (
     info := new_expr_info(env, t_type());
     info.set_value(Option(EvalValue).Some(ev));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------
   // SelfTrait — refers to the trait type currently being defined
@@ -126,7 +125,7 @@ evaluate_identifier_and_operator :: (
     info := new_expr_info(env, t_type());
     info.set_value(Option(EvalValue).Some(ev));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------
   // SelfModule — refers to the module type currently being defined
@@ -138,7 +137,7 @@ evaluate_identifier_and_operator :: (
     info := new_expr_info(env, t_type());
     info.set_value(Option(EvalValue).Some(ev));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------
   // Variable lookup
@@ -153,8 +152,8 @@ evaluate_identifier_and_operator :: (
   // E0408, before a miss forces a pending module-level definition: in a `fn`
   // definition's body, a name of the enclosing function's run-time scope is
   // neither a miss nor its module-level namesake.
-  if(raise_fn_definition_capture(&identifier_string, &found_variable, found_frame_idx_out.get(usize(0)), &token, env, ctx, exn), {
-    return(Rc.clone(expr.*));
+  if(try(raise_fn_definition_capture(&identifier_string, &found_variable, found_frame_idx_out.get(usize(0)), &token, env, ctx)), {
+    return(.Ok(Rc.clone(expr.*)));
   });
   variable := match(
     found_variable,
@@ -168,17 +167,18 @@ evaluate_identifier_and_operator :: (
       // another function of the same module) stays ordinary
       // (issues/fixed/ghost-binding-escape-gate-is-a-process-global-name-set.md).
       if(v.*.is_ghost_binding() && !in_ghost_context(ctx), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &token,
-                `ghost value escapes specification context: '${identifier_string}' is a ghost binding, readable only from contract clauses, ghost(...) code and 'logic' and 'lemma' bodies`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &token,
+                  `ghost value escapes specification context: '${identifier_string}' is a ghost binding, readable only from contract clauses, ghost(...) code and 'logic' and 'lemma' bodies`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       v
     },
@@ -196,8 +196,7 @@ evaluate_identifier_and_operator :: (
         pending_var
       },
       .Error({ msg : pending_msg }) => {
-        exn.throw(dyn(Box.new(pending_msg)));
-        return(Rc.clone(expr.*));
+        return(.Err(dyn(Box.new(pending_msg))))
       },
       .NotPending => {
         // Unresolved OPERATOR names keep the soft fallback.
@@ -205,7 +204,7 @@ evaluate_identifier_and_operator :: (
           fallback_info := new_expr_info(env, t_unit());
           fallback_info.set_value(Option(EvalValue).Some(create_unknown_val(t_unit())));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &fallback_info);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
         // Phase V3: a `requires(...)`/`ensures(...)` predicate references
         // the signature's parameters and the return label — names with NO
@@ -217,7 +216,7 @@ evaluate_identifier_and_operator :: (
           pred_info := new_expr_info(env, t_unit());
           pred_info.set_value(Option(EvalValue).Some(create_unknown_val(t_unit())));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &pred_info);
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
         // Ordinary identifiers throw.
         if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
@@ -330,54 +329,57 @@ evaluate_identifier_and_operator :: (
           not_found_repair = Option(String).None;
           import_repair = Option(String).None;
         });
-        exn.throw(
-          dyn(
-            Box.new(
-              with_code(
-                match(
-                  not_found_repair,
-                  .Some(fix_name) => format_error_message_with_repair(
-                    &token,
-                    `Variable "${identifier_string}" not found.`,
-                    &not_found_help,
-                    fix_name.clone(),
-                    match(not_found_repair_label, .Some(l) => l, .None => `rename to "${fix_name}"`)
-                  ),
-                  .None => match(
-                    import_repair,
-                    .Some(line) => format_error_message_with_repair_at(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  match(
+                    not_found_repair,
+                    .Some(fix_name) => format_error_message_with_repair(
                       &token,
                       `Variable "${identifier_string}" not found.`,
                       &not_found_help,
-                      Span(path : token.*.module_path.*.clone(), row : _first_code_row(&token.*.input.*), col : usize(0), len : usize(0)),
-                      `${line}\n`,
-                      `add ${line}`
+                      fix_name.clone(),
+                      match(not_found_repair_label, .Some(l) => l, .None => `rename to "${fix_name}"`)
                     ),
-                    .None => format_error_message_with_help(
-                      &token,
-                      `Variable "${identifier_string}" not found.`,
-                      &not_found_help
+                    .None => match(
+                      import_repair,
+                      .Some(line) => format_error_message_with_repair_at(
+                        &token,
+                        `Variable "${identifier_string}" not found.`,
+                        &not_found_help,
+                        Span(path : token.*.module_path.*.clone(), row : _first_code_row(&token.*.input.*), col : usize(0), len : usize(0)),
+                        `${line}\n`,
+                        `add ${line}`
+                      ),
+                      .None => format_error_message_with_help(
+                        &token,
+                        `Variable "${identifier_string}" not found.`,
+                        &not_found_help
+                      )
                     )
-                  )
-                ),
-                E_VARIABLE_NOT_FOUND
+                  ),
+                  E_VARIABLE_NOT_FOUND
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       }
     )
   );
   // Check initialization (unless it's a function type or type value — mutual recursion)
   if((variable.*.initialized_at_token() == Option(Token).None) && throw_error_on_undefined, {
     if(!(is_function_type(&variable_value_type(&variable)) || is_type_value(variable.*.value().get(usize(0)))), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              &token,
-              String.from("Variable \"") + identifier_string + String.from("\" is not initialized")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &token,
+                String.from("Variable \"") + identifier_string + String.from("\" is not initialized")
+              )
             )
           )
         )
@@ -401,8 +403,8 @@ evaluate_identifier_and_operator :: (
         // Through the flow-violation channel, so a definition-time trial
         // (a closure or `io.async` body) re-raises it instead of swallowing
         // it into an abort stub.
-        raise_flow_violation(use_of_moved_value_error(variable.*.name.clone(), &moved_value_type(&variable), &token, variable_move_note(&variable, &moved_at)), ctx, exn);
-        return(Rc.clone(expr.*));
+        try(raise_flow_violation(use_of_moved_value_error(variable.*.name.clone(), &moved_value_type(&variable), &token, variable_move_note(&variable, &moved_at)), ctx));
+        return(.Ok(Rc.clone(expr.*)));
       });
     },
     .None => ()
@@ -411,7 +413,7 @@ evaluate_identifier_and_operator :: (
   // access (decision 18 rule 2); synthesized drops and dups are not accesses
   // of the source.
   if(!variable.*.is_compile_time_only() && !token.*.module_path.*.starts_with(String.from("auto-generated://")), {
-    check_capture_freeze_access(&variable, ctx.is_lhs_of_assignment, &token, env, ctx, exn);
+    try(check_capture_freeze_access(&variable, ctx.is_lhs_of_assignment, &token, env, ctx));
   });
   // c_include constants (e.g. O_RDONLY from <fcntl.h>) have UnknownValue.
   // NOTE: `is_extern` is not consulted here; skip the runtime-value
@@ -472,13 +474,15 @@ evaluate_identifier_and_operator :: (
     // `&T` parameter, a pattern binding or a capture holds no storage of its
     // own to lend exclusively.
     if(match(self_lend_mode, .Some(m) => m, .None => false) && !variable.*.is_ref(), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message_with_help(
-              &token,
-              `\`&mut ${variable.*.name}\` lends the reference \`${variable.*.name}\` itself exclusively (a \`&mut &T\`), and \`${variable.*.name}\` is not a local reference binding with storage of its own.`,
-              Option(String).Some(`bind it to a local first (\`mut(r) := ${variable.*.name};\` re-binds the reference), or lend the value it refers to with \`&mut ${variable.*.name}.*\``)
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_help(
+                &token,
+                `\`&mut ${variable.*.name}\` lends the reference \`${variable.*.name}\` itself exclusively (a \`&mut &T\`), and \`${variable.*.name}\` is not a local reference binding with storage of its own.`,
+                Option(String).Some(`bind it to a local first (\`mut(r) := ${variable.*.name};\` re-binds the reference), or lend the value it refers to with \`&mut ${variable.*.name}.*\``)
+              )
             )
           )
         )
@@ -502,13 +506,13 @@ evaluate_identifier_and_operator :: (
   // the receiver, reference-slot and re-point positions marked it exempt.
   if(variable_is_reference_binding(&variable) && deref_rule_applies(&token, ctx), {
     if(!reads_reference && !is_self_place && !deref_is_exempt && !is_reference_deref_site(&token), {
-      reject_reference_without_deref(&variable, &token, u8(0), ctx, exn);
+      try(reject_reference_without_deref(&variable, &token, u8(0), ctx));
     });
   });
   // A read of the whole variable: E0911 while a `mut` borrow of a place
   // overlapping it is live (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
   if(!lb_is_receiver && local_borrows_active(), {
-    local_borrow_access(local_borrow_place_of_variable(&variable), LocalBorrowAccess.Read, &token, ctx, exn);
+    try(local_borrow_access(local_borrow_place_of_variable(&variable), LocalBorrowAccess.Read, &token, ctx));
   });
   // Build ExprInfo
   // A self place is the reference as stored: its origin is the binding's
@@ -684,7 +688,7 @@ evaluate_identifier_and_operator :: (
     },
     .None => ()
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// The handle constructor that replaced the deleted prelude builtin `name`
 /// (`rc` → `Rc.new`, `box` → `Box.new`, `arc` → `Arc.new`); `.None` for any
@@ -731,7 +735,7 @@ _first_code_row :: (fn(source : &String) -> usize)({
 /// around it stays valid (and one rejected as a whole is marked where its
 /// trial ends, calls/function-type.yo). True when it raised.
 raise_fn_definition_capture :: (
-  fn(name : &String, found : &Option(Variable), found_idx : Option(usize), token : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> bool
+  fn(name : &String, found : &Option(Variable), found_idx : Option(usize), token : &Token, env : &Environment, ctx : &EvalContext) -> Result(bool, AnyError)
 )(
   match(
     fn_definition_capture(name, found, found_idx, env, ctx),
@@ -744,25 +748,26 @@ raise_fn_definition_capture :: (
         );
       });
       kind := if(outer.*.is_parameter(), "parameter", "local");
-      exn.throw(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message_with_help(
-                token,
-                `A \`fn\` definition cannot capture outer runtime variables: ${name}.`,
-                Option(String).Some(
-                  `"${name}" is a ${kind} of the enclosing function, and a \`fn\` definition is a compile-time item with no environment. Pass it in as a parameter, or write a closure, which captures: \`f := Impl(Fn(...) -> R)(body)\``
-                )
-              ),
-              E_FN_DEFINITION_CAPTURES
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  token,
+                  `A \`fn\` definition cannot capture outer runtime variables: ${name}.`,
+                  Option(String).Some(
+                    `"${name}" is a ${kind} of the enclosing function, and a \`fn\` definition is a compile-time item with no environment. Pass it in as a parameter, or write a closure, which captures: \`f := Impl(Fn(...) -> R)(body)\``
+                  )
+                ),
+                E_FN_DEFINITION_CAPTURES
+              )
             )
           )
         )
-      );
-      true
+      )
     },
-    .None => false
+    .None => .Ok(false)
   )
 );
 export(evaluate_identifier_and_operator, raise_fn_definition_capture);

@@ -35,29 +35,30 @@ pragma(Pragma.AllowUnsafe);
 { generate_some_type_id } :: import("../../types/creators.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 evaluate_impl_constraint :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   if(args.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Impl requires at least one trait argument.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Impl requires at least one trait argument.")
+            )
           )
         )
       )
@@ -97,33 +98,36 @@ evaluate_impl_constraint :: (
           false => Rc.clone(arg)
         );
         // Evaluate the trait expression
-        eval_mod := evaluate_expression_raw(&module_expr, &cur_env, ctx, exn);
+        eval_mod := try(evaluate_expression_raw(&module_expr, &cur_env, ctx));
         mod_info := match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_mod)),
           .Some(info) => info,
           .None => {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_eval_failure(
-                    ast_expr_token(&module_expr),
-                    String.from("Failed to evaluate Impl argument.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_eval_failure(
+                      ast_expr_token(&module_expr),
+                      String.from("Failed to evaluate Impl argument.")
+                    )
                   )
                 )
               )
-            );
-            new_expr_info(&cur_env, Rc.new(TypeValueNode.TypeUni(usize(0))))
+            )
           }
         );
         cur_env = expr_info_adopt_env(&mod_info);
         // Expect a TypeVal containing a trait type
         if(!is_type_value(&mod_info.value()), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&module_expr),
-                  `Impl argument must be a trait type, got: ${ast_expr_to_string(&module_expr)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&module_expr),
+                    `Impl argument must be a trait type, got: ${ast_expr_to_string(&module_expr)}`
+                  )
                 )
               )
             )
@@ -136,12 +140,14 @@ evaluate_impl_constraint :: (
           .None => Rc.new(TypeValueNode.TypeUni(usize(0)))
         );
         if(!is_trait_type(&trait_tv), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&module_expr),
-                  `Impl argument must be a trait type, got: ${ast_expr_to_string(&module_expr)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&module_expr),
+                    `Impl argument must be a trait type, got: ${ast_expr_to_string(&module_expr)}`
+                  )
                 )
               )
             )
@@ -158,12 +164,14 @@ evaluate_impl_constraint :: (
         // issues/fixed/yo-self-io-future-return-type-mismatch.md).
         if(is_concrete_trait_type(&trait_tv), {
           if(concrete_type.is_some(), {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&module_expr),
-                    String.from("Impl can only have one Concrete(T) specifier")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&module_expr),
+                      String.from("Impl can only have one Concrete(T) specifier")
+                    )
                   )
                 )
               )
@@ -210,6 +218,6 @@ evaluate_impl_constraint :: (
   out_info := new_expr_info(&cur_env, Rc.new(TypeValueNode.TypeUni(usize(0))));
   out_info.set_value(Option(EvalValue).Some(type_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_impl_constraint);

@@ -26,7 +26,7 @@ pragma(Pragma.AllowUnsafe);
 { ast_expr_to_string } :: import("../../expr.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { _add_where_clause_constraint, _trait_has_receiver } :: import("../types/function.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
@@ -37,19 +37,20 @@ evaluate_implements :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   // Validate: `<:` with exactly 2 arguments.
   if(!ast_expr_is_fn_call_of(expr, BK_IMPLEMENTS, .Some(usize(2))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("`<:` requires exactly two arguments.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("`<:` requires exactly two arguments.")
+            )
           )
         )
       )
@@ -75,23 +76,24 @@ evaluate_implements :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Evaluate the LHS (the type parameter or concrete type).
-  evaluated_lhs := evaluate_expression_raw(&lhs_expr, &env, ctx, exn);
+  evaluated_lhs := try(evaluate_expression_raw(&lhs_expr, &env, ctx));
   lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
   lhs_info := match(
     lhs_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&lhs_expr),
-              String.from("Expected type for left-hand side of `<:`.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&lhs_expr),
+                String.from("Expected type for left-hand side of `<:`.")
+              )
             )
           )
         )
-      );
-      new_expr_info(&env, t_unit())
+      )
     }
   );
   env_adopt(&env, &lhs_info.env());
@@ -99,30 +101,32 @@ evaluate_implements :: (
   lhs_type_val := match(
     lhs_info.value(),
     .Some(v) => if(is_type_val(&v), v, {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&lhs_expr),
-              String.from("Expected type for left-hand side expression of `<:`.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&lhs_expr),
+                String.from("Expected type for left-hand side expression of `<:`.")
+              )
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      )
     }),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&lhs_expr),
-              String.from("Expected type for left-hand side expression of `<:`.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&lhs_expr),
+                String.from("Expected type for left-hand side expression of `<:`.")
+              )
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      )
     }
   );
   lhs_ty := match(
@@ -132,12 +136,14 @@ evaluate_implements :: (
   );
   // In a where clause, the LHS must be a SomeType (type parameter).
   if(ctx.is_inside_where_clause && !is_some_type(&lhs_ty), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&lhs_expr),
-            `In a where clause, the left-hand side of <: must be a type parameter (SomeType), got: ${type_to_string(&lhs_ty)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&lhs_expr),
+              `In a where clause, the left-hand side of <: must be a type parameter (SomeType), got: ${type_to_string(&lhs_ty)}`
+            )
           )
         )
       )
@@ -212,81 +218,87 @@ evaluate_implements :: (
       .None => make_err_expr()
     );
     is_neg := match(is_neg_arr.get(ti), .Some(b) => b, .None => false);
-    evaluated_te := evaluate_expression_raw(&te, &env, ctx, exn);
+    evaluated_te := try(evaluate_expression_raw(&te, &env, ctx));
     te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
     te_info := match(
       te_info_opt,
       .Some(i) => Rc.clone(i),
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&te),
-                String.from("Expected trait type for right-hand side of `<:`.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&te),
+                  String.from("Expected trait type for right-hand side of `<:`.")
+                )
               )
             )
           )
-        );
-        new_expr_info(&env, t_unit())
+        )
       }
     );
     env_adopt(&env, &te_info.env());
-    throw_if_bound_rhs_is_not_a_trait(&te, &te_info.value(), &te_info.ty(), &ast_expr_to_string(&lhs_expr), exn);
+    try(throw_if_bound_rhs_is_not_a_trait(&te, &te_info.value(), &te_info.ty(), &ast_expr_to_string(&lhs_expr)));
     // RHS must be a TypeValue that is a TraitType.
     trait_ty_val := match(
       te_info.value(),
       .Some(v) => match(
         v,
         Rc(.TypeVal(b)) => if(is_trait_type(&b), Rc.clone(b), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&te),
-                  String.from("Expected trait type for right-hand side of `<:`.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&te),
+                    String.from("Expected trait type for right-hand side of `<:`.")
+                  )
                 )
-              )
-            )
-          );
-          t_unit()
-        }),
-        _ => {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&te),
-                  String.from("Expected trait type for right-hand side of `<:`.")
-                )
-              )
-            )
-          );
-          t_unit()
-        }
-      ),
-      .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&te),
-                String.from("Expected trait type for right-hand side of `<:`.")
               )
             )
           )
-        );
-        t_unit()
+        }),
+        _ => {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&te),
+                    String.from("Expected trait type for right-hand side of `<:`.")
+                  )
+                )
+              )
+            )
+          )
+        }
+      ),
+      .None => {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&te),
+                  String.from("Expected trait type for right-hand side of `<:`.")
+                )
+              )
+            )
+          )
+        )
       }
     );
     // Negated constraints only allowed in where clauses.
     if(is_neg && !ctx.is_inside_where_clause, {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&te),
-              String.from("Negated trait constraints !(Trait) are only allowed in where clauses.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&te),
+                String.from("Negated trait constraints !(Trait) are only allowed in where clauses.")
+              )
             )
           )
         )
@@ -294,12 +306,14 @@ evaluate_implements :: (
     });
     // The trait must not already have a receiver type assigned.
     if(_trait_has_receiver(&trait_ty_val), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&te),
-              String.from("Expected trait type already has a receiver type assigned.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&te),
+                String.from("Expected trait type already has a receiver type assigned.")
+              )
             )
           )
         )
@@ -326,16 +340,18 @@ evaluate_implements :: (
     out_info := new_expr_info(&env, lhs_ty.clone());
     out_info.set_value(.Some(lhs_type_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    Rc.clone(expr.*)
+    .Ok(Rc.clone(expr.*))
   }, {
     // Non-where-clause: only single trait allowed.
     if(trait_type_vals.len() > usize(1), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&rhs_expr),
-              String.from("Multiple trait constraints (tuple form) are only allowed in where clauses.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&rhs_expr),
+                String.from("Multiple trait constraints (tuple form) are only allowed in where clauses.")
+              )
             )
           )
         )
@@ -345,23 +361,24 @@ evaluate_implements :: (
       trait_type_vals.get_cloned(usize(0)),
       .Some(t) => t,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                String.from("No trait found in `<:` expression.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  String.from("No trait found in `<:` expression.")
+                )
               )
             )
           )
-        );
-        t_unit()
+        )
       }
     );
     // A trait on the left is a supertrait spelled as a bound: a trait does
     // not implement a trait (VERDICTS-85 §6).
     if(is_bare_trait_type(&lhs_ty), {
-      exn.throw(dyn(Box.new(non_trait_bound_error(ast_expr_token(&lhs_expr), &ast_expr_to_string(&lhs_expr), &trait_ty, true))));
+      return(.Err(dyn(Box.new(non_trait_bound_error(ast_expr_token(&lhs_expr), &ast_expr_to_string(&lhs_expr), &trait_ty, true)))));
     });
     // Verify LHS implements the trait (skip for SomeType — checked at instantiation).
     if(!is_some_type(&lhs_ty), {
@@ -375,18 +392,20 @@ evaluate_implements :: (
             lhs_implements = type_implements_trait_bool(&lhs_ty, &trait_ty, &env);
           },
           .Error({ msg : st_force_msg }) => {
-            exn.throw(dyn(Box.new(st_force_msg)));
+            return(.Err(dyn(Box.new(st_force_msg))));
           },
           .NoneForced => ()
         );
       });
       if(!lhs_implements, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `Type "${type_to_string(&lhs_ty)}" does not implement trait "${type_to_string(&trait_ty)}".`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Type "${type_to_string(&lhs_ty)}" does not implement trait "${type_to_string(&trait_ty)}".`
+                )
               )
             )
           )
@@ -412,7 +431,7 @@ evaluate_implements :: (
     out_info := new_expr_info(&env, &trait_with_receiver_clone);
     out_info.set_value(.Some(trait_type_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    Rc.clone(expr.*)
+    .Ok(Rc.clone(expr.*))
   })
 });
 export(evaluate_implements);

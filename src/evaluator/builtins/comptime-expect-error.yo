@@ -2,7 +2,7 @@
 //!
 //! Evaluates `comptime_expect_error(expr)` — expects the argument to produce a
 //! compile-time error.  If the argument evaluates without error, this builtin
-//! throws "Expected compile error, but the expression was evaluated successfully".
+//! fails with "Expected compile error, but the expression was evaluated successfully".
 //!
 //! Phase 3 note: The inner exception handler (given/unwind pattern) is temporarily
 //! disabled because the Yo codegen cannot pass `given` bindings via `exn_x` —
@@ -12,13 +12,12 @@
 //! Restoring full semantics requires a codegen fix for closure capture of outer params.
 { String } :: import("std/string");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 {
   AstExpr,
   ast_expr_token,
   ast_expr_to_string,
-  ast_expr_id,
-  make_err_expr
+  ast_expr_id
 } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -39,32 +38,24 @@
 { t_unit } :: import("../../types/creators.yo");
 { set_propagate_def_time_errors, propagate_def_time_errors, set_cee_observed_error, clear_cee_observed_error, cee_observed_error, record_cee_error_message, cee_observed_messages } :: import("../../types/flowability.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-/// Evaluate `arg_expr` and report whether it THREW a compile error. Uses
-/// `evaluate_expression_raw` (which propagates via `exn`) under a LOCAL
-/// `Exception` whose `throw` unwinds this helper with `true`. If the eval
-/// completes without throwing, control reaches the final `false`. This is the
-/// `try_populate_expr_info_table` (main.yo) pattern — a local unwinding exn that
-/// does NOT capture outer params, so it sidesteps the codegen limitation that
-/// disabled the original inline handler. It restores the error-DETECTION
-/// `comptime_expect_error` needs (there is no try/catch + continue in one
-/// frame, hence the bool-returning helper).
+/// Evaluate `arg_expr` and report whether it FAILED with a compile error:
+/// `evaluate_expression_raw` returns the error, and this helper returns `true`
+/// for it. If the eval succeeds, control reaches the final `false`.
 _comptime_expect_error_arg_threw :: (
   fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool
 )({
-  local_exn := Exception(
-    throw : (
-      _err -> {
-        // The text too, for the expected-text check (a module fn call is fine
-        // in a capture-free handler; see flowability.yo).
-        record_cee_error_message(error_message_text(&_err));
-        unwind(true);
-      }
-    )
-  );
   clear_cee_observed_error();
-  _r := evaluate_expression_raw(arg_expr, env, ctx, local_exn);
-  // The non-raw wrapper swallows throws raised beneath it (it has no outer
-  // exn); in propagate mode it records them on the observation channel —
+  _r := match(
+    evaluate_expression_raw(arg_expr, env, ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      // The text too, for the expected-text check.
+      record_cee_error_message(error_message_text(&_err));
+      return(true);
+    }
+  );
+  // The non-raw wrapper swallows errors raised beneath it (it returns no
+  // error); in propagate mode it records them on the observation channel —
   // count that as an observed compile error (see flowability.yo). The caller
   // reads the recorded messages, then clears the channel.
   cee_observed_error()
@@ -73,9 +64,8 @@ evaluate_comptime_expect_error :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_expr := match(
     expr,
@@ -83,11 +73,11 @@ evaluate_comptime_expect_error :: (
       fargs.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate the argument (a CLONE, so a partial/aborted eval doesn't pollute
@@ -99,7 +89,7 @@ evaluate_comptime_expect_error :: (
   // inside a function BODY, which `_trial_eval_fn_body` normally swallows at
   // definition time (the def-eval wall). Without this, those errors never reach
   // the catch below and `comptime_expect_error` wrongly reports success. The flag
-  // is cleared unconditionally on return (the helper's local-unwinding exn returns
+  // is cleared unconditionally on return (the helper's catch returns
   // control here), so no other def-time eval is affected.
   // Snapshot the mutable evaluation state the EXPECTED throw will strand.
   // The single mutable
@@ -390,13 +380,13 @@ evaluate_comptime_expect_error :: (
       expr,
       Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.clone(),
       _ => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     match(
       args.get_cloned(usize(1)),
       .Some(want_expr) => {
-        want_eval := evaluate_expression_raw(&want_expr, env, ctx, exn);
+        want_eval := try(evaluate_expression_raw(&want_expr, env, ctx));
         want_text := match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&want_eval)),
           .Some(wi) => match(wi.value(), .Some(wv) => match(Rc.clone(wv), Rc(.StrLit(raw)) => str_lit_unquote_bytes(&raw), _ => value_to_string(&wv)), .None => String.new()),
@@ -412,12 +402,14 @@ evaluate_comptime_expect_error :: (
         });
         if(!matched, {
           got := match(observed_msgs.get_cloned(usize(0)), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `comptime_expect_error: the expression raised an error, but not the expected one.\n- Expected text: ${want_text}\n- Raised: ${got}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `comptime_expect_error: the expression raised an error, but not the expected one.\n- Expected text: ${want_text}\n- Raised: ${got}`
+                  )
                 )
               )
             )
@@ -429,7 +421,7 @@ evaluate_comptime_expect_error :: (
     out_unit := new_expr_info(env, t_unit());
     out_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_unit);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // No error was thrown — evaluate optional message argument for a better diagnostic.
   match(
@@ -439,7 +431,7 @@ evaluate_comptime_expect_error :: (
       _ => Option(AstExpr).None
     ),
     .Some(msg_expr) => {
-      eval_msg := evaluate_expression_raw(&msg_expr, env, ctx, exn);
+      eval_msg := try(evaluate_expression_raw(&msg_expr, env, ctx));
       msg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_msg));
       match(
         msg_info_opt,
@@ -448,7 +440,7 @@ evaluate_comptime_expect_error :: (
             msg_info.value(),
             .Some(v) => {
               err_msg := match(Rc.clone(v), Rc(.StrLit(raw)) => raw.clone(), _ => value_to_string(&v));
-              exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg))));
+              return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg)))));
             },
             .None => ()
           );
@@ -458,17 +450,18 @@ evaluate_comptime_expect_error :: (
     },
     .None => ()
   );
-  exn.throw(
-    dyn(
-      Box.new(
-        format_error_message(
-          ast_expr_token(expr),
-          String.from("Expected compile error, but the expression was evaluated successfully:\n") +
-            ast_expr_to_string(&arg_expr)
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(expr),
+            String.from("Expected compile error, but the expression was evaluated successfully:\n") +
+              ast_expr_to_string(&arg_expr)
+          )
         )
       )
     )
-  );
-  make_err_expr()
+  )
 });
 export(evaluate_comptime_expect_error);

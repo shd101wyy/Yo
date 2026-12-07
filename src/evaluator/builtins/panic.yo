@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
 { is_comptime_string_type, is_str_type, is_u8_type } :: import("../../types/guards.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { panic, assert } :: import("std/assert");
 /// A `StrLit`'s raw text keeps its source delimiters; strip one matching
@@ -45,9 +45,8 @@ evaluate_panic :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // panic() is only valid inside a function body or test block.
   fn_ctx_opt := ctx.is_evaluating_function_body_or_async_block.clone();
@@ -55,27 +54,30 @@ evaluate_panic :: (
     fn_ctx_opt,
     .Some(c) => c.clone(),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("__yo_panic() can only be called inside a function body or test block")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("__yo_panic() can only be called inside a function body or test block")
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     }
   );
   // During CTFE capability analysis, panic disqualifies the function.
   if(ctx.is_analyzing_ctfe_capability, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Cannot use \"__yo_panic\" during compile-time function evaluation analysis. Functions containing \"__yo_panic\" cannot be evaluated at compile time.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Cannot use \"__yo_panic\" during compile-time function evaluation analysis. Functions containing \"__yo_panic\" cannot be evaluated at compile time.")
+            )
           )
         )
       )
@@ -110,20 +112,22 @@ evaluate_panic :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    evaluated := evaluate_expression_raw(&msg_expr, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&msg_expr, &cur_env, ctx));
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
     match(
       info_opt,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_eval_failure(
-                ast_expr_token(&msg_expr),
-                String.from("Failed to evaluate panic message")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_eval_failure(
+                  ast_expr_token(&msg_expr),
+                  String.from("Failed to evaluate panic message")
+                )
               )
             )
           )
@@ -168,12 +172,14 @@ evaluate_panic :: (
           _ => false
         );
         if(!is_str && !is_comptime_str && !is_ptr_to_u8, {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&msg_expr),
-                  String.from("__yo_panic message must be comptime_str, str, or *(u8)")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&msg_expr),
+                    String.from("__yo_panic message must be comptime_str, str, or *(u8)")
+                  )
                 )
               )
             )
@@ -195,8 +201,8 @@ evaluate_panic :: (
   // inside a runtime body's def-time evaluation runs with it false even on
   // its taken path.
   if(fn_ctx.ctfe_live && (ctx.ctfe_untaken_arm_depth == fn_ctx.ctfe_arm_depth), {
-    // Bound before the throw: a match inside the throw argument drops the
-    // matched local again on the unwind path
+    // Bound before the error is built (it used to be the throw's argument):
+    // a match inside that argument dropped the matched local again on the unwind path
     // (issues/fixed/2026-11-03-a-local-moved-by-a-match-inside-a-throw-argument-is-dropped-again-on-unwind.md;
     // kept until SEED_VERSION carries the template-token fix).
     panic_text := match(
@@ -204,11 +210,11 @@ evaluate_panic :: (
       .Some(m) => `compile-time panic: ${m}`,
       .None => String.from("compile-time panic")
     );
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), &panic_text))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &panic_text)))));
   });
   info := new_expr_info(&cur_env, &return_ty);
   // panic never returns a value — leave info.value as .None
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_panic);

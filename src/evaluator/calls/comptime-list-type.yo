@@ -8,7 +8,7 @@
 pragma(Pragma.AllowUnsafe);
 import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { AstExpr, ast_expr_token, ast_expr_id, make_err_expr } :: import("../../expr.yo");
 {
   new_expr_info,
@@ -31,9 +31,8 @@ try_to_implement_comptime_list_by_comptime_list_type :: (
     comptime_list_type : &TypeValue,
     arg_exprs : &ArrayList(AstExpr),
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Extract child type from ComptimeListT(child).
   expected_element_type := match(
@@ -57,37 +56,40 @@ try_to_implement_comptime_list_by_comptime_list_type :: (
     evaluated_arg_gout := ArrayList(AstExpr).new();
     evaluated_arg_gerr := evaluate_expression_guarded(&arg_expr, &env, ctx, &mut evaluated_arg_gout);
     ctx.expected_type = saved_expected;
-    match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => exn.throw(evaluated_arg_ge), .None => ());
+    match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => return(.Err(evaluated_arg_ge)), .None => ());
     evaluated_arg := match(evaluated_arg_gout.get_cloned(usize(0)), .Some(evaluated_arg_g) => evaluated_arg_g, .None => make_err_expr());
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
     info := match(
       info_opt,
       .Some(it) => Rc.clone(it),
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_eval_failure(
-                ast_expr_token(&arg_expr),
-                `Failed to evaluate ComptimeList element at index ${i.to_string()}.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_eval_failure(
+                  ast_expr_token(&arg_expr),
+                  `Failed to evaluate ComptimeList element at index ${i.to_string()}.`
+                )
               )
             )
           )
-        );
-        new_expr_info(&env, Rc.new(TypeValueNode.Unit))
+        )
       }
     );
-    transfer_value_into(&evaluated_arg, ctx, exn, "element");
+    try(transfer_value_into(&evaluated_arg, ctx, "element"));
     env_adopt(&env, &info.env());
     if(!are_types_compatible(&info.ty(), &expected_element_type), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              `ComptimeList element at index ${i.to_string()} has incompatible type:
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                `ComptimeList element at index ${i.to_string()} has incompatible type:
 - Expected: ${type_to_string(&expected_element_type)}
 - Given   : ${type_to_string(&info.ty())}`
+              )
             )
           )
         )
@@ -100,17 +102,18 @@ try_to_implement_comptime_list_by_comptime_list_type :: (
         ();
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg_expr),
-                `Expected compile-time known value for ComptimeList element at index ${i.to_string()}, got ${type_to_string(&info.ty())}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg_expr),
+                  `Expected compile-time known value for ComptimeList element at index ${i.to_string()}, got ${type_to_string(&info.ty())}`
+                )
               )
             )
           )
-        );
-        ();
+        )
       }
     );
     i = (i + usize(1));
@@ -120,6 +123,6 @@ try_to_implement_comptime_list_by_comptime_list_type :: (
   out_info := new_expr_info(&env, comptime_list_type);
   out_info.set_value(Option(EvalValue).Some(list_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(try_to_implement_comptime_list_by_comptime_list_type);

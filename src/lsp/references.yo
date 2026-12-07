@@ -24,7 +24,6 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ Exception } :: import("std/error");
 { Token, TokenKind } :: import("../token.yo");
 { tokenize } :: import("../lexer.yo");
 { AstExpr, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_token, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, syntactic_decl_at } :: import("../expr.yo");
@@ -262,12 +261,8 @@ handle_references :: (
   ) -> JsonValue
 )({
   empty := ArrayList(JsonValue).new();
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(JsonValue.Array(items : ArrayList(JsonValue).new()))
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(JsonValue.Array(items : ArrayList(JsonValue).new())));
   target := match(
     _find_token_at(&tokens, line, character),
     .Some(t) => t,
@@ -320,12 +315,7 @@ handle_document_highlight :: (
     character : usize
   ) -> JsonValue
 )({
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(JsonValue.Array(items : ArrayList(JsonValue).new()))
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(JsonValue.Array(items : ArrayList(JsonValue).new())));
   target := match(
     _find_token_at(&tokens, line, character),
     .Some(t) => t,

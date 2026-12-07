@@ -34,330 +34,335 @@ only_expr :: (fn(prog : &ArrayList(AstExpr)) -> AstExpr)({
 });
 // ─── Atoms ───────────────────────────────────────────────────────────────────
 test("Parse single identifier", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`hello`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`hello`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_atom(&e), "expected Atom");
   assert_str_eq(ast_expr_to_string(&e), `hello`, "identifier value");
 });
 test("Parse integer literal", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`42`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`42`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_atom(&e), "expected Atom");
   assert_str_eq(ast_expr_to_string(&e), `42`, "integer value");
 });
 test("Parse float literal", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`3.14`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`3.14`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_atom(&e), "expected Atom");
   assert_str_eq(ast_expr_to_string(&e), `3.14`, "float value");
 });
 test("Parse bool literal true", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`true`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`true`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_atom(&e), "expected Atom");
   assert_str_eq(ast_expr_to_string(&e), `true`, "bool value");
 });
 test("Parse string literal", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
-  );
   // "hello" in Yo source — lexed as StringLit with the surrounding quotes in the value
-  prog := parse(String.from("\"hello\""), `test.yo`, exn);
+  prog := match(
+    parse(String.from("\"hello\""), `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   e := only_expr(&prog);
   assert(ast_expr_is_atom(&e), "expected Atom");
   assert_str_eq(ast_expr_to_string(&e), String.from("\"hello\""), "string literal value includes quotes");
 });
 test("Parse operator atom", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`+`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`+`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_atom(&e), "expected Atom");
   assert_str_eq(ast_expr_to_string(&e), `+`, "operator value");
 });
 // ─── Unit and parenthesized expressions ──────────────────────────────────────
 test("Parse unit value ()", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`()`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`()`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall (unit is FnCall('tuple',[]))");
   assert_str_eq(ast_expr_to_string(&e), `()`, "unit value");
 });
 test("Parse parenthesized expression (x)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`(x)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`(x)`, `test.yo`, exn);
   e := only_expr(&prog);
   // single expr in parens → the inner expr, not a wrapper
   assert_str_eq(ast_expr_to_string(&e), `x`, "parenthesized expr unwrapped");
 });
 test("Parse parenthesized infix (a + b)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`(a + b)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`(a + b)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `a + b`, "infix operator");
 });
 test("Parse top-level infix a + b", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`a + b`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`a + b`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `a + b`, "infix operator without parens");
 });
 // ─── Function calls ───────────────────────────────────────────────────────────
 test("Parse no-arg function call f()", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`f()`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`f()`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `f()`, "no-arg call");
 });
 test("Parse function call f(a, b)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`f(a, b)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`f(a, b)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `f(a, b)`, "function call args");
 });
 test("Reject whitespace-separated call f a, b", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
+  match(
+    parse(`f a, b`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
-  parse(`f a, b`, `test.yo`, exn);
   assert(false, "expected whitespace-separated call parse error");
 });
 test("Parse nested function call f(g(x))", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`f(g(x))`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`f(g(x))`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `f(g(x))`, "nested calls");
 });
 // ─── Member access and method calls ──────────────────────────────────────────
 test("Parse member access obj.field", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`obj.field`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`obj.field`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `(obj.field)`, "member access");
 });
 test("Parse method call obj.method(x)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`obj.method(x)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`obj.method(x)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `(obj.method)(x)`, "method call");
 });
 test("Parse chained member access a.b.c", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`a.b.c`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`a.b.c`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `((a.b).c)`, "chained member access");
 });
 // ─── Curly bracket expressions ────────────────────────────────────────────────
 test("Parse begin block { x; y; }", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`{ x; y; }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`{ x; y; }`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `begin(x, y, ())`, "begin block with trailing unit");
 });
 test("Parse begin block { x; y } no trailing semicolon", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`{ x; y }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`{ x; y }`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `begin(x, y)`, "begin block without trailing unit");
 });
 test("Parse single-statement block { x; }", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`{ x; }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`{ x; }`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `begin(x, ())`, "single-stmt block");
 });
 test("Parse the record value .{ x: 1, y: 2 }", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`.{ x: 1, y: 2 }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`.{ x: 1, y: 2 }`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `_(x : 1, y : 2)`, "anon struct with field assignments");
 });
 test("Parse the shorthand record value .{ x, y }", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`.{ x, y }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`.{ x, y }`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `_(x : x, y : y)`, "anon struct shorthand form");
 });
 test("Parse the single-field record .{ x } and the block { x }", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`.{ x }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`.{ x }`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `_(x : x)`, "single-field record shorthand form");
-  blk := parse(`{ x }`, `test.yo`, exn);
+  blk := match(
+    parse(`{ x }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   assert_str_eq(ast_expr_to_string(&only_expr(&blk)), `begin(x)`, "a bare { x } in expression position is the block yielding x");
-  call_blk := parse(`{ f(x) }`, `test.yo`, exn);
+  call_blk := match(
+    parse(`{ f(x) }`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   assert_str_eq(ast_expr_to_string(&only_expr(&call_blk)), `begin(f(x))`, "{ f(x) } is the block yielding f(x)");
-  empty := parse(`{}`, `test.yo`, exn);
+  empty := match(
+    parse(`{}`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   assert_str_eq(ast_expr_to_string(&only_expr(&empty)), `begin(())`, "{} is the empty block, unit");
-  empty_rec := parse(`.{}`, `test.yo`, exn);
+  empty_rec := match(
+    parse(`.{}`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   assert_str_eq(ast_expr_to_string(&only_expr(&empty_rec)), `_()`, ".{} is the empty record");
 });
 // Brace groups Generation B (plans/reference/BRACE_BLOCKS.md): a bare
@@ -405,15 +410,14 @@ test("Brace groups: a bare record-shaped brace in expression position is E0007",
 });
 // ─── Closure capture lists (plans/reference/VALUES_AND_OWNERSHIP.md decision 35) ─────────
 test("Parse a capture list: `{ x, &y, z : &mut w }(m) => body`", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`{ x, &y, z : &mut w }(m) => m`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`{ x, &y, z : &mut w }(m) => m`, `test.yo`, exn);
   e := only_expr(&prog);
   // The renderer's canonical form: the record callee is NOT parenthesized
   // (an arrow callee never is — `f(g(m)) => m` renders the same way), and a
@@ -422,120 +426,119 @@ test("Parse a capture list: `{ x, &y, z : &mut w }(m) => body`", {
   assert_str_eq(ast_expr_to_string(&e), `_(x : x, __yo_imm(y), __yo_mut(z) : &mut(w))(m) => m`, "the record literal is the arrow's callee; the borrow entries read as the internal mode form");
 });
 test("Parse a record pattern arm `{ x, y } => body` next to a capture-list closure", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`match(p, { x, y } => x)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`match(p, { x, y } => x)`, `test.yo`, exn);
   e := only_expr(&prog);
   // Match arms render without wrapping parens (`match(p, y(x) => x)` does
   // too); the record keeps the `_(…)` shape the shorthand-struct test above
   // establishes.
   assert_str_eq(ast_expr_to_string(&e), `match(p, _(x : x, y : y) => x)`, "a record pattern arm keeps the record shape");
-  prog2 := parse(`match(p, { x }(y) => y)`, `test.yo`, exn);
+  prog2 := match(
+    parse(`match(p, { x }(y) => y)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   e2 := only_expr(&prog2);
   assert_str_eq(ast_expr_to_string(&e2), `match(p, _(x : x)(y) => y)`, "the capture-list shape parses; the evaluator rejects it as an arm pattern");
 });
 // ─── Array and bracket expressions ───────────────────────────────────────────
 test("Parse array value [1, 2, 3]", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`[1, 2, 3]`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`[1, 2, 3]`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `array(1, 2, 3)`, "array value");
 });
 test("Parse slice type [T] as Slice(T)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
-  );
   // `[T]` is the unsized slice type, the builtin `Slice(T)`
   // (plans/reference/VALUES_AND_OWNERSHIP.md decision 49), as `[T; N]` is `Array(T, N)`.
-  prog := parse(`[T]`, `test.yo`, exn);
+  prog := match(
+    parse(`[T]`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `Slice(T)`, "slice type");
 });
 test("Reject [T;], which names no length", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
+  match(
+    parse(`[T;]`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
-  parse(`[T;]`, `test.yo`, exn);
   assert(false, "expected [T;] to be a parse error");
 });
 test("Parse Array type [T; N]", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`[T; N]`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`[T; N]`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `Array(T, N)`, "array type");
 });
 // ─── Tuple forms ─────────────────────────────────────────────────────────────
 test("Parse tuple value (a, b)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
-  );
   // comma-separated → tuple value → FnCall("tuple", [a, b])
-  prog := parse(`(a, b)`, `test.yo`, exn);
+  prog := match(
+    parse(`(a, b)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `(a, b)`, "tuple value");
 });
 test("Parse Tuple type (a; b)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
-  );
   // semicolon-separated → Tuple type → FnCall("Tuple", [a, b])
-  prog := parse(`(a; b)`, `test.yo`, exn);
+  prog := match(
+    parse(`(a; b)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `Tuple(a, b)`, "Tuple type");
 });
 // ─── Multiple top-level expressions ──────────────────────────────────────────
 test("Parse two top-level expressions separated by semicolon", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`a; b`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`a; b`, `test.yo`, exn);
   assert(prog.len() == usize(2), "expected 2 expressions");
   match(
     prog.get_cloned(usize(0)),
@@ -549,15 +552,14 @@ test("Parse two top-level expressions separated by semicolon", {
   );
 });
 test("Parse trailing semicolon appends unit expression", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`x;`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`x;`, `test.yo`, exn);
   assert(prog.len() == usize(2), "expected 2 exprs (x and trailing unit)");
   match(
     prog.get_cloned(usize(0)),
@@ -571,98 +573,91 @@ test("Parse trailing semicolon appends unit expression", {
   );
 });
 test("Parse empty program", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(``, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(``, `test.yo`, exn);
   assert(prog.len() == usize(0), "empty program has 0 expressions");
 });
 test("Parse comment-only program", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`// this is a comment`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`// this is a comment`, `test.yo`, exn);
   assert(prog.len() == usize(0), "comment-only program has 0 expressions");
 });
 // ─── Dot variant (enum constructor start) ────────────────────────────────────
 test("Parse dot-prefixed identifier .Some", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`.Some`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`.Some`, `test.yo`, exn);
   e := only_expr(&prog);
   // .Some → FnCall(Atom("."), [Atom("Some")], true) — unary dot
   assert(ast_expr_is_fn_call(&e), "expected FnCall for .Some");
   assert_str_eq(ast_expr_to_string(&e), `.Some`, "dot-prefixed atom");
 });
 test("Parse dot-prefixed call .Ok(x)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`.Ok(x)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`.Ok(x)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `.Ok(x)`, "dot-prefixed call");
 });
 // ─── Complex expressions ──────────────────────────────────────────────────────
 test("Parse assignment-like x = y", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`x = y`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`x = y`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `x = y`, "assignment");
 });
 test("Parse multi-level dot chain a.b.c.d", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`a.b.c.d`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`a.b.c.d`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "expected FnCall");
   assert_str_eq(ast_expr_to_string(&e), `(((a.b).c).d)`, "multi-level chain");
 });
 test("Parse function call with multiple args and nested call", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`f(g(a), h(b, c))`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  prog := parse(`f(g(a), h(b, c))`, `test.yo`, exn);
   e := only_expr(&prog);
   assert_str_eq(ast_expr_to_string(&e), `f(g(a), h(b, c))`, "nested calls as args");
 });
@@ -704,39 +699,36 @@ test("make_parse_error renders via the shared renderer", {
 // generate_expr_from_code
 // ---------------------------------------------------------------------------
 test("generate_expr_from_code: integer literal produces atom", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  expr := match(
+    generate_expr_from_code(String.from("42")),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  expr := generate_expr_from_code(String.from("42"), exn);
   assert(ast_expr_is_atom(&expr), "42 should be an atom expression");
 });
 test("generate_expr_from_code: identifier produces atom", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  expr := match(
+    generate_expr_from_code(String.from("x")),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  expr := generate_expr_from_code(String.from("x"), exn);
   assert(ast_expr_is_atom(&expr), "identifier should be an atom expression");
 });
 test("generate_expr_from_code: function call produces fn call expr", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
+  expr := match(
+    generate_expr_from_code(String.from("foo()")),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
   );
-  expr := generate_expr_from_code(String.from("foo()"), exn);
   assert(ast_expr_is_fn_call(&expr), "foo() should be a fn call expression");
 });
 // ─── Colon/assignment operators with parenthesized -> RHS ────────────────────
@@ -744,78 +736,71 @@ test("generate_expr_from_code: function call produces fn call expr", {
 // without error. The RHS (fn(...) -> T) is a parenthesized expression — the
 // strict operator grouping check must not fire.
 test("Parse colon : with parenthesized -> RHS", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`x : (fn() -> i32)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
-  prog := parse(`x : (fn() -> i32)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "colon : should produce FnCall");
 });
 test("Parse ?= with parenthesized -> RHS", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`x ?= (fn() -> i32)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
-  prog := parse(`x ?= (fn() -> i32)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "?= should produce FnCall");
 });
 test("Parse := with parenthesized -> RHS", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
+  prog := match(
+    parse(`x := (fn() -> i32)`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
-  prog := parse(`x := (fn() -> i32)`, `test.yo`, exn);
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), ":= should produce FnCall");
 });
 test("Parse ?= with multi-line parenthesized -> RHS", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  prog := parse(
-    `x ?= (
+  prog := match(
+    parse(
+      `x ?= (
   (lhs, rhs) ->
     lhs + rhs
 )`,
-    `test.yo`,
-    exn
+      `test.yo`
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "?= with multi-line should produce FnCall");
 });
 test("Parse colon : with multi-line parenthesized -> RHS in struct field", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  prog := parse(
-    `({
+  prog := match(
+    parse(
+      `({
     Output : comptime_int,
     (+) : (
       (lhs, rhs) ->
         lhs + rhs
     )
 })`,
-    `test.yo`,
-    exn
+      `test.yo`
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
   );
   e := only_expr(&prog);
   assert(ast_expr_is_fn_call(&e), "colon with multi-line parens should produce FnCall");
@@ -845,7 +830,7 @@ _ts :: (fn(inner : &(str, static)) -> String)({
 // closure hoisted into a top-level helper emits a `Failed to transpile` stub
 // under the seed compiler (issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md).
 _parse_ts :: (fn(inner : &(str, static), exn : Exception) -> String)({
-  prog := parse(_ts(inner), `test.yo`, exn);
+  prog := match(parse(_ts(inner), `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(prog.len() == usize(2), "template string should parse to import + rendering");
   match(
     prog.get_cloned(usize(1)),
@@ -1022,22 +1007,22 @@ test("Reject adjacent different operators without parentheses", {
   // src/tests/operator-grouping.test.ts — a file that never existed in any
   // commit (the TS compiler's src/tests/ was deleted 2026-08-20). This is
   // the reject-invalid direction that file's comptime tests cannot see.
-  exn := Exception(
-    throw : (
-      err -> {
-        match(
-          downcast(&err.*, YoError),
-          .Some(ye) => assert(
-            ye.to_string().contains(`Adjacent different operators need parentheses`),
-            "wrong error message"
-          ),
-          .None => assert(false, "expected a YoError diagnostic")
-        );
-        unwind(());
-      }
-    )
+
+  match(
+    parse(`x := 1 + 2 * 3;`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      match(
+        downcast(&err.*, YoError),
+        .Some(ye) => assert(
+          ye.to_string().contains(`Adjacent different operators need parentheses`),
+          "wrong error message"
+        ),
+        .None => assert(false, "expected a YoError diagnostic")
+      );
+      return(());
+    }
   );
-  parse(`x := 1 + 2 * 3;`, `test.yo`, exn);
   assert(false, "expected an adjacent-different-operator parse error");
 });
 // ─── E0003's canonical-grouping hint ────────────────────────────────────────
@@ -1057,7 +1042,7 @@ _parse_error_text :: (fn(src : &String) -> String)({
       }
     )
   );
-  parse(src, `test.yo`, exn);
+  match(parse(src, `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err));
   String.new()
 });
 /// Parse `src`, expecting E0003. A non-empty `want` is the exact hint sentence
@@ -1100,7 +1085,7 @@ _parse_error_repair :: (fn(src : &String) -> String)({
       }
     )
   );
-  parse(src, `test.yo`, exn);
+  match(parse(src, `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err));
   String.from("<parsed>")
 });
 /// `src` is E0010 written out as `written`, repaired by `repair`.
@@ -1267,15 +1252,18 @@ test("E0003 copies a literal in the right-hand side verbatim", {
 // step 3), and a call-site marker (a named argument `f(s : &x)`) is never
 // touched.
 _d42 :: (fn(src : &String) -> String)({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(String.new());
-      }
+  ast_expr_to_string(
+    only_expr(
+      match(
+        parse(src, `test.yo`),
+        .Ok(v) => v,
+        .Err(err) => {
+          assert(false, "unexpected parse error");
+          return(String.new());
+        }
+      )
     )
-  );
-  ast_expr_to_string(only_expr(parse(src, `test.yo`, exn)))
+  )
 });
 test("decision 42: parameters, receivers and comptime parameters", {
   assert_str_eq(_d42(`(fn(x : &String, y : &mut i32, comptime(k) : &i32, self : &Self, z : i32) -> unit)`), _d42(`(fn(__yo_imm(x) : String, __yo_mut(y) : i32, comptime(__yo_imm(k)) : i32, __yo_imm(self) : Self, z : i32) -> unit)`), "each parameter reads as its internal mode form");
@@ -1308,19 +1296,18 @@ test("decision 42: a `&` outside a slot is left as written", {
   assert_str_eq(_d42(`S :: struct(f : &i32)`), `S :: struct(f : &(i32))`, "a field is not a slot in Generation A");
 });
 test("decision 42: `&&T` is rejected: a borrow of a borrow does not exist", {
-  exn := Exception(
-    throw : (
-      err -> {
-        match(
-          downcast(&err.*, YoError),
-          .Some(ye) => assert(ye.to_string().contains(`a borrow of a borrow does not exist`), "wrong error message"),
-          .None => assert(false, "expected a YoError diagnostic")
-        );
-        unwind(());
-      }
-    )
+  match(
+    parse(`f :: (fn(x : &&i32) -> unit)(());`, `test.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      match(
+        downcast(&err.*, YoError),
+        .Some(ye) => assert(ye.to_string().contains(`a borrow of a borrow does not exist`), "wrong error message"),
+        .None => assert(false, "expected a YoError diagnostic")
+      );
+      return(());
+    }
   );
-  parse(`f :: (fn(x : &&i32) -> unit)(());`, `test.yo`, exn);
   assert(false, "expected the `&&T` parse error");
 });
 // ─── Decision 47: `mut(name)` and `thread_local(name)` are stripped at desugar ───
@@ -1330,15 +1317,16 @@ test("decision 42: `&&T` is rejected: a borrow of a borrow does not exist", {
 // closure parameter, a named argument, a guard, a quoted body and a malformed
 // marker keep it (plans/reference/VALUES_AND_OWNERSHIP.md decision 47).
 _d47_at :: (fn(src : &String, path : &String) -> AstExpr)({
-  exn := Exception(
-    throw : (
-      err -> {
+  only_expr(
+    match(
+      parse(src, path),
+      .Ok(v) => v,
+      .Err(err) => {
         assert(false, "unexpected parse error");
-        unwind(make_err_expr());
+        return(make_err_expr());
       }
     )
-  );
-  only_expr(parse(src, path, exn))
+  )
 });
 _d47_arg :: (fn(e : &AstExpr, i : usize) -> AstExpr)(
   match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(i), .Some(x) => x, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr())
@@ -1471,16 +1459,15 @@ _tokens_of :: (fn(e : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
   )
 );
 test("every token of a parse shares the module's source and path cells", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
-  );
   source := String.from("f(`a${b + c}d`, x - y, { p; q });");
-  prog := parse(&source, `cells.yo`, exn);
+  prog := match(
+    parse(&source, `cells.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   mut(toks) := ArrayList(Token).new();
   (mut(i) : usize) = usize(0);
   while(i < prog.len(), i = (i + usize(1)), {
@@ -1517,16 +1504,15 @@ test("every token of a parse shares the module's source and path cells", {
 // exit drop of `p`
 // (issues/fixed/2026-11-03-a-template-string-in-a-later-arm-skips-an-early-returns-drop-of-the-interpolated-local.md).
 test("a template's lowered tokens sit at the template, not at the start of the module", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected parse error");
-        unwind(());
-      }
-    )
-  );
   source := String.from("pad_to_move_the_templates := 0;\ny := `${p}`;\nz := `a${p}b`;\nw := `${p:>4}`;\n");
-  prog := parse(&source, `positions.yo`, exn);
+  prog := match(
+    parse(&source, `positions.yo`),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected parse error");
+      return(());
+    }
+  );
   (mut(checked) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < prog.len(), i = (i + usize(1)), {
@@ -1587,16 +1573,22 @@ _all_share_cell :: (fn(cells : &ArrayList(Rc(String)), cell : &Rc(String)) -> bo
   true
 });
 test("same-text tokens share one interned value cell", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected lex error");
-        unwind(());
-      }
-    )
+  toks_a := match(
+    tokenize(&String.from("foo(bar, foo) + (foo + 1) + 1"), &String.from("intern_a.yo")),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected lex error");
+      return(());
+    }
   );
-  toks_a := tokenize(&String.from("foo(bar, foo) + (foo + 1) + 1"), &String.from("intern_a.yo"), exn);
-  toks_b := tokenize(&String.from("foo(1 + 1)"), &String.from("intern_b.yo"), exn);
+  toks_b := match(
+    tokenize(&String.from("foo(1 + 1)"), &String.from("intern_b.yo")),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected lex error");
+      return(());
+    }
+  );
   foos := _value_cells_of(&toks_a, "foo");
   assert(foos.len() == usize(3), "the first lexing has three foo tokens");
   foo_cell := Rc.clone(foos(usize(0)));

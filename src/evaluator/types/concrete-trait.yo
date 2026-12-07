@@ -29,15 +29,14 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 evaluate_concrete_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Concrete type constructor expects exactly 1 argument.
   args := match(
@@ -46,12 +45,14 @@ evaluate_concrete_type :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(!(args.len() == usize(1)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Concrete type constructor expects exactly 1 argument, got ${args.len()}. Usage: Concrete(T)`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Concrete type constructor expects exactly 1 argument, got ${args.len()}. Usage: Concrete(T)`
+            )
           )
         )
       )
@@ -63,17 +64,19 @@ evaluate_concrete_type :: (
     .None => make_err_expr()
   );
   // Evaluate the concrete-type expression.
-  evaluated := evaluate_expression_raw(&concrete_type_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&concrete_type_expr, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     &info_opt,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&concrete_type_expr),
-              `Failed to evaluate the concrete type expression for Concrete:\n${ast_expr_to_string(&concrete_type_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&concrete_type_expr),
+                `Failed to evaluate the concrete type expression for Concrete:\n${ast_expr_to_string(&concrete_type_expr)}`
+              )
             )
           )
         )
@@ -88,12 +91,14 @@ evaluate_concrete_type :: (
   );
   // Validate the argument is a type value.
   if(!is_type_value(&inner_info.value()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&concrete_type_expr),
-            `Concrete type constructor expects a type as its argument, but got:\n${ast_expr_to_string(&concrete_type_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&concrete_type_expr),
+              `Concrete type constructor expects a type as its argument, but got:\n${ast_expr_to_string(&concrete_type_expr)}`
+            )
           )
         )
       )
@@ -135,6 +140,6 @@ evaluate_concrete_type :: (
   out_info := new_expr_info(&next_env, &meta_type);
   out_info.set_value(.Some(trait_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_concrete_type);

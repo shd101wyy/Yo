@@ -41,7 +41,7 @@
 :: import("../expr-info.yo");
 { Variable, Environment, get_variables_from_env, snapshot_env, variable_value_type, variable_inout_borrow_root_id, is_closure_param_frame } :: import("../env.yo");
 { format_error_message, error_message_text, YoError } :: import("../error.yo");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { is_type_val } :: import("../value.yo");
 { EvalContext } :: import("../evaluator/context.yo");
 { TypeValue, TypeValueNode, no_types, no_flags, t_refine_inner, slot_pointee_at, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_pointee } :: import("./definitions.yo");
@@ -73,11 +73,10 @@ _c_len_1 :: (fn(xs : &ArrayList(YoError)) -> usize)(xs.len());
 /// def-time body eval when it is a deliberate REJECTION (a flow-soundness
 /// `name := &mut …` non-flowable RHS, an argument that does not fit its
 /// parameter, …), not an unported-feature eval error.
-/// `_trial_eval_fn_body`'s handler cannot capture the real outer `exn` (effect
-/// handlers are capture-free `->` functions), so instead: the raise site flags
-/// the error before throwing it; the throw is swallowed as usual; then the
-/// def-time CALLER re-raises the SAME error via the real `exn` after the trial
-/// eval returns. The box holds the whole `YoError`, so the re-raise keeps the
+/// `_trial_eval_fn_body` swallows the body's error instead of passing it on,
+/// so: the raise site flags the error before returning it; the trial swallows
+/// it as usual; then the def-time CALLER re-raises the SAME error as its own
+/// `.Err` after the trial eval returns. The box holds the whole `YoError`, so the re-raise keeps the
 /// raise site's span, code and notes (it used to hold only the message, and
 /// the re-raise anchored every such error on the enclosing function's body).
 /// An `ArrayList` mutated only inside the top-level `flag_/clear_` fns is used
@@ -107,12 +106,12 @@ flow_violation_error :: (fn() -> Option(YoError))(g_flow_violation_box.with(_c_f
 /// `check` stays green). But `comptime_expect_error(expr)` must OBSERVE such an
 /// error.
 /// While this flag is set (only around a `comptime_expect_error` argument eval),
-/// the def-time caller re-raises a swallowed body error via the real `exn` so it
+/// the def-time caller re-raises a swallowed body error as its `.Err` so it
 /// reaches the `comptime_expect_error` catch. The flag is a global box (not a
 /// ctx field) for the same reason as `g_flow_violation_box`: it must survive the
 /// child-context construction at each call frame, and the language forbids
 /// reassigning a module-level global from inside a closure. comptime_expect_error sets it
-/// false again deterministically (the eval's local-unwinding exn returns control
+/// false again deterministically (the eval's catch returns control
 /// to the caller, which clears it), so no non-expect-error path is affected.
 (g_propagate_def_time_errors_box : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
 /// Derive-scope depth: the derived-impl evaluation (builtins/derive.yo's
@@ -147,11 +146,11 @@ set_propagate_def_time_errors :: (fn(on : bool) -> unit)({
 /// True iff def-time body-eval errors should propagate (set during a
 /// `comptime_expect_error` argument eval).
 /// comptime_expect_error OBSERVATION channel: the non-raw eval wrapper
-/// (_evaluate_expression_wrapper) has NO outer exn and SWALLOWS throws; a
+/// (_evaluate_expression_wrapper) swallows every error; a
 /// validation raised beneath it during a cee's propagate-mode clone eval
 /// (e.g. the regular-fn-no-outer-capture check) therefore never reached the
-/// cee's local exn — cee then wrongly threw "Expected compile error..."
-/// through the OUTER exn, abandoning the enclosing begin. The wrapper sets
+/// cee's local catch — cee then wrongly reported "Expected compile error..."
+/// and abandoned the enclosing begin. The wrapper sets
 /// this flag instead (only in propagate mode); the cee helper counts a set
 /// flag as an observed throw.
 (g_cee_observed_error_box : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
@@ -184,11 +183,11 @@ propagate_def_time_errors :: (fn() -> bool)(
 /// candidates are filtered), in `comptime_expect_error` propagate mode (the
 /// throw itself reaches that catch), or when an earlier rejection is pending
 /// (the first one is the one to report).
-raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext, exn : Exception) -> unit)({
+raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(!ctx.is_in_function_call_checking_phase && !propagate_def_time_errors() && !flow_violation_pending(), {
     flag_flow_violation(err);
   });
-  exn.throw(dyn(Box.new(err.clone())));
+  return(.Err(dyn(Box.new(err.clone()))));
 });
 /// Re-raise `err`, the rejection a definition-time trial swallowed, from that
 /// trial's caller: clear the flag the trial left, then raise it again through
@@ -201,9 +200,10 @@ raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext, exn : Exception)
 /// Clearing without re-flagging lost it there, so an `unwind` type mismatch in
 /// a handler inside an `io.async` body passed `yo check`
 /// (issues/fixed/unwind-type-mismatch-in-an-io-async-body-handler-is-swallowed.md).
-reraise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext, exn : Exception) -> unit)({
+reraise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
   clear_flow_violation();
-  raise_flow_violation(err, ctx, exn);
+  try(raise_flow_violation(err, ctx));
+  .Ok(())
 });
 /// Options refining the base R1–R4 rule.
 FlowOptions :: struct(
@@ -743,9 +743,8 @@ require_ref_own_argument_exclusivity :: (
     param_is_owning : &ArrayList(bool),
     args : &ArrayList(AstExpr),
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   ref_root_vars := ArrayList(Variable).new();
   ref_root_idxs := ArrayList(usize).new();
@@ -846,12 +845,14 @@ require_ref_own_argument_exclusivity :: (
                           match(
                             args.get_cloned(own_idx),
                             .Some(own_arg) =>
-                              exn.throw(
-                                dyn(
-                                  Box.new(
-                                    format_error_message(
-                                      ast_expr_token(&own_arg),
-                                      `Cannot pass "${own_var.*.name}" to the sink parameter "${own_lbl}" in the same call where argument ${ref_idx + usize(1)} borrows from it (bound to the ref parameter "${ref_lbl}") — the callee takes ownership and may drop the object while the borrow is still in use. Copy the value out instead, or split the calls.`
+                              return(
+                                .Err(
+                                  dyn(
+                                    Box.new(
+                                      format_error_message(
+                                        ast_expr_token(&own_arg),
+                                        `Cannot pass "${own_var.*.name}" to the sink parameter "${own_lbl}" in the same call where argument ${ref_idx + usize(1)} borrows from it (bound to the ref parameter "${ref_lbl}") — the callee takes ownership and may drop the object while the borrow is still in use. Copy the value out instead, or split the calls.`
+                                      )
                                     )
                                   )
                                 )
@@ -872,6 +873,7 @@ require_ref_own_argument_exclusivity :: (
     });
     oi = (oi + usize(1));
   });
+  .Ok(())
 });
 /// Is `ty` a SHARED handle — a value whose copies all name one object: a
 /// `ref` struct or enum (`Rc`/`Arc` among them), a cell handle
@@ -1082,7 +1084,7 @@ flag_deferred_sibling_rule :: (fn(call_id : usize, label : &String, err : &YoErr
 /// spoken (`borrowed` = the future's capture borrows, already collected by
 /// the caller): drop those a capture names — A2 judged that parameter's
 /// place, both directions — and re-raise the first one no capture names.
-take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(CaptureBorrow), exn : Exception) -> unit)({
+take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(CaptureBorrow)) -> Result(unit, AnyError))({
   // Snapshot out, compute OUTSIDE the sink callback, write back: the old
   // body mutated `first_unowned`/`remaining` inside `with_mut`'s by-value
   // callback, which cannot carry mutable captures (B8).
@@ -1137,9 +1139,10 @@ take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(Captur
   );
   match(
     first_unowned,
-    .Some(m) => exn.throw(dyn(Box.new(m))),
+    .Some(m) => return(.Err(dyn(Box.new(m)))),
     .None => ()
   );
+  .Ok(())
 });
 
 /// Reject a ref argument whose place lives inside `container_atom`'s heap
@@ -1183,10 +1186,9 @@ _reject_if_container_reachable :: (
     n : usize,
     env : &Environment,
     ctx : &EvalContext,
-    exn : Exception,
     defer_call_id : &Option(usize),
     defer_label : &String
-  ) -> unit
+  ) -> Result(unit, AnyError)
 )({
   // The synthetic call an index-method specialization trial replays (args =
   // [receiver, index]) is not a user call: its RECEIVER is an index place
@@ -1204,19 +1206,19 @@ _reject_if_container_reachable :: (
     ctx.index_specialization_trial_recv_id,
     .Some(trial_rid) => {
       if(ast_expr_id(ref_arg) == trial_rid, {
-        return(());
+        return(.Ok(()));
       });
     },
     .None => ()
   );
   if(!ast_expr_is_atom(container_atom), {
-    return(());
+    return(.Ok(()));
   });
   cvars := get_variables_from_env(env, ast_expr_text(container_atom).*);
   if(cvars.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
-  cvar := match(cvars.last_cloned(), .Some(v) => v, .None => return(()));
+  cvar := match(cvars.last_cloned(), .Some(v) => v, .None => return(.Ok(())));
   cname := ast_expr_text(container_atom).*.clone();
   fix := cond(
     (kind == "index") => String.from("Read the element into a local first (\"xs.get(i)\" copies it, std/mem's \"take(&mut xs(i))\" moves it out), or split the calls."),
@@ -1252,12 +1254,14 @@ _reject_if_container_reachable :: (
     });
   });
   if(root_module, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(ref_arg),
-            `A 'ref' argument ("${ast_expr_to_string(ref_arg)}") borrows into the module-level container "${cname}" — any callee could reach it and free/reallocate the storage the reference points into. ${fix}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(ref_arg),
+              `A 'ref' argument ("${ast_expr_to_string(ref_arg)}") borrows into the module-level container "${cname}" — any callee could reach it and free/reallocate the storage the reference points into. ${fix}`
+            )
           )
         )
       )
@@ -1279,7 +1283,7 @@ _reject_if_container_reachable :: (
             ity := resolve_enum_shell(resolve_struct_shell(&t_refine_inner(&idx_info.ty())));
             match(
               ity,
-              Rc(.Array(element : _, length : _)) => return(()),
+              Rc(.Array(element : _, length : _)) => return(.Ok(())),
               _ => ()
             );
           },
@@ -1363,12 +1367,13 @@ _reject_if_container_reachable :: (
         match(
           defer_call_id,
           .Some(did) => flag_deferred_sibling_rule(did.*, defer_label, &message),
-          .None => exn.throw(dyn(Box.new(message)))
+          .None => return(.Err(dyn(Box.new(message))))
         );
       });
     });
     j = (j + usize(1));
   });
+  .Ok(())
 });
 require_valid_ref_argument_places :: (
   fn(
@@ -1379,9 +1384,8 @@ require_valid_ref_argument_places :: (
     param_labels : &ArrayList(String),
     args : &ArrayList(AstExpr),
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   (n : usize) = param_is_ref.len();
   if(args.len() < n, {
@@ -1419,7 +1423,7 @@ require_valid_ref_argument_places :: (
           );
           match(
             container_atom,
-            .Some(catom) => _reject_if_container_reachable(&catom, &arg, i, "index", args, param_is_owning, n, env, ctx, exn, &defer_id, &defer_label),
+            .Some(catom) => try(_reject_if_container_reachable(&catom, &arg, i, "index", args, param_is_owning, n, env, ctx, &defer_id, &defer_label)),
             .None => ()
           );
         }, {
@@ -1468,7 +1472,7 @@ require_valid_ref_argument_places :: (
                 h = (h + usize(1));
               });
               if(has_object_hop && ast_expr_is_atom(&cur), {
-                _reject_if_container_reachable(&cur, &arg, i, "object-hop", args, param_is_owning, n, env, ctx, exn, &defer_id, &defer_label);
+                try(_reject_if_container_reachable(&cur, &arg, i, "object-hop", args, param_is_owning, n, env, ctx, &defer_id, &defer_label));
               });
               // A field of a MODULE-LEVEL root is unsafe when overwriting
               // it through the ref could free heap storage: OBJECT roots
@@ -1488,12 +1492,14 @@ require_valid_ref_argument_places :: (
                         .None => false
                       );
                       if(rv.*.is_module_level() && (root_is_object || ref_type_contains_rc), {
-                        exn.throw(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                &arg_tok,
-                                `A 'ref' argument cannot borrow a field of the module-level object "${ast_expr_text(&cur).*}" — a callee could reassign it and free the borrowed storage. Bind it to a local first:\n  h := ${ast_expr_text(&cur).*};\nand pass the field of "h" instead.`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  &arg_tok,
+                                  `A 'ref' argument cannot borrow a field of the module-level object "${ast_expr_text(&cur).*}" — a callee could reassign it and free the borrowed storage. Bind it to a local first:\n  h := ${ast_expr_text(&cur).*};\nand pass the field of "h" instead.`
+                                )
                               )
                             )
                           )
@@ -1511,6 +1517,7 @@ require_valid_ref_argument_places :: (
     });
     i = (i + usize(1));
   });
+  .Ok(())
 });
 
 /// Record a def-time swallowed throw for the cee observation channel.

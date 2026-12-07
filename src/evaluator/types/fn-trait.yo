@@ -37,7 +37,7 @@ import("std/fmt");
 { note_move_only_possible } :: import("../../types/utils.yo");
 { format_error_message } :: import("../../error.yo");
 { Token } :: import("../../token.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
 { evaluate_function_parameters, FuncParam, FuncParamsResult, is_origin_qualified_reference_expr } :: import("./function.yo");
@@ -61,18 +61,19 @@ evaluate_fn_trait_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // expr is the `->` expression with Fn(...) on the left and return type on the right
   if(!ast_expr_is_fn_call_of(expr, "->", .Some(usize(2))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected -> operator for Fn trait type, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected -> operator for Fn trait type, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -90,12 +91,14 @@ evaluate_fn_trait_type :: (
   });
   if(!ast_expr_is_fn_call(&fn_call_expr) ||
     !(ast_expr_is_fn_call_of(&fn_call_expr, BK_FN_TRAIT, Option(usize).None) || (is_once || is_mut)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&fn_call_expr),
-            `Expected Fn(...), FnMut(...) or FnOnce(...) for function trait, got:\n${ast_expr_to_string(&fn_call_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&fn_call_expr),
+              `Expected Fn(...), FnMut(...) or FnOnce(...) for function trait, got:\n${ast_expr_to_string(&fn_call_expr)}`
+            )
           )
         )
       )
@@ -108,7 +111,7 @@ evaluate_fn_trait_type :: (
   prev_is_eval_fn_type := ctx.is_evaluating_function_type;
   ctx.is_evaluating_function_type = true;
   (env_mut : Environment) = Rc.clone(env);
-  params_result := evaluate_function_parameters(&param_exprs, Option(Token).Some(ast_expr_token(&fn_call_expr)), &env_mut, ctx, exn);
+  params_result := try(evaluate_function_parameters(&param_exprs, Option(Token).Some(ast_expr_token(&fn_call_expr)), &env_mut, ctx));
   // A borrowed result, `Fn(...) -> &T` / `Fn(...) -> &mut T` (decision 43
   // step 2, N1c): the result slot is a `Reference`, as a function type's is
   // (N1b). Its origin is O2's per-call default, the union of the call's
@@ -116,12 +119,14 @@ evaluate_fn_trait_type :: (
   // an origin PARAMETER on it (a closure returning a captured reference)
   // arrives with reference-typed bindings.
   if(is_origin_qualified_reference_expr(&return_type_expr), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&return_type_expr),
-            `A closure trait's result origin is elided: \`${ast_expr_to_string(expr)}\` spells one. \`Fn(...) -> &T\` borrows from the call's reference arguments; an origin parameter there (a closure returning a captured reference) arrives with references as binding types.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&return_type_expr),
+              `A closure trait's result origin is elided: \`${ast_expr_to_string(expr)}\` spells one. \`Fn(...) -> &T\` borrows from the call's reference arguments; an origin parameter there (a closure returning a captured reference) arrives with references as binding types.`
+            )
           )
         )
       )
@@ -136,9 +141,9 @@ evaluate_fn_trait_type :: (
   });
 
   // Evaluate the return type via the raw evaluator path so any
-  // throw propagates cleanly to the caller's `exn` (the non-raw
+  // error propagates cleanly to the caller's `Result` (the non-raw
   // wrapper's panic would otherwise swallow surfacing errors).
-  evaluated_ret_expr := evaluate_expression_raw(&return_type_expr, &env_mut, ctx, exn);
+  evaluated_ret_expr := try(evaluate_expression_raw(&return_type_expr, &env_mut, ctx));
   ctx.is_evaluating_function_type = prev_is_eval_fn_type;
   // Extract return TypeValue from expr info
   ret_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ret_expr));
@@ -146,12 +151,14 @@ evaluate_fn_trait_type :: (
     ret_info_opt,
     .Some(info) => {
       if(!is_type_value(&info.value()), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&return_type_expr),
-                `Expected a type for Fn return type, got:\n${ast_expr_to_string(&return_type_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&return_type_expr),
+                  `Expected a type for Fn return type, got:\n${ast_expr_to_string(&return_type_expr)}`
+                )
               )
             )
           )
@@ -164,17 +171,18 @@ evaluate_fn_trait_type :: (
       )
     },
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&return_type_expr),
-              String.from("Failed to evaluate return type for Fn trait.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&return_type_expr),
+                String.from("Failed to evaluate return type for Fn trait.")
+              )
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      )
     }
   );
   // Pop the parameters frame
@@ -219,6 +227,6 @@ evaluate_fn_trait_type :: (
   out_info := new_expr_info(&env_mut, type_of_type(&fn_trait_type));
   out_info.set_value(.Some(create_type_value(&fn_trait_type)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_fn_trait_type);

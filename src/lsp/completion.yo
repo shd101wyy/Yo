@@ -32,7 +32,6 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ Exception } :: import("std/error");
 { Path } :: import("std/path");
 { read_dir, FileType } :: import("std/fs/dir");
 { Token, TokenKind } :: import("../token.yo");
@@ -1025,7 +1024,7 @@ _import_list_path :: (
 /// The module type (a source-namespace struct: exports as fields) of the
 /// module at filesystem path `fs_path`: from the module cache when the
 /// document's analysis already loaded it, else evaluated now. `Unit` when
-/// it cannot be loaded (own frame for the swallowing handler).
+/// it cannot be loaded.
 _module_type_at :: (fn(abs : &String, std_path : &String, io : Io) -> TypeValue)({
   if(module_cache_has(abs.clone()), {
     return(Rc.clone(load_module_from_cache(abs).module_type));
@@ -1148,12 +1147,7 @@ handle_completion :: (
   //    the braces → the module's exports (token-based; the list is being
   //    typed, so the document rarely parses).
   {
-    list_exn := Exception(
-      throw : (
-        _err -> unwind(JsonValue.Array(items : ArrayList(JsonValue).new()))
-      )
-    );
-    list_tokens := tokenize(text.clone(), doc_abs.clone(), list_exn);
+    list_tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(JsonValue.Array(items : ArrayList(JsonValue).new())));
     listed := ArrayList(String).new();
     import_path := _import_list_path(&list_tokens, line, character, &mut listed);
     if(import_path.len() > usize(0), {
@@ -1169,12 +1163,8 @@ handle_completion :: (
     // `ws - 1` is the BYTE offset of the `.`; `t.column` below is a RUNE
     // column, so convert before comparing.
     dot_col := byte_offset_to_rune_col(&line_text, ws - usize(1));
-    lex_exn := Exception(
-      throw : (
-        _err -> unwind(JsonValue.Array(items : ArrayList(JsonValue).new()))
-      )
-    );
-    tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+
+    tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(JsonValue.Array(items : ArrayList(JsonValue).new())));
     // Receiver mode: a non-trivia token ends exactly at the dot.
     (receiver : Option(Token)) = Option(Token).None;
     // Enum-prefix mode context: the latest non-trivia token BEFORE the dot

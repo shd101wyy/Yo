@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   type_of_eval_value,
   value_cell_new
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, no_label_lists, SharedList, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, no_types, no_labels, no_type_lists, no_label_lists, SharedList, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_bool, t_type, t_comptime_string, t_comptime_int, t_comptime_float, t_expr_t, t_comptime_list } :: import("../../types/creators.yo");
 { is_some_type, is_struct_type, is_enum_type } :: import("../../types/guards.yo");
 { is_type_hierarchy_type, is_trait_type } :: import("../../types/guards.yo");
@@ -55,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
   generate_exprs_from_comptime_string
 } :: import("../../parser.yo");
 { stable_module_id } :: import("../../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// Helper: extract a TypeValue from an arg's ExprInfo value, or throw.
 /// If value is .None (runtime expression), throws.
 /// If value is .Some(.TypeVal(tv)), returns tv.
@@ -64,40 +64,41 @@ _extract_type_val :: (
   fn(
     arg : &AstExpr,
     info : &ExprInfo,
-    fn_name : &(str, static),
-    exn : Exception
-  ) -> TypeValue
+    fn_name : &(str, static)
+  ) -> Result(TypeValue, AnyError)
 )(
   match(
     info.value(),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg),
-              `${fn_name}: expected a type value, got runtime expression`
-            )
-          )
-        )
-      );
-      Rc.new(TypeValueNode.Unit)
-    },
-    .Some(v) => match(
-      v,
-      Rc(.TypeVal(tv)) => Rc.clone(tv),
-      _ => {
-        exn.throw(
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(arg),
-                `${fn_name}: expected a TypeVal, got a non-type value`
+                `${fn_name}: expected a type value, got runtime expression`
               )
             )
           )
-        );
-        Rc.new(TypeValueNode.Unit)
+        )
+      )
+    },
+    .Some(v) => match(
+      v,
+      Rc(.TypeVal(tv)) => .Ok(Rc.clone(tv)),
+      _ => {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(arg),
+                  `${fn_name}: expected a TypeVal, got a non-type value`
+                )
+              )
+            )
+          )
+        )
       }
     )
   )
@@ -108,9 +109,8 @@ evaluate_yo_type_to_string :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -118,38 +118,41 @@ evaluate_yo_type_to_string :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg0, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_to_comptime_string: failed to evaluate argument")
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(!is_type_hierarchy_type(&arg_info.ty()), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg0),
-              String.from("__yo_type_to_comptime_string: failed to evaluate argument")
+              `__yo_type_to_comptime_string: expected a Type argument, got: ${type_to_string(&arg_info.ty())}`
             )
-          )
-        )
-      );
-      new_expr_info(env, t_unit())
-    }
-  );
-  if(!is_type_hierarchy_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg0),
-            `__yo_type_to_comptime_string: expected a Type argument, got: ${type_to_string(&arg_info.ty())}`
           )
         )
       )
@@ -180,12 +183,14 @@ evaluate_yo_type_to_string :: (
       _ => ()
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_type_to_comptime_string: expected type value, got runtime expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_to_comptime_string: expected type value, got runtime expression")
+              )
             )
           )
         )
@@ -193,7 +198,7 @@ evaluate_yo_type_to_string :: (
     }
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_are_types_compatible(expected, given) -> bool
 /// Returns true if `given` type is compatible with `expected` type.
@@ -201,9 +206,8 @@ evaluate_yo_are_types_compatible :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -211,11 +215,11 @@ evaluate_yo_are_types_compatible :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   arg1 := match(
@@ -224,11 +228,11 @@ evaluate_yo_are_types_compatible :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate expected type (clear expected_type and self_type for arg eval).
@@ -239,38 +243,41 @@ evaluate_yo_are_types_compatible :: (
   eval_0_gerr := evaluate_expression_guarded(&arg0, env, ctx, &mut eval_0_gout);
   ctx.expected_type = saved_expected.clone();
   ctx.self_type = saved_self.clone();
-  match(eval_0_gerr, .Some(eval_0_ge) => exn.throw(eval_0_ge), .None => ());
+  match(eval_0_gerr, .Some(eval_0_ge) => return(.Err(eval_0_ge)), .None => ());
   eval_0 := match(eval_0_gout.get_cloned(usize(0)), .Some(eval_0_g) => eval_0_g, .None => make_err_expr());
   info_0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_are_types_compatible: failed to evaluate first argument")
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(!is_type_hierarchy_type(&info_0.ty()), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg0),
-              String.from("__yo_are_types_compatible: failed to evaluate first argument")
+              `__yo_are_types_compatible: expected a Type for first argument, got: ${type_to_string(&info_0.ty())}`
             )
-          )
-        )
-      );
-      new_expr_info(env, t_unit())
-    }
-  );
-  if(!is_type_hierarchy_type(&info_0.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg0),
-            `__yo_are_types_compatible: expected a Type for first argument, got: ${type_to_string(&info_0.ty())}`
           )
         )
       )
     );
   });
-  expected_type := _extract_type_val(&arg0, &info_0, "__yo_are_types_compatible", exn);
+  expected_type := try(_extract_type_val(&arg0, &info_0, "__yo_are_types_compatible"));
   cur_env := expr_info_adopt_env(&info_0);
   // Evaluate given type.
   ctx.expected_type = Option(ExpectedTypeCtx).None;
@@ -279,45 +286,48 @@ evaluate_yo_are_types_compatible :: (
   eval_1_gerr := evaluate_expression_guarded(&arg1, &cur_env, ctx, &mut eval_1_gout);
   ctx.expected_type = saved_expected.clone();
   ctx.self_type = saved_self;
-  match(eval_1_gerr, .Some(eval_1_ge) => exn.throw(eval_1_ge), .None => ());
+  match(eval_1_gerr, .Some(eval_1_ge) => return(.Err(eval_1_ge)), .None => ());
   eval_1 := match(eval_1_gout.get_cloned(usize(0)), .Some(eval_1_g) => eval_1_g, .None => make_err_expr());
   info_1 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_1)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_are_types_compatible: failed to evaluate second argument")
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(!is_type_hierarchy_type(&info_1.ty()), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg1),
-              String.from("__yo_are_types_compatible: failed to evaluate second argument")
+              `__yo_are_types_compatible: expected a Type for second argument, got: ${type_to_string(&info_1.ty())}`
             )
-          )
-        )
-      );
-      new_expr_info(&cur_env, t_unit())
-    }
-  );
-  if(!is_type_hierarchy_type(&info_1.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg1),
-            `__yo_are_types_compatible: expected a Type for second argument, got: ${type_to_string(&info_1.ty())}`
           )
         )
       )
     );
   });
-  given_type := _extract_type_val(&arg1, &info_1, "__yo_are_types_compatible", exn);
+  given_type := try(_extract_type_val(&arg1, &info_1, "__yo_are_types_compatible"));
   cur_env = expr_info_adopt_env(&info_1);
   // are_types_compatible(actual, expected)
   compatible := are_types_compatible(&given_type, &expected_type);
   out_info := new_expr_info(&cur_env, t_bool());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.BoolVal(compatible))));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_are_types_equal(a, b) -> bool
 /// Returns true if the two types are exactly equal (no implicit conversions).
@@ -325,9 +335,8 @@ evaluate_yo_are_types_equal :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -335,11 +344,11 @@ evaluate_yo_are_types_equal :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   arg1 := match(
@@ -348,11 +357,11 @@ evaluate_yo_are_types_equal :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
@@ -362,26 +371,27 @@ evaluate_yo_are_types_equal :: (
   eval_0_gerr := evaluate_expression_guarded(&arg0, env, ctx, &mut eval_0_gout);
   ctx.expected_type = saved_expected.clone();
   ctx.self_type = saved_self.clone();
-  match(eval_0_gerr, .Some(eval_0_ge) => exn.throw(eval_0_ge), .None => ());
+  match(eval_0_gerr, .Some(eval_0_ge) => return(.Err(eval_0_ge)), .None => ());
   eval_0 := match(eval_0_gout.get_cloned(usize(0)), .Some(eval_0_g) => eval_0_g, .None => make_err_expr());
   info_0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_are_types_equal: failed to evaluate first argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_are_types_equal: failed to evaluate first argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
-  type_a := _extract_type_val(&arg0, &info_0, "__yo_are_types_equal", exn);
+  type_a := try(_extract_type_val(&arg0, &info_0, "__yo_are_types_equal"));
   cur_env := expr_info_adopt_env(&info_0);
   ctx.expected_type = Option(ExpectedTypeCtx).None;
   ctx.self_type = Option(TypeValue).None;
@@ -389,33 +399,34 @@ evaluate_yo_are_types_equal :: (
   eval_1_gerr := evaluate_expression_guarded(&arg1, &cur_env, ctx, &mut eval_1_gout);
   ctx.expected_type = saved_expected.clone();
   ctx.self_type = saved_self;
-  match(eval_1_gerr, .Some(eval_1_ge) => exn.throw(eval_1_ge), .None => ());
+  match(eval_1_gerr, .Some(eval_1_ge) => return(.Err(eval_1_ge)), .None => ());
   eval_1 := match(eval_1_gout.get_cloned(usize(0)), .Some(eval_1_g) => eval_1_g, .None => make_err_expr());
   info_1 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_1)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_are_types_equal: failed to evaluate second argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_are_types_equal: failed to evaluate second argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(&cur_env, t_unit())
+      )
     }
   );
-  type_b := _extract_type_val(&arg1, &info_1, "__yo_are_types_equal", exn);
+  type_b := try(_extract_type_val(&arg1, &info_1, "__yo_are_types_equal"));
   cur_env = expr_info_adopt_env(&info_1);
   // Use exact match (no implicit conversions).
   equal := are_types_compatible_exact(&type_a, &type_b);
   out_info := new_expr_info(&cur_env, t_bool());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.BoolVal(equal))));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_type_contains_rc_type(T) -> bool
 /// Returns true if the type contains an RC-managed type.
@@ -424,9 +435,8 @@ evaluate_yo_type_contains_rc_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -434,49 +444,52 @@ evaluate_yo_type_contains_rc_type :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg0, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_contains_rc_type: failed to evaluate argument")
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(!is_type_hierarchy_type(&arg_info.ty()), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg0),
-              String.from("__yo_type_contains_rc_type: failed to evaluate argument")
+              `__yo_type_contains_rc_type: expected a Type argument, got: ${type_to_string(&arg_info.ty())}`
             )
-          )
-        )
-      );
-      new_expr_info(env, t_unit())
-    }
-  );
-  if(!is_type_hierarchy_type(&arg_info.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg0),
-            `__yo_type_contains_rc_type: expected a Type argument, got: ${type_to_string(&arg_info.ty())}`
           )
         )
       )
     );
   });
-  type_val := _extract_type_val(&arg0, &arg_info, "__yo_type_contains_rc_type", exn);
+  type_val := try(_extract_type_val(&arg0, &arg_info, "__yo_type_contains_rc_type"));
   flag := type_needs_drop(&type_val);
   out_info := new_expr_info(&arg_info.env(), t_bool());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.BoolVal(flag))));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_type_impls(T, Trait) -> bool
 /// Returns true if T implements the given Trait.
@@ -485,9 +498,8 @@ evaluate_yo_type_impls :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -495,11 +507,11 @@ evaluate_yo_type_impls :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   arg1 := match(
@@ -508,63 +520,67 @@ evaluate_yo_type_impls :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate arg0 (the type to check).
-  eval0 := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval0 := try(evaluate_expression_raw(&arg0, env, ctx));
   info0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_type_impls: failed to evaluate type argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_impls: failed to evaluate type argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&info0);
   if(!is_type_hierarchy_type(&info0.ty()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg0),
-            String.from("__yo_type_impls: expected Type for first argument")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg0),
+              String.from("__yo_type_impls: expected Type for first argument")
+            )
           )
         )
       )
     );
   });
-  target_type := _extract_type_val(&arg0, &info0, "__yo_type_impls", exn);
+  target_type := try(_extract_type_val(&arg0, &info0, "__yo_type_impls"));
   // Evaluate arg1 (the trait to check for).
-  eval1 := evaluate_expression_raw(&arg1, &cur_env, ctx, exn);
+  eval1 := try(evaluate_expression_raw(&arg1, &cur_env, ctx));
   info1 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval1)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_impls: failed to evaluate trait argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_impls: failed to evaluate trait argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(&cur_env, t_unit())
+      )
     }
   );
   cur_env = expr_info_adopt_env(&info1);
@@ -595,30 +611,31 @@ evaluate_yo_type_impls :: (
     out := new_expr_info(&cur_env, t_bool());
     out.set_value(.Some(create_unknown_val(t_bool())));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   trait_type := match(
     trait_type_opt2,
     .Some(tt) => Rc.clone(tt),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_impls: expected trait type for second argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_impls: expected trait type for second argument")
+              )
             )
           )
         )
-      );
-      t_unit()
+      )
     }
   );
   result := type_implements_trait_bool(&target_type, &trait_type, &cur_env);
   out := new_expr_info(&cur_env, t_bool());
   out.set_value(.Some(Rc.new(EvalValueNode.BoolVal(result))));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // Phase 3 private helpers — used by the five builtins below.
@@ -681,17 +698,16 @@ _ti_eval_code :: (
   fn(
     env_ptr : &Environment,
     code : &String,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(EvalValue)
+    ctx : &mut EvalContext
+  ) -> Result(Option(EvalValue), AnyError)
 )({
-  code_expr := generate_expr_from_code(code.clone(), exn);
+  code_expr := try(generate_expr_from_code(code.clone()));
   old_force := ctx.force_compile_time_bindings;
   ctx.force_compile_time_bindings = true;
   result_ast_gout := ArrayList(AstExpr).new();
   result_ast_gerr := evaluate_expression_guarded(&code_expr, env_ptr, ctx, &mut result_ast_gout);
   ctx.force_compile_time_bindings = old_force;
-  match(result_ast_gerr, .Some(result_ast_ge) => exn.throw(result_ast_ge), .None => ());
+  match(result_ast_gerr, .Some(result_ast_ge) => return(.Err(result_ast_ge)), .None => ());
   result_ast := match(result_ast_gout.get_cloned(usize(0)), .Some(result_ast_g) => result_ast_g, .None => make_err_expr());
   result_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result_ast)),
@@ -699,7 +715,7 @@ _ti_eval_code :: (
     .None => new_expr_info(env_ptr, t_unit())
   );
   env_adopt(&env_ptr.*, &result_info.env());
-  result_info.value()
+  .Ok(result_info.value())
 });
 /// Build a ComptimeList from EvalValues. The element type is the DECLARED
 /// `type_name` (`VariantInfo`, `TypeFieldInfo`, ...), evaluated in the env.
@@ -715,18 +731,17 @@ _ti_bind_comptime_list :: (
     values : &ArrayList(EvalValue),
     type_name : &String,
     var_prefix : &String,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> String
+    ctx : &mut EvalContext
+  ) -> Result(String, AnyError)
 )({
   elem_type := {
-    type_ast := generate_expr_from_code(type_name.clone(), exn);
+    type_ast := try(generate_expr_from_code(type_name.clone()));
     old_force := ctx.force_compile_time_bindings;
     ctx.force_compile_time_bindings = true;
     type_result_ast_gout := ArrayList(AstExpr).new();
     type_result_ast_gerr := evaluate_expression_guarded(&type_ast, env_ptr, ctx, &mut type_result_ast_gout);
     ctx.force_compile_time_bindings = old_force;
-    match(type_result_ast_gerr, .Some(type_result_ast_ge) => exn.throw(type_result_ast_ge), .None => ());
+    match(type_result_ast_gerr, .Some(type_result_ast_ge) => return(.Err(type_result_ast_ge)), .None => ());
     type_result_ast := match(type_result_ast_gout.get_cloned(usize(0)), .Some(type_result_ast_g) => type_result_ast_g, .None => make_err_expr());
     type_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&type_result_ast)),
@@ -754,7 +769,7 @@ _ti_bind_comptime_list :: (
     false,
     synthetic_token(name_str.clone(), &env_ptr.module_path().*)
   );
-  name_str
+  .Ok(name_str)
 });
 /// Build a single TypeFieldInfo value from a label + type pair.
 /// Evaluates `TypeFieldInfo("label", ty_var)` in the env via code string.
@@ -763,17 +778,16 @@ _ti_build_type_field_info :: (
     env_ptr : &Environment,
     label : &String,
     field_ty : &TypeValue,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> EvalValue
+    ctx : &mut EvalContext
+  ) -> Result(EvalValue, AnyError)
 )({
   ty_name := _ti_bind_type(env_ptr, field_ty, ctx);
   escaped_label := _ti_escape_str(label);
   code := format_type_field_info_call(&escaped_label, &ty_name);
   match(
-    _ti_eval_code(env_ptr, &code, ctx, exn),
-    .Some(v) => v,
-    .None => Rc.new(EvalValueNode.UnitVal)
+    try(_ti_eval_code(env_ptr, &code, ctx)),
+    .Some(v) => .Ok(v),
+    .None => .Ok(Rc.new(EvalValueNode.UnitVal))
   )
 });
 /// Build a ComptimeList(TypeFieldInfo) from parallel label/type lists.
@@ -783,9 +797,8 @@ _ti_bind_type_field_list :: (
     env_ptr : &Environment,
     labels : &ArrayList(String),
     types : &ArrayList(TypeValue),
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> String
+    ctx : &mut EvalContext
+  ) -> Result(String, AnyError)
 )({
   fi_vals := ArrayList(EvalValue).new();
   (i : usize) = usize(0);
@@ -793,11 +806,11 @@ _ti_bind_type_field_list :: (
   while(i < n, {
     label := match(labels.get_cloned(i), .Some(l) => l, .None => String.from(""));
     field_ty := match(types.get_cloned(i), .Some(t) => t, .None => t_unit());
-    fi_val := _ti_build_type_field_info(env_ptr, &label, &field_ty, ctx, exn);
+    fi_val := try(_ti_build_type_field_info(env_ptr, &label, &field_ty, ctx));
     fi_vals.push(fi_val);
     i = (i + usize(1));
   });
-  _ti_bind_comptime_list(env_ptr, &fi_vals, String.from("TypeFieldInfo"), String.from("fl"), ctx, exn)
+  .Ok(try(_ti_bind_comptime_list(env_ptr, &fi_vals, String.from("TypeFieldInfo"), String.from("fl"), ctx)))
 });
 /// Build a VariantInfo value from the variant's name, field list, enum type, and index.
 /// Evaluates `VariantInfo("name", fl_var, et_var, usize(idx))` via code string.
@@ -809,19 +822,18 @@ _ti_build_variant_info :: (
     v_field_types : &ArrayList(TypeValue),
     enum_ty : &TypeValue,
     v_idx : usize,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> EvalValue
+    ctx : &mut EvalContext
+  ) -> Result(EvalValue, AnyError)
 )({
   et_name := _ti_bind_type(env_ptr, enum_ty, ctx);
-  fl_name := _ti_bind_type_field_list(env_ptr, v_field_labels, v_field_types, ctx, exn);
+  fl_name := try(_ti_bind_type_field_list(env_ptr, v_field_labels, v_field_types, ctx));
   escaped_name := _ti_escape_str(v_name);
   idx_str := v_idx.to_string();
   code := format_variant_info_call(&escaped_name, &fl_name, &et_name, &idx_str);
   match(
-    _ti_eval_code(env_ptr, &code, ctx, exn),
-    .Some(v) => v,
-    .None => Rc.new(EvalValueNode.UnitVal)
+    try(_ti_eval_code(env_ptr, &code, ctx)),
+    .Some(v) => .Ok(v),
+    .None => .Ok(Rc.new(EvalValueNode.UnitVal))
   )
 });
 /// Build a ComptimeList(VariantInfo) from an EnumT type's variant data.
@@ -833,9 +845,8 @@ _ti_bind_variant_info_list :: (
     variant_names : &SharedList(String),
     variant_fields : &SharedList(SharedList(TypeValue)),
     variant_field_labels : &SharedList(SharedList(String)),
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> String
+    ctx : &mut EvalContext
+  ) -> Result(String, AnyError)
 )({
   vi_vals := ArrayList(EvalValue).new();
   (i : usize) = usize(0);
@@ -844,11 +855,11 @@ _ti_bind_variant_info_list :: (
     v_name := match(variant_names.get_cloned(i), .Some(nm) => nm, .None => String.from(""));
     v_fields := match(variant_fields.get(i), .Some(f) => f, .None => no_types());
     v_field_labels := match(variant_field_labels.get(i), .Some(l) => l, .None => no_labels());
-    vi_val := _ti_build_variant_info(env_ptr, &v_name, &v_field_labels.*.items, &v_fields.*.items, enum_ty, i, ctx, exn);
+    vi_val := try(_ti_build_variant_info(env_ptr, &v_name, &v_field_labels.*.items, &v_fields.*.items, enum_ty, i, ctx));
     vi_vals.push(vi_val);
     i = (i + usize(1));
   });
-  _ti_bind_comptime_list(env_ptr, &vi_vals, String.from("VariantInfo"), String.from("vl"), ctx, exn)
+  .Ok(try(_ti_bind_comptime_list(env_ptr, &vi_vals, String.from("VariantInfo"), String.from("vl"), ctx)))
 });
 /// Build a ComptimeList(TraitInfo) from trait types and bind to a temp var.
 _ti_bind_trait_info_list :: (
@@ -856,9 +867,8 @@ _ti_bind_trait_info_list :: (
     env_ptr : &Environment,
     trait_types : &ArrayList(TypeValue),
     prefix : &String,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> String
+    ctx : &mut EvalContext
+  ) -> Result(String, AnyError)
 )({
   values := ArrayList(EvalValue).new();
   (i : usize) = usize(0);
@@ -869,7 +879,7 @@ _ti_bind_trait_info_list :: (
     code.push_str(tt_name.as_str());
     code.push_str(")");
     match(
-      _ti_eval_code(env_ptr, &code, ctx, exn),
+      try(_ti_eval_code(env_ptr, &code, ctx)),
       .Some(v) => {
         values.push(v);
       },
@@ -880,7 +890,7 @@ _ti_bind_trait_info_list :: (
   {
     pfx := String.from("trl_");
     pfx.push_str(prefix.as_str());
-    _ti_bind_comptime_list(env_ptr, &values, String.from("TraitInfo"), &pfx, ctx, exn)
+    .Ok(try(_ti_bind_comptime_list(env_ptr, &values, String.from("TraitInfo"), &pfx, ctx)))
   }
 });
 /// Build one ParamInfo value.
@@ -891,9 +901,8 @@ _ti_build_param_info :: (
     ty : &TypeValue,
     is_comptime : bool,
     is_variadic : bool,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> EvalValue
+    ctx : &mut EvalContext
+  ) -> Result(EvalValue, AnyError)
 )({
   ty_name := _ti_bind_type(env_ptr, ty, ctx);
   code := String.from("ParamInfo(\"");
@@ -905,7 +914,7 @@ _ti_build_param_info :: (
   code.push_str(", false, ");
   code.push_str(cond(is_variadic => "true", true => "false"));
   code.push_str(")");
-  match(_ti_eval_code(env_ptr, &code, ctx, exn), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))
+  match(try(_ti_eval_code(env_ptr, &code, ctx)), .Some(v) => .Ok(v), .None => .Ok(Rc.new(EvalValueNode.UnitVal)))
 });
 /// Build a FunctionInfo temp var from a call signature. Sources per-param
 /// data from what the type value CARRIES (labels/types/foralls/implicits +
@@ -926,9 +935,8 @@ _ti_bind_function_info :: (
     variadic_types : &ArrayList(TypeValue),
     variadic_label : &String,
     variadic_comptime : bool,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> String
+    ctx : &mut EvalContext
+  ) -> Result(String, AnyError)
 )({
   param_vals := ArrayList(EvalValue).new();
   {
@@ -937,20 +945,20 @@ _ti_bind_function_info :: (
     while(i < n, {
       lbl := match(param_labels.get_cloned(i), .Some(l) => l, .None => String.new());
       pty := match(param_types.get_cloned(i), .Some(t) => t_slot_pointee(&t), .None => t_unit());
-      param_vals.push(_ti_build_param_info(env_ptr, &lbl, &pty, false, false, ctx, exn));
+      param_vals.push(try(_ti_build_param_info(env_ptr, &lbl, &pty, false, false, ctx)));
       i = (i + usize(1));
     });
     match(
       variadic_types.get_cloned(usize(0)),
       .Some(vty) => {
         param_vals.push(
-          _ti_build_param_info(env_ptr, variadic_label.clone(), &vty, variadic_comptime, true, ctx, exn)
+          try(_ti_build_param_info(env_ptr, variadic_label.clone(), &vty, variadic_comptime, true, ctx))
         );
       },
       .None => ()
     );
   };
-  params_name := _ti_bind_comptime_list(env_ptr, &param_vals, String.from("ParamInfo"), String.from("pl"), ctx, exn);
+  params_name := try(_ti_bind_comptime_list(env_ptr, &param_vals, String.from("ParamInfo"), String.from("pl"), ctx));
   ret_name := _ti_bind_type(env_ptr, result_ty, ctx);
   // Foralls.
   forall_vals := ArrayList(EvalValue).new();
@@ -966,7 +974,7 @@ _ti_bind_function_info :: (
       code.push_str(fn_ty_name.as_str());
       code.push_str(")");
       match(
-        _ti_eval_code(env_ptr, &code, ctx, exn),
+        try(_ti_eval_code(env_ptr, &code, ctx)),
         .Some(v) => {
           forall_vals.push(v);
         },
@@ -975,7 +983,7 @@ _ti_bind_function_info :: (
       i = (i + usize(1));
     });
   };
-  foralls_name := _ti_bind_comptime_list(env_ptr, &forall_vals, String.from("ForallParamInfo"), String.from("fpl"), ctx, exn);
+  foralls_name := try(_ti_bind_comptime_list(env_ptr, &forall_vals, String.from("ForallParamInfo"), String.from("fpl"), ctx));
   // Implicits.
   implicit_vals := ArrayList(EvalValue).new();
   {
@@ -990,7 +998,7 @@ _ti_bind_function_info :: (
       code.push_str(it_name.as_str());
       code.push_str(")");
       match(
-        _ti_eval_code(env_ptr, &code, ctx, exn),
+        try(_ti_eval_code(env_ptr, &code, ctx)),
         .Some(v) => {
           implicit_vals.push(v);
         },
@@ -999,7 +1007,7 @@ _ti_bind_function_info :: (
       i = (i + usize(1));
     });
   };
-  implicits_name := _ti_bind_comptime_list(env_ptr, &implicit_vals, String.from("ImplicitParamInfo"), String.from("ipl"), ctx, exn);
+  implicits_name := try(_ti_bind_comptime_list(env_ptr, &implicit_vals, String.from("ImplicitParamInfo"), String.from("ipl"), ctx));
   fni_code := String.from("FunctionInfo(");
   fni_code.push_str(params_name.as_str());
   fni_code.push_str(", ");
@@ -1013,12 +1021,12 @@ _ti_bind_function_info :: (
   // Bind with the DECLARED `FunctionInfo` type, not a reconstruction from the
   // value's fields (see `_ti_bind_comptime_list`).
   fni_declared_ty := match(
-    _ti_eval_code(env_ptr, String.from("FunctionInfo"), ctx, exn),
+    try(_ti_eval_code(env_ptr, String.from("FunctionInfo"), ctx)),
     .Some(fni_tv) => match(fni_tv, Rc(.TypeVal(fni_tb)) => Option(TypeValue).Some(Rc.clone(fni_tb)), _ => Option(TypeValue).None),
     .None => Option(TypeValue).None
   );
   match(
-    _ti_eval_code(env_ptr, &fni_code, ctx, exn),
+    try(_ti_eval_code(env_ptr, &fni_code, ctx)),
     .Some(v) => {
       _add := add_variable_to_env(
         env_ptr,
@@ -1034,7 +1042,7 @@ _ti_bind_function_info :: (
     },
     .None => ()
   );
-  fni_name
+  .Ok(fni_name)
 });
 /// Build the TraitFieldInfo list for a TraitT. A field is an ASSOCIATED
 /// TYPE when its label is in the trait's assoc_type_names (the field's
@@ -1045,9 +1053,8 @@ _ti_bind_trait_field_info_list :: (
     field_labels : &ArrayList(String),
     field_types : &ArrayList(TypeValue),
     assoc_type_names : &ArrayList(String),
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> String
+    ctx : &mut EvalContext
+  ) -> Result(String, AnyError)
 )({
   values := ArrayList(EvalValue).new();
   (i : usize) = usize(0);
@@ -1077,7 +1084,7 @@ _ti_bind_trait_field_info_list :: (
     code.push_str(cond(is_assoc => "true", true => "false"));
     code.push_str(")");
     match(
-      _ti_eval_code(env_ptr, &code, ctx, exn),
+      try(_ti_eval_code(env_ptr, &code, ctx)),
       .Some(v) => {
         values.push(v);
       },
@@ -1085,7 +1092,7 @@ _ti_bind_trait_field_info_list :: (
     );
     i = (i + usize(1));
   });
-  _ti_bind_comptime_list(env_ptr, &values, String.from("TraitFieldInfo"), String.from("tfl"), ctx, exn)
+  .Ok(try(_ti_bind_comptime_list(env_ptr, &values, String.from("TraitFieldInfo"), String.from("tfl"), ctx)))
 });
 // ---------------------------------------------------------------------------
 // Phase 3 builtin implementations
@@ -1096,9 +1103,8 @@ evaluate_yo_type_get_info :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -1106,42 +1112,43 @@ evaluate_yo_type_get_info :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval0 := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval0 := try(evaluate_expression_raw(&arg0, env, ctx));
   info0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_type_get_info: failed to evaluate type argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_get_info: failed to evaluate type argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
   (local_env : Environment) = expr_info_adopt_env(&info0);
-  type_val := _extract_type_val(&arg0, &info0, "__yo_type_get_info", exn);
+  type_val := try(_extract_type_val(&arg0, &info0, "__yo_type_get_info"));
   // SomeType → return UnknownVal with TypeInfo type (avoid calling constructors).
   if(is_some_type(&type_val), {
-    unit_ast := generate_expr_from_code(String.from("TypeInfo.Unit"), exn);
+    unit_ast := try(generate_expr_from_code(String.from("TypeInfo.Unit")));
     old_force := ctx.force_compile_time_bindings;
     ctx.force_compile_time_bindings = true;
     unit_result_gout := ArrayList(AstExpr).new();
     unit_result_gerr := evaluate_expression_guarded(&unit_ast, &local_env, ctx, &mut unit_result_gout);
     ctx.force_compile_time_bindings = old_force;
-    match(unit_result_gerr, .Some(unit_result_ge) => exn.throw(unit_result_ge), .None => ());
+    match(unit_result_gerr, .Some(unit_result_ge) => return(.Err(unit_result_ge)), .None => ());
     unit_result := match(unit_result_gout.get_cloned(usize(0)), .Some(unit_result_g) => unit_result_g, .None => make_err_expr());
     unit_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&unit_result)),
@@ -1153,7 +1160,7 @@ evaluate_yo_type_get_info :: (
     out := new_expr_info(&local_env, &ti_ty);
     out.set_value(Option(EvalValue).Some(unknown_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // Build code string for each TypeValue variant.
   code := match(
@@ -1188,17 +1195,18 @@ evaluate_yo_type_get_info :: (
       (!signed.* && (bits.* == u8(32))) => String.from("TypeInfo.U32"),
       (!signed.* && (bits.* == u8(64))) => String.from("TypeInfo.U64"),
       true => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                String.from("__yo_type_get_info: unsupported Int bits")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  String.from("__yo_type_get_info: unsupported Int bits")
+                )
               )
             )
           )
-        );
-        String.from("TypeInfo.Unit")
+        )
       }
     ),
     Rc(.Float(bits)) => if(bits.* == u8(32), String.from("TypeInfo.F32"), String.from("TypeInfo.F64")),
@@ -1222,12 +1230,12 @@ evaluate_yo_type_get_info :: (
       String.from("TypeInfo.ComptimeList(") + cn + String.from(")")
     },
     Rc(.Tuple(labels, types)) => {
-      fl_name := _ti_bind_type_field_list(&local_env, &labels.*.*.items, &types.*.*.items, ctx, exn);
+      fl_name := try(_ti_bind_type_field_list(&local_env, &labels.*.*.items, &types.*.*.items, ctx));
       String.from("TypeInfo.Tuple(") + fl_name + String.from(")")
     },
     Rc(.Str) => String.from("TypeInfo.Str"),
     Rc(.Struct({ field_labels : labels, field_types : types, is_reference_semantics : is_ref, is_atomic_rc : is_atomic, is_newtype })) => {
-      fl_name := _ti_bind_type_field_list(&local_env, &labels.*.*.items, &types.*.*.items, ctx, exn);
+      fl_name := try(_ti_bind_type_field_list(&local_env, &labels.*.*.items, &types.*.*.items, ctx));
       kind_str := cond(
         is_newtype.* => String.from("StructKind.NewType"),
         is_atomic.* => String.from("StructKind.AtomicObject"),
@@ -1237,11 +1245,11 @@ evaluate_yo_type_get_info :: (
       String.from("TypeInfo.Struct(") + fl_name + String.from(", ") + kind_str + String.from(")")
     },
     Rc(.EnumT(_, _, variant_names, variant_fields, _, variant_field_labels, _, _, _, _)) => {
-      vl_name := _ti_bind_variant_info_list(&local_env, &type_val, &variant_names.*, &variant_fields.*, &variant_field_labels.*, ctx, exn);
+      vl_name := try(_ti_bind_variant_info_list(&local_env, &type_val, &variant_names.*, &variant_fields.*, &variant_field_labels.*, ctx));
       String.from("TypeInfo.Enum(") + vl_name + String.from(")")
     },
     Rc(.Union(_, labels, types)) => {
-      fl_name := _ti_bind_type_field_list(&local_env, &labels.*.*.items, &types.*.*.items, ctx, exn);
+      fl_name := try(_ti_bind_type_field_list(&local_env, &labels.*.*.items, &types.*.*.items, ctx));
       String.from("TypeInfo.Union(") + fl_name + String.from(")")
     },
     // === SomeType(name, required_traits, negative_traits, resolved_type) ===
@@ -1249,8 +1257,8 @@ evaluate_yo_type_get_info :: (
     Rc(.SomeT({ name : st_name, bounds : st_req_bnd, resolution : st_res })) => {
       st_req := st_req_bnd.required();
       st_neg := st_req_bnd.negative();
-      req_name := _ti_bind_trait_info_list(&local_env, &st_req, String.from("req"), ctx, exn);
-      neg_name := _ti_bind_trait_info_list(&local_env, &st_neg, String.from("neg"), ctx, exn);
+      req_name := try(_ti_bind_trait_info_list(&local_env, &st_req, String.from("req"), ctx));
+      neg_name := try(_ti_bind_trait_info_list(&local_env, &st_neg, String.from("neg"), ctx));
       res_name := match(
         st_res,
         .Some(rt) => _ti_bind_type(&local_env, &rt.*, ctx),
@@ -1271,8 +1279,8 @@ evaluate_yo_type_get_info :: (
     },
     // === Dyn(required_traits, negative_traits) ===
     Rc(.DynT(dt_req, _, dt_neg, _)) => {
-      req_name := _ti_bind_trait_info_list(&local_env, &dt_req.*.*.items, String.from("req"), ctx, exn);
-      neg_name := _ti_bind_trait_info_list(&local_env, &dt_neg.*.*.items, String.from("neg"), ctx, exn);
+      req_name := try(_ti_bind_trait_info_list(&local_env, &dt_req.*.*.items, String.from("req"), ctx));
+      neg_name := try(_ti_bind_trait_info_list(&local_env, &dt_neg.*.*.items, String.from("neg"), ctx));
       {
         dc := String.from("TypeInfo.Dyn(");
         dc.push_str(req_name.as_str());
@@ -1288,7 +1296,7 @@ evaluate_yo_type_get_info :: (
       tt_assoc_names := tt_assoc_names_body.assoc_type_names();
       tt_flabels := tt_assoc_names_body.field_labels();
       tt_ftypes := tt_assoc_names_body.field_types();
-      fl_name := _ti_bind_trait_field_info_list(&local_env, &tt_flabels, &tt_ftypes, &tt_assoc_names, ctx, exn);
+      fl_name := try(_ti_bind_trait_field_info_list(&local_env, &tt_flabels, &tt_ftypes, &tt_assoc_names, ctx));
       {
         tc := String.from("TypeInfo.Trait(");
         tc.push_str(fl_name.as_str());
@@ -1297,22 +1305,23 @@ evaluate_yo_type_get_info :: (
       }
     },
     Rc(.FnTraitT(_, ft_plabels, ft_ptypes, ft_result, ft_ilabels, ft_itypes)) => {
-      fni_name := _ti_bind_function_info(
-        &local_env,
-        &ft_plabels.*.*.items,
-        &ft_ptypes.*.*.items,
-        ArrayList(String).new(),
-        ArrayList(TypeValue).new(),
-        &ft_ilabels.*.*.items,
-        &ft_itypes.*.*.items,
-        &ft_result.*,
-        ArrayList(TypeValue).new(),
-        String.from("..."),
-        false,
-        ctx,
-        exn
+      fni_name := try(
+        _ti_bind_function_info(
+          &local_env,
+          &ft_plabels.*.*.items,
+          &ft_ptypes.*.*.items,
+          ArrayList(String).new(),
+          ArrayList(TypeValue).new(),
+          &ft_ilabels.*.*.items,
+          &ft_itypes.*.*.items,
+          &ft_result.*,
+          ArrayList(TypeValue).new(),
+          String.from("..."),
+          false,
+          ctx
+        )
       );
-      empty_fields := _ti_bind_comptime_list(&local_env, ArrayList(EvalValue).new(), String.from("TraitFieldInfo"), String.from("tfl"), ctx, exn);
+      empty_fields := try(_ti_bind_comptime_list(&local_env, ArrayList(EvalValue).new(), String.from("TraitFieldInfo"), String.from("tfl"), ctx));
       {
         fc := String.from("TypeInfo.Trait(");
         fc.push_str(empty_fields.as_str());
@@ -1324,8 +1333,8 @@ evaluate_yo_type_get_info :: (
     },
     Rc(.FutureTraitT(_, fut_output, _, fut_etypes, _)) => {
       out_name := _ti_bind_type(&local_env, &fut_output.*, ctx);
-      eff_name := _ti_bind_trait_info_list(&local_env, &fut_etypes.*.*.items, String.from("eff"), ctx, exn);
-      empty_fields := _ti_bind_comptime_list(&local_env, ArrayList(EvalValue).new(), String.from("TraitFieldInfo"), String.from("tfl"), ctx, exn);
+      eff_name := try(_ti_bind_trait_info_list(&local_env, &fut_etypes.*.*.items, String.from("eff"), ctx));
+      empty_fields := try(_ti_bind_comptime_list(&local_env, ArrayList(EvalValue).new(), String.from("TraitFieldInfo"), String.from("tfl"), ctx));
       {
         uc := String.from("TypeInfo.Trait(");
         uc.push_str(empty_fields.as_str());
@@ -1339,20 +1348,21 @@ evaluate_yo_type_get_info :: (
     },
     // === Function(info) ===
     Rc(.Func({ forall_types : fn_fts, param_types : fn_pts, implicit_types : fn_its, result : fn_res, meta : fn_meta, variadic_types : fn_vts })) => {
-      fni_name := _ti_bind_function_info(
-        &local_env,
-        &fn_meta.*.*.param_labels.*.items,
-        &fn_pts.*.*.items,
-        &fn_meta.*.*.forall_labels.*.items,
-        &fn_fts.*.*.items,
-        &fn_meta.*.*.implicit_labels.*.items,
-        &fn_its.*.*.items,
-        &t_slot_pointee(&fn_res.*),
-        &fn_vts.*.*.items,
-        match(&fn_meta.*.*.variadic_label, .Some(vl) => vl.clone(), .None => String.from("...")),
-        fn_meta.*.*.variadic_comptime,
-        ctx,
-        exn
+      fni_name := try(
+        _ti_bind_function_info(
+          &local_env,
+          &fn_meta.*.*.param_labels.*.items,
+          &fn_pts.*.*.items,
+          &fn_meta.*.*.forall_labels.*.items,
+          &fn_fts.*.*.items,
+          &fn_meta.*.*.implicit_labels.*.items,
+          &fn_its.*.*.items,
+          &t_slot_pointee(&fn_res.*),
+          &fn_vts.*.*.items,
+          match(&fn_meta.*.*.variadic_label, .Some(vl) => vl.clone(), .None => String.from("...")),
+          fn_meta.*.*.variadic_comptime,
+          ctx
+        )
       );
       {
         nc := String.from("TypeInfo.Function(");
@@ -1362,49 +1372,51 @@ evaluate_yo_type_get_info :: (
       }
     },
     _ => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("__yo_type_get_info: unsupported type variant")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("__yo_type_get_info: unsupported type variant")
+              )
             )
           )
         )
-      );
-      String.from("TypeInfo.Unit")
+      )
     }
   );
   // Evaluate the TypeInfo constructor code string.
-  info_expr := generate_expr_from_code(code.clone(), exn);
+  info_expr := try(generate_expr_from_code(code.clone()));
   old_force := ctx.force_compile_time_bindings;
   ctx.force_compile_time_bindings = true;
   result_ast_gout := ArrayList(AstExpr).new();
   result_ast_gerr := evaluate_expression_guarded(&info_expr, &local_env, ctx, &mut result_ast_gout);
   ctx.force_compile_time_bindings = old_force;
-  match(result_ast_gerr, .Some(result_ast_ge) => exn.throw(result_ast_ge), .None => ());
+  match(result_ast_gerr, .Some(result_ast_ge) => return(.Err(result_ast_ge)), .None => ());
   result_ast := match(result_ast_gout.get_cloned(usize(0)), .Some(result_ast_g) => result_ast_g, .None => make_err_expr());
   result_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result_ast)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("__yo_type_get_info: failed to create TypeInfo value")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("__yo_type_get_info: failed to create TypeInfo value")
+              )
             )
           )
         )
-      );
-      new_expr_info(&local_env, t_unit())
+      )
     }
   );
   out := new_expr_info(&info0.env(), &result_info.ty());
   out.set_value(result_info.value());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// comptime_eval(code_string) -> ()
 /// Parses and evaluates a comptime_str as Yo code. Returns unit.
@@ -1412,9 +1424,8 @@ evaluate_comptime_eval :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -1422,29 +1433,30 @@ evaluate_comptime_eval :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval0 := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval0 := try(evaluate_expression_raw(&arg0, env, ctx));
   info0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("comptime_eval: failed to evaluate argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("comptime_eval: failed to evaluate argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
   (local_env : Environment) = expr_info_adopt_env(&info0);
@@ -1454,7 +1466,7 @@ evaluate_comptime_eval :: (
     out := new_expr_info(&local_env, t_unit());
     out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // Extract the code string from StrLit.raw.
   raw := match(
@@ -1469,7 +1481,7 @@ evaluate_comptime_eval :: (
     raw
   );
   // Parse and evaluate each expression in the code string.
-  code_exprs := generate_exprs_from_comptime_string(code_str.clone(), exn);
+  code_exprs := try(generate_exprs_from_comptime_string(code_str.clone()));
   (ci : usize) = usize(0);
   n_exprs := code_exprs.len();
   while(ci < n_exprs, {
@@ -1479,23 +1491,24 @@ evaluate_comptime_eval :: (
     ce_result_gout := ArrayList(AstExpr).new();
     ce_result_gerr := evaluate_expression_guarded(&code_expr, &local_env, ctx, &mut ce_result_gout);
     ctx.force_compile_time_bindings = old_force;
-    match(ce_result_gerr, .Some(ce_result_ge) => exn.throw(ce_result_ge), .None => ());
+    match(ce_result_gerr, .Some(ce_result_ge) => return(.Err(ce_result_ge)), .None => ());
     ce_result := match(ce_result_gout.get_cloned(usize(0)), .Some(ce_result_g) => ce_result_g, .None => make_err_expr());
     ce_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ce_result)),
       .Some(i) => i,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg0),
-                String.from("comptime_eval: failed to evaluate code expression")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg0),
+                  String.from("comptime_eval: failed to evaluate code expression")
+                )
               )
             )
           )
-        );
-        new_expr_info(&local_env, t_unit())
+        )
       }
     );
     local_env = expr_info_adopt_env(&ce_info);
@@ -1504,7 +1517,7 @@ evaluate_comptime_eval :: (
   out := new_expr_info(&local_env, t_unit());
   out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_comptime_string_to_expr(code : comptime_str) -> comptime(Expr)
 /// Parses a comptime_str as a Yo expression and returns it as a comptime Expr.
@@ -1512,9 +1525,8 @@ evaluate_comptime_string_to_expr :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -1522,29 +1534,30 @@ evaluate_comptime_string_to_expr :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval0 := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval0 := try(evaluate_expression_raw(&arg0, env, ctx));
   info0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_comptime_string_to_expr: failed to evaluate argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_comptime_string_to_expr: failed to evaluate argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
   (local_env : Environment) = expr_info_adopt_env(&info0);
@@ -1559,15 +1572,17 @@ evaluate_comptime_string_to_expr :: (
         out := new_expr_info(&local_env, t_expr_t());
         out.set_value(Option(EvalValue).Some(unknown_val));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg0),
-                String.from("__yo_comptime_string_to_expr: expected a comptime_str argument")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg0),
+                  String.from("__yo_comptime_string_to_expr: expected a comptime_str argument")
+                )
               )
             )
           )
@@ -1588,12 +1603,12 @@ evaluate_comptime_string_to_expr :: (
     raw
   );
   // Parse a single expression.
-  parsed_expr := generate_expr_from_comptime_string(code_str.clone(), exn);
+  parsed_expr := try(generate_expr_from_comptime_string(code_str.clone()));
   expr_val := Rc.new(EvalValueNode.ExprVal(parsed_expr));
   out := new_expr_info(&local_env, t_expr_t());
   out.set_value(Option(EvalValue).Some(expr_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_type_join_fields(T, mapper, combiner) -> comptime(Expr)
 /// For each field of struct T, calls mapper(FieldInfo) → Expr, then combines
@@ -1602,9 +1617,8 @@ evaluate_type_join_fields :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -1612,11 +1626,11 @@ evaluate_type_join_fields :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   arg1 := match(
@@ -1625,11 +1639,11 @@ evaluate_type_join_fields :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   arg2 := match(
@@ -1638,120 +1652,127 @@ evaluate_type_join_fields :: (
       fargs.get_cloned(usize(2)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate T.
-  eval0 := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval0 := try(evaluate_expression_raw(&arg0, env, ctx));
   info0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_type_join_fields: failed to evaluate type argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_join_fields: failed to evaluate type argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
   (local_env : Environment) = expr_info_adopt_env(&info0);
-  target_type := _extract_type_val(&arg0, &info0, "__yo_type_join_fields", exn);
+  target_type := try(_extract_type_val(&arg0, &info0, "__yo_type_join_fields"));
   // SomeType → return UnknownVal(Expr).
   if(is_some_type(&target_type), {
     unknown_val := create_unknown_val(t_expr_t());
     out := new_expr_info(&local_env, t_expr_t());
     out.set_value(Option(EvalValue).Some(unknown_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   if(!is_struct_type(&target_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg0),
-            String.from("__yo_type_join_fields: expected a struct type")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg0),
+              String.from("__yo_type_join_fields: expected a struct type")
+            )
           )
         )
       )
     );
   });
   // Evaluate mapper.
-  eval1 := evaluate_expression_raw(&arg1, &local_env, ctx, exn);
+  eval1 := try(evaluate_expression_raw(&arg1, &local_env, ctx));
   info1 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval1)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_join_fields: failed to evaluate mapper")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_join_fields: failed to evaluate mapper")
+              )
             )
           )
         )
-      );
-      new_expr_info(&local_env, t_unit())
+      )
     }
   );
   local_env = expr_info_adopt_env(&info1);
   mapper_val := match(
     info1.value(),
     .Some(v) => if(is_func_val(&v), v, {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_join_fields: second argument must be a function")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_join_fields: second argument must be a function")
+              )
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      )
     }),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_join_fields: mapper is a runtime expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_join_fields: mapper is a runtime expression")
+              )
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      )
     }
   );
   // Evaluate combiner.
-  eval2 := evaluate_expression_raw(&arg2, &local_env, ctx, exn);
+  eval2 := try(evaluate_expression_raw(&arg2, &local_env, ctx));
   info2 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval2)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg2),
-              String.from("__yo_type_join_fields: failed to evaluate combiner")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg2),
+                String.from("__yo_type_join_fields: failed to evaluate combiner")
+              )
             )
           )
         )
-      );
-      new_expr_info(&local_env, t_unit())
+      )
     }
   );
   local_env = expr_info_adopt_env(&info2);
@@ -1759,30 +1780,32 @@ evaluate_type_join_fields :: (
     info2.value(),
     .Some(Rc(.ExprVal(e_box))) => Rc.clone(e_box),
     .Some(_) => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg2),
-              String.from("__yo_type_join_fields: third argument must be a quoted expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg2),
+                String.from("__yo_type_join_fields: third argument must be a quoted expression")
+              )
             )
           )
         )
-      );
-      make_err_expr()
+      )
     },
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg2),
-              String.from("__yo_type_join_fields: combiner is a runtime expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg2),
+                String.from("__yo_type_join_fields: combiner is a runtime expression")
+              )
             )
           )
         )
-      );
-      make_err_expr()
+      )
     }
   );
   // Bind mapper to a temp var so it can be called by name.
@@ -1811,12 +1834,14 @@ evaluate_type_join_fields :: (
   );
   n_fields := struct_labels.len();
   if(n_fields == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("__yo_type_join_fields: struct has no fields")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("__yo_type_join_fields: struct has no fields")
+            )
           )
         )
       )
@@ -1828,7 +1853,7 @@ evaluate_type_join_fields :: (
   // `type_of_eval_value` pitfall) as the `VariantInfo` resolution in
   // `evaluate_type_map_variants` below.
   fi_declared_ty_opt := match(
-    _ti_eval_code(&local_env, String.from("FieldInfo"), ctx, exn),
+    try(_ti_eval_code(&local_env, String.from("FieldInfo"), ctx)),
     .Some(fi_tv) => match(fi_tv, Rc(.TypeVal(fi_tb)) => Option(TypeValue).Some(Rc.clone(fi_tb)), _ => Option(TypeValue).None),
     .None => Option(TypeValue).None
   );
@@ -1841,7 +1866,7 @@ evaluate_type_join_fields :: (
     ft_name := _ti_bind_type(&local_env, &field_ty, ctx);
     escaped_label := _ti_escape_str(&label);
     fi_code := (String.from("FieldInfo(\"") + escaped_label + String.from("\", ") + ft_name + String.from(")"));
-    fi_val_opt := _ti_eval_code(&local_env, &fi_code, ctx, exn);
+    fi_val_opt := try(_ti_eval_code(&local_env, &fi_code, ctx));
     fi_val := match(fi_val_opt, .Some(v) => Rc.clone(v), .None => Rc.new(EvalValueNode.UnitVal));
     fi_type := match(&fi_declared_ty_opt, .Some(dt) => Rc.clone(dt), .None => type_of_eval_value(&fi_val));
     // Bind FieldInfo to temp var, then call mapper(fi_name).
@@ -1858,7 +1883,7 @@ evaluate_type_join_fields :: (
       synthetic_token(fi_name.clone(), &local_env.module_path().*)
     );
     call_code := (mapper_name.clone() + String.from("(") + fi_name + String.from(")"));
-    call_ast := generate_expr_from_code(call_code.clone(), exn);
+    call_ast := try(generate_expr_from_code(call_code.clone()));
     old_force := ctx.force_compile_time_bindings;
     old_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
     ctx.force_compile_time_bindings = true;
@@ -1866,7 +1891,7 @@ evaluate_type_join_fields :: (
     call_result_gerr := evaluate_expression_guarded(&call_ast, &local_env, ctx, &mut call_result_gout);
     ctx.force_compile_time_bindings = old_force;
     ctx.expected_type = old_expected.clone();
-    match(call_result_gerr, .Some(call_result_ge) => exn.throw(call_result_ge), .None => ());
+    match(call_result_gerr, .Some(call_result_ge) => return(.Err(call_result_ge)), .None => ());
     call_result := match(call_result_gout.get_cloned(usize(0)), .Some(call_result_g) => call_result_g, .None => make_err_expr());
     call_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&call_result)),
@@ -1878,30 +1903,32 @@ evaluate_type_join_fields :: (
       call_info.value(),
       .Some(Rc(.ExprVal(e_box))) => Rc.clone(e_box),
       .Some(_) => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg1),
-                String.from("__yo_type_join_fields: mapper must return(comptime(Expr))")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg1),
+                  String.from("__yo_type_join_fields: mapper must return(comptime(Expr))")
+                )
               )
             )
           )
-        );
-        make_err_expr()
+        )
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg1),
-                String.from("__yo_type_join_fields: mapper returned no value")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg1),
+                  String.from("__yo_type_join_fields: mapper returned no value")
+                )
               )
             )
           )
-        );
-        make_err_expr()
+        )
       }
     );
     result_exprs.push(result_expr);
@@ -1926,7 +1953,7 @@ evaluate_type_join_fields :: (
   out := new_expr_info(&local_env, t_expr_t());
   out.set_value(Option(EvalValue).Some(combined_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// __yo_type_map_variants(T, mapper) -> comptime(ComptimeList(Expr))
 /// For each variant of enum T, calls mapper(VariantInfo) → Expr and returns
@@ -1935,9 +1962,8 @@ evaluate_type_map_variants :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg0 := match(
     expr,
@@ -1945,11 +1971,11 @@ evaluate_type_map_variants :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   arg1 := match(
@@ -1958,34 +1984,35 @@ evaluate_type_map_variants :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate T.
-  eval0 := evaluate_expression_raw(&arg0, env, ctx, exn);
+  eval0 := try(evaluate_expression_raw(&arg0, env, ctx));
   info0 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval0)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg0),
-              String.from("__yo_type_map_variants: failed to evaluate type argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg0),
+                String.from("__yo_type_map_variants: failed to evaluate type argument")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      )
     }
   );
   (local_env : Environment) = expr_info_adopt_env(&info0);
-  target_type := _extract_type_val(&arg0, &info0, "__yo_type_map_variants", exn);
+  target_type := try(_extract_type_val(&arg0, &info0, "__yo_type_map_variants"));
   // SomeType → return UnknownVal(ComptimeList(Expr)).
   if(is_some_type(&target_type), {
     list_type := t_comptime_list(t_expr_t());
@@ -1993,67 +2020,72 @@ evaluate_type_map_variants :: (
     out := new_expr_info(&local_env, &list_type);
     out.set_value(Option(EvalValue).Some(unknown_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   if(!is_enum_type(&target_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg0),
-            String.from("__yo_type_map_variants: expected an enum type")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg0),
+              String.from("__yo_type_map_variants: expected an enum type")
+            )
           )
         )
       )
     );
   });
   // Evaluate mapper.
-  eval1 := evaluate_expression_raw(&arg1, &local_env, ctx, exn);
+  eval1 := try(evaluate_expression_raw(&arg1, &local_env, ctx));
   info1 := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval1)),
     .Some(i) => i,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_map_variants: failed to evaluate mapper")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_map_variants: failed to evaluate mapper")
+              )
             )
           )
         )
-      );
-      new_expr_info(&local_env, t_unit())
+      )
     }
   );
   local_env = expr_info_adopt_env(&info1);
   mapper_val := match(
     info1.value(),
     .Some(v) => if(is_func_val(&v), v, {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_map_variants: second argument must be a function")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_map_variants: second argument must be a function")
+              )
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      )
     }),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg1),
-              String.from("__yo_type_map_variants: mapper is a runtime expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg1),
+                String.from("__yo_type_map_variants: mapper is a runtime expression")
+              )
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      )
     }
   );
   // Bind mapper to a temp var.
@@ -2083,7 +2115,7 @@ evaluate_type_map_variants :: (
   // the derive-enum mapper never folded. Fall back to the old reconstruction
   // if the name is not resolvable here.
   vi_declared_ty_opt := match(
-    _ti_eval_code(&local_env, String.from("VariantInfo"), ctx, exn),
+    try(_ti_eval_code(&local_env, String.from("VariantInfo"), ctx)),
     .Some(vi_tv) => match(vi_tv, Rc(.TypeVal(vi_tb)) => Option(TypeValue).Some(Rc.clone(vi_tb)), _ => Option(TypeValue).None),
     .None => Option(TypeValue).None
   );
@@ -2095,7 +2127,7 @@ evaluate_type_map_variants :: (
     v_fields := match(variant_fields.get(vi), .Some(f) => f, .None => no_types());
     v_field_labels := match(variant_field_labels.get(vi), .Some(l) => l, .None => no_labels());
     // Build VariantInfo value.
-    vi_val := _ti_build_variant_info(&local_env, &v_name, &v_field_labels.*.items, &v_fields.*.items, &target_type, vi, ctx, exn);
+    vi_val := try(_ti_build_variant_info(&local_env, &v_name, &v_field_labels.*.items, &v_fields.*.items, &target_type, vi, ctx));
     vi_type := match(&vi_declared_ty_opt, .Some(dt) => Rc.clone(dt), .None => type_of_eval_value(&vi_val));
     // Bind VariantInfo to temp var, then call mapper(vi_var_name).
     vi_name := stable_module_id(String.from("__dvi_"), &local_env.module_path().*);
@@ -2111,7 +2143,7 @@ evaluate_type_map_variants :: (
       synthetic_token(vi_name.clone(), &local_env.module_path().*)
     );
     call_code := (mapper_name.clone() + String.from("(") + vi_name + String.from(")"));
-    call_ast := generate_expr_from_code(call_code.clone(), exn);
+    call_ast := try(generate_expr_from_code(call_code.clone()));
     old_force := ctx.force_compile_time_bindings;
     old_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
     ctx.force_compile_time_bindings = true;
@@ -2119,7 +2151,7 @@ evaluate_type_map_variants :: (
     call_result_gerr := evaluate_expression_guarded(&call_ast, &local_env, ctx, &mut call_result_gout);
     ctx.force_compile_time_bindings = old_force;
     ctx.expected_type = old_expected.clone();
-    match(call_result_gerr, .Some(call_result_ge) => exn.throw(call_result_ge), .None => ());
+    match(call_result_gerr, .Some(call_result_ge) => return(.Err(call_result_ge)), .None => ());
     call_result := match(call_result_gout.get_cloned(usize(0)), .Some(call_result_g) => call_result_g, .None => make_err_expr());
     call_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&call_result)),
@@ -2132,17 +2164,18 @@ evaluate_type_map_variants :: (
       call_info.value(),
       .Some(v) => v,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg1),
-                String.from("__yo_type_map_variants: mapper returned no value")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg1),
+                  String.from("__yo_type_map_variants: mapper returned no value")
+                )
               )
             )
           )
-        );
-        Rc.new(EvalValueNode.UnitVal)
+        )
       }
     );
     result_vals.push(result_ev);
@@ -2154,7 +2187,7 @@ evaluate_type_map_variants :: (
   out := new_expr_info(&local_env, &list_type);
   out.set_value(Option(EvalValue).Some(list_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(
   evaluate_yo_are_types_compatible,

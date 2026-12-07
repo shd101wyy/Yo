@@ -41,7 +41,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// A fresh single-element PtrVal cell.
 _cell1 :: (fn(v : &EvalValue) -> ValueCell)({
   mut(c) := ArrayList(EvalValue).new();
@@ -556,9 +556,8 @@ evaluate_address_call :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_expr := match(
     expr,
@@ -566,11 +565,11 @@ evaluate_address_call :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // A projection result written as a bare name (`return(key)`,
@@ -589,7 +588,7 @@ evaluate_address_call :: (
     if(!pr_ref, {
       mut(pr_out) := ArrayList(AstExpr).new();
       pr_err := evaluate_expression_guarded(&pr_name, env, ctx, &mut pr_out);
-      match(pr_err, .Some(pre) => exn.throw(pre), .None => ());
+      match(pr_err, .Some(pre) => return(.Err(pre)), .None => ());
       po := match(pr_out.get_cloned(usize(0)), .Some(po_e) => po_e, .None => make_err_expr());
       // A by-value reference result (`VALUE_*_READ_PATH`) that is no reference
       // binding is the bare name: this node reads as it, under its own id.
@@ -600,23 +599,25 @@ evaluate_address_call :: (
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &po_info);
             vr_atom := Rc.new(AstExprNode.Atom(ast_expr_id(expr), ast_expr_token(&po).clone()));
             note_rewritten_node(&vr_atom);
-            return(vr_atom);
+            return(.Ok(vr_atom));
           },
           .None => ()
         );
       });
-      return(po);
+      return(.Ok(po));
     });
     // A `&mut T` result hands out an exclusive reference: a `&` binding
     // has none to give.
     if(match(projection_tail_mode(expr), .Some(m) => m, .None => match(value_tail_mode(expr), .Some(vm) => vm, .None => false)) && match(&pr_var, .Some(v) => !t_slot_is_mut_ref(&variable_slot_type(v)), .None => false), {
       pr_tok := ast_expr_token(&pr_name);
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              &pr_tok,
-              `This function returns \`&mut T\`, an exclusive reference, and \`${pr_tok.*.value.*}\` is a \`&\` reference: it cannot be handed out as \`&mut\`.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &pr_tok,
+                `This function returns \`&mut T\`, an exclusive reference, and \`${pr_tok.*.value.*}\` is a \`&\` reference: it cannot be handed out as \`&mut\`.`
+              )
             )
           )
         )
@@ -629,12 +630,14 @@ evaluate_address_call :: (
   // diagnostic points at `addr_of(...)` rather than some downstream use.
   ptok := ast_expr_token(expr);
   if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &ptok,
-            `Taking an address with 'addr_of(...)' produces a raw pointer ('*(T)'), which is not available in safe code.\n\nFor in-place mutation of a value, use a 'name : &mut T' parameter on the receiving function (the caller lends with '&mut x'); to read without copying, a 'name : &T' parameter (the caller lends with '&x'). For collections, the safe types (Slice(T), ArrayList(T), HashMap(K, V)) own their interior pointers — don't take an address of an element manually. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &ptok,
+              `Taking an address with 'addr_of(...)' produces a raw pointer ('*(T)'), which is not available in safe code.\n\nFor in-place mutation of a value, use a 'name : &mut T' parameter on the receiving function (the caller lends with '&mut x'); to read without copying, a 'name : &T' parameter (the caller lends with '&x'). For collections, the safe types (Slice(T), ArrayList(T), HashMap(K, V)) own their interior pointers — don't take an address of an element manually. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top.`
+            )
           )
         )
       )
@@ -665,19 +668,21 @@ evaluate_address_call :: (
   mut(eval_arg_gout) := ArrayList(AstExpr).new();
   eval_arg_gerr := evaluate_expression_guarded(&arg_expr, env, ctx, &mut eval_arg_gout);
   ctx.expected_type = old_expected;
-  match(eval_arg_gerr, .Some(eval_arg_ge) => exn.throw(eval_arg_ge), .None => ());
+  match(eval_arg_gerr, .Some(eval_arg_ge) => return(.Err(eval_arg_ge)), .None => ());
   eval_arg := match(eval_arg_gout.get_cloned(usize(0)), .Some(eval_arg_g) => eval_arg_g, .None => make_err_expr());
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg));
   match(
     &arg_info_opt,
     .Some(_) => (),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("&: failed to evaluate the argument expression for reference.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("&: failed to evaluate the argument expression for reference.")
+              )
             )
           )
         )
@@ -688,18 +693,20 @@ evaluate_address_call :: (
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&arg_info);
   // Error if the argument is a type value — use * for pointer-to-type.
   if(is_type_value(&arg_info.value()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            String.from("Cannot create a pointer to a type. Did you mean to use \"*\"?")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_expr),
+              String.from("Cannot create a pointer to a type. Did you mean to use \"*\"?")
+            )
           )
         )
       )
@@ -709,7 +716,7 @@ evaluate_address_call :: (
   // element accesses dispatch `IndexMut` (decision 34, V2b); a `&`
   // projection's result only reads it.
   if(match(projection_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => true)), {
-    call_promote_index_places_for_write(&eval_arg, env, ctx, exn, is_addr_of : true);
+    try(call_promote_index_places_for_write(&eval_arg, env, ctx, is_addr_of : true));
   });
   // A projection's result (`rewrite_projection_tails`): the place must be
   // rooted at the projection's own borrow parameters.
@@ -719,7 +726,7 @@ evaluate_address_call :: (
       _projection_root_error(&eval_arg, pt_mut, env, ctx),
       .Some(pt_err) => {
         pt_e := format_error_message(ast_expr_token(&arg_expr), &pt_err.msg);
-        exn.throw(dyn(Box.new(match(pt_err.code, .Some(c) => with_code(&pt_e, c), .None => pt_e))));
+        return(.Err(dyn(Box.new(match(pt_err.code, .Some(c) => with_code(&pt_e, c), .None => pt_e)))));
       },
       .None => ()
     ),
@@ -738,18 +745,20 @@ evaluate_address_call :: (
         bp_place := ast_place_text(&arg_expr);
         bp_ty := type_to_string(&variable_value_type(&bp));
         bp_what := if(match(Rc.clone(eval_arg), Rc(.Atom(_, _)) => true, _ => false), `\`${bp.*.name}\`, a \`&${bp_ty}\` parameter`, `a place inside \`${bp.*.name}\`, a \`&${bp_ty}\` parameter`);
-        exn.throw(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  &ptok,
-                  `\`addr_of(${bp_place})\` takes the address of ${bp_what}, and a \`&T\` parameter has no stable address: it is passed as a copy, so the pointer would point at the callee's copy, not at the caller's place, and dangle once the call returns.`,
-                  Option(String).Some(
-                    `for the caller's address, declare the parameter \`${bp.*.name} : *${bp_ty}\` and pass \`addr_of(place)\` at the call, or \`${bp.*.name} : &mut ${bp_ty}\` (passed as a pointer); to read the value, use \`${bp.*.name}\` itself`
-                  )
-                ),
-                E_ADDR_OF_BORROW_PARAM
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    &ptok,
+                    `\`addr_of(${bp_place})\` takes the address of ${bp_what}, and a \`&T\` parameter has no stable address: it is passed as a copy, so the pointer would point at the callee's copy, not at the caller's place, and dangle once the call returns.`,
+                    Option(String).Some(
+                      `for the caller's address, declare the parameter \`${bp.*.name} : *${bp_ty}\` and pass \`addr_of(place)\` at the call, or \`${bp.*.name} : &mut ${bp_ty}\` (passed as a pointer); to read the value, use \`${bp.*.name}\` itself`
+                    )
+                  ),
+                  E_ADDR_OF_BORROW_PARAM
+                )
               )
             )
           )
@@ -834,7 +843,7 @@ evaluate_address_call :: (
       vt_info.set_path_collection(arg_info.path_collection());
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &vt_info);
       attach_temp_variable_to_expr(expr, false, ctx);
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     },
     .None => ()
   );
@@ -872,7 +881,7 @@ evaluate_address_call :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   // Attach a temp variable name (for ownership tracking / codegen).
   attach_temp_variable_to_expr(expr, false, ctx);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// A lend `&place` / `&mut place` at a leaf of a `:=` initializer's result
 /// chain (R-TAIL, VERDICTS-41 Q1; P2's `&x` as an expression): the node is a
@@ -880,43 +889,43 @@ evaluate_address_call :: (
 /// reads it and codegen takes the place's address (`generate_address_of`).
 /// The operand is evaluated as a place; the binding's roots are frozen by the
 /// `:=` that binds the chain (`_bind_projection_result`).
-evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   operand := match(
     expr,
-    Rc(.FnCall(_, _, Rc(l_args), _, _)) => match(l_args.get_cloned(usize(0)), .Some(a) => a, .None => return(Rc.clone(expr.*))),
-    Rc(.Atom(_, _)) => return(Rc.clone(expr.*))
+    Rc(.FnCall(_, _, Rc(l_args), _, _)) => match(l_args.get_cloned(usize(0)), .Some(a) => a, .None => return(.Ok(Rc.clone(expr.*)))),
+    Rc(.Atom(_, _)) => return(.Ok(Rc.clone(expr.*)))
   );
   l_gout := ArrayList(AstExpr).new();
   l_gerr := evaluate_expression_guarded(&operand, env, ctx, &mut l_gout);
-  match(l_gerr, .Some(l_ge) => exn.throw(l_ge), .None => ());
+  match(l_gerr, .Some(l_ge) => return(.Err(l_ge)), .None => ());
   evaluated := match(l_gout.get_cloned(usize(0)), .Some(g) => g, .None => make_err_expr());
   info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&operand), String.from("&: failed to evaluate the place this lend borrows.")))));
-      return(Rc.clone(expr.*));
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&operand), String.from("&: failed to evaluate the place this lend borrows."))))))
     }
   );
   lend_ty := match(
     lend_place_reference_type(&evaluated, &info, is_mut, ctx),
     .Some(t) => t,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `\`${if(is_mut, "&mut ", "&")}${ast_place_text(&operand)}\` cannot be a block's or an arm's result: a result lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `\`${if(is_mut, "&mut ", "&")}${ast_place_text(&operand)}\` cannot be a block's or an arm's result: a result lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     }
   );
   out := new_expr_info(&expr_info_adopt_env(&info), &lend_ty);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_address_call, evaluate_chain_lend);

@@ -10,7 +10,7 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token, intern_token_str, empty_token_text, TokenData } :: import("./token.yo");
 { format_error_message, with_code, YoError } :: import("./error.yo");
 { E_DELETED_SPELLING } :: import("./diagnostics.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -1616,11 +1616,11 @@ deleted_mode_spelling_error :: (fn(tok : &Token, old_ : &String) -> YoError)(
 /// Throw E0009 when `e` is a deleted mode spelling (`imm(x)`, `mut(x)`,
 /// `inout(x)`, `own(x)`): every slot that holds a mode calls this on what it
 /// was given before reading the internal form.
-reject_old_mode_spelling :: (fn(e : &AstExpr, exn : Exception) -> unit)(
+reject_old_mode_spelling :: (fn(e : &AstExpr) -> Result(unit, AnyError))(
   match(
     ast_expr_is_old_mode_spelling(e),
-    .Some(old_) => exn.throw(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(e), &old_)))),
-    .None => ()
+    .Some(old_) => return(.Err(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(e), &old_))))),
+    .None => .Ok(())
   )
 );
 /// A capture-list borrow entry's left side, the internal `__yo_imm(y)` or
@@ -1934,29 +1934,32 @@ expect_expr_to_be_fn_call_of :: (
   fn(
     expr : &AstExpr,
     func_name : &(str, static),
-    arg_count : Option(usize),
-    exn : Exception
-  ) -> unit
+    arg_count : Option(usize)
+  ) -> Result(unit, AnyError)
 )({
   if(!ast_expr_is_fn_call(expr), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected function call, got atom:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected function call, got atom:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
     );
   });
   if(!ast_expr_is_fn_call_of(expr, func_name, .None), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected function call of "${String.from(func_name)}", got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected function call of "${String.from(func_name)}", got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -1971,19 +1974,22 @@ expect_expr_to_be_fn_call_of :: (
         _ => usize(0)
       );
       if(actual != n, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `Expected ${n.to_string()} arguments, got ${actual.to_string()}:\n${ast_expr_to_string(expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Expected ${n.to_string()} arguments, got ${actual.to_string()}:\n${ast_expr_to_string(expr)}`
+                )
               )
             )
           )
         );
       });
+      .Ok(())
     },
-    .None => ()
+    .None => .Ok(())
   )
 });
 /// Throws if `expr` is not a FnCall of one of `func_names` with an optional exact `arg_count`.
@@ -1991,29 +1997,32 @@ expect_expr_to_be_fn_call_of_any :: (
   fn(
     expr : &AstExpr,
     func_names : &ArrayList(&(str, static)),
-    arg_count : Option(usize),
-    exn : Exception
-  ) -> unit
+    arg_count : Option(usize)
+  ) -> Result(unit, AnyError)
 )({
   if(!ast_expr_is_fn_call(expr), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected function call, got atom:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected function call, got atom:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
     );
   });
   if(!ast_expr_is_fn_call_of_any(expr, func_names, .None), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected function call of one of the expected names, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected function call of one of the expected names, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -2028,19 +2037,22 @@ expect_expr_to_be_fn_call_of_any :: (
         _ => usize(0)
       );
       if(actual != n, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `Expected ${n.to_string()} arguments, got ${actual.to_string()}:\n${ast_expr_to_string(expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Expected ${n.to_string()} arguments, got ${actual.to_string()}:\n${ast_expr_to_string(expr)}`
+                )
               )
             )
           )
         );
       });
+      .Ok(())
     },
-    .None => ()
+    .None => .Ok(())
   )
 });
 /// Synthesize a token for a desugared node, inheriting position and

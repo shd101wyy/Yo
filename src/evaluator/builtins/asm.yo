@@ -1,7 +1,6 @@
 //! evaluator/builtins/asm — evaluate_asm and evaluate_global_asm.
 //!
-//! Helpers that throw report through `exn` and return a sentinel; the
-//! caller checks a validity flag (established builtins idiom).
+//! Helpers that can fail return a `Result`.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -18,7 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { decode_str_lit_escapes } :: import("../values/string.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // Name sets
 // ---------------------------------------------------------------------------
@@ -134,73 +133,76 @@ _strip_delims :: (fn(s : &String) -> String)({
 });
 /// Evaluate `e` and return its comptime-string value if it has one.
 _eval_comptime_str :: (
-  fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(String)
+  fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(Option(String), AnyError)
 )({
-  evaluated := evaluate_expression_raw(e, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(e, env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(info) => match(
       info.value(),
-      .Some(Rc(.StrLit(s))) => Option(String).Some(_strip_delims(decode_str_lit_escapes(s.clone()))),
-      .Some(_) => Option(String).None,
-      .None => Option(String).None
+      .Some(Rc(.StrLit(s))) => .Ok(Option(String).Some(_strip_delims(decode_str_lit_escapes(s.clone())))),
+      .Some(_) => .Ok(Option(String).None),
+      .None => .Ok(Option(String).None)
     ),
-    .None => Option(String).None
+    .None => .Ok(Option(String).None)
   )
 });
 /// Evaluate a constraint argument (register class atom, explicit register
 /// string, or raw("constraint")).
 _evaluate_constraint :: (
-  fn(constraint_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> String
+  fn(constraint_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(String, AnyError)
 )({
   if(_is_register_class_atom(constraint_expr), {
-    return(_atom_value(constraint_expr));
+    return(.Ok(_atom_value(constraint_expr)));
   });
   match(
-    _eval_comptime_str(constraint_expr, env, ctx, exn),
+    try(_eval_comptime_str(constraint_expr, env, ctx)),
     .Some(s) => {
-      return(s);
+      return(.Ok(s));
     },
     .None => ()
   );
   if(ast_expr_is_fn_call_of(constraint_expr, "raw", Option(usize).Some(usize(1))), {
     raw_arg := match(_fn_call_args_of(constraint_expr).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     match(
-      _eval_comptime_str(&raw_arg, env, ctx, exn),
+      try(_eval_comptime_str(&raw_arg, env, ctx)),
       .Some(rs) => {
         rr := String.from("raw:");
         rr.push_str(rs.as_str());
-        return(rr);
+        return(.Ok(rr));
       },
       .None => ()
     );
   });
-  exn.throw(
-    dyn(
-      Box.new(
-        format_error_message(
-          ast_expr_token(constraint_expr),
-          String.from(
-            "Invalid asm constraint. Expected a register class (reg, imm, mem, ...), an explicit register name string, or raw(\"constraint\")."
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(constraint_expr),
+            String.from(
+              "Invalid asm constraint. Expected a register class (reg, imm, mem, ...), an explicit register name string, or raw(\"constraint\")."
+            )
           )
         )
       )
     )
-  );
-  String.from("")
+  )
 });
 /// Parse const_val/sym operands.
 _parse_special_operand :: (
-  fn(operand_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, kind : &String, exn : Exception) -> AsmOperand
+  fn(operand_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, kind : &String) -> Result(AsmOperand, AnyError)
 )({
   args := _fn_call_args_of(operand_expr);
   if((args.len() < usize(1)) || (args.len() > usize(2)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(operand_expr),
-            `asm ${kind}() expects 1 or 2 arguments, got ${args.len().to_string()}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(operand_expr),
+              `asm ${kind}() expects 1 or 2 arguments, got ${args.len().to_string()}.`
+            )
           )
         )
       )
@@ -211,7 +213,7 @@ _parse_special_operand :: (
   if(args.len() == usize(2), {
     first := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     match(
-      _eval_comptime_str(&first, env, ctx, exn),
+      try(_eval_comptime_str(&first, env, ctx)),
       .Some(s) => {
         name = Option(String).Some(s);
         value_idx = usize(1);
@@ -220,34 +222,38 @@ _parse_special_operand :: (
     );
   });
   value_expr := match(args.get_cloned(value_idx), .Some(a) => a, .None => make_err_expr());
-  evaluated := evaluate_expression_raw(&value_expr, env, ctx, exn);
-  AsmOperand(
-    kind : kind.clone(),
-    name : name,
-    constraint : Option(String).None,
-    value_expr : Option(AstExpr).Some(evaluated),
-    output_type : Option(TypeValue).None,
-    target_var_name : Option(String).None,
-    discarded : false
+  evaluated := try(evaluate_expression_raw(&value_expr, env, ctx));
+  .Ok(
+    AsmOperand(
+      kind : kind.clone(),
+      name : name,
+      constraint : Option(String).None,
+      value_expr : Option(AstExpr).Some(evaluated),
+      output_type : Option(TypeValue).None,
+      target_var_name : Option(String).None,
+      discarded : false
+    )
   )
 });
 /// Parse a single operand sub-call.
 _parse_operand :: (
-  fn(operand_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, kind_in : &String, exn : Exception) -> AsmOperand
+  fn(operand_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, kind_in : &String) -> Result(AsmOperand, AnyError)
 )({
   // Normalize the `ref` alias to `inout`.
   kind := cond((kind_in.* == String.from("ref")) => String.from("inout"), true => kind_in.clone());
   args := _fn_call_args_of(operand_expr);
   if(_is_special_kind(&kind), {
-    return(_parse_special_operand(operand_expr, env, ctx, &kind, exn));
+    return(.Ok(try(_parse_special_operand(operand_expr, env, ctx, &kind))));
   });
   if((args.len() < usize(1)) || (args.len() > usize(3)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(operand_expr),
-            `asm ${kind}() expects 1 to 3 arguments, got ${args.len().to_string()}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(operand_expr),
+              `asm ${kind}() expects 1 to 3 arguments, got ${args.len().to_string()}.`
+            )
           )
         )
       )
@@ -262,7 +268,7 @@ _parse_operand :: (
       constraint_idx = usize(0);
     }, {
       match(
-        _eval_comptime_str(&first, env, ctx, exn),
+        try(_eval_comptime_str(&first, env, ctx)),
         .Some(s) => {
           name = Option(String).Some(s);
           constraint_idx = usize(1);
@@ -280,7 +286,7 @@ _parse_operand :: (
   (value_type_idx : usize) = usize(0);
   if(has_constraint, {
     c_expr := match(args.get_cloned(constraint_idx), .Some(a) => a, .None => make_err_expr());
-    constraint = Option(String).Some(_evaluate_constraint(&c_expr, env, ctx, exn));
+    constraint = Option(String).Some(try(_evaluate_constraint(&c_expr, env, ctx)));
     value_type_idx = (constraint_idx + usize(1));
   }, {
     match(
@@ -296,31 +302,34 @@ _parse_operand :: (
     args.get_cloned(value_type_idx),
     .Some(a) => a,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(operand_expr),
-              `asm ${kind}() is missing its value/type argument.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(operand_expr),
+                `asm ${kind}() is missing its value/type argument.`
+              )
             )
           )
         )
-      );
-      make_err_expr()
+      )
     }
   );
   is_output_kind := _is_output_kind(&kind);
   if(is_output_kind, {
     if(_is_discard_atom(&value_or_type_expr), {
       return(
-        AsmOperand(
-          kind : kind.clone(),
-          name : name,
-          constraint : constraint,
-          value_expr : Option(AstExpr).None,
-          output_type : Option(TypeValue).None,
-          target_var_name : Option(String).None,
-          discarded : true
+        .Ok(
+          AsmOperand(
+            kind : kind.clone(),
+            name : name,
+            constraint : constraint,
+            value_expr : Option(AstExpr).None,
+            output_type : Option(TypeValue).None,
+            target_var_name : Option(String).None,
+            discarded : true
+          )
         )
       );
     });
@@ -348,12 +357,14 @@ _parse_operand :: (
         );
         if(!is_type_var, {
           if(!_is_valid_asm_operand_type(&var_type), {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&value_or_type_expr),
-                    `asm ${kind}() target variable '${var_name}' has type that is not valid for inline assembly. Must be a primitive numeric, pointer, or bool type.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&value_or_type_expr),
+                      `asm ${kind}() target variable '${var_name}' has type that is not valid for inline assembly. Must be a primitive numeric, pointer, or bool type.`
+                    )
                   )
                 )
               )
@@ -363,27 +374,29 @@ _parse_operand :: (
           // annotated manually.
           (evaluated_out : AstExpr) = Rc.clone(value_or_type_expr);
           if(var_initialized, {
-            evaluated_out = evaluate_expression_raw(&value_or_type_expr, env, ctx, exn);
+            evaluated_out = try(evaluate_expression_raw(&value_or_type_expr, env, ctx));
           }, {
             manual_info := new_expr_info(env, &var_type);
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&value_or_type_expr), &manual_info);
           });
           return(
-            AsmOperand(
-              kind : kind.clone(),
-              name : name,
-              constraint : constraint,
-              value_expr : Option(AstExpr).Some(evaluated_out),
-              output_type : Option(TypeValue).Some(var_type),
-              target_var_name : Option(String).Some(var_name),
-              discarded : false
+            .Ok(
+              AsmOperand(
+                kind : kind.clone(),
+                name : name,
+                constraint : constraint,
+                value_expr : Option(AstExpr).Some(evaluated_out),
+                output_type : Option(TypeValue).Some(var_type),
+                target_var_name : Option(String).Some(var_name),
+                discarded : false
+              )
             )
           );
         });
       });
     });
     // Return-value mode: evaluate as a type expression.
-    evaluated_ty_e := evaluate_expression_raw(&value_or_type_expr, env, ctx, exn);
+    evaluated_ty_e := try(evaluate_expression_raw(&value_or_type_expr, env, ctx));
     (out_ty : Option(TypeValue)) = Option(TypeValue).None;
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ty_e)),
@@ -401,79 +414,77 @@ _parse_operand :: (
       out_ty,
       .Some(ot) => {
         if(!_is_valid_asm_operand_type(&ot), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&value_or_type_expr),
-                  `asm ${kind}() output type must be a primitive numeric, pointer, or bool type.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&value_or_type_expr),
+                    `asm ${kind}() output type must be a primitive numeric, pointer, or bool type.`
+                  )
                 )
               )
             )
           );
         });
         return(
-          AsmOperand(
-            kind : kind.clone(),
-            name : name,
-            constraint : constraint,
-            value_expr : Option(AstExpr).None,
-            output_type : Option(TypeValue).Some(Rc.clone(ot)),
-            target_var_name : Option(String).None,
-            discarded : false
+          .Ok(
+            AsmOperand(
+              kind : kind.clone(),
+              name : name,
+              constraint : constraint,
+              value_expr : Option(AstExpr).None,
+              output_type : Option(TypeValue).Some(Rc.clone(ot)),
+              target_var_name : Option(String).None,
+              discarded : false
+            )
           )
         );
       },
       .None => ()
     );
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&value_or_type_expr),
-            `asm ${kind}() last argument must be a type, variable, or _ (discard).`
-          )
-        )
-      )
-    );
     return(
-      AsmOperand(
-        kind : kind.clone(),
-        name : Option(String).None,
-        constraint : Option(String).None,
-        value_expr : Option(AstExpr).None,
-        output_type : Option(TypeValue).None,
-        target_var_name : Option(String).None,
-        discarded : false
-      )
-    );
-  });
-  // Input / inout operands: evaluate the value expression.
-  evaluated := evaluate_expression_raw(&value_or_type_expr, env, ctx, exn);
-  value_ty := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
-    .Some(info) => Rc.clone(info.ty()),
-    .None => {
-      exn.throw(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&value_or_type_expr),
-              `Failed to evaluate asm ${kind}() value expression.`
+              `asm ${kind}() last argument must be a type, variable, or _ (discard).`
             )
           )
         )
-      );
-      t_unit()
+      )
+    )
+  });
+  // Input / inout operands: evaluate the value expression.
+  evaluated := try(evaluate_expression_raw(&value_or_type_expr, env, ctx));
+  value_ty := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(info) => Rc.clone(info.ty()),
+    .None => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&value_or_type_expr),
+                `Failed to evaluate asm ${kind}() value expression.`
+              )
+            )
+          )
+        )
+      )
     }
   );
   if(!_is_valid_asm_operand_type(&value_ty), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&value_or_type_expr),
-            `asm ${kind}() value type is not valid for inline assembly. Must be a primitive numeric, pointer, or bool type.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&value_or_type_expr),
+              `asm ${kind}() value type is not valid for inline assembly. Must be a primitive numeric, pointer, or bool type.`
+            )
           )
         )
       )
@@ -481,31 +492,35 @@ _parse_operand :: (
   });
   if(_is_input_kind(&kind), {
     return(
-      AsmOperand(
-        kind : kind.clone(),
-        name : name,
-        constraint : constraint,
-        value_expr : Option(AstExpr).Some(evaluated),
-        output_type : Option(TypeValue).None,
-        target_var_name : Option(String).None,
-        discarded : false
+      .Ok(
+        AsmOperand(
+          kind : kind.clone(),
+          name : name,
+          constraint : constraint,
+          value_expr : Option(AstExpr).Some(evaluated),
+          output_type : Option(TypeValue).None,
+          target_var_name : Option(String).None,
+          discarded : false
+        )
       )
     );
   });
-  AsmOperand(
-    kind : kind.clone(),
-    name : name,
-    constraint : constraint,
-    value_expr : Option(AstExpr).Some(evaluated),
-    output_type : Option(TypeValue).Some(value_ty),
-    target_var_name : Option(String).None,
-    discarded : false
+  .Ok(
+    AsmOperand(
+      kind : kind.clone(),
+      name : name,
+      constraint : constraint,
+      value_expr : Option(AstExpr).Some(evaluated),
+      output_type : Option(TypeValue).Some(value_ty),
+      target_var_name : Option(String).None,
+      discarded : false
+    )
   )
 });
 /// Parse asm_options(...) flags.
 /// Returns the `noreturn` flag (the only one the evaluator consumes).
 _parse_asm_options :: (
-  fn(option_expr : &AstExpr, exn : Exception) -> bool
+  fn(option_expr : &AstExpr) -> Result(bool, AnyError)
 )({
   (noreturn : bool) = false;
   flags := _asm_option_flags();
@@ -516,12 +531,14 @@ _parse_asm_options :: (
     if(ast_expr_is_atom(&arg), {
       flag := _atom_value(&arg);
       if(!_str_in(&flags, flag.clone()), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg),
-                `Unknown asm_options flag: '${flag}'. Valid flags: pure, nomem, readonly, nostack, preserves_flags, att_syntax, intel_syntax, volatile, noreturn.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg),
+                  `Unknown asm_options flag: '${flag}'. Valid flags: pure, nomem, readonly, nostack, preserves_flags, att_syntax, intel_syntax, volatile, noreturn.`
+                )
               )
             )
           )
@@ -531,12 +548,14 @@ _parse_asm_options :: (
         noreturn = true;
       });
     }, {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(option_expr),
-              String.from("asm_options() arguments must be flag identifiers (e.g., pure, nomem, noreturn).")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(option_expr),
+                String.from("asm_options() arguments must be flag identifiers (e.g., pure, nomem, noreturn).")
+              )
             )
           )
         )
@@ -544,11 +563,11 @@ _parse_asm_options :: (
     });
     i = (i + usize(1));
   });
-  noreturn
+  .Ok(noreturn)
 });
 /// Validate template placeholders `{N}` / `{name}` against the operand list.
 _validate_template_placeholders :: (
-  fn(template : &String, operands : &ArrayList(AsmOperand), tok : &Token, exn : Exception) -> unit
+  fn(template : &String, operands : &ArrayList(AsmOperand), tok : &Token) -> Result(unit, AnyError)
 )({
   // Duplicate-name check.
   operand_names := ArrayList(String).new();
@@ -561,9 +580,11 @@ _validate_template_placeholders :: (
           &op.name,
           .Some(nm) => {
             if(_str_in(&operand_names, nm.clone()), {
-              exn.throw(
-                dyn(
-                  Box.new(format_error_message(tok, `Duplicate asm operand name: '${nm}'.`))
+              return(
+                .Err(
+                  dyn(
+                    Box.new(format_error_message(tok, `Duplicate asm operand name: '${nm}'.`))
+                  )
                 )
               );
             });
@@ -636,12 +657,14 @@ _validate_template_placeholders :: (
               });
             };
             if(pos >= operands.len(), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      tok,
-                      `asm template references positional operand {${ref_str}} but only ${operands.len().to_string()} operands are defined.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        tok,
+                        `asm template references positional operand {${ref_str}} but only ${operands.len().to_string()} operands are defined.`
+                      )
                     )
                   )
                 )
@@ -649,12 +672,14 @@ _validate_template_placeholders :: (
             });
           }, {
             if(!_str_in(&operand_names, ref_str.clone()), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      tok,
-                      `asm template references undefined operand '{${ref_str}}'.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        tok,
+                        `asm template references undefined operand '{${ref_str}}'.`
+                      )
                     )
                   )
                 )
@@ -672,33 +697,33 @@ _validate_template_placeholders :: (
       });
     });
   });
-  ()
+  .Ok(())
 });
 /// Evaluate the `asm(...)` builtin.
 evaluate_asm :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   // Phase C privilege gate.
   if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from(
-              "'asm(...)' is not available in safe code.\n\nInline assembly can corrupt memory, violate calling conventions, and\nbreak the type system. To use it, declare at the top of this file:\n\n    pragma(Pragma.AllowUnsafe);"
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from(
+                "'asm(...)' is not available in safe code.\n\nInline assembly can corrupt memory, violate calling conventions, and\nbreak the type system. To use it, declare at the top of this file:\n\n    pragma(Pragma.AllowUnsafe);"
+              )
             )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   // asm can only be called inside a function body or test block.
   in_fn_or_test := match(
@@ -707,45 +732,48 @@ evaluate_asm :: (
     .None => false
   );
   if(!in_fn_or_test, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("asm() can only be called inside a function body or test block.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("asm() can only be called inside a function body or test block.")
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   // Block CTFE.
   if(ctx.is_analyzing_ctfe_capability, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("Cannot use \"asm\" during compile-time function evaluation analysis.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("Cannot use \"asm\" during compile-time function evaluation analysis.")
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   args := _fn_call_args_of(expr);
   if(args.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("asm() requires at least one argument (the assembly template string).")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("asm() requires at least one argument (the assembly template string).")
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   // --- Parse template strings ---
   template_parts := ArrayList(String).new();
@@ -756,7 +784,7 @@ evaluate_asm :: (
     if(_is_asm_subcall(&arg), {
       scanning_template = false;
     }, {
-      evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+      evaluated := try(evaluate_expression_raw(&arg, env, ctx));
       (matched : bool) = false;
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -784,17 +812,18 @@ evaluate_asm :: (
   });
   if(template_parts.len() == usize(0), {
     first_tok := match(args.get_cloned(usize(0)), .Some(a) => ast_expr_token(&a), .None => tok);
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &first_tok,
-            String.from("First argument to asm() must be a compile-time string (the assembly template).")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &first_tok,
+              String.from("First argument to asm() must be a compile-time string (the assembly template).")
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   // --- Parse operands and options ---
   operands := ArrayList(AsmOperand).new();
@@ -802,17 +831,18 @@ evaluate_asm :: (
   while(arg_idx < args.len(), {
     arg := match(args.get_cloned(arg_idx), .Some(a) => a, .None => make_err_expr());
     if(!ast_expr_is_fn_call(&arg), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg),
-              String.from("asm() arguments after the template must be operand or option calls (in, out, inout, clobber, asm_options, etc.).")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg),
+                String.from("asm() arguments after the template must be operand or option calls (in, out, inout, clobber, asm_options, etc.).")
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     });
     call_name := match(
       Rc.clone(arg),
@@ -820,21 +850,22 @@ evaluate_asm :: (
       Rc(.Atom(_, _)) => String.from("")
     );
     if(call_name.len() == usize(0), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg),
-              String.from("asm() operand must be a named call like in(...), out(...), etc.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg),
+                String.from("asm() operand must be a named call like in(...), out(...), etc.")
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     });
     cond(
       (_is_input_kind(&call_name) || _is_output_kind(&call_name) || _is_inout_kind(&call_name) || _is_special_kind(&call_name)) => {
-        operands.push(_parse_operand(&arg, env, ctx, &call_name, exn));
+        operands.push(try(_parse_operand(&arg, env, ctx, &call_name)));
       },
       ((call_name == String.from("clobber")) || (call_name == String.from("clobber_abi"))) => {
         // Validate clobber args: bare `memory`/`cc` atoms
@@ -846,15 +877,17 @@ evaluate_asm :: (
           is_bare := (ast_expr_is_atom(&carg) && ((_atom_value(&carg) == String.from("memory")) || (_atom_value(&carg) == String.from("cc"))));
           if(!is_bare, {
             match(
-              _eval_comptime_str(&carg, env, ctx, exn),
+              try(_eval_comptime_str(&carg, env, ctx)),
               .Some(_) => (),
               .None => {
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&carg),
-                        `${call_name}() arguments must be compile-time strings (e.g., "memory", "cc", "rax").`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(&carg),
+                          `${call_name}() arguments must be compile-time strings (e.g., "memory", "cc", "rax").`
+                        )
                       )
                     )
                   )
@@ -866,20 +899,21 @@ evaluate_asm :: (
         });
       },
       (call_name == String.from("asm_options")) => {
-        noreturn = _parse_asm_options(&arg, exn);
+        noreturn = try(_parse_asm_options(&arg));
       },
       true => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg),
-                `Unknown asm() operand or option: '${call_name}'. Expected: in, out, inout, lateout, inlateout, const_val, sym, clobber, clobber_abi, asm_options.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg),
+                  `Unknown asm() operand or option: '${call_name}'. Expected: in, out, inout, lateout, inlateout, const_val, sym, clobber, clobber_abi, asm_options.`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       }
     );
     arg_idx = (arg_idx + usize(1));
@@ -993,53 +1027,54 @@ evaluate_asm :: (
       tpi = (tpi + usize(1));
     });
   };
-  _validate_template_placeholders(&joined, &operands, &tok, exn);
+  try(_validate_template_placeholders(&joined, &operands, &tok));
   // Stamp: asm is always a runtime expression.
   out_info := new_expr_info(env, &return_type);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// Evaluate the `global_asm(...)` builtin.
 evaluate_global_asm :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from(
-              "'global_asm(...)' is not available in safe code. Declare 'pragma(Pragma.AllowUnsafe);' at the top of the file to use inline assembly."
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from(
+                "'global_asm(...)' is not available in safe code. Declare 'pragma(Pragma.AllowUnsafe);' at the top of the file to use inline assembly."
+              )
             )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   args := _fn_call_args_of(expr);
   if(args.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("global_asm() requires at least one argument (the assembly string).")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("global_asm() requires at least one argument (the assembly string).")
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   template_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-  evaluated := evaluate_expression_raw(&template_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&template_expr, env, ctx));
   (ok : bool) = false;
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -1057,20 +1092,21 @@ evaluate_global_asm :: (
     .None => ()
   );
   if(!ok, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&template_expr),
-            String.from("global_asm() argument must be a compile-time string.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&template_expr),
+              String.from("global_asm() argument must be a compile-time string.")
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   out_info := new_expr_info(env, t_unit());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_asm, evaluate_global_asm);

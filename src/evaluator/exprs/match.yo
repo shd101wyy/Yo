@@ -141,7 +141,7 @@ pragma(Pragma.AllowUnsafe);
   arm_is_classic,
   pattern_const_values
 } :: import("./pattern-compile.yo");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -317,8 +317,8 @@ _gadt_refined_expected :: (
   });
   match(refined, .Some(r) => Rc.clone(r), .None => Rc.clone(expected))
 });
-/// The error `_evaluate_guard_block` caught (its handler is capture-free, so
-/// a module-level channel, as `evaluate_expression_guarded`'s is).
+/// The error `_evaluate_guard_block` caught (the fn returns the value, so a
+/// module-level channel, as `evaluate_expression_guarded`'s is).
 (g_guard_block_err : RefCell(ArrayList(AnyError))) = RefCell(ArrayList(AnyError)).new(ArrayList(AnyError).new());
 /// Evaluate a non-atom guard as a one-expression block, the way `cond`
 /// evaluates a condition: a temporary the guard creates (`h.mk(n)` in
@@ -340,15 +340,16 @@ _evaluate_guard_block :: (fn(g : &AstExpr, env : &Environment, ctx : &mut EvalCo
   )
 });
 _evaluate_guard_block_inner :: (fn(g : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> unit)({
-  guard_exn := Exception(
-    throw : (
-      guard_err -> {
+  out.push(
+    match(
+      evaluate_begin_expression(g, env, ctx, ArrayList(Variable).new(), false),
+      .Ok(v) => v,
+      .Err(guard_err) => {
         g_guard_block_err.with_mut({ guard_err }(xs) => xs.push(guard_err));
-        unwind(())
+        return(())
       }
     )
   );
-  out.push(evaluate_begin_expression(g, env, ctx, ArrayList(Variable).new(), false, guard_exn));
 });
 /// Commit, right after the arm's guard is evaluated, every copy the arm's
 /// pattern bindings hold pending (the arm frame sits at `arm_frame` in
@@ -506,7 +507,7 @@ _scrutinee_is_reference_binding :: (fn(scr : &AstExpr, env : &Environment) -> bo
 _variable_is_imm_borrow :: (fn(v : &Variable) -> bool)(variable_is_imm_borrow(v));
 /// E0901 for a scrutinee a `match` would have to move but cannot: `why`
 /// says what owns it, and the help names the borrow that matches it in place.
-_throw_unmovable_scrutinee :: (fn(scr : &AstExpr, ty : &TypeValue, why : &String, ctx : &EvalContext, exn : Exception) -> unit)({
+_throw_unmovable_scrutinee :: (fn(scr : &AstExpr, ty : &TypeValue, why : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   text := ast_expr_to_string(scr);
   if(text.starts_with("(") && text.ends_with(")"), {
     text = text.substring(usize(1), text.len() - usize(1));
@@ -523,18 +524,20 @@ _throw_unmovable_scrutinee :: (fn(scr : &AstExpr, ty : &TypeValue, why : &String
     is_reference_deref => `match through the reference: \`match(${ast_expr_token(&rd).*.value.*}, …)\` binds the payload as a borrow of the referent, and through a \`&mut\` reference its bindings write it`,
     true => `match through a borrow: \`match(&${text}, …)\`, or \`match(&mut ${text}, …)\` to write through the bindings`
   );
-  raise_flow_violation(
-    with_code(
-      format_error_message_with_help(
-        _leftmost_token(scr),
-        `Cannot match \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so a \`match\` takes it by value and moves it, but ${why}`,
-        Option(String).Some(help)
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(
+          _leftmost_token(scr),
+          `Cannot match \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so a \`match\` takes it by value and moves it, but ${why}`,
+          Option(String).Some(help)
+        ),
+        E_USE_OF_MOVED_VALUE
       ),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx,
-    exn
+      ctx
+    )
   );
+  .Ok(())
 });
 /// E0901 for a `mut(name)` binding of a `&` match whose part holds data the
 /// scrutinee's owner also holds (VERDICTS-28 Q2): the binding is a by-value
@@ -542,19 +545,21 @@ _throw_unmovable_scrutinee :: (fn(scr : &AstExpr, ty : &TypeValue, why : &String
 /// never a bitwise copy whose drop would release data the owner holds
 /// (#1798's hazard). Bind the reference instead and read or write through
 /// it where the lend allows.
-_throw_mut_match_copy :: (fn(b_atom : &AstExpr, ty : &TypeValue, ctx : &EvalContext, exn : Exception, (below_cell : bool) ?= false) -> unit)({
+_throw_mut_match_copy :: (fn(b_atom : &AstExpr, ty : &TypeValue, ctx : &EvalContext, (below_cell : bool) ?= false) -> Result(unit, AnyError))({
   name := ast_expr_token(b_atom).*.value.*.clone();
   what := if(below_cell, String.from("a `mut(name)` binding below a `Box` (or another cell) of a `&mut` match is a copy of its part, not a place,"), String.from("a `mut(name)` binding of a `&` match copies its part by value,"));
   msg := `use of moved value: cannot copy \`${name}\` out of the match's borrow: ${what} and its type \`${type_to_string(ty)}\` holds data the scrutinee's owner still holds.`;
   help := if(below_cell, `bind \`${name}\` without \`mut\` and write the part through the scrutinee after its last use, or match a value you own`, `bind the reference instead: the same arm without \`mut\` binds \`${name}\` as a reference into the scrutinee, read and written through \`${name}.*\` where the lend allows, or match a value you own`);
-  raise_flow_violation(
-    with_code(
-      format_error_message_with_help(ast_expr_token(b_atom), &msg, Option(String).Some(help)),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx,
-    exn
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(ast_expr_token(b_atom), &msg, Option(String).Some(help)),
+        E_USE_OF_MOVED_VALUE
+      ),
+      ctx
+    )
   );
+  .Ok(())
 });
 /// The first token of `e` as written: the receiver of a `.` access, the
 /// callee of a call.
@@ -599,9 +604,8 @@ _decide_match_mode :: (
     info : &ExprInfo,
     marker : u8,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> u8
+    ctx : &EvalContext
+  ) -> Result(u8, AnyError)
 )({
   scr := ast_expr_strip_borrow_marker(scr_raw);
   ty := Rc.clone(info.ty());
@@ -610,63 +614,67 @@ _decide_match_mode :: (
   // `&mut p.*.f` through a raw pointer writes a place `p` does not own: it is
   // writable whatever `p`'s own binding is.
   if((marker == u8(2)) && _scrutinee_crosses_raw_pointer(&scr, ctx), {
-    return(MATCH_MODE_MUT);
+    return(.Ok(MATCH_MODE_MUT));
   });
   if(marker == u8(2), {
     match(
       root,
       .None => {
         text := ast_expr_to_string(&scr);
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message_with_help(
-                ast_expr_token(&scr),
-                `Cannot match \`&mut ${text}\`: \`&mut\` lends a place, and \`${text}\` is a temporary.`,
-                Option(String).Some(`bind it to a local first (\`t := ${text}; match(&mut t, …)\`), or match it by value`)
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message_with_help(
+                  ast_expr_token(&scr),
+                  `Cannot match \`&mut ${text}\`: \`&mut\` lends a place, and \`${text}\` is a temporary.`,
+                  Option(String).Some(`bind it to a local first (\`t := ${text}; match(&mut t, …)\`), or match it by value`)
+                )
               )
             )
           )
         );
       },
       .Some(rv) => if(_variable_is_imm_borrow(&rv), {
-        exn.throw(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  ast_expr_token(&scr),
-                  `Cannot match \`&mut ${ast_expr_to_string(&scr)}\`: \`${rv.*.name}\` is a \`&\` borrow, which is read-only.`,
-                  Option(String).Some(`match it with \`&${ast_expr_to_string(&scr)}\`, or take \`${rv.*.name}\` as \`${rv.*.name} : &mut T\``)
-                ),
-                E_WRITE_THROUGH_BORROW
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_token(&scr),
+                    `Cannot match \`&mut ${ast_expr_to_string(&scr)}\`: \`${rv.*.name}\` is a \`&\` borrow, which is read-only.`,
+                    Option(String).Some(`match it with \`&${ast_expr_to_string(&scr)}\`, or take \`${rv.*.name}\` as \`${rv.*.name} : &mut T\``)
+                  ),
+                  E_WRITE_THROUGH_BORROW
+                )
               )
             )
           )
         );
       })
     );
-    return(MATCH_MODE_MUT);
+    return(.Ok(MATCH_MODE_MUT));
   });
   if(marker == u8(1), {
-    return(MATCH_MODE_BORROW);
+    return(.Ok(MATCH_MODE_BORROW));
   });
   if(is_atom, {
     match(
       &root,
       .Some(rv) => {
         if(_variable_is_mut_borrow(&rv.*), {
-          return(MATCH_MODE_MUT);
+          return(.Ok(MATCH_MODE_MUT));
         });
         if(_variable_is_imm_borrow(&rv.*) && !_scrutinee_moves_through_param_shadow(&rv.*, &ty, env), {
-          return(MATCH_MODE_BORROW);
+          return(.Ok(MATCH_MODE_BORROW));
         });
       },
       .None => ()
     );
   });
   if(!type_requires_explicit_copy(&ty), {
-    return(MATCH_MODE_BORROW);
+    return(.Ok(MATCH_MODE_BORROW));
   });
   stok := ast_expr_token(&scr);
   if(is_atom, {
@@ -674,34 +682,34 @@ _decide_match_mode :: (
       root,
       .Some(rv) => cond(
         rv.*.is_module_level() => {
-          _throw_unmovable_scrutinee(&scr, &ty, String.from("it is a module-level binding, which lives for the whole program and is never moved."), ctx, exn);
-          return(MATCH_MODE_BORROW);
+          try(_throw_unmovable_scrutinee(&scr, &ty, String.from("it is a module-level binding, which lives for the whole program and is never moved."), ctx));
+          return(.Ok(MATCH_MODE_BORROW));
         },
         match_scrutinee_is_capture(&rv, env, ctx) => {
-          _throw_unmovable_scrutinee(&scr, &ty, String.from("it is a closure's capture, which the closure keeps for its next call."), ctx, exn);
-          return(MATCH_MODE_BORROW);
+          try(_throw_unmovable_scrutinee(&scr, &ty, String.from("it is a closure's capture, which the closure keeps for its next call."), ctx));
+          return(.Ok(MATCH_MODE_BORROW));
         },
         rv.*.is_compile_time_only() => (),
         _scrutinee_moves_through_param_shadow(&rv, &ty, env) => {
-          _moved := move_through_sink_shadow(&rv, &scr, env, ctx, exn);
+          _moved := try(move_through_sink_shadow(&rv, &scr, env, ctx));
           note_consuming_match_scrutinee(&stok);
         },
         true => {
-          set_expr_as_consumed(evaluated, env, false, ctx, exn);
+          try(set_expr_as_consumed(evaluated, env, false, ctx));
           note_consuming_match_scrutinee(&stok);
         }
       ),
       .None => ()
     );
-    return(MATCH_MODE_CONSUME);
+    return(.Ok(MATCH_MODE_CONSUME));
   });
   if(_scrutinee_is_projection(&scr, env), {
     why := cond(
       ast_expr_is_fn_call_of(&scr, BF_DOT, Option(usize).Some(usize(2))) => String.from("it is a part of another value (a field or a dereference), and moving it out would leave that value partly moved (Yo has no partial moves)."),
       true => String.from("it is an element of a collection, which still owns it.")
     );
-    _throw_unmovable_scrutinee(&scr, &ty, &why, ctx, exn);
-    return(MATCH_MODE_BORROW);
+    try(_throw_unmovable_scrutinee(&scr, &ty, &why, ctx));
+    return(.Ok(MATCH_MODE_BORROW));
   });
   // A temporary: an owned one transfers to the arms.
   match(
@@ -714,21 +722,21 @@ _decide_match_mode :: (
             tv.*.set_consumed_at_token(Option(Token).Some(stok));
           });
         }, {
-          _throw_unmovable_scrutinee(&scr, &ty, String.from("it is borrowed from the value that holds it (an element, or a binding into another value)."), ctx, exn);
-          return(MATCH_MODE_BORROW);
+          try(_throw_unmovable_scrutinee(&scr, &ty, String.from("it is borrowed from the value that holds it (an element, or a binding into another value)."), ctx));
+          return(.Ok(MATCH_MODE_BORROW));
         });
       }),
       .None => ()
     ),
     .None => ()
   );
-  MATCH_MODE_CONSUME
+  .Ok(MATCH_MODE_CONSUME)
 });
 // ---------------------------------------------------------------------------
 // How a destructuring takes its source (VERDICTS-76 Q2): `match`'s table
 // ---------------------------------------------------------------------------
 /// E0901 for a destructuring source that would have to move but cannot.
-_throw_unmovable_destructure_source :: (fn(src : &AstExpr, ty : &TypeValue, why : &String, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
+_throw_unmovable_destructure_source :: (fn(src : &AstExpr, ty : &TypeValue, why : &String, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   text := ast_expr_to_string(src);
   if(text.starts_with("(") && text.ends_with(")"), {
     text = text.substring(usize(1), text.len() - usize(1));
@@ -744,18 +752,20 @@ _throw_unmovable_destructure_source :: (fn(src : &AstExpr, ty : &TypeValue, why 
     is_place_expression(src, env) => `destructure a borrow: \`{ … } := &${text}\` (\`&mut ${text}\` to write through the names), or a copy, \`{ … } := ${text}.clone()\``,
     true => `bind it first and destructure a borrow of the binding: \`t := ${text};\` then \`{ … } := &t\`, or a copy, \`{ … } := ${text}.clone()\``
   );
-  raise_flow_violation(
-    with_code(
-      format_error_message_with_help(
-        _leftmost_token(src),
-        `Cannot destructure \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so the destructuring takes it by value and moves its fields into the names, but ${why}`,
-        Option(String).Some(help)
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(
+          _leftmost_token(src),
+          `Cannot destructure \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so the destructuring takes it by value and moves its fields into the names, but ${why}`,
+          Option(String).Some(help)
+        ),
+        E_USE_OF_MOVED_VALUE
       ),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx,
-    exn
+      ctx
+    )
   );
+  .Ok(())
 });
 /// Decide how `{ a, b } := src` takes its source (VERDICTS-76 Q2): `match`'s
 /// table for a bare scrutinee (`_decide_match_mode`), judged on `src` as
@@ -769,7 +779,7 @@ _throw_unmovable_destructure_source :: (fn(src : &AstExpr, ty : &TypeValue, why 
 /// module-level binding, a closure capture, a projection (no partial moves), a
 /// borrowed temporary and a type with a user `Drop` (moving its fields out
 /// would skip the destructor; Rust's E0509) are E0901.
-decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info : &ExprInfo, env : &Environment, ctx : &EvalContext, exn : Exception) -> bool)({
+decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info : &ExprInfo, env : &Environment, ctx : &EvalContext) -> Result(bool, AnyError))({
   ty := Rc.clone(info.ty());
   root := _scrutinee_root_variable(src, env);
   is_atom := ast_expr_is_atom(src);
@@ -777,17 +787,17 @@ decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info 
     match(
       &root,
       .Some(rv) => if((_variable_is_mut_borrow(&rv.*) || _variable_is_imm_borrow(&rv.*)) && !_scrutinee_moves_through_param_shadow(&rv.*, &ty, env), {
-        return(false);
+        return(.Ok(false));
       }),
       .None => ()
     );
   });
   if(!type_requires_explicit_copy(&ty), {
-    return(false);
+    return(.Ok(false));
   });
   if(type_implements_dispose(&ty, env), {
-    _throw_unmovable_destructure_source(src, &ty, `\`${type_to_string(&ty)}\` implements \`Drop\`: moving its fields out would skip its destructor.`, env, ctx, exn);
-    return(false);
+    try(_throw_unmovable_destructure_source(src, &ty, `\`${type_to_string(&ty)}\` implements \`Drop\`: moving its fields out would skip its destructor.`, env, ctx));
+    return(.Ok(false));
   });
   stok := ast_expr_token(src);
   if(is_atom, {
@@ -795,36 +805,36 @@ decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info 
       root,
       .Some(rv) => cond(
         rv.*.is_module_level() => {
-          _throw_unmovable_destructure_source(src, &ty, String.from("it is a module-level binding, which lives for the whole program and is never moved."), env, ctx, exn);
-          return(false);
+          try(_throw_unmovable_destructure_source(src, &ty, String.from("it is a module-level binding, which lives for the whole program and is never moved."), env, ctx));
+          return(.Ok(false));
         },
         match_scrutinee_is_capture(&rv, env, ctx) => {
-          _throw_unmovable_destructure_source(src, &ty, String.from("it is a closure's capture, which the closure keeps for its next call."), env, ctx, exn);
-          return(false);
+          try(_throw_unmovable_destructure_source(src, &ty, String.from("it is a closure's capture, which the closure keeps for its next call."), env, ctx));
+          return(.Ok(false));
         },
         rv.*.is_compile_time_only() => {
-          return(false);
+          return(.Ok(false));
         },
         _scrutinee_moves_through_param_shadow(&rv, &ty, env) => {
-          _moved := move_through_sink_shadow(&rv, evaluated, env, ctx, exn);
+          _moved := try(move_through_sink_shadow(&rv, evaluated, env, ctx));
           note_consuming_destructure_source(&stok);
         },
         true => {
-          set_expr_as_consumed(evaluated, env, false, ctx, exn);
+          try(set_expr_as_consumed(evaluated, env, false, ctx));
           note_consuming_destructure_source(&stok);
         }
       ),
       .None => ()
     );
-    return(true);
+    return(.Ok(true));
   });
   if(_scrutinee_is_projection(src, env), {
     why := cond(
       ast_expr_is_fn_call_of(src, BF_DOT, Option(usize).Some(usize(2))) => String.from("it is a part of another value (a field or a dereference), and moving it out would leave that value partly moved (Yo has no partial moves)."),
       true => String.from("it is an element of a collection, which still owns it.")
     );
-    _throw_unmovable_destructure_source(src, &ty, &why, env, ctx, exn);
-    return(false);
+    try(_throw_unmovable_destructure_source(src, &ty, &why, env, ctx));
+    return(.Ok(false));
   });
   // A temporary: an owned one transfers to the names.
   match(
@@ -837,15 +847,15 @@ decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info 
             tv.*.set_consumed_at_token(Option(Token).Some(stok));
           });
         }, {
-          _throw_unmovable_destructure_source(src, &ty, String.from("it is borrowed from the value that holds it (an element, or a binding into another value)."), env, ctx, exn);
-          return(false);
+          try(_throw_unmovable_destructure_source(src, &ty, String.from("it is borrowed from the value that holds it (an element, or a binding into another value)."), env, ctx));
+          return(.Ok(false));
         });
       }),
       .None => ()
     ),
     .None => ()
   );
-  true
+  .Ok(true)
 });
 /// The hidden bindings a consuming arm adds to its pattern
 /// (`_augment_consuming_pattern`), and the user's bindings below a cell.
@@ -903,29 +913,29 @@ _bind_ty_of :: (fn(own : &mut _ArmOwnership, name : &String) -> Option(TypeValue
 /// one that keeps it to the arm's end; the user's bindings below a cell are
 /// recorded as borrows. Coverage is unchanged: a hidden binding sits where a
 /// `_` or an unlisted field was.
-_augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own : &mut _ArmOwnership, env : &Environment, exn : Exception) -> Pattern)(
+_augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own : &mut _ArmOwnership, env : &Environment) -> Result(Pattern, AnyError))(
   match(
     p,
     .Wildcard => cond(
-      (own.add_hidden && !in_cell && _part_has_drop(ty)) => _ownership_unbound(own, ty, env),
-      true => p.clone()
+      (own.add_hidden && !in_cell && _part_has_drop(ty)) => .Ok(_ownership_unbound(own, ty, env)),
+      true => .Ok(p.clone())
     ),
     .Bind(name, _, _) => {
       if(in_cell, {
         own.borrowed.push(name.clone());
       });
-      p.clone()
+      .Ok(p.clone())
     },
     .Const(_, _, _, _, _) => cond(
       (own.add_hidden && !in_cell && _part_has_drop(ty)) => {
         b := _ownership_hidden_bind(own, ty, env);
         pat := Pattern.At(name : b.name.clone(), token : ast_expr_token(&b.atom), atom : Rc.clone(b.atom), sub : Box.new(p.clone()));
         own.unbound.push(b);
-        pat
+        .Ok(pat)
       },
-      true => p.clone()
+      true => .Ok(p.clone())
     ),
-    .Range(_, _, _, _, _, _, _) => p.clone(),
+    .Range(_, _, _, _, _, _, _) => .Ok(p.clone()),
     .Variant(vname, vidx, field_idx, subs, enum_ty, through_ptr, arity) => {
       cell := (in_cell || through_ptr.* || pattern_position_is_cell(ty));
       ftys := variant_field_types(resolve_enum_shell(&enum_ty.*), vidx.*);
@@ -936,7 +946,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get_cloned(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         new_idx.push(fi);
-        new_subs.push(recur(&subs(i), &fty, cell, own, env, exn));
+        new_subs.push(try(recur(&subs(i), &fty, cell, own, env)));
         i = (i + usize(1));
       });
       if(own.add_hidden && !cell, {
@@ -960,8 +970,8 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       });
       v := Pattern.Variant(name : vname.clone(), idx : vidx.*, field_idx : new_idx, subs : new_subs, enum_ty : Rc.clone(enum_ty), through_ptr : through_ptr.*, arity : arity.*);
       cond(
-        (own.add_hidden && !in_cell && pattern_position_is_cell(ty) && _part_has_drop(ty)) => _ownership_keep(own, ty, v, env),
-        true => v
+        (own.add_hidden && !in_cell && pattern_position_is_cell(ty) && _part_has_drop(ty)) => .Ok(_ownership_keep(own, ty, v, env)),
+        true => .Ok(v)
       )
     },
     .Or(alts) => {
@@ -970,15 +980,17 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       while(ai < alts.len(), {
         before_u := own.unbound.len();
         before_k := own.keeps.len();
-        na := recur(&alts(ai), ty, in_cell, own, env, exn);
+        na := try(recur(&alts(ai), ty, in_cell, own, env));
         if((own.unbound.len() > before_u) || (own.keeps.len() > before_k), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message_with_help(
-                  &own.tok,
-                  `An or-pattern alternative of a consuming \`match\` leaves a part with a drop unbound (\`${pattern_to_string(&alts(ai))}\`): the alternatives would leave different parts to drop when the arm is entered.`,
-                  Option(String).Some(`split the alternatives into arms of their own, bind the part, or match through a borrow (\`match(&x, …)\`)`)
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message_with_help(
+                    &own.tok,
+                    `An or-pattern alternative of a consuming \`match\` leaves a part with a drop unbound (\`${pattern_to_string(&alts(ai))}\`): the alternatives would leave different parts to drop when the arm is entered.`,
+                    Option(String).Some(`split the alternatives into arms of their own, bind the part, or match through a borrow (\`match(&x, …)\`)`)
+                  )
                 )
               )
             )
@@ -987,7 +999,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         new_alts.push(na);
         ai = (ai + usize(1));
       });
-      Pattern.Or(alts : new_alts)
+      .Ok(Pattern.Or(alts : new_alts))
     },
     .At(name, atok, aatom, Box(sub)) => {
       if(in_cell, {
@@ -997,7 +1009,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       // the walk only finds the sub-bindings below a cell (borrows).
       saved_hidden := own.add_hidden;
       own.add_hidden = false;
-      new_sub := recur(&sub.*, ty, in_cell, own, env, exn);
+      new_sub := try(recur(&sub.*, ty, in_cell, own, env));
       own.add_hidden = saved_hidden;
       // A binding inside it is a copy, so it must be `Copy` (Rust's bindings
       // after `@` in a by-move pattern); in a `mut` match two places would
@@ -1018,20 +1030,22 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
           true => match(&sty, .Some(t) => !type_is_bitwise_copy(Rc.clone(t)), .None => false)
         );
         if(bad, {
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message_with_help(
-                    &atok.*,
-                    cond(
-                      (own.is_mut && sub_borrows) => `\`(${name} := …)\` binds \`${sn}\` inside it, a borrow of a cell's payload, and in a \`mut\` match a write through \`${name}\` would replace the cell while \`${sn}\` still points into it.`,
-                      own.is_mut => `\`(${name} := …)\` binds \`${sn}\` inside it, and in a \`mut\` match both would be \`mut\` places over the same storage.`,
-                      true => `\`(${name} := …)\` takes the whole value, so \`${sn}\` inside it would be a copy, and its type \`${match(sty, .Some(t) => type_to_string(&t), .None => String.from("?"))}\` is not \`Copy\`.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      &atok.*,
+                      cond(
+                        (own.is_mut && sub_borrows) => `\`(${name} := …)\` binds \`${sn}\` inside it, a borrow of a cell's payload, and in a \`mut\` match a write through \`${name}\` would replace the cell while \`${sn}\` still points into it.`,
+                        own.is_mut => `\`(${name} := …)\` binds \`${sn}\` inside it, and in a \`mut\` match both would be \`mut\` places over the same storage.`,
+                        true => `\`(${name} := …)\` takes the whole value, so \`${sn}\` inside it would be a copy, and its type \`${match(sty, .Some(t) => type_to_string(&t), .None => String.from("?"))}\` is not \`Copy\`.`
+                      ),
+                      Option(String).Some(`bind only \`${name}\` and match it again, or match through a borrow (\`match(&x, …)\`)`)
                     ),
-                    Option(String).Some(`bind only \`${name}\` and match it again, or match through a borrow (\`match(&x, …)\`)`)
-                  ),
-                  E_USE_OF_MOVED_VALUE
+                    E_USE_OF_MOVED_VALUE
+                  )
                 )
               )
             )
@@ -1039,13 +1053,13 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         });
         si = (si + usize(1));
       });
-      Pattern.At(name : name.clone(), token : Rc.clone(atok.*), atom : Rc.clone(aatom.*), sub : Box.new(new_sub))
+      .Ok(Pattern.At(name : name.clone(), token : Rc.clone(atok.*), atom : Rc.clone(aatom.*), sub : Box.new(new_sub)))
     },
     .ThroughBox(box_ty, inner_ty, Box(sub)) => {
-      tb := Pattern.ThroughBox(box_ty : Rc.clone(box_ty), inner_ty : Rc.clone(inner_ty), sub : Box.new(recur(&sub.*, &inner_ty.*, true, own, env, exn)));
+      tb := Pattern.ThroughBox(box_ty : Rc.clone(box_ty), inner_ty : Rc.clone(inner_ty), sub : Box.new(try(recur(&sub.*, &inner_ty.*, true, own, env))));
       cond(
-        (own.add_hidden && !in_cell && _part_has_drop(ty)) => _ownership_keep(own, ty, tb, env),
-        true => tb
+        (own.add_hidden && !in_cell && _part_has_drop(ty)) => .Ok(_ownership_keep(own, ty, tb, env)),
+        true => .Ok(tb)
       )
     },
     .Tuple(subs, elem_tys) => {
@@ -1054,10 +1068,10 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       (i : usize) = usize(0);
       while(i < subs.len(), {
         ety := match(elem_tys.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        new_subs.push(recur(&subs(i), &ety, cell, own, env, exn));
+        new_subs.push(try(recur(&subs(i), &ety, cell, own, env)));
         i = (i + usize(1));
       });
-      Pattern.Tuple(subs : new_subs, elem_tys : elem_tys.clone())
+      .Ok(Pattern.Tuple(subs : new_subs, elem_tys : elem_tys.clone()))
     },
     .Struct(struct_ty, field_idx, subs, arity) => {
       cell := (in_cell || pattern_position_is_cell(ty));
@@ -1069,7 +1083,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         new_idx.push(fi);
-        new_subs.push(recur(&subs(i), &fty, cell, own, env, exn));
+        new_subs.push(try(recur(&subs(i), &fty, cell, own, env)));
         i = (i + usize(1));
       });
       if(own.add_hidden && !cell, {
@@ -1093,8 +1107,8 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       });
       s := Pattern.Struct(struct_ty : Rc.clone(struct_ty), field_idx : new_idx, subs : new_subs, arity : arity.*);
       cond(
-        (own.add_hidden && !in_cell && pattern_position_is_cell(ty) && _part_has_drop(ty)) => _ownership_keep(own, ty, s, env),
-        true => s
+        (own.add_hidden && !in_cell && pattern_position_is_cell(ty) && _part_has_drop(ty)) => .Ok(_ownership_keep(own, ty, s, env)),
+        true => .Ok(s)
       )
     }
   )
@@ -1140,26 +1154,27 @@ _own_all :: (fn(vs : &ArrayList(Variable)) -> unit)({
 /// After a consuming arm's body: a binding it still owns is dropped at the
 /// arm's end (and at each exit inside it); one it moved is dropped at the
 /// exits before the move.
-_drop_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), body : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+_drop_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   (i : usize) = usize(0);
   while(i < vs.len(), {
     match(
       vs.get_cloned(i),
       .Some(v) => cond(
-        v.*.consumed_at_token().is_some() => attach_consumed_binding_exit_drops(body, &v, env, ctx, exn),
-        true => drop_owned_match_binding_at_arm_end(&v, body, env, ctx, exn)
+        v.*.consumed_at_token().is_some() => try(attach_consumed_binding_exit_drops(body, &v, env, ctx)),
+        true => try(drop_owned_match_binding_at_arm_end(&v, body, env, ctx))
       ),
       .None => ()
     );
     i = (i + usize(1));
   });
+  .Ok(())
 });
 /// A21: a binding a consuming arm still owns is dropped at the arm's end, an
 /// access of its place there — a loan of it still live at that point (a
 /// `&v` stored in a slot declared outside the arm) is E0911
 /// (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 `bind`: "a root's
 /// scope-end drop before that drop is an `access(root, drop)` conflict").
-_access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit)({
+_access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
   end_tok := _last_token_of(arm, ast_expr_token(arm));
   (i : usize) = usize(0);
   while(i < vs.len(), i = (i + usize(1)), {
@@ -1168,34 +1183,35 @@ _access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx :
       .Some(v) => if(v.*.consumed_at_token().is_none(), {
         // Judged just past the arm's last token: a loan whose last use is
         // that token has ended (`local_borrow_access_at`).
-        local_borrow_access_at(&local_borrow_place_of_variable(&v), &LocalBorrowAccess.Move, &end_tok, &end_tok, &ArrayList(AstExpr).new(), ctx, exn);
+        try(local_borrow_access_at(&local_borrow_place_of_variable(&v), &LocalBorrowAccess.Move, &end_tok, &end_tok, &ArrayList(AstExpr).new(), ctx));
       }),
       .None => ()
     );
   });
+  .Ok(())
 });
 /// Evaluate a `match(...)` expression.
 evaluate_match :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   if(!(ast_expr_is_fn_call_of(expr, BK_MATCH, .None)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "match"`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "match"`
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   all_args := match(
     expr,
@@ -1203,17 +1219,18 @@ evaluate_match :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(all_args.len() < usize(2), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected at least 2 arguments for "match", got ${all_args.len()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected at least 2 arguments for "match", got ${all_args.len()}`
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   scrutinee_expr := match(all_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   // Decision 47: a pattern binds `mut(name)` to make the binding mutable
@@ -1226,8 +1243,8 @@ evaluate_match :: (
     match(
       all_args.get_cloned(mk_i),
       .Some(mk_arm) => if(ast_expr_is_fn_call_of(&mk_arm, "=>", Option(usize).Some(usize(2))), {
-        reject_malformed_mut_marker(&mk_arm, usize(0), exn);
-        match(mk_arm, Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get_cloned(usize(0)), .Some(mk_pat) => reject_malformed_pattern_mut_markers(&mk_pat, exn), .None => ()), Rc(.Atom(_, _)) => ());
+        try(reject_malformed_mut_marker(&mk_arm, usize(0)));
+        match(mk_arm, Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get_cloned(usize(0)), .Some(mk_pat) => try(reject_malformed_pattern_mut_markers(&mk_pat)), .None => ()), Rc(.Atom(_, _)) => ());
       }),
       .None => ()
     );
@@ -1244,7 +1261,7 @@ evaluate_match :: (
     match(
       get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last_cloned(),
       .Some(sb_v) => if(variable_is_reference_binding(&sb_v) && deref_rule_applies(ast_expr_token(&scrutinee_expr), ctx), {
-        reject_reference_without_deref(&sb_v, ast_expr_token(&scrutinee_expr), u8(3), ctx, exn);
+        try(reject_reference_without_deref(&sb_v, ast_expr_token(&scrutinee_expr), u8(3), ctx));
       }),
       .None => ()
     );
@@ -1266,14 +1283,14 @@ evaluate_match :: (
     scr_is_marked_index_place =>
       evaluate_expression(&scrutinee_expr, &env, ctx),
     true =>
-      evaluate_begin_expression(&scrutinee_expr, &env, ctx, ArrayList(Variable).new(), false, exn)
+      try(evaluate_begin_expression(&scrutinee_expr, &env, ctx, ArrayList(Variable).new(), false))
   );
   deref_exempt_clear();
   ctx.expected_type = old_expected_scr;
   // Check scrutinee ExprInfo has variable_name
   scr_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_scrutinee));
-  reject_dyn_place_by_value(ast_expr_id(&evaluated_scrutinee), &String.from("a `match` scrutinee"), ast_expr_token(&scrutinee_expr), exn);
-  reject_dyn_place_by_value(ast_expr_id(&scrutinee_expr), &String.from("a `match` scrutinee"), ast_expr_token(&scrutinee_expr), exn);
+  try(reject_dyn_place_by_value(ast_expr_id(&evaluated_scrutinee), &String.from("a `match` scrutinee"), ast_expr_token(&scrutinee_expr)));
+  try(reject_dyn_place_by_value(ast_expr_id(&scrutinee_expr), &String.from("a `match` scrutinee"), ast_expr_token(&scrutinee_expr)));
   (scr_has_var_name : bool) = match(
     &scr_info_opt,
     .Some(si) => si.variable_name().is_some(),
@@ -1281,50 +1298,52 @@ evaluate_match :: (
   );
   if(!(scr_has_var_name), {
     // RETRY FOR THE REAL DIAGNOSTIC. A place-expression scrutinee is
-    // evaluated above through the exn-LESS `evaluate_expression`, so a
+    // evaluated above through the swallowing `evaluate_expression`, so a
     // failure inside it leaves no ExprInfo and its own diagnostic never
     // reaches this frame — the user then gets this generic message instead of
     // the actual error. Measured 2026-09-16: `match(undefined_thing, …)`
     // reported "Failed to evaluate the match scrutinee expression:
     // undefined_thing" instead of `Variable "undefined_thing" not found.`,
     // while a non-place scrutinee (a call, evaluated through
-    // `evaluate_begin_expression` WITH `exn`) reported its real type error.
+    // the raw `evaluate_begin_expression`) reported its real type error.
     //
-    // Re-evaluate through the exn-carrying entry point so that error throws.
+    // Re-evaluate through the error-returning entry point so that error surfaces.
     // This runs ONLY on a path that is about to fail anyway, so a successful
     // compile is unaffected; if the retry somehow succeeds, the generic
     // message below still fires exactly as before.
     // plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §3.
     deref_exempt_mark(&scrutinee_expr);
-    _retry_scr := evaluate_expression_raw(&scrutinee_expr, &env, ctx, exn);
+    _retry_scr := try(evaluate_expression_raw(&scrutinee_expr, &env, ctx));
     deref_exempt_clear();
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&scrutinee_expr),
-            `Failed to evaluate the match scrutinee expression: ${ast_expr_to_string(&scrutinee_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&scrutinee_expr),
+              `Failed to evaluate the match scrutinee expression: ${ast_expr_to_string(&scrutinee_expr)}`
+            )
           )
         )
       )
-    );
-    return(Rc.clone(expr.*));
+    )
   });
   scr_info := match(
     scr_info_opt,
     .Some(si) => Rc.clone(si),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&scrutinee_expr),
-              `Internal error: no ExprInfo for scrutinee`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&scrutinee_expr),
+                `Internal error: no ExprInfo for scrutinee`
+              )
             )
           )
         )
-      );
-      new_expr_info(&env, t_unit())
+      )
     }
   );
   env_adopt(&env, &scr_info.env());
@@ -1407,7 +1426,7 @@ evaluate_match :: (
   );
   // How the match takes its scrutinee (plans/reference/VALUES_AND_OWNERSHIP.md decision
   // 26): a consuming match moves it here, before any arm reads it.
-  match_mode := _decide_match_mode(&scrutinee_expr, &evaluated_scrutinee, &scr_info, borrowed_match_scrutinee_kind(ast_expr_token(expr)), &env, ctx, exn);
+  match_mode := try(_decide_match_mode(&scrutinee_expr, &evaluated_scrutinee, &scr_info, borrowed_match_scrutinee_kind(ast_expr_token(expr)), &env, ctx));
   consuming := (match_mode == MATCH_MODE_CONSUME);
   mut_places := (match_mode == MATCH_MODE_MUT);
   // A borrowed scrutinee's materialized temporary (`match(&make(), …)`) is
@@ -1426,7 +1445,7 @@ evaluate_match :: (
   // Decision 47 step 2: a `&mut` scrutinee lends its place exclusively, so
   // the binding at its root needs `mut(name)`.
   if(mut_places, {
-    place_require_mut(&evaluated_scrutinee, ast_expr_token(&scrutinee_expr), &String.from("lend `&mut` (a `&mut` match scrutinee)"), true, true, &env, ctx, exn);
+    try(place_require_mut(&evaluated_scrutinee, ast_expr_token(&scrutinee_expr), &String.from("lend `&mut` (a `&mut` match scrutinee)"), true, true, &env, ctx));
   });
   // A consuming match over a type with drops: its arms own and drop parts,
   // which only the general lowering's per-arm bindings can express.
@@ -1457,16 +1476,16 @@ evaluate_match :: (
     // The arms may write the lent place: a place in an atomic object is D3,
     // and one in a shared cell's payload E0919, as for `m := &mut place`.
     mut_scr_place := ast_expr_strip_borrow_marker(&evaluated_scrutinee);
-    throw_if_mut_lend_through_atomic_object(&mut_scr_place, &env, String.from("lend `&mut` (a `&mut` match scrutinee) a place in"), ctx, exn);
-    reject_write_through_rc(&mut_scr_place, "mut-borrow", Option(TypeValue).None, ctx, exn);
+    try(throw_if_mut_lend_through_atomic_object(&mut_scr_place, &env, String.from("lend `&mut` (a `&mut` match scrutinee) a place in"), ctx));
+    try(reject_write_through_rc(&mut_scr_place, "mut-borrow", Option(TypeValue).None, ctx));
     // Behind a raw pointer the bindings borrow no place of the root binding.
     mut_root = if(_scrutinee_crosses_raw_pointer(&scrutinee_expr, ctx), Option(Variable).None, _scrutinee_root_variable(&scrutinee_expr, &env));
     mut_place = local_borrow_place_of(&scrutinee_expr, &env, ctx);
     match(
       &mut_place,
       .Some(lp) => {
-        local_borrow_require_writable(&lp.*, local_borrow_root_is_shared_reference(&lp.*, &env), `match \`${ast_expr_to_string(&scrutinee_expr)}\` with \`&mut\``, ast_expr_token(&scrutinee_expr), ctx, exn);
-        access_place(&lp.*, LocalBorrowAccess.Exclusive, ast_expr_token(&scrutinee_expr), &env, ctx, exn);
+        try(local_borrow_require_writable(&lp.*, local_borrow_root_is_shared_reference(&lp.*, &env), `match \`${ast_expr_to_string(&scrutinee_expr)}\` with \`&mut\``, ast_expr_token(&scrutinee_expr), ctx));
+        try(access_place(&lp.*, LocalBorrowAccess.Exclusive, ast_expr_token(&scrutinee_expr), &env, ctx));
       },
       .None => ()
     );
@@ -1522,24 +1541,25 @@ evaluate_match :: (
       .Some(p) => p,
       .None => {
         arm_i = all_args.len();
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     local_borrow_flow_region_end(match_region);
     _ := local_borrow_flow_region_begin();
     arm_i = (arm_i + usize(1));
     if(!(ast_expr_is_fn_call_of(&arm_expr, "=>", .Some(usize(2)))), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arm_expr),
-              `Expected "=>" for match arm, got ${ast_expr_to_string(&arm_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arm_expr),
+                `Expected "=>" for match arm, got ${ast_expr_to_string(&arm_expr)}`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     });
     (pattern_ast : AstExpr) = match(
       Rc.clone(arm_expr),
@@ -1555,12 +1575,14 @@ evaluate_match :: (
     // with a capture list, which only a closure position accepts (decision
     // 35's parsing rule).
     if(ast_expr_is_capture_list_params(&pattern_ast), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&pattern_ast),
-              `A match arm's pattern cannot be \`${ast_expr_to_string(&pattern_ast)}\`: \`{ … }(params) => body\` is a closure with a capture list, accepted only where a closure is expected. A record pattern is \`{ x, y } => body\`; to match on a closure's result, call it in the scrutinee.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&pattern_ast),
+                `A match arm's pattern cannot be \`${ast_expr_to_string(&pattern_ast)}\`: \`{ … }(params) => body\` is a closure with a capture list, accepted only where a closure is expected. A record pattern is \`{ x, y } => body\`; to match on a closure's result, call it in the scrutinee.`
+              )
             )
           )
         )
@@ -1589,14 +1611,15 @@ evaluate_match :: (
     // Compile the pattern (its constant tests evaluate in this frame), then
     // bind the names it introduces.
     pc := new_pattern_ctx(ast_expr_id(&arm_expr), ct_known);
-    pat := compile_pattern(
-      &pattern_ast,
-      &position_type,
-      cond(ct_known => scrutinee_val_opt.clone(), true => Option(EvalValue).None),
-      &mut pc,
-      &env,
-      ctx,
-      exn
+    pat := try(
+      compile_pattern(
+        &pattern_ast,
+        &position_type,
+        cond(ct_known => scrutinee_val_opt.clone(), true => Option(EvalValue).None),
+        &mut pc,
+        &env,
+        ctx
+      )
     );
     // A consuming or `mut` arm: which bindings own or are places, and (a
     // consuming match over a type with drops) the hidden bindings of the
@@ -1615,7 +1638,7 @@ evaluate_match :: (
     // forced onto the general lowering, which needs a consuming or `mut` match.
     (arm_pat : Option(Pattern)) = Option(Pattern).None;
     if(consuming || mut_places, {
-      arm_pat = Option(Pattern).Some(_augment_arm_pattern(&pat, &position_type, false, &mut own, &env, exn));
+      arm_pat = Option(Pattern).Some(try(_augment_arm_pattern(&pat, &position_type, false, &mut own, &env)));
     });
     owned_vars := ArrayList(Variable).new();
     place_vars := ArrayList(Variable).new();
@@ -1721,7 +1744,7 @@ evaluate_match :: (
       // value it binds freezes what it borrows for the arm, and a
       // borrowing future cannot be bound at all (§3.13 A2).
       if(!b_ct_known, {
-        match(&_added, .Some(sc_var) => note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx, exn), .None => ());
+        match(&_added, .Some(sc_var) => try(note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx)), .None => ());
       });
       match(&lb_scr_source, .Some(lbs) => local_borrow_note_pattern_binding(b.name.clone(), ast_expr_token(&b.atom), &lbs.*), .None => ());
       // A binding of a `match(&x, …)`, or of a reference binding matched
@@ -1753,7 +1776,7 @@ evaluate_match :: (
               // out of the borrow: E0901, never a bitwise copy whose
               // drop would release that data (#1798's hazard).
               if(type_contains_rc_cell_or_move_only(&bind_ty), {
-                _throw_mut_match_copy(&b.atom, &bind_ty, ctx, exn);
+                try(_throw_mut_match_copy(&b.atom, &bind_ty, ctx));
               });
             }, {
               variable_set_is_borrow_match_binding(&bm_var.*, true);
@@ -1838,7 +1861,7 @@ evaluate_match :: (
         // second time: its write drops what the cell still holds (E0901, as
         // a `&` match's `mut(name)` copy of such a part).
         if(is_mut_binding(&b_tok, &b.name) && type_contains_rc_cell_or_move_only(&bind_ty), {
-          _throw_mut_match_copy(&b.atom, &bind_ty, ctx, exn, below_cell : true);
+          try(_throw_mut_match_copy(&b.atom, &bind_ty, ctx, below_cell : true));
         });
         match(&_added, .Some(cv) => cell_copy_vars.push(Rc.clone(cv)), .None => ());
       });
@@ -1927,25 +1950,26 @@ evaluate_match :: (
           true => _evaluate_guard_block(&g, &env, ctx, &mut evaluated_g_gout)
         );
         ctx.expected_type = old_expected_g;
-        match(evaluated_g_gerr, .Some(evaluated_g_ge) => exn.throw(evaluated_g_ge), .None => ());
-        reject_guard_moves(guard_log_start, base_frame_count, &env, exn);
+        match(evaluated_g_gerr, .Some(evaluated_g_ge) => return(.Err(evaluated_g_ge)), .None => ());
+        try(reject_guard_moves(guard_log_start, base_frame_count, &env));
         _commit_guard_copies(&env, base_frame_count);
         evaluated_g := match(evaluated_g_gout.get_cloned(usize(0)), .Some(evaluated_g_g) => evaluated_g_g, .None => make_err_expr());
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_g)),
           .Some(gi) => {
             if(!(are_types_compatible(&gi.ty(), t_bool())), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&g),
-                      `Match guard must be bool, got ${type_to_string(&gi.ty())}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&g),
+                        `Match guard must be bool, got ${type_to_string(&gi.ty())}`
+                      )
                     )
                   )
                 )
-              );
-              return(Rc.clone(expr.*));
+              )
             });
             match(
               gi.value(),
@@ -1957,17 +1981,18 @@ evaluate_match :: (
             );
           },
           .None => {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&g),
-                    `Failed to evaluate the match guard: ${ast_expr_to_string(&g)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&g),
+                      `Failed to evaluate the match guard: ${ast_expr_to_string(&g)}`
+                    )
                   )
                 )
               )
-            );
-            return(Rc.clone(expr.*));
+            )
           }
         );
       },
@@ -2088,7 +2113,7 @@ evaluate_match :: (
             unbound_vars.get_cloned(ui0),
             .Some(uv) => {
               uv.*.set_is_owning_the_rc_value(true);
-              entry_drops.push(evaluate_expression_raw(synthesized_drop_expr(&uv.*.name, exn), &env, ctx, exn));
+              entry_drops.push(try(evaluate_expression_raw(try(synthesized_drop_expr(&uv.*.name)), &env, ctx)));
               uv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(&arm_expr)));
             },
             .None => ()
@@ -2123,7 +2148,7 @@ evaluate_match :: (
           pi0 = (pi0 + usize(1));
         });
       });
-      evaluated_body := evaluate_begin_expression(&body_ast, &env, ctx, ArrayList(Variable).new(), false, exn);
+      evaluated_body := try(evaluate_begin_expression(&body_ast, &env, ctx, ArrayList(Variable).new(), false));
       // R-ARM's scope rule: the arm value's origin, computed while the arm's
       // bindings are in scope; a root that is one of them is its scoped entry.
       match(
@@ -2141,9 +2166,9 @@ evaluate_match :: (
       // A binding the arm still owns after its body is dropped at the arm's
       // end (and at each `return` inside it).
       if(consuming, {
-        _access_owned_at_arm_end(&owned_vars, &arm_expr, ctx, exn);
-        _drop_owned_at_arm_end(&owned_vars, &evaluated_body, &env, ctx, exn);
-        _drop_owned_at_arm_end(&keep_vars, &evaluated_body, &env, ctx, exn);
+        try(_access_owned_at_arm_end(&owned_vars, &arm_expr, ctx));
+        try(_drop_owned_at_arm_end(&owned_vars, &evaluated_body, &env, ctx));
+        try(_drop_owned_at_arm_end(&keep_vars, &evaluated_body, &env, ctx));
       });
       push_arm_init_range(&mut arm_ranges, ast_expr_id(&evaluated_body), bir_start_m, branch_init_log_len());
       prev_arm_body = Option(AstExpr).Some(Rc.clone(body_ast));
@@ -2158,17 +2183,18 @@ evaluate_match :: (
       });
       body_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body));
       if(body_info_opt.is_none(), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&body_ast),
-                `Expected type for match result expression, got ${ast_expr_to_string(&body_ast)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&body_ast),
+                  `Expected type for match result expression, got ${ast_expr_to_string(&body_ast)}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       });
       body_info := match(body_info_opt, .Some(bi2) => Rc.clone(bi2), .None => new_expr_info(&env, t_unit()));
       // Trim the arm body's recorded env to the outer depth on a PRIVATE copy:
@@ -2221,17 +2247,18 @@ evaluate_match :: (
           .None => (),
           .Some(et) => {
             if(!(are_types_compatible(&body_info.ty(), &et.ty)), {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&evaluated_body),
-                      `Incompatible type with expected type:\n- Expected: ${type_to_string(&et.ty)}\n- Actual  : ${type_to_string(&body_info.ty())}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&evaluated_body),
+                        `Incompatible type with expected type:\n- Expected: ${type_to_string(&et.ty)}\n- Actual  : ${type_to_string(&body_info.ty())}`
+                      )
                     )
                   )
                 )
-              );
-              return(Rc.clone(expr.*));
+              )
             });
           }
         );
@@ -2284,21 +2311,22 @@ evaluate_match :: (
               if(gadt_gra.len() > usize(0), {
                 refined := _gadt_refined_expected(&ge.ty, &gadt_tca_em, &gadt_gra);
                 if(!(are_types_compatible(&body_info.ty(), &refined)), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        mark_generic_independent(
-                          format_error_message(
-                            ast_expr_token(&evaluated_body),
-                            `GADT type mismatch in branch "${pattern_to_string(&arm.pattern)}":\n- Expected: ${type_to_string(&refined)}\n- Actual  : ${type_to_string(&body_info.ty())}`
-                          ),
-                          &refined,
-                          &body_info.ty()
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          mark_generic_independent(
+                            format_error_message(
+                              ast_expr_token(&evaluated_body),
+                              `GADT type mismatch in branch "${pattern_to_string(&arm.pattern)}":\n- Expected: ${type_to_string(&refined)}\n- Actual  : ${type_to_string(&body_info.ty())}`
+                            ),
+                            &refined,
+                            &body_info.ty()
+                          )
                         )
                       )
                     )
-                  );
-                  return(Rc.clone(expr.*));
+                  )
                 });
               });
               if(result_type_em.is_none(), {
@@ -2331,17 +2359,18 @@ evaluate_match :: (
                 if((((is_comptime_int_type(&rt) || is_comptime_float_type(&rt)) && are_types_compatible(&rt, &body_info.ty()))) || are_types_compatible(&body_info.ty(), &rt_rt), {
                   result_type_em = Option(TypeValue).Some(Rc.clone(body_info.ty()));
                 }, {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(&evaluated_body),
-                          `Incompatible types in match branches:\n- Previous: ${type_to_string(&rt)}\n- Current : ${type_to_string(&body_info.ty())}`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(&evaluated_body),
+                            `Incompatible types in match branches:\n- Previous: ${type_to_string(&rt)}\n- Current : ${type_to_string(&body_info.ty())}`
+                          )
                         )
                       )
                     )
-                  );
-                  return(Rc.clone(expr.*));
+                  )
                 });
               });
             }
@@ -2499,8 +2528,7 @@ evaluate_match :: (
         ),
         .None => Option(String).Some(String.from(_GUARD_HELP))
       );
-      exn.throw(dyn(Box.new(format_error_message_with_help(ast_expr_token(expr), &msg, &guard_help))));
-      return(Rc.clone(expr.*));
+      return(.Err(dyn(Box.new(format_error_message_with_help(ast_expr_token(expr), &msg, &guard_help)))))
     },
     .None => ()
   );
@@ -2513,38 +2541,40 @@ evaluate_match :: (
       arms.get_cloned(ui),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     ua_tok := ast_expr_token(&ua.pattern_expr);
     match(
       arm_reachability(&arms, ui, &position_type, gadt_exact),
       .MatchesNothing(part, _) => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ua_tok,
-                `Unreachable match arm: ${pattern_to_string(&part)} — no value of type ${type_to_string(&matched_type)} matches it`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ua_tok,
+                  `Unreachable match arm: ${pattern_to_string(&part)} — no value of type ${type_to_string(&matched_type)} matches it`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       },
       .Subsumed(part, whole) => {
         by := cond(whole => "an earlier arm", true => "an earlier arm or an earlier alternative of its or-pattern");
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ua_tok,
-                `Unreachable match arm: ${pattern_to_string(&part)} — every value it matches is already matched by ${by}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ua_tok,
+                  `Unreachable match arm: ${pattern_to_string(&part)} — every value it matches is already matched by ${by}`
+                )
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        )
       },
       .Covered(part, whole) => {
         what := cond(whole => "match arm", true => "or-pattern alternative");
@@ -2574,17 +2604,18 @@ evaluate_match :: (
       result_type_em = Option(TypeValue).Some(t_never());
     });
     if(has_case_without_cf_em && result_type_em.is_none(), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Failed to determine the type of value from the match.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `Failed to determine the type of value from the match.`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     }, {
       if(result_type_em.is_none(), {
         result_type_em = Option(TypeValue).Some(t_unit());
@@ -2601,7 +2632,7 @@ evaluate_match :: (
         .Some(ci_mbi) => if(is_comptime_int_type(&ci_mbi.ty()) && !(has_any_control_flow(ci_mbi.control_flow())), {
           match(
             ci_mbi.value(),
-            .Some(ci_mv) => match(ci_mv, Rc(.IntLit(ci_mraw)) => check_comptime_int_value_fits(&ci_mraw, &rt_em, ast_expr_token(&ci_mb), exn), _ => ()),
+            .Some(ci_mv) => match(ci_mv, Rc(.IntLit(ci_mraw)) => try(check_comptime_int_value_fits(&ci_mraw, &rt_em, ast_expr_token(&ci_mb))), _ => ()),
             .None => ()
           );
         }),
@@ -2689,9 +2720,9 @@ evaluate_match :: (
       );
       // Case 4: runtime or multiple bodies → merge
       if(!(did_use_single), {
-        reject_mixed_closure_arms(&non_return_em, ctx, exn);
-        reject_mixed_future_arms(&non_return_em, &ctx.expr_info_table, exn);
-        env = merge_and_check_envs(&env, &non_return_em, group_log_start, &arm_ranges, ctx, exn, Option(AstExpr).Some(Rc.clone(expr.*)));
+        try(reject_mixed_closure_arms(&non_return_em, ctx));
+        try(reject_mixed_future_arms(&non_return_em, &ctx.expr_info_table));
+        env = try(merge_and_check_envs(&env, &non_return_em, group_log_start, &arm_ranges, ctx, Option(AstExpr).Some(Rc.clone(expr.*))));
       });
     });
     // Cases 1-3 adopt the picked arm's env, but the move state lives on the
@@ -2707,7 +2738,7 @@ evaluate_match :: (
       .Some(ja) => {
         join_one_em := ArrayList(AstExpr).new();
         join_one_em.push(Rc.clone(ja));
-        env = merge_and_check_envs(&env, &join_one_em, group_log_start, &arm_ranges, ctx, exn, Option(AstExpr).Some(Rc.clone(expr.*)));
+        env = try(merge_and_check_envs(&env, &join_one_em, group_log_start, &arm_ranges, ctx, Option(AstExpr).Some(Rc.clone(expr.*))));
       },
       .None => ()
     );
@@ -2716,7 +2747,7 @@ evaluate_match :: (
     // the `match` is E0911.
     // Judged just past the `match`'s last token, as an arm's end is.
     scr_end_tok := _last_token_of(expr, ast_expr_token(expr));
-    match(&scr_temp_place, .Some(tp) => local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx, exn), .None => ());
+    match(&scr_temp_place, .Some(tp) => try(local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx)), .None => ());
     // Determine output value
     out_val_em := cond(
       scrutinee_val_opt.is_none() => Option(EvalValue).None,
@@ -2754,32 +2785,34 @@ evaluate_match :: (
   }, {
     // All arms have control flow
     if(control_flows_em.len() == usize(0), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `No control flows found but expected some.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `No control flows found but expected some.`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     });
     cond(
       has_control_flow(final_cf_em, .Return) => {
         if(ctx.is_evaluating_function_body_or_async_block.is_none(), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match are returning from function, but not evaluating in function body.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match are returning from function, but not evaluating in function body.`
+                  )
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          )
         });
         (ret_type_em : Option(TypeValue)) = Option(TypeValue).None;
         if(return_bodies_em.len() > usize(0), {
@@ -2832,17 +2865,18 @@ evaluate_match :: (
         match(
           ret_type_em,
           .None => {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(expr),
-                    `Failed to determine the return type for match statement.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(expr),
+                      `Failed to determine the return type for match statement.`
+                    )
                   )
                 )
               )
-            );
-            return(Rc.clone(expr.*));
+            )
           },
           .Some(rt) => {
             is_fn_body_em := match(
@@ -2878,17 +2912,18 @@ evaluate_match :: (
       },
       has_control_flow(final_cf_em, .Unwind) => {
         if(ctx.enclosing_function_return_type.is_none(), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match use "unwind", but not inside a function with an enclosing function.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match use "unwind", but not inside a function with an enclosing function.`
+                  )
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          )
         });
         esc_ty_em := match(&ctx.enclosing_function_return_type, .Some(t) => Rc.clone(t), .None => t_unit());
         out_esc_em := new_expr_info(&env, &esc_ty_em);
@@ -2900,17 +2935,18 @@ evaluate_match :: (
       },
       has_control_flow(final_cf_em, .Break) => {
         if(ctx.is_evaluating_loop_body.is_none(), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match are breaking from loop, but not inside a loop.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match are breaking from loop, but not inside a loop.`
+                  )
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          )
         });
         out_brk_em := new_expr_info(&env, t_unit());
         out_brk_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -2922,17 +2958,18 @@ evaluate_match :: (
       },
       has_control_flow(final_cf_em, .Continue) => {
         if(ctx.is_evaluating_loop_body.is_none(), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match are continuing loop, but not inside a loop.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match are continuing loop, but not inside a loop.`
+                  )
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          )
         });
         out_cnt_em := new_expr_info(&env, t_unit());
         out_cnt_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -2944,8 +2981,8 @@ evaluate_match :: (
       },
       true => ()
     );
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_match, decide_destructuring_consumes);

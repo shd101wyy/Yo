@@ -1,0 +1,20 @@
+// issues/2026-12-07-a-function-whose-signature-binds-a-generic-is-accepted-for-any-function-typed-parameter.md
+//
+// `wrong` takes three parameters and returns `i32`; `set_cb` wants `fn(x : i32) -> Result(i32, i32)`.
+// `yo check` accepts the call (rc 0) because `Exception`'s `throw` field binds `generic(ResumeType)`.
+// A correct compiler rejects it with E0601, as it does when the `exn` parameter is removed.
+{ println } :: import("std/fmt");
+{ Exception } :: import("std/error");
+
+Callback :: (fn(x : i32) -> Result(i32, i32));
+(mut(g_cb) : Option(Callback)) = Option(Callback).None;
+set_cb :: (fn(f : Callback) -> unit)({
+  g_cb = Option(Callback).Some(f);
+});
+wrong :: (fn(x : i32, y : i32, exn : Exception) -> i32)(x);
+
+main :: (fn() -> unit)({
+  set_cb(wrong);
+  match(g_cb, .Some(f) => match(f(i32(7)), .Ok(v) => println(&v), .Err(e) => println(&e)), .None => ());
+});
+export(main);

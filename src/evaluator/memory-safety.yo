@@ -27,7 +27,7 @@ pragma(Pragma.AllowUnsafe);
 { AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP, COMPTIME_STRING_CODE_PATH } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { EvalContext } :: import("./context.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -402,8 +402,7 @@ _rename_facts :: (fn(e : &AstExpr, name : &String, renamed : &String, in_export 
 /// A local exception for a parse that may fail: the file already lexed and
 /// parsed once, but the repair must never be what raises.
 _parse_for_rename :: (fn(src : &String, module_path : &String, out : &mut ArrayList(ArrayList(AstExpr))) -> bool)({
-  local_exn := Exception(throw : (_err -> unwind(false)));
-  out.push(parse(src, module_path, local_exn));
+  out.push(match(parse(src, module_path), .Ok(v) => v, .Err(_err) => return(false)));
   true
 });
 _same_position :: (fn(a : &Token, b : &Token) -> bool)((a.*.*.row == b.*.*.row) && (a.*.*.column == b.*.*.column));
@@ -514,16 +513,16 @@ _reserved_rename_uses :: (fn(tok : &Token) -> Option(ArrayList(Span)))({
 /// Raised through `raise_flow_violation`: a closure parameter is bound while
 /// a call's argument is tried against the callee's signature, and a plain
 /// throw there is swallowed with the trial.
-reject_reserved_binder :: (fn(tok : &Token, ctx : &EvalContext, exn : Exception) -> unit)({
+reject_reserved_binder :: (fn(tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(!tok.*.*.written || tok.*.*.module_path.*.starts_with(String.from("auto-generated://")), {
-    return(());
+    return(.Ok(()));
   });
   name := tok.*.*.value.*.clone();
   if(is_yo_namespace_name(&name), {
     if(!may_bind_yo_namespace_name(&tok.*.*.module_path.*, &ctx.std_path) && !_is_declared_minted_in_batch(tok), {
-      raise_flow_violation(&format_error_message_with_help(tok, &reserved_yo_name_message(&name), &Option(String).Some(reserved_yo_name_help())), ctx, exn);
+      try(raise_flow_violation(&format_error_message_with_help(tok, &reserved_yo_name_message(&name), &Option(String).Some(reserved_yo_name_help())), ctx));
     });
-    return(());
+    return(.Ok(()));
   });
   match(
     reserved_binding_message(&name),
@@ -534,10 +533,11 @@ reject_reserved_binder :: (fn(tok : &Token, ctx : &EvalContext, exn : Exception)
         .Some(uses) => format_error_message_with_rename(tok, &msg, &help, &`${name}_`, &`rename \`${name}\` to \`${name}_\` here and at its ${uses.len().to_string()} use(s)`, &uses),
         .None => format_error_message_with_help(tok, &msg, &help)
       );
-      raise_flow_violation(&with_code(&err, E_RESERVED_NAME), ctx, exn);
+      try(raise_flow_violation(&with_code(&err, E_RESERVED_NAME), ctx));
     },
     .None => ()
   );
+  .Ok(())
 });
 /// `reject_reserved_binder` for a statement binder (`name :: v`, `name := v`,
 /// `(name : T) = v`). A std module's own top-level definition is exempt: std
@@ -546,11 +546,12 @@ reject_reserved_binder :: (fn(tok : &Token, ctx : &EvalContext, exn : Exception)
 /// keyed on the resolved std root (`is_std_module_path`), never on a path
 /// suffix (issues/fixed/2026-11-27-the-reserved-name-exemption-is-keyed-on-a-path-suffix.md).
 /// A std function's parameters and locals are checked like any other.
-reject_reserved_definition :: (fn(tok : &Token, ctx : &EvalContext, exn : Exception) -> unit)({
+reject_reserved_definition :: (fn(tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(ctx.is_evaluating_function_body_or_async_block.is_none() && is_std_module_path(&tok.*.*.module_path.*, &ctx.std_path), {
-    return(());
+    return(.Ok(()));
   });
-  reject_reserved_binder(tok, ctx, exn);
+  try(reject_reserved_binder(tok, ctx));
+  .Ok(())
 });
 /// Decision 47 step 2 (locals), Generation A (plans/archive/VALUES_BY_DEFAULT.md):
 /// the mutability rule for a binding below module level (a write to an

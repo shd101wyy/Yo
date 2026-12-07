@@ -36,7 +36,7 @@
 //! early-exit drop placement reads positions.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 {
@@ -149,8 +149,8 @@ _host_of :: (fn(ctx : &EvalContext) -> _TryHost)(
     .None => _TryHost.Outside
   )
 );
-_throw_try :: (fn(at : &Token, message : String, code : &(str, static), exn : Exception) -> unit)({
-  exn.throw(dyn(Box.new(with_code(format_error_message(at, &message), code))));
+_throw_try :: (fn(at : &Token, message : String, code : &(str, static)) -> Result(unit, AnyError))({
+  return(.Err(dyn(Box.new(with_code(format_error_message(at, &message), code)))));
 });
 _is_option_shape :: (fn(s : &_TryShape) -> bool)(match(s, .OnOption => true, _ => false));
 _is_other_shape :: (fn(s : &_TryShape) -> bool)(match(s, .Other => true, _ => false));
@@ -275,7 +275,7 @@ _expand_to :: (fn(expr : &AstExpr, generated : &AstExpr, ctx : &EvalContext) -> 
 });
 /// Evaluate `try(e)`: check where it stands, then evaluate
 /// `{ __yo_try_s_K := e; __yo_try_match(__yo_try_s_K) }` in its place.
-evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   tok := ast_expr_token(expr);
   operand := match(
     expr,
@@ -286,26 +286,28 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
     operand,
     .Some(o) => o,
     .None => {
-      _throw_try(&tok, String.from("`try` takes one argument, the `Result` or `Option` to unwrap: `try(f(x))`."), E_TRY_FORM, exn);
-      return(Rc.clone(expr.*));
+      try(_throw_try(&tok, String.from("`try` takes one argument, the `Result` or `Option` to unwrap: `try(f(x))`."), E_TRY_FORM));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   match(
     _host_of(ctx),
     .Outside => {
-      _throw_try(
-        &tok,
-        String.from("`try(...)` returns the failure from the enclosing function, closure or `io.async` body, and there is none here. Use it inside a function whose result is a `Result` or an `Option`, or `match` the value."),
-        E_TRY_FORM,
-        exn
+      try(
+        _throw_try(
+          &tok,
+          String.from("`try(...)` returns the failure from the enclosing function, closure or `io.async` body, and there is none here. Use it inside a function whose result is a `Result` or an `Option`, or `match` the value."),
+          E_TRY_FORM
+        )
       );
     },
     .TestBody => {
-      _throw_try(
-        &tok,
-        String.from("`try(...)` in a `test(...)` body: the body's result is `unit`, so there is no `Result` or `Option` to return the failure in. `match` the value, or call `.expect(\"...\")` (test files allow it)."),
-        E_TRY_FORM,
-        exn
+      try(
+        _throw_try(
+          &tok,
+          String.from("`try(...)` in a `test(...)` body: the body's result is `unit`, so there is no `Result` or `Option` to return the failure in. `match` the value, or call `.expect(\"...\")` (test files allow it)."),
+          E_TRY_FORM
+        )
       );
     },
     _ => ()
@@ -321,7 +323,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
       g_try_call_tokens.with_mut({ ks : ks.clone(), tok : Rc.clone(tok) }(m) => m.insert(ks, tok));
       subject := `__yo_try_s_${ks}`;
       hole := `__yo_try_operand_${ks}`;
-      template := generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`, exn);
+      template := try(generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`));
       // Every synthesized node sits just past the operand's last token.
       at := _token_after(&_last_token_in(&op, &tok), &String.from("try"));
       mut(ids) := HashMap(ExprId, ExprId).new();
@@ -336,13 +338,13 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
     Rc(.FnCall(_, _, Rc(block_args), _, _)) => match(block_args.get_cloned(usize(1)), .Some(second) => inherit_contracted_site(expr, &second), .None => ()),
     Rc(.Atom(_, _)) => ()
   );
-  evaluated := evaluate_expression_raw(&expansion, env, ctx, exn);
-  _expand_to(expr, &evaluated, ctx)
+  evaluated := try(evaluate_expression_raw(&expansion, env, ctx));
+  .Ok(_expand_to(expr, &evaluated, ctx))
 });
 /// Evaluate `__yo_try_match(subject)`, the second half of `try`'s
 /// expansion: read the subject's type, check it against the enclosing
 /// body's result, and evaluate the `match` that unwraps it or returns.
-evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   node_tok := ast_expr_token(expr);
   subject_atom := match(
     expr,
@@ -356,8 +358,8 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   );
   // Only `evaluate_try` writes this call, over the subject it binds.
   if(subject.is_empty() || !subject.starts_with("__yo_try_s_"), {
-    _throw_try(&node_tok, `\`${BF_TRY_MATCH}\` is the compiler's half of \`try(...)\`: write \`try(e)\`.`, E_TRY_FORM, exn);
-    return(Rc.clone(expr.*));
+    try(_throw_try(&node_tok, `\`${BF_TRY_MATCH}\` is the compiler's half of \`try(...)\`: write \`try(e)\`.`, E_TRY_FORM));
+    return(.Ok(Rc.clone(expr.*)));
   });
   ks := subject.substring(usize(11), subject.len()); // after `__yo_try_s_`
   // A diagnostic points at the user's `try(...)`, not at this synthesized call.
@@ -367,8 +369,8 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
     vars.last_cloned(),
     .Some(v) => variable_value_type(&v),
     .None => {
-      _throw_try(&tok, `\`try\`: the subject \`${subject}\` is not bound.`, E_TRY_FORM, exn);
-      return(Rc.clone(expr.*));
+      try(_throw_try(&tok, `\`try\`: the subject \`${subject}\` is not bound.`, E_TRY_FORM));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   shape := _shape_of(&subject_ty);
@@ -378,11 +380,12 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   code := match(
     &shape,
     .Other => {
-      _throw_try(
-        &tok,
-        `\`try(...)\` takes a \`Result(T, E)\` or an \`Option(T)\`, and this operand is a \`${shown}\`.`,
-        E_TRY_FORM,
-        exn
+      try(
+        _throw_try(
+          &tok,
+          `\`try(...)\` takes a \`Result(T, E)\` or an \`Option(T)\`, and this operand is a \`${shown}\`.`,
+          E_TRY_FORM
+        )
       );
       String.new()
     },
@@ -390,15 +393,16 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       match(
         &host,
         .Body(result : rt) => if(!_is_option_shape(&_shape_of(rt)), {
-          _throw_try(
-            &tok,
-            `\`try\` on an \`Option\` returns \`.None\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, not an \`Option\`. Turn the \`Option\` into a \`Result\` first, \`try(x.ok_or(err))\`, or \`match\` it.`,
-            E_TRY_FORM,
-            exn
+          try(
+            _throw_try(
+              &tok,
+              `\`try\` on an \`Option\` returns \`.None\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, not an \`Option\`. Turn the \`Option\` into a \`Result\` first, \`try(x.ok_or(err))\`, or \`match\` it.`,
+              E_TRY_FORM
+            )
           );
         }),
         .ReferenceResult => {
-          _throw_try(&tok, String.from("`try` on an `Option` returns `.None` from the enclosing body, whose result is a reference, not an `Option`."), E_TRY_FORM, exn);
+          try(_throw_try(&tok, String.from("`try` on an `Option` returns `.None` from the enclosing body, whose result is a reference, not an `Option`."), E_TRY_FORM));
         },
         _ => ()
       );
@@ -410,30 +414,32 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
         .Body(result : rt) => match(
           _shape_of(rt),
           .OnResult(error : dst_err) => if(are_types_compatible_exact(src_err, &dst_err), `__yo_try_e_${ks}`, {
-            _require_from(&dst_err, src_err, &tok, env, ctx, exn);
+            try(_require_from(&dst_err, src_err, &tok, env, ctx));
             `__yo_try_from(__yo_try_e_${ks})`
           }),
           .OnOption => {
-            _throw_try(
-              &tok,
-              `\`try\` on a \`Result\` returns its \`.Err\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, an \`Option\`. Drop the error first, \`try(x.ok())\`, or \`match\` the value.`,
-              E_TRY_FORM,
-              exn
+            try(
+              _throw_try(
+                &tok,
+                `\`try\` on a \`Result\` returns its \`.Err\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, an \`Option\`. Drop the error first, \`try(x.ok())\`, or \`match\` the value.`,
+                E_TRY_FORM
+              )
             );
             String.new()
           },
           .Other => {
-            _throw_try(
-              &tok,
-              `\`try\` on a \`Result\` returns its \`.Err\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, not a \`Result\`. Declare the result \`Result(T, E)\`, or \`match\` the value: \`match(x, .Ok(v) => v, .Err(e) => …)\`.`,
-              E_TRY_FORM,
-              exn
+            try(
+              _throw_try(
+                &tok,
+                `\`try\` on a \`Result\` returns its \`.Err\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, not a \`Result\`. Declare the result \`Result(T, E)\`, or \`match\` the value: \`match(x, .Ok(v) => v, .Err(e) => …)\`.`,
+                E_TRY_FORM
+              )
             );
             String.new()
           }
         ),
         .ReferenceResult => {
-          _throw_try(&tok, String.from("`try` on a `Result` returns its `.Err` from the enclosing body, whose result is a reference, not a `Result`."), E_TRY_FORM, exn);
+          try(_throw_try(&tok, String.from("`try` on a `Result` returns its `.Err` from the enclosing body, whose result is a reference, not a `Result`."), E_TRY_FORM));
           String.new()
         },
         // The result is not known here: the `.Err` is returned as it is.
@@ -447,7 +453,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
     g_try_match_expansions.with({ key : &key }(m) => m.get_cloned(key)),
     .Some(built) => built,
     .None => {
-      template := generate_expr_from_code(&code, exn);
+      template := try(generate_expr_from_code(&code));
       // At the subject's position, the end of the operand (`evaluate_try`'s
       // note). Every node of one `try` shares it: a later position could
       // pass the call's closing parenthesis and order the `return` after a
@@ -456,37 +462,39 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       mut(ids) := HashMap(ExprId, ExprId).new();
       placed := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
       // In a body with an `ensures`, the `return` checks it (E-0b).
-      built := check_contracted_macro_expansion(expr, placed, exn);
+      built := try(check_contracted_macro_expansion(expr, placed));
       // A diagnostic at this exit spells it `try` (the AFA-4c ruling's D3).
       note_try_returns(&built);
       g_try_match_expansions.with_mut({ key : key.clone(), built : Rc.clone(built) }(m) => m.insert(key, built));
       built
     }
   );
-  evaluated := evaluate_expression_raw(&checked, env, ctx, exn);
-  _expand_to(expr, &evaluated, ctx)
+  evaluated := try(evaluate_expression_raw(&checked, env, ctx));
+  .Ok(_expand_to(expr, &evaluated, ctx))
 });
 /// E0935 unless `dst <: From(src)`. A type still open (a generic body's
 /// definition-time trial) is left to the specialization.
-_require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+_require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   if((get_all_some_types(dst).len() > usize(0)) || (get_all_some_types(src).len() > usize(0)), {
-    return(());
+    return(.Ok(()));
   });
   srcs := ArrayList(TypeValue).new();
   srcs.push(Rc.clone(src.*));
   match(
-    apply_type_ctor_via(&String.from("From"), &srcs, env, ctx, exn),
+    try(apply_type_ctor_via(&String.from("From"), &srcs, env, ctx)),
     .Some(from_src) => if(!type_implements_trait_bool(dst, &from_src, env), {
       d := type_to_string(dst);
       s := type_to_string(src);
-      _throw_try(
-        at,
-        `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, or convert at the call: \`try(x.map_err(e => …))\`.`,
-        E_TRY_ERROR_NOT_CONVERTIBLE,
-        exn
+      try(
+        _throw_try(
+          at,
+          `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, or convert at the call: \`try(x.map_err(e => …))\`.`,
+          E_TRY_ERROR_NOT_CONVERTIBLE
+        )
       );
     }),
     .None => ()
   );
+  .Ok(())
 });
 export(evaluate_try, evaluate_try_match);

@@ -23,7 +23,7 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
-{ t_bool, t_comptime_int, t_comptime_string } :: import("../../types/creators.yo");
+{ t_bool, t_comptime_string } :: import("../../types/creators.yo");
 {
   is_unsigned_integer_type,
   is_c_compatible_type,
@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
 { parse_raw_int } :: import("../../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // str_lit_quote: wrap an unquoted string with double-quote chars.
 // ---------------------------------------------------------------------------
@@ -84,7 +84,7 @@ comptime_int_width :: (fn(ty : &TypeValue) -> Option(u32))(
 /// `MIN / -1` and `MIN % -1` trap at run time (the quotient does not fit),
 /// so on constants they are compile errors; the fold used to clamp the
 /// quotient (or trap inside the compiler for i64::MIN).
-_reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 : bool, tok : &Token, exn : Exception) -> unit)({
+_reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 : bool, tok : &Token) -> Result(unit, AnyError))({
   mn := match(
     target_integer_type_range(ty),
     .Some(r) => if(r.min < i64(0), Option(i64).Some(r.min), Option(i64).None),
@@ -93,12 +93,14 @@ _reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 :
   match(
     mn,
     .Some(m) => if(!unsigned_64 && (a == m) && (b == i64(-1)), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              tok,
-              `Integer overflow in compile-time evaluation: ${a.to_string()} / -1 does not fit in ${type_to_string(ty)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                tok,
+                `Integer overflow in compile-time evaluation: ${a.to_string()} / -1 does not fit in ${type_to_string(ty)}`
+              )
             )
           )
         )
@@ -106,6 +108,7 @@ _reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 :
     }),
     .None => ()
   );
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // bit_not_int: bitwise NOT for integer types.
@@ -215,15 +218,14 @@ check_int_overflow :: (
     op_s : &String,
     a : i64,
     b : i64,
-    token : &Token,
-    exn : Exception
-  ) -> unit
+    token : &Token
+  ) -> Result(unit, AnyError)
 )({
   rng := match(
     get_integer_type_range(ty),
     .Some(r) => r,
     .None => {
-      return(());
+      return(.Ok(()));
     }
   );
   // u64 / usize: comptime integers are carried as i64, so every value above
@@ -248,20 +250,22 @@ check_int_overflow :: (
         (op_s.* == "add") => String.from("+"),
         true => String.from("-")
       );
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              token,
-              `Integer overflow in compile-time evaluation
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                token,
+                `Integer overflow in compile-time evaluation
   ${ua.to_string()} ${u_symbol} ${ub.to_string()} = ${uv.to_string()}
   Result ${uv.to_string()} exceeds ${type_to_string(ty)} range [0, ${rng.max.to_string()}]`
+              )
             )
           )
         )
       );
     });
-    return(());
+    return(.Ok(()));
   });
   out_of_range := cond(
     _i64_op_wrapped(a, b, op_s.clone()) => true,
@@ -275,19 +279,22 @@ check_int_overflow :: (
       (op_s.* == "add") => String.from("+"),
       true => String.from("-")
     );
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            token,
-            `Integer overflow in compile-time evaluation
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              token,
+              `Integer overflow in compile-time evaluation
   ${a.to_string()} ${op_symbol} ${b.to_string()} = ${value.to_string()}
   Result ${value.to_string()} exceeds ${type_to_string(ty)} range [${rng.min.to_string()}, ${rng.max.to_string()}]`
+            )
           )
         )
       )
     );
   });
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // make_float_val: create FloatLit, or UnknownVal for C-compatible types.
@@ -308,26 +315,26 @@ eval_numeric_arg :: (
   fn(
     arg : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ExprInfo
+    ctx : &mut EvalContext
+  ) -> Result(ExprInfo, AnyError)
 )({
-  evaluated := evaluate_expression_raw(arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(arg, env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
-    .Some(i) => i,
+    .Some(i) => .Ok(i),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg),
-              `Expected numeric value for comptime numeric argument, got:\n${ast_expr_to_string(arg)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(arg),
+                `Expected numeric value for comptime numeric argument, got:\n${ast_expr_to_string(arg)}`
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_comptime_int())
+      )
     }
   )
 });
@@ -338,9 +345,8 @@ evaluate_yo_comptime_numeric_functions :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // ---- 1. Extract the function name. -------------------------------------
   fn_name := match(
@@ -427,14 +433,14 @@ evaluate_yo_comptime_numeric_functions :: (
         fargs.get_cloned(usize(0)),
         .Some(a) => a,
         .None => {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       ),
       _ => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := eval_numeric_arg(&arg0, env, ctx, exn);
+    lhs_info := try(eval_numeric_arg(&arg0, env, ctx));
     lhs_val := lhs_info.value();
     (cur_env : Environment) = expr_info_adopt_env(&lhs_info);
     (result_val : EvalValue) = Rc.new(EvalValueNode.UnitVal);
@@ -442,12 +448,14 @@ evaluate_yo_comptime_numeric_functions :: (
     cond(
       (op_s == "neg") => {
         if(is_unsigned_integer_type(&numeric_type), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `Cannot apply negation to unsigned type: ${fn_name}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `Cannot apply negation to unsigned type: ${fn_name}`
+                  )
                 )
               )
             )
@@ -483,12 +491,14 @@ evaluate_yo_comptime_numeric_functions :: (
                       .None => (is_comptime_int_type(&numeric_type) && (n == i64.MIN))
                     );
                     if(neg_min, {
-                      exn.throw(
-                        dyn(
-                          Box.new(
-                            format_error_message(
-                              ast_expr_token(expr),
-                              `Integer overflow in compile-time evaluation: -(${raw}) does not fit in ${type_to_string(&numeric_type)}`
+                      return(
+                        .Err(
+                          dyn(
+                            Box.new(
+                              format_error_message(
+                                ast_expr_token(expr),
+                                `Integer overflow in compile-time evaluation: -(${raw}) does not fit in ${type_to_string(&numeric_type)}`
+                              )
                             )
                           )
                         )
@@ -531,12 +541,14 @@ evaluate_yo_comptime_numeric_functions :: (
         );
       },
       true => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `Unexpected unary comptime numeric operation: ${op}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Unexpected unary comptime numeric operation: ${op}`
+                )
               )
             )
           )
@@ -552,25 +564,25 @@ evaluate_yo_comptime_numeric_functions :: (
       expr,
       Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.clone(),
       _ => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     arg0 := match(
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     arg1 := match(
       args.get_cloned(usize(1)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := eval_numeric_arg(&arg0, env, ctx, exn);
-    rhs_info := eval_numeric_arg(&arg1, &lhs_info.env(), ctx, exn);
+    lhs_info := try(eval_numeric_arg(&arg0, env, ctx));
+    rhs_info := try(eval_numeric_arg(&arg1, &lhs_info.env(), ctx));
     lhs_val := lhs_info.value();
     rhs_val := rhs_info.value();
     (cur_env : Environment) = expr_info_adopt_env(&rhs_info);
@@ -602,15 +614,17 @@ evaluate_yo_comptime_numeric_functions :: (
               rhs_f,
               .Some(b) => {
                 if((op_s == "div") && (b == f64(0.0)), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        with_code(
-                          format_error_message(
-                            ast_expr_token(&arg1),
-                            `Division by zero in compile-time evaluation: ${a.to_string()} / 0.0`
-                          ),
-                          E_COMPTIME_DIVISION_BY_ZERO
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          with_code(
+                            format_error_message(
+                              ast_expr_token(&arg1),
+                              `Division by zero in compile-time evaluation: ${a.to_string()} / 0.0`
+                            ),
+                            E_COMPTIME_DIVISION_BY_ZERO
+                          )
                         )
                       )
                     )
@@ -663,24 +677,28 @@ evaluate_yo_comptime_numeric_functions :: (
           );
         },
         (op_s == "mod") => {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `Modulo operation not supported for floating point types: ${fn_name}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `Modulo operation not supported for floating point types: ${fn_name}`
+                  )
                 )
               )
             )
           );
         },
         true => {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `Unexpected binary comptime float operation: ${op}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `Unexpected binary comptime float operation: ${op}`
+                  )
                 )
               )
             )
@@ -738,7 +756,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 );
                 // Check the EXACT result against the type's range before
                 // building the value; `make_int_val` below only CLAMPS.
-                check_int_overflow(n_result, &numeric_type, op_s.clone(), a, b, ast_expr_token(expr), exn);
+                try(check_int_overflow(n_result, &numeric_type, op_s.clone(), a, b, ast_expr_token(expr)));
                 result_val = make_int_val(n_result, &numeric_type);
               },
               .None => {
@@ -757,21 +775,23 @@ evaluate_yo_comptime_numeric_functions :: (
               rhs_n,
               .Some(b) => {
                 if(b == i64(0), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        with_code(
-                          format_error_message(
-                            ast_expr_token(&arg1),
-                            `Division by zero in compile-time evaluation: ${cond(unsigned_64 => u64(a).to_string(), true => a.to_string())} / 0`
-                          ),
-                          E_COMPTIME_DIVISION_BY_ZERO
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          with_code(
+                            format_error_message(
+                              ast_expr_token(&arg1),
+                              `Division by zero in compile-time evaluation: ${cond(unsigned_64 => u64(a).to_string(), true => a.to_string())} / 0`
+                            ),
+                            E_COMPTIME_DIVISION_BY_ZERO
+                          )
                         )
                       )
                     )
                   );
                 });
-                _reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr), exn);
+                try(_reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr)));
                 result_val = make_int_val(
                   cond(
                     unsigned_64 => i64(u64(a) / u64(b)),
@@ -796,21 +816,23 @@ evaluate_yo_comptime_numeric_functions :: (
               rhs_n,
               .Some(b) => {
                 if(b == i64(0), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        with_code(
-                          format_error_message(
-                            ast_expr_token(&arg1),
-                            `Remainder by zero in compile-time evaluation: ${cond(unsigned_64 => u64(a).to_string(), true => a.to_string())} % 0`
-                          ),
-                          E_COMPTIME_DIVISION_BY_ZERO
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          with_code(
+                            format_error_message(
+                              ast_expr_token(&arg1),
+                              `Remainder by zero in compile-time evaluation: ${cond(unsigned_64 => u64(a).to_string(), true => a.to_string())} % 0`
+                            ),
+                            E_COMPTIME_DIVISION_BY_ZERO
+                          )
                         )
                       )
                     )
                   );
                 });
-                _reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr), exn);
+                try(_reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr)));
                 result_val = make_int_val(
                   cond(
                     unsigned_64 => i64(u64(a) % u64(b)),
@@ -899,24 +921,28 @@ evaluate_yo_comptime_numeric_functions :: (
                 // left shift whose value leaves the i64 is rejected too.
                 sh_w := match(comptime_int_width(&numeric_type), .Some(w) => w, .None => u32(64));
                 if((b < i64(0)) || (b >= i64(sh_w)), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(expr),
-                          `Integer overflow in compile-time evaluation: shift count ${b.to_string()} is out of range for ${type_to_string(&numeric_type)} (0..${sh_w.to_string()})`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(expr),
+                            `Integer overflow in compile-time evaluation: shift count ${b.to_string()} is out of range for ${type_to_string(&numeric_type)} (0..${sh_w.to_string()})`
+                          )
                         )
                       )
                     )
                   );
                 });
                 if((op_s == "shl") && is_comptime_int_type(&numeric_type) && (a != i64(0)) && (((a << b) >> b) != a), {
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(expr),
-                          `Integer overflow in compile-time evaluation: ${a.to_string()} << ${b.to_string()} exceeds the compile-time integer range`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(expr),
+                            `Integer overflow in compile-time evaluation: ${a.to_string()} << ${b.to_string()} exceeds the compile-time integer range`
+                          )
                         )
                       )
                     )
@@ -939,12 +965,14 @@ evaluate_yo_comptime_numeric_functions :: (
           );
         },
         true => {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `Unexpected binary comptime integer operation: ${op}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `Unexpected binary comptime integer operation: ${op}`
+                  )
                 )
               )
             )
@@ -956,6 +984,6 @@ evaluate_yo_comptime_numeric_functions :: (
     out_info.set_value(.Some(result_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_yo_comptime_numeric_functions);

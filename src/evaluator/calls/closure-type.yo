@@ -59,7 +59,7 @@ pragma(Pragma.AllowUnsafe);
 { Variable, env_adopt } :: import("../../env.yo");
 { format_error_message }
 :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { stable_func_id, debug_knob } :: import("../../utils.yo");
 { set_closure_writes_captures } :: import("../utils.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
@@ -91,9 +91,8 @@ try_to_implement_closure_by_fn_module_type :: (
     fn_module_type : &TypeValue,
     wrapper_type : &TypeValue,
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(AstExpr)
+    ctx : &mut EvalContext
+  ) -> Result(Option(AstExpr), AnyError)
 )({
   tok := ast_expr_token(expr);
   // D6: the argument list is read where it is bound (inside each arm) — the
@@ -105,12 +104,14 @@ try_to_implement_closure_by_fn_module_type :: (
   );
   // Validate: FnTrait types expect exactly 1 argument (the closure body).
   if(arg_len != usize(1), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Fn module type expects exactly 1 argument (the closure body), got ${arg_len.to_string()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Fn module type expects exactly 1 argument (the closure body), got ${arg_len.to_string()}`
+            )
           )
         )
       )
@@ -284,13 +285,14 @@ try_to_implement_closure_by_fn_module_type :: (
     ctx
   );
   // Evaluate the closure body.
-  evaluated_body := evaluate_begin_expression(
-    &closure_body_for_eval,
-    &env,
-    &mut eval_ctx,
-    ArrayList(Variable).new(),
-    true,
-    exn
+  evaluated_body := try(
+    evaluate_begin_expression(
+      &closure_body_for_eval,
+      &env,
+      &mut eval_ctx,
+      ArrayList(Variable).new(),
+      true
+    )
   );
   // Update env from the evaluated body.
   body_info_opt := expr_info_table_get(&eval_ctx.expr_info_table, ast_expr_id(&evaluated_body));
@@ -308,12 +310,14 @@ try_to_implement_closure_by_fn_module_type :: (
     .None => t_unit()
   );
   if(!are_types_compatible(&body_ty, &result_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Incompatible closure return type`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Incompatible closure return type`
+            )
           )
         )
       )
@@ -335,7 +339,7 @@ try_to_implement_closure_by_fn_module_type :: (
   );
   // The capture struct owns each capture: the captures are transferred into
   // it as field stores (the same as an `=>` closure, anonymous-function.yo).
-  _ := transfer_captured_variables(&captured_vars_with_values_opt, caller_env, ctx, exn, &tok);
+  _ := try(transfer_captured_variables(&captured_vars_with_values_opt, caller_env, ctx, &tok));
   // Create the capture struct type.
   cap_result := create_capture_type_and_value(
     Option(TypeValue).None,
@@ -351,10 +355,10 @@ try_to_implement_closure_by_fn_module_type :: (
   // of the wrapper (e.g. `Send` on a spawn closure).
   match(
     capture_ty.clone(),
-    .Some(vct) => validate_capture_trait_requirements(wrapper_type.clone(), &vct, &captured_vars_with_values_opt, caller_env, ctx, &tok, exn),
+    .Some(vct) => try(validate_capture_trait_requirements(wrapper_type.clone(), &vct, &captured_vars_with_values_opt, caller_env, ctx, &tok)),
     .None => ()
   );
-  validate_send_closure_global_reach(wrapper_type.clone(), closure_id.clone(), &evaluated_body, &capture_ty, caller_env, ctx, &tok, exn);
+  try(validate_send_closure_global_reach(wrapper_type.clone(), closure_id.clone(), &evaluated_body, &capture_ty, caller_env, ctx, &tok));
   // Record the capture struct type + defining frame level by func_id so codegen's
   // generate_function can set the closure-capture context (rewriting captured vars
   // like `k` to `((<cap>*)closure_context)->k`). Mirrors anonymous-function.yo:1068.
@@ -379,6 +383,6 @@ try_to_implement_closure_by_fn_module_type :: (
   expr_info_set_capture_type(&info, &capture_ty);
   expr_info_set_closure_function_value(&info, Option(EvalValue).Some(func_val_pre));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Option(AstExpr).Some(Rc.clone(expr.*))
+  .Ok(Option(AstExpr).Some(Rc.clone(expr.*)))
 });
 export(try_to_implement_closure_by_fn_module_type);

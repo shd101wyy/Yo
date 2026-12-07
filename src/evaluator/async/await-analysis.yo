@@ -32,7 +32,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { type_to_string } :: import("../../types/string.yo");
 { TokenKind, Token } :: import("../../token.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
@@ -960,11 +960,22 @@ _future_output_text :: (fn(t : &TypeValue) -> String)(
 /// holds another future. `Impl(Future(T))` is one concrete future, as every
 /// `Impl(Trait)` is one type; the erased future that holds either is
 /// `BoxFuture(T)`.
-raise_two_futures_in_one_slot :: (fn(tok : &Token, t : &TypeValue, exn : Exception) -> unit)({
+raise_two_futures_in_one_slot :: (fn(tok : &Token, t : &TypeValue) -> Result(unit, AnyError))({
   out := _future_output_text(t);
   msg := `Two different futures flow into one \`Impl(Future(${out}))\` slot: \`Impl(Future(${out}))\` is one concrete future, like every \`Impl(Trait)\`, and this one is another`;
   help := `a slot holds one future; use \`BoxFuture(${out})\` to hold either: \`BoxFuture.new(f)\` for each`;
-  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_TWO_FUTURES_ONE_SLOT))));
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(tok, &msg, Option(String).Some(help)),
+            E_TWO_FUTURES_ONE_SLOT
+          )
+        )
+      )
+    )
+  );
 });
 /// The result of `t` when it is an `Impl(Future(...))` that names no one
 /// future (no `io.async` instance, extern future or box): the result a `Dyn`
@@ -977,11 +988,22 @@ erased_future_result_of :: (fn(result : &TypeValue) -> Option(TypeValue))(
 /// function-pointer type returns `Impl(Future(...))`. Each payload or each
 /// function behind the slot returns its own future, of its own type, and the
 /// one slot cannot name them all. `what` names the slot.
-raise_erased_future_result :: (fn(what : &String, result : &TypeValue, tok : &Token, exn : Exception) -> unit)({
+raise_erased_future_result :: (fn(what : &String, result : &TypeValue, tok : &Token) -> Result(unit, AnyError))({
   out := match(extract_future_trait_from_type(result), .Some(Rc(.FutureTraitT({ output : fo }))) => type_to_string(&fo), _ => String.from("T"));
   msg := `${what.*} cannot return \`Impl(Future(${out}))\`: every function or payload behind it returns the future of its own body, a type of its own, and one slot cannot name them all`;
   help := `return \`BoxFuture(${out})\`, the erased future (\`BoxFuture.new(f)\`)`;
-  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_ERASED_FUTURE_RESULT))));
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(tok, &msg, Option(String).Some(help)),
+            E_ERASED_FUTURE_RESULT
+          )
+        )
+      )
+    )
+  );
 });
 /// The result of the function-pointer type `t` (`fn(...) -> R`, not a
 /// closure's `Impl(Fn(...))`) when it is an erased future
@@ -996,11 +1018,11 @@ fn_pointer_erased_future_result :: (fn(t : &TypeValue) -> Option(TypeValue))(
 /// E0632 when `t`, the type written for `what` (a parameter, a result, a
 /// binding, a field, a type argument), is a function-pointer type that
 /// returns `Impl(Future(...))`.
-reject_fn_pointer_future_result :: (fn(t : &TypeValue, what : &String, tok : &Token, exn : Exception) -> unit)(
+reject_fn_pointer_future_result :: (fn(t : &TypeValue, what : &String, tok : &Token) -> Result(unit, AnyError))(
   match(
     fn_pointer_erased_future_result(t),
-    .Some(r) => raise_erased_future_result(&`The function-pointer type of ${what.*}`, &r, tok, exn),
-    .None => ()
+    .Some(r) => raise_erased_future_result(&`The function-pointer type of ${what.*}`, &r, tok),
+    .None => .Ok(())
   )
 );
 /// Whether futures of types `a` and `b` are two different futures: both are
@@ -1014,7 +1036,7 @@ futures_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
 );
 /// Rejection 2 for the arms of a `cond` or a `match` that reach its join
 /// (`bodies`): every arm that yields a future yields the same one.
-reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoTable, exn : Exception) -> unit)({
+reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoTable) -> Result(unit, AnyError))({
   (first : Option(String)) = Option(String).None;
   (i : usize) = usize(0);
   while(i < bodies.len(), i = (i + usize(1)), {
@@ -1029,7 +1051,7 @@ reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoT
             first = Option(String).Some(id);
           },
           .Some(f) => if(f.* != id, {
-            raise_two_futures_in_one_slot(ast_expr_token(&body), &info.ty(), exn);
+            try(raise_two_futures_in_one_slot(ast_expr_token(&body), &info.ty()));
           })
         ),
         .None => ()
@@ -1037,6 +1059,7 @@ reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoT
       .None => ()
     );
   });
+  .Ok(())
 });
 /// Record that a call of the function `func_id` returns a future of type
 /// `body_ty` (its body's type).
