@@ -15,7 +15,6 @@
 //! rewrote the buffer into something unlexable.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
 { Token, TokenKind } :: import("../token.yo");
 { is_reserved_binding_name } :: import("../evaluator/memory-safety.yo");
 { tokenize } :: import("../lexer.yo");
@@ -35,19 +34,15 @@
 /// technically accepts a keyword-named binding (`fn :: i32;` parses; the
 /// parser only gives keywords their meaning in type/call position), so the
 /// keyword half of the gate is the curated list completion.yo serves
-/// (`keyword_names`). Own frame: the swallowing handler's `unwind` exits
-/// this bool-typed frame, and an effect handler cannot capture outer
-/// runtime variables.
+/// (`keyword_names`).
 _parses_as_binding :: (fn(new_name : &String) -> bool)({
-  parse_exn := Exception(
-    throw : (
-      _err -> unwind(false)
-    )
-  );
-  exprs := parse(
-    `${new_name} :: i32;`,
-    String.from("/virtual/rename-validation.yo"),
-    parse_exn
+  exprs := match(
+    parse(
+      `${new_name} :: i32;`,
+      String.from("/virtual/rename-validation.yo")
+    ),
+    .Ok(v) => v,
+    .Err(_err) => return(false)
   );
   match(
     exprs.get_cloned(usize(0)),
@@ -136,12 +131,7 @@ handle_prepare_rename :: (
     character : usize
   ) -> Option(JsonValue)
 )({
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(Option(JsonValue).None)
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(Option(JsonValue).None));
   target := match(
     _find_token_at(&tokens, line, character),
     .Some(t) => t,
@@ -179,12 +169,7 @@ handle_rename :: (
     new_name : &String
   ) -> Option(JsonValue)
 )({
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(Option(JsonValue).None)
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(Option(JsonValue).None));
   target := match(
     _find_token_at(&tokens, line, character),
     .Some(t) => t,

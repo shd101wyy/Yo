@@ -24,7 +24,7 @@ import("std/fmt");
 { EvalContext } :: import("../context.yo");
 { t_i32 } :: import("../../types/creators.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { expr_info_adopt_env } :: import("../../expr-info.yo");
 /// Evaluate `runtime(expr)`. Side-effects only: writes an `ExprInfo` for the
@@ -35,18 +35,19 @@ evaluate_runtime :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Validate shape: `runtime` with exactly 1 argument.
   if(!ast_expr_is_fn_call_of(expr, BF_RUNTIME, .Some(usize(1))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected runtime(expr), got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected runtime(expr), got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -54,12 +55,14 @@ evaluate_runtime :: (
   });
   // During CTFE analysis, `runtime` always fails the analysis.
   if(ctx.is_analyzing_ctfe_capability, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Cannot use \"runtime\" during compile-time function evaluation analysis. The \"runtime\" keyword forces runtime evaluation and prevents CTFE.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Cannot use \"runtime\" during compile-time function evaluation analysis. The \"runtime\" keyword forces runtime evaluation and prevents CTFE.")
+            )
           )
         )
       )
@@ -76,18 +79,20 @@ evaluate_runtime :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Recursively evaluate the argument.
-  evaluated := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg_expr, env, ctx));
   // Read the evaluated arg's info.
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     &info_opt,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&evaluated),
-              `Failed to evaluate runtime argument:\n${ast_expr_to_string(&evaluated)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&evaluated),
+                `Failed to evaluate runtime argument:\n${ast_expr_to_string(&evaluated)}`
+              )
             )
           )
         )
@@ -113,6 +118,6 @@ evaluate_runtime :: (
   out_info.set_variable_name(arg_info.variable_name());
   out_info.set_source_variable(arg_info.source_variable());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_runtime);

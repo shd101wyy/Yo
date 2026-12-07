@@ -53,7 +53,7 @@ pragma(Pragma.AllowUnsafe);
 { type_contains_rc_cell_or_move_only, dyn_type_lists_clone } :: import("../../types/utils.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// Evaluate `downcast(dyn_value, T)`.
 ///
 /// Safe downcast: checks if the Dyn value's runtime type matches T,
@@ -65,12 +65,11 @@ evaluate_downcast :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (cur_env : Environment) = Rc.clone(env);
-  expect_expr_to_be_fn_call_of(expr, BF_DOWNCAST, Option(usize).Some(usize(2)), exn);
+  try(expect_expr_to_be_fn_call_of(expr, BF_DOWNCAST, Option(usize).Some(usize(2))));
   // First argument: the dyn value (runtime).
   dyn_expr := match(
     expr,
@@ -78,16 +77,16 @@ evaluate_downcast :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Both arguments through the builtin-argument reader, which also reads a
   // written lend (`downcast(&b.*, V)`, `downcast(dyn(&v), V)`).
-  (dc_call, dc_infos) := _eval_builtin_args(expr, usize(2), "downcast", &cur_env, ctx, exn);
+  (dc_call, dc_infos) := try(_eval_builtin_args(expr, usize(2), "downcast", &cur_env, ctx));
   dyn_info := Rc.clone(dc_infos(usize(0)));
   type_info := Rc.clone(dc_infos(usize(1)));
   cur_env = expr_info_adopt_env(&dyn_info);
@@ -151,13 +150,15 @@ evaluate_downcast :: (
               // The interim `Rc(Dyn)`/`Arc(Dyn)` cell holds the payload in a
               // block that cannot be retyped, so there is no owning downcast
               // of a shared handle (VERDICTS-61 decision 2).
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message_with_help(
-                      ast_expr_token(&dyn_expr),
-                      &`an owning \`downcast\` of a shared \`${type_to_string(&dyn_type)}\` handle is not available: the cell's block cannot be retyped while another handle may share it`,
-                      &Option(String).Some(`downcast a view of the payload instead: \`downcast(&${ast_expr_to_string(&dyn_expr)}.*, V)\` returns \`Option(&V)\``)
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message_with_help(
+                        ast_expr_token(&dyn_expr),
+                        &`an owning \`downcast\` of a shared \`${type_to_string(&dyn_type)}\` handle is not available: the cell's block cannot be retyped while another handle may share it`,
+                        &Option(String).Some(`downcast a view of the payload instead: \`downcast(&${ast_expr_to_string(&dyn_expr)}.*, V)\` returns \`Option(&V)\``)
+                      )
                     )
                   )
                 )
@@ -170,30 +171,34 @@ evaluate_downcast :: (
     }
   );
   if(!is_dyn_type(&dyn_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&dyn_expr),
-            `downcast expects a Dyn type as first argument, got ${type_to_string(&dyn_type)}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&dyn_expr),
+              `downcast expects a Dyn type as first argument, got ${type_to_string(&dyn_type)}.`
+            )
           )
         )
       )
     );
   });
   if(!is_type_value(&type_info.value()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&expr.*),
-            `downcast expects a type as second argument, got ${type_to_string(&type_info.ty())}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&expr.*),
+              `downcast expects a type as second argument, got ${type_to_string(&type_info.ty())}.`
+            )
           )
         )
       )
     );
   });
-  type_expr := match(expr, Rc(.FnCall(_, _, Rc(fargs2), _, _)) => match(fargs2.get_cloned(usize(1)), .Some(x) => x, .None => return(Rc.clone(expr.*))), _ => return(Rc.clone(expr.*)));
+  type_expr := match(expr, Rc(.FnCall(_, _, Rc(fargs2), _, _)) => match(fargs2.get_cloned(usize(1)), .Some(x) => x, .None => return(.Ok(Rc.clone(expr.*)))), _ => return(.Ok(Rc.clone(expr.*))));
   cur_env = expr_info_adopt_env(&type_info);
   target_type := match(
     type_info.value(),
@@ -215,7 +220,7 @@ evaluate_downcast :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info_r);
       note_downcast_reference(ast_expr_id(expr), rm);
       attach_temp_variable_to_expr(expr, true, ctx);
-      return(Rc.clone(dc_call));
+      return(.Ok(Rc.clone(dc_call)));
     }),
     .None => ()
   );
@@ -227,21 +232,21 @@ evaluate_downcast :: (
     .Some(ob) => {
       vb_targs := ArrayList(TypeValue).new();
       vb_targs.push(Rc.clone(&target_type));
-      vbox := match(apply_type_ctor_via(&String.from("Box"), &vb_targs, &cur_env, ctx, exn), .Some(t) => t, .None => return(Rc.clone(dc_call)));
+      vbox := match(try(apply_type_ctor_via(&String.from("Box"), &vb_targs, &cur_env, ctx)), .Some(t) => t, .None => return(.Ok(Rc.clone(dc_call))));
       res_targs := ArrayList(TypeValue).new();
       res_targs.push(vbox);
       res_targs.push(Rc.clone(&ob));
-      res_ty := match(apply_type_ctor_via(&String.from("Result"), &res_targs, &cur_env, ctx, exn), .Some(t) => t, .None => return(Rc.clone(dc_call)));
+      res_ty := match(try(apply_type_ctor_via(&String.from("Result"), &res_targs, &cur_env, ctx)), .Some(t) => t, .None => return(.Ok(Rc.clone(dc_call))));
       match(
         &dc_call,
-        Rc(.FnCall(_, _, Rc(oargs), _, _)) => match(oargs.get_cloned(usize(0)), .Some(oa) => transfer_value_into(&oa, ctx, exn, "downcast"), .None => ()),
+        Rc(.FnCall(_, _, Rc(oargs), _, _)) => match(oargs.get_cloned(usize(0)), .Some(oa) => try(transfer_value_into(&oa, ctx, "downcast")), .None => ()),
         _ => ()
       );
       out_info_o := new_expr_info(&cur_env, &res_ty);
       out_info_o.set_value(Option(EvalValue).Some(create_unknown_val(&res_ty)));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info_o);
       attach_temp_variable_to_expr(expr, true, ctx);
-      return(Rc.clone(dc_call));
+      return(.Ok(Rc.clone(dc_call)));
     },
     .None => ()
   );
@@ -251,15 +256,17 @@ evaluate_downcast :: (
   // Dyn's evidence: the Dyn must list `Clone`. A `ref` object target is the
   // Dyn's data word itself, retained.
   if(!is_reference_struct_type(&target_type) && type_contains_rc_cell_or_move_only(&target_type) && !dyn_type_lists_clone(&dyn_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              ast_expr_token(&type_expr),
-              `downcast copies the payload out of the Dyn, which keeps its own, and \`${type_to_string(&target_type)}\` owns what it holds: it is copied with its \`clone\`, so the Dyn must list \`Clone\` (\`${type_to_string(&dyn_type)}\` does not). Downcast from a \`Dyn(..., Clone)\`, such as std/error's \`AnyError\`.`
-            ),
-            E_USE_OF_MOVED_VALUE
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(&type_expr),
+                `downcast copies the payload out of the Dyn, which keeps its own, and \`${type_to_string(&target_type)}\` owns what it holds: it is copied with its \`clone\`, so the Dyn must list \`Clone\` (\`${type_to_string(&dyn_type)}\` does not). Downcast from a \`Dyn(..., Clone)\`, such as std/error's \`AnyError\`.`
+              ),
+              E_USE_OF_MOVED_VALUE
+            )
           )
         )
       )
@@ -272,7 +279,7 @@ evaluate_downcast :: (
   out_info.set_value(Option(EvalValue).Some(result_value));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   attach_temp_variable_to_expr(expr, true, ctx);
-  Rc.clone(dc_call)
+  .Ok(Rc.clone(dc_call))
 });
 /// Is `t` one of `list` (the identity relation on trait types)?
 _trait_in :: (fn(t : &TypeValue, list : &ArrayList(TypeValue)) -> bool)({
@@ -294,26 +301,25 @@ evaluate_upcast :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (cur_env : Environment) = Rc.clone(env);
-  expect_expr_to_be_fn_call_of(expr, BF_UPCAST, Option(usize).Some(usize(2)), exn);
+  try(expect_expr_to_be_fn_call_of(expr, BF_UPCAST, Option(usize).Some(usize(2))));
   dyn_expr := match(
     expr,
     Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  (uc_call, uc_infos) := _eval_builtin_args(expr, usize(2), "upcast", &cur_env, ctx, exn);
+  (uc_call, uc_infos) := try(_eval_builtin_args(expr, usize(2), "upcast", &cur_env, ctx));
   dyn_info := Rc.clone(uc_infos(usize(0)));
   type_info := Rc.clone(uc_infos(usize(1)));
   cur_env = expr_info_adopt_env(&dyn_info);
@@ -372,18 +378,20 @@ evaluate_upcast :: (
     }
   );
   if(!is_dyn_type(&src_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&dyn_expr),
-            `upcast expects a Dyn value as first argument, got ${type_to_string(&src_type)}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&dyn_expr),
+              `upcast expects a Dyn value as first argument, got ${type_to_string(&src_type)}.`
+            )
           )
         )
       )
     );
   });
-  type_expr := match(expr, Rc(.FnCall(_, _, Rc(fargs2), _, _)) => match(fargs2.get_cloned(usize(1)), .Some(x) => x, .None => return(Rc.clone(expr.*))), _ => return(Rc.clone(expr.*)));
+  type_expr := match(expr, Rc(.FnCall(_, _, Rc(fargs2), _, _)) => match(fargs2.get_cloned(usize(1)), .Some(x) => x, .None => return(.Ok(Rc.clone(expr.*)))), _ => return(.Ok(Rc.clone(expr.*))));
   cur_env = expr_info_adopt_env(&type_info);
   target_type := match(
     type_info.value(),
@@ -391,12 +399,14 @@ evaluate_upcast :: (
     .None => Rc.new(TypeValueNode.Unit)
   );
   if(!is_dyn_type(&target_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&type_expr),
-            `upcast expects a Dyn type as second argument, got ${type_to_string(&type_info.ty())}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&type_expr),
+              `upcast expects a Dyn type as second argument, got ${type_to_string(&type_info.ty())}.`
+            )
           )
         )
       )
@@ -410,15 +420,17 @@ evaluate_upcast :: (
   while(ri < tgt_req.len(), {
     rt := match(tgt_req.get(ri), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     if(!_trait_in(&rt, &src_req.*.items), {
-      exn.throw(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message(
-                ast_expr_token(expr),
-                `upcast cannot add a trait: ${type_to_string(&target_type)} requires ${type_to_string(&rt)}, which ${type_to_string(&src_type)} does not carry.\nAn upcast only drops traits. Call dyn(...) on the concrete value with the traits the destination needs, or downcast(...) first.`
-              ),
-              E_TRAIT_NOT_IMPLEMENTED
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `upcast cannot add a trait: ${type_to_string(&target_type)} requires ${type_to_string(&rt)}, which ${type_to_string(&src_type)} does not carry.\nAn upcast only drops traits. Call dyn(...) on the concrete value with the traits the destination needs, or downcast(...) first.`
+                ),
+                E_TRAIT_NOT_IMPLEMENTED
+              )
             )
           )
         )
@@ -430,15 +442,17 @@ evaluate_upcast :: (
   while(ni < tgt_neg.len(), {
     nt := match(tgt_neg.get(ni), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     if(!_trait_in(&nt, &src_neg.*.items), {
-      exn.throw(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message(
-                ast_expr_token(expr),
-                `upcast cannot add an exclusion: ${type_to_string(&target_type)} excludes ${type_to_string(&nt)}, which ${type_to_string(&src_type)} does not exclude, so the payload might implement it.`
-              ),
-              E_TRAIT_NOT_IMPLEMENTED
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `upcast cannot add an exclusion: ${type_to_string(&target_type)} excludes ${type_to_string(&nt)}, which ${type_to_string(&src_type)} does not exclude, so the payload might implement it.`
+                ),
+                E_TRAIT_NOT_IMPLEMENTED
+              )
             )
           )
         )
@@ -453,10 +467,10 @@ evaluate_upcast :: (
     .Some(hname) => {
       ht := ArrayList(TypeValue).new();
       ht.push(Rc.clone(&target_type));
-      uc_result_ty = match(apply_type_ctor_via(&hname, &ht, &cur_env, ctx, exn), .Some(t) => t, .None => return(Rc.clone(uc_call)));
+      uc_result_ty = match(try(apply_type_ctor_via(&hname, &ht, &cur_env, ctx)), .Some(t) => t, .None => return(.Ok(Rc.clone(uc_call))));
       match(
         &uc_call,
-        Rc(.FnCall(_, _, Rc(uargs), _, _)) => match(uargs.get_cloned(usize(0)), .Some(ua) => transfer_value_into(&ua, ctx, exn, "upcast"), .None => ()),
+        Rc(.FnCall(_, _, Rc(uargs), _, _)) => match(uargs.get_cloned(usize(0)), .Some(ua) => try(transfer_value_into(&ua, ctx, "upcast")), .None => ()),
         _ => ()
       );
     },
@@ -473,6 +487,6 @@ evaluate_upcast :: (
     },
     .None => attach_temp_variable_to_expr(expr, true, ctx)
   );
-  Rc.clone(uc_call)
+  .Ok(Rc.clone(uc_call))
 });
 export(evaluate_downcast, evaluate_upcast);

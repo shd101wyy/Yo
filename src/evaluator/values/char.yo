@@ -18,11 +18,11 @@ import("std/fmt");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
 { TokenKind, Token } :: import("../../token.yo");
 { t_comptime_int } :: import("../../types/creators.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { format_error_message } :: import("../../error.yo");
 // Parses a char literal token value (e.g., `'a'`, `'\n'`) to its u32 code point.
 // tok_value includes surrounding single quotes.
-parse_char_literal :: (fn(tok_value : &String, tok : &Token, exn : Exception) -> u32)({
+parse_char_literal :: (fn(tok_value : &String, tok : &Token) -> Result(u32, AnyError))({
   // b1 is the byte at index 1 (after the opening `'`)
   b1 := tok_value.byte_at(usize(1));
   cond(
@@ -30,77 +30,79 @@ parse_char_literal :: (fn(tok_value : &String, tok : &Token, exn : Exception) ->
     (b1 == u8(92)) => {
       b2 := tok_value.byte_at(usize(2));
       cond(
-        (b2 == u8(110)) => u32(10),
+        (b2 == u8(110)) => .Ok(u32(10)),
         // \n newline
-        (b2 == u8(116)) => u32(9),
+        (b2 == u8(116)) => .Ok(u32(9)),
         // \t tab
-        (b2 == u8(114)) => u32(13),
+        (b2 == u8(114)) => .Ok(u32(13)),
         // \r carriage return
-        (b2 == u8(92)) => u32(92),
+        (b2 == u8(92)) => .Ok(u32(92)),
         // \\ backslash
-        (b2 == u8(39)) => u32(39),
+        (b2 == u8(39)) => .Ok(u32(39)),
         // \' single quote
-        (b2 == u8(34)) => u32(34),
+        (b2 == u8(34)) => .Ok(u32(34)),
         // \" double quote
-        (b2 == u8(48)) => u32(0),
+        (b2 == u8(48)) => .Ok(u32(0)),
         // \0 null
-        (b2 == u8(97)) => u32(7),
+        (b2 == u8(97)) => .Ok(u32(7)),
         // \a bell
-        (b2 == u8(98)) => u32(8),
+        (b2 == u8(98)) => .Ok(u32(8)),
         // \b backspace
-        (b2 == u8(102)) => u32(12),
+        (b2 == u8(102)) => .Ok(u32(12)),
         // \f form feed
-        (b2 == u8(118)) => u32(11),
+        (b2 == u8(118)) => .Ok(u32(11)),
         // \v vertical tab
         // Unknown escape sequence — throws below.
         true => {
           esc_bytes := ArrayList(u8).new();
           esc_bytes.push(b2);
           esc_str := String.from_bytes(esc_bytes);
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  tok,
-                  `Unknown escape sequence: \\${esc_str}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    tok,
+                    `Unknown escape sequence: \\${esc_str}`
+                  )
                 )
               )
             )
-          );
-          u32(0)
+          )
         }
       )
     },
     // Simple character: tok_value looks like 'x' — b1 is the char byte
-    true => u32(b1)
+    true => .Ok(u32(b1))
   )
 });
 evaluate_char_literal :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   if(!(tok.*.kind == TokenKind.CharLit), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Expected char literal, got ${tok.*.value.*}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Expected char literal, got ${tok.*.value.*}`
+            )
           )
         )
       )
     );
   });
-  char_code := parse_char_literal(tok.*.value.*.clone(), &tok, exn);
+  char_code := try(parse_char_literal(tok.*.value.*.clone(), &tok));
   val := Rc.new(EvalValueNode.IntLit(char_code.to_string()));
   info := new_expr_info(env, t_comptime_int());
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_char_literal);

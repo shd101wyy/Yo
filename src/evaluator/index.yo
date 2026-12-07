@@ -30,7 +30,7 @@
 //!     after module-body evaluation consumes its copy.
 { String } :: import("std/string");
 import("std/fmt");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { Token, TokenKind } :: import("../token.yo");
 { Parser } :: import("../parser.yo");
@@ -155,16 +155,15 @@ impl(
       module_path : &String,
       std_path : &String,
       load_module_fn : (fn(path : &String) -> Option(EvalValue)),
-      input_string : &String,
-      exn : Exception
-    ) -> Self
+      input_string : &String
+    ) -> Result(Self, AnyError)
   )({
     // --- Parse ---
-    parser := Parser.new(input_string, module_path, exn);
+    parser := try(Parser.new(input_string, module_path));
     toks := parser.get_tokens();
     // Desugar `if(...)` → `cond(...)` on the fresh parse, mirroring
     // parser.yo `parse` (this constructor drives Parser directly).
-    program := desugar_program_if_calls(parser.get_program(exn));
+    program := desugar_program_if_calls(try(parser.get_program()));
     // --- Create base environment ---
     (env : Environment) = new_environment(Rc.new(module_path.clone()));
     // NOTE: no module-loader wiring call here. `import("...")` resolves through
@@ -235,14 +234,15 @@ impl(
       ctx := eval_context_new(std_path.clone(), module_path.clone());
       ctx.is_executing = true;
       ctx.load_module = g_evaluator_ctx_loader;
-      result := evaluate_anonymous_module_begin_exprs(
-        &program_for_eval,
-        &env,
-        &mut ctx,
-        false,
-        true,
-        true,
-        exn
+      result := try(
+        evaluate_anonymous_module_begin_exprs(
+          &program_for_eval,
+          &env,
+          &mut ctx,
+          false,
+          true,
+          true
+        )
       );
       module_value = Option(EvalValue).Some(Rc.clone(result.module_value));
       module_error = result.partial_module_error.clone();
@@ -253,14 +253,16 @@ impl(
         build_prelude_var_cache(&result.env);
       });
     });
-    Evaluator(
-      input_string : input_string.clone(),
-      module_path : module_path.clone(),
-      program : program,
-      tokens : toks,
-      module_value : module_value,
-      module_error : module_error,
-      env : final_env
+    .Ok(
+      Evaluator(
+        input_string : input_string.clone(),
+        module_path : module_path.clone(),
+        program : program,
+        tokens : toks,
+        module_value : module_value,
+        module_error : module_error,
+        env : final_env
+      )
     )
   }),
   get_program : (fn(self : &Self) -> &ArrayList(AstExpr))(&self.program),

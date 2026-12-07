@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 { type_is_control_bound } :: import("../../types/utils.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { debug_knob } :: import("../../utils.yo");
 /// Evaluate a raw pointer call `*(T)` (pointer type) or `*(val)` (error).
@@ -37,9 +37,8 @@ evaluate_raw_pointer_call :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Get the single argument
   arg_expr := match(
@@ -54,18 +53,20 @@ evaluate_raw_pointer_call :: (
   // If expectedType is a pointer type, the inner type would be passed as expected.
   // Phase 2am: expectedType modification skipped — simplified port.
   // Evaluate the argument
-  evaluated := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg_expr, env, ctx));
   // Read the expr info for the evaluated argument
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     &info_opt,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_expr),
-              `Failed to evaluate the argument expression for pointer:\n${ast_expr_to_string(&arg_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_expr),
+                `Failed to evaluate the argument expression for pointer:\n${ast_expr_to_string(&arg_expr)}`
+              )
             )
           )
         )
@@ -93,12 +94,14 @@ evaluate_raw_pointer_call :: (
       // is rejected.
       ptok := ast_expr_token(expr);
       if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ptok,
-                `Raw pointer types ('*(${type_to_string(&inner_ty)})') are not available in safe code.\n\nUse 'ArrayList(T)' (or 'Array(T, N)') for bounded byte/element storage, 'name : &mut T' parameters for in-place mutation, or wrap the underlying pointer in an 'object' type. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top — but consider whether the unsafe surface really belongs in this module.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ptok,
+                  `Raw pointer types ('*(${type_to_string(&inner_ty)})') are not available in safe code.\n\nUse 'ArrayList(T)' (or 'Array(T, N)') for bounded byte/element storage, 'name : &mut T' parameters for in-place mutation, or wrap the underlying pointer in an 'object' type. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top — but consider whether the unsafe surface really belongs in this module.`
+                )
               )
             )
           )
@@ -109,16 +112,18 @@ evaluate_raw_pointer_call :: (
       // install frame; a pointer would let writes-through-indirection escape
       // that frame. Banning the TYPE prevents the construction.
       if(type_is_control_bound(&inner_ty), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ptok,
-                `Cannot form a pointer to a control-bound type. The pointee transitively contains a \`ctl(...) -> ret\` function value, whose lifetime is bound to its install frame. A pointer would allow writes-through-indirection that escape that frame.
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ptok,
+                  `Cannot form a pointer to a control-bound type. The pointee transitively contains a \`ctl(...) -> ret\` function value, whose lifetime is bound to its install frame. A pointer would allow writes-through-indirection that escape that frame.
 
 Pointee type: ${type_to_string(&inner_ty)}
 
 If you need to thread a handler through code, pass it by value (handlers are fn-pointer-sized; copying is free).`
+                )
               )
             )
           )
@@ -134,20 +139,21 @@ If you need to thread a handler through code, pass it by value (handlers are fn-
       out_info := new_expr_info(&next_env, &meta_ty);
       out_info.set_value(.Some(ptr_val));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-      Rc.clone(expr.*)
+      .Ok(Rc.clone(expr.*))
     },
     true => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              `Cannot create a pointer to a value. Use "addr_of(x)" to create a pointer to a value:\n${ast_expr_to_string(&arg_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                `Cannot create a pointer to a value. Use "addr_of(x)" to create a pointer to a value:\n${ast_expr_to_string(&arg_expr)}`
+              )
             )
           )
         )
-      );
-      make_err_expr()
+      )
     }
   )
 });

@@ -54,7 +54,7 @@ pragma(Pragma.AllowUnsafe);
 { type_prohibits_comptime_modifier } :: import("../../types/utils.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 /// The result of a successful CTFE analysis. Value and type are kept
 /// separate, so both come back together.
@@ -142,10 +142,8 @@ create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue
 // ---------------------------------------------------------------------------
 /// Attempt to prove the function body evaluates at compile time.
 ///
-/// Errors from body evaluation propagate to the caller through `exn` — there is
-/// deliberately no `given` handler here, which avoids the "ambiguous implicit
-/// parameter" error that arises when two Exception handlers are in the dynamic
-/// effect scope. `analyze_ctfe_capability` supplies the swallowing handler.
+/// An error from body evaluation is this function's `.Err`; nothing here
+/// swallows it. `_try_eval_body_swallowing` is the caller that catches it.
 _eval_body_for_ctfe :: (
   fn(
     func_value : &EvalValue,
@@ -157,9 +155,8 @@ _eval_body_for_ctfe :: (
     cap_vals : &SharedList(EvalValue),
     func_type : &TypeValue,
     env : &Environment,
-    ctx_p : &mut EvalContext,
-    exn : Exception
-  ) -> bool
+    ctx_p : &mut EvalContext
+  ) -> Result(bool, AnyError)
 )({
   // Build a fresh environment: add captured variables, then push a frame.
   (ctfe_env : Environment) = new_environment(Rc.clone(env.module_path()));
@@ -252,13 +249,14 @@ _eval_body_for_ctfe :: (
   // the enclosing runtime function then emitted
   // `// Failed to transpile helper(x)`. Same reasoning as calls/comptime-fn.yo:913-919.
   body_expr := clone_expr_fresh_ids(body_box);
-  evaled := evaluate_begin_expression(
-    &body_expr,
-    &ctfe_env,
-    ctx_p,
-    ArrayList(Variable).new(),
-    true,
-    exn
+  evaled := try(
+    evaluate_begin_expression(
+      &body_expr,
+      &ctfe_env,
+      ctx_p,
+      ArrayList(Variable).new(),
+      true
+    )
   );
   // Restore context state.
   ctx_p.is_analyzing_ctfe_capability = saved_analyzing;
@@ -269,24 +267,22 @@ _eval_body_for_ctfe :: (
   evaled_info_opt := expr_info_table_get(&ctx_p.expr_info_table, ast_expr_id(&evaled));
   match(
     evaled_info_opt,
-    .Some(info) => match(info.value(), .Some(_) => true, .None => false),
-    .None => false
+    .Some(info) => match(info.value(), .Some(_) => .Ok(true), .None => .Ok(false)),
+    .None => .Ok(false)
   )
 });
 // ---------------------------------------------------------------------------
 // _try_eval_body_swallowing
 // ---------------------------------------------------------------------------
-/// `_eval_body_for_ctfe` under a SWALLOWING exception handler: a function
+/// `_eval_body_for_ctfe` with every error swallowed: a function
 /// that cannot be CTFE'd must leave the
 /// caller untouched rather than fail the whole compile, which matters most at the
 /// nested-function call sites: an ordinary runtime helper defined inside a
 /// comptime-executing body is expected to fail this analysis.
 ///
-/// Shape copied from `_trial_eval_fn_body` in `calls/function-type.yo`: the
-/// handler is a capture-free `->` (it cannot close over a propagating `exn`), so
-/// it always swallows, and `unwind` discards the continuation — so the result
-/// comes back through `out`, which stays EMPTY when the analysis was swallowed.
-/// `unwind(())` is valid only because THIS function returns `unit`.
+/// Shape copied from `_trial_eval_fn_body` in `calls/function-type.yo`: every
+/// error is swallowed here, so the result comes back through `out`, which
+/// stays EMPTY when the analysis was swallowed.
 ///
 /// `YO_DEBUG_CTFE_ANALYZE=1` prints every swallowed error.
 _try_eval_body_swallowing :: (
@@ -304,28 +300,26 @@ _try_eval_body_swallowing :: (
     out : &mut ArrayList(bool)
   ) -> unit
 )({
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
-          eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
-        });
-        unwind(());
-      }
-    )
-  );
-  ok := _eval_body_for_ctfe(
-    func_value,
-    param_labels,
-    param_types,
-    body_box,
-    cap_names,
-    cap_tys,
-    cap_vals,
-    func_type,
-    env,
-    ctx_p,
-    inner_exn
+  ok := match(
+    _eval_body_for_ctfe(
+      func_value,
+      param_labels,
+      param_types,
+      body_box,
+      cap_names,
+      cap_tys,
+      cap_vals,
+      func_type,
+      env,
+      ctx_p
+    ),
+    .Ok(v) => v,
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
+        eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
+      });
+      return(());
+    }
   );
   out.push(ok);
 });
@@ -393,11 +387,10 @@ _build_comptime_clone :: (
 /// return its comptime function value + type, otherwise `.None`.
 ///
 /// Swallow-failure semantics: a function that cannot be CTFE'd must leave the
-/// caller untouched rather than fail the compile. The catch is spelled as a
-/// capture-free `->` Exception handler that `unwind`s (the
-/// same swallow idiom as `_trial_eval_fn_body` in `calls/function-type.yo`), so
-/// the result is collected through an out-list — `unwind` discards the
-/// continuation, so a swallowed analysis simply leaves the list empty.
+/// caller untouched rather than fail the compile. The failure is matched
+/// where it is caught (the same swallow idiom as `_trial_eval_fn_body` in
+/// `calls/function-type.yo`), so the result is collected through an
+/// out-list: a swallowed analysis simply leaves the list empty.
 ///
 /// `YO_DEBUG_CTFE_ANALYZE=1` prints each swallowed analysis error.
 analyze_ctfe_capability :: (
@@ -469,14 +462,14 @@ analyze_ctfe_capability :: (
           ok := ArrayList(bool).new();
           // SAVE/RESTORE THE CTFE CONTEXT FLAGS HERE, not only inside
           // `_eval_body_for_ctfe`. That function restores them after the body
-          // evaluation, but a FAILED analysis leaves via the swallow handler's
-          // `unwind`, which discards the continuation — so its restore lines never
+          // evaluation, but a FAILED analysis leaves via the swallow's early
+          // return, which discards the continuation — so its restore lines never
           // run and the context stays in CTFE mode (`is_analyzing_ctfe_capability`,
           // `force_compile_time_bindings`, `is_executing` all left true) for the
           // REST OF THE COMPILE. That leak is invisible until something else is
           // compiled afterwards: it turned tests/fn.test.yo HOLLOW while each of
-          // its 24 tests passed in isolation. `unwind` only unwinds as far as
-          // `_try_eval_body_swallowing`, so restoring here always runs.
+          // its 24 tests passed in isolation. The early return goes no further
+          // than `_try_eval_body_swallowing`, so restoring here always runs.
           (pre_analyzing : bool) = ctx.is_analyzing_ctfe_capability;
           (pre_force_ct : bool) = ctx.force_compile_time_bindings;
           (pre_executing : bool) = ctx.is_executing;

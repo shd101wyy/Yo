@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
 { type_needs_drop } :: import("../../types/utils.yo");
 { register_adopted_extern_c_type, type_decl_id } :: import("../../types/guards.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_reserved_ffi_member } :: import("./extern.yo");
@@ -127,14 +127,14 @@ _adoptable_type_binding :: (fn(env : &Environment, name : &String) -> Option(Typ
 /// is not a Yo identifier (`struct stat`, `struct timespec`). `.Some(spelling)`
 /// when `arg` has that shape (a malformed `c_type(...)` is an error), `.None`
 /// for every other field.
-_c_type_field_spelling :: (fn(arg : &AstExpr, exn : Exception) -> Option(String))({
+_c_type_field_spelling :: (fn(arg : &AstExpr) -> Result(Option(String), AnyError))({
   if(!ast_expr_is_fn_call_of(arg, ":", .Some(usize(2))), {
-    return(Option(String).None);
+    return(.Ok(Option(String).None));
   });
   pair := match(arg, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   rhs := match(pair.get_cloned(usize(1)), .Some(r) => r, .None => Rc.clone(arg.*));
   if(!ast_expr_is_fn_call_of(&rhs, "c_type", .None), {
-    return(Option(String).None);
+    return(.Ok(Option(String).None));
   });
   cargs := match(Rc.clone(rhs), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   spelling_atom := match(cargs.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(rhs));
@@ -146,34 +146,37 @@ _c_type_field_spelling :: (fn(arg : &AstExpr, exn : Exception) -> Option(String)
     String.new()
   );
   if(spelling.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&rhs),
-            String.from("Expected `c_type(\"<C spelling>\")` with one string argument, such as:\n\n  stat_buf : c_type(\"struct stat\")")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&rhs),
+              String.from("Expected `c_type(\"<C spelling>\")` with one string argument, such as:\n\n  stat_buf : c_type(\"struct stat\")")
+            )
           )
         )
       )
     );
   });
-  Option(String).Some(spelling)
+  .Ok(Option(String).Some(spelling))
 });
 evaluate_c_include :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_C_INCLUDE, .None), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected c_include, got ${ast_expr_token(expr).*.value.*}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected c_include, got ${ast_expr_token(expr).*.value.*}`
+            )
           )
         )
       )
@@ -186,12 +189,13 @@ evaluate_c_include :: (
   // uses (an imported extern Type in a field/trait bound) would slip
   // through.
   if(!is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `'c_include(...)' is not available in safe code.
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `'c_include(...)' is not available in safe code.
 
 C header imports declare 'extern "c"' symbols, which are outside Yo's
 type-checking reach. To use them, declare at the top of this file:
@@ -200,6 +204,7 @@ type-checking reach. To use them, declare at the top of this file:
 
 User code should normally call stdlib wrappers (e.g. functions in
 'std/sys', 'std/fs') instead of pulling in C headers directly.`
+            )
           )
         )
       )
@@ -210,19 +215,21 @@ User code should normally call stdlib wrappers (e.g. functions in
   // First arg must be an atom (the C header file string literal, e.g. "<stdio.h>").
   first_arg_opt := all_args.get_cloned(usize(0));
   if(!match(first_arg_opt.clone(), .Some(a) => ast_expr_is_atom(&a), .None => false), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Expected C header file as first argument to c_include, such as:\n\nc_include \"<stdio.h>\" ...;")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Expected C header file as first argument to c_include, such as:\n\nc_include \"<stdio.h>\" ...;")
+            )
           )
         )
       )
     );
   });
   c_header_file_arg := match(first_arg_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(expr.*));
-  evaluated_hdr := evaluate_expression_raw(&c_header_file_arg, &env, ctx, exn);
+  evaluated_hdr := try(evaluate_expression_raw(&c_header_file_arg, &env, ctx));
   hdr_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_hdr));
   hdr_info := match(hdr_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
   env_adopt(&env, &hdr_info.env());
@@ -232,31 +239,33 @@ User code should normally call stdlib wrappers (e.g. functions in
       v,
       Rc(.StrLit(s)) => s.clone(),
       _ => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&c_header_file_arg),
-                `Expected string for C header file argument`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&c_header_file_arg),
+                  `Expected string for C header file argument`
+                )
               )
             )
           )
-        );
-        String.new()
+        )
       }
     ),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&c_header_file_arg),
-              `Failed to evaluate C header file argument`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&c_header_file_arg),
+                `Failed to evaluate C header file argument`
+              )
             )
           )
         )
-      );
-      String.new()
+      )
     }
   );
   // Strip surrounding quotes from the raw string literal.
@@ -267,12 +276,14 @@ User code should normally call stdlib wrappers (e.g. functions in
     raw_hdr.clone()
   );
   if(c_header_file.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Expected C header file as first argument to c_include, such as:\n\nc_include \"<stdio.h>\" ...;")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Expected C header file as first argument to c_include, such as:\n\nc_include \"<stdio.h>\" ...;")
+            )
           )
         )
       )
@@ -296,11 +307,11 @@ User code should normally call stdlib wrappers (e.g. functions in
   (field_idx : usize) = usize(0);
   while(args_idx < all_args.len(), {
     arg := match(all_args.get_cloned(args_idx), .Some(a) => a, .None => Rc.clone(expr.*));
-    reject_reserved_ffi_member(&arg, ctx, exn);
+    try(reject_reserved_ffi_member(&arg, ctx));
     // `label : c_type("struct stat")` is a `Type` field with an explicit C
     // spelling; it is not a type EXPRESSION, so it never reaches
     // evaluate_module_field.
-    c_type_spelling := _c_type_field_spelling(&arg, exn);
+    c_type_spelling := try(_c_type_field_spelling(&arg));
     result := match(
       &c_type_spelling,
       .Some(_) => EvalModuleFieldResult(
@@ -312,7 +323,7 @@ User code should normally call stdlib wrappers (e.g. functions in
         field_type : t_type(),
         env : Rc.clone(env)
       ),
-      .None => evaluate_module_field(&arg, field_idx, &env, ctx, false, exn)
+      .None => try(evaluate_module_field(&arg, field_idx, &env, ctx, false))
     );
     // Check for duplicate labels.
     (dup_idx : usize) = usize(0);
@@ -334,12 +345,14 @@ User code should normally call stdlib wrappers (e.g. functions in
         ),
         ast_expr_token(&arg)
       );
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              &err_tok,
-              `Duplicate label "${result.label}" in module`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &err_tok,
+                `Duplicate label "${result.label}" in module`
+              )
             )
           )
         )
@@ -521,7 +534,7 @@ User code should normally call stdlib wrappers (e.g. functions in
   // Annotate callee (the "c_include" func node) with same info.
   callee_expr := match(expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &mod_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_c_include);
 export(get_c_include_for_extern, get_c_includes_for_extern);

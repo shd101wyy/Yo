@@ -94,7 +94,7 @@
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_ENSURES_ON_UNWINDING_INSTALLER, E_TRAIT_MEMBER_WITHOUT_CONTRACT } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { assert, panic } :: import("std/assert");
 { expr_info_adopt_env, expr_info_macro_expansion, lookup_method_callee_value, note_stripped_statement, is_stripped_statement } :: import("../../expr-info.yo");
@@ -120,9 +120,8 @@ _evaluate_contract_marker :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   args := match(
     expr,
@@ -145,7 +144,7 @@ _evaluate_contract_marker :: (
     prev_ghost_flag := ctx.spec_context;
     ctx.is_evaluating_contract_predicate = true;
     ctx.spec_context = SpecContext.Spec;
-    evaluated := evaluate_expression_raw(&arg, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
     ctx.is_evaluating_contract_predicate = prev_pred_flag;
     ctx.spec_context = prev_ghost_flag;
     match(
@@ -154,12 +153,14 @@ _evaluate_contract_marker :: (
         cur_env = expr_info_adopt_env(&info);
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg),
-                String.from("Failed to evaluate argument of contract clause.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg),
+                  String.from("Failed to evaluate argument of contract clause.")
+                )
               )
             )
           )
@@ -171,7 +172,7 @@ _evaluate_contract_marker :: (
   out_info := new_expr_info(&cur_env, t_unit());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// The file set the current command is verifying (absolute or as-given
 /// paths — matched by equality against `Token.module_path`). Empty = no
@@ -236,78 +237,85 @@ _is_verify_target :: (fn(module_path : &String) -> bool)({
 });
 /// `requires(...)` in expression position — no-op marker.
 /// Reject a zero-argument contract marker in expression position.
-_reject_zero_arg_marker :: (fn(expr : &AstExpr, message : &String, exn : Exception) -> unit)({
+_reject_zero_arg_marker :: (fn(expr : &AstExpr, message : &String) -> Result(unit, AnyError))({
   n := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.len(),
     Rc(.Atom(_, _)) => usize(0)
   );
   if(n == usize(0), {
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), message))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), message)))));
   });
+  .Ok(())
 });
-evaluate_requires :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  _reject_zero_arg_marker(
-    expr,
-    String.from("'requires(...)' with zero arguments is a syntax error. Omit the clause entirely if there is no precondition."),
-    exn
+evaluate_requires :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  try(
+    _reject_zero_arg_marker(
+      expr,
+      String.from("'requires(...)' with zero arguments is a syntax error. Omit the clause entirely if there is no precondition.")
+    )
   );
-  _evaluate_contract_marker(expr, env, ctx, exn)
+  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
 /// `ensures(...)` in expression position — no-op marker.
-evaluate_ensures :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  _reject_zero_arg_marker(
-    expr,
-    String.from("'ensures(...)' with zero arguments is a syntax error. Omit the clause entirely if there is no postcondition."),
-    exn
+evaluate_ensures :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  try(
+    _reject_zero_arg_marker(
+      expr,
+      String.from("'ensures(...)' with zero arguments is a syntax error. Omit the clause entirely if there is no postcondition.")
+    )
   );
-  _evaluate_contract_marker(expr, env, ctx, exn)
+  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
 /// `invariant(...)` — no-op marker (loop placement checked in `while`; SMT
 /// discharge is a later phase).
-evaluate_invariant :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  _reject_zero_arg_marker(
-    expr,
-    String.from("'invariant(...)' with zero arguments is a syntax error."),
-    exn
+evaluate_invariant :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  try(
+    _reject_zero_arg_marker(
+      expr,
+      String.from("'invariant(...)' with zero arguments is a syntax error.")
+    )
   );
-  _evaluate_contract_marker(expr, env, ctx, exn)
+  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
 /// `decreases(M)` — no-op marker in expression position: the loop-body
 /// statement form (right after `invariant(...)`) is consumed by the V4
 /// verifier's loop encoding; the SIGNATURE clause is extracted by the
 /// function-type evaluator.
-evaluate_decreases :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  _reject_zero_arg_marker(
-    expr,
-    String.from("'decreases(...)' with zero arguments is a syntax error."),
-    exn
+evaluate_decreases :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  try(
+    _reject_zero_arg_marker(
+      expr,
+      String.from("'decreases(...)' with zero arguments is a syntax error.")
+    )
   );
-  _evaluate_contract_marker(expr, env, ctx, exn)
+  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
 /// V6 task 5 (FORMAL_VERIFICATION.md): `assumed()` in EXPRESSION position —
 /// no-op marker, the INVERSE of the others: the zero-argument form is the
 /// only legal one (the signature extraction rejects it anywhere else); any
 /// argument is a syntax error naming the contract clauses it expected.
-evaluate_assumed :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_assumed :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   n := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.len(),
     Rc(.Atom(_, _)) => usize(0)
   );
   if(n != usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("'assumed()' takes no arguments: it marks the BODY as outside the verifiable subset, and the contracts themselves come from requires(...)/ensures(...)/decreases(...).")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("'assumed()' takes no arguments: it marks the BODY as outside the verifiable subset, and the contracts themselves come from requires(...)/ensures(...)/decreases(...).")
+            )
           )
         )
       )
     );
   });
-  _evaluate_contract_marker(expr, env, ctx, exn)
+  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
 /// V5 task 5: the std/spec ghost-collection builtins (ghost-only).
 BF_SEQ_UNIT :: "seq_unit";
@@ -341,19 +349,21 @@ BF_SET_CONTAINS :: "set_contains";
 /// identifier — the evaluator resolved the name (Phase 0's marker bound it)
 /// while codegen erased the binding. Other `ghost(...)` shapes keep the
 /// transparent no-op marker.
-evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   // A specification and a proof are already ghost: a binding or a lemma call
   // there is written without the wrapper (SPEC_AND_PROOF.md §4.3).
   if(in_ghost_context(ctx), {
-    exn.throw(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("'ghost(...)' in a specification or a proof: the code here is already ghost, so write the binding or the lemma call without 'ghost(...)'")
-            ),
-            E_GHOST_STATEMENT_FORM
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("'ghost(...)' in a specification or a proof: the code here is already ghost, so write the binding or the lemma call without 'ghost(...)'")
+              ),
+              E_GHOST_STATEMENT_FORM
+            )
           )
         )
       )
@@ -388,7 +398,7 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
             prev_binding := ctx.ghost_binding_call;
             ctx.spec_context = SpecContext.Spec;
             ctx.ghost_binding_call = Option(ExprId).Some(ast_expr_id(&rhs));
-            evaluated := evaluate_expression_raw(&rhs, env, ctx, exn);
+            evaluated := try(evaluate_expression_raw(&rhs, env, ctx));
             ctx.spec_context = prev_ghost;
             ctx.ghost_binding_call = prev_binding;
             r_info := match(
@@ -425,7 +435,7 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
             out_info := new_expr_info(&r_info.env(), t_unit());
             out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           });
         },
         .None => ()
@@ -433,7 +443,7 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
       Rc(.Atom(_, _)) => ()
     );
   };
-  _evaluate_ghost_proof_step(expr, env, ctx, exn)
+  .Ok(try(_evaluate_ghost_proof_step(expr, env, ctx)))
 });
 /// `ghost(step)`: a proof step in an executable body. The one step today is a
 /// lemma call; it is evaluated as a proof (SPEC_AND_PROOF.md §4.1), and
@@ -442,14 +452,14 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
 /// called a function that is correct only if it returns would let the
 /// verifier prove what the program does not do
 /// (issues/fixed/2026-11-27-a-ghost-statement-mutates-state-the-program-reads.md).
-_evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+_evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   args := match(
     expr,
     Rc(.FnCall(_, _, a, _, _)) => Rc.clone(a).*.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() != usize(1), {
-    _throw_ghost_statement_form(expr, exn);
+    try(_throw_ghost_statement_form(expr));
   });
   step := match(args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
   prev_pred_flag := ctx.is_evaluating_contract_predicate;
@@ -458,7 +468,7 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
   ctx.is_evaluating_contract_predicate = true;
   ctx.spec_context = SpecContext.Proof;
   ctx.ghost_statement_call = Option(ExprId).Some(ast_expr_id(&step));
-  evaluated := evaluate_expression_raw(&step, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&step, env, ctx));
   ctx.is_evaluating_contract_predicate = prev_pred_flag;
   ctx.spec_context = prev_ghost;
   ctx.ghost_statement_call = prev_statement;
@@ -479,7 +489,7 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
     Rc(.Atom(_, _)) => false
   );
   if(!is_lemma_call, {
-    _throw_ghost_statement_form(expr, exn);
+    try(_throw_ghost_statement_form(expr));
   });
   cur_env := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -489,18 +499,20 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
   out_info := new_expr_info(&cur_env, t_unit());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
-_throw_ghost_statement_form :: (fn(at : &AstExpr, exn : Exception) -> unit)({
-  exn.throw(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(
-            ast_expr_token(at),
-            `'ghost(...)' takes a ghost binding 'ghost(name := e)' or a proof step, a lemma call 'ghost(lemma(args))'; erased code may not do anything else, got:\n${ast_expr_to_string(at)}`
-          ),
-          E_GHOST_STATEMENT_FORM
+_throw_ghost_statement_form :: (fn(at : &AstExpr) -> Result(unit, AnyError))({
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              ast_expr_token(at),
+              `'ghost(...)' takes a ghost binding 'ghost(name := e)' or a proof step, a lemma call 'ghost(lemma(args))'; erased code may not do anything else, got:\n${ast_expr_to_string(at)}`
+            ),
+            E_GHOST_STATEMENT_FORM
+          )
         )
       )
     )
@@ -513,35 +525,36 @@ _evaluate_transparent_unary :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr()),
     Rc(.Atom(_, _)) => make_err_expr()
   );
-  evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(info) => {
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
     },
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg),
-              String.from("Failed to evaluate argument of contract clause.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg),
+                String.from("Failed to evaluate argument of contract clause.")
+              )
             )
           )
         )
       );
     }
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// The erased-function registry: `logic(...)` and `lemma(...)` register the
 /// wrapped function's func_id here, and the call rules (`check_spec_context_call`)
@@ -624,8 +637,8 @@ _literal_fn_type :: (fn(literal : &AstExpr) -> Option(AstExpr))({
   });
   Option(AstExpr).Some(ft)
 });
-_throw_erased_fn_form :: (fn(at : &AstExpr, message : String, exn : Exception) -> unit)({
-  exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(at), &message), E_LOGIC_LEMMA_FORM))));
+_throw_erased_fn_form :: (fn(at : &AstExpr, message : String) -> Result(unit, AnyError))({
+  return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(at), &message), E_LOGIC_LEMMA_FORM)))));
 });
 /// The first call in `e` (callee included, nested arguments included) whose
 /// head is one of `names`.
@@ -686,19 +699,21 @@ _spec_forbidden_calls :: (fn() -> ArrayList(String))({
 /// a lemma that panicked or returned early would prove its `ensures` for
 /// nothing, and nothing runs it to stop there
 /// (issues/fixed/2026-11-27-a-panicking-lemma-proves-anything.md).
-check_proof_block_form :: (fn(body : &AstExpr, exn : Exception) -> unit)({
+check_proof_block_form :: (fn(body : &AstExpr) -> Result(unit, AnyError))({
   forbidden := _proof_forbidden_calls();
   match(
     _first_call_named(body, &forbidden),
     .Some(hit) => {
-      _throw_erased_fn_form(
-        &hit,
-        `a proof ends normally on every path, so '${_callee_text(&hit)}(...)' is not allowed in it; for a case that cannot happen, write 'assert(false)'`,
-        exn
+      try(
+        _throw_erased_fn_form(
+          &hit,
+          `a proof ends normally on every path, so '${_callee_text(&hit)}(...)' is not allowed in it; for a case that cannot happen, write 'assert(false)'`
+        )
       );
     },
     .None => ()
   );
+  .Ok(())
 });
 /// The form rules of a `logic` function and a `lemma` (SPEC_AND_PROOF.md
 /// §4.3). A `logic` function is total: no `requires` (its termination and its
@@ -710,7 +725,7 @@ check_proof_block_form :: (fn(body : &AstExpr, exn : Exception) -> unit)({
 /// A `lemma` returns `unit` or a labelled ghost value (`-> (k : T)`, which
 /// its `ensures` names), claims an `ensures`, and its body ends normally; an
 /// axiom (an `assumed()` lemma) has the body `()`.
-_check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception) -> unit)({
+_check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool) -> Result(unit, AnyError))({
   ft := match(
     literal,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
@@ -756,17 +771,19 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exceptio
     // `ensures`, which names it by its label (SPEC_AND_PROOF.md §3.2).
     returns_labelled := ast_expr_is_fn_call_of(&result, BK_COLON, Option(usize).Some(usize(2)));
     if(!returns_unit && !returns_labelled, {
-      _throw_erased_fn_form(
-        &result,
-        String.from("a lemma returns 'unit' or a labelled ghost value '-> (k : T)': what it proves is its 'ensures', which names the value by its label. A function whose value a specification reads is a 'logic' function"),
-        exn
+      try(
+        _throw_erased_fn_form(
+          &result,
+          String.from("a lemma returns 'unit' or a labelled ghost value '-> (k : T)': what it proves is its 'ensures', which names the value by its label. A function whose value a specification reads is a 'logic' function")
+        )
       );
     });
     if(ensures_at.is_none(), {
-      _throw_erased_fn_form(
-        literal,
-        String.from("a lemma must claim something: add an 'ensures(...)'"),
-        exn
+      try(
+        _throw_erased_fn_form(
+          literal,
+          String.from("a lemma must claim something: add an 'ensures(...)'")
+        )
       );
     });
     match(
@@ -778,28 +795,30 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exceptio
           Rc(.FnCall(_, bf, Rc(ba), _, _)) => ((ast_expr_text(&bf.*).* == BK_TUPLE) && (ba.len() == usize(0)))
         );
         if(!body_is_unit, {
-          _throw_erased_fn_form(aa, String.from("an axiom has no proof: an 'assumed()' lemma's body is '()'"), exn);
+          try(_throw_erased_fn_form(aa, String.from("an axiom has no proof: an 'assumed()' lemma's body is '()'")));
         });
       },
       .None => ()
     );
-    check_proof_block_form(&body, exn);
-    return(());
+    try(check_proof_block_form(&body));
+    return(.Ok(()));
   });
   if(returns_unit, {
-    _throw_erased_fn_form(
-      literal,
-      String.from("a 'logic' function has a value, and this one returns 'unit'; a claim is a 'lemma', which returns 'unit' and carries an 'ensures(...)'"),
-      exn
+    try(
+      _throw_erased_fn_form(
+        literal,
+        String.from("a 'logic' function has a value, and this one returns 'unit'; a claim is a 'lemma', which returns 'unit' and carries an 'ensures(...)'")
+      )
     );
   });
   match(
     &requires_at,
     .Some(ra) => {
-      _throw_erased_fn_form(
-        ra,
-        String.from("a 'logic' function is total and has no precondition: guard its body with 'cond(...)', or state the condition where it is used"),
-        exn
+      try(
+        _throw_erased_fn_form(
+          ra,
+          String.from("a 'logic' function is total and has no precondition: guard its body with 'cond(...)', or state the condition where it is used")
+        )
       );
     },
     .None => ()
@@ -807,10 +826,11 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exceptio
   match(
     &ensures_at,
     .Some(ea) => {
-      _throw_erased_fn_form(
-        ea,
-        String.from("a 'logic' function has no post-condition: its body is its meaning. State the property as a 'lemma'"),
-        exn
+      try(
+        _throw_erased_fn_form(
+          ea,
+          String.from("a 'logic' function has no post-condition: its body is its meaning. State the property as a 'lemma'")
+        )
       );
     },
     .None => ()
@@ -818,7 +838,7 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exceptio
   match(
     &assumed_at,
     .Some(sa) => {
-      _throw_erased_fn_form(sa, String.from("a 'logic' function has nothing to assume: its body is its meaning"), exn);
+      try(_throw_erased_fn_form(sa, String.from("a 'logic' function has nothing to assume: its body is its meaning")));
     },
     .None => ()
   );
@@ -826,14 +846,16 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exceptio
   match(
     _first_call_named(&body, &spec_forbidden),
     .Some(hit) => {
-      _throw_erased_fn_form(
-        &hit,
-        `a 'logic' function's body is one expression with a value on every path, so '${_callee_text(&hit)}(...)' is not allowed in it`,
-        exn
+      try(
+        _throw_erased_fn_form(
+          &hit,
+          `a 'logic' function's body is one expression with a value on every path, so '${_callee_text(&hit)}(...)' is not allowed in it`
+        )
       );
     },
     .None => ()
   );
+  .Ok(())
 });
 /// Whether `func_id` carries a contract: a `requires` or an `ensures`.
 _has_contract :: (fn(func_id : &String) -> bool)({
@@ -854,8 +876,8 @@ _callee_text :: (fn(call : &AstExpr) -> String)(
     Rc(.Atom(_, _)) => ast_expr_to_string(call)
   )
 );
-_throw_spec_context_call :: (fn(call : &AstExpr, message : String, exn : Exception) -> unit)({
-  exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(call), &message), E_SPEC_CONTEXT_CALL))));
+_throw_spec_context_call :: (fn(call : &AstExpr, message : String) -> Result(unit, AnyError))({
+  return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(call), &message), E_SPEC_CONTEXT_CALL)))));
 });
 /// The call rules of erased code (SPEC_AND_PROOF.md §4.2), checked where a
 /// call reaches its callee:
@@ -872,14 +894,14 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String, exn : Excepti
 /// issues/fixed/2026-11-27-an-ensures-clause-calls-a-diverging-function.md).
 /// The argument of a `ghost(...)` statement is a proof step: its callee must
 /// be a lemma.
-check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext, exn : Exception) -> unit)({
+check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   is_statement := match(ctx.ghost_statement_call, .Some(sid) => (sid == ast_expr_id(call)), .None => false);
   in_definition := g_erased_fn_bodies_in_definition.with({ callee_body }(m) => m.get(&callee_body));
   is_ghost := (_is_erased_fn_or_base(func_id) || in_definition.is_some());
   is_lemma := (is_lemma_fn(func_id) || match(in_definition, .Some(b) => b, .None => false));
   name := _callee_text(call);
   if(is_statement && !is_lemma, {
-    _throw_ghost_statement_form(call, exn);
+    try(_throw_ghost_statement_form(call));
   });
   call_id := ast_expr_id(call);
   in_spliced_clause := g_spliced_clause_call_ids.with({ call_id }(s) => s.contains(&call_id));
@@ -896,46 +918,52 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
     call_context,
     .Exec => {
       if(is_lemma, {
-        _throw_spec_context_call(
-          call,
-          `'${name}' is a lemma, a proof step that never runs: it is callable only from ghost context, as the statement 'ghost(${name}(...));'`,
-          exn
+        try(
+          _throw_spec_context_call(
+            call,
+            `'${name}' is a lemma, a proof step that never runs: it is callable only from ghost context, as the statement 'ghost(${name}(...));'`
+          )
         );
       });
       if(is_ghost, {
-        _throw_spec_context_call(
-          call,
-          `'${name}' is a 'logic' function, which never runs: only a specification or a proof may call it (a contract clause, the right-hand side of 'ghost(name := e)', a 'logic' function or 'lemma' body)`,
-          exn
+        try(
+          _throw_spec_context_call(
+            call,
+            `'${name}' is a 'logic' function, which never runs: only a specification or a proof may call it (a contract clause, the right-hand side of 'ghost(name := e)', a 'logic' function or 'lemma' body)`
+          )
         );
       });
     },
     .Spec => {
       if(is_lemma, {
-        _throw_spec_context_call(
-          call,
-          `'${name}' is a lemma, and a specification cannot call a lemma: cite it as a proof step before the fact is needed ('ghost(${name}(...));' in a body, or a law's proof block)`,
-          exn
+        try(
+          _throw_spec_context_call(
+            call,
+            `'${name}' is a lemma, and a specification cannot call a lemma: cite it as a proof step before the fact is needed ('ghost(${name}(...));' in a body, or a law's proof block)`
+          )
         );
       });
       if(!is_ghost && !ctx.is_law_clause && _has_contract(func_id), {
-        _throw_spec_context_call(
-          call,
-          `'${name}' has a contract, so its body is not its meaning, and a specification cannot call it: the contract holds only for runs that return, and nothing runs a specification. Use a 'logic' function, or remove the contract; a law can state claims about '${name}'`,
-          exn
+        try(
+          _throw_spec_context_call(
+            call,
+            `'${name}' has a contract, so its body is not its meaning, and a specification cannot call it: the contract holds only for runs that return, and nothing runs a specification. Use a 'logic' function, or remove the contract; a law can state claims about '${name}'`
+          )
         );
       });
     },
     .Proof => {
       if(!is_ghost && _has_contract(func_id), {
-        _throw_spec_context_call(
-          call,
-          `'${name}' has a contract, so its body is not its meaning, and a proof cannot call it: the contract holds only for runs that return, and nothing runs a proof. Use a 'logic' function, or remove the contract`,
-          exn
+        try(
+          _throw_spec_context_call(
+            call,
+            `'${name}' has a contract, so its body is not its meaning, and a proof cannot call it: the contract holds only for runs that return, and nothing runs a proof. Use a 'logic' function, or remove the contract`
+          )
         );
       });
     }
   );
+  .Ok(())
 });
 /// V6 task 3: the erased-function DEF registry — `func_id → (params, body)`
 /// for every `logic` function and `lemma`. The refinement machinery reads
@@ -994,7 +1022,7 @@ refine_pred_chain_of :: (fn(outer_fid : &String) -> ArrayList(String))(
 /// passing a T. `refine(T)` (one argument) is the bare alias: no
 /// predicate, no obligation.
 evaluate_refine :: (
-  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
   args := match(
     expr,
@@ -1002,13 +1030,15 @@ evaluate_refine :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if((args.len() != usize(1)) && (args.len() != usize(2)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `'refine(...)' takes one or two arguments — refine(T) (a bare alias) or refine(T, p) with p a one-parameter 'logic' function — got ${args.len().to_string()}:
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `'refine(...)' takes one or two arguments — refine(T) (a bare alias) or refine(T, p) with p a one-parameter 'logic' function — got ${args.len().to_string()}:
 ${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -1021,7 +1051,7 @@ ${ast_expr_to_string(expr)}`
   (ai : usize) = usize(0);
   while(ai < args.len(), {
     arg := match(args.get_cloned(ai), .Some(a) => a, .None => make_err_expr());
-    evaluated := evaluate_expression_raw(&arg, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => {
@@ -1042,12 +1072,14 @@ ${ast_expr_to_string(expr)}`
                 if((ai == usize(1)) && (fvd.*.params.len() == usize(1)), {
                   pred_fid = fvd.*.func_id.clone();
                   if(!is_erased_fn(pred_fid.clone()) || is_lemma_fn(pred_fid.clone()), {
-                    exn.throw(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            ast_expr_token(&arg),
-                            String.from("the refinement predicate must be a 'logic' function — write refine(T, logic((fn(x : T) -> bool)(...))). Plain functions have runtime semantics, which a type-level predicate must not.")
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              ast_expr_token(&arg),
+                              String.from("the refinement predicate must be a 'logic' function — write refine(T, logic((fn(x : T) -> bool)(...))). Plain functions have runtime semantics, which a type-level predicate must not.")
+                            )
                           )
                         )
                       )
@@ -1062,12 +1094,14 @@ ${ast_expr_to_string(expr)}`
           .None => ()
         );
         if(!matched && !((ai == usize(0)) || (ai == usize(1))), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_eval_failure(
-                  ast_expr_token(&arg),
-                  String.from("Failed to evaluate argument of refine(...).")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_eval_failure(
+                    ast_expr_token(&arg),
+                    String.from("Failed to evaluate argument of refine(...).")
+                  )
                 )
               )
             )
@@ -1075,12 +1109,14 @@ ${ast_expr_to_string(expr)}`
         });
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_eval_failure(
-                ast_expr_token(&arg),
-                String.from("Failed to evaluate argument of refine(...).")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_eval_failure(
+                  ast_expr_token(&arg),
+                  String.from("Failed to evaluate argument of refine(...).")
+                )
               )
             )
           )
@@ -1137,26 +1173,26 @@ ${ast_expr_to_string(expr)}`
   out_info := new_expr_info(&cur_env, t_type());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(refined))));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 
 /// `logic((fn(...) -> T)(body))` (SPEC_AND_PROOF.md §3.1): a total function
 /// used in specifications. Its body is a specification (§4.1).
-evaluate_logic :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_erased_fn(expr, String.from(BF_LOGIC), false, env, ctx, exn)
+evaluate_logic :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_erased_fn(expr, String.from(BF_LOGIC), false, env, ctx)))
 );
 /// `lemma((fn(..., requires(...), ensures(...)) -> unit)(body))`
 /// (SPEC_AND_PROOF.md §3.2): a claim with its proof. Its body is a proof
 /// (§4.1), and a use is the statement `ghost(name(args));`.
-evaluate_lemma :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_erased_fn(expr, String.from(BF_LEMMA), true, env, ctx, exn)
+evaluate_lemma :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_erased_fn(expr, String.from(BF_LEMMA), true, env, ctx)))
 );
 /// `logic(f)` and `lemma(f)`: check the literal's form, evaluate it with its
 /// body in the form's context (a specification or a proof), and register the
 /// function as erased: every later call from executable code is an error,
 /// and the wrapper itself is a transparent pass-through.
 _evaluate_erased_fn :: (
-  fn(expr : &AstExpr, head : String, is_lemma : bool, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, head : String, is_lemma : bool, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
   arg_count := match(
     expr,
@@ -1164,12 +1200,14 @@ _evaluate_erased_fn :: (
     Rc(.Atom(_, _)) => usize(0)
   );
   if(arg_count != usize(1), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `'${head}(...)' takes exactly one argument, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `'${head}(...)' takes exactly one argument, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -1181,18 +1219,20 @@ _evaluate_erased_fn :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   if(_literal_fn_type(&literal).is_none(), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `'${head}(...)' takes a function literal written out in place, '(fn(x : T) -> R)(body)', got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `'${head}(...)' takes a function literal written out in place, '(fn(x : T) -> R)(body)', got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
     );
   });
-  _check_erased_fn_form(&literal, is_lemma, exn);
+  try(_check_erased_fn_form(&literal, is_lemma));
   body_id := match(
     &literal,
     Rc(.FnCall(_, _, Rc(lb), _, _)) => match(lb.get_cloned(usize(0)), .Some(b) => ast_expr_id(&b), .None => ast_expr_id(&literal)),
@@ -1201,7 +1241,7 @@ _evaluate_erased_fn :: (
   inserted := g_erased_fn_bodies_in_definition.with_mut({ body_id, is_lemma }(m) => m.insert(body_id, is_lemma).is_none());
   prev_ghost := ctx.spec_context;
   ctx.spec_context = cond(is_lemma => SpecContext.Proof, true => SpecContext.Spec);
-  out := _evaluate_transparent_unary(expr, env, ctx, exn);
+  out := try(_evaluate_transparent_unary(expr, env, ctx));
   ctx.spec_context = prev_ghost;
   if(inserted, {
     _ := g_erased_fn_bodies_in_definition.with_mut({ body_id }(m) => m.remove(&body_id));
@@ -1240,7 +1280,7 @@ _evaluate_erased_fn :: (
     },
     .None => ()
   );
-  out
+  .Ok(out)
 });
 /// The std/spec ghost-collection builtins (V5 task 5): seq_unit /
 /// seq_append / seq_len / seq_nth / str_bytes, ms_single / ms_add /
@@ -1249,9 +1289,9 @@ _evaluate_erased_fn :: (
 /// these only appear inside one predicate expression, and the VERIFIER's
 /// walk gives them their real SMT semantics (Seq / Array sorts).
 _evaluate_spec_collection :: (
-  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
-  _reject_not_ghost_context(expr, ctx, exn);
+  try(_reject_not_ghost_context(expr, ctx));
   (cur_env : Environment) = Rc.clone(env);
   args := match(
     expr,
@@ -1261,22 +1301,23 @@ _evaluate_spec_collection :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get_cloned(i), .Some(x) => x, .None => make_err_expr());
-    evaluated := evaluate_expression_raw(&arg, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
     bi_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(x) => x,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg),
-                String.from("Failed to evaluate a spec-collection argument.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg),
+                  String.from("Failed to evaluate a spec-collection argument.")
+                )
               )
             )
           )
-        );
-        new_expr_info(&cur_env, t_unit())
+        )
       }
     );
     cur_env = expr_info_adopt_env(&bi_info);
@@ -1319,81 +1360,84 @@ _evaluate_spec_collection :: (
   out_info := new_expr_info(&cur_env, res_ty.clone());
   out_info.set_value(Option(EvalValue).Some(create_unknown_val(&res_ty)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
-evaluate_seq_unit :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_seq_unit :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
 /// `seq_of(xs)` (R2 task 2): an `ArrayList(T)`'s elements as a ghost Seq.
 /// Typed as the list itself, like every Seq carrier here (Seq is an erased
 /// alias); the verifier keeps it in the list domain.
-evaluate_seq_of :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_seq_of :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
 /// `produced(xs)` (R2 task 4): inside a `for` over the list `xs`, the prefix
 /// consumed so far. Typed as the list, like `seq_of`; the verifier reads it
 /// from the loop's ghost index.
-evaluate_produced :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_produced :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
 /// `distinct(a, b)` (R2 task 5): in a `requires`, the two list arguments are
 /// different lists. It lets a body mutate one beside the other; the verifier
 /// proves it at each call from where the arguments came from.
-evaluate_distinct :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_distinct :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_seq_append :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_seq_append :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_seq_len :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_seq_len :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_seq_nth :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_seq_nth :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_str_bytes :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_str_bytes :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_ms_single :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_ms_single :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_ms_add :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_ms_add :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_ms_count :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_ms_count :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
 /// `ms_of(a)` (V5 task 6): a fixed-length Array(T, N)'s elements as a
 /// ghost Multiset. The evaluator type-checks only (a carrier of the
 /// array's own type); the verifier's walk folds the count array over N.
-evaluate_ms_of :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_ms_of :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_set_single :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_set_single :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_set_add :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_set_add :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
-evaluate_set_contains :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_spec_collection(expr, env, ctx, exn)
+evaluate_set_contains :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_spec_collection(expr, env, ctx)))
 );
 /// Ghost-only constructs (V5 §6: forall/exists/==>) have NO
 /// runtime semantics — outside ghost context they are a compile error,
 /// the same stance as `unwind(...)` outside `ctl(...) -> R`.
-_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit)({
+_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(!in_ghost_context(ctx), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("ghost-only builtin (legal only inside contract clauses, ghost(...) bindings, and 'logic' and 'lemma' bodies — it has no runtime semantics)")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("ghost-only builtin (legal only inside contract clauses, ghost(...) bindings, and 'logic' and 'lemma' bodies — it has no runtime semantics)")
+            )
           )
         )
       )
     );
   });
+  .Ok(())
 });
 /// forall/exists — V5 quantifier builtins, ghost-only. N binder
 /// args `(name : Type)` then the predicate body. The binders are bound
@@ -1401,20 +1445,22 @@ _reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext, exn : Exce
 /// body's evaluation (the verifier walks the real AST into a Quant
 /// term; runtime-mode files are rejected: the gate above fires in the
 /// splice lowering's evaluation).
-_evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  _reject_not_ghost_context(expr, ctx, exn);
+_evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  try(_reject_not_ghost_context(expr, ctx));
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() < usize(2), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("a quantifier needs at least one binder (name : Type) and a predicate body")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("a quantifier needs at least one binder (name : Type) and a predicate body")
+            )
           )
         )
       )
@@ -1433,12 +1479,14 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
       .None => make_err_expr()
     );
     if(!ast_expr_is_fn_call_of(&barg, ":", Option(usize).Some(usize(2))), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&barg),
-              String.from("quantifier binder must be (name : Type)")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&barg),
+                String.from("quantifier binder must be (name : Type)")
+              )
             )
           )
         )
@@ -1459,23 +1507,24 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
     );
     prev_pred_flag := ctx.is_evaluating_contract_predicate;
     ctx.is_evaluating_contract_predicate = true;
-    ty_evaluated := evaluate_expression_raw(&ty_expr, &cur_env, ctx, exn);
+    ty_evaluated := try(evaluate_expression_raw(&ty_expr, &cur_env, ctx));
     ctx.is_evaluating_contract_predicate = prev_pred_flag;
     ty_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ty_evaluated)),
       .Some(x) => x,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&barg),
-                String.from("quantifier binder must be (name : Type)")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&barg),
+                  String.from("quantifier binder must be (name : Type)")
+                )
               )
             )
           )
-        );
-        new_expr_info(&cur_env, t_unit())
+        )
       }
     );
     // Private shallow copy: the binder frame is pushed on it below, and a
@@ -1485,30 +1534,32 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
       ty_info.value(),
       .Some(Rc(.TypeVal(tv))) => Rc.clone(tv),
       .Some(_) => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&barg),
-                String.from("quantifier binder must be (name : Type)")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&barg),
+                  String.from("quantifier binder must be (name : Type)")
+                )
               )
             )
           )
-        );
-        t_unit()
+        )
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&barg),
-                String.from("quantifier binder must be (name : Type)")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&barg),
+                  String.from("quantifier binder must be (name : Type)")
+                )
               )
             )
           )
-        );
-        t_unit()
+        )
       }
     );
     bn := match(
@@ -1549,7 +1600,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
   );
   prev_pred_flag2 := ctx.is_evaluating_contract_predicate;
   ctx.is_evaluating_contract_predicate = true;
-  evaluated_body := evaluate_expression_raw(&body, &cur_env, ctx, exn);
+  evaluated_body := try(evaluate_expression_raw(&body, &cur_env, ctx));
   ctx.is_evaluating_contract_predicate = prev_pred_flag2;
   cur_env.pop_frame();
   match(
@@ -1562,32 +1613,34 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
   out_info := new_expr_info(&cur_env, t_bool());
   out_info.set_value(Option(EvalValue).Some(create_unknown_val(t_bool())));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// forall(...) — ghost-only universal quantifier (V5).
-evaluate_forall :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_quantifier(expr, env, ctx, exn)
+evaluate_forall :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_quantifier(expr, env, ctx)))
 );
 /// exists(...) — ghost-only existential quantifier (V5).
-evaluate_exists :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  _evaluate_quantifier(expr, env, ctx, exn)
+evaluate_exists :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(_evaluate_quantifier(expr, env, ctx)))
 );
 /// `a ==> b` — ghost-only implication (V5). Exactly two args; evaluates
 /// to an unknown bool like the quantifiers.
-evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  _reject_not_ghost_context(expr, ctx, exn);
+evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  try(_reject_not_ghost_context(expr, ctx));
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() != usize(2), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("'==>' takes exactly two arguments")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("'==>' takes exactly two arguments")
+            )
           )
         )
       )
@@ -1599,7 +1652,7 @@ evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
     arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
     prev_pred_flag := ctx.is_evaluating_contract_predicate;
     ctx.is_evaluating_contract_predicate = true;
-    evaluated := evaluate_expression_raw(&arg, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
     ctx.is_evaluating_contract_predicate = prev_pred_flag;
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -1607,12 +1660,14 @@ evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
         cur_env = expr_info_adopt_env(&info);
       },
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg),
-                String.from("Failed to evaluate '==>' argument.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg),
+                  String.from("Failed to evaluate '==>' argument.")
+                )
               )
             )
           )
@@ -1624,24 +1679,26 @@ evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
   out_info := new_expr_info(&cur_env, t_bool());
   out_info.set_value(Option(EvalValue).Some(create_unknown_val(t_bool())));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// `old(expr)` — entry-snapshot reference (handled specially inside `ensures`
 /// by the wrapper; transparent pass-through elsewhere).
-evaluate_old :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_old :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   if(!ast_expr_is_fn_call_of(expr, BF_OLD, .Some(usize(1))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `'old(...)' takes exactly one argument, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `'old(...)' takes exactly one argument, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
     );
   });
-  _evaluate_transparent_unary(expr, env, ctx, exn)
+  .Ok(try(_evaluate_transparent_unary(expr, env, ctx)))
 });
 // ---------------------------------------------------------------------------
 // Phase 0 task #6 of plans/backlog/FORMAL_VERIFICATION.md: lower the `requires(...)` /
@@ -2240,15 +2297,15 @@ register_verify_task :: (fn(sink(t) : VerifyTask) -> unit)({
 /// nodes. Unbound names (params, the return label) soft-fall-back to
 /// VarRef exactly as at signature time.
 evaluated_for_verify :: (
-  fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
   // The verifier's diagnostic predicate pass IS a specification (V5):
   // quantifier builtins inside requires/ensures/decreases evaluate here.
   prev_ghost_flag := ctx.spec_context;
   ctx.spec_context = SpecContext.Spec;
-  out := evaluate_expression_raw(p, env, ctx, exn);
+  out := try(evaluate_expression_raw(p, env, ctx));
   ctx.spec_context = prev_ghost_flag;
-  out
+  .Ok(out)
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass. `yo verify` drains once after evaluating the target set.
@@ -2435,14 +2492,13 @@ reject_clauseless_member_function :: (
     val_expr : &AstExpr,
     receiver_name : &String,
     trait_name : &String,
-    name_tok : &Token,
-    exn : Exception
-  ) -> unit
+    name_tok : &Token
+  ) -> Result(unit, AnyError)
 )({
   __t_reqs := trait_method_requires(trait_id.clone(), label.clone());
   __t_enss := trait_method_ensures(trait_id.clone(), label.clone());
   if((__t_reqs.len() == usize(0)) && (__t_enss.len() == usize(0)), {
-    return(());
+    return(.Ok(()));
   });
   match(
     member_val,
@@ -2450,22 +2506,24 @@ reject_clauseless_member_function :: (
       __fid := __cl_fvd.*.*.func_id.clone();
       // The function declares the contract (or inherited it): accepted.
       if((hook_func_requires(__fid.clone()).len() > usize(0)) || (hook_func_ensures(__fid.clone()).len() > usize(0)), {
-        return(());
+        return(.Ok(()));
       });
       bound := cond(
         ast_expr_is_atom(val_expr) => `, \`${ast_expr_text(val_expr).*}\`,`,
         true => String.new()
       );
-      exn.throw(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message_with_help(
-                name_tok,
-                `Type "${receiver_name.*}" does not implement required trait "${trait_name.*}" as written: member "${label.*}" carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
-                Option(String).Some(`write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`)
-              ),
-              E_TRAIT_MEMBER_WITHOUT_CONTRACT
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  name_tok,
+                  `Type "${receiver_name.*}" does not implement required trait "${trait_name.*}" as written: member "${label.*}" carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
+                  Option(String).Some(`write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`)
+                ),
+                E_TRAIT_MEMBER_WITHOUT_CONTRACT
+              )
             )
           )
         )
@@ -2473,7 +2531,7 @@ reject_clauseless_member_function :: (
     },
     _ => ()
   );
-  ()
+  .Ok(())
 });
 /// Whether two predicate lists are the SAME AST NODES in the same order
 /// (node-id identity) — true when one side is a lambda origin-copy of the
@@ -2574,11 +2632,11 @@ prepare_callsite_contracts :: (
   fn(
     body : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
-  _prepare_callsite_contracts(body, env, ctx, exn);
+  try(_prepare_callsite_contracts(body, env, ctx));
+  .Ok(())
 });
 /// Walk a task body and stash evaluated contract instances for every
 /// contracted callee call. Follows `ExprInfo.macro_expansion` for macro
@@ -2588,9 +2646,8 @@ _prepare_callsite_contracts :: (
   fn(
     e : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   // A trailing `; ()` — a sole un-semicoloned `match(...)` would be an
   // E0007 struct literal, and a lone `match(...);` block-value reads as
@@ -2608,15 +2665,15 @@ _prepare_callsite_contracts :: (
       match(
         expanded,
         .Some(xp) => {
-          _prepare_callsite_contracts(&xp, env, ctx, exn);
+          try(_prepare_callsite_contracts(&xp, env, ctx));
         },
         .None => {
-          _stash_callsite_contracts(e, &f.*, env, ctx, exn);
+          try(_stash_callsite_contracts(e, &f.*, env, ctx));
           (ai : usize) = usize(0);
           while(ai < args.len(), {
             match(
               args.get_cloned(ai),
-              .Some(a) => _prepare_callsite_contracts(&a, env, ctx, exn),
+              .Some(a) => try(_prepare_callsite_contracts(&a, env, ctx)),
               .None => ()
             );
             ai = (ai + usize(1));
@@ -2625,7 +2682,7 @@ _prepare_callsite_contracts :: (
       );
     }
   );
-  ()
+  .Ok(())
 });
 /// The declared type of a call's `i`-th argument from its ExprInfo. A
 /// call-site marker (`&x`, `&mut x`, decision 33) lends the place `x`: the
@@ -2739,9 +2796,8 @@ _stash_callsite_contracts :: (
     e : &AstExpr,
     f : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   // The callee: the callee node's FuncVal, or — for an INSTANCE method
   // call (`xs.push(v)`, resolved through the receiver at call time) — the
@@ -2767,17 +2823,17 @@ _stash_callsite_contracts :: (
       cv,
       Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(),
       _ => {
-        return(());
+        return(.Ok(()));
       }
     ),
     .None => {
-      return(());
+      return(.Ok(()));
     }
   );
   raw_reqs := hook_func_requires(fid.clone());
   raw_enss := hook_func_ensures(fid.clone());
   if((raw_reqs.len() == usize(0)) && (raw_enss.len() == usize(0)), {
-    return(());
+    return(.Ok(()));
   });
   // The callee's param labels (FuncVal order) and the CONCRETE types:
   // each argument's ExprInfo type at this call site, the call node's own
@@ -2858,7 +2914,7 @@ _stash_callsite_contracts :: (
   while(ri < raw_reqs.len(), {
     match(
       raw_reqs.get_cloned(ri),
-      .Some(p) => ev_reqs.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx, exn)),
+      .Some(p) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx))),
       .None => ()
     );
     ri = (ri + usize(1));
@@ -2868,7 +2924,7 @@ _stash_callsite_contracts :: (
   // elements with `==`, which an element type without `Eq` lacks. Assuming
   // less about the callee's effect is sound; the clause's other conjuncts
   // are separate clauses and survive. A REQUIRES clause is never dropped
-  // (that would skip a precondition), so it keeps the propagating `exn`
+  // (that would skip a precondition), so it is passed on with `try`
   // above.
   ev_enss := ArrayList(AstExpr).new();
   (ei : usize) = usize(0);
@@ -2891,26 +2947,28 @@ _stash_callsite_contracts :: (
   });
   site_env.pop_frame();
   register_callsite_contracts(ast_expr_id(e).to_string(), &ev_reqs, &ev_enss);
+  .Ok(())
 });
 /// Evaluate one callee ENSURES clause at a call site into `out`, or push
 /// nothing when it does not evaluate for the call's concrete types. The
-/// handler is capture-free and `unwind`s out of this function (the
+/// error is caught here and returns out of this function (the
 /// `_trial_eval_fn_body` pattern); `YO_DEBUG_SWALLOW=1` prints what was
 /// dropped.
 _callsite_ensures_or_drop :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> unit
 )({
-  drop_exn := Exception(
-    throw : (
-      _err -> {
+  out.push(
+    match(
+      evaluated_for_verify(p, env, ctx),
+      .Ok(v) => v,
+      .Err(_err) => {
         if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
           eprintln(`[callsite-ensures dropped] ${_err.*.to_string()}`);
         });
-        unwind(());
+        return(());
       }
     )
   );
-  out.push(evaluated_for_verify(p, env, ctx, drop_exn));
 });
 /// Conjoin a non-empty predicate list into ONE expression: nested `&&`
 /// (a single predicate passes through unwrapped). Fresh node ids.
@@ -2965,38 +3023,37 @@ register_impl_variance_task :: (
     name_tok : &Token,
     fn_ty : &TypeValue,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   if(!_is_verify_target(&name_tok.*.*.module_path.*), {
-    return(());
+    return(.Ok(()));
   });
   __mode := resolve_verify_mode(&name_tok.*.*.module_path.*);
   if((__mode != "verify") && (__mode != "verify+"), {
-    return(());
+    return(.Ok(()));
   });
   __t_reqs := trait_method_requires(trait_id.clone(), label.clone());
   __t_enss := trait_method_ensures(trait_id.clone(), label.clone());
   if((__t_reqs.len() == usize(0)) && (__t_enss.len() == usize(0)), {
-    return(());
+    return(.Ok(()));
   });
   __i_reqs := hook_func_requires(func_id.clone());
   __i_enss := hook_func_ensures(func_id.clone());
   if((__i_reqs.len() == usize(0)) && (__i_enss.len() == usize(0)), {
-    return(());
+    return(.Ok(()));
   });
   // INHERITED (the lambda origin-copy): the impl's predicate nodes ARE the
   // trait's own — both implications reflexive; the body proof is the
   // literal's own task's job.
   if(_same_expr_ids(__i_reqs.clone(), __t_reqs.clone()) && _same_expr_ids(__i_enss.clone(), __t_enss.clone()), {
-    return(());
+    return(.Ok(()));
   });
   // INHERITED by a literal that does not repeat the clauses
   // (`inherited_contract_clauses`): the trait's own clauses in the literal's
   // spelling, so both implications are reflexive too.
   if(_all_inherited_clauses(&__i_reqs) && _all_inherited_clauses(&__i_enss), {
-    return(());
+    return(.Ok(()));
   });
   // The synthetic task's signature: the impl method's params (labels +
   // types from its registered fn type) plus the RETURN LABEL as one extra
@@ -3040,7 +3097,7 @@ register_impl_variance_task :: (
     .None => ()
   );
   if(p_names.len() != p_types.len(), {
-    return(());
+    return(.Ok(()));
   });
   pred_env := Rc.clone(env);
   pred_env.push_frame(false);
@@ -3080,7 +3137,7 @@ register_impl_variance_task :: (
       name_tok.clone()
     )
   );
-  __asrt_ev := evaluated_for_verify(&__asrt_expr, &pred_env, ctx, exn);
+  __asrt_ev := try(evaluated_for_verify(&__asrt_expr, &pred_env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&__asrt_ev)),
     .Some(__asrt_info) => {
@@ -3134,7 +3191,7 @@ register_impl_variance_task :: (
   while(vi < __t_reqs.len(), {
     match(
       __t_reqs.get_cloned(vi),
-      .Some(p) => ev_t_reqs.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx, exn)),
+      .Some(p) => ev_t_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
     vi = (vi + usize(1));
@@ -3143,7 +3200,7 @@ register_impl_variance_task :: (
   while(vj < __t_enss.len(), {
     match(
       __t_enss.get_cloned(vj),
-      .Some(p) => ev_t_enss.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx, exn)),
+      .Some(p) => ev_t_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
     vj = (vj + usize(1));
@@ -3152,7 +3209,7 @@ register_impl_variance_task :: (
   while(vk < __i_reqs.len(), {
     match(
       __i_reqs.get_cloned(vk),
-      .Some(p) => ev_i_reqs.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx, exn)),
+      .Some(p) => ev_i_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
     vk = (vk + usize(1));
@@ -3161,7 +3218,7 @@ register_impl_variance_task :: (
   while(vl < __i_enss.len(), {
     match(
       __i_enss.get_cloned(vl),
-      .Some(p) => ev_i_enss.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx, exn)),
+      .Some(p) => ev_i_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
     vl = (vl + usize(1));
@@ -3193,7 +3250,7 @@ register_impl_variance_task :: (
     });
   });
   if(stmts.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   // Trailing unit + the begin wrapper (the statement-block shape the
   // walk's `_begin_term` expects). The unit is the PARSER's zero-arg
@@ -3219,7 +3276,7 @@ register_impl_variance_task :: (
       name_tok.clone()
     )
   );
-  body_ev := evaluated_for_verify(&body, &pred_env, ctx, exn);
+  body_ev := try(evaluated_for_verify(&body, &pred_env, ctx));
   pred_env.pop_frame();
   register_verify_task(
     VerifyTask(
@@ -3243,7 +3300,7 @@ register_impl_variance_task :: (
       requires_enforced : ArrayList(bool).new()
     )
   );
-  ()
+  .Ok(())
 });
 /// `assert((a) ==> (b))` with fresh node ids — one variance obligation.
 _implies_assert :: (fn(a : &AstExpr, b : &AstExpr, tok : &Token) -> AstExpr)({
@@ -4012,16 +4069,18 @@ _unwind_leaving_body :: (fn(e : &AstExpr, depth : usize, by_id : bool) -> Option
     }
   )
 );
-_throw_ensures_on_unwinding_installer :: (fn(at : &Token, exn : Exception) -> unit)({
-  exn.throw(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(
-            at,
-            `This function has an \`ensures(...)\` and installs a handler that unwinds out of it: \`unwind(...)\` makes its argument the function's result without checking the postcondition. Move the handler and the calls that use it into a helper function without an \`ensures\`, and call the helper from this one: the \`ensures\` is then checked on the value the helper returns.`
-          ),
-          E_ENSURES_ON_UNWINDING_INSTALLER
+_throw_ensures_on_unwinding_installer :: (fn(at : &Token) -> Result(unit, AnyError))({
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message(
+              at,
+              `This function has an \`ensures(...)\` and installs a handler that unwinds out of it: \`unwind(...)\` makes its argument the function's result without checking the postcondition. Move the handler and the calls that use it into a helper function without an \`ensures\`, and call the helper from this one: the \`ensures\` is then checked on the value the helper returns.`
+            ),
+            E_ENSURES_ON_UNWINDING_INSTALLER
+          )
         )
       )
     )
@@ -4032,35 +4091,36 @@ _throw_ensures_on_unwinding_installer :: (fn(at : &Token, exn : Exception) -> un
 /// function's result without the postcondition's check, at run time and in
 /// the verifier alike, so the contract would be a claim nothing upholds.
 /// Any `ensures`, in every mode.
-reject_ensures_on_unwinding_installer :: (fn(body : &AstExpr, ensures_exprs : &ArrayList(AstExpr), exn : Exception) -> unit)({
+reject_ensures_on_unwinding_installer :: (fn(body : &AstExpr, ensures_exprs : &ArrayList(AstExpr)) -> Result(unit, AnyError))({
   if(ensures_exprs.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   match(
     _unwind_leaving_body(body, usize(0), false),
     .Some(uw) => {
-      _throw_ensures_on_unwinding_installer(ast_expr_token(&uw), exn);
+      try(_throw_ensures_on_unwinding_installer(ast_expr_token(&uw)));
     },
     .None => ()
   );
+  .Ok(())
 });
 /// An expansion put at a call in the body of a function with an `ensures` is
 /// held to the body's rules (E-0b): an `unwind` the expansion puts one
 /// literal deep is E0932 at the call, and each `return(...)` of the expansion
 /// that leaves the function checks the `ensures`. `expansion` is returned
 /// rewritten.
-check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr, exn : Exception) -> AstExpr)(
+check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr) -> Result(AstExpr, AnyError))(
   match(
     _contracted_site_of(call),
-    .None => expansion,
+    .None => .Ok(expansion),
     .Some(site) => {
       if(_unwind_leaving_body(&expansion, site.depth, true).is_some(), {
-        _throw_ensures_on_unwinding_installer(ast_expr_token(call), exn);
+        try(_throw_ensures_on_unwinding_installer(ast_expr_token(call)));
       });
       match(
         &site.returns,
-        .Some(spec) => if(site.depth == usize(0), match(_check_returns_in(&expansion, spec.clone(), true), .Some(checked) => checked, .None => expansion), expansion),
-        .None => expansion
+        .Some(spec) => if(site.depth == usize(0), match(_check_returns_in(&expansion, spec.clone(), true), .Some(checked) => .Ok(checked), .None => .Ok(expansion)), .Ok(expansion)),
+        .None => .Ok(expansion)
       )
     }
   )
@@ -4320,7 +4380,7 @@ export(evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreas
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,
 /// which is the one thing a claim must never be.
 _reject_law_clause :: (
-  fn(fn_head : &AstExpr, clause : &(str, static), at : &Token, exn : Exception) -> unit
+  fn(fn_head : &AstExpr, clause : &(str, static), at : &Token) -> Result(unit, AnyError)
 )({
   args := match(
     fn_head,
@@ -4333,12 +4393,14 @@ _reject_law_clause :: (
       args.get_cloned(i),
       .Some(c) => {
         if(ast_expr_is_fn_call_of(&c, clause, Option(usize).None), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  at,
-                  `'law(...)' rejects the '${clause}(...)' clause — a law is a claim to be PROVED, and '${clause}(...)' would let it pass without proving anything.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    at,
+                    `'law(...)' rejects the '${clause}(...)' clause — a law is a claim to be PROVED, and '${clause}(...)' would let it pass without proving anything.`
+                  )
                 )
               )
             )
@@ -4349,6 +4411,7 @@ _reject_law_clause :: (
     );
     i = (i + usize(1));
   });
+  .Ok(())
 });
 /// `law(fn(..., requires(P), ensures(Q)) -> unit)` — a standalone CLAIM
 /// (B1, plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A2), with an
@@ -4372,15 +4435,17 @@ _reject_law_clause :: (
 /// `contract_less` and DEGRADES its subset failures to the passing outcome
 /// `outside-subset`, so a body-asserts law would report green when its claim
 /// could not even be walked.
-evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   law_tok := ast_expr_token(expr);
   if(!(ast_expr_is_fn_call_of(expr, BF_LAW, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(expr, BF_LAW, Option(usize).Some(usize(2)))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &law_tok,
-            `'law(...)' takes a function type and an optional proof block: 'law(fn(x : T, ensures(Q)) -> unit)' or 'law(fn(x : T, ensures(Q)) -> unit, { lemma(x); })'. Got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &law_tok,
+              `'law(...)' takes a function type and an optional proof block: 'law(fn(x : T, ensures(Q)) -> unit)' or 'law(fn(x : T, ensures(Q)) -> unit, { lemma(x); })'. Got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -4403,24 +4468,26 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   arrow_ok := ast_expr_is_fn_call_of(&arg, "->", Option(usize).Some(usize(2)));
   fn_ok := ast_expr_is_fn_call_of(&fn_head, BK_FN, Option(usize).None);
   if(!(arrow_ok && fn_ok), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &law_tok,
-            `'law(...)' takes a function TYPE written out in place, not a name: 'law(fn(x : T, ensures(Q)) -> unit)'.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &law_tok,
+              `'law(...)' takes a function TYPE written out in place, not a name: 'law(fn(x : T, ensures(Q)) -> unit)'.`
+            )
           )
         )
       )
     );
   });
-  _reject_law_clause(&fn_head, BF_ASSUMED, &law_tok, exn);
-  _reject_law_clause(&fn_head, BF_DECREASES, &law_tok, exn);
+  try(_reject_law_clause(&fn_head, BF_ASSUMED, &law_tok));
+  try(_reject_law_clause(&fn_head, BF_DECREASES, &law_tok));
   // Evaluate the signature through the ORDINARY path: a contract-marker
   // evaluation would soft-swallow unbound names in it.
   prev_law_clause := ctx.is_law_clause;
   ctx.is_law_clause = true;
-  evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
   ctx.is_law_clause = prev_law_clause;
   // The law node itself is unit — the value the `::` binding takes.
   out_info := new_expr_info(env, t_unit());
@@ -4471,19 +4538,23 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
     _ => ()
   );
   if(!is_func, {
-    exn.throw(
-      dyn(
-        Box.new(format_error_message(&law_tok, `'law(...)' expects a function type; its argument did not evaluate to one.`))
+    return(
+      .Err(
+        dyn(
+          Box.new(format_error_message(&law_tok, `'law(...)' expects a function type; its argument did not evaluate to one.`))
+        )
       )
     );
   });
   if(!ret_is_unit, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &law_tok,
-            `A law has no value: 'law(...)' requires a '-> unit' function type. Constrain the parameters in 'ensures(...)' instead.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &law_tok,
+              `A law has no value: 'law(...)' requires a '-> unit' function type. Constrain the parameters in 'ensures(...)' instead.`
+            )
           )
         )
       )
@@ -4492,12 +4563,14 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   raw_reqs := hook_func_requires(key.clone());
   raw_enss := hook_func_ensures(key.clone());
   if(raw_enss.len() == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &law_tok,
-            `A law must claim something: 'law(...)' requires at least one 'ensures(...)' predicate.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &law_tok,
+              `A law must claim something: 'law(...)' requires at least one 'ensures(...)' predicate.`
+            )
           )
         )
       )
@@ -4510,7 +4583,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   law_mode := resolve_verify_mode(&law_tok.*.module_path.*);
   is_registered := (_is_verify_target(&law_tok.*.module_path.*) && ((law_mode == "verify") || (law_mode == "verify+")));
   if(!is_registered && proof_block.is_none(), {
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   pred_env := Rc.clone(env);
   pred_env.push_frame(false);
@@ -4538,10 +4611,10 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   proof_ev := match(
     proof_block,
     .Some(pb) => {
-      check_proof_block_form(&pb, exn);
+      try(check_proof_block_form(&pb));
       prev_proof_ctx := ctx.spec_context;
       ctx.spec_context = SpecContext.Proof;
-      pev := evaluate_expression_raw(&pb, &pred_env, ctx, exn);
+      pev := try(evaluate_expression_raw(&pb, &pred_env, ctx));
       ctx.spec_context = prev_proof_ctx;
       Option(AstExpr).Some(pev)
     },
@@ -4549,7 +4622,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   );
   if(!is_registered, {
     pred_env.pop_frame();
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   ctx.is_law_clause = true;
   ev_reqs := ArrayList(AstExpr).new();
@@ -4557,7 +4630,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   while(ri < raw_reqs.len(), {
     match(
       raw_reqs.get_cloned(ri),
-      .Some(pr) => ev_reqs.push(evaluated_for_verify(clone_expr_fresh_ids(pr.clone()), &pred_env, ctx, exn)),
+      .Some(pr) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(pr.clone()), &pred_env, ctx))),
       .None => ()
     );
     ri = (ri + usize(1));
@@ -4567,7 +4640,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   while(si < raw_enss.len(), {
     match(
       raw_enss.get_cloned(si),
-      .Some(pe) => ev_enss.push(evaluated_for_verify(clone_expr_fresh_ids(pe.clone()), &pred_env, ctx, exn)),
+      .Some(pe) => ev_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(pe.clone()), &pred_env, ctx))),
       .None => ()
     );
     si = (si + usize(1));
@@ -4589,7 +4662,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
           law_tok.clone()
         )
       );
-      evaluated_for_verify(&body, &pred_env, ctx, exn)
+      try(evaluated_for_verify(&body, &pred_env, ctx))
     }
   );
   // A law's calls live in its clauses (its body is a unit literal), so the
@@ -4599,17 +4672,17 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
   (ci : usize) = usize(0);
   while(ci < ev_reqs.len(), {
-    match(ev_reqs.get_cloned(ci), .Some(c) => _prepare_callsite_contracts(&c, &pred_env, ctx, exn), .None => ());
+    match(ev_reqs.get_cloned(ci), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
     ci = (ci + usize(1));
   });
   (cj : usize) = usize(0);
   while(cj < ev_enss.len(), {
-    match(ev_enss.get_cloned(cj), .Some(c) => _prepare_callsite_contracts(&c, &pred_env, ctx, exn), .None => ());
+    match(ev_enss.get_cloned(cj), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
     cj = (cj + usize(1));
   });
   ctx.is_law_clause = prev_law_clause;
   // The proof block's lemma calls: their contract instances at these sites.
-  _prepare_callsite_contracts(&body_ev, &pred_env, ctx, exn);
+  try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx));
   pred_env.pop_frame();
   register_verify_task(
     VerifyTask(
@@ -4631,7 +4704,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
       requires_enforced : ArrayList(bool).new()
     )
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
 export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses);

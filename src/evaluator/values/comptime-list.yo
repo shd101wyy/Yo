@@ -21,16 +21,15 @@ import("std/fmt");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { expr_info_table_get } :: import("../../expr-info.yo");
 evaluate_comptime_list_value :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Extract args from the FnCall node.
   args := match(
@@ -41,12 +40,14 @@ evaluate_comptime_list_value :: (
   // Disallow empty comptime_lists.
   n_args := args.len();
   if(n_args == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected at least one element in comptime_list, got ${n_args}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected at least one element in comptime_list, got ${n_args}`
+            )
           )
         )
       )
@@ -70,7 +71,7 @@ evaluate_comptime_list_value :: (
   (j : usize) = usize(0);
   while(j < n_args, {
     arg := match(args.get_cloned(j), .Some(a) => a, .None => make_err_expr());
-    evaluated_arg := evaluate_expression_raw(&arg, &env_loop, ctx, exn);
+    evaluated_arg := try(evaluate_expression_raw(&arg, &env_loop, ctx));
     arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
     // Elements must have a compile-time value.
     has_value := match(
@@ -79,12 +80,14 @@ evaluate_comptime_list_value :: (
       .None => false
     );
     if(!has_value, {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg),
-              `Failed to evaluate expr_list element. Expected compile-time known value`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg),
+                `Failed to evaluate expr_list element. Expected compile-time known value`
+              )
             )
           )
         )
@@ -100,17 +103,18 @@ evaluate_comptime_list_value :: (
       arg_info.value(),
       .Some(v) => v,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg),
-                `comptime_list element has no compile-time value`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg),
+                  `comptime_list element has no compile-time value`
+                )
               )
             )
           )
-        );
-        Rc.new(EvalValueNode.BoolVal(false)) // unreachable
+        ) // unreachable
       }
     );
     elements.push(val);
@@ -124,12 +128,14 @@ evaluate_comptime_list_value :: (
         if(!compat, {
           ct_str := type_to_string(&ct.*);
           arg_str := type_to_string(&arg_ty);
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&arg),
-                  `Mismatched element types in comptime_list. Expected element of type ${ct_str}, got ${arg_str}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&arg),
+                    `Mismatched element types in comptime_list. Expected element of type ${ct_str}, got ${arg_str}`
+                  )
                 )
               )
             )
@@ -144,17 +150,18 @@ evaluate_comptime_list_value :: (
     child_type_opt,
     .Some(ct) => Rc.clone(ct),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Failed to infer comptime_list element type`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `Failed to infer comptime_list element type`
+              )
             )
           )
         )
-      );
-      t_usize() // unreachable
+      ) // unreachable
     }
   );
   list_type := t_comptime_list(&child_type);
@@ -162,6 +169,6 @@ evaluate_comptime_list_value :: (
   info := new_expr_info(&env_loop, &list_type);
   info.set_value(Option(EvalValue).Some(list_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_list_value);

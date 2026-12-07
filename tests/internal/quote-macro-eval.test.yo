@@ -6,7 +6,7 @@
 /// These tests use the skip-prelude directive so we don't need to load the real prelude.
 { String } :: import("std/string");
 import("std/fmt");
-{ Exception } :: import("std/error");
+
 { ArrayList } :: import("std/collections/array-list");
 { Token, TokenKind } :: import("../../src/token.yo");
 { EvalValue } :: import("../../src/value.yo");
@@ -20,21 +20,19 @@ noop_loader :: (fn(_path : &String) -> Option(EvalValue))(
 // program. This must work before anything else.
 // ---------------------------------------------------------------------------
 test("quote/macro: trivial export(with skip_prelude evaluates cleanly)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
   src := String.from("pragma(Pragma.SkipPrelude);\nx :: 1;\nexport(x);\n");
-  eval := Evaluator.new(
-    String.from("<verify1>"),
-    String.from("<no-std>"),
-    noop_loader,
-    &src,
-    exn
+  eval := match(
+    Evaluator.new(
+      String.from("<verify1>"),
+      String.from("<no-std>"),
+      noop_loader,
+      &src
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected error");
+      return(());
+    }
   );
   assert(eval.get_module_error().is_none(), "unexpected module_error on trivial source");
 });
@@ -42,21 +40,19 @@ test("quote/macro: trivial export(with skip_prelude evaluates cleanly)", {
 // quote(<atom>) — should produce an ExprVal wrapping the atom.
 // ---------------------------------------------------------------------------
 test("quote/macro: quote(42) produces ExprVal", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
   src := String.from("pragma(Pragma.SkipPrelude);\nq :: quote(42);\nexport(q);\n");
-  eval := Evaluator.new(
-    String.from("<verify2>"),
-    String.from("<no-std>"),
-    noop_loader,
-    &src,
-    exn
+  eval := match(
+    Evaluator.new(
+      String.from("<verify2>"),
+      String.from("<no-std>"),
+      noop_loader,
+      &src
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected error");
+      return(());
+    }
   );
   assert(eval.get_module_error().is_none(), "module_error on quote(42)");
   // Look up q in the module value and verify it's an ExprVal.
@@ -117,21 +113,19 @@ test("quote/macro: quote(42) produces ExprVal", {
 // We just verify z is an ExprVal (deeper structural equality is harder).
 // ---------------------------------------------------------------------------
 test("quote/macro: quote(unquote(x)) round-trips to ExprVal", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
   src := String.from("pragma(Pragma.SkipPrelude);\ny :: quote(7);\nz :: quote(unquote(y));\nexport(z);\n");
-  eval := Evaluator.new(
-    String.from("<verify3>"),
-    String.from("<no-std>"),
-    noop_loader,
-    &src,
-    exn
+  eval := match(
+    Evaluator.new(
+      String.from("<verify3>"),
+      String.from("<no-std>"),
+      noop_loader,
+      &src
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected error");
+      return(());
+    }
   );
   assert(eval.get_module_error().is_none(), "module_error on quote(unquote(y))");
   match(

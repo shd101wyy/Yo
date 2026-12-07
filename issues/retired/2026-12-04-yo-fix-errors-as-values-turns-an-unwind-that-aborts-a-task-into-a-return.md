@@ -3,7 +3,9 @@
 **Severity:** S2 — the migration tool changes what a program does, and the result still checks and compiles. In `src/build-runner.yo` it made `yo build` hash a vanished or unreadable input as empty bytes instead of disabling the artifact cache.
 
 - Filed: 2026-12-04 by lane v84-e3bc (ERRORS_AS_VALUES E-3b), from a report of lane v84-e4b.
-- Status: open for the tool. The four `src/build-runner.yo` sites the E-3b run rewrote are fixed by hand on E-3b (`v0284/e3b-fs`); `tests/internal/build-runner.test.yo` "artifact stamp: an input the depfile names that is gone disables the cache" covers them.
+- Status: **retired with E-4d (2026-12-06)**: `yo fix --errors-as-values` is deleted with its tool
+  (`src/fix-errors-as-values.yo`) once the last definitions were converted; this record stays for the
+  history of the conversion. Before that: open for the tool. The four `src/build-runner.yo` sites the E-3b run rewrote are fixed by hand on E-3b (`v0284/e3b-fs`); `tests/internal/build-runner.test.yo` "artifact stamp: an input the depfile names that is gone disables the cache" covers them.
 
 ## Reproducer
 

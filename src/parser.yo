@@ -5,7 +5,7 @@
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { StringBuilder, FormatSpec } :: import("std/fmt");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -369,29 +369,29 @@ impl(
   new_shared : (
     fn(
       input_string : Rc(String),
-      module_path : Rc(String),
-      exn : Exception
-    ) -> Self
+      module_path : Rc(String)
+    ) -> Result(Self, AnyError)
   )({
-    toks := tokenize_shared(Rc.clone(input_string), Rc.clone(module_path), exn);
-    Parser(
-      input_string : input_string,
-      module_path : module_path,
-      tokens : toks,
-      program : ArrayList(AstExpr).new(),
-      has_template_string : false,
-      next_expr_id : usize(0),
-      bare_groups : HashMap(usize, bool).new(),
-      dotted_groups : HashSet(usize).new()
+    toks := try(tokenize_shared(Rc.clone(input_string), Rc.clone(module_path)));
+    .Ok(
+      Parser(
+        input_string : input_string,
+        module_path : module_path,
+        tokens : toks,
+        program : ArrayList(AstExpr).new(),
+        has_template_string : false,
+        next_expr_id : usize(0),
+        bare_groups : HashMap(usize, bool).new(),
+        dotted_groups : HashSet(usize).new()
+      )
     )
   }),
   new : (
     fn(
       input_string : &String,
-      module_path : &String,
-      exn : Exception
-    ) -> Self
-  )(Parser.new_shared(Rc.new(input_string.clone()), Rc.new(module_path.clone()), exn)),
+      module_path : &String
+    ) -> Result(Self, AnyError)
+  )(.Ok(try(Parser.new_shared(Rc.new(input_string.clone()), Rc.new(module_path.clone()))))),
   /// A parser over the byte range `[start_byte, end_byte)` of `input`, its
   /// tokens positioned in the whole file (`tokenize_span`). Template
   /// interpolation bodies are parsed through this.
@@ -403,20 +403,21 @@ impl(
       end_byte : usize,
       base_row : usize,
       base_col : usize,
-      base_char : usize,
-      exn : Exception
-    ) -> Self
+      base_char : usize
+    ) -> Result(Self, AnyError)
   )({
-    toks := tokenize_span(Rc.clone(input_string), Rc.clone(module_path), start_byte, end_byte, base_row, base_col, base_char, exn);
-    Parser(
-      input_string : input_string,
-      module_path : module_path,
-      tokens : toks,
-      program : ArrayList(AstExpr).new(),
-      has_template_string : false,
-      next_expr_id : usize(0),
-      bare_groups : HashMap(usize, bool).new(),
-      dotted_groups : HashSet(usize).new()
+    toks := try(tokenize_span(Rc.clone(input_string), Rc.clone(module_path), start_byte, end_byte, base_row, base_col, base_char));
+    .Ok(
+      Parser(
+        input_string : input_string,
+        module_path : module_path,
+        tokens : toks,
+        program : ArrayList(AstExpr).new(),
+        has_template_string : false,
+        next_expr_id : usize(0),
+        bare_groups : HashMap(usize, bool).new(),
+        dotted_groups : HashSet(usize).new()
+      )
     )
   }),
   get_tokens : (fn(self : &Self) -> ArrayList(Token))(self.tokens.clone()),
@@ -611,7 +612,7 @@ impl(
     call_args.push(Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(borrow_tok.*))), Rc.new(borrow_args), false, Rc.clone(borrow_tok.*))));
     self._template_method_call(Rc.clone(part.*), d_tok, append_tok, call_args, outer_tok)
   }),
-  parse_template_string : (fn(self : &mut Self, tok : &Token, index : usize, exn : Exception) -> ParseResult)({
+  parse_template_string : (fn(self : &mut Self, tok : &Token, index : usize) -> Result(ParseResult, AnyError))({
     self.has_template_string = true;
     template_value := tok.*.*.value.*.clone();
     // Byte-wise: every delimiter here is ASCII, and a UTF-8 multi-byte
@@ -852,30 +853,31 @@ impl(
           sub_parser := match(
             body_origin,
             .Some(o) => cond(
-              (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => Parser.new_span(
-                Rc.clone(tok.*.*.input),
-                Rc.clone(self.module_path),
-                o.byte,
-                o.byte + sp.expr_text.len(),
-                o.row,
-                o.col,
-                o.ch,
-                exn
+              (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => try(
+                Parser.new_span(
+                  Rc.clone(tok.*.*.input),
+                  Rc.clone(self.module_path),
+                  o.byte,
+                  o.byte + sp.expr_text.len(),
+                  o.row,
+                  o.col,
+                  o.ch
+                )
               ),
-              true => Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path), exn)
+              true => try(Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path)))
             ),
-            .None => Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path), exn)
+            .None => try(Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path)))
           );
           expr_ordinal = (expr_ordinal + usize(1));
-          (inner_prog : ArrayList(AstExpr)) = sub_parser.get_expression_program(exn);
+          (inner_prog : ArrayList(AstExpr)) = try(sub_parser.get_expression_program());
           if(inner_prog.len() == usize(0), {
-            exn.throw(dyn(Box.new(make_parse_error(tok, `empty expression in template string interpolation`))));
+            return(.Err(dyn(Box.new(make_parse_error(tok, `empty expression in template string interpolation`)))));
           });
           inner_expr := match(
             inner_prog.get_cloned(usize(0)),
             .Some(e) => e,
             .None => {
-              return(ParseResult(expr : make_err_expr(), index : (index + usize(1))));
+              return(.Ok(ParseResult(expr : make_err_expr(), index : (index + usize(1)))));
             }
           );
           cond(
@@ -901,12 +903,14 @@ impl(
                   msg := `invalid format spec '${spec_text}' in a template string: '${bad_rune}' does not fit the spec grammar`;
                   help := `expected ${bad.expected} at '${bad_rune}'`;
                   anchor := _spec_anchor_tok(tok, &spec_text, &body_origin, &sp);
-                  exn.throw(
-                    dyn(
-                      Box.new(
-                        with_code(
-                          format_error_message_with_help(&anchor, &msg, Option(String).Some(help)),
-                          E_TEMPLATE_SPEC_INVALID
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          with_code(
+                            format_error_message_with_help(&anchor, &msg, Option(String).Some(help)),
+                            E_TEMPLATE_SPEC_INVALID
+                          )
                         )
                       )
                     )
@@ -989,7 +993,7 @@ impl(
         result_expr_opt,
         .Some(e) => Rc.clone(e),
         .None => {
-          return(ParseResult(expr : make_err_expr(), index : (index + usize(1))));
+          return(.Ok(ParseResult(expr : make_err_expr(), index : (index + usize(1)))));
         }
       ),
       true => {
@@ -1039,15 +1043,14 @@ impl(
         Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(block_args), false, begin_tok))
       }
     );
-    ParseResult(expr : final_expr, index : (index + usize(1)))
+    .Ok(ParseResult(expr : final_expr, index : (index + usize(1))))
   }),
   parse_fn_args : (
     fn(
       self : &mut Self,
       index : usize,
-      has_whitespace : bool,
-      exn : Exception
-    ) -> FnArgsResult
+      has_whitespace : bool
+    ) -> Result(FnArgsResult, AnyError)
   )({
     args := ArrayList(AstExpr).new();
     idx := self.skip_ws_fwd(index);
@@ -1055,11 +1058,11 @@ impl(
     if(has_whitespace == false, {
       curr_kind := match(self.tokens.get_cloned(idx), .Some(t) => t.*.kind, .None => TokenKind.RParen);
       if(curr_kind == TokenKind.RParen, {
-        return(FnArgsResult(args : args, index : (idx + usize(1))));
+        return(.Ok(FnArgsResult(args : args, index : (idx + usize(1)))));
       });
     });
     while(true, {
-      arg_pr := self.parse_expression(idx, exn);
+      arg_pr := try(self.parse_expression(idx));
       args.push(Rc.clone(arg_pr.expr));
       idx = arg_pr.index;
       curr := match(
@@ -1073,11 +1076,11 @@ impl(
             open_tok := match(
               self.tokens.get_cloned(index - usize(1)),
               .Some(t) => t,
-              .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `expected , or ) in function call: the call's ( is not closed before the end of the file`))))
+              .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `expected , or ) in function call: the call's ( is not closed before the end of the file`)))))
             );
-            exn.throw(dyn(Box.new(make_parse_error(&open_tok, `expected , or ) in function call: the call's ( is not closed before the end of the file`))));
+            return(.Err(dyn(Box.new(make_parse_error(&open_tok, `expected , or ) in function call: the call's ( is not closed before the end of the file`)))));
           });
-          return(FnArgsResult(args : args, index : idx));
+          return(.Ok(FnArgsResult(args : args, index : idx)));
         }
       );
       cond(
@@ -1092,63 +1095,67 @@ impl(
         // they fall through to the error below
         // (issues/fixed/2026-11-05-a-call-missing-its-closing-paren-before-a-semicolon-parses.md).
         (has_whitespace && ((curr.*.kind == TokenKind.Semicolon) || (curr.*.kind == TokenKind.RBracket) || (curr.*.kind == TokenKind.RCurlyBracket))) => {
-          return(FnArgsResult(args : args, index : idx));
+          return(.Ok(FnArgsResult(args : args, index : idx)));
         },
         (curr.*.kind == TokenKind.RParen) => {
           return(
-            FnArgsResult(
-              args : args,
-              index : cond(has_whitespace => idx, true => (idx + usize(1)))
+            .Ok(
+              FnArgsResult(
+                args : args,
+                index : cond(has_whitespace => idx, true => (idx + usize(1)))
+              )
             )
           );
         },
         true => {
-          exn.throw(
-            dyn(
-              Box.new(
-                make_parse_error(
-                  &curr,
-                  cond(
-                    has_whitespace => `expected ; to end function call`,
-                    (curr.*.kind == TokenKind.Semicolon) => `expected , or ) in function call: the call's ( is not closed before this ;`,
-                    (curr.*.kind == TokenKind.RBracket) => `expected , or ) in function call: the call's ( is not closed before this ]`,
-                    (curr.*.kind == TokenKind.RCurlyBracket) => `expected , or ) in function call: the call's ( is not closed before this }`,
-                    true => `expected , or ) in function call`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  make_parse_error(
+                    &curr,
+                    cond(
+                      has_whitespace => `expected ; to end function call`,
+                      (curr.*.kind == TokenKind.Semicolon) => `expected , or ) in function call: the call's ( is not closed before this ;`,
+                      (curr.*.kind == TokenKind.RBracket) => `expected , or ) in function call: the call's ( is not closed before this ]`,
+                      (curr.*.kind == TokenKind.RCurlyBracket) => `expected , or ) in function call: the call's ( is not closed before this }`,
+                      true => `expected , or ) in function call`
+                    )
                   )
                 )
               )
             )
-          );
-          return(FnArgsResult(args : args, index : idx));
+          )
         }
       );
     });
-    FnArgsResult(args : args, index : idx)
+    .Ok(FnArgsResult(args : args, index : idx))
   }),
   parse_fn_call : (
     fn(
       self : &mut Self,
       func : &AstExpr,
       index : usize,
-      has_whitespace : bool,
-      exn : Exception
-    ) -> ParseResult
+      has_whitespace : bool
+    ) -> Result(ParseResult, AnyError)
   )({
     fn_tok := ast_expr_token(func);
-    fa := self.parse_fn_args(index, has_whitespace, exn);
-    ParseResult(
-      expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.clone(func.*), Rc.new(fa.args.clone()), false, fn_tok)),
-      index : fa.index
+    fa := try(self.parse_fn_args(index, has_whitespace));
+    .Ok(
+      ParseResult(
+        expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.clone(func.*), Rc.new(fa.args.clone()), false, fn_tok)),
+        index : fa.index
+      )
     )
   }),
-  parse_paren_expr : (fn(self : &mut Self, index : usize, exn : Exception) -> ParseResult)({
+  parse_paren_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
       self.tokens.get_cloned(index),
-      .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`)))),
+      .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
     if(tok.*.kind != TokenKind.LParen, {
-      exn.throw(dyn(Box.new(make_parse_error(&tok, `expected (`))));
+      return(.Err(dyn(Box.new(make_parse_error(&tok, `expected (`)))));
     });
     // Check for unit ()
     next_tok_kind := match(
@@ -1170,23 +1177,25 @@ impl(
         )
       );
       return(
-        ParseResult(
-          expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(unit_tok))), Rc.new(ArrayList(AstExpr).new()), false, unit_tok)),
-          index : (index + usize(2))
+        .Ok(
+          ParseResult(
+            expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(unit_tok))), Rc.new(ArrayList(AstExpr).new()), false, unit_tok)),
+            index : (index + usize(2))
+          )
         )
       );
     });
-    pr := self.parse_expression(index + usize(1), exn);
+    pr := try(self.parse_expression(index + usize(1)));
     (expr : AstExpr) = Rc.clone(pr.expr);
     idx := pr.index;
     (curr_kind : TokenKind) = match(
       self.tokens.get_cloned(idx),
       .Some(t) => t.*.kind,
-      .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `expected ) or , in (...)`))))
+      .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ) or , in (...)`)))))
     );
     // Single expression wrapped in parens: (expr)
     if(curr_kind == TokenKind.RParen, {
-      return(ParseResult(expr : expr, index : (idx + usize(1))));
+      return(.Ok(ParseResult(expr : expr, index : (idx + usize(1)))));
     });
     // Tuple or Tuple type
     (separator_is_comma : Option(bool)) = .None;
@@ -1195,7 +1204,7 @@ impl(
     while(true, {
       (curr : Token) = match(
         self.tokens.get_cloned(idx),
-        .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `expected ) or , for tuple`)))),
+        .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ) or , for tuple`))))),
         .Some(t) => t
       );
       cond(
@@ -1206,8 +1215,7 @@ impl(
             .Some(__sb) => cond(
               __sb => Option(bool).Some(true),
               true => {
-                exn.throw(dyn(Box.new(make_parse_error(&curr, `cannot mix , and ; in (...)`))));
-                Option(bool).Some(false)
+                return(.Err(dyn(Box.new(make_parse_error(&curr, `cannot mix , and ; in (...)`)))))
               }
             )
           );
@@ -1219,8 +1227,7 @@ impl(
             .None => Option(bool).Some(false),
             .Some(__sb) => cond(
               __sb => {
-                exn.throw(dyn(Box.new(make_parse_error(&curr, `cannot mix ; and , in (...)`))));
-                Option(bool).Some(true)
+                return(.Err(dyn(Box.new(make_parse_error(&curr, `cannot mix ; and , in (...)`)))))
               },
               true => Option(bool).Some(false)
             )
@@ -1232,13 +1239,13 @@ impl(
       idx = self.skip_ws_fwd(idx);
       (curr2 : Token) = match(
         self.tokens.get_cloned(idx),
-        .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `expected ) for tuple`)))),
+        .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ) for tuple`))))),
         .Some(t) => t
       );
       if(curr2.*.kind == TokenKind.RParen, {
         break;
       });
-      arg_pr := self.parse_expression(idx, exn);
+      arg_pr := try(self.parse_expression(idx));
       args.push(Rc.clone(arg_pr.expr));
       idx = arg_pr.index;
     });
@@ -1262,19 +1269,21 @@ impl(
         input : Rc.clone(tok.*.input)
       )
     );
-    ParseResult(
-      expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
-      index : (idx + usize(1))
+    .Ok(
+      ParseResult(
+        expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
+        index : (idx + usize(1))
+      )
     )
   }),
-  parse_array_expr : (fn(self : &mut Self, index : usize, exn : Exception) -> ParseResult)({
+  parse_array_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
       self.tokens.get_cloned(index),
-      .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`)))),
+      .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
     if(tok.*.kind != TokenKind.LBracket, {
-      exn.throw(dyn(Box.new(make_parse_error(&tok, `expected [`))));
+      return(.Err(dyn(Box.new(make_parse_error(&tok, `expected [`)))));
     });
     idx := (index + usize(1));
     (separator_is_comma : Option(bool)) = .None;
@@ -1282,7 +1291,7 @@ impl(
     while(true, {
       (curr : Token) = match(
         self.tokens.get_cloned(idx),
-        .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `expected ] or , for array`)))),
+        .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ] or , for array`))))),
         .Some(t) => t
       );
       cond(
@@ -1293,8 +1302,7 @@ impl(
             .Some(__sb) => cond(
               __sb => Option(bool).Some(true),
               true => {
-                exn.throw(dyn(Box.new(make_parse_error(&curr, `cannot mix , and ; in [...]`))));
-                Option(bool).Some(false)
+                return(.Err(dyn(Box.new(make_parse_error(&curr, `cannot mix , and ; in [...]`)))))
               }
             )
           );
@@ -1306,8 +1314,7 @@ impl(
             .None => Option(bool).Some(false),
             .Some(__sb) => cond(
               __sb => {
-                exn.throw(dyn(Box.new(make_parse_error(&curr, `cannot mix ; and , in [...]`))));
-                Option(bool).Some(true)
+                return(.Err(dyn(Box.new(make_parse_error(&curr, `cannot mix ; and , in [...]`)))))
               },
               true => Option(bool).Some(false)
             )
@@ -1318,13 +1325,13 @@ impl(
       );
       (curr2 : Token) = match(
         self.tokens.get_cloned(idx),
-        .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `expected ]`)))),
+        .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ]`))))),
         .Some(t) => t
       );
       if(curr2.*.kind == TokenKind.RBracket, {
         break;
       });
-      arg_pr := self.parse_expression(idx, exn);
+      arg_pr := try(self.parse_expression(idx));
       args.push(Rc.clone(arg_pr.expr));
       idx = arg_pr.index;
     });
@@ -1338,12 +1345,12 @@ impl(
     );
     n_args := args.len();
     if(is_array_type_form && (n_args > usize(2)), {
-      exn.throw(dyn(Box.new(make_parse_error(&tok, `expected 2 expressions for Array type [T; N]`))));
+      return(.Err(dyn(Box.new(make_parse_error(&tok, `expected 2 expressions for Array type [T; N]`)))));
     });
     is_array_type := (is_array_type_form && (n_args == usize(2)));
     // `[T;]` names no length: it is neither the array type nor the slice.
     if(match(separator_is_comma, .Some(__sc) => !__sc, .None => false) && (n_args == usize(1)), {
-      exn.throw(dyn(Box.new(make_parse_error(&tok, `expected 2 expressions for Array type [T; N]; the slice type is [T]`))));
+      return(.Err(dyn(Box.new(make_parse_error(&tok, `expected 2 expressions for Array type [T; N]; the slice type is [T]`)))));
     });
     is_slice_type := (is_array_type_form && (n_args == usize(1)));
     kw := cond(
@@ -1363,9 +1370,11 @@ impl(
         input : Rc.clone(tok.*.input)
       )
     );
-    ParseResult(
-      expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
-      index : (idx + usize(1))
+    .Ok(
+      ParseResult(
+        expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
+        index : (idx + usize(1))
+      )
     )
   }),
   is_valid_struct_field_arg : (fn(self : &mut Self, expr : &AstExpr) -> bool)(
@@ -1392,14 +1401,14 @@ impl(
       )
     )
   ),
-  parse_curly_bracket_expr : (fn(self : &mut Self, index : usize, exn : Exception) -> ParseResult)({
+  parse_curly_bracket_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
       self.tokens.get_cloned(index),
-      .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`)))),
+      .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
     if(tok.*.kind != TokenKind.LCurlyBracket, {
-      exn.throw(dyn(Box.new(make_parse_error(&tok, `expected {`))));
+      return(.Err(dyn(Box.new(make_parse_error(&tok, `expected {`)))));
     });
     // `.{` — a dot written right before the brace: the group is a record
     // value (plans/reference/BRACE_BLOCKS.md).
@@ -1418,7 +1427,7 @@ impl(
       idx = self.skip_ws_fwd(idx);
       (curr : Token) = match(
         self.tokens.get_cloned(idx),
-        .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `unexpected end of {...}`)))),
+        .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected end of {...}`))))),
         .Some(t) => t
       );
       cond(
@@ -1429,8 +1438,7 @@ impl(
             .Some(__sb) => cond(
               __sb => Option(bool).Some(true),
               true => {
-                exn.throw(dyn(Box.new(make_parse_error(&curr, `cannot mix , and ; in {...}`))));
-                Option(bool).Some(false)
+                return(.Err(dyn(Box.new(make_parse_error(&curr, `cannot mix , and ; in {...}`)))))
               }
             )
           );
@@ -1442,8 +1450,7 @@ impl(
             .None => Option(bool).Some(false),
             .Some(__sb) => cond(
               __sb => {
-                exn.throw(dyn(Box.new(make_parse_error(&curr, `cannot mix ; and , in {...}`))));
-                Option(bool).Some(true)
+                return(.Err(dyn(Box.new(make_parse_error(&curr, `cannot mix ; and , in {...}`)))))
               },
               true => Option(bool).Some(false)
             )
@@ -1455,7 +1462,7 @@ impl(
       idx = self.skip_ws_fwd(idx);
       (curr2 : Token) = match(
         self.tokens.get_cloned(idx),
-        .None => exn.throw(dyn(Box.new(make_parse_error(&tok, `unexpected end of {...}`)))),
+        .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected end of {...}`))))),
         .Some(t) => t
       );
       if(curr2.*.kind == TokenKind.RCurlyBracket, {
@@ -1494,7 +1501,7 @@ impl(
         });
         break;
       });
-      arg_pr := self.parse_expression(idx, exn);
+      arg_pr := try(self.parse_expression(idx));
       args.push(Rc.clone(arg_pr.expr));
       idx = arg_pr.index;
     });
@@ -1526,21 +1533,23 @@ impl(
         String.from("a record's fields are named: `.{ a : 1, b }`; a tuple is written `(a, b)`"),
         String.from("`{ ... }` is a block, and a block separates statements with `;`. A record literal is written `.{ a, b }` and names its fields")
       );
-      exn.throw(dyn(Box.new(make_parse_error(&tok, &bad_msg))));
+      return(.Err(dyn(Box.new(make_parse_error(&tok, &bad_msg)))));
     });
     match(
       &dot_before,
       .Some(db_tok) => if(!is_comma, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message_with_repair_at(
-                &tok,
-                &String.from("`.{ ... }` builds a record; a block has no dot"),
-                Option(String).None,
-                Span(path : db_tok.*.*.module_path.*.clone(), row : usize(db_tok.*.*.row), col : usize(db_tok.*.*.column), len : usize(1)),
-                String.new(),
-                String.from("delete the `.` so the braces form a block")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message_with_repair_at(
+                  &tok,
+                  &String.from("`.{ ... }` builds a record; a block has no dot"),
+                  Option(String).None,
+                  Span(path : db_tok.*.*.module_path.*.clone(), row : usize(db_tok.*.*.row), col : usize(db_tok.*.*.column), len : usize(1)),
+                  String.new(),
+                  String.from("delete the `.` so the braces form a block")
+                )
               )
             )
           )
@@ -1606,9 +1615,11 @@ impl(
         }, {
           _old := self.bare_groups.insert(group_id, had_comma);
         });
-        ParseResult(
-          expr : Rc.new(AstExprNode.FnCall(group_id, Rc.new(AstExprNode.Atom(self.alloc_id(), anon_tok)), Rc.new(final_args), false, tok)),
-          index : (idx + usize(1))
+        .Ok(
+          ParseResult(
+            expr : Rc.new(AstExprNode.FnCall(group_id, Rc.new(AstExprNode.Atom(self.alloc_id(), anon_tok)), Rc.new(final_args), false, tok)),
+            index : (idx + usize(1))
+          )
         )
       },
       true => {
@@ -1625,9 +1636,11 @@ impl(
             input : Rc.clone(tok.*.input)
           )
         );
-        ParseResult(
-          expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(args), false, begin_tok)),
-          index : (idx + usize(1))
+        .Ok(
+          ParseResult(
+            expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(args), false, begin_tok)),
+            index : (idx + usize(1))
+          )
         )
       }
     )
@@ -1687,9 +1700,8 @@ impl(
       op_tok : &Token,
       rhs : &AstExpr,
       rhs_start : usize,
-      index : usize,
-      exn : Exception
-    ) -> ParseResult
+      index : usize
+    ) -> Result(ParseResult, AnyError)
   )({
     // rhs is a FnCall AND isInfix AND its
     // callee is an Atom whose token is NOT a Dot. No arg-count restriction
@@ -1713,18 +1725,18 @@ impl(
         Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(
           rargs.get_cloned(usize(0)),
           .Some(a) => a,
-          .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: missing left arg in rhs`))))
+          .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: missing left arg in rhs`)))))
         ),
-        Rc(.Atom(_, _)) => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: rhs is atom`))))
+        Rc(.Atom(_, _)) => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: rhs is atom`)))))
       );
       (right_operand : AstExpr) = match(
         rhs,
         Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(
           rargs.get_cloned(usize(1)),
           .Some(a) => a,
-          .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: missing right arg in rhs`))))
+          .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: missing right arg in rhs`)))))
         ),
-        Rc(.Atom(_, _)) => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: rhs is atom`))))
+        Rc(.Atom(_, _)) => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: rhs is atom`)))))
       );
       rhs_func_tok := match(
         rhs,
@@ -1826,41 +1838,45 @@ impl(
         lvl_args.push(lvl_rhs);
         acc = Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(lvl_tok))), Rc.new(lvl_args), true, lvl_tok));
       });
-      self.parse_primary_end(&acc, index, exn)
+      .Ok(try(self.parse_primary_end(&acc, index)))
     }, {
       simple_args := ArrayList(AstExpr).new();
       simple_args.push(Rc.clone(primary.*));
       simple_args.push(Rc.clone(rhs.*));
       (simple_call : AstExpr) = Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(op_tok.*))), Rc.new(simple_args), true, Rc.clone(op_tok.*)));
-      self.parse_primary_end(&simple_call, index, exn)
+      .Ok(try(self.parse_primary_end(&simple_call, index)))
     })
   }),
-  parse_primary : (fn(self : &mut Self, index : usize, exn : Exception) -> ParseResult)({
+  parse_primary : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     idx := self.skip_ws_fwd(index);
     (tok : Token) = match(
       self.tokens.get_cloned(idx),
-      .None => exn.throw(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`)))),
+      .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
+    // The Atom arms clone `tok` instead of moving it. An arm that moves a
+    // local of the enclosing function makes a `try` in a sibling arm drop it
+    // twice on its error path (the codegen of the v0.2.84 seed that builds this
+    // tree, issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md),
+    // and this function's error path is every parse error.
     cond(
       // Atom kinds
       ((tok.*.kind == TokenKind.Identifier) || (tok.*.kind == TokenKind.Operator) || (tok.*.kind == TokenKind.Bool) || (tok.*.kind == TokenKind.Integer) || (tok.*.kind == TokenKind.Float) || (tok.*.kind == TokenKind.StringLit) || (tok.*.kind == TokenKind.CharLit)) =>
-        ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), tok)), index : (idx + usize(1))),
-      (tok.*.kind == TokenKind.LParen) => self.parse_paren_expr(idx, exn),
-      (tok.*.kind == TokenKind.LBracket) => self.parse_array_expr(idx, exn),
-      (tok.*.kind == TokenKind.LCurlyBracket) => self.parse_curly_bracket_expr(idx, exn),
-      (tok.*.kind == TokenKind.Dot) => ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), tok)), index : (idx + usize(1))),
-      (tok.*.kind == TokenKind.TemplateString) => self.parse_template_string(&tok, idx, exn),
-      true => exn.throw(dyn(Box.new(make_parse_error(&tok, `unexpected token: ${tok.*.value.*}`))))
+        .Ok(ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), index : (idx + usize(1)))),
+      (tok.*.kind == TokenKind.LParen) => .Ok(try(self.parse_paren_expr(idx))),
+      (tok.*.kind == TokenKind.LBracket) => .Ok(try(self.parse_array_expr(idx))),
+      (tok.*.kind == TokenKind.LCurlyBracket) => .Ok(try(self.parse_curly_bracket_expr(idx))),
+      (tok.*.kind == TokenKind.Dot) => .Ok(ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), index : (idx + usize(1)))),
+      (tok.*.kind == TokenKind.TemplateString) => .Ok(try(self.parse_template_string(&tok, idx))),
+      true => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected token: ${tok.*.value.*}`)))))
     )
   }),
   parse_primary_end : (
     fn(
       self : &mut Self,
       primary_expr : &AstExpr,
-      index : usize,
-      exn : Exception
-    ) -> ParseResult
+      index : usize
+    ) -> Result(ParseResult, AnyError)
   )({
     orig_idx := index;
     next_idx := self.skip_ws_fwd(index);
@@ -1876,12 +1892,12 @@ impl(
       self.tokens.get_cloned(idx),
       .Some(t) => t,
       .None => {
-        return(ParseResult(expr : Rc.clone(primary_expr.*), index : idx));
+        return(.Ok(ParseResult(expr : Rc.clone(primary_expr.*), index : idx)));
       }
     );
     // Terminators: stop parsing the current expression
     if((tok.*.kind == TokenKind.Semicolon) || (tok.*.kind == TokenKind.Comma) || (tok.*.kind == TokenKind.RParen) || (tok.*.kind == TokenKind.RBracket) || (tok.*.kind == TokenKind.RCurlyBracket), {
-      return(ParseResult(expr : Rc.clone(primary_expr.*), index : idx));
+      return(.Ok(ParseResult(expr : Rc.clone(primary_expr.*), index : idx)));
     });
     primary_is_dot := match(
       primary_expr,
@@ -1932,7 +1948,7 @@ impl(
           )
         );
         rhs_start := cond(primary_is_dot => idx, true => (idx + usize(1)));
-        rhs_pr := self.parse_primary(rhs_start, exn);
+        rhs_pr := try(self.parse_primary(rhs_start));
         rhs_expr := Rc.clone(rhs_pr.expr);
         rhs_idx := rhs_pr.index;
         dot_fn_tok := cond(
@@ -1975,7 +1991,7 @@ impl(
               if(next_dot.*.kind != TokenKind.Dot, {
                 break;
               });
-              chain_pr := self.parse_primary(cur_idx + usize(1), exn);
+              chain_pr := try(self.parse_primary(cur_idx + usize(1)));
               chain_args := ArrayList(AstExpr).with_capacity(usize(2));
               chain_args.push(cur_expr);
               chain_args.push(Rc.clone(chain_pr.expr));
@@ -1984,13 +2000,13 @@ impl(
             }
           );
         });
-        recur(self, &cur_expr, cur_idx, exn)
+        .Ok(try(recur(self, &cur_expr, cur_idx)))
       },
       // Infix operator
       ((tok.*.kind == TokenKind.Operator) || ((tok.*.kind == TokenKind.Dot) && (has_ws_fwd == false))) => {
-        self.reject_compound_assignment(primary_expr, &tok, idx, exn);
+        try(self.reject_compound_assignment(primary_expr, &tok, idx));
         rhs_start := self.skip_ws_fwd(idx + usize(1));
-        rhs_pr := self.parse_expression(rhs_start, exn);
+        rhs_pr := try(self.parse_expression(rhs_start));
         rhs := Rc.clone(rhs_pr.expr);
         rhs_end := rhs_pr.index;
         // Check if rhs is an infix (non-dot) expression
@@ -2029,50 +2045,54 @@ impl(
           );
           cond(
             (tok.*.value.* == rhs_op_value) =>
-              self.parse_left_assoc_op(primary_expr, &tok, &rhs, rhs_start, rhs_end, exn),
+              .Ok(try(self.parse_left_assoc_op(primary_expr, &tok, &rhs, rhs_start, rhs_end))),
             true => {
               hint := self.e0003_grouping_hint(&tok, &primary_expr.*, &rhs_op_value, &rhs, rhs_start, rhs_end);
               (msg : String) = `Adjacent different operators need parentheses to clarify grouping (near ${tok.*.value.*}).`;
               if(hint.len() > usize(0), {
                 msg = `${msg} ${hint}`;
               });
-              exn.throw(
-                dyn(
-                  Box.new(
-                    make_parse_error(
-                      &tok,
-                      &msg
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      make_parse_error(
+                        &tok,
+                        &msg
+                      )
                     )
                   )
                 )
-              );
-              ParseResult(expr : Rc.clone(primary_expr.*), index : idx)
+              )
             }
           )
         }, {
           rhs_args := ArrayList(AstExpr).new();
           rhs_args.push(Rc.clone(primary_expr.*));
           rhs_args.push(rhs);
-          recur(
-            self,
-            Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, tok)),
-            rhs_end,
-            exn
+          // The clone keeps `tok` this function's: a moved local makes the Dot
+          // arm's `try` error paths drop it twice (see parse_primary).
+          .Ok(
+            try(
+              recur(
+                self,
+                Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, Rc.clone(tok))),
+                rhs_end
+              )
+            )
           )
         })
       },
       // Function call without whitespace: `func(arg1, arg2)`
       ((has_ws_fwd == false) && (tok.*.kind == TokenKind.LParen)) => {
-        fn_pr := self.parse_fn_call(primary_expr, idx + usize(1), false, exn);
-        recur(self, &fn_pr.expr, fn_pr.index, exn)
+        fn_pr := try(self.parse_fn_call(primary_expr, idx + usize(1), false));
+        .Ok(try(recur(self, &fn_pr.expr, fn_pr.index)))
       },
       ((has_ws_fwd == true) && (tok.*.kind == TokenKind.LParen)) => {
-        exn.throw(dyn(Box.new(make_parse_error(&tok, `whitespace before '(' is not allowed in function calls`))));
-        ParseResult(expr : Rc.clone(primary_expr.*), index : idx)
+        return(.Err(dyn(Box.new(make_parse_error(&tok, `whitespace before '(' is not allowed in function calls`)))))
       },
       true => {
-        exn.throw(dyn(Box.new(make_parse_error(&tok, `paren-less function and operator calls are not supported; use parentheses`))));
-        ParseResult(expr : Rc.clone(primary_expr.*), index : idx)
+        return(.Err(dyn(Box.new(make_parse_error(&tok, `paren-less function and operator calls are not supported; use parentheses`)))))
       }
     )
   }),
@@ -2159,10 +2179,10 @@ impl(
   /// and `a <= b` (one token) stay what they are. The repair writes
   /// `x = (x + 1)` when the target and the right operand each read back from
   /// the source and the edit stays on one line.
-  reject_compound_assignment : (fn(self : &mut Self, target : &AstExpr, op : &Token, op_idx : usize, exn : Exception) -> unit)({
+  reject_compound_assignment : (fn(self : &mut Self, target : &AstExpr, op : &Token, op_idx : usize) -> Result(unit, AnyError))({
     opv := op.*.*.value.*.clone();
     if(!_is_compound_assignment_op(&opv), {
-      return(());
+      return(.Ok(()));
     });
     adjacent_eq := match(
       self.tokens.get_cloned(op_idx + usize(1)),
@@ -2170,7 +2190,7 @@ impl(
       .None => false
     );
     if(!adjacent_eq, {
-      return(());
+      return(.Ok(()));
     });
     target_text := self._compound_target_snippet(target, op_idx);
     rhs_start := self.skip_ws_fwd(op_idx + usize(2));
@@ -2219,27 +2239,28 @@ impl(
           edited_runes = (edited_runes + usize(1));
         });
       });
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message_with_repair_at(
-              op,
-              &msg,
-              Option(String).None,
-              Span(path : op.*.*.module_path.*.clone(), row : usize(op.*.*.row), col : usize(op.*.*.column), len : edited_runes),
-              `= (${target_text} ${opv} ${rhs_text})`,
-              `write \`${written}\``
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_repair_at(
+                op,
+                &msg,
+                Option(String).None,
+                Span(path : op.*.*.module_path.*.clone(), row : usize(op.*.*.row), col : usize(op.*.*.column), len : edited_runes),
+                `= (${target_text} ${opv} ${rhs_text})`,
+                `write \`${written}\``
+              )
             )
           )
         )
       );
     });
-    exn.throw(dyn(Box.new(make_parse_error(op, &msg))));
+    return(.Err(dyn(Box.new(make_parse_error(op, &msg)))));
   }),
   /// `parse_expression` at `start`, or `.None` when it does not parse.
   _try_parse_expression : (fn(self : &mut Self, start : usize) -> Option(ParseResult))({
-    local_exn := Exception(throw : (_err -> unwind(Option(ParseResult).None)));
-    Option(ParseResult).Some(self.parse_expression(start, local_exn))
+    Option(ParseResult).Some(match(self.parse_expression(start), .Ok(v) => v, .Err(_err) => return(Option(ParseResult).None)))
   }),
   /// The byte just past the last real token of [start, end), or 0 when it
   /// cannot be read (a literal ending the input).
@@ -2430,16 +2451,19 @@ impl(
   /// mode a slot spells (`x : &T`), not a type another `&` could wrap
   /// (plans/reference/VALUES_AND_OWNERSHIP.md decision 42, Generation A). The operator-call
   /// form `&&(a, b)` is not this.
-  reject_double_borrow_sigil : (fn(self : &mut Self, idx : usize, next : usize, exn : Exception) -> unit)(
+  reject_double_borrow_sigil : (fn(self : &mut Self, idx : usize, next : usize) -> Result(unit, AnyError))(
     match(
       self.tokens.get_cloned(idx),
-      .Some(t) => if((t.*.kind == TokenKind.Operator) && (t.*.value.* == "&&"), {
-        nt_kind := match(self.tokens.get_cloned(next), .Some(n) => n.*.kind, .None => TokenKind.Whitespace);
-        if((nt_kind != TokenKind.Whitespace) && (nt_kind != TokenKind.LParen) && self.token_starts_prefix_operand(next), {
-          exn.throw(dyn(Box.new(make_parse_error(&t, `\`&&\` is logical and, and a borrow of a borrow does not exist: a borrow is a mode a slot spells (\`x : &T\`, \`y := &place\`), not a type another \`&\` could wrap.`))));
+      .Some(t) => {
+        if((t.*.kind == TokenKind.Operator) && (t.*.value.* == "&&"), {
+          nt_kind := match(self.tokens.get_cloned(next), .Some(n) => n.*.kind, .None => TokenKind.Whitespace);
+          if((nt_kind != TokenKind.Whitespace) && (nt_kind != TokenKind.LParen) && self.token_starts_prefix_operand(next), {
+            return(.Err(dyn(Box.new(make_parse_error(&t, `\`&&\` is logical and, and a borrow of a borrow does not exist: a borrow is a mode a slot spells (\`x : &T\`, \`y := &place\`), not a type another \`&\` could wrap.`)))));
+          });
         });
-      }),
-      .None => ()
+        .Ok(())
+      },
+      .None => .Ok(())
     )
   ),
   /// Parse ONE prefix operand (plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md
@@ -2447,10 +2471,10 @@ impl(
   /// and immediate dot-chains) — never an infix chain, so `-a.b(c) + d`
   /// binds `a.b(c)` and `+ d` applies to the prefix result. A nested bare
   /// prefix operator recurses: `**i32` = `*(*(i32))`, `- -1` = `-(-(1))`.
-  parse_prefix_operand : (fn(self : &mut Self, index : usize, exn : Exception) -> ParseResult)({
+  parse_prefix_operand : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     idx := self.skip_ws_fwd(index);
-    pr := self.parse_primary(idx, exn);
-    self.reject_double_borrow_sigil(idx, pr.index, exn);
+    pr := try(self.parse_primary(idx));
+    try(self.reject_double_borrow_sigil(idx, pr.index));
     (cur_expr : AstExpr) = Rc.clone(pr.expr);
     (cur_idx : usize) = pr.index;
     started_at_op := match(
@@ -2474,7 +2498,7 @@ impl(
       operand_at := self.skip_ws_fwd(cur_idx);
       if(!nxt_is_immediate_lparen && self.token_starts_prefix_operand(operand_at), {
         op_tok := match(Rc.clone(cur_expr), Rc(.Atom(_, at)) => Rc.clone(at), Rc(.FnCall(_, _, _, _, ft)) => Rc.clone(ft));
-        inner := self.parse_prefix_operand(cur_idx, exn);
+        inner := try(self.parse_prefix_operand(cur_idx));
         operand_args := ArrayList(AstExpr).with_capacity(usize(1));
         operand_args.push(Rc.clone(inner.expr));
         cur_expr = Rc.new(AstExprNode.FnCall(self.alloc_id(), cur_expr, Rc.new(operand_args), false, op_tok));
@@ -2492,7 +2516,7 @@ impl(
       );
       cond(
         (t.*.kind == TokenKind.LParen) => {
-          fn_pr := self.parse_fn_call(&cur_expr, cur_idx + usize(1), false, exn);
+          fn_pr := try(self.parse_fn_call(&cur_expr, cur_idx + usize(1), false));
           cur_expr = Rc.clone(fn_pr.expr);
           cur_idx = fn_pr.index;
         },
@@ -2505,7 +2529,7 @@ impl(
           if(nk == TokenKind.Whitespace, {
             break;
           });
-          rhs_pr := self.parse_primary(cur_idx + usize(1), exn);
+          rhs_pr := try(self.parse_primary(cur_idx + usize(1)));
           dot_args := ArrayList(AstExpr).with_capacity(usize(2));
           dot_args.push(cur_expr);
           dot_args.push(Rc.clone(rhs_pr.expr));
@@ -2517,12 +2541,12 @@ impl(
         }
       );
     });
-    ParseResult(expr : cur_expr, index : cur_idx)
+    .Ok(ParseResult(expr : cur_expr, index : cur_idx))
   }),
-  parse_expression : (fn(self : &mut Self, index : usize, exn : Exception) -> ParseResult)({
+  parse_expression : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     idx := self.skip_ws_fwd(index);
-    pr := self.parse_primary(idx, exn);
-    self.reject_double_borrow_sigil(idx, pr.index, exn);
+    pr := try(self.parse_primary(idx));
+    try(self.reject_double_borrow_sigil(idx, pr.index));
     // PREFIX_OPERATOR_OPERAND_RULE.md Rule 1: a BARE prefix-capable
     // operator atom followed by a primary-starter is a prefix CALL —
     // `-1`, `!x`, `?*T`, `3 - -3`. Bare = the primary began at the
@@ -2549,16 +2573,16 @@ impl(
       operand_at := self.skip_ws_fwd(pr.index);
       if(!immediate_lparen && self.token_starts_prefix_operand(operand_at), {
         op_tok := match(Rc.clone(pr.expr), Rc(.Atom(_, at)) => Rc.clone(at), Rc(.FnCall(_, _, _, _, ft)) => Rc.clone(ft));
-        operand := self.parse_prefix_operand(pr.index, exn);
+        operand := try(self.parse_prefix_operand(pr.index));
         operand_args := ArrayList(AstExpr).with_capacity(usize(1));
         operand_args.push(Rc.clone(operand.expr));
         (prefix_call : AstExpr) = Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.clone(pr.expr), Rc.new(operand_args), false, op_tok));
-        return(self.parse_primary_end(&prefix_call, operand.index, exn));
+        return(.Ok(try(self.parse_primary_end(&prefix_call, operand.index))));
       });
     });
-    self.parse_primary_end(&pr.expr, pr.index, exn)
+    .Ok(try(self.parse_primary_end(&pr.expr, pr.index)))
   }),
-  do_parse : (fn(self : &mut Self, exn : Exception) -> unit)({
+  do_parse : (fn(self : &mut Self) -> Result(unit, AnyError))({
     idx := usize(0);
     n := self.tokens.len();
     exprs := ArrayList(AstExpr).new();
@@ -2573,7 +2597,7 @@ impl(
           if(is_skip, {
             idx = (idx + usize(1));
           }, {
-            pr := self.parse_expression(idx, exn);
+            pr := try(self.parse_expression(idx));
             exprs.push(Rc.clone(pr.expr));
             idx = pr.index;
           });
@@ -2609,7 +2633,7 @@ impl(
       (pi : usize) = usize(0);
       while(pi < exprs.len(), pi = (pi + usize(1)), {
         match(
-          self._brace_pass(&exprs(pi), u8(0), exn),
+          try(self._brace_pass(&exprs(pi), u8(0))),
           .Some(pe) => {
             exprs(pi) = pe;
           },
@@ -2618,6 +2642,7 @@ impl(
       });
     });
     self.program = exprs;
+    .Ok(())
   }),
   /// Brace groups, Generation B (plans/reference/BRACE_BLOCKS.md): `.{ … }`
   /// builds a record, `{ names }` on a binding side picks fields, every other
@@ -2630,26 +2655,28 @@ impl(
   /// the block yielding `x`; a group with a `,` or a `label : value` pair is
   /// E0007, repaired by the dot. In a binder a `.{ … }` is an error repaired by
   /// deleting the dot. `.None` when nothing below `e` changes.
-  _brace_pass : (fn(self : &mut Self, e : &AstExpr, mode : u8, exn : Exception) -> Option(AstExpr))(
+  _brace_pass : (fn(self : &mut Self, e : &AstExpr, mode : u8) -> Result(Option(AstExpr), AnyError))(
     match(
       e,
-      Rc(.Atom(_, _)) => Option(AstExpr).None,
+      Rc(.Atom(_, _)) => .Ok(Option(AstExpr).None),
       Rc(.FnCall(id, callee, Rc(args), is_infix, ftok)) => {
         binder := (mode == u8(1));
         if(!binder && self.bare_groups.contains_key(&id.*), {
-          return(Option(AstExpr).Some(self._brace_group_as_block(id.*, args, ftok, exn)));
+          return(.Ok(Option(AstExpr).Some(try(self._brace_group_as_block(id.*, args, ftok)))));
         });
         if(binder && self.dotted_groups.contains(&id.*), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message_with_repair_at(
-                  ftok,
-                  &String.from("a field list on the binding side is written without the dot: `{ a }`. `.{ ... }` builds a record value"),
-                  Option(String).None,
-                  Span(path : ftok.*.*.module_path.*.clone(), row : usize(ftok.*.*.row), col : (usize(ftok.*.*.column) - usize(1)), len : usize(1)),
-                  String.new(),
-                  String.from("delete the `.` before `{`")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message_with_repair_at(
+                    ftok,
+                    &String.from("a field list on the binding side is written without the dot: `{ a }`. `.{ ... }` builds a record value"),
+                    Option(String).None,
+                    Span(path : ftok.*.*.module_path.*.clone(), row : usize(ftok.*.*.row), col : (usize(ftok.*.*.column) - usize(1)), len : usize(1)),
+                    String.new(),
+                    String.from("delete the `.` before `{`")
+                  )
                 )
               )
             )
@@ -2660,7 +2687,7 @@ impl(
         binds := ((mode == u8(0)) && ((head == ":=") || (head == "::") || (head == "=") || (head == "=>")) && (n == usize(2)));
         guard := (binder && (head == "&&") && (n == usize(2)));
         is_cond := ((mode != u8(1)) && (head == BK_COND));
-        (new_callee : Option(AstExpr)) = if(ast_expr_is_atom(callee), Option(AstExpr).None, self._brace_pass(callee, if(binder, u8(1), u8(0)), exn));
+        (new_callee : Option(AstExpr)) = if(ast_expr_is_atom(callee), Option(AstExpr).None, try(self._brace_pass(callee, if(binder, u8(1), u8(0)))));
         (changed : bool) = new_callee.is_some();
         new_args := ArrayList(AstExpr).with_capacity(n);
         (ai : usize) = usize(0);
@@ -2674,7 +2701,7 @@ impl(
             true => u8(0)
           );
           match(
-            self._brace_pass(&a, child_mode, exn),
+            try(self._brace_pass(&a, child_mode)),
             .Some(na) => {
               changed = true;
               new_args.push(na);
@@ -2682,7 +2709,7 @@ impl(
             .None => new_args.push(a)
           );
         });
-        if(!changed, Option(AstExpr).None, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(id.*, match(new_callee, .Some(nc) => Rc.clone(nc), .None => callee.clone()), Rc.new(new_args), is_infix.*, ftok.clone()))))
+        if(!changed, .Ok(Option(AstExpr).None), .Ok(Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(id.*, match(new_callee, .Some(nc) => Rc.clone(nc), .None => callee.clone()), Rc.new(new_args), is_infix.*, ftok.clone())))))
       }
     )
   ),
@@ -2690,7 +2717,7 @@ impl(
   /// the unit block, `{ x }` the block yielding `x`; anything else (a `,`, a
   /// `label : value` pair, `{ &y }`, `{ ...base }`) is E0007, whose repair
   /// writes the record `.{ … }`.
-  _brace_group_as_block : (fn(self : &mut Self, id : usize, args : &ArrayList(AstExpr), tok : &Token, exn : Exception) -> AstExpr)({
+  _brace_group_as_block : (fn(self : &mut Self, id : usize, args : &ArrayList(AstExpr), tok : &Token) -> Result(AstExpr, AnyError))({
     had_comma := match(self.bare_groups.get(&id), .Some(hc) => hc, .None => false);
     body := ArrayList(AstExpr).new();
     if(args.len() == usize(0), {
@@ -2719,16 +2746,18 @@ impl(
       );
     });
     if(body.len() == usize(0), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message_with_repair_at(
-              tok,
-              &String.from("`{ ... }` is a block, and a block separates statements with `;`. A record literal is written `.{ a, b }`"),
-              Option(String).None,
-              Span(path : tok.*.*.module_path.*.clone(), row : usize(tok.*.*.row), col : usize(tok.*.*.column), len : usize(0)),
-              String.from("."),
-              String.from("insert `.` before `{` to build a record")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_repair_at(
+                tok,
+                &String.from("`{ ... }` is a block, and a block separates statements with `;`. A record literal is written `.{ a, b }`"),
+                Option(String).None,
+                Span(path : tok.*.*.module_path.*.clone(), row : usize(tok.*.*.row), col : usize(tok.*.*.column), len : usize(0)),
+                String.from("."),
+                String.from("insert `.` before `{` to build a record")
+              )
             )
           )
         )
@@ -2746,7 +2775,7 @@ impl(
         input : Rc.clone(tok.*.*.input)
       )
     );
-    Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(body), false, begin_tok))
+    .Ok(Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(body), false, begin_tok)))
   }),
   /// The parsed program WITHOUT the template auto-import that `get_program`
   /// prepends — what a sub-parse of ONE expression needs. A template
@@ -2756,12 +2785,12 @@ impl(
   /// `import("std/fmt/display").to_string()`, which fails as
   /// `Module field "to_string" not found in module type`
   /// (issues/fixed/nested-template-in-an-interpolation-takes-the-auto-import.md).
-  get_expression_program : (fn(self : &mut Self, exn : Exception) -> ArrayList(AstExpr))({
-    self.do_parse(exn);
-    self.program.clone()
+  get_expression_program : (fn(self : &mut Self) -> Result(ArrayList(AstExpr), AnyError))({
+    try(self.do_parse());
+    .Ok(self.program.clone())
   }),
-  get_program : (fn(self : &mut Self, exn : Exception) -> ArrayList(AstExpr))({
-    self.do_parse(exn);
+  get_program : (fn(self : &mut Self) -> Result(ArrayList(AstExpr), AnyError))({
+    try(self.do_parse());
     if(self.has_template_string, {
       import_tok := Rc.new(
         TokenData(
@@ -2818,26 +2847,25 @@ impl(
           }
         );
       });
-      return(result);
+      return(.Ok(result));
     });
-    self.program.clone()
+    .Ok(self.program.clone())
   })
 );
 /// Parse Yo source code and return the top-level expression list.
 parse :: (
   fn(
     input_string : &String,
-    module_path : &String,
-    exn : Exception
-  ) -> ArrayList(AstExpr)
+    module_path : &String
+  ) -> Result(ArrayList(AstExpr), AnyError)
 )({
-  p := Parser.new(input_string, module_path, exn);
+  p := try(Parser.new(input_string, module_path));
   // Desugar `if(...)` calls to `cond(...)` on the fresh parse — every
   // consumer of `parse` (module loads, compile entries, the test runner)
   // gets a macro-head-free tree. The formatter only runs `parse` as a
   // refuse-to-rewrite gate and discards the tree (it renders the token
   // stream), so `yo fmt` still round-trips `if` intact.
-  desugar_program_if_calls(p.get_program(exn))
+  .Ok(desugar_program_if_calls(try(p.get_program())))
 });
 /// Parse a single Yo expression from a code string and return it.
 ///
@@ -2868,31 +2896,30 @@ parse :: (
 ///
 generate_expr_from_code :: (
   fn(
-    code : &String,
-    exn : Exception
-  ) -> AstExpr
+    code : &String
+  ) -> Result(AstExpr, AnyError)
 )(
-  _generate_expr_at(code, &_generated_code_module_path("auto-generated://", code), exn)
+  .Ok(try(_generate_expr_at(code, &_generated_code_module_path("auto-generated://", code))))
 );
 /// `generate_expr_from_code` for a code string the user wrote
 /// (`s.to_expr()`): parsed under `COMPTIME_STRING_CODE_PATH`, so it is not
 /// compiler-synthesized code.
-generate_expr_from_comptime_string :: (fn(code : &String, exn : Exception) -> AstExpr)(
-  _generate_expr_at(code, &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code), exn)
+generate_expr_from_comptime_string :: (fn(code : &String) -> Result(AstExpr, AnyError))(
+  .Ok(try(_generate_expr_at(code, &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code))))
 );
 /// The pseudo-path of generated code: `scheme`, then the code itself, which
 /// is what a diagnostic inside it quotes.
 _generated_code_module_path :: (fn(scheme : &(str, static), code : &String) -> String)(
   `${scheme}\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`
 );
-_generate_expr_at :: (fn(code : &String, module_path : &String, exn : Exception) -> AstExpr)({
-  exprs := parse(code.clone(), module_path, exn);
+_generate_expr_at :: (fn(code : &String, module_path : &String) -> Result(AstExpr, AnyError))({
+  exprs := try(parse(code.clone(), module_path));
   n := exprs.len();
   cond(
     (n == usize(1)) => match(
       exprs.get_cloned(usize(0)),
-      .Some(e) => e,
-      .None => make_err_expr()
+      .Some(e) => .Ok(e),
+      .None => .Ok(make_err_expr())
     ),
     true => {
       // Fold `import(...); …; value` into `begin(import(...), …, value)`.
@@ -2910,19 +2937,20 @@ _generate_expr_at :: (fn(code : &String, module_path : &String, exn : Exception)
         gefc_li = (gefc_li + usize(1));
       });
       if(gefc_leading_all_imports, {
-        return(match(exprs.get_cloned(n - usize(1)), .Some(ge) => ge, .None => make_err_expr()));
+        return(.Ok(match(exprs.get_cloned(n - usize(1)), .Some(ge) => ge, .None => make_err_expr())));
       });
-      exn.throw(
-        dyn(
-          Box.new(
-            make_parse_error_raw(
-              String.from(""),
-              String.from("generate_expr_from_code: expected exactly 1 expression from parsed code, got: ") + n.to_string()
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              make_parse_error_raw(
+                String.from(""),
+                String.from("generate_expr_from_code: expected exactly 1 expression from parsed code, got: ") + n.to_string()
+              )
             )
           )
         )
-      );
-      make_err_expr()
+      )
     }
   )
 });
@@ -2930,23 +2958,22 @@ _generate_expr_at :: (fn(code : &String, module_path : &String, exn : Exception)
 ///
 generate_exprs_from_code :: (
   fn(
-    code : &String,
-    exn : Exception
-  ) -> ArrayList(AstExpr)
+    code : &String
+  ) -> Result(ArrayList(AstExpr), AnyError)
 )(
-  parse(code.clone(), &_generated_code_module_path("auto-generated://", code), exn)
+  .Ok(try(parse(code.clone(), &_generated_code_module_path("auto-generated://", code))))
 );
 /// `generate_exprs_from_code` for a code string the user wrote
 /// (`comptime_eval(s)`), as `generate_expr_from_comptime_string`.
-generate_exprs_from_comptime_string :: (fn(code : &String, exn : Exception) -> ArrayList(AstExpr))(
-  parse(code.clone(), &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code), exn)
+generate_exprs_from_comptime_string :: (fn(code : &String) -> Result(ArrayList(AstExpr), AnyError))(
+  .Ok(try(parse(code.clone(), &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code))))
 );
 export(ParseResult, FnArgsResult, Parser, parse);
 export(extract_source_line, make_parse_error, make_parse_error_raw, _TemplateScan, _template_scan);
 /// The compiler's drop of the variable `name` (`__yo_drop(name)`), parsed
 /// as `auto-generated://` code: every drop the evaluator schedules is built
 /// here, and only such code may spell the builtin (`evaluate_drop`).
-synthesized_drop_expr :: (fn(name : &String, exn : Exception) -> AstExpr)(
-  generate_expr_from_code(&synthesized_drop_code(name), exn)
+synthesized_drop_expr :: (fn(name : &String) -> Result(AstExpr, AnyError))(
+  .Ok(try(generate_expr_from_code(&synthesized_drop_code(name))))
 );
 export(generate_expr_from_code, generate_exprs_from_code, generate_expr_from_comptime_string, generate_exprs_from_comptime_string, synthesized_drop_expr);

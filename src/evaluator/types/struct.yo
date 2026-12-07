@@ -28,7 +28,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 {
   TypeField,
   EvalTypeFieldResult,
@@ -65,20 +65,21 @@ evaluate_struct_type :: (
     env_in : &Environment,
     ctx : &mut EvalContext,
     is_atomic_rc : bool,
-    force_reference_semantics : bool,
-    exn : Exception
-  ) -> AstExpr
+    force_reference_semantics : bool
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   is_struct_keyword := ast_expr_is_fn_call_of(expr, BK_STRUCT, Option(usize).None);
   is_newtype_keyword := ast_expr_is_fn_call_of(expr, BK_NEWTYPE, Option(usize).None);
   if(!(is_struct_keyword || is_newtype_keyword), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "struct" or "newtype", got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "struct" or "newtype", got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -157,7 +158,7 @@ evaluate_struct_type :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-    result := evaluate_type_field(&arg, i, &env, ctx, "struct", exn);
+    result := try(evaluate_type_field(&arg, i, &env, ctx, "struct"));
     field := result.field.clone();
     // Check for duplicate labels
     (dup_idx : usize) = usize(0);
@@ -176,12 +177,14 @@ evaluate_struct_type :: (
         match(arg_args.get_cloned(usize(0)), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&arg)),
         ast_expr_token(&arg)
       );
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              &err_tok,
-              `Duplicate label "${field.label}" in struct`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &err_tok,
+                `Duplicate label "${field.label}" in struct`
+              )
             )
           )
         )
@@ -189,7 +192,7 @@ evaluate_struct_type :: (
     });
     // `struct(v : Tr)` (VERDICTS-84 §4, E0625): a field has one type.
     if(!field.is_comptime && is_bare_trait_type(&field.ty), {
-      exn.throw(dyn(Box.new(trait_as_value_type_error(&ast_expr_token(&arg), &type_to_string(&field.ty), &`the field \`${field.label}\``))));
+      return(.Err(dyn(Box.new(trait_as_value_type_error(&ast_expr_token(&arg), &type_to_string(&field.ty), &`the field \`${field.label}\``)))));
     });
     // `struct(f : Impl(Future(T)))` (rejection 3 of
     // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0631): a field has one
@@ -198,16 +201,18 @@ evaluate_struct_type :: (
     // future or of a box names one future and is accepted.
     if(!field.is_comptime && type_implements_future(&field.ty) && future_slot_identity(&field.ty).is_none(), {
       out := match(extract_future_trait_from_type(&field.ty), .Some(Rc(.FutureTraitT({ output : fo }))) => type_to_string(&fo), _ => String.from("T"));
-      exn.throw(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message_with_help(
-                ast_expr_token(&arg),
-                &`The field \`${field.label}\` cannot be typed \`Impl(Future(${out}))\`: a field has one type, and \`Impl(Future(${out}))\` is the one future of a function or an \`io.async\` block, whose type cannot be written`,
-                Option(String).Some(`store a \`BoxFuture(${out})\` (\`BoxFuture.new(f)\`), or a \`JoinHandle(${out})\` for a running task (\`io.spawn(f)\`)`)
-              ),
-              E_IMPL_FUTURE_FIELD
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(&arg),
+                  &`The field \`${field.label}\` cannot be typed \`Impl(Future(${out}))\`: a field has one type, and \`Impl(Future(${out}))\` is the one future of a function or an \`io.async\` block, whose type cannot be written`,
+                  Option(String).Some(`store a \`BoxFuture(${out})\` (\`BoxFuture.new(f)\`), or a \`JoinHandle(${out})\` for a running task (\`io.spawn(f)\`)`)
+                ),
+                E_IMPL_FUTURE_FIELD
+              )
             )
           )
         )
@@ -215,7 +220,7 @@ evaluate_struct_type :: (
     });
     // A field typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).
     if(!field.is_comptime, {
-      reject_fn_pointer_future_result(&field.ty, &`the field \`${field.label}\``, ast_expr_token(&arg), exn);
+      try(reject_fn_pointer_future_result(&field.ty, &`the field \`${field.label}\``, ast_expr_token(&arg)));
     });
     // A reference (or atomic) object outlives any one frame, so it cannot
     // hold a `ctl` handler: the handler unwinds into the frame that installed
@@ -223,7 +228,7 @@ evaluate_struct_type :: (
     // object (issues/fixed/ctl-handler-stored-in-a-ref-struct-field-escapes-its-frame.md).
     // A value struct holding one is itself control-bound and cannot escape.
     if((force_reference_semantics || is_atomic_rc) && !field.is_comptime && type_is_control_bound(&field.ty), {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg), control_bound_field_message(&field.label, &field.ty)))));
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), control_bound_field_message(&field.label, &field.ty))))));
     });
     // Decision 38 A, type positions: a second-class type (a closure holding
     // a capture-list borrow) may not be stored behind a pointer or in a
@@ -237,14 +242,14 @@ evaluate_struct_type :: (
       );
       match(
         sc_stored,
-        .Some(sc_t) => reject_second_class_escape(&sc_t, `the type of the heap-stored field \`${field.label}\` (a second-class type may not be a field type, an element type or a type argument)`, ast_expr_token(&arg), ctx, exn),
+        .Some(sc_t) => try(reject_second_class_escape(&sc_t, `the type of the heap-stored field \`${field.label}\` (a second-class type may not be a field type, an element type or a type argument)`, ast_expr_token(&arg), ctx)),
         .None => ()
       );
     });
     // Only a struct's LAST field may be unsized, which makes the struct a
     // tail struct (decision 49, E0619).
     if(!field.is_comptime && ((i + usize(1)) < args.len()) && !type_is_sized(&field.ty), {
-      exn.throw(dyn(Box.new(unsized_by_value_error(&field.ty, &`the field \`${field.label}\`, which is not the struct's last,`, &Option(String).None, &ast_expr_token(&arg)))));
+      return(.Err(dyn(Box.new(unsized_by_value_error(&field.ty, &`the field \`${field.label}\`, which is not the struct's last,`, &Option(String).None, &ast_expr_token(&arg))))));
     });
     field_labels.push(field.label.clone());
     field_types.push(Rc.clone(field.ty));
@@ -258,12 +263,14 @@ evaluate_struct_type :: (
   });
   // Check newtype constraint: must have exactly one field
   if(is_newtype && !(fields.len() == usize(1)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Newtype struct must have exactly one field, but got ${fields.len()} fields.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Newtype struct must have exactly one field, but got ${fields.len()} fields.`
+            )
           )
         )
       )
@@ -314,12 +321,14 @@ evaluate_struct_type :: (
       vc_ft := match(patched_types.get_cloned(vc_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
       vc_label := match(field_labels_s.get_cloned(vc_i), .Some(l) => l, .None => String.from(""));
       if(_type_reaches_root_by_value(&vc_ft, struct_id.clone(), struct_id.clone(), ArrayList(String).new()), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `recursive value struct: field '${vc_label}' contains the struct itself by value (a path with no reference indirection) — a plain 'struct(...)' would have infinite size. Route the recursion through an indirection (Box, ArrayList, or Rc).`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `recursive value struct: field '${vc_label}' contains the struct itself by value (a path with no reference indirection) — a plain 'struct(...)' would have infinite size. Route the recursion through an indirection (Box, ArrayList, or Rc).`
+                )
               )
             )
           )
@@ -364,13 +373,14 @@ evaluate_struct_type :: (
   // Enforce Send for atomic object types — must run AFTER
   // auto-derive so the Send-derivation cycle bracket is closed.
   if(is_atomic_rc, {
-    enforce_atomic_object_send(
-      &struct_ty,
-      &field_labels_s.*.items,
-      &patched_types_s.*.items,
-      &env,
-      ast_expr_token(expr),
-      exn
+    try(
+      enforce_atomic_object_send(
+        &struct_ty,
+        &field_labels_s.*.items,
+        &patched_types_s.*.items,
+        &env,
+        ast_expr_token(expr)
+      )
     );
   });
   // Validate the struct can exist in at least ONE evaluation context —
@@ -381,12 +391,14 @@ evaluate_struct_type :: (
   // (see fields_have_incompatible_contexts) — the registry-based check
   // false-fired on pointer-fielded prelude newtypes.
   if(fields_have_incompatible_contexts(&patched_types_s.*.items), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Type ${type_to_string(&struct_ty)} has incompatible field contexts and cannot be used in any evaluation context.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Type ${type_to_string(&struct_ty)} has incompatible field contexts and cannot be used in any evaluation context.`
+            )
           )
         )
       )
@@ -404,7 +416,7 @@ evaluate_struct_type :: (
   // Annotate callee (expr.func) with the same info
   callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// One instantiation of a cell primitive: its payload type and its struct id.
 _CellInstance :: struct(is_atomic : bool, payload : TypeValue, id : String);
@@ -476,43 +488,44 @@ evaluate_cell_type :: (
     expr : &AstExpr,
     env_in : &Environment,
     ctx : &mut EvalContext,
-    is_atomic_rc : bool,
-    exn : Exception
-  ) -> AstExpr
+    is_atomic_rc : bool
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   builtin := if(is_atomic_rc, BK_YO_ATOMIC_CELL, BK_YO_CELL);
   tok := ast_expr_token(expr);
   if(!is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            &tok,
-            `\`${builtin}(...)\` is not available in safe code: it is the private heap-cell primitive behind \`Rc\` and \`Arc\`.`,
-            Option(String).Some(String.from("share a value with `Rc.new(v)` (`Rc(T)`) or `Arc.new(v)` (`Arc(T)`); a file that implements a cell wrapper declares `pragma(Pragma.AllowUnsafe);`"))
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              &tok,
+              `\`${builtin}(...)\` is not available in safe code: it is the private heap-cell primitive behind \`Rc\` and \`Arc\`.`,
+              Option(String).Some(String.from("share a value with `Rc.new(v)` (`Rc(T)`) or `Arc.new(v)` (`Arc(T)`); a file that implements a cell wrapper declares `pragma(Pragma.AllowUnsafe);`"))
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   if(args.len() != usize(1), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `\`${builtin}\` takes exactly one argument, the payload type: \`${builtin}(V)\`, got ${args.len().to_string()}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `\`${builtin}\` takes exactly one argument, the payload type: \`${builtin}(V)\`, got ${args.len().to_string()}.`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   payload_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-  payload_eval := evaluate_expression_raw(&payload_expr, &env, ctx, exn);
+  payload_eval := try(evaluate_expression_raw(&payload_expr, &env, ctx));
   payload_ty := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&payload_eval)),
     .Some(pi) => {
@@ -529,17 +542,18 @@ evaluate_cell_type :: (
     payload_ty,
     .Some(pt) => Rc.clone(pt),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&payload_expr),
-              `\`${builtin}(V)\` expects a type, got:\n${ast_expr_to_string(&payload_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&payload_expr),
+                `\`${builtin}(V)\` expects a type, got:\n${ast_expr_to_string(&payload_expr)}`
+              )
             )
           )
         )
-      );
-      return(make_err_expr());
+      )
     }
   );
   // The payload rules of a `ref` object's field (evaluate_struct_type): the
@@ -547,23 +561,24 @@ evaluate_cell_type :: (
   // second-class value, and a comptime-only payload has no C layout.
   payload_label := String.from("*");
   if(type_is_control_bound(&v), {
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&payload_expr), control_bound_field_message(&payload_label, &v)))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&payload_expr), control_bound_field_message(&payload_label, &v))))));
   });
-  reject_second_class_escape(&v, String.from("the payload type of a cell (a second-class type may not be a field type, an element type or a type argument)"), ast_expr_token(&payload_expr), ctx, exn);
+  try(reject_second_class_escape(&v, String.from("the payload type of a cell (a second-class type may not be a field type, an element type or a type argument)"), ast_expr_token(&payload_expr), ctx));
   // The cell is a run-time object, so its payload must have a run-time
   // representation. A generic payload is decided at its instantiation.
   if(!type_contains_some_type(&v) && type_is_comptime_only_full(&v, &env), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&payload_expr),
-            `\`${builtin}(${type_to_string(&v)})\`: a cell's payload is a run-time value, and ${type_to_string(&v)} exists only at compile time.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&payload_expr),
+              `\`${builtin}(${type_to_string(&v)})\`: a cell's payload is a run-time value, and ${type_to_string(&v)} exists only at compile time.`
+            )
           )
         )
       )
-    );
-    return(make_err_expr());
+    )
   });
   payload_types := ArrayList(TypeValue).new();
   payload_types.push(Rc.clone(v));
@@ -614,6 +629,6 @@ evaluate_cell_type :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_struct_type, evaluate_cell_type);

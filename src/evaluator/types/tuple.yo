@@ -21,7 +21,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
 { type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 {
   TypeField,
   EvalTypeFieldResult,
@@ -45,9 +45,8 @@ evaluate_tuple_elements_type :: (
     args : &ArrayList(AstExpr),
     env_in : &Environment,
     ctx : &mut EvalContext,
-    for_type : &(str, static),
-    exn : Exception
-  ) -> EvalTupleElementsResult
+    for_type : &(str, static)
+  ) -> Result(EvalTupleElementsResult, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   field_labels := ArrayList(String).new();
@@ -56,7 +55,7 @@ evaluate_tuple_elements_type :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-    result := evaluate_type_field(&arg, i, &env, ctx, for_type, exn);
+    result := try(evaluate_type_field(&arg, i, &env, ctx, for_type));
     field := result.field.clone();
     // Check for duplicate labels (only when the field has an explicit label).
     if(field.label.len() > usize(0), {
@@ -76,12 +75,14 @@ evaluate_tuple_elements_type :: (
           match(arg_args.get_cloned(usize(0)), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&arg)),
           ast_expr_token(&arg)
         );
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &err_tok,
-                `Duplicate label "${field.label}" in tuple`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &err_tok,
+                  `Duplicate label "${field.label}" in tuple`
+                )
               )
             )
           )
@@ -90,7 +91,7 @@ evaluate_tuple_elements_type :: (
     });
     // A tuple element is stored by value (decision 49, E0619).
     if(!type_is_sized(&field.ty), {
-      exn.throw(dyn(Box.new(unsized_by_value_error(&field.ty, &String.from("a tuple element"), &Option(String).None, &ast_expr_token(&arg)))));
+      return(.Err(dyn(Box.new(unsized_by_value_error(&field.ty, &String.from("a tuple element"), &Option(String).None, &ast_expr_token(&arg))))));
     });
     field_labels.push(field.label.clone());
     field_types.push(Rc.clone(field.ty));
@@ -98,20 +99,21 @@ evaluate_tuple_elements_type :: (
     env_adopt(&env, &result.env);
     i = (i + usize(1));
   });
-  EvalTupleElementsResult(
-    field_labels : field_labels,
-    field_types : field_types,
-    fields : fields,
-    env : env
+  .Ok(
+    EvalTupleElementsResult(
+      field_labels : field_labels,
+      field_types : field_types,
+      fields : fields,
+      env : env
+    )
   )
 });
 evaluate_tuple_type :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
@@ -124,10 +126,10 @@ evaluate_tuple_type :: (
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
     callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // Evaluate each tuple element.
-  result := evaluate_tuple_elements_type(&args, &env, ctx, "tuple", exn);
+  result := try(evaluate_tuple_elements_type(&args, &env, ctx, "tuple"));
   env_adopt(&env, &result.env);
   // Reject default values: tuples may not have `field : T = default`.
   (j : usize) = usize(0);
@@ -147,12 +149,14 @@ evaluate_tuple_type :: (
     );
     if(field.default_value.is_some(), {
       arg := match(args.get_cloned(j), .Some(a) => a, .None => make_err_expr());
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg),
-              String.from("Tuple type cannot have default value.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg),
+                String.from("Tuple type cannot have default value.")
+              )
             )
           )
         )
@@ -169,6 +173,6 @@ evaluate_tuple_type :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   callee_expr := match(expr, Rc(.FnCall(_, f_box, _, _, _)) => Rc.clone(f_box.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(EvalTupleElementsResult, evaluate_tuple_elements_type, evaluate_tuple_type);

@@ -27,23 +27,24 @@ import("std/fmt");
 { t_comptime_list, t_i32 } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 evaluate_comptime_list_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_COMPTIME_LIST_TYPE, .Some(usize(1))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "ComptimeList" with 1 argument, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "ComptimeList" with 1 argument, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -60,18 +61,20 @@ evaluate_comptime_list_type :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Evaluate the element type expression
-  evaluated := evaluate_expression_raw(&elem_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&elem_expr, env, ctx));
   // Read the expr info for the evaluated element type
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     &info_opt,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&elem_expr),
-              `Failed to evaluate the element type expression:\n${ast_expr_to_string(&elem_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&elem_expr),
+                `Failed to evaluate the element type expression:\n${ast_expr_to_string(&elem_expr)}`
+              )
             )
           )
         )
@@ -86,12 +89,14 @@ evaluate_comptime_list_type :: (
   );
   // Validate it's a type value
   if(!is_type_value(&elem_info.value()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&elem_expr),
-            `Expected type for element type, got:\n${ast_expr_to_string(&elem_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&elem_expr),
+              `Expected type for element type, got:\n${ast_expr_to_string(&elem_expr)}`
+            )
           )
         )
       )
@@ -115,6 +120,6 @@ evaluate_comptime_list_type :: (
   out_info := new_expr_info(&next_env, &meta_type);
   out_info.set_value(.Some(clist_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_list_type);

@@ -10,7 +10,7 @@
 //! `format_yo_source` pipeline is stubbed (returns the input unchanged) and
 //! will be filled in by successive commits.
 { String } :: import("std/string");
-{ AnyError, Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
@@ -2341,13 +2341,12 @@ _format_yo_source_impl :: (
     elide_parens : bool
   ) -> Result(String, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   g_fmt_elided_tokens = usize(0);
   g_fmt_canonicalized_callee_parens = usize(0);
   cond(
     (input.len() == usize(0)) => .Ok(String.from("")),
     true => {
-      all_tokens := tokenize(input, module_path, exn);
+      all_tokens := try(tokenize(input, module_path));
       // Filter out whitespace tokens.
       significant_tokens := ArrayList(Token).new();
       {
@@ -3363,13 +3362,12 @@ _format_yo_source_impl :: (
 /// and the formatted text and compare the top-level expression trees
 /// (`exprs_are_equal` ignores ExprIds/positions; both parses run the same
 /// `if`→`cond` desugar, so that is compared like-for-like too). Any parse
-/// failure unwinds here as `false` — the caller reformats conservatively.
+/// failure returns `false` here — the caller reformats conservatively.
 _formatted_parses_identically :: (
   fn(original : &String, formatted : &String, module_path : &String) -> bool
 )({
-  gate_exn := Exception(throw : (_err -> unwind(false)));
-  before := parse(original.clone(), module_path.clone(), gate_exn);
-  after := parse(formatted.clone(), module_path.clone(), gate_exn);
+  before := match(parse(original.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(false));
+  after := match(parse(formatted.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(false));
   cond(
     (before.len() != after.len()) => false,
     true => {
@@ -3413,9 +3411,8 @@ _formatted_parses_identically :: (
 _fmt_parse_gate :: (
   fn(input : &String, formatted : &String, module_path : &String) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(formatted.* != input.*, {
-    parse(input.clone(), module_path.clone(), exn);
+    try(parse(input.clone(), module_path.clone()));
   });
   .Ok(())
 });

@@ -52,7 +52,7 @@ import("std/fmt");
 { attach_temp_variable_to_expr } :: import("../utils.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_CLOSURE_TRAIT_TOO_WEAK } :: import("../../diagnostics.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_function_call } :: import("../calls/function.yo");
 { try_to_call_function_with_arguments } :: import("../calls/helper.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -63,9 +63,8 @@ evaluate_recur :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // ------------------------------------------------------------------
   // Guard 1: must be inside a function body.
@@ -77,12 +76,14 @@ evaluate_recur :: (
     .Some(bc) => match(bc.kind, .FunctionBody => true, _ => false)
   );
   if(!is_function_body, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected a function type for recur, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected a function type for recur, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -102,12 +103,14 @@ evaluate_recur :: (
   // Guard 2: must be a recur(...) call.
   // ------------------------------------------------------------------
   if(!ast_expr_is_fn_call_of(expr, BF_RECUR, Option(usize).None), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected recur, got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected recur, got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -121,16 +124,18 @@ evaluate_recur :: (
   // or dropped: a second call of a closure that is called once.
   // ------------------------------------------------------------------
   if(ctx.captures_owned_by_body, {
-    exn.throw(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message_with_help(
-              ast_expr_token(expr),
-              String.from("`recur` cannot call an `FnOnce(...)` closure again: its call consumes the closure and the body owns its captures, so a second call would reuse captures the first one moved or dropped."),
-              Option(String).Some(String.from("type the closure `Fn(...)` or `FnMut(...)` if its body moves no capture out, or recurse through a named function (a module-level `fn`, or a method) that takes the captures as parameters"))
-            ),
-            E_CLOSURE_TRAIT_TOO_WEAK
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(expr),
+                String.from("`recur` cannot call an `FnOnce(...)` closure again: its call consumes the closure and the body owns its captures, so a second call would reuse captures the first one moved or dropped."),
+                Option(String).Some(String.from("type the closure `Fn(...)` or `FnMut(...)` if its body moves no capture out, or recurse through a named function (a module-level `fn`, or a method) that takes the captures as parameters"))
+              ),
+              E_CLOSURE_TRAIT_TOO_WEAK
+            )
           )
         )
       )
@@ -142,12 +147,14 @@ evaluate_recur :: (
   match(
     &func_body_ctx.func_type,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("recur: missing function type in context")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("recur: missing function type in context")
+              )
             )
           )
         )
@@ -187,21 +194,21 @@ evaluate_recur :: (
       Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
       _ => ArrayList(AstExpr).new()
     );
-    call_result := try_to_call_function_with_arguments(
-      &function_val_opt,
-      &is_evaluating_function_body_of_type,
-      expr,
-      &callee_expr,
-      &arg_exprs,
-      env,
-      ctx,
-      false,
-      // isMethodCall
-      true,
-      // skipSpecialization
-      true,
-      // skipCtfeExecution
-      exn
+    call_result := try(
+      try_to_call_function_with_arguments(
+        &function_val_opt,
+        &is_evaluating_function_body_of_type,
+        expr,
+        &callee_expr,
+        &arg_exprs,
+        env,
+        ctx,
+        false,
+        // isMethodCall
+        true,
+        // skipSpecialization
+        true
+      )
     );
     // NOTE: do NOT pop a frame off the caller env here: frames are pushed
     // only on the callee/specialized envs, never on the caller env, so
@@ -237,18 +244,21 @@ evaluate_recur :: (
     // Attach a temp variable for RC drop tracking.
     // Stub: no-op for now.
     attach_temp_variable_to_expr(expr, true, ctx);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------
   // Normal path: delegate to evaluate_function_call.
   // ------------------------------------------------------------------
-  evaluate_function_call(
-    expr,
-    env,
-    &is_evaluating_function_body_of_type,
-    &func_body_ctx.func_value,
-    ctx,
-    exn
+  .Ok(
+    try(
+      evaluate_function_call(
+        expr,
+        env,
+        &is_evaluating_function_body_of_type,
+        &func_body_ctx.func_value,
+        ctx
+      )
+    )
   )
 });
 export(evaluate_recur);

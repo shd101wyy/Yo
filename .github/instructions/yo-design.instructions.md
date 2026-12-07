@@ -442,7 +442,7 @@ When you add or change a fallible std API, pick one of these two; if neither fit
 | a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E)))` |
 | lookups where absence is not an error | **`Option(T)`** |
 
-The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. **No `exn` parameter and no `ctl` type in `std/` or new `src/` code.** `ctl` and `unwind` are being deleted (`plans/backlog/ERRORS_AS_VALUES.md`); `src/`'s own handler-style functions move to `Result` at E-4.
+The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. **No `exn` parameter and no `ctl` type in `std/` or new `src/` code.** `ctl` and `unwind` are being deleted (`plans/backlog/ERRORS_AS_VALUES.md`); `src/`'s own handler-style functions moved to `Result` in E-4a–d.
 
 `try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (`src/evaluator/builtins/try.yo`; E0934, E0935). In an `io.async` body, `try(io.await(f))`.
 
@@ -600,34 +600,62 @@ position); `Token.input` is byte-indexed. Slicing `input` with `character` corru
 multibyte character (`issues/fixed/yo-self-formatter-corrupts-files-with-non-ascii.md`, where `yo fmt`
 rewrote non-ASCII files at rc 0). Index with `Token.byte_offset` (`src/token.yo`).
 
-### A swallowing handler's `unwind` skips the restore after the guarded call
+### An early return skips the restore after the fallible call
 
-`unwind(...)` exits the function that installed the handler, so a save/restore around the guarded call
-in that same function never restores on the failure path:
+A failure leaves the function that met it: `try(e)` returns on a `.Err` (the evaluator's own error path
+since ERRORS_AS_VALUES E-4a–d: no `src/` function takes an `Exception` parameter any more), and a
+swallowing handler's `unwind(...)` exits the function that installed it. Either way a save/restore around
+the fallible call in that same function never restores on the failure path:
 
 ```yo ignore
 saved := ctx.flag;
 ctx.flag = true;
-r := evaluate_something(..., exn); // the handler unwinds from here
-ctx.flag = saved; // skipped when the handler unwinds
+r := try(evaluate_something(...)); // a failure returns from here
+ctx.flag = saved; // skipped on the failure path
 ```
 
-Install the handler in a helper and save/restore in its caller, which the `unwind` lands in. Adding a
-swallowing handler to existing code is therefore not behaviour-preserving: a flag that leaked harmlessly
-while the error aborted the compile now stays set for the rest of it (a leaked
+Set the flag in a helper and save/restore in its caller, which the early return lands in. Swallowing a
+failure is therefore not behaviour-preserving: a flag that leaked harmlessly while the error aborted the
+compile stays set for the rest of it when a caller above goes on (a leaked
 `is_analyzing_ctfe_capability` once hollowed `tests/fn.test.yo` while every single-file repro was clean).
 
-### Exception threading: always add `exn` to calls
+### Fallible compiler functions return a `Result`
 
-The evaluator threads `Exception` explicitly as the last parameter of every function that may error (Yo has no ambient `throw`). A new fallible helper takes `exn : Exception` last and passes it to every callee:
+Since ERRORS_AS_VALUES E-4a–d the compiler fails through values: a fallible function in `src/` returns
+`Result(T, AnyError)` and takes no `Exception` parameter (the table above: no `exn`, no `ctl`). A new
+fallible helper returns an `.Err`, and its callers pass a failure on with `try`
+(`src/evaluator/builtins/try.yo`; the failure path is an ordinary `return(...)`):
 
-```yo
+```yo ignore
 // Raise an error:
-exn.throw(dyn(Box.new(format_error_message(...))));
+return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&operand), `${sig}: failed to evaluate the place this lend borrows.`)))));
 
-// Call a fallible helper — exn goes last:
-evaluate_type_annotation(expr, env, ctx, exn);
+// Call a fallible helper: `try` returns its `.Err` from this function
+try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, ctx));
 ```
+
+### A `try` as the value of an arm drops a moved local twice (the v0.2.84 seed)
+
+Until the seed that builds the tree carries the fix of
+`issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md` (fixed in
+the tree for v0.2.85; the v0.2.84 seed still has the defect), `src/` must not write `try(…)` as the VALUE of a `cond`/`match` arm while a sibling arm moves a local of
+the enclosing function: the error path then drops that local twice (heap corruption; `parse_primary`
+SIGSEGVed on every parse error through a group). Clone instead of moving in the sibling arm, or bind the
+`try` by a statement (`v := try(…)`). A scan of the emitted `yo.c` finds it: a drop glue (`static inline
+void yo_id_N(T* __yo_v_self)`) called twice on one lvalue before one `return`.
+
+### A `unit` value as an enum constructor's argument is not generated (the v0.2.84 seed)
+
+Until the seed that builds the tree carries the fix of
+`issues/fixed/2026-12-07-a-unit-typed-enum-constructor-argument-is-not-generated.md`, `src/` must not
+write an expression of type `unit` as the argument of `.Ok(...)` or `.Some(...)`: a seed-built compiler
+never runs it, so `.Ok(try(check(...)))` and `.Ok(if(c, { ... }))` silently skip the check (E-4d lost 38
+checks that way, `issues/fixed/2026-12-07-after-e-4d-a-comptime-trial-no-longer-observes-an-error-raised-in-a-function-bodys-definition-time-evaluation.md`).
+Return the callee's `Result(unit, AnyError)` itself (`check(...)`), or run the code as a statement and
+answer `.Ok(())` after it (`{ if(c, { ... }); .Ok(()) }`). Scan: `python3 -I` over `src/` for an
+`.Ok(`/`Some(` whose argument is a call to a `-> unit` / `-> Result(unit, _)` function or an
+`if`/`cond`/`match`/block of type `unit`; the single-line `grep '\.Ok\(\s*if\('` misses the
+multi-line form.
 
 ### Function-type re-evaluation during impl specialization
 

@@ -58,31 +58,30 @@ pragma(Pragma.AllowUnsafe);
 { is_unit_type } :: import("../../types/guards.yo");
 { format_error_message, format_eval_failure, error_message_text } :: import("../../error.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // _trial_eval_test_body
 // ---------------------------------------------------------------------------
 /// Trial-evaluate a test body in a synthetic function-body context.
 ///
-/// Under explicit effects the test runner generates `main :: (fn(io : Io,
-/// exn : Exception) -> unit)({ …test body… })` and inlines test bodies into
-/// it; that is where the *authoritative* type check happens at build time.
+/// The test runner generates `main :: (fn(io : Io) -> unit)({ …test body… })`
+/// and inlines test bodies into it; that is where the *authoritative* type
+/// check happens at build time.
 /// This trial evaluation just surfaces obvious mistakes earlier — but it runs
 /// from a test-block context that takes a different generic-inference path
 /// than a real function body, and some valid patterns (e.g. a call to a
 /// locally-defined `cond`-with-`throw` function) fail in the trial even
 /// though they compile fine in the real `main` wrapper.
 ///
-/// A local exception handler swallows any error from the trial: it unwinds
-/// this helper, so trial-eval errors are non-fatal and test extraction
-/// proceeds. On success, attaches `original_body` to the
-/// body's `ExprInfo` when the body has unit type.
+/// The guarded evaluation swallows any error from the trial, so trial-eval
+/// errors are non-fatal and test extraction proceeds. On success, attaches
+/// `original_body` to the body's `ExprInfo` when the body has unit type.
 /// STRICT TEST BODIES (`yo check --test-bodies`,
 /// plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §1.3). Off by default: the
 /// swallow above exists because this trial takes a different
 /// generic-inference path than the real `main` wrapper, so it has known
-/// FALSE POSITIVES. On, the trial's error is re-raised through the caller's
-/// exception instead of being dropped.
+/// FALSE POSITIVES. On, the trial's error is this helper's `.Err` instead of
+/// being dropped.
 ///
 /// Why the mode is worth having: with the swallow, `yo check` on a `.test.yo`
 /// reports "evaluator OK" for a body containing an undefined name — measured
@@ -101,16 +100,14 @@ _trial_eval_test_body :: (
     body : &AstExpr,
     original_body : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    outer_exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
-  // Strict mode hands the trial the CALLER's exception, so a real error
-  // propagates; the default swallows it (a guarded evaluation). A `->`
-  // function cannot capture `outer_exn`, so the choice is made here rather
-  // than inside a forwarding handler.
+  // Strict mode returns the trial's `.Err`, so a real error propagates; the
+  // default swallows it (a guarded evaluation). The choice is made here, in
+  // the caller, not inside the guarded evaluation.
   evaluated := cond(
-    g_strict_test_bodies => evaluate_expression_raw(body, env, ctx, outer_exn),
+    g_strict_test_bodies => try(evaluate_expression_raw(body, env, ctx)),
     true => {
       mut(out) := ArrayList(AstExpr).new();
       _trial_err := evaluate_expression_guarded(body, env, ctx, &mut out);
@@ -131,7 +128,7 @@ _trial_eval_test_body :: (
         out.get_cloned(usize(0)),
         .Some(ev) => ev,
         .None => {
-          return(());
+          return(.Ok(()));
         }
       )
     }
@@ -147,7 +144,7 @@ _trial_eval_test_body :: (
     },
     .None => ()
   );
-  ()
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // evaluate_test
@@ -162,19 +159,20 @@ evaluate_test :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   // Validate shape: must be "test" call.
   if(!ast_expr_is_fn_call_of(expr, BK_TEST, .None), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected test, got ${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected test, got ${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
@@ -187,12 +185,14 @@ evaluate_test :: (
     Rc(.Atom(_, _)) => usize(0)
   );
   if(arg_count != usize(2), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `test expects 2 arguments (name, body), got ${arg_count}. Io is implicitly available via "io" — no using clause needed.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `test expects 2 arguments (name, body), got ${arg_count}. Io is implicitly available via "io" — no using clause needed.`
+            )
           )
         )
       )
@@ -209,15 +209,17 @@ evaluate_test :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Evaluate test name to ensure it's a comptime_str.
-  evaluated_test_name_expr := evaluate_expression_raw(&test_name_expr, &env, ctx, exn);
+  evaluated_test_name_expr := try(evaluate_expression_raw(&test_name_expr, &env, ctx));
   name_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_test_name_expr));
   if(!name_info_opt.is_some(), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_eval_failure(
-            ast_expr_token(&test_name_expr),
-            `Failed to evaluate test name: ${ast_expr_to_string(&test_name_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_eval_failure(
+              ast_expr_token(&test_name_expr),
+              `Failed to evaluate test name: ${ast_expr_to_string(&test_name_expr)}`
+            )
           )
         )
       )
@@ -233,12 +235,14 @@ evaluate_test :: (
     .None => false
   );
   if(!name_is_str_lit, {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&test_name_expr),
-            `Expected string for test name, got ${ast_expr_to_string(&test_name_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&test_name_expr),
+              `Expected string for test name, got ${ast_expr_to_string(&test_name_expr)}`
+            )
           )
         )
       )
@@ -249,12 +253,14 @@ evaluate_test :: (
   io_vars := get_variables_from_env(&env, String.from("Io"));
   n_io := io_vars.len();
   if(n_io == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Io module not found in environment. Is the prelude loaded?")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Io module not found in environment. Is the prelude loaded?")
+            )
           )
         )
       )
@@ -264,18 +270,18 @@ evaluate_test :: (
     io_vars.get_cloned(n_io - usize(1)),
     .Some(v) => v,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Io module not found in environment.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("Io module not found in environment.")
+              )
             )
           )
         )
-      );
-      // unreachable
-      return(make_err_expr());
+      )
     }
   );
   // Extract the actual module type from Io's TypeVal.
@@ -287,7 +293,7 @@ evaluate_test :: (
     .None => variable_value_type(&io_module_var)
   );
   // Save frame count to restore after the (best-effort) trial evaluation,
-  // which may push frames and then unwind on a swallowed error.
+  // which may push frames and then return early on a swallowed error.
   saved_frames_len := env.frames_len();
   // Push a new frame for the test body (isolates io variable from outer scope).
   _frame_idx := env.push_frame(false);
@@ -337,7 +343,7 @@ evaluate_test :: (
   // helper). This surfaces obvious mistakes early; the authoritative check
   // is the test runner's compile step.
   trial_name := ast_expr_to_string(&evaluated_test_name_expr);
-  _trial_eval_test_body(expr, &trial_name, &test_body_expr, &original_test_body_expr, &env, ctx, exn);
+  try(_trial_eval_test_body(expr, &trial_name, &test_body_expr, &original_test_body_expr, &env, ctx));
   // Restore context.
   ctx.is_executing = old_is_executing;
   ctx.is_validating_function_definition = old_is_validating;
@@ -352,7 +358,7 @@ evaluate_test :: (
   result_info := new_expr_info(&env, t_unit());
   result_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &result_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_test);
 export(set_strict_test_bodies, strict_test_bodies);

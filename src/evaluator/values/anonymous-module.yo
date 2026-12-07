@@ -6,7 +6,8 @@
 //! are paired with a separate StructVal. See
 //! plans/archive/MODULE_AS_STRUCT_ALIGNMENT.md.
 //!
-//! `allow_partial_module` is supported via the inner exception handler.
+//! `allow_partial_module` is a parameter of the walk (see the note in
+//! `_run_module_walk`: it is not implemented there).
 pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
@@ -88,7 +89,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
 { E_MODULE_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
 { is_overload_set_capable_file } :: import("../memory-safety.yo");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { panic, assert } :: import("std/assert");
 /// Result type for `evaluate_anonymous_module_begin_exprs`.
 AnonModuleResult :: struct(
@@ -145,10 +146,9 @@ _is_excluded_label :: (fn(excluded : &ArrayList(String), label : &String) -> boo
 // def-time-trial flag, the active where-constraint ids, the P0 module-walk
 // cell — is saved, reset to module-level values, and restored.
 //
-// Failures unwind out of `_force_eval` (a capture-free handler cannot close
-// over the caller's `exn`) and are reported as the rendered message with a
+// Failures of `_force_eval` are reported as the rendered message with a
 // note naming the definition and why it ran early; the miss site that asked
-// for the force throws it through the real `exn`.
+// for the force returns it as its `.Err`.
 // ---------------------------------------------------------------------------
 (mut(g_force_failure) : Option(String)) = Option(String).None;
 _flag_force_failure :: (fn(msg : &String) -> unit)({
@@ -161,25 +161,24 @@ _take_force_failure :: (fn() -> Option(String))({
   r
 });
 _force_eval :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> unit)({
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        // Keep the STRUCTURED diagnostics, not only the rendered text.
-        // A forced definition's failure is stored as a String and re-thrown
-        // as a plain error, so every evaluator diagnostic that surfaces
-        // through the lazy-binding path loses its code, span and repair —
-        // measured 2026-09-17: a parse error reached the typed stash with 1
-        // diagnostic while `Variable "countr" not found.` reached it with 0,
-        // which is why `yo fix` could not apply a rename it had already
-        // computed. Stashing here, where the YoError still exists, restores
-        // the typed channel for `yo fix`, `--error-format json` and the LSP.
-        stash_error_diagnostics(&_err);
-        _flag_force_failure(render_any_error(&_err));
-        unwind(());
-      }
-    )
+  match(
+    evaluate_expression_raw(expr, env, ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      // Keep the STRUCTURED diagnostics, not only the rendered text.
+      // A forced definition's failure is stored as a String and re-thrown
+      // as a plain error, so every evaluator diagnostic that surfaces
+      // through the lazy-binding path loses its code, span and repair —
+      // measured 2026-09-17: a parse error reached the typed stash with 1
+      // diagnostic while `Variable "countr" not found.` reached it with 0,
+      // which is why `yo fix` could not apply a rename it had already
+      // computed. Stashing here, where the YoError still exists, restores
+      // the typed channel for `yo fix`, `--error-format json` and the LSP.
+      stash_error_diagnostics(&_err);
+      _flag_force_failure(render_any_error(&_err));
+      return(());
+    }
   );
-  evaluate_expression_raw(expr, env, ctx, inner_exn);
   ()
 });
 _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String))({
@@ -248,9 +247,8 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
     ctx : &mut EvalContext,
     allow_partial_module : bool,
     keep_frame_at_end : bool,
-    defer_definitions : bool,
-    exn : Exception
-  ) -> AnonModuleResult
+    defer_definitions : bool
+  ) -> Result(AnonModuleResult, AnyError)
 )({
   // Mutable local copy of the incoming env.
   (env : Environment) = Rc.clone(init_env);
@@ -314,21 +312,21 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
             def.*.*.state(),
             .Done => true,
             .Failed => {
-              exn.throw(dyn(Box.new(match(&def.*.*.failure(), .Some(m) => m.clone(), .None => String.from("definition failed")))));
-              true
+              return(.Err(dyn(Box.new(match(&def.*.*.failure(), .Some(m) => m.clone(), .None => String.from("definition failed"))))))
             },
             .Forcing => {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&expr),
-                      `internal error: definition "${def.*.*.name}" reached by the module walk while it is being forced`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&expr),
+                        `internal error: definition "${def.*.*.name}" reached by the module walk while it is being forced`
+                      )
                     )
                   )
                 )
-              );
-              true
+              )
             },
             .Unforced => {
               push_forcing_def(&def.*);
@@ -340,7 +338,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
         // NOTE: allow_partial_module = true (VSCode LSP) is not implemented here
         // because closures in given() handlers cannot capture outer variables yet
         // (codegen bug: issues/fixed/closure-capture-mutable.md). For tests, allow_partial_module
-        // is always false, so we propagate errors to the outer exn directly.
+        // is always false, so we return errors to the caller directly.
         // Export expression: export(Name1, Name2, ...)
         if(
           skip_statement,
@@ -368,16 +366,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       exclude_expr_opt := spread_args.get_cloned(usize(1));
                       // Evaluate the extended module expression
                       saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-                      eval_ext := evaluate_expression_raw(&ext_mod_expr, &env, ctx, exn);
+                      eval_ext := try(evaluate_expression_raw(&ext_mod_expr, &env, ctx));
                       ctx.expected_type = saved_expected.clone();
                       ext_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_ext));
                       if(ext_info_opt.is_none(), {
-                        exn.throw(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&ext_mod_expr),
-                                String.from("Failed to evaluate the extended struct expression")
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&ext_mod_expr),
+                                  String.from("Failed to evaluate the extended struct expression")
+                                )
                               )
                             )
                           )
@@ -387,12 +387,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       env_adopt(&env, &ext_info.env());
                       ext_mod_type := Rc.clone(ext_info.ty());
                       if(!is_module_type(&ext_mod_type), {
-                        exn.throw(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&ext_mod_expr),
-                                `Expected struct type for export, got:\n${type_to_string(&ext_mod_type)}`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&ext_mod_expr),
+                                  `Expected struct type for export, got:\n${type_to_string(&ext_mod_type)}`
+                                )
                               )
                             )
                           )
@@ -439,15 +441,17 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                                 &ext_mod_type,
                                 Rc(.Struct({ field_labels : efls })) => {
                                   if(_find_field_label_index(&efls.*.*.items, lbl.clone()).is_none(), {
-                                    exn.throw(
-                                      dyn(
-                                        Box.new(
-                                          with_code(
-                                            format_error_message(
-                                              ast_expr_token(&exclude_expr),
-                                              `Label "${lbl}" is not found in the extended module type.`
-                                            ),
-                                            E_MODULE_FIELD_NOT_FOUND
+                                    return(
+                                      .Err(
+                                        dyn(
+                                          Box.new(
+                                            with_code(
+                                              format_error_message(
+                                                ast_expr_token(&exclude_expr),
+                                                `Label "${lbl}" is not found in the extended module type.`
+                                              ),
+                                              E_MODULE_FIELD_NOT_FOUND
+                                            )
                                           )
                                         )
                                       )
@@ -474,12 +478,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                                   },
                                   .Some(member_expr) => {
                                     if(!ast_expr_is_atom(&member_expr), {
-                                      exn.throw(
-                                        dyn(
-                                          Box.new(
-                                            format_error_message(
-                                              ast_expr_token(&member_expr),
-                                              `Expected identifier for excluded label, got:\n${ast_expr_to_string(&member_expr)}`
+                                      return(
+                                        .Err(
+                                          dyn(
+                                            Box.new(
+                                              format_error_message(
+                                                ast_expr_token(&member_expr),
+                                                `Expected identifier for excluded label, got:\n${ast_expr_to_string(&member_expr)}`
+                                              )
                                             )
                                           )
                                         )
@@ -490,15 +496,17 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                                       &ext_mod_type,
                                       Rc(.Struct({ field_labels : efls })) => {
                                         if(_find_field_label_index(&efls.*.*.items, lbl.clone()).is_none(), {
-                                          exn.throw(
-                                            dyn(
-                                              Box.new(
-                                                with_code(
-                                                  format_error_message(
-                                                    ast_expr_token(&member_expr),
-                                                    `Label "${lbl}" is not found in the extended module type.`
-                                                  ),
-                                                  E_MODULE_FIELD_NOT_FOUND
+                                          return(
+                                            .Err(
+                                              dyn(
+                                                Box.new(
+                                                  with_code(
+                                                    format_error_message(
+                                                      ast_expr_token(&member_expr),
+                                                      `Label "${lbl}" is not found in the extended module type.`
+                                                    ),
+                                                    E_MODULE_FIELD_NOT_FOUND
+                                                  )
                                                 )
                                               )
                                             )
@@ -514,12 +522,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               });
                             },
                             true => {
-                              exn.throw(
-                                dyn(
-                                  Box.new(
-                                    format_error_message(
-                                      ast_expr_token(&exclude_expr),
-                                      `Expected identifier or tuple for excluded labels, got:\n${ast_expr_to_string(&exclude_expr)}`
+                              return(
+                                .Err(
+                                  dyn(
+                                    Box.new(
+                                      format_error_message(
+                                        ast_expr_token(&exclude_expr),
+                                        `Expected identifier or tuple for excluded labels, got:\n${ast_expr_to_string(&exclude_expr)}`
+                                      )
                                     )
                                   )
                                 )
@@ -552,12 +562,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               );
                               // Check for duplicate label
                               if(_find_field_label_index(&field_labels, ext_label.clone()).is_some(), {
-                                exn.throw(
-                                  dyn(
-                                    Box.new(
-                                      format_error_message(
-                                        ast_expr_token(&export_expr),
-                                        `Element "${ext_label}" is already exported in the module.`
+                                return(
+                                  .Err(
+                                    dyn(
+                                      Box.new(
+                                        format_error_message(
+                                          ast_expr_token(&export_expr),
+                                          `Element "${ext_label}" is already exported in the module.`
+                                        )
                                       )
                                     )
                                   )
@@ -595,12 +607,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       cond(
                         ast_expr_is_atom(&export_expr) => {
                           if(!is_valid_variable_name(&export_expr), {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&export_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&export_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&export_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&export_expr)}`
+                                    )
                                   )
                                 )
                               )
@@ -618,24 +632,28 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                           label_expr := match(colon_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
                           name_expr := match(colon_args.get_cloned(usize(1)), .Some(e) => e, .None => make_err_expr());
                           if(!ast_expr_is_atom(&label_expr), {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&label_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&label_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                                    )
                                   )
                                 )
                               )
                             );
                           });
                           if(!is_valid_variable_name(&label_expr), {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&label_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&label_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                                    )
                                   )
                                 )
                               )
@@ -643,24 +661,28 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                           });
                           variable_name = ast_expr_token(&label_expr).*.value.*.clone();
                           if(!ast_expr_is_atom(&name_expr), {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&name_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&name_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                                    )
                                   )
                                 )
                               )
                             );
                           });
                           if(!is_valid_variable_name(&name_expr), {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&name_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&name_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                                    )
                                   )
                                 )
                               )
@@ -682,15 +704,17 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                             forced_var = Option(Variable).Some(fv);
                           },
                           .Error({ msg : fmsg }) => {
-                            exn.throw(dyn(Box.new(fmsg)));
+                            return(.Err(dyn(Box.new(fmsg))));
                           },
                           .NotPending => {
-                            exn.throw(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&export_expr),
-                                    `Variable "${given_var_name}" is not defined in the module.`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&export_expr),
+                                      `Variable "${given_var_name}" is not defined in the module.`
+                                    )
                                   )
                                 )
                               )
@@ -707,11 +731,13 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                           .None => {
                             __yo_panic("unreachable: vars.len() was checked above");
                             return(
-                              AnonModuleResult(
-                                module_value : Rc.new(EvalValueNode.UnitVal),
-                                module_type : Rc.new(TypeValueNode.Unit),
-                                env : env,
-                                partial_module_error : Option(String).None
+                              .Ok(
+                                AnonModuleResult(
+                                  module_value : Rc.new(EvalValueNode.UnitVal),
+                                  module_type : Rc.new(TypeValueNode.Unit),
+                                  env : env,
+                                  partial_module_error : Option(String).None
+                                )
                               )
                             )
                           }
@@ -719,12 +745,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       );
                       // Check for duplicate export
                       if(_find_field_label_index(&field_labels, variable_name.clone()).is_some(), {
-                        exn.throw(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&export_expr),
-                                `Variable "${variable_name}" is already exported in the module.`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&export_expr),
+                                  `Variable "${variable_name}" is already exported in the module.`
+                                )
                               )
                             )
                           )
@@ -732,12 +760,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       });
                       // Only compile-time variables can be exported
                       if(!the_var.*.is_compile_time_only(), {
-                        exn.throw(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&export_expr),
-                                `Variable "${given_var_name}" is not a compile-time variable and cannot be exported.`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&export_expr),
+                                  `Variable "${given_var_name}" is not a compile-time variable and cannot be exported.`
+                                )
                               )
                             )
                           )
@@ -763,12 +793,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               Option(String).Some(ast_expr_token(&export_expr).*.module_path.*.clone()),
                               ctx.std_path.clone()
                             ), {
-                              exn.throw(
-                                dyn(
-                                  Box.new(
-                                    format_error_message(
-                                      ast_expr_token(&export_expr),
-                                      `Function overloading is not supported: "Call" here is a tuple of ${cand_fns.len()} candidates. Bind exactly one function to "Call" (the runtime/comptime operator pairs in std/prelude.yo are the only sanctioned overload sets).`
+                              return(
+                                .Err(
+                                  dyn(
+                                    Box.new(
+                                      format_error_message(
+                                        ast_expr_token(&export_expr),
+                                        `Function overloading is not supported: "Call" here is a tuple of ${cand_fns.len()} candidates. Bind exactly one function to "Call" (the runtime/comptime operator pairs in std/prelude.yo are the only sanctioned overload sets).`
+                                      )
                                     )
                                   )
                                 )
@@ -794,7 +826,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
           }, {
             // Non-export expression: evaluate normally
             saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-            evaluated := evaluate_expression_raw(&expr, &env, ctx, exn);
+            evaluated := try(evaluate_expression_raw(&expr, &env, ctx));
             ctx.expected_type = saved_expected.clone();
             info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
             match(
@@ -833,7 +865,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     lhs_info_opt,
                     .Some(li) => if(li.value().is_none(), {
                       record_module_level_init_expr(&evaluated);
-                      _attach_module_init_temp_drops(&evaluated, &env, ctx, exn);
+                      try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       g_module_level_static_names.with_mut(s => s.insert(ast_expr_text(&init_lhs).*.clone()));
                     }),
                     .None => ()
@@ -850,7 +882,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     binding_lhs := match(binding_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
                     if(ast_expr_is_atom(&binding_lhs), {
                       record_module_level_init_expr(&evaluated);
-                      _attach_module_init_temp_drops(&evaluated, &env, ctx, exn);
+                      try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       g_module_level_static_names.with_mut(s => s.insert(ast_expr_text(&binding_lhs).*.clone()));
                     });
                   }, {
@@ -858,7 +890,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     if(ast_expr_is_atom(&assign_lhs), {
                       if(g_module_level_static_names.with(s => s.contains(ast_expr_token(&assign_lhs).*.value.*)), {
                         record_module_level_init_expr(&evaluated);
-                        _attach_module_init_temp_drops(&evaluated, &env, ctx, exn);
+                        try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       });
                     });
                   });
@@ -902,7 +934,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
     .None => ()
   );
   // Pop the env frame (only if no partial error)
-  // NOTE: pop_exn handler omitted — see allow_partial_module note above.
+  // NOTE: no partial-error path here — see the allow_partial_module note above.
   // When `keep_frame_at_end` is true the caller intends to keep the
   // module-body bindings live in `env` (e.g. multi-file `check` that
   // caches the prelude env across files); skip the pop.
@@ -935,21 +967,23 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
     )
   );
   module_val := Rc.new(EvalValueNode.StructVal(sns_id.clone(), shared_list(module_names), value_cell_new(module_vals)));
-  AnonModuleResult(
-    module_value : module_val,
-    module_type : module_type,
-    env : env,
-    partial_module_error : partial_error
+  .Ok(
+    AnonModuleResult(
+      module_value : module_val,
+      module_type : module_type,
+      env : env,
+      partial_module_error : partial_error
+    )
   )
 });
-// The walker's own error edge. An evaluator error unwinding through the walk
+// The walker's own error edge. An evaluator error returning through the walk
 // would leave its ModuleWalk (and any in-flight forcing entry) on the
 // process-wide stacks — harmless for a one-shot compile, WRONG for the LSP,
 // whose next check of the same file would then see a stale entry claim its
-// names. The inner walker runs under a capture-free handler that stashes the
-// error OBJECT (not its text — the typed diagnostics channel must survive) and
-// unwinds; the public entry then truncates the stacks to their entry depths
-// and re-throws the same object through the caller's `exn`.
+// names. The inner walker stashes the error OBJECT (not its text — the typed
+// diagnostics channel must survive) in a cell and returns; the public entry
+// then truncates the stacks to their entry depths and returns the same object
+// as the caller's `.Err`.
 /// A module-level init statement's temps (e.g. a String literal materialized
 /// to lend `&s` to a call in the initializer) have no begin epilogue: the walk
 /// pops its frame without `_schedule_scope_end_drops`, and codegen re-emits
@@ -973,7 +1007,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
 /// it (each rides its own statement's init expr — a shared snapshot can carry
 /// both), and a compile-time-only temp that never gains a C declaration is
 /// skipped by codegen's undeclared-temp gate.
-_attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+_attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   stmt_tok := ast_expr_token(stmt);
   rhs_node := match(
     stmt,
@@ -1031,7 +1065,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
       di = (di - usize(1));
       match(
         stmt_temps.get_cloned(di),
-        .Some(v) => drops.push(evaluate_expression_raw(synthesized_drop_expr(&v.*.name, exn), env, ctx, exn)),
+        .Some(v) => drops.push(try(evaluate_expression_raw(try(synthesized_drop_expr(&v.*.name)), env, ctx))),
         .None => ()
       );
     });
@@ -1054,6 +1088,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
       .None => ()
     );
   });
+  .Ok(())
 });
 /// A `RefCell` rather than a `mut` global: a `mut` global holding a `Dyn` can
 /// be neither lent nor copied (decisions 7 and 18).
@@ -1073,29 +1108,27 @@ _run_module_walk :: (
     defer_definitions : bool
   ) -> AnonModuleResult
 )({
-  inner_exn := Exception(
-    throw : (
-      err -> {
-        _flag_walk_abort(err);
-        unwind(
-          AnonModuleResult(
-            module_value : Rc.new(EvalValueNode.UnitVal),
-            module_type : Rc.new(TypeValueNode.Unit),
-            env : new_environment(Rc.new(String.new())),
-            partial_module_error : Option(String).None
-          )
-        );
-      }
-    )
-  );
-  _evaluate_anonymous_module_begin_exprs_inner(
-    begin_exprs,
-    init_env,
-    ctx,
-    allow_partial_module,
-    keep_frame_at_end,
-    defer_definitions,
-    inner_exn
+  match(
+    _evaluate_anonymous_module_begin_exprs_inner(
+      begin_exprs,
+      init_env,
+      ctx,
+      allow_partial_module,
+      keep_frame_at_end,
+      defer_definitions
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      _flag_walk_abort(err);
+      return(
+        AnonModuleResult(
+          module_value : Rc.new(EvalValueNode.UnitVal),
+          module_type : Rc.new(TypeValueNode.Unit),
+          env : new_environment(Rc.new(String.new())),
+          partial_module_error : Option(String).None
+        )
+      );
+    }
   )
 });
 /// Evaluate a list of module-body expressions (the body of a `module { ... }` block)
@@ -1112,9 +1145,8 @@ evaluate_anonymous_module_begin_exprs :: (
     ctx : &mut EvalContext,
     allow_partial_module : bool,
     keep_frame_at_end : bool,
-    defer_definitions : bool,
-    exn : Exception
-  ) -> AnonModuleResult
+    defer_definitions : bool
+  ) -> Result(AnonModuleResult, AnyError)
 )({
   depths := forcing_depths();
   // An impl abandoned in its field loop leaves its working-trait bindings
@@ -1139,11 +1171,11 @@ evaluate_anonymous_module_begin_exprs :: (
       ctx.current_impl_trait_field_labels = wt_labels;
       ctx.current_impl_trait_field_types = wt_types;
       restore_module_walk(&prev_mod_exprs, prev_mod_idx);
-      exn.throw(err);
+      return(.Err(err));
     },
     .None => ()
   );
-  result
+  .Ok(result)
 });
 export(AnonModuleResult);
 export(evaluate_anonymous_module_begin_exprs, register_pending_definition_forcer);

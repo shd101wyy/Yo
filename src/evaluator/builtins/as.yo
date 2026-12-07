@@ -22,7 +22,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// Type-cast builtin `as(value, TargetType)`.
 /// Takes two arguments: value and target type.
 /// Returns the value cast to the target type if compatible.
@@ -32,26 +32,26 @@ evaluate_as :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     _ => {
-      exn.throw(dyn(Box.new(format_error_message(&tok, String.from("as: expected FnCall")))));
-      return(Rc.clone(expr.*));
+      return(.Err(dyn(Box.new(format_error_message(&tok, String.from("as: expected FnCall"))))))
     }
   );
   if(args.len() != usize(2), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `"as" function expects exactly 2 arguments, got ${args.len()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `"as" function expects exactly 2 arguments, got ${args.len()}`
+            )
           )
         )
       )
@@ -61,66 +61,70 @@ evaluate_as :: (
     args.get_cloned(usize(0)),
     .Some(a) => a,
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   type_arg_expr := match(
     args.get_cloned(usize(1)),
     .Some(a) => a,
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate the value argument.
-  eval_val_expr := evaluate_expression_raw(&val_arg_expr, env, ctx, exn);
+  eval_val_expr := try(evaluate_expression_raw(&val_arg_expr, env, ctx));
   val_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_val_expr));
   val_info := match(
     val_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&val_arg_expr),
-              `Failed to evaluate value argument for "as"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&val_arg_expr),
+                `Failed to evaluate value argument for "as"`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     }
   );
   // Evaluate the type argument using the updated env from the value evaluation.
   // Private copy of the recorded scope (shared between ExprInfos; see env.yo
   // `expr_info_env_snapshot`).
-  eval_type_expr := evaluate_expression_raw(&type_arg_expr, expr_info_adopt_env(&val_info), ctx, exn);
+  eval_type_expr := try(evaluate_expression_raw(&type_arg_expr, expr_info_adopt_env(&val_info), ctx));
   type_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_type_expr));
   type_info := match(
     type_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&type_arg_expr),
-              `Failed to evaluate type argument for "as"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&type_arg_expr),
+                `Failed to evaluate type argument for "as"`
+              )
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      )
     }
   );
   // Check that the second argument is a type.
   if(!is_type_value(&type_info.value()), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&type_arg_expr),
-            `Second argument to "as" must be a type`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&type_arg_expr),
+              `Second argument to "as" must be a type`
+            )
           )
         )
       )
@@ -137,12 +141,14 @@ evaluate_as :: (
   updated_env := expr_info_adopt_env(&type_info);
   // Check if types are compatible for casting.
   if(!are_types_compatible(&source_type, &target_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Cannot cast from type "${type_to_string(&source_type)}" to type "${type_to_string(&target_type)}" - types are not compatible`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Cannot cast from type "${type_to_string(&source_type)}" to type "${type_to_string(&target_type)}" - types are not compatible`
+            )
           )
         )
       )
@@ -153,6 +159,6 @@ evaluate_as :: (
   out.set_value(val_info.value());
   out.set_path_collection(val_info.path_collection());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_as);

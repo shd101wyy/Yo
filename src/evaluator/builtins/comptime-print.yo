@@ -26,26 +26,27 @@
 { t_unit } :: import("../../types/creators.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 evaluate_comptime_print :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Validate: at least 1 argument
   match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(args.len() == usize(0), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `Expected at least 1 argument for "comptime_print", got 0`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Expected at least 1 argument for "comptime_print", got 0`
+                )
               )
             )
           )
@@ -53,12 +54,14 @@ evaluate_comptime_print :: (
       });
     },
     Rc(.Atom(_, _)) => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("comptime_print: expected FnCall")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("comptime_print: expected FnCall")
+              )
             )
           )
         )
@@ -80,26 +83,27 @@ evaluate_comptime_print :: (
       .Some(a) => a,
       .None => {
         i = args.len();
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    evaluated := evaluate_expression_raw(&arg_expr, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&arg_expr, &cur_env, ctx));
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
     info := match(
       info_opt,
       .Some(inf) => Rc.clone(inf),
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_eval_failure(
-                ast_expr_token(&arg_expr),
-                `Failed to evaluate argument for "comptime_print": ${ast_expr_to_string(&arg_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_eval_failure(
+                  ast_expr_token(&arg_expr),
+                  `Failed to evaluate argument for "comptime_print": ${ast_expr_to_string(&arg_expr)}`
+                )
               )
             )
           )
-        );
-        new_expr_info(&cur_env, t_unit())
+        )
       }
     );
     cur_env = expr_info_adopt_env(&info);
@@ -138,6 +142,6 @@ evaluate_comptime_print :: (
   info := new_expr_info(&cur_env, t_unit());
   info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_print);

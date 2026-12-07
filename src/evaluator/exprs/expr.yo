@@ -4,7 +4,7 @@
 //! (dispatch.yo) and individual handlers that call back into it.
 import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { AstExpr, ExprId } :: import("../../expr.yo");
 { ExprInfoTable } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
@@ -26,21 +26,20 @@ EvaluateExprFn :: (
     ctx : &mut EvalContext
   ) -> AstExpr
 );
-/// Function type for the raw expression evaluator (with custom exception handler).
+/// Function type for the raw expression evaluator: its error is returned.
 /// Used by builtins like `comptime_expect_error` that need to catch evaluation errors.
 EvaluateExprRawFn :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 );
 /// Module-level function pointer — set once during evaluator initialization.
 (mut(g_evaluate_expression) : Option(EvaluateExprFn)) = Option(EvaluateExprFn).None;
 /// Module-level raw function pointer — stores `_evaluate_expression` directly.
-/// Unlike `g_evaluate_expression`, this bypasses the panic wrapper so callers
-/// can supply their own exception handler via `exn : Exception`.
+/// Unlike `g_evaluate_expression`, this bypasses the panic wrapper: the
+/// evaluation error is the `Result`'s `Err`.
 (mut(g_evaluate_expression_raw) : Option(EvaluateExprRawFn)) = Option(EvaluateExprRawFn).None;
 /// Set the global evaluate_expression function pointer.
 /// Called once during evaluator initialization before any evaluation begins.
@@ -70,13 +69,13 @@ evaluate_expression :: (
   )
 );
 /// The error the most recent `evaluate_expression_guarded` caught (its
-/// handler is capture-free, so a module-level channel).
+/// inner fn returns only the value, so a module-level channel).
 (g_guarded_eval_err : RefCell(ArrayList(AnyError))) = RefCell(ArrayList(AnyError)).new(ArrayList(AnyError).new());
 /// Evaluate `expr` so that its error reaches the caller instead of being
 /// swallowed (unlike the 3-argument `evaluate_expression`), but RETURNED
 /// rather than thrown: a caller that set ctx state for the evaluation
 /// (`expected_type`, `self_type`, …) restores it first and then re-raises
-/// with its own `exn`. On success the result is pushed to `out` and `.None`
+/// as its own `.Err`. On success the result is pushed to `out` and `.None`
 /// is returned (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 6, census site #16).
 evaluate_expression_guarded :: (
   fn(
@@ -104,31 +103,32 @@ _evaluate_expression_guarded_inner :: (
     out : &mut ArrayList(AstExpr)
   ) -> unit
 )({
-  guard_exn := Exception(
-    throw : (
-      guard_err -> {
+  out.push(
+    match(
+      evaluate_expression_raw(expr, env, ctx),
+      .Ok(v) => v,
+      .Err(guard_err) => {
         g_guarded_eval_err.with_mut({ guard_err }(xs) => xs.push(guard_err));
-        unwind(())
+        return(())
       }
     )
   );
-  out.push(evaluate_expression_raw(expr, env, ctx, guard_exn));
 });
-/// Dispatch an expression through the raw evaluator with a custom exception handler.
-/// Use this when you need to catch compilation errors from evaluation (e.g., `comptime_expect_error`).
+/// Dispatch an expression through the raw evaluator: its error is the
+/// `Result`'s `Err`. Use this when you need to catch compilation errors from
+/// evaluation (e.g., `comptime_expect_error`).
 /// Panics if the evaluator has not been initialized.
 evaluate_expression_raw :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )(
   match(
     g_evaluate_expression_raw,
     .None => __yo_panic("evaluate_expression_raw called before set_evaluate_expression_raw_fn"),
-    .Some(f) => f(expr, env, ctx, exn)
+    .Some(f) => f(expr, env, ctx)
   )
 );
 export(EvaluateExprFn, EvaluateExprRawFn);

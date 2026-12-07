@@ -53,22 +53,23 @@ pragma(Pragma.AllowUnsafe);
 { E_UNSIZING_A_VALUE } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { deref_exempt_mark, deref_exempt_clear, lend_place_reference_type, variable_is_reference_binding, reference_binding_read_type, projection_call_mode_of } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 evaluate_size_of :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_size_of_call(expr, .Some(usize(1))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "size_of" with 1 argument`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "size_of" with 1 argument`
+            )
           )
         )
       )
@@ -80,30 +81,31 @@ evaluate_size_of :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     Rc(.Atom(_, _)) => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  evaluated := evaluate_expression_raw(&type_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&type_expr, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   info := match(
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&type_expr),
-              String.from("Failed to evaluate expression.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&type_expr),
+                String.from("Failed to evaluate expression.")
+              )
             )
           )
         )
-      );
-      new_expr_info(env, t_usize())
+      )
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&info);
@@ -117,7 +119,7 @@ evaluate_size_of :: (
   // An unsized type has no size of its own (decision 49, E0619);
   // `size_of_val(r)` measures a value through a reference.
   if(!type_is_sized(&type_to_check), {
-    exn.throw(dyn(Box.new(unsized_by_value_error(&type_to_check, &String.from("`size_of`"), &Option(String).None, &ast_expr_token(&type_expr)))));
+    return(.Err(dyn(Box.new(unsized_by_value_error(&type_to_check, &String.from("`size_of`"), &Option(String).None, &ast_expr_token(&type_expr))))));
   });
   // Convert size in bits to bytes (divide by 8). Unknown size → no value.
   size_bits_opt := get_size_of_type(&type_to_check);
@@ -138,17 +140,17 @@ evaluate_size_of :: (
     }
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// The arguments of a builtin call, evaluated in order, each with its info,
 /// and the call rebuilt over the evaluated arguments. The first argument is a
 /// pointer: a written lend `&place`/`&mut place` there is a reference over
 /// the place (its origin the place's root, as a tuple's lend element), and a
 /// bare reference binding is the reference, not a whole-value read (E0926).
-_eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Tuple(AstExpr, ArrayList(ExprInfo)))({
+_eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env : &Environment, ctx : &mut EvalContext) -> Result(Tuple(AstExpr, ArrayList(ExprInfo)), AnyError))({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   if(args.len() != n, {
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), `Expected "${name}" with ${n.to_string()} argument(s)`))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Expected "${name}" with ${n.to_string()} argument(s)`)))));
   });
   out := ArrayList(ExprInfo).new();
   new_args := ArrayList(AstExpr).new();
@@ -161,14 +163,13 @@ _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env
     if(i == usize(0), {
       deref_exempt_mark(&target);
     });
-    ev := evaluate_expression_raw(&target, env, ctx, exn);
+    ev := try(evaluate_expression_raw(&target, env, ctx));
     deref_exempt_clear();
     info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
       .Some(inf) => Rc.clone(inf),
       .None => {
-        exn.throw(dyn(Box.new(format_eval_failure(ast_expr_token(&a), String.from("Failed to evaluate expression.")))));
-        new_expr_info(env, t_usize())
+        return(.Err(dyn(Box.new(format_eval_failure(ast_expr_token(&a), String.from("Failed to evaluate expression."))))))
       }
     );
     if(is_lend, {
@@ -176,8 +177,7 @@ _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env
         lend_place_reference_type(&ev, &info, lend_mut, ctx),
         .Some(lt) => lt,
         .None => {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&a), `\`${name}\` lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`); bind the value to a local first.`))));
-          t_usize()
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&a), `\`${name}\` lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`); bind the value to a local first.`)))))
         }
       );
       lend_info := new_expr_info(&expr_info_adopt_env(&info), &lend_ty);
@@ -205,7 +205,7 @@ _eval_builtin_args :: (fn(expr : &AstExpr, n : usize, name : &(str, static), env
     });
   });
   call := match(expr, Rc(.FnCall(c_id, c_func, _, c_infix, c_tok)) => Rc.new(AstExprNode.FnCall(c_id.*, c_func.clone(), Rc.new(new_args), c_infix.*, c_tok.clone())), Rc(.Atom(_, _)) => expr.clone());
-  (call, out)
+  .Ok((call, out))
 });
 /// The pointee of a reference or raw pointer type, `.None` for any other.
 _pointee_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
@@ -220,17 +220,16 @@ _pointee_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
 /// 49): the size or alignment of the value `r` (a `&T`, `&mut T` or `*T`)
 /// points to, `T` sized or not. A sized `T` folds to `size_of(T)` /
 /// `align_of(T)`; `[E]` is measured at run time from the pointer's length.
-evaluate_size_of_val :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_size_of_val :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   is_size := ast_expr_is_fn_call_of(expr, BF_SIZE_OF_VAL, .None);
   name := if(is_size, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL);
-  (call, infos) := _eval_builtin_args(expr, usize(1), name, env, ctx, exn);
+  (call, infos) := try(_eval_builtin_args(expr, usize(1), name, env, ctx));
   info := Rc.clone(infos(usize(0)));
   pointee := match(
     _pointee_of(&info.ty()),
     .Some(p) => p,
     .None => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), `\`${name}\` measures a value through a reference or a pointer (\`${name}(&x)\`), and its argument is a \`${type_to_string(&info.ty())}\`.`))));
-      t_usize()
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `\`${name}\` measures a value through a reference or a pointer (\`${name}(&x)\`), and its argument is a \`${type_to_string(&info.ty())}\`.`)))))
     }
   );
   out_info := new_expr_info(&expr_info_adopt_env(&info), t_usize());
@@ -242,24 +241,24 @@ evaluate_size_of_val :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
     );
   });
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(call)
+  .Ok(Rc.clone(call))
 });
 /// The tail-unsized twin of the struct instance `st` (decision 49): its
 /// constructor applied again with the tail's `Array(E, N)` argument replaced
 /// by `[E]`, so `_T(Array(E, N))` gives `_T([E])`, the type the program
 /// spells. `.None` when `st`'s tail is not a fixed-size array its
 /// constructor takes as a type argument.
-_tail_unsized_twin :: (fn(st : &TypeValue, at : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(TypeValue))({
+_tail_unsized_twin :: (fn(st : &TypeValue, at : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(Option(TypeValue), AnyError))({
   if(match(st, Rc(.Struct({ field_types : tft, is_reference_semantics : tref })) => (tref.* || (tft.len() == usize(0))), _ => true), {
-    return(.None);
+    return(.Ok(.None));
   });
   (sid : String) = match(st, Rc(.Struct({ id : tid })) => tid.clone(), _ => String.new());
   (cfid0 : String) = match(st, Rc(.Struct({ constructor_func_id : tcf })) => tcf.clone(), _ => String.new());
   (targs : SharedList(TypeValue)) = match(st, Rc(.Struct({ type_arguments : tta })) => Rc.clone(tta), _ => no_types());
   (tail : TypeValue) = match(st, Rc(.Struct({ field_types : tft })) => match(tft.get(tft.len() - usize(1)), .Some(t) => t, .None => t_unit()), _ => t_unit());
-  (tail_elem : TypeValue) = match(t_refine_inner(&tail), Rc(.Array(te, _, tlv)) => if(tlv.len() == usize(0), Rc.clone(te), return(.None)), _ => return(.None));
+  (tail_elem : TypeValue) = match(t_refine_inner(&tail), Rc(.Array(te, _, tlv)) => if(tlv.len() == usize(0), Rc.clone(te), return(.Ok(.None))), _ => return(.Ok(.None)));
   cfid := match(lookup_struct_ctor_fid(&sid), .Some(f) => f, .None => cfid0);
-  ctor := match(lookup_struct_ctor_value(&cfid), .Some(v) => v, .None => return(.None));
+  ctor := match(lookup_struct_ctor_value(&cfid), .Some(v) => v, .None => return(.Ok(.None)));
   tail_key := type_key(&tail);
   tok := ast_expr_token(at);
   call_args := ArrayList(AstExpr).new();
@@ -267,7 +266,7 @@ _tail_unsized_twin :: (fn(st : &TypeValue, at : &AstExpr, env : &Environment, ct
   (replaced : bool) = false;
   (ai : usize) = usize(0);
   while(ai < targs.len(), ai = (ai + usize(1)), {
-    ta := match(targs.get(ai), .Some(t) => t, .None => return(.None));
+    ta := match(targs.get(ai), .Some(t) => t, .None => return(.Ok(.None)));
     (arg_ty : TypeValue) = if(type_key(&ta) == tail_key, {
       replaced = true;
       t_slice(&tail_elem)
@@ -280,30 +279,30 @@ _tail_unsized_twin :: (fn(st : &TypeValue, at : &AstExpr, env : &Environment, ct
     arg_ids.push(arg_id);
   });
   if(!replaced, {
-    return(.None);
+    return(.Ok(.None));
   });
   callee_id := alloc_global_expr_id();
-  callee_info := new_expr_info(env, &get_func_type(match(&ctor, Rc(.FuncVal(cfv, _)) => cfv.*.*.func_id.clone(), _ => return(.None))));
+  callee_info := new_expr_info(env, &get_func_type(match(&ctor, Rc(.FuncVal(cfv, _)) => cfv.*.*.func_id.clone(), _ => return(.Ok(.None)))));
   callee_info.set_value(Option(EvalValue).Some(ctor.clone()));
   expr_info_table_set(&ctx.expr_info_table, callee_id, &callee_info);
   call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(callee_id, synthetic_token(String.from("__yo_unsize_ctor"), &env.module_path().*))), Rc.new(call_args), false, tok));
   mark_node_preevaluated(callee_id);
   for(&arg_ids, id => mark_node_preevaluated(id.*));
-  ev := evaluate_expression_raw(&call, env, ctx, exn);
+  ev := try(evaluate_expression_raw(&call, env, ctx));
   for(&arg_ids, id => unmark_node_preevaluated(id.*));
   unmark_node_preevaluated(callee_id);
-  twin := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.None)), .None => return(.None));
+  twin := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(.None))), .None => return(.Ok(.None)));
   if(type_is_sized(&twin), {
-    return(.None);
+    return(.Ok(.None));
   });
-  .Some(twin)
+  .Ok(.Some(twin))
 });
 /// `unsize(p)` (decision 49): the spelled unsizing of a pointer to a
 /// fixed-size array. `&Array(T, N)` gives `&[T]`, `&mut Array(T, N)` gives
 /// `&mut [T]` (the origin carried), and `*Array(T, N)` gives `*[T]`; the
 /// length moves from the type into the pointer. Never a coercion.
-evaluate_unsize :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  (call, infos) := _eval_builtin_args(expr, usize(1), BF_UNSIZE, env, ctx, exn);
+evaluate_unsize :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  (call, infos) := try(_eval_builtin_args(expr, usize(1), BF_UNSIZE, env, ctx));
   info := Rc.clone(infos(usize(0)));
   arg_ty := info.ty();
   (unsized_ty : Option(TypeValue)) = match(
@@ -311,8 +310,8 @@ evaluate_unsize :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
     Rc(.Reference(Rc(.Array(us_elem, _, us_lv)), us_mut, us_origin)) => if(us_lv.len() == usize(0), Option(TypeValue).Some(Rc.new(TypeValueNode.Reference(t_slice(&us_elem), us_mut, Rc.clone(us_origin)))), Option(TypeValue).None),
     Rc(.Pointer(Rc(.Array(up_elem, _, up_lv)))) => if(up_lv.len() == usize(0), Option(TypeValue).Some(Rc.new(TypeValueNode.Pointer(t_slice(&up_elem)))), Option(TypeValue).None),
     // A struct whose tail is a fixed-size array: the tail-unsized struct.
-    Rc(.Reference((us_st := Rc(.Struct({ id : _ }))), us_smut, us_sorigin)) => match(_tail_unsized_twin(&us_st, expr, env, ctx, exn), .Some(tw) => Option(TypeValue).Some(Rc.new(TypeValueNode.Reference(tw, us_smut, Rc.clone(us_sorigin)))), .None => Option(TypeValue).None),
-    Rc(.Pointer((up_st := Rc(.Struct({ id : _ }))))) => match(_tail_unsized_twin(&up_st, expr, env, ctx, exn), .Some(tw) => Option(TypeValue).Some(Rc.new(TypeValueNode.Pointer(tw))), .None => Option(TypeValue).None),
+    Rc(.Reference((us_st := Rc(.Struct({ id : _ }))), us_smut, us_sorigin)) => match(try(_tail_unsized_twin(&us_st, expr, env, ctx)), .Some(tw) => Option(TypeValue).Some(Rc.new(TypeValueNode.Reference(tw, us_smut, Rc.clone(us_sorigin)))), .None => Option(TypeValue).None),
+    Rc(.Pointer((up_st := Rc(.Struct({ id : _ }))))) => match(try(_tail_unsized_twin(&up_st, expr, env, ctx)), .Some(tw) => Option(TypeValue).Some(Rc.new(TypeValueNode.Pointer(tw))), .None => Option(TypeValue).None),
     _ => Option(TypeValue).None
   );
   match(
@@ -334,61 +333,61 @@ evaluate_unsize :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
       out_info := new_expr_info(&expr_info_adopt_env(&info), &out_ty);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
     },
-    .None => exn.throw(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message_with_help(
-              ast_expr_token(expr),
-              `\`unsize(p)\` unsizes a pointer — \`&a\`, \`&mut a\` or a \`*T\` — to a fixed-size array or to a struct whose tail is one, and its argument is a \`${type_to_string(&arg_ty)}\`.`,
-              Option(String).Some(String.from("lend the value (`unsize(&a)`), or pass the pointer you already have"))
-            ),
-            E_UNSIZING_A_VALUE
+    .None => return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(expr),
+                `\`unsize(p)\` unsizes a pointer — \`&a\`, \`&mut a\` or a \`*T\` — to a fixed-size array or to a struct whose tail is one, and its argument is a \`${type_to_string(&arg_ty)}\`.`,
+                Option(String).Some(String.from("lend the value (`unsize(&a)`), or pass the pointer you already have"))
+              ),
+              E_UNSIZING_A_VALUE
+            )
           )
         )
       )
     )
   );
-  Rc.clone(call)
+  .Ok(Rc.clone(call))
 });
 /// The slice primitives the prelude writes `[T]`'s impls with (decision 49
 /// S2): `__yo_slice_len(r)` is the length a `&[T]`/`*[T]` carries;
 /// `__yo_slice_ptr(r)` its first element's address, `*T`;
 /// `__yo_slice_from_raw_parts(p, n)` the `*[T]` over `n` elements at `p`. The
 /// last two are raw-pointer operations, so they need an unsafe-capable file.
-evaluate_slice_primitive :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_slice_primitive :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   is_len := ast_expr_is_fn_call_of(expr, BF_SLICE_LEN, .None);
   is_ptr := ast_expr_is_fn_call_of(expr, BF_SLICE_PTR, .None);
   name := cond(is_len => BF_SLICE_LEN, is_ptr => BF_SLICE_PTR, true => BF_SLICE_FROM_RAW_PARTS);
   ptok := ast_expr_token(expr);
   if(!is_len && !ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-    exn.throw(dyn(Box.new(format_error_message(&ptok, `\`${name}\` makes or reads a raw pointer, which is not available in safe code; add 'pragma(Pragma.AllowUnsafe);' at the top of a file that genuinely needs it.`))));
+    return(.Err(dyn(Box.new(format_error_message(&ptok, `\`${name}\` makes or reads a raw pointer, which is not available in safe code; add 'pragma(Pragma.AllowUnsafe);' at the top of a file that genuinely needs it.`)))));
   });
-  (call, infos) := _eval_builtin_args(expr, if(is_len || is_ptr, usize(1), usize(2)), name, env, ctx, exn);
+  (call, infos) := try(_eval_builtin_args(expr, if(is_len || is_ptr, usize(1), usize(2)), name, env, ctx));
   info := Rc.clone(infos(usize(0)));
   (result_ty : TypeValue) = cond(
     (is_len || is_ptr) => match(
       _pointee_of(&info.ty()),
       .Some(Rc(.SliceT(sp_elem))) => if(is_len, t_usize(), Rc.new(TypeValueNode.Pointer(Rc.clone(sp_elem)))),
       _ => {
-        exn.throw(dyn(Box.new(format_error_message(&ptok, `\`${name}\` takes a pointer to a slice (\`&[T]\`, \`&mut [T]\` or \`*[T]\`); its argument is a \`${type_to_string(&info.ty())}\`.`))));
-        t_usize()
+        return(.Err(dyn(Box.new(format_error_message(&ptok, `\`${name}\` takes a pointer to a slice (\`&[T]\`, \`&mut [T]\` or \`*[T]\`); its argument is a \`${type_to_string(&info.ty())}\`.`)))))
       }
     ),
     true => match(
       t_refine_inner(&info.ty()),
       Rc(.Pointer(fp_elem)) => Rc.new(TypeValueNode.Pointer(t_slice(&fp_elem))),
       _ => {
-        exn.throw(dyn(Box.new(format_error_message(&ptok, `\`${name}(p, n)\` takes a raw pointer to the first element (\`*T\`); its first argument is a \`${type_to_string(&info.ty())}\`.`))));
-        t_usize()
+        return(.Err(dyn(Box.new(format_error_message(&ptok, `\`${name}(p, n)\` takes a raw pointer to the first element (\`*T\`); its first argument is a \`${type_to_string(&info.ty())}\`.`)))))
       }
     )
   );
   if(!is_len && !is_ptr && !type_is_sized(&match(&result_ty, Rc(.Pointer(Rc(.SliceT(e)))) => Rc.clone(e), _ => t_usize())), {
-    exn.throw(dyn(Box.new(unsized_by_value_error(&result_ty, &String.from("a slice element"), &Option(String).None, &ptok))));
+    return(.Err(dyn(Box.new(unsized_by_value_error(&result_ty, &String.from("a slice element"), &Option(String).None, &ptok)))));
   });
   out_info := new_expr_info(&expr_info_adopt_env(&info), &result_ty);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(call)
+  .Ok(Rc.clone(call))
 });
 export(evaluate_size_of, evaluate_size_of_val, evaluate_unsize, evaluate_slice_primitive, _eval_builtin_args);

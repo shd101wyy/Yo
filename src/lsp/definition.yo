@@ -19,7 +19,6 @@
 //!     method's `FuncVal` body token pins the `impl` pair that declares it.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
 { Token, TokenKind, empty_token_text, TokenData } :: import("../token.yo");
 { tokenize } :: import("../lexer.yo");
 { parse } :: import("../parser.yo");
@@ -103,15 +102,9 @@ _module_exprs :: (
   );
   _parse_quietly(&src, module_path)
 });
-/// Parse `src` as `module_path`; an empty program when it does not parse
-/// (own frame so the swallowing handler's `unwind` value matches).
+/// Parse `src` as `module_path`; an empty program when it does not parse.
 _parse_quietly :: (fn(src : &String, module_path : &String) -> ArrayList(AstExpr))({
-  parse_exn := Exception(
-    throw : (
-      _err -> unwind(ArrayList(AstExpr).new())
-    )
-  );
-  parse(src, module_path, parse_exn)
+  match(parse(src, module_path), .Ok(v) => v, .Err(_err) => return(ArrayList(AstExpr).new()))
 });
 
 /// True iff `e` is an Atom spelled `name` (a `String`-argument twin of
@@ -770,12 +763,7 @@ handle_definition :: (
     character : usize
   ) -> Option(JsonValue)
 )({
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(Option(JsonValue).None)
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(Option(JsonValue).None));
   target := match(
     _find_token_at(&tokens, line, character),
     .Some(t) => t,
@@ -859,12 +847,7 @@ handle_type_definition :: (
     character : usize
   ) -> Option(JsonValue)
 )({
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(Option(JsonValue).None)
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(Option(JsonValue).None));
   target := match(
     _find_token_at(&tokens, line, character),
     .Some(t) => t,
@@ -976,12 +959,8 @@ handle_document_links :: (
   fn(text : &String, doc_abs : &String, lines : &ArrayList(String), std_path : &String) -> JsonValue
 )({
   out := ArrayList(JsonValue).new();
-  lex_exn := Exception(
-    throw : (
-      _err -> unwind(JsonValue.Array(items : ArrayList(JsonValue).new()))
-    )
-  );
-  tokens := tokenize(text.clone(), doc_abs.clone(), lex_exn);
+
+  tokens := match(tokenize(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(JsonValue.Array(items : ArrayList(JsonValue).new())));
   base_dir := _dir_of(doc_abs.clone());
   (i : usize) = usize(0);
   while(i < tokens.len(), {

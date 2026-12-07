@@ -99,7 +99,7 @@
 { generate_expr_from_code } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { audit_copies_enabled, audit_record_copy_trait, _rc_clone_spelling } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { auto_derive_traits_for_struct_type } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // FuncCapturedVarInfo
@@ -171,8 +171,8 @@ build_path_collection_from_captured_variables :: (
 /// A closure that misses a marker trait its slot requires is E0602; one
 /// that would carry a borrow to another thread passes `E_BORROW_ESCAPES`.
 _raise_capture_trait_violation :: (
-  fn(ctx : &EvalContext, exn : Exception, tok : &Token, msg : &String, (code : &(str, static)) ?= E_TRAIT_NOT_IMPLEMENTED) -> unit
-)(raise_flow_violation(with_code(format_error_message(tok, msg), code), ctx, exn));
+  fn(ctx : &EvalContext, tok : &Token, msg : &String, (code : &(str, static)) ?= E_TRAIT_NOT_IMPLEMENTED) -> Result(unit, AnyError)
+)(raise_flow_violation(with_code(format_error_message(tok, msg), code), ctx));
 /// The capture-list borrow entry of the capture struct `capture_ty` that the
 /// closure names `var_name`: a `{ &x }` / `{ &mut x }` entry, or the by-value
 /// entry `{ r }` of a reference binding, which copies the reference.
@@ -800,9 +800,8 @@ validate_send_closure_global_reach :: (
     capture_type : &Option(TypeValue),
     env : &Environment,
     ctx : &EvalContext,
-    error_token : &Token,
-    exn : Exception
-  ) -> unit
+    error_token : &Token
+  ) -> Result(unit, AnyError)
 )({
   d1_note_closure_captures(closure_fid, capture_type);
   // The thread marker the slot requires (`Send` first), or "": D1 covers a
@@ -851,11 +850,12 @@ validate_send_closure_global_reach :: (
     match(
       reach,
       .Some(reason) => if(wants_send, {
-        _raise_capture_trait_violation(ctx, exn, error_token, `This closure runs on another thread (it is bound to a ${thread_marker} closure type) but ${reason}.`);
+        try(_raise_capture_trait_violation(ctx, error_token, `This closure runs on another thread (it is bound to a ${thread_marker} closure type) but ${reason}.`));
       }),
       .None => ()
     );
   });
+  .Ok(())
 });
 /// Validate that a closure created for an `Impl(Fn(...), Send, …)` wrapper
 /// satisfies every NON-Fn trait the wrapper requires — the check that makes
@@ -871,10 +871,9 @@ validate_capture_trait_requirements :: (
     env : &Environment,
     ctx : &EvalContext,
     error_token : &Token,
-    exn : Exception,
     // The closure borrows its captures (`record_closure_capture_verdicts`).
     (borrows_captures : bool) ?= false
-  ) -> unit
+  ) -> Result(unit, AnyError)
 )({
   match(
     wrapper_type,
@@ -887,19 +886,20 @@ validate_capture_trait_requirements :: (
           trait_name := type_to_string(&trait_type);
           // A borrow capture is never `Send` (decision 38 E).
           if(borrows_captures && (trait_name == "Send"), {
-            _raise_capture_trait_violation(
-              ctx,
-              exn,
-              error_token,
-              `This closure does not implement Send: ${_borrowed_captures_offense}. A closure that crosses threads must own its captures: pass it to an owning (sink) parameter, which moves them in.`,
-              code : E_BORROW_ESCAPES
+            try(
+              _raise_capture_trait_violation(
+                ctx,
+                error_token,
+                `This closure does not implement Send: ${_borrowed_captures_offense}. A closure that crosses threads must own its captures: pass it to an owning (sink) parameter, which moves them in.`,
+                code : E_BORROW_ESCAPES
+              )
             );
           });
           // An `FnMut` closure's call is exclusive, and a `Sync` slot may
           // call it from several threads at once (decision 37, N1f): named
           // before its captures are judged one by one.
           if((trait_name == "Sync") && capture_struct_is_fnmut(capture_type), {
-            _raise_capture_trait_violation(ctx, exn, error_token, `This closure does not implement Sync: ${_FNMUT_NOT_SYNC}.`);
+            try(_raise_capture_trait_violation(ctx, error_token, `This closure does not implement Sync: ${_FNMUT_NOT_SYNC}.`));
           });
           // Per-variable first: each offending capture gets its own error at
           // the capture site, not the closure site.
@@ -928,19 +928,20 @@ validate_capture_trait_requirements :: (
                           .Some(cb) => {
                             shown := type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))));
                             place := capture_borrow_place_string(&cb);
-                            raise_flow_violation(
-                              with_code(
-                                format_error_message_with_help(
-                                  &info.token,
-                                  `Captured variable \`${var_name}\` (type \`${shown}\`) borrows \`${place}\`, and a borrow cannot cross threads: the closure runs on another thread, which may outlive \`${place}\`.`,
-                                  Option(String).Some(String.from("capture the value instead of a borrow: a by-value entry (`{ x }`, `{ v : x.clone() }`) moves or copies it into the closure, and `{ v : r.* }` copies what a reference `r` refers to; or share the value through an `Arc`"))
+                            try(
+                              raise_flow_violation(
+                                with_code(
+                                  format_error_message_with_help(
+                                    &info.token,
+                                    `Captured variable \`${var_name}\` (type \`${shown}\`) borrows \`${place}\`, and a borrow cannot cross threads: the closure runs on another thread, which may outlive \`${place}\`.`,
+                                    Option(String).Some(String.from("capture the value instead of a borrow: a by-value entry (`{ x }`, `{ v : x.clone() }`) moves or copies it into the closure, and `{ v : r.* }` copies what a reference `r` refers to; or share the value through an `Arc`"))
+                                  ),
+                                  E_BORROW_ESCAPES
                                 ),
-                                E_BORROW_ESCAPES
-                              ),
-                              ctx,
-                              exn
+                                ctx
+                              )
                             );
-                            return(());
+                            return(.Ok(()));
                           },
                           .None => ()
                         );
@@ -951,11 +952,12 @@ validate_capture_trait_requirements :: (
                       match(
                         function_value_marker(&info.ty, &info.value, &trait_type, env, ctx),
                         .Some(.Some(fvm_o)) => {
-                          _raise_capture_trait_violation(
-                            ctx,
-                            exn,
-                            &info.token,
-                            `Captured variable '${var_name}' (type ${type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))))}) does not implement ${trait_name}: ${fvm_o}.`
+                          try(
+                            _raise_capture_trait_violation(
+                              ctx,
+                              &info.token,
+                              `Captured variable '${var_name}' (type ${type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))))}) does not implement ${trait_name}: ${fvm_o}.`
+                            )
                           );
                         },
                         .Some(.None) => (),
@@ -964,7 +966,7 @@ validate_capture_trait_requirements :: (
                           .None => (),
                           .Some(judged) => if(!type_implements_trait_bool(&judged, &trait_type, env), {
                             var_msg := `Captured variable '${var_name}' (type ${type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))))}) does not implement ${trait_name}. To move it across threads, share it through an Arc (its contents must be Send + Sync), rebuild it on the other thread from ${trait_name} values, or capture a ${trait_name} projection of it instead.`;
-                            _raise_capture_trait_violation(ctx, exn, &info.token, &var_msg);
+                            try(_raise_capture_trait_violation(ctx, &info.token, &var_msg));
                           })
                         )
                       );
@@ -1002,13 +1004,14 @@ validate_capture_trait_requirements :: (
               _ => ()
             );
             agg_msg := `Closure does not implement ${trait_name} because captured variable ${details}`;
-            _raise_capture_trait_violation(ctx, exn, error_token, &agg_msg);
+            try(_raise_capture_trait_violation(ctx, error_token, &agg_msg));
           });
         });
       });
     },
     _ => ()
   );
+  .Ok(())
 });
 // ---------------------------------------------------------------------------
 // enrich_captured_variables
@@ -1465,7 +1468,6 @@ transfer_captured_variables :: (
     captured_vars_with_values : &Option(HashMap(String, FuncCapturedVarInfo)),
     env : &Environment,
     ctx : &mut EvalContext,
-    exn : Exception,
     /// The closure's token: where a capture that is not implicitly copyable
     /// is moved, and the copy site the implicit-copy recorder keeps for each
     /// dupped capture.
@@ -1478,10 +1480,10 @@ transfer_captured_variables :: (
     /// copyable values keeps today's dupped captures; decision 22's general
     /// form is its own measured change.)
     (borrow_captures : bool) ?= false
-  ) -> bool
+  ) -> Result(bool, AnyError)
 )({
   if(borrow_captures && _captures_require_explicit_copy(captured_vars_with_values), {
-    return(true);
+    return(.Ok(true));
   });
   match(
     captured_vars_with_values,
@@ -1506,7 +1508,7 @@ transfer_captured_variables :: (
                 match(
                   cap_vars.last_cloned(),
                   .Some(cap_v) => if(!cap_v.*.is_compile_time_only(), {
-                    move_captured_explicit_copy_variable(&cap_v, closure_tok, env, ctx, exn);
+                    try(move_captured_explicit_copy_variable(&cap_v, closure_tok, env, ctx));
                   }),
                   .None => ()
                 );
@@ -1515,11 +1517,11 @@ transfer_captured_variables :: (
               // open type variable): the capture is a store into the capture
               // struct's field (`transfer_value_into`).
               type_needs_drop(&ci.ty) => {
-                cap_read := evaluate_expression_raw(&generate_expr_from_code(var_name.clone(), exn), env, ctx, exn);
-                transfer_value_into(&cap_read, ctx, exn, "capture");
+                cap_read := try(evaluate_expression_raw(&try(generate_expr_from_code(var_name.clone())), env, ctx));
+                try(transfer_value_into(&cap_read, ctx, "capture"));
               },
               // YO_AUDIT_COPY_TRAIT: a plain-data capture is a copy too.
-              audit_copies_enabled() => audit_record_copy_trait(closure_tok, &ci.ty, "capture", env, generate_expr_from_code(var_name.clone(), exn), ctx, false),
+              audit_copies_enabled() => audit_record_copy_trait(closure_tok, &ci.ty, "capture", env, try(generate_expr_from_code(var_name.clone())), ctx, false),
               true => ()
             ),
             .None => ()
@@ -1532,7 +1534,7 @@ transfer_captured_variables :: (
     }),
     .None => ()
   );
-  false
+  .Ok(false)
 });
 // ---------------------------------------------------------------------------
 // Structural clone (plans/reference/VALUES_AND_OWNERSHIP.md decision 36)
@@ -1659,14 +1661,14 @@ _clone_template_of :: (fn(read : &String, ft : &TypeValue) -> String)({
 });
 /// Parse `code` (which names the receiver as `_CLONE_RECV_HOLE`), put `recv`
 /// in the hole and evaluate it.
-_eval_clone_template :: (fn(code : &String, recv : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  parsed := generate_expr_from_code(code, exn);
+_eval_clone_template :: (fn(code : &String, recv : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  parsed := try(generate_expr_from_code(code));
   // The template is its own value: the type the enclosing expression expects
   // (a generic `T`, the closure's) is not a field's, nor a record literal's.
   saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-  out := evaluate_expression_raw(&_clone_subst_receiver(&parsed, recv), env, ctx, exn);
+  out := try(evaluate_expression_raw(&_clone_subst_receiver(&parsed, recv), env, ctx));
   ctx.expected_type = saved_expected;
-  out
+  .Ok(out)
 });
 /// `expr` (`recv.clone()`) expands to the evaluated `generated` node, with
 /// that node's type and value, recorded durably as the numeric conversions'
@@ -1704,20 +1706,20 @@ _expand_clone_to :: (fn(expr : &AstExpr, generated : &AstExpr, ctx : &EvalContex
 /// `{ __yo_clone_src := recv; __yo_clone_src.clone() }`. `.None` when `target`
 /// (the receiver's type, resolved) is neither, or is not `Clone`.
 structural_clone_expansion :: (
-  fn(expr : &AstExpr, recv : &AstExpr, recv_ty : &TypeValue, target : &TypeValue, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(AstExpr)
+  fn(expr : &AstExpr, recv : &AstExpr, recv_ty : &TypeValue, target : &TypeValue, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
 )({
   clone_tt := match(
     get_trait_type_from_env(env, String.from("Clone")),
     .Some(t) => t,
     .None => {
-      return(Option(AstExpr).None);
+      return(.Ok(Option(AstExpr).None));
     }
   );
   copy_tt := match(
     get_trait_type_from_env(env, String.from("Copy")),
     .Some(t) => t,
     .None => {
-      return(Option(AstExpr).None);
+      return(.Ok(Option(AstExpr).None));
     }
   );
   closure_ty := closure_identity_of(recv_ty);
@@ -1725,16 +1727,16 @@ structural_clone_expansion :: (
     target,
     Rc(.Struct({ field_labels : sc_labels, field_types : sc_types })) => (Rc.clone(sc_labels), Rc.clone(sc_types)),
     _ => {
-      return(Option(AstExpr).None);
+      return(.Ok(Option(AstExpr).None));
     }
   );
   if(!type_implements_trait_bool(target, &clone_tt, env), {
-    return(Option(AstExpr).None);
+    return(.Ok(Option(AstExpr).None));
   });
   if(!_clone_receiver_is_place(recv, ctx), {
     bind_code := `{ __yo_clone_src := ${_CLONE_RECV_HOLE}; __yo_clone_src.clone() }`;
-    bound := _eval_clone_template(&bind_code, recv, env, ctx, exn);
-    return(Option(AstExpr).Some(_expand_clone_to(expr, &bound, ctx)));
+    bound := try(_eval_clone_template(&bind_code, recv, env, ctx));
+    return(.Ok(Option(AstExpr).Some(_expand_clone_to(expr, &bound, ctx))));
   });
   if(closure_ty.is_none() && !is_closure_capture_struct(target), {
     // An anonymous record: its literal, field by field.
@@ -1752,7 +1754,7 @@ structural_clone_expansion :: (
       ri = (ri + usize(1));
     });
     code.push_str(")");
-    record := _eval_clone_template(&code, recv, env, ctx, exn);
+    record := try(_eval_clone_template(&code, recv, env, ctx));
     // The literal builds the receiver's record type, not a new anonymous
     // record type of its own (whose C struct is a different one): a
     // `where(T <: Clone)` body returns it as `T`. Its `_` callee names the
@@ -1778,7 +1780,7 @@ structural_clone_expansion :: (
       ),
       .None => ()
     );
-    return(Option(AstExpr).Some(_expand_clone_to(expr, &record, ctx)));
+    return(.Ok(Option(AstExpr).Some(_expand_clone_to(expr, &record, ctx))));
   });
   // A closure: a new capture record with the same code.
   inits := ArrayList(CaptureFieldInit).new();
@@ -1788,10 +1790,10 @@ structural_clone_expansion :: (
     ft := match(fields_types.get(ci), .Some(t) => t, .None => t_unit());
     read := `${BF_YO_CAPTURE_FIELD}(${_CLONE_RECV_HOLE}, ${ci.to_string()})`;
     init_code := if(type_implements_trait_bool(&ft, &copy_tt, env), read, _clone_template_of(&read, &ft));
-    init := _eval_clone_template(&init_code, recv, env, ctx, exn);
+    init := try(_eval_clone_template(&init_code, recv, env, ctx));
     // The clone is stored into the new record's field: the store moves it,
     // as a capture list's by-value entry is moved.
-    transfer_value_into(&init, ctx, exn, "field-store");
+    try(transfer_value_into(&init, ctx, "field-store"));
     inits.push(CaptureFieldInit(label : label, init : init, is_borrow : false));
     ci = (ci + usize(1));
   });
@@ -1804,12 +1806,12 @@ structural_clone_expansion :: (
   if(type_needs_drop(target), {
     attach_temp_variable_to_expr(expr, true, ctx);
   });
-  Option(AstExpr).Some(Rc.clone(expr.*))
+  .Ok(Option(AstExpr).Some(Rc.clone(expr.*)))
 });
 /// `__yo_capture_field(c, i)`: the type of field `i` of closure `c`'s capture
 /// record. The read is in place: a clone template passes it to the field
 /// type's `clone`, or copies a `Copy` field.
-evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   cf_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
   recv := match(cf_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   // A read in place that a caller binds is a second owner of the field: the
@@ -1817,11 +1819,11 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
   // (issues/fixed/2026-11-21-the-rc-ownership-builtins-are-callable-outside-unsafe.md).
   cf_tok := ast_expr_token(expr);
   if(!is_destroying_builtin_call_capable(Option(String).Some(cf_tok.*.module_path.*.clone())), {
-    exn.throw(dyn(Box.new(format_error_message(&cf_tok, ownership_builtin_error_message(&String.from(BF_YO_CAPTURE_FIELD), &ast_expr_to_string(&recv))))));
+    return(.Err(dyn(Box.new(format_error_message(&cf_tok, ownership_builtin_error_message(&String.from(BF_YO_CAPTURE_FIELD), &ast_expr_to_string(&recv)))))));
   });
   idx_e := match(cf_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
-  ev_recv := evaluate_expression_raw(&recv, env, ctx, exn);
-  _ := evaluate_expression_raw(&idx_e, env, ctx, exn);
+  ev_recv := try(evaluate_expression_raw(&recv, env, ctx));
+  _ := try(evaluate_expression_raw(&idx_e, env, ctx));
   recv_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev_recv)), .Some(ri) => Rc.clone(ri.ty()), .None => t_unit());
   cap := resolve_cell_chain(match(closure_identity_of(&recv_ty), .Some(cl) => cl, .None => Rc.clone(recv_ty)));
   idx := match(ast_expr_token(&idx_e).*.value.*.parse(i64).ok(), .Some(n) => usize(n), .None => usize(0));
@@ -1829,14 +1831,13 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
     cap,
     Rc(.Struct({ field_types : cf_types })) => match(cf_types.get(idx), .Some(t) => t, .None => t_unit()),
     _ => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_capture_field: ${type_to_string(&recv_ty)} is not a closure`))));
-      t_unit()
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_capture_field: ${type_to_string(&recv_ty)} is not a closure`)))))
     }
   );
   out := new_expr_info(env, &field_ty);
   out.set_value(Option(EvalValue).None);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(FuncCapturedVarInfo);
 export(CaptureTypeAndValueResult);

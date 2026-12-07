@@ -11,7 +11,7 @@
 { EvalValue, EvalValueNode } :: import("../../value.yo");
 { TokenKind } :: import("../../token.yo");
 { t_comptime_string } :: import("../../types/creators.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { format_error_message } :: import("../../error.yo");
 { UnicodeEscape, scan_unicode_escape } :: import("../../utils.yo");
 /// Decode escape sequences in a raw string-literal token value, preserving the
@@ -162,18 +162,19 @@ evaluate_string_literal :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   if(!(tok.*.kind == TokenKind.StringLit), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Expected string literal, got ${tok.*.value.*}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Expected string literal, got ${tok.*.value.*}`
+            )
           )
         )
       )
@@ -183,6 +184,6 @@ evaluate_string_literal :: (
   info := new_expr_info(env, t_comptime_string());
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_string_literal, decode_str_lit_escapes);

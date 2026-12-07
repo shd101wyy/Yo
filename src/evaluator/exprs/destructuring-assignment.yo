@@ -52,7 +52,7 @@ pragma(Pragma.AllowUnsafe);
 { is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow } :: import("../utils.yo");
 { is_mut_binding } :: import("../../expr.yo");
 { clone_value } :: import("../values/clone-value.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { panic, assert } :: import("std/assert");
 // ---------------------------------------------------------------------------
 // Return type
@@ -125,7 +125,7 @@ _record_destructured_read :: (fn(env : &Environment, rhs_type : &TypeValue, labe
 /// The access site is the pattern TOKEN's module (lexical), not
 /// `env.module_path` (a call-time generic body carries the caller's).
 _reject_private_destructure :: (
-  fn(rhs_type : &TypeValue, label : &String, tok : &Token, exn : Exception) -> unit
+  fn(rhs_type : &TypeValue, label : &String, tok : &Token) -> Result(unit, AnyError)
 )({
   pv_type_id := match(
     rhs_type,
@@ -134,17 +134,20 @@ _reject_private_destructure :: (
     _ => String.new()
   );
   if(private_member_blocked(label.clone(), type_decl_module(&pv_type_id), &tok.*.*.module_path.*), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            tok,
-            `Cannot destructure field "${label}" of ${type_to_string(rhs_type)} outside its declaring module: it is private`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `Cannot destructure field "${label}" of ${type_to_string(rhs_type)} outside its declaring module: it is private`
+            )
           )
         )
       )
     );
   });
+  .Ok(())
 });
 /// The no-shadowing rule at a destructuring binding site — the same check
 /// `binding.yo` and `initialization-assignment.yo` run for an atom LHS (the
@@ -153,15 +156,15 @@ _reject_private_destructure :: (
 /// ran it, so `{ a : b } :: m` onto an existing `b`, the same import twice,
 /// and a `c_include` re-declaring a Yo name were all silently accepted
 /// (plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md §1).
-_reject_shadowing :: (fn(env : &Environment, var_name : &String, at : &Token, ctx : &EvalContext, exn : Exception) -> unit)({
+_reject_shadowing :: (fn(env : &Environment, var_name : &String, at : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(var_name.* == String.from("__yo_self"), {
-    return(());
+    return(.Ok(()));
   });
-  reject_reserved_binder(at, ctx, exn);
+  try(reject_reserved_binder(at, ctx));
   existing := get_variables_from_env(env, var_name.clone());
   n := existing.len();
   if(n == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   match(
     existing.get_cloned(n - usize(1)),
@@ -179,10 +182,11 @@ _reject_shadowing :: (fn(env : &Environment, var_name : &String, at : &Token, ct
           error_message : `Variable "${var_name}" is already defined here (variable shadowing is not allowed):`
         )
       );
-      exn.throw(dyn(Box.new(format_error_messages(&sh_entries))));
+      return(.Err(dyn(Box.new(format_error_messages(&sh_entries)))));
     },
     .None => ()
   );
+  .Ok(())
 });
 /// A field bound off a `c_include(...)` module value under a NEW name is an
 /// extern-C symbol behind a Yo alias. A function carries its C name on the
@@ -226,18 +230,20 @@ _is_adopted_extern_c_field :: (fn(rhs_type : &TypeValue, fval_opt : &Option(Eval
 /// E0901 for a `mut(name)` destructuring binding whose element holds data the
 /// destructured value still holds
 /// (issues/fixed/2026-11-22-a-mut-name-destructured-from-a-call-result-is-released-twice.md).
-_throw_mut_destructure_copy :: (fn(b_atom : &AstExpr, ty : &TypeValue, ctx : &EvalContext, exn : Exception) -> unit)({
+_throw_mut_destructure_copy :: (fn(b_atom : &AstExpr, ty : &TypeValue, ctx : &EvalContext) -> Result(unit, AnyError))({
   name := ast_expr_token(b_atom).*.value.*.clone();
   msg := `use of moved value: cannot copy \`${name}\` out of the destructured value: a \`mut(name)\` binding of a destructuring copies its element by value, and its type \`${type_to_string(ty)}\` holds data the destructured value still holds.`;
   help := `bind \`${name}\` without \`mut\` (it borrows its element) and copy it explicitly into a \`mut\` local (\`.clone()\`), or match the value instead: a \`match\` of a value you own moves its parts into the arm's bindings, \`mut\` ones included`;
-  raise_flow_violation(
-    with_code(
-      format_error_message_with_help(ast_expr_token(b_atom), &msg, Option(String).Some(help)),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx,
-    exn
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(ast_expr_token(b_atom), &msg, Option(String).Some(help)),
+        E_USE_OF_MOVED_VALUE
+      ),
+      ctx
+    )
   );
+  .Ok(())
 });
 /// Find the index of `label` in `field_labels`, or -1 cast to usize (not found).
 /// Returns `.None` when not found.
@@ -277,19 +283,20 @@ handle_member_destructuring :: (
     is_destructuring_atom_variable : bool,
     consumes : bool,
     lends : bool,
-    through_shared : bool,
-    exn : Exception
-  ) -> DestructuringResult
+    through_shared : bool
+  ) -> Result(DestructuringResult, AnyError)
 )({
   require_underscore := !is_tuple_type(rhs_type);
   lhs_func_name := ast_expr_text(lhs_func).*.clone();
   if(require_underscore && !(lhs_func_name == "_"), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(lhs_func),
-            `Expected "_" for non-tuple destructuring, got "${lhs_func_name}"`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(lhs_func),
+              `Expected "_" for non-tuple destructuring, got "${lhs_func_name}"`
+            )
           )
         )
       )
@@ -298,16 +305,18 @@ handle_member_destructuring :: (
   // Union destructuring requires exactly one field, and is a member READ:
   // the same safe-mode gate as `u.x` (property-access.yo).
   if(is_union_type(rhs_type) && !is_union_member_read_capable(Option(String).Some(ast_expr_token(lhs).*.module_path.*.clone()), ctx.unsafe_context), {
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(lhs), union_member_read_error_message(ast_expr_to_string(lhs), type_to_string(rhs_type))))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(lhs), union_member_read_error_message(ast_expr_to_string(lhs), type_to_string(rhs_type)))))));
   });
   if(is_union_type(rhs_type), {
     if(!(lhs_fields.len() == usize(1)), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(lhs),
-              `Destructuring union type requires a single field, got ${lhs_fields.len()}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(lhs),
+                `Destructuring union type requires a single field, got ${lhs_fields.len()}`
+              )
             )
           )
         )
@@ -316,12 +325,14 @@ handle_member_destructuring :: (
   });
   // Check field count.
   if(lhs_fields.len() > rhs_field_labels.len(), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(lhs),
-            `Too many fields in destructuring pattern. Expected at most ${rhs_field_labels.len()}, got ${lhs_fields.len()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(lhs),
+              `Too many fields in destructuring pattern. Expected at most ${rhs_field_labels.len()}, got ${lhs_fields.len()}`
+            )
           )
         )
       )
@@ -337,10 +348,10 @@ handle_member_destructuring :: (
     // Decision 47: `{ a, mut(b) } := s` and `{ x : mut(b) } := s` declare `b`
     // mutable (per name); `desugar_if_calls` stripped the marker and recorded
     // the name (`is_mut_binding`). A malformed marker is rejected here.
-    reject_malformed_mut_marker(lhs, i, exn);
+    try(reject_malformed_mut_marker(lhs, i));
     lhs_field := match(lhs_fields.get_cloned(i), .Some(f) => f, .None => make_err_expr());
     if(ast_expr_is_fn_call_of(&lhs_field, BK_COLON, Option(usize).Some(usize(2))), {
-      reject_malformed_mut_marker(&lhs_field, usize(1), exn);
+      try(reject_malformed_mut_marker(&lhs_field, usize(1)));
     });
     (mut(field_index) : usize) = i; // default: positional
     (mut(field_value_opt) : Option(EvalValue)) = Option(EvalValue).None;
@@ -381,12 +392,14 @@ handle_member_destructuring :: (
     );
     if(is_spread, {
       if(is_union_type(rhs_type), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&lhs_field),
-                `Cannot destructure union type with _, got ${type_to_string(rhs_type)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&lhs_field),
+                  `Cannot destructure union type with _, got ${type_to_string(rhs_type)}`
+                )
               )
             )
           )
@@ -402,7 +415,7 @@ handle_member_destructuring :: (
             seen_labels.push(flab.clone());
           };
           _record_destructured_read(env, rhs_type, flab.clone());
-          _reject_private_destructure(rhs_type, flab.clone(), ast_expr_token(&lhs_field), exn);
+          try(_reject_private_destructure(rhs_type, flab.clone(), ast_expr_token(&lhs_field)));
           {
             runtime_destructurings.push(
               RuntimeDestructuring(
@@ -418,12 +431,14 @@ handle_member_destructuring :: (
             .None => Option(EvalValue).None
           );
           if(match(fval_opt.clone(), .None => true, _ => false) && is_compile_time_only, {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&lhs_field),
-                    `Destructuring field "${flab}" is not defined in compile-time only context.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&lhs_field),
+                      `Destructuring field "${flab}" is not defined in compile-time only context.`
+                    )
                   )
                 )
               )
@@ -437,7 +452,7 @@ handle_member_destructuring :: (
           });
           // An adopted C type is already bound under this name — leave it.
           if(!lends && !_is_adopted_extern_c_field(rhs_type, &fval_opt), {
-            _reject_shadowing(env, flab.clone(), ast_expr_token(&lhs_field), ctx, exn);
+            try(_reject_shadowing(env, flab.clone(), ast_expr_token(&lhs_field), ctx));
             _spread_added := add_variable_to_env(
               env,
               flab.clone(),
@@ -481,12 +496,14 @@ handle_member_destructuring :: (
         left_side := match(left_side_opt, .Some(e) => Rc.clone(e), .None => make_err_expr());
         right_side := match(right_side_opt, .Some(e) => Rc.clone(e), .None => make_err_expr());
         if(!(ast_expr_is_atom(&left_side) && is_valid_variable_name(&left_side)), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&left_side),
-                  `Expected identifier for label in destructuring pattern, got ${ast_expr_token(&left_side).*.value.*}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&left_side),
+                    `Expected identifier for label in destructuring pattern, got ${ast_expr_token(&left_side).*.value.*}`
+                  )
                 )
               )
             )
@@ -498,7 +515,7 @@ handle_member_destructuring :: (
         match(
           fi_opt,
           .None => {
-            exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(&lhs_field), unknown_field_message(&label, rhs_type, rhs_field_labels)), unknown_field_code(rhs_type)))));
+            return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(&lhs_field), unknown_field_message(&label, rhs_type, rhs_field_labels)), unknown_field_code(rhs_type))))));
           },
           .Some(fi) => {
             field_index = fi;
@@ -513,30 +530,34 @@ handle_member_destructuring :: (
           .None => Option(EvalValue).None
         );
         _record_destructured_read(env, rhs_type, rhs_field_label.clone());
-        _reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field), exn);
+        try(_reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
         if(ast_expr_is_atom(&right_side) && is_valid_variable_name(&right_side), {
           rename_expr_opt = Option(AstExpr).Some(Rc.clone(right_side));
           variable_name_opt = Option(String).Some(ast_expr_token(&right_side).*.value.*.clone());
           variable_token_opt = Option(AstExpr).Some(right_side);
         }, {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&right_side),
-                  `Nested destructuring is not supported: ${ast_expr_token(&right_side).*.value.*}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&right_side),
+                    `Nested destructuring is not supported: ${ast_expr_token(&right_side).*.value.*}`
+                  )
                 )
               )
             )
           );
         });
         if(_label_already_seen(&seen_labels, rhs_field_label.clone()), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&lhs_field),
-                  `Label "${label}" being destructured already exists.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&lhs_field),
+                    `Label "${label}" being destructured already exists.`
+                  )
                 )
               )
             )
@@ -559,12 +580,14 @@ handle_member_destructuring :: (
       // Branch 3: nested FnCall pattern (not supported)
       // -------------------------------------------------------------------
       if(!is_labeled && ast_expr_is_fn_call(&lhs_field), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&lhs_field),
-                `Nested destructuring is not supported: ${ast_expr_token(&lhs_field).*.value.*}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&lhs_field),
+                  `Nested destructuring is not supported: ${ast_expr_token(&lhs_field).*.value.*}`
+                )
               )
             )
           )
@@ -577,24 +600,28 @@ handle_member_destructuring :: (
       _b4_cond2 := (ast_expr_is_atom(&lhs_field) && is_valid_variable_name(&lhs_field));
       if(_b4_cond1 && _b4_cond2, {
         if(is_union_type(rhs_type), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&lhs_field),
-                  `Cannot destructure union type with positional destructuring, got ${type_to_string(rhs_type)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&lhs_field),
+                    `Cannot destructure union type with positional destructuring, got ${type_to_string(rhs_type)}`
+                  )
                 )
               )
             )
           );
         });
         if(_label_already_seen(&seen_labels, rhs_field_label.clone()), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&lhs_field),
-                  `Label "${rhs_field_label}" being destructured already exists.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&lhs_field),
+                    `Label "${rhs_field_label}" being destructured already exists.`
+                  )
                 )
               )
             )
@@ -619,7 +646,7 @@ handle_member_destructuring :: (
           .None => Option(EvalValue).None
         );
         _record_destructured_read(env, rhs_type, rhs_field_label.clone());
-        _reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field), exn);
+        try(_reject_private_destructure(rhs_type, rhs_field_label.clone(), ast_expr_token(&lhs_field)));
         variable_name_opt = Option(String).Some(pos_var_name);
         variable_token_opt = Option(AstExpr).Some(Rc.clone(lhs_field));
       });
@@ -627,12 +654,14 @@ handle_member_destructuring :: (
       // Branch 5: unsupported pattern
       // -------------------------------------------------------------------
       if(!is_labeled && !ast_expr_is_fn_call(&lhs_field) && !(ast_expr_is_atom(&lhs_field) && is_valid_variable_name(&lhs_field)), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&lhs_field),
-                `Unsupported destructuring pattern for: ${ast_expr_token(&lhs_field).*.value.*}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&lhs_field),
+                  `Unsupported destructuring pattern for: ${ast_expr_token(&lhs_field).*.value.*}`
+                )
               )
             )
           )
@@ -649,12 +678,14 @@ handle_member_destructuring :: (
             lend_atoms.push(Rc.clone(var_tok_expr));
           }, {
             if(match(field_value_opt.clone(), .None => true, _ => false) && is_compile_time_only, {
-              exn.throw(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&lhs_field),
-                      `Destructuring field "${var_name}" is not defined in compile-time only context.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&lhs_field),
+                        `Destructuring field "${var_name}" is not defined in compile-time only context.`
+                      )
                     )
                   )
                 )
@@ -669,7 +700,7 @@ handle_member_destructuring :: (
               wild_labels.push(rhs_field_label.clone());
             });
             if(!adopted_in_place && !(consumes && (var_name == "_")), {
-              _reject_shadowing(env, var_name.clone(), ast_expr_token(&var_tok_expr), ctx, exn);
+              try(_reject_shadowing(env, var_name.clone(), ast_expr_token(&var_tok_expr), ctx));
               _record_extern_c_alias(rhs_type, rhs_field_label.clone(), var_name.clone(), &rhs_field_type);
               // An element whose type is a reference (a tuple of lends,
               // decision 43 step 3) binds a REFERENCE BINDING, as a `match`
@@ -727,7 +758,7 @@ handle_member_destructuring :: (
                     // match's `mut(name)` binding (VERDICTS-28 Q2). A
                     // consuming destructuring's `mut` name owns its field.
                     if(!consumes && ref_elem.is_none() && !is_compile_time_only && type_contains_rc_cell_or_move_only(&bind_field_type), {
-                      _throw_mut_destructure_copy(&var_tok_expr, &bind_field_type, ctx, exn);
+                      try(_throw_mut_destructure_copy(&var_tok_expr, &bind_field_type, ctx));
                     });
                     added_var.*.set_is_reassignable(true);
                   });
@@ -789,7 +820,7 @@ handle_member_destructuring :: (
           add_variable_to_env(env, hname.clone(), &fty, Option(EvalValue).None, false, false, true, false, ast_expr_token(&hatom)),
           .Some(hv) => {
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&hatom), new_expr_info(env, &fty));
-            entry_drops.push(evaluate_expression_raw(synthesized_drop_expr(&hname, exn), env, ctx, exn));
+            entry_drops.push(try(evaluate_expression_raw(try(synthesized_drop_expr(&hname)), env, ctx)));
             hv.*.set_consumed_at_token(Option(Token).Some(Rc.clone(ltok)));
           },
           .None => ()
@@ -797,11 +828,13 @@ handle_member_destructuring :: (
       });
     });
   });
-  DestructuringResult(
-    env : Rc.clone(env),
-    runtime_destructurings : Option(ArrayList(RuntimeDestructuring)).Some(runtime_destructurings),
-    entry_drops : entry_drops,
-    lend_atoms : lend_atoms
+  .Ok(
+    DestructuringResult(
+      env : Rc.clone(env),
+      runtime_destructurings : Option(ArrayList(RuntimeDestructuring)).Some(runtime_destructurings),
+      entry_drops : entry_drops,
+      lend_atoms : lend_atoms
+    )
   )
 });
 // ---------------------------------------------------------------------------
@@ -815,25 +848,26 @@ evaluate_destructuring_assignment :: (
     env : &Environment,
     is_compile_time_only : bool,
     consumes : bool,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> DestructuringResult
+    ctx : &mut EvalContext
+  ) -> Result(DestructuringResult, AnyError)
 )({
   rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(rhs));
   if(match(&rhs_info_opt, .None => true, _ => false), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(rhs),
-            `(1) Expected type for right-hand side, got ${ast_expr_token(rhs).*.value.*}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(rhs),
+              `(1) Expected type for right-hand side, got ${ast_expr_token(rhs).*.value.*}`
+            )
           )
         )
       )
     );
   });
   rhs_info := match(rhs_info_opt, .Some(ri) => Rc.clone(ri), .None => new_expr_info(env, Rc.new(TypeValueNode.Unit)));
-  destructure_type(lhs, rhs, &Rc.clone(rhs_info.ty()), &rhs_info.value(), env, is_compile_time_only, consumes, false, ctx, exn)
+  .Ok(try(destructure_type(lhs, rhs, &Rc.clone(rhs_info.ty()), &rhs_info.value(), env, is_compile_time_only, consumes, false, ctx)))
 });
 /// Destructure a value of `rhs_type` (`rhs` names it, for the diagnostics):
 /// the type dispatch of `evaluate_destructuring_assignment`, and of a lending
@@ -848,9 +882,8 @@ destructure_type :: (
     is_compile_time_only : bool,
     consumes : bool,
     lends : bool,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> DestructuringResult
+    ctx : &mut EvalContext
+  ) -> Result(DestructuringResult, AnyError)
 )({
   rhs_type := Rc.clone(rhs_type_in.*);
   is_rhs_atom := ast_expr_is_atom(rhs);
@@ -884,22 +917,25 @@ destructure_type :: (
     lhs_func := match(lhs, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, tok)) => Rc.new(AstExprNode.Atom(ast_expr_id(lhs), Rc.clone(tok.*))));
     lhs_args := match(lhs, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), _ => ArrayList(AstExpr).new());
     return(
-      handle_member_destructuring(
-        &lhs_func,
-        &lhs_args,
-        &field_labels.*.items,
-        &field_types.*.items,
-        rhs_value,
-        &rhs_type,
-        lhs,
-        env,
-        ctx,
-        is_compile_time_only,
-        is_rhs_atom,
-        consumes,
-        lends,
-        through_shared,
-        exn
+      .Ok(
+        try(
+          handle_member_destructuring(
+            &lhs_func,
+            &lhs_args,
+            &field_labels.*.items,
+            &field_types.*.items,
+            rhs_value,
+            &rhs_type,
+            lhs,
+            env,
+            ctx,
+            is_compile_time_only,
+            is_rhs_atom,
+            consumes,
+            lends,
+            through_shared
+          )
+        )
       )
     );
   });
@@ -912,22 +948,25 @@ destructure_type :: (
     lhs_func := match(lhs, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, tok)) => Rc.new(AstExprNode.Atom(ast_expr_id(lhs), Rc.clone(tok.*))));
     lhs_args := match(lhs, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), _ => ArrayList(AstExpr).new());
     return(
-      handle_member_destructuring(
-        &lhs_func,
-        &lhs_args,
-        &field_labels.*.items,
-        &field_types.*.items,
-        rhs_value,
-        &rhs_type,
-        lhs,
-        env,
-        ctx,
-        is_compile_time_only,
-        is_rhs_atom,
-        consumes,
-        lends,
-        through_shared,
-        exn
+      .Ok(
+        try(
+          handle_member_destructuring(
+            &lhs_func,
+            &lhs_args,
+            &field_labels.*.items,
+            &field_types.*.items,
+            rhs_value,
+            &rhs_type,
+            lhs,
+            env,
+            ctx,
+            is_compile_time_only,
+            is_rhs_atom,
+            consumes,
+            lends,
+            through_shared
+          )
+        )
       )
     );
   });
@@ -939,12 +978,14 @@ destructure_type :: (
     match(
       &svn_opt,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(rhs),
-                `Expected enum variant name to be determined, got ${type_to_string(&rhs_type)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(rhs),
+                  `Expected enum variant name to be determined, got ${type_to_string(&rhs_type)}`
+                )
               )
             )
           )
@@ -960,12 +1001,14 @@ destructure_type :: (
     match(
       vi_opt,
       .None => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(rhs),
-                `Expected enum variant "${svn}" to be defined, got ${type_to_string(&rhs_type)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(rhs),
+                  `Expected enum variant "${svn}" to be defined, got ${type_to_string(&rhs_type)}`
+                )
               )
             )
           )
@@ -976,12 +1019,14 @@ destructure_type :: (
     vi := match(vi_opt, .Some(idx) => idx, .None => usize(0));
     selected_fields := match(vfields.get(vi), .Some(vf) => vf, .None => no_types());
     if(selected_fields.len() == usize(0), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(rhs),
-              `Cannot destructure enum variant "${svn}" without fields, got ${type_to_string(&rhs_type)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(rhs),
+                `Cannot destructure enum variant "${svn}" without fields, got ${type_to_string(&rhs_type)}`
+              )
             )
           )
         )
@@ -998,22 +1043,25 @@ destructure_type :: (
     lhs_func := match(lhs, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, tok)) => Rc.new(AstExprNode.Atom(ast_expr_id(lhs), Rc.clone(tok.*))));
     lhs_args := match(lhs, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), _ => ArrayList(AstExpr).new());
     return(
-      handle_member_destructuring(
-        &lhs_func,
-        &lhs_args,
-        &field_labels,
-        &field_types.*.items,
-        rhs_value,
-        &rhs_type,
-        lhs,
-        env,
-        ctx,
-        is_compile_time_only,
-        is_rhs_atom,
-        consumes,
-        lends,
-        through_shared,
-        exn
+      .Ok(
+        try(
+          handle_member_destructuring(
+            &lhs_func,
+            &lhs_args,
+            &field_labels,
+            &field_types.*.items,
+            rhs_value,
+            &rhs_type,
+            lhs,
+            env,
+            ctx,
+            is_compile_time_only,
+            is_rhs_atom,
+            consumes,
+            lends,
+            through_shared
+          )
+        )
       )
     );
   });
@@ -1021,27 +1069,30 @@ destructure_type :: (
   // Error: unsupported type
   // -------------------------------------------------------------------
   if(!(is_tuple_type(&rhs_type) || is_struct_type(&rhs_type) || is_union_type(&rhs_type) || is_module_type(&rhs_type) || is_enum_type(&rhs_type)), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(rhs),
-            `Destructuring assignment not supported for the right-hand type: ${type_to_string(&rhs_type)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(rhs),
+              `Destructuring assignment not supported for the right-hand type: ${type_to_string(&rhs_type)}`
+            )
           )
         )
       )
     );
   });
-  exn.throw(
-    dyn(
-      Box.new(
-        format_error_message(
-          ast_expr_token(lhs),
-          `Destructuring assignment not supported for the left-hand pattern: ${ast_expr_token(lhs).*.value.*}`
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(lhs),
+            `Destructuring assignment not supported for the left-hand pattern: ${ast_expr_token(lhs).*.value.*}`
+          )
         )
       )
     )
-  );
-  __yo_panic("unreachable: evaluate_destructuring_assignment")
+  )
 });
 export(DestructuringResult, handle_member_destructuring, evaluate_destructuring_assignment, destructure_type);

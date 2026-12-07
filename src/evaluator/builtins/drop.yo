@@ -22,14 +22,13 @@
 { is_destroying_builtin_call_capable, is_compiler_synthesized_code, destroying_builtin_error_message, internal_drop_error_message } :: import("../memory-safety.yo");
 { set_variable_as_consumed } :: import("./consume.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 evaluate_drop :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_expr := match(
     expr,
@@ -37,11 +36,11 @@ evaluate_drop :: (
       fargs.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // `__yo_drop(name)` runs its operand's drop glue without moving it out. It
@@ -52,20 +51,22 @@ evaluate_drop :: (
   drop_tok := ast_expr_token(expr);
   if(!is_compiler_synthesized_code(Option(String).Some(drop_tok.*.module_path.*.clone())), {
     drop_place := ast_expr_to_string(&arg_expr);
-    exn.throw(dyn(Box.new(format_error_message(&drop_tok, internal_drop_error_message(&drop_place)))));
+    return(.Err(dyn(Box.new(format_error_message(&drop_tok, internal_drop_error_message(&drop_place))))));
   });
-  eval_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg));
   match(
     &arg_info_opt,
     .Some(_) => (),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              `${BF_DROP}: failed to evaluate the argument expression.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                `${BF_DROP}: failed to evaluate the argument expression.`
+              )
             )
           )
         )
@@ -76,7 +77,7 @@ evaluate_drop :: (
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&arg_info);
@@ -93,14 +94,14 @@ evaluate_drop :: (
   match(
     variable_name_opt,
     .Some(vname) => {
-      set_variable_as_consumed(&vname, ast_expr_token(&arg_expr), &cur_env, true, is_tv, exn);
+      try(set_variable_as_consumed(&vname, ast_expr_token(&arg_expr), &cur_env, true, is_tv));
     },
     .None => ()
   );
   out_info := new_expr_info(&cur_env, t_unit());
   // value is None (runtime) for the non-RC path
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// Evaluate `__yo_drop_in_place(p)`: `drop_in_place`'s intrinsic, Rust's
 /// `ptr::drop_in_place`. It runs the drop glue of the value `p : *T`
@@ -110,39 +111,36 @@ evaluate_yo_drop_in_place :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
-  fargs := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => return(_dip_arity_error(expr, exn)));
+  fargs := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => return(.Ok(try(_dip_arity_error(expr)))));
   if(fargs.len() != usize(1), {
-    return(_dip_arity_error(expr, exn));
+    return(.Ok(try(_dip_arity_error(expr))));
   });
-  arg_expr := match(fargs.get_cloned(usize(0)), .Some(a) => a, .None => return(_dip_arity_error(expr, exn)));
+  arg_expr := match(fargs.get_cloned(usize(0)), .Some(a) => a, .None => return(.Ok(try(_dip_arity_error(expr)))));
   tok := ast_expr_token(expr);
   if(!is_destroying_builtin_call_capable(Option(String).Some(tok.*.module_path.*.clone())), {
     name := String.from(BF_YO_DROP_IN_PLACE);
     place := ast_expr_to_string(&arg_expr);
-    exn.throw(dyn(Box.new(format_error_message(&tok, destroying_builtin_error_message(&name, &place)))));
+    return(.Err(dyn(Box.new(format_error_message(&tok, destroying_builtin_error_message(&name, &place))))));
   });
-  eval_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), String.from("__yo_drop_in_place: failed to evaluate the argument expression.")))));
-      return(Rc.clone(expr.*))
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), String.from("__yo_drop_in_place: failed to evaluate the argument expression."))))))
     }
   );
   if(!is_pointer_type(&arg_info.ty()), {
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), `__yo_drop_in_place takes a raw pointer \`*T\` to the value it drops, not a \`${type_to_string(&arg_info.ty())}\`.`))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), `__yo_drop_in_place takes a raw pointer \`*T\` to the value it drops, not a \`${type_to_string(&arg_info.ty())}\`.`)))));
   });
   out_info := new_expr_info(&expr_info_adopt_env(&arg_info), t_unit());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
-_dip_arity_error :: (fn(expr : &AstExpr, exn : Exception) -> AstExpr)({
-  exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), String.from("__yo_drop_in_place takes exactly one argument, the pointer to the value it drops.")))));
-  Rc.clone(expr.*)
+_dip_arity_error :: (fn(expr : &AstExpr) -> Result(AstExpr, AnyError))({
+  return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), String.from("__yo_drop_in_place takes exactly one argument, the pointer to the value it drops."))))))
 });
 export(evaluate_drop, evaluate_yo_drop_in_place);

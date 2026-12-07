@@ -24,7 +24,7 @@ import("std/fmt");
 { set_evaluate_expression_fn, evaluate_expression, set_evaluate_expression_raw_fn }
 :: import("../../src/evaluator/exprs/expr.yo");
 { evaluate_unwind } :: import("../../src/evaluator/exprs/unwind.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { assert, panic } :: import("std/assert");
 mk_token :: (fn(value : &(str, static)) -> Token)(
   Rc.new(
@@ -57,26 +57,26 @@ stub_evaluate_i32 :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
   Rc.clone(expr.*)
 });
-/// The raw evaluator twin of `stub_evaluate_i32` (the handler is unused): the code under
+/// The raw evaluator twin of `stub_evaluate_i32` (it returns its result as `.Ok`): the code under
 /// test evaluates sub-expressions through `evaluate_expression_raw` too.
-stub_evaluate_i32_raw :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(stub_evaluate_i32(expr, env, ctx));
+stub_evaluate_i32_raw :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(.Ok(stub_evaluate_i32(expr, env, ctx)));
 test("evaluate_unwind: writes ExprInfo with Unwind control flow", {
   set_evaluate_expression_fn(stub_evaluate_i32);
   set_evaluate_expression_raw_fn(stub_evaluate_i32_raw);
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+
   mut(ctx) := eval_context_new(String.from("/std"), String.from("test"));
   i32_ty := t_i32();
   ctx.enclosing_function_return_type = .Some(i32_ty);
   env := new_environment(Rc.new(String.from("test")));
   call := mk_escape_call(usize(21), "0", usize(22));
-  result := evaluate_unwind(&call, &env, &mut ctx, exn);
+  result := match(
+    evaluate_unwind(&call, &env, &mut ctx),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, "unexpected error");
+      return(());
+    }
+  );
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result));
   assert(match(&info_opt, .Some(_) => true, .None => false), "unwind(did not record an ExprInfo)");
   info := match(

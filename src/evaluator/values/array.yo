@@ -29,7 +29,7 @@ import("std/fmt");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 {
   transfer_value_into,
@@ -39,9 +39,8 @@ evaluate_array_value :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Extract args from the FnCall node.
   args := match(
@@ -52,12 +51,14 @@ evaluate_array_value :: (
   // Disallow empty arrays.
   array_len := args.len();
   if(array_len == usize(0), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected at least one element in array, got ${array_len}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected at least one element in array, got ${array_len}`
+            )
           )
         )
       )
@@ -94,17 +95,19 @@ evaluate_array_value :: (
     evaluated_elem_gout := ArrayList(AstExpr).new();
     evaluated_elem_gerr := evaluate_expression_guarded(&arg, &env_loop, ctx, &mut evaluated_elem_gout);
     ctx.expected_type = old_expected;
-    match(evaluated_elem_gerr, .Some(evaluated_elem_ge) => exn.throw(evaluated_elem_ge), .None => ());
+    match(evaluated_elem_gerr, .Some(evaluated_elem_ge) => return(.Err(evaluated_elem_ge)), .None => ());
     evaluated_elem := match(evaluated_elem_gout.get_cloned(usize(0)), .Some(evaluated_elem_g) => evaluated_elem_g, .None => make_err_expr());
-    transfer_value_into(&evaluated_elem, ctx, exn, "element");
+    try(transfer_value_into(&evaluated_elem, ctx, "element"));
     elem_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem));
     if(elem_info_opt.is_none(), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg),
-              `Failed to evaluate array element`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg),
+                `Failed to evaluate array element`
+              )
             )
           )
         )
@@ -144,17 +147,18 @@ evaluate_array_value :: (
               true => {
                 inferred_str := type_to_string(&inferred_ty.*);
                 elem_str := type_to_string(&elem_ty);
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&arg),
-                        `Array element type mismatch:\nExpected type: ${inferred_str}\nGiven type: ${elem_str}`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(&arg),
+                          `Array element type mismatch:\nExpected type: ${inferred_str}\nGiven type: ${elem_str}`
+                        )
                       )
                     )
                   )
-                );
-                Option(TypeValue).Some(Rc.clone(inferred_ty)) // unreachable
+                ) // unreachable
               }
             )
           }
@@ -168,17 +172,18 @@ evaluate_array_value :: (
     array_elem_type_opt,
     .Some(ty) => Rc.clone(ty),
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Failed to infer array element type`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `Failed to infer array element type`
+              )
             )
           )
         )
-      );
-      t_usize() // unreachable
+      ) // unreachable
     }
   );
   array_type := t_array(&array_elem_type, array_len);
@@ -228,6 +233,6 @@ evaluate_array_value :: (
   info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(runtime_arg_exprs));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
   attach_temp_variable_to_expr(expr, true, ctx);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_array_value);

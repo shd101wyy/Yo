@@ -6,7 +6,7 @@ pragma(Pragma.AllowUnsafe);
 { note_def_time_swallow } :: import("../../types/flowability.yo");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { CLOCK_MONOTONIC, clock_gettime } :: import("std/sys/clock");
 {
   AstExpr,
@@ -450,9 +450,9 @@ is_comptime_numeric_fn_call :: (fn(e : &AstExpr) -> bool)(
 // A comptime hang (runaway recursion, a non-converging fixpoint) cannot be
 // interrupted from outside the thread. The runner arms a wall-clock budget
 // before compiling; the dispatch hot path checks it every 16384 calls and
-// throws past it. The throw is NOT one-shot: swallowing layers (trial-eval)
-// may catch it, but every subsequent evaluation re-throws within another
-// 16384 dispatches, so the compile unwinds to completion (as a compile error)
+// fails past it. The error is NOT one-shot: swallowing layers (trial-eval)
+// may catch it, but every subsequent evaluation fails again within another
+// 16384 dispatches, so the compile runs out to completion (as a compile error)
 // instead of hanging forever.
 //
 // The compile runs as a CHILD PROCESS (`main.yo` spawns `self compile` per
@@ -465,14 +465,14 @@ is_comptime_numeric_fn_call :: (fn(e : &AstExpr) -> bool)(
 (mut(_g_eval_deadline_ns) : i64) = i64(0);
 (mut(_g_eval_deadline_counter) : u64) = u64(0);
 // Latched on the first trip. The evaluator has many deliberate SWALLOWING
-// exception handlers (trial evaluation, receiver probing, Call-overload
-// trials); if one of them eats the deadline throw and the next check is
+// layers (trial evaluation, receiver probing, Call-overload
+// trials); if one of them eats the deadline error and the next check is
 // another 16384 dispatches away, the intervening code finishes with a
 // half-evaluated value and reports ITS error instead — e.g. `derive` masking
 // the timeout as "derive rule must return(comptime(Expr)); got Comptime"
 // (issues/fixed/evaluator-deadline-error-swallowed-by-trial-eval.md). Once
-// tripped, throw on EVERY dispatch so a swallow can never outrun the
-// deadline: the first dispatch back in a propagating context rethrows.
+// tripped, fail on EVERY dispatch so a swallow can never outrun the
+// deadline: the first dispatch back in a propagating context fails again.
 (mut(_g_eval_deadline_tripped) : bool) = false;
 _monotonic_ns :: (fn() -> i64)({
   out_s := i64(0);
@@ -514,25 +514,28 @@ evaluator_deadline_tripped :: (fn() -> bool)(_g_eval_deadline_tripped);
 evaluator_deadline_message :: (fn() -> String)(
   `Yo compilation exceeded the configured time limit (possible evaluator hang).`
 );
-_throw_deadline_error :: (fn(exn : Exception) -> unit)(
-  exn.throw(
-    dyn(
-      Box.new(evaluator_deadline_message())
+_throw_deadline_error :: (fn() -> Result(unit, AnyError))(
+  return(
+    .Err(
+      dyn(
+        Box.new(evaluator_deadline_message())
+      )
     )
   )
 );
-_check_evaluator_deadline :: (fn(exn : Exception) -> unit)(
+_check_evaluator_deadline :: (fn() -> Result(unit, AnyError))({
   if(_g_eval_deadline_ns != i64(0), {
     if(_g_eval_deadline_tripped, {
-      _throw_deadline_error(exn);
+      try(_throw_deadline_error());
     });
     _g_eval_deadline_counter = (_g_eval_deadline_counter + u64(1));
     if(((_g_eval_deadline_counter & u64(16383)) == u64(0)) && (_monotonic_ns() > _g_eval_deadline_ns), {
       _g_eval_deadline_tripped = true;
-      _throw_deadline_error(exn);
+      try(_throw_deadline_error());
     });
-  })
-);
+  });
+  .Ok(())
+});
 /// An `assert(P, ...)` call's PREDICATE is specification (V5): ghost
 /// bindings and the ghost-only quantifier builtins are legal inside it.
 /// Bracket the arguments with the ghost flag, then run the ORDINARY call
@@ -541,9 +544,8 @@ _evaluate_assert_ghost_args :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // The ghost bracket applies ONLY in verification targets: there the
   // assert is a PROOF site (its runtime emission is suppressed). In a
@@ -552,13 +554,13 @@ _evaluate_assert_ghost_args :: (
   // would emit a runtime assert reading a name no C declaration carries).
   tok0 := ast_expr_token(expr);
   if(!_is_verify_target(&tok0.*.module_path.*), {
-    return(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx, exn));
+    return(.Ok(try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx))));
   });
   prev_ghost := ctx.spec_context;
   ctx.spec_context = SpecContext.Spec;
-  out := evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx, exn);
+  out := try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx));
   ctx.spec_context = prev_ghost;
-  out
+  .Ok(out)
 });
 /// `exists` is BOTH the ghost-only verification quantifier (V5,
 /// plans/backlog/FORMAL_VERIFICATION.md §6) and — historically — the name
@@ -572,13 +574,12 @@ _evaluate_exists_or_call :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )(
   cond(
-    in_ghost_context(ctx) => evaluate_exists(expr, env, ctx, exn),
-    true => evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx, exn)
+    in_ghost_context(ctx) => .Ok(try(evaluate_exists(expr, env, ctx))),
+    true => .Ok(try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx)))
   )
 );
 /// `&mut(a, b)` whose first operand is not a type: the two-argument form is
@@ -598,47 +599,46 @@ _origin_reference_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx :
 /// not a type" (Generation A). The operand is trial-evaluated; the caller
 /// throws either way.
 _borrow_operand_is_type :: (fn(operand : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)({
-  trial_exn := Exception(throw : (_err -> unwind(false)));
-  ev := _evaluate_expression(operand, env, ctx, trial_exn);
+  ev := match(_evaluate_expression(operand, env, ctx), .Ok(v) => v, .Err(_err) => return(false));
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => is_type_value(&ti.value()), .None => false)
 });
 _evaluate_expression :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
-  _check_evaluator_deadline(exn);
+  try(_check_evaluator_deadline());
   cond(
     ast_expr_is_atom(expr) => {
       tok := ast_expr_token(expr);
       cond(
         ((tok.*.kind == TokenKind.Identifier) || (tok.*.kind == TokenKind.Operator)) =>
-          evaluate_identifier_and_operator(expr, env, ctx, true, exn),
+          .Ok(try(evaluate_identifier_and_operator(expr, env, ctx, true))),
         (tok.*.kind == TokenKind.Integer) =>
-          evaluate_integer_literal(expr, env, ctx, exn),
+          .Ok(try(evaluate_integer_literal(expr, env, ctx))),
         (tok.*.kind == TokenKind.Float) =>
-          evaluate_float_literal(expr, env, ctx, exn),
+          .Ok(try(evaluate_float_literal(expr, env, ctx))),
         (tok.*.kind == TokenKind.StringLit) =>
-          evaluate_string_literal(expr, env, ctx, exn),
+          .Ok(try(evaluate_string_literal(expr, env, ctx))),
         (tok.*.kind == TokenKind.CharLit) =>
-          evaluate_char_literal(expr, env, ctx, exn),
+          .Ok(try(evaluate_char_literal(expr, env, ctx))),
         (tok.*.kind == TokenKind.Bool) =>
-          evaluate_boolean_literal(expr, env, ctx, exn),
+          .Ok(try(evaluate_boolean_literal(expr, env, ctx))),
         true => {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  &tok,
-                  `(1) Evaluating the expression (token: ${tok.*.value.*}) is not implemented:\n${ast_expr_to_string(expr)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    &tok,
+                    `(1) Evaluating the expression (token: ${tok.*.value.*}) is not implemented:\n${ast_expr_to_string(expr)}`
+                  )
                 )
               )
             )
-          );
-          make_err_expr()
+          )
         }
       )
     },
@@ -664,26 +664,25 @@ _evaluate_expression :: (
       );
       cond(
         ((__dk_len == usize(1)) && ast_expr_is_fn_call_of(expr, BK_COLON, .Some(usize(2)))) => {
-          result := evaluate_binding(expr, env, ctx, exn);
-          Rc.clone(result.expr)
+          result := try(evaluate_binding(expr, env, ctx));
+          .Ok(Rc.clone(result.expr))
         },
         (
           ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_INIT_ASSIGN, .Some(usize(2)))) ||
             ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_CONST, .Some(usize(2))))
         ) =>
-          evaluate_initialization_assignment(expr, env, ctx, exn),
+          .Ok(try(evaluate_initialization_assignment(expr, env, ctx))),
         ((__dk_len == usize(1)) && ast_expr_is_fn_call_of(expr, BK_ASSIGN, .Some(usize(2)))) => cond(
           // `imm(cur) = place` / `mut(cur) = place` / `inout(cur) = place`:
           // the deleted spellings of `cur = &place` / `cur = &mut place`, E0009.
           _is_deleted_borrow_word(ast_expr_get_arg0(expr), true) => {
-            exn.throw(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(ast_expr_get_arg0(expr)), _deleted_word(ast_expr_get_arg0(expr))))));
-            Rc.clone(expr.*)
+            return(.Err(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(ast_expr_get_arg0(expr)), _deleted_word(ast_expr_get_arg0(expr)))))))
           },
           // `cur = &place` / `cur = &mut place`: a re-point (decision 25).
-          ast_expr_is_local_borrow_mode_call(ast_expr_get_arg0(expr), .Some(usize(1))) => evaluate_local_borrow_repoint(expr, env, ctx, exn),
+          ast_expr_is_local_borrow_mode_call(ast_expr_get_arg0(expr), .Some(usize(1))) => .Ok(try(evaluate_local_borrow_repoint(expr, env, ctx))),
           // `a = m`, `m` a reference binding: a re-point by move (VERDICTS-76 row 10).
-          is_reference_repoint_by_move(expr, env, ctx) => evaluate_reference_repoint_by_move(expr, env, ctx, exn),
-          true => evaluate_assignment(expr, env, ctx, exn)
+          is_reference_repoint_by_move(expr, env, ctx) => .Ok(try(evaluate_reference_repoint_by_move(expr, env, ctx))),
+          true => .Ok(try(evaluate_assignment(expr, env, ctx)))
         ),
         ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, "->", .Some(usize(2)))) => {
           arg0 := ast_expr_get_arg0(expr);
@@ -699,17 +698,17 @@ _evaluate_expression :: (
               is_unsafe := ast_expr_is_fn_call_of(&arg0, BK_UNSAFE_FN, .None);
               old_is_unsafe := ctx.is_unsafe_function_type;
               ctx.is_unsafe_function_type = is_unsafe;
-              result := evaluate_function_type(expr, env, ctx, exn);
+              result := try(evaluate_function_type(expr, env, ctx));
               ctx.is_unsafe_function_type = old_is_unsafe;
-              result
+              .Ok(result)
             },
             (
               ast_expr_is_fn_call(&arg0) &&
                 (ast_expr_is_fn_call_of(&arg0, BK_FN_TRAIT, .None) || ast_expr_is_fn_call_of(&arg0, BK_FN_ONCE_TRAIT, .None) || ast_expr_is_fn_call_of(&arg0, BK_FN_MUT_TRAIT, .None))
             ) =>
-              evaluate_fn_trait_type(expr, env, ctx, exn),
+              .Ok(try(evaluate_fn_trait_type(expr, env, ctx))),
             true =>
-              evaluate_anonymous_function_implementation(expr, env, ctx, exn)
+              .Ok(try(evaluate_anonymous_function_implementation(expr, env, ctx)))
           )
         },
         ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, "=>", .Some(usize(2)))) => {
@@ -719,27 +718,27 @@ _evaluate_expression :: (
               ast_expr_is_fn_call(&arg0) &&
                 ast_expr_is_fn_call_of(&arg0, BK_FN, .None)
             ) =>
-              evaluate_closure_type(expr, env, ctx, exn),
+              .Ok(try(evaluate_closure_type(expr, env, ctx))),
             true =>
-              evaluate_anonymous_function_implementation(expr, env, ctx, exn)
+              .Ok(try(evaluate_anonymous_function_implementation(expr, env, ctx)))
           )
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BF_RECUR, .None)) =>
-          evaluate_recur(expr, env, ctx, exn),
+          .Ok(try(evaluate_recur(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_RUNTIME, .None)) =>
-          evaluate_runtime(expr, env, ctx, exn),
+          .Ok(try(evaluate_runtime(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_EXTERN, .None)) =>
-          evaluate_extern(expr, env, ctx, exn),
+          .Ok(try(evaluate_extern(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BK_C_INCLUDE, .None)) =>
-          evaluate_c_include(expr, env, ctx, exn),
+          .Ok(try(evaluate_c_include(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_TEST, .None)) =>
-          evaluate_test(expr, env, ctx, exn),
+          .Ok(try(evaluate_test(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_COND, .None)) =>
-          evaluate_cond(expr, env, ctx, exn),
+          .Ok(try(evaluate_cond(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_MATCH, .None)) =>
-          evaluate_match(expr, env, ctx, exn),
+          .Ok(try(evaluate_match(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_TUPLE, .None)) =>
-          evaluate_tuple_value(expr, env, ctx, exn),
+          .Ok(try(evaluate_tuple_value(expr, env, ctx))),
         // `_(...)` literal with an expected ANONYMOUS struct type is a
         // constructor call OF THAT TYPE — no fresh anonymous struct id is
         // minted, so the value unifies (and C-types) as the expected struct.
@@ -790,18 +789,18 @@ _evaluate_expression :: (
             // assignment.
             if(
               expected_is_anon_struct && !is_some_type(&et_ty),
-              evaluate_function_call(expr, env, type_of_type(&et_ty), Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(et_ty))), ctx, exn),
-              evaluate_anonymous_struct_value(expr, env, ctx, exn)
+              .Ok(try(evaluate_function_call(expr, env, type_of_type(&et_ty), Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(et_ty))), ctx))),
+              .Ok(try(evaluate_anonymous_struct_value(expr, env, ctx)))
             )
           },
-          .None => evaluate_anonymous_struct_value(expr, env, ctx, exn)
+          .None => .Ok(try(evaluate_anonymous_struct_value(expr, env, ctx)))
         ),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_ARRAY_VAL, .None)) =>
-          evaluate_array_value(expr, env, ctx, exn),
+          .Ok(try(evaluate_array_value(expr, env, ctx))),
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BK_COMPTIME_LIST_VAL, .None)) =>
-          evaluate_comptime_list_value(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_list_value(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BK_DYN_LOWER, .None)) =>
-          evaluate_dyn_value(expr, env, ctx, exn),
+          .Ok(try(evaluate_dyn_value(expr, env, ctx))),
         // `atomic(...)` and `ref(...)` were deleted with the v0.2.79 parser
         // drop: shared ownership is `Rc(S)` (`Rc(RefCell(S))`
         // when handles mutate the payload), atomic shared ownership `Arc(S)`,
@@ -811,167 +810,169 @@ _evaluate_expression :: (
         // repair (`ref` -> `Rc`); `atomic(ref(S))` does not, because a
         // one-span edit cannot drop both its head words and the surplus `)`.
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_ATOMIC, .None)) => {
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  &format_error_message_with_help(
-                    &ast_expr_token(expr),
-                    &String.from("`atomic(...)` was deleted: atomic shared ownership is spelled `Arc(S)`"),
-                    &Option(String).Some(String.from("rewrite `atomic(ref(S))` as `Arc(S)`; share a value across threads as `Arc(T)` (an `Arc(Mutex(T))` when it is mutated), or compose the `std/sync` types over plain values"))
-                  ),
-                  E_DELETED_SPELLING
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    &format_error_message_with_help(
+                      &ast_expr_token(expr),
+                      &String.from("`atomic(...)` was deleted: atomic shared ownership is spelled `Arc(S)`"),
+                      &Option(String).Some(String.from("rewrite `atomic(ref(S))` as `Arc(S)`; share a value across threads as `Arc(T)` (an `Arc(Mutex(T))` when it is mutated), or compose the `std/sync` types over plain values"))
+                    ),
+                    E_DELETED_SPELLING
+                  )
                 )
               )
             )
-          );
-          make_err_expr()
+          )
         },
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BK_REF, .None)) => {
-          exn.throw(
-            dyn(
-              Box.new(
-                with_code(
-                  &format_error_message_with_repair(
-                    &ast_expr_token(expr),
-                    &String.from("`ref(...)` was deleted: shared ownership is spelled `Rc(S)`, with a `RefCell` payload when handles mutate it"),
-                    &Option(String).Some(String.from("a single-owner record is a plain `struct(...)` with `self : &mut Self` mutators; data shared on purpose is held as `Rc(T)` at the sharing site, `Arc(T)` across threads")),
-                    &String.from("Rc"),
-                    &String.from("rewrite `ref` as `Rc`; when handles mutate the payload, make it `Rc(RefCell(S))`")
-                  ),
-                  E_DELETED_SPELLING
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    &format_error_message_with_repair(
+                      &ast_expr_token(expr),
+                      &String.from("`ref(...)` was deleted: shared ownership is spelled `Rc(S)`, with a `RefCell` payload when handles mutate it"),
+                      &Option(String).Some(String.from("a single-owner record is a plain `struct(...)` with `self : &mut Self` mutators; data shared on purpose is held as `Rc(T)` at the sharing site, `Arc(T)` across threads")),
+                      &String.from("Rc"),
+                      &String.from("rewrite `ref` as `Rc`; when handles mutate the payload, make it `Rc(RefCell(S))`")
+                    ),
+                    E_DELETED_SPELLING
+                  )
                 )
               )
             )
-          );
-          make_err_expr()
+          )
         },
         // The private cell primitives (plans/archive/VALUES_BY_DEFAULT.md §3.5).
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BK_YO_CELL, .None)) =>
-          evaluate_cell_type(expr, env, ctx, false, exn),
+          .Ok(try(evaluate_cell_type(expr, env, ctx, false))),
         ((__dk_len == usize(16)) && ast_expr_is_fn_call_of(expr, BK_YO_ATOMIC_CELL, .None)) =>
-          evaluate_cell_type(expr, env, ctx, true, exn),
+          .Ok(try(evaluate_cell_type(expr, env, ctx, true))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_STRUCT, .None)) =>
-          evaluate_struct_type(expr, env, ctx, false, false, exn),
+          .Ok(try(evaluate_struct_type(expr, env, ctx, false, false))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BK_NEWTYPE, .None)) =>
-          evaluate_newtype_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_newtype_type(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_ENUM, .None)) =>
-          evaluate_enum_type(expr, env, ctx, false, false, exn),
+          .Ok(try(evaluate_enum_type(expr, env, ctx, false, false))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_UNION, .None)) =>
-          evaluate_union_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_union_type(expr, env, ctx))),
         // A destructor member read as a value, not called, is E0915 too
         // (`f := Fd.drop`); a call's callee is checked with its arguments.
         ((__dk_len == usize(1)) && ast_expr_is_fn_call_of(expr, BF_DOT, .None)) => {
-          pa_res := evaluate_property_access(expr, env, ctx, exn);
+          pa_res := try(evaluate_property_access(expr, env, ctx));
           if(!is_dot_callee(ast_expr_id(expr)), {
-            reject_destructor_member_read(&pa_res, env, ctx, exn);
+            try(reject_destructor_member_read(&pa_res, env, ctx));
           });
-          pa_res
+          .Ok(pa_res)
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_BEGIN, .None)) =>
-          evaluate_begin_expression(expr, env, ctx, ArrayList(Variable).new(), false, exn),
+          .Ok(try(evaluate_begin_expression(expr, env, ctx, ArrayList(Variable).new(), false))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_TRAIT, .None)) =>
-          evaluate_trait_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_trait_type(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_IMPL_UPPER, .None)) =>
-          evaluate_impl_constraint(expr, env, ctx, exn),
+          .Ok(try(evaluate_impl_constraint(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_IMPL_LOWER, .None)) =>
-          evaluate_module_value(expr, env, ctx, exn),
+          .Ok(try(evaluate_module_value(expr, env, ctx))),
         // `type_of`, `size_of` and `type_id` are seven bytes, `align_of`
         // eight (the C-style spellings were deleted in V3b Generation B); a wrong length
         // gate makes the arm dead.
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_TYPE_OF, .None)) =>
-          evaluate_typeof(expr, env, ctx, exn),
+          .Ok(try(evaluate_typeof(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_SIZE_OF, .None)) =>
-          evaluate_size_of(expr, env, ctx, exn),
+          .Ok(try(evaluate_size_of(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_UNSAFE, .None)) =>
-          evaluate_unsafe(expr, env, ctx, exn),
+          .Ok(try(evaluate_unsafe(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_PRAGMA, .None)) =>
-          evaluate_pragma(expr, env, ctx, exn),
+          .Ok(try(evaluate_pragma(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_REQUIRES, .None)) =>
-          evaluate_requires(expr, env, ctx, exn),
+          .Ok(try(evaluate_requires(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_ENSURES, .None)) =>
-          evaluate_ensures(expr, env, ctx, exn),
+          .Ok(try(evaluate_ensures(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_INVARIANT, .None)) =>
-          evaluate_invariant(expr, env, ctx, exn),
+          .Ok(try(evaluate_invariant(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_DECREASES, .None)) =>
-          evaluate_decreases(expr, env, ctx, exn),
+          .Ok(try(evaluate_decreases(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_ASSUMED, .None)) =>
-          evaluate_assumed(expr, env, ctx, exn),
+          .Ok(try(evaluate_assumed(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_REFINE, .None)) =>
-          evaluate_refine(expr, env, ctx, exn),
+          .Ok(try(evaluate_refine(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BF_GHOST, .None)) =>
-          evaluate_ghost(expr, env, ctx, exn),
+          .Ok(try(evaluate_ghost(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BF_LOGIC, .None)) =>
-          evaluate_logic(expr, env, ctx, exn),
+          .Ok(try(evaluate_logic(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BF_LEMMA, .None)) =>
-          evaluate_lemma(expr, env, ctx, exn),
+          .Ok(try(evaluate_lemma(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_OLD, .None)) =>
-          evaluate_old(expr, env, ctx, exn),
+          .Ok(try(evaluate_old(expr, env, ctx))),
         // `law` is three bytes, like `old` and `==>`; only the string compare
         // separates them, and a wrong length silently makes the arm DEAD —
         // the call falls through to evaluate_function_call and dies as E0401.
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_LAW, .None)) =>
-          evaluate_law(expr, env, ctx, exn),
+          .Ok(try(evaluate_law(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, "assert", Option(usize).None)) =>
-          _evaluate_assert_ghost_args(expr, env, ctx, exn),
+          .Ok(try(_evaluate_assert_ghost_args(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_FORALL, .None)) =>
-          evaluate_forall(expr, env, ctx, exn),
+          .Ok(try(evaluate_forall(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_EXISTS, .None)) =>
-          _evaluate_exists_or_call(expr, env, ctx, exn),
+          .Ok(try(_evaluate_exists_or_call(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_IMPLIES, .None)) =>
-          evaluate_implies(expr, env, ctx, exn),
+          .Ok(try(evaluate_implies(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_SEQ_UNIT, .None)) =>
-          evaluate_seq_unit(expr, env, ctx, exn),
+          .Ok(try(evaluate_seq_unit(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_SEQ_OF, .None)) =>
-          evaluate_seq_of(expr, env, ctx, exn),
+          .Ok(try(evaluate_seq_of(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_PRODUCED, .None)) =>
-          evaluate_produced(expr, env, ctx, exn),
+          .Ok(try(evaluate_produced(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_DISTINCT, .None)) =>
-          evaluate_distinct(expr, env, ctx, exn),
+          .Ok(try(evaluate_distinct(expr, env, ctx))),
         ((__dk_len == usize(10)) && ast_expr_is_fn_call_of(expr, BF_SEQ_APPEND, .None)) =>
-          evaluate_seq_append(expr, env, ctx, exn),
+          .Ok(try(evaluate_seq_append(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_SEQ_LEN, .None)) =>
-          evaluate_seq_len(expr, env, ctx, exn),
+          .Ok(try(evaluate_seq_len(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_SEQ_NTH, .None)) =>
-          evaluate_seq_nth(expr, env, ctx, exn),
+          .Ok(try(evaluate_seq_nth(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_STR_BYTES, .None)) =>
-          evaluate_str_bytes(expr, env, ctx, exn),
+          .Ok(try(evaluate_str_bytes(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_MS_SINGLE, .None)) =>
-          evaluate_ms_single(expr, env, ctx, exn),
+          .Ok(try(evaluate_ms_single(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_MS_ADD, .None)) =>
-          evaluate_ms_add(expr, env, ctx, exn),
+          .Ok(try(evaluate_ms_add(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_MS_COUNT, .None)) =>
-          evaluate_ms_count(expr, env, ctx, exn),
+          .Ok(try(evaluate_ms_count(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BF_MS_OF, .None)) =>
-          evaluate_ms_of(expr, env, ctx, exn),
+          .Ok(try(evaluate_ms_of(expr, env, ctx))),
         ((__dk_len == usize(10)) && ast_expr_is_fn_call_of(expr, BF_SET_SINGLE, .None)) =>
-          evaluate_set_single(expr, env, ctx, exn),
+          .Ok(try(evaluate_set_single(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_SET_ADD, .None)) =>
-          evaluate_set_add(expr, env, ctx, exn),
+          .Ok(try(evaluate_set_add(expr, env, ctx))),
         ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_SET_CONTAINS, .None)) =>
-          evaluate_set_contains(expr, env, ctx, exn),
+          .Ok(try(evaluate_set_contains(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_ALIGN_OF, .None)) =>
-          evaluate_align_of(expr, env, ctx, exn),
+          .Ok(try(evaluate_align_of(expr, env, ctx))),
         (((__dk_len == usize(11)) && ast_expr_is_fn_call_of(expr, BF_SIZE_OF_VAL, .None)) || ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_ALIGN_OF_VAL, .None))) =>
-          evaluate_size_of_val(expr, env, ctx, exn),
+          .Ok(try(evaluate_size_of_val(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_UNSIZE, .None)) =>
-          evaluate_unsize(expr, env, ctx, exn),
+          .Ok(try(evaluate_unsize(expr, env, ctx))),
         ((((__dk_len == usize(14)) && (ast_expr_is_fn_call_of(expr, BF_SLICE_LEN, .None) || ast_expr_is_fn_call_of(expr, BF_SLICE_PTR, .None))) || ((__dk_len == usize(25)) && ast_expr_is_fn_call_of(expr, BF_SLICE_FROM_RAW_PARTS, .None)))) =>
-          evaluate_slice_primitive(expr, env, ctx, exn),
+          .Ok(try(evaluate_slice_primitive(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_TYPE_ID, .None)) =>
-          evaluate_type_id(expr, env, ctx, exn),
+          .Ok(try(evaluate_type_id(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_DOWNCAST, .None)) =>
-          evaluate_downcast(expr, env, ctx, exn),
+          .Ok(try(evaluate_downcast(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_UPCAST, .None)) =>
-          evaluate_upcast(expr, env, ctx, exn),
+          .Ok(try(evaluate_upcast(expr, env, ctx))),
         ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_IMPLEMENTS, .None)) =>
-          evaluate_implements(expr, env, ctx, exn),
+          .Ok(try(evaluate_implements(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_THE, .None)) =>
-          evaluate_the(expr, env, ctx, exn),
+          .Ok(try(evaluate_the(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_IMPORT, .None)) =>
-          evaluate_import(expr, env, ctx, exn),
+          .Ok(try(evaluate_import(expr, env, ctx))),
         ((__dk_len == usize(1)) && ast_expr_is_fn_call_of(expr, BK_PTR, .Some(usize(1)))) =>
-          evaluate_raw_pointer_call(expr, env, ctx, exn),
+          .Ok(try(evaluate_raw_pointer_call(expr, env, ctx))),
         // `&(T, o)` (the operator-call form, not infix `a & b`) whose first
         // argument is a type: decision 43's origin-qualified reference type
         // in a type position (a field, a type argument, an alias; decision 43
@@ -983,7 +984,7 @@ _evaluate_expression :: (
             ast_expr_is_fn_call_of(expr, BF_ADDRESS_OF, .Some(usize(2))) &&
               !ast_expr_is_infix_op_fn_call(expr) &&
                 _origin_reference_operand_is_type(expr, env, ctx)
-        ) => evaluate_reference_type(expr, env, ctx, false, exn),
+        ) => .Ok(try(evaluate_reference_type(expr, env, ctx, false))),
         // `&x` is only a borrow marker (decision 33, V3b Generation B step
         // 3): a call argument lending to an `imm` parameter is peeled before
         // evaluation, so one that reaches here is not lending.
@@ -992,35 +993,35 @@ _evaluate_expression :: (
           // `&T` whose operand is a type: a reference type (decision 43
           // step 3, N2a).
           if(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx), {
-            return(evaluate_reference_type(expr, env, ctx, false, exn));
+            return(.Ok(try(evaluate_reference_type(expr, env, ctx, false))));
           });
           // A lend at a leaf of a `:=` initializer's result chain is a
           // reference value (R-TAIL, VERDICTS-41 Q1).
           if(chain_ref_leaf_is(ast_expr_token(expr)), {
-            return(evaluate_chain_lend(expr, false, env, ctx, exn));
+            return(.Ok(try(evaluate_chain_lend(expr, false, env, ctx))));
           });
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `\`&${amp_place}\` lends a borrow: it is written as a call argument to a \`&T\` parameter, as a \`match\` scrutinee, as a tuple element, or as a local borrow (\`y := &${amp_place}\`), and is not an expression of its own. Take a raw pointer with \`addr_of(${amp_place})\`; a method receiver is written bare (\`${amp_place}.m()\`).`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `\`&${amp_place}\` lends a borrow: it is written as a call argument to a \`&T\` parameter, as a \`match\` scrutinee, as a tuple element, or as a local borrow (\`y := &${amp_place}\`), and is not an expression of its own. Take a raw pointer with \`addr_of(${amp_place})\`; a method receiver is written bare (\`${amp_place}.m()\`).`
+                  )
                 )
               )
             )
-          );
-          Rc.clone(expr.*)
+          )
         },
         // `addr_of(x)` is today's address-of `&x` (decision 33).
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_ADDR_OF, .Some(usize(1)))) =>
-          evaluate_address_call(expr, env, ctx, exn),
+          .Ok(try(evaluate_address_call(expr, env, ctx))),
         // `mut(x)` / `inout(x)` anywhere it is evaluated (a result type, a
         // type argument): the deleted spellings of `&mut` (decision 42
         // Generation B), E0009. `mut` is reserved, so it never names a
         // function; an `asm(...)` operand `inout(reg, v)` has two arguments.
         (((__dk_len == usize(3)) || (__dk_len == usize(5))) && _is_deleted_borrow_word(expr, false)) => {
-          exn.throw(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(expr), _deleted_word(expr)))));
-          Rc.clone(expr.*)
+          return(.Err(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(expr), _deleted_word(expr))))))
         },
         // `&mut x` is a call-site marker, consumed where it is legal (a call
         // argument bound to a `mut`/`inout` parameter, a `match` scrutinee).
@@ -1035,131 +1036,132 @@ _evaluate_expression :: (
           // type position (decision 43 step 3, N2a).
           if(!ast_expr_is_fn_call_of(expr, BK_BORROW_MUT, .Some(usize(1))), {
             if(ast_expr_is_fn_call_of(expr, BK_BORROW_MUT, .Some(usize(2))) && _origin_reference_operand_is_type(expr, env, ctx), {
-              return(evaluate_reference_type(expr, env, ctx, true, exn));
+              return(.Ok(try(evaluate_reference_type(expr, env, ctx, true))));
             });
-            exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), _origin_reference_position_message(expr)))));
+            return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), _origin_reference_position_message(expr))))));
           });
           if(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx), {
-            return(evaluate_reference_type(expr, env, ctx, true, exn));
+            return(.Ok(try(evaluate_reference_type(expr, env, ctx, true))));
           });
           if(chain_ref_leaf_is(ast_expr_token(expr)), {
-            return(evaluate_chain_lend(expr, true, env, ctx, exn));
+            return(.Ok(try(evaluate_chain_lend(expr, true, env, ctx))));
           });
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `\`&mut x\` lends a place to a \`&mut T\` parameter: it is written as a call argument, a \`match\` scrutinee, a tuple element or a local borrow (\`y := &mut x\`), and is not an expression of its own. Pass the place itself, or take a raw pointer with \`addr_of(x)\`.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `\`&mut x\` lends a place to a \`&mut T\` parameter: it is written as a call argument, a \`match\` scrutinee, a tuple element or a local borrow (\`y := &mut x\`), and is not an expression of its own. Pass the place itself, or take a raw pointer with \`addr_of(x)\`.`
+                  )
                 )
               )
             )
-          );
-          Rc.clone(expr.*)
+          )
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_TUPLE_TYPE, .None)) =>
-          evaluate_tuple_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_tuple_type(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_ARRAY, .None)) =>
-          evaluate_array_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_array_type(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_SLICE, .None)) =>
-          evaluate_slice_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_slice_type(expr, env, ctx))),
         ((__dk_len == usize(15)) && ast_expr_is_fn_call_of(expr, BF_ARRAY_FILL, .Some(usize(2)))) =>
-          evaluate_yo_array_fill(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_array_fill(expr, env, ctx))),
         ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BK_COMPTIME_LIST_TYPE, .None)) =>
-          evaluate_comptime_list_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_list_type(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_FUTURE, .None)) =>
-          evaluate_future_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_future_type(expr, env, ctx))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BK_CONCRETE, .None)) =>
-          evaluate_concrete_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_concrete_type(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BK_DYN_UPPER, .None)) =>
-          evaluate_dyn_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_dyn_type(expr, env, ctx))),
         ((__dk_len == usize(21)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_EXPECT_ERROR, .None)) =>
-          evaluate_comptime_expect_error(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_expect_error(expr, env, ctx))),
         ((__dk_len == usize(15)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_ASSERT, .None)) =>
-          evaluate_comptime_assert(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_assert(expr, env, ctx))),
         ((__dk_len == usize(11)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_FN, .None)) =>
-          evaluate_comptime_fn(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_fn(expr, env, ctx))),
         ((__dk_len == usize(14)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_PRINT, .None)) =>
-          evaluate_comptime_print(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_print(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_READ_FILE, .None)) =>
-          evaluate_comptime_read_file(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_read_file(expr, env, ctx))),
         ((__dk_len == usize(19)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_JSON_PARSE, .None)) =>
-          evaluate_comptime_json_parse(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_json_parse(expr, env, ctx))),
         ((__dk_len == usize(19)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_TOML_PARSE, .None)) =>
-          evaluate_comptime_toml_parse(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_toml_parse(expr, env, ctx))),
         ((__dk_len == usize(10)) && ast_expr_is_fn_call_of(expr, BF_PANIC, .None)) =>
-          evaluate_panic(expr, env, ctx, exn),
+          .Ok(try(evaluate_panic(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_ASM, .None)) =>
-          evaluate_asm(expr, env, ctx, exn),
+          .Ok(try(evaluate_asm(expr, env, ctx))),
         ((__dk_len == usize(10)) && ast_expr_is_fn_call_of(expr, BF_GLOBAL_ASM, .None)) =>
-          evaluate_global_asm(expr, env, ctx, exn),
+          .Ok(try(evaluate_global_asm(expr, env, ctx))),
         (
           ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_OP_AND, .None)) ||
             ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_OP_OR, .None))
         ) =>
-          evaluate_and_or(expr, env, ctx, exn),
+          .Ok(try(evaluate_and_or(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_UNWIND, .None)) =>
-          evaluate_unwind(expr, env, ctx, exn),
+          .Ok(try(evaluate_unwind(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_CONSUME, .None)) =>
-          evaluate_consume(expr, env, ctx, exn),
+          .Ok(try(evaluate_consume(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_TRY, .None)) =>
-          evaluate_try(expr, env, ctx, exn),
+          .Ok(try(evaluate_try(expr, env, ctx))),
         ((__dk_len == usize(14)) && ast_expr_is_fn_call_of(expr, BF_TRY_MATCH, .None)) =>
-          evaluate_try_match(expr, env, ctx, exn),
+          .Ok(try(evaluate_try_match(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_DROP, .None)) =>
-          evaluate_drop(expr, env, ctx, exn),
+          .Ok(try(evaluate_drop(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_DROP_IN_PLACE, .None)) =>
-          evaluate_yo_drop_in_place(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_drop_in_place(expr, env, ctx))),
         ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_YO_DECR_RC, .None)) =>
-          evaluate_yo_decr_rc(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_decr_rc(expr, env, ctx))),
         ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_YO_INCR_RC, .None)) =>
-          evaluate_yo_incr_rc(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_incr_rc(expr, env, ctx))),
         ((__dk_len == usize(19)) && ast_expr_is_fn_call_of(expr, BF_YO_DECR_RC_ATOMIC, .None)) =>
-          evaluate_yo_decr_rc_atomic(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_decr_rc_atomic(expr, env, ctx))),
         ((__dk_len == usize(19)) && ast_expr_is_fn_call_of(expr, BF_YO_INCR_RC_ATOMIC, .None)) =>
-          evaluate_yo_incr_rc_atomic(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_incr_rc_atomic(expr, env, ctx))),
         ((__dk_len == usize(23)) && ast_expr_is_fn_call_of(expr, BF_YO_DROP_ARRAY_ELEMENT, .None)) =>
-          evaluate_yo_drop_array_element(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_drop_array_element(expr, env, ctx))),
         ((__dk_len == usize(23)) && ast_expr_is_fn_call_of(expr, BF_YO_DROP_TUPLE_ELEMENT, .None)) =>
-          evaluate_yo_drop_tuple_element(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_drop_tuple_element(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_CAPTURE_FIELD, .None)) =>
-          evaluate_yo_capture_field(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_capture_field(expr, env, ctx))),
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BF_YO_DYN_DROP, .None)) =>
-          evaluate_yo_dyn_vtable_drop(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_dyn_vtable_drop(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_SOMETYPE_DROP, .None)) =>
-          evaluate_yo_some_type_drop(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_some_type_drop(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_QUOTE, .None)) =>
-          evaluate_quote(expr, env, ctx, exn),
+          .Ok(try(evaluate_quote(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_GENSYM, .None)) =>
-          evaluate_gensym(expr, env, ctx, exn),
+          .Ok(try(evaluate_gensym(expr, env, ctx))),
         ((__dk_len == usize(17)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_IS_ATOM, .None)) =>
-          evaluate_yo_expr_is_atom(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_expr_is_atom(expr, env, ctx))),
         ((__dk_len == usize(20)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_IS_FN_CALL, .None)) =>
-          evaluate_yo_expr_is_fn_call(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_expr_is_fn_call(expr, env, ctx))),
         ((__dk_len == usize(20)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_GET_CALLEE, .None)) =>
-          evaluate_yo_expr_get_callee(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_expr_get_callee(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_GET_ARGS, .None)) =>
-          evaluate_yo_expr_get_args(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_expr_get_args(expr, env, ctx))),
         ((__dk_len == usize(19)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_TO_STRING, .None)) =>
-          evaluate_yo_expr_to_string(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_expr_to_string(expr, env, ctx))),
         ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_EQ, .None)) =>
-          evaluate_yo_expr_eq(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_expr_eq(expr, env, ctx))),
         ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_CAR, .None)) =>
-          evaluate_yo_comptime_list_car(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_car(expr, env, ctx))),
         ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_CDR, .None)) =>
-          evaluate_yo_comptime_list_cdr(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_cdr(expr, env, ctx))),
         ((__dk_len == usize(23)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_CONS, .None)) =>
-          evaluate_yo_comptime_list_cons(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_cons(expr, env, ctx))),
         ((__dk_len == usize(25)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_APPEND, .None)) =>
-          evaluate_yo_comptime_list_append(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_append(expr, env, ctx))),
         ((__dk_len == usize(25)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_LENGTH, .None)) =>
-          evaluate_yo_comptime_list_length(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_length(expr, env, ctx))),
         ((__dk_len == usize(31)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_ELEMENT_TYPE, .None)) =>
-          evaluate_yo_comptime_list_element_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_element_type(expr, env, ctx))),
         ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_GET, .None)) =>
-          evaluate_yo_comptime_list_get(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_list_get(expr, env, ctx))),
         is_comptime_numeric_fn_call(expr) =>
-          evaluate_yo_comptime_numeric_functions(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_numeric_functions(expr, env, ctx))),
         (
           ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_BOOL_AND, .Some(usize(2)))) ||
             ((__dk_len == usize(21)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_BOOL_OR, .Some(usize(2)))) ||
@@ -1168,7 +1170,7 @@ _evaluate_expression :: (
                   ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_BOOL_NOT, .Some(usize(1)))) ||
                     ((__dk_len == usize(37)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_BOOL_TO_COMPTIME_STRING, .Some(usize(1))))
         ) =>
-          evaluate_yo_comptime_boolean_functions(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_boolean_functions(expr, env, ctx))),
         (
           ((__dk_len == usize(27)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_CONCAT, .Some(usize(2)))) ||
             ((__dk_len == usize(23)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_EQ, .Some(usize(2)))) ||
@@ -1182,7 +1184,7 @@ _evaluate_expression :: (
                             ((__dk_len == usize(29)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_TO_LOWER, .Some(usize(1)))) ||
                               ((__dk_len == usize(26)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_SLICE, .None))
         ) =>
-          evaluate_yo_comptime_string_functions(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_string_functions(expr, env, ctx))),
         (
           ((__dk_len == usize(25)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_ARRAY_INDEX, .None)) ||
             ((__dk_len == usize(26)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_INDEX, .None)) ||
@@ -1192,37 +1194,37 @@ _evaluate_expression :: (
                     ((__dk_len == usize(30)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_INDEX_RANGE, .None)) ||
                       ((__dk_len == usize(40)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_INDEX_RANGE_INCLUSIVE, .None))
         ) =>
-          evaluate_yo_comptime_index_functions(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_comptime_index_functions(expr, env, ctx))),
         ((__dk_len == usize(28)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_TO_COMPTIME_STRING, .Some(usize(1)))) =>
-          evaluate_yo_type_to_string(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_type_to_string(expr, env, ctx))),
         ((__dk_len == usize(25)) && ast_expr_is_fn_call_of(expr, BF_YO_ARE_TYPES_COMPATIBLE, .Some(usize(2)))) =>
-          evaluate_yo_are_types_compatible(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_are_types_compatible(expr, env, ctx))),
         ((__dk_len == usize(20)) && ast_expr_is_fn_call_of(expr, BF_YO_ARE_TYPES_EQUAL, .Some(usize(2)))) =>
-          evaluate_yo_are_types_equal(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_are_types_equal(expr, env, ctx))),
         ((__dk_len == usize(26)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_CONTAINS_RC_TYPE, .Some(usize(1)))) =>
-          evaluate_yo_type_contains_rc_type(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_type_contains_rc_type(expr, env, ctx))),
         ((__dk_len == usize(15)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_IMPLS, .Some(usize(2)))) =>
-          evaluate_yo_type_impls(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_type_impls(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_GET_INFO, .Some(usize(1)))) =>
-          evaluate_yo_type_get_info(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_type_get_info(expr, env, ctx))),
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_EVAL, .Some(usize(1)))) =>
-          evaluate_comptime_eval(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_eval(expr, env, ctx))),
         ((__dk_len == usize(28)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_STRING_TO_EXPR, .Some(usize(1)))) =>
-          evaluate_comptime_string_to_expr(expr, env, ctx, exn),
+          .Ok(try(evaluate_comptime_string_to_expr(expr, env, ctx))),
         ((__dk_len == usize(21)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_JOIN_FIELDS, .Some(usize(3)))) =>
-          evaluate_type_join_fields(expr, env, ctx, exn),
+          .Ok(try(evaluate_type_join_fields(expr, env, ctx))),
         ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_MAP_VARIANTS, .Some(usize(2)))) =>
-          evaluate_type_map_variants(expr, env, ctx, exn),
+          .Ok(try(evaluate_type_map_variants(expr, env, ctx))),
         ((__dk_len == usize(11)) && ast_expr_is_fn_call_of(expr, BF_DERIVE_RULE, .Some(usize(2)))) =>
-          evaluate_derive_rule(expr, env, ctx, exn),
+          .Ok(try(evaluate_derive_rule(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_DERIVE, .None)) =>
-          evaluate_derive(expr, env, ctx, exn),
+          .Ok(try(evaluate_derive(expr, env, ctx))),
         (
           ((__dk_len == usize(21)) && ast_expr_is_fn_call_of(expr, BF_YO_PROCESS_PLATFORM, .None)) ||
             ((__dk_len == usize(17)) && ast_expr_is_fn_call_of(expr, BF_YO_PROCESS_ARCH, .None)) ||
               ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_POINTER_SIZE_BITS, .None))
         ) =>
-          evaluate_yo_process_functions(expr, env, ctx, exn),
+          .Ok(try(evaluate_yo_process_functions(expr, env, ctx))),
         (
           ((__dk_len == usize(21)) && ast_expr_is_fn_call_of(expr, BF_YO_BUILD_EXECUTABLE, .None)) ||
             ((__dk_len == usize(25)) && ast_expr_is_fn_call_of(expr, BF_YO_BUILD_STATIC_LIBRARY, .None)) ||
@@ -1263,27 +1265,28 @@ _evaluate_expression :: (
             match(
               build_call_args.get_cloned(bca_i),
               .Some(ba) => {
-                build_call_args(bca_i) = recur(&ba, env, ctx, exn);
+                build_call_args(bca_i) = try(recur(&ba, env, ctx));
               },
               .None => ()
             );
             bca_i = (bca_i + usize(1));
           });
-          evaluate_yo_build_functions(expr, env, ctx, exn)
+          .Ok(try(evaluate_yo_build_functions(expr, env, ctx)))
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_WHILE, .None)) =>
-          evaluate_while(expr, env, ctx, usize(0), exn),
+          .Ok(try(evaluate_while(expr, env, ctx, usize(0)))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_VA_START, .None)) =>
-          evaluate_va_start(expr, env, ctx, exn),
+          .Ok(try(evaluate_va_start(expr, env, ctx))),
         true =>
-          evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx, exn)
+          .Ok(try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx)))
       )
     }
   )
 });
-/// Non-capturing wrapper that creates a local exception handler.
+/// The swallowing wrapper: an error of the underlying `_evaluate_expression`
+/// becomes an error expr here.
 ///
-/// When the underlying `_evaluate_expression` throws, the previous
+/// When the underlying `_evaluate_expression` fails, the previous
 /// implementation called `panic("evaluate_expression: unexpected
 /// error")` — that aborted the process with `SIGABRT` and discarded
 /// the actual error message, making evaluator coverage gaps look
@@ -1292,9 +1295,9 @@ _evaluate_expression :: (
 /// before aborting, so the user sees the real diagnostic without
 /// extra tooling.
 ///
-/// (Callers that want graceful recovery instead of an abort can
-/// use `_evaluate_expression_raw_wrapper`, which propagates the
-/// exception through to the caller's `exn`. `try_populate_expr_info_table`
+/// (Callers that want to recover from the error can
+/// use `_evaluate_expression_raw_wrapper`, which returns the
+/// error to its caller as a `Result`. `try_populate_expr_info_table`
 /// in `src/main.yo` and the new `run_check` subcommand both
 /// go through that path so they can surface or swallow errors as
 /// appropriate.)
@@ -1333,33 +1336,33 @@ _evaluate_expression_wrapper :: (
     ctx : &mut EvalContext
   ) -> AstExpr
 )({
-  exn := Exception(
-    throw : (
-      err -> {
-        // cee observation: in propagate mode (a comptime_expect_error
-        // clone eval) a swallowed throw must still be OBSERVABLE — see
-        // flowability.yo's cee_observed_error channel. The propagate-mode
-        // check lives in note_def_time_swallow (flowability.yo), which keeps this
-        // handler a straight-line call. NOTE the old reason given here — "a BRANCH
-        // in a capture-free handler miscompiles" — is STALE; see the corrected note
-        // on note_def_time_swallow. The real defect was the unwind emitter raising
-        // __yo_effect_escaped before evaluating the argument, fixed 2026-08-07.
-        note_def_time_swallow(&err);
-        // Record the cause for `format_eval_failure`: without this the
-        // caller sees only a missing ExprInfo and reports a generic
-        // "Failed to evaluate X", losing the real diagnostic — 59 of the 105
-        // such messages in src/evaluator sit right after this swallow
-        // (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §3).
-        note_swallowed_error(&err);
-        unwind(make_err_expr());
-      }
-    )
-  );
   // Bumped per attempt so a stashed cause cannot be inherited by a LATER
   // generic message: `format_eval_failure` only attaches a cause recorded on
   // the current attempt.
   note_eval_attempt();
-  result := _evaluate_expression(expr, env, ctx, exn);
+  result := match(
+    _evaluate_expression(expr, env, ctx),
+    .Ok(v) => v,
+    .Err(err) => {
+      // cee observation: in propagate mode (a comptime_expect_error
+      // clone eval) a swallowed error must still be OBSERVABLE — see
+      // flowability.yo's cee_observed_error channel. The propagate-mode
+      // check lives in note_def_time_swallow (flowability.yo), which keeps this
+      // arm a straight-line call. NOTE the old reason given here — "a BRANCH
+      // in a capture-free handler miscompiles" — is STALE (the handler is gone);
+      // see the corrected note on note_def_time_swallow. The real defect was the
+      // unwind emitter raising __yo_effect_escaped before evaluating the
+      // argument, fixed 2026-08-07.
+      note_def_time_swallow(&err);
+      // Record the cause for `format_eval_failure`: without this the
+      // caller sees only a missing ExprInfo and reports a generic
+      // "Failed to evaluate X", losing the real diagnostic — 59 of the 105
+      // such messages in src/evaluator sit right after this swallow
+      // (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §3).
+      note_swallowed_error(&err);
+      return(make_err_expr());
+    }
+  );
   // Inline _bridge_expr_info to avoid the codegen emitting an
   // `if(__yo_effect_escaped) return NULL` after the call. HashMap ops
   // (ExprInfo table get/set) can leak the escaped flag through GC,
@@ -1384,11 +1387,10 @@ _evaluate_expression_wrapper :: (
 });
 /// Concrete-signature wrapper for set_evaluate_expression_raw_fn.
 ///
-/// Forwards the caller's exception handler directly to the underlying
-/// `_evaluate_expression`. This is what lets `try_populate_expr_info_table`
-/// in `src/main.yo` install a `.None`-escape handler and gracefully
-/// fall back when the proper evaluator hits coverage gaps (Stream A in
-/// `plans/archive/BOOTSTRAPPING.md`).
+/// Returns the underlying `_evaluate_expression`'s `Result` to its caller.
+/// This is what lets `try_populate_expr_info_table` in `src/main.yo` match
+/// the error and gracefully fall back when the proper evaluator hits coverage
+/// gaps (Stream A in `plans/archive/BOOTSTRAPPING.md`).
 ///
 /// The previous bootstrap stub delegated to `_evaluate_expression_wrapper`
 /// (which installs its own panic handler), with a comment claiming the
@@ -1524,19 +1526,18 @@ _evaluate_expression_raw_wrapper :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // A method receiver / operator operand already evaluated for the call whose
   // arguments are being matched: its recorded ExprInfo is authoritative (see
   // `mark_node_preevaluated`). Re-evaluating it here doubled the work of
   // every level of a call chain below.
   if(node_is_preevaluated(ast_expr_id(expr)) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)).is_some(), {
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   record_node_eval(ast_expr_id(expr), ast_expr_token(expr));
-  result := _evaluate_expression(expr, env, ctx, exn);
+  result := try(_evaluate_expression(expr, env, ctx));
   _bridge_expr_info(expr, &result, ctx);
   _projection_result_as_reference(expr, &result, ctx);
   // Memory-safety gate (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md Phase D): a raw
@@ -1553,14 +1554,16 @@ _evaluate_expression_raw_wrapper :: (
         if(is_runtime && _surfaces_raw_pointer(&ri.ty()) && !_is_projection_result_value(&result, ctx), {
           tok := ast_expr_token(&result);
           if(!is_pointer_value_capable_file(Option(String).Some(tok.*.module_path.*.clone()), ctx.std_path.clone()), {
-            exn.throw(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &tok,
-                    `Raw pointer values are not available in safe code: '${ast_expr_to_string(&result)}' has type '${type_to_string(&ri.ty())}'.
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &tok,
+                      `Raw pointer values are not available in safe code: '${ast_expr_to_string(&result)}' has type '${type_to_string(&ri.ty())}'.
 
 To borrow the elements of a collection, iterate it with 'for(&coll, x => ...)' (read-only) or 'for(&mut coll, x => ...)' (in place). If this file genuinely needs raw pointers, declare 'pragma(Pragma.AllowUnsafe);'.`
+                    )
                   )
                 )
               )
@@ -1571,7 +1574,7 @@ To borrow the elements of a collection, iterate it with 'for(&coll, x => ...)' (
       .None => ()
     );
   });
-  result
+  .Ok(result)
 });
 /// Register the expression evaluator. Call once during evaluator initialization.
 register_evaluate_expression :: (fn() -> unit)({

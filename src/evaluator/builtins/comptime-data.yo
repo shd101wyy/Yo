@@ -27,7 +27,7 @@ json :: import("std/encoding/json");
 toml :: import("std/encoding/toml");
 { JsonValue } :: import("std/encoding/json");
 { TomlValue } :: import("std/encoding/toml");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 /// `StrLit` keeps its `"` delimiters; strip them positionally, the way codegen
 /// and `comptime_print` do.
 _unquote :: (fn(raw : &String) -> String)({
@@ -153,23 +153,25 @@ _comptime_value_type :: (fn(env : &Environment) -> Option(TypeValue))({
 /// error. `.None` means "this is a trial run" — the argument has no value yet,
 /// so there is nothing to parse.
 _string_argument :: (
-  fn(name : &String, expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(String)
+  fn(name : &String, expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(Option(String), AnyError)
 )({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
   if(args.len() != usize(1), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected exactly 1 argument for "${name}", got ${args.len().to_string()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected exactly 1 argument for "${name}", got ${args.len().to_string()}`
+            )
           )
         )
       )
     );
   });
   arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
-  evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
   match(
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -178,23 +180,24 @@ _string_argument :: (
     ),
     .Some(v) => match(
       v,
-      Rc(.StrLit(raw)) => Option(String).Some(_unquote(&raw)),
-      Rc(.UnknownVal(_t, _r)) => Option(String).None,
+      Rc(.StrLit(raw)) => .Ok(Option(String).Some(_unquote(&raw))),
+      Rc(.UnknownVal(_t, _r)) => .Ok(Option(String).None),
       _ => {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `"${name}" needs a compile-time string, got a value of another kind`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `"${name}" needs a compile-time string, got a value of another kind`
+                )
               )
             )
           )
-        );
-        Option(String).None
+        )
       }
     ),
-    .None => Option(String).None
+    .None => .Ok(Option(String).None)
   )
 });
 /// Annotate `expr` with the `ComptimeValue` type and `value`.
@@ -206,57 +209,59 @@ _annotate :: (fn(expr : &AstExpr, value : &Option(EvalValue), env : &Environment
   Rc.clone(expr.*)
 });
 evaluate_comptime_json_parse :: (
-  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
-  src := _string_argument(String.from(BF_COMPTIME_JSON_PARSE), expr, env, ctx, exn);
+  src := try(_string_argument(String.from(BF_COMPTIME_JSON_PARSE), expr, env, ctx));
   if(src.is_none(), {
-    return(_annotate(expr, Option(EvalValue).Some(Rc.new(EvalValueNode.UnknownVal(t_unit(), false))), env, ctx));
+    return(.Ok(_annotate(expr, Option(EvalValue).Some(Rc.new(EvalValueNode.UnknownVal(t_unit(), false))), env, ctx)));
   });
   text := src.unwrap_or(String.new());
   lifted := match(
     json.parse(text.as_str()),
     .Ok(v) => _lift_json(&v),
     .Err(e) => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `"${BF_COMPTIME_JSON_PARSE}" could not parse the input: ${e.to_string()}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `"${BF_COMPTIME_JSON_PARSE}" could not parse the input: ${e.to_string()}`
+              )
             )
           )
         )
-      );
-      _cv0(String.from("Null"))
+      )
     }
   );
-  _annotate(expr, Option(EvalValue).Some(lifted), env, ctx)
+  .Ok(_annotate(expr, Option(EvalValue).Some(lifted), env, ctx))
 });
 evaluate_comptime_toml_parse :: (
-  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
-  src := _string_argument(String.from(BF_COMPTIME_TOML_PARSE), expr, env, ctx, exn);
+  src := try(_string_argument(String.from(BF_COMPTIME_TOML_PARSE), expr, env, ctx));
   if(src.is_none(), {
-    return(_annotate(expr, Option(EvalValue).Some(Rc.new(EvalValueNode.UnknownVal(t_unit(), false))), env, ctx));
+    return(.Ok(_annotate(expr, Option(EvalValue).Some(Rc.new(EvalValueNode.UnknownVal(t_unit(), false))), env, ctx)));
   });
   text := src.unwrap_or(String.new());
   lifted := match(
     toml.parse(text.as_str()),
     .Ok(v) => _lift_toml(&v),
     .Err(e) => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `"${BF_COMPTIME_TOML_PARSE}" could not parse the input: ${e.to_string()}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `"${BF_COMPTIME_TOML_PARSE}" could not parse the input: ${e.to_string()}`
+              )
             )
           )
         )
-      );
-      _cv0(String.from("Null"))
+      )
     }
   );
-  _annotate(expr, Option(EvalValue).Some(lifted), env, ctx)
+  .Ok(_annotate(expr, Option(EvalValue).Some(lifted), env, ctx))
 });
 export(evaluate_comptime_json_parse, evaluate_comptime_toml_parse);

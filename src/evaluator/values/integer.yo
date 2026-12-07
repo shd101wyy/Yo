@@ -31,13 +31,13 @@ import("std/fmt");
   is_comptime_float_type,
   is_float_type
 } :: import("../../types/guards.yo");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { format_error_message } :: import("../../error.yo");
 { parse_raw_int } :: import("../../utils.yo");
 /// Throw E1102 when the integer literal spelled `text` (optionally with a
 /// leading `-`) does not fit the fixed-width integer type `ty`. No-op for a
 /// type without a fixed range (`comptime_int`, floats).
-check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token, exn : Exception) -> unit)({
+check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token) -> Result(unit, AnyError))({
   negative := text.starts_with(`-`);
   digits := if(negative, text.substring(usize(1), text.len()), text.clone());
   match(
@@ -46,12 +46,14 @@ check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token, exn : E
       // `bits` is the magnitude's u64 bit pattern (parse_raw_int).
       integer_value_fits_type(negative, u64(bits), ty),
       .Some(fits) => if(!fits, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                tok,
-                `Integer overflow: the literal ${text} does not fit in ${type_to_string(ty)} (${integer_type_range_string(ty)})`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  tok,
+                  `Integer overflow: the literal ${text} does not fit in ${type_to_string(ty)} (${integer_type_range_string(ty)})`
+                )
               )
             )
           )
@@ -61,6 +63,7 @@ check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token, exn : E
     ),
     .None => ()
   );
+  .Ok(())
 });
 /// The E1102 message when a `comptime_int` VALUE (raw decimal, as `IntLit`
 /// carries it) converted into the fixed-width integer type `ty` does not fit — a
@@ -93,11 +96,11 @@ comptime_int_value_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(Strin
   )
 });
 /// `comptime_int_value_misfit` as a check: throws its E1102 at `tok`.
-check_comptime_int_value_fits :: (fn(raw : &String, ty : &TypeValue, tok : &Token, exn : Exception) -> unit)(
+check_comptime_int_value_fits :: (fn(raw : &String, ty : &TypeValue, tok : &Token) -> Result(unit, AnyError))(
   match(
     comptime_int_value_misfit(raw, ty),
-    .Some(msg) => exn.throw(dyn(Box.new(format_error_message(tok, &msg)))),
-    .None => ()
+    .Some(msg) => return(.Err(dyn(Box.new(format_error_message(tok, &msg))))),
+    .None => .Ok(())
   )
 );
 /// The type a comptime NUMERIC value (`comptime_int` / `comptime_float`)
@@ -108,37 +111,38 @@ check_comptime_int_value_fits :: (fn(raw : &String, ty : &TypeValue, tok : &Toke
 /// enum field — so a comptime integer never reaches a typed slot unchecked
 /// (issues/fixed/context-typed-integer-literal-is-not-range-checked.md).
 comptime_numeric_slot_type :: (
-  fn(arg_ty : &TypeValue, value : &Option(EvalValue), slot_ty : &TypeValue, tok : &Token, exn : Exception) -> Option(TypeValue)
+  fn(arg_ty : &TypeValue, value : &Option(EvalValue), slot_ty : &TypeValue, tok : &Token) -> Result(Option(TypeValue), AnyError)
 )(
   cond(
     (is_comptime_int_type(arg_ty) && target_integer_type_range(slot_ty).is_some()) => {
       match(
         value,
-        .Some(v) => match(v, Rc(.IntLit(raw)) => check_comptime_int_value_fits(&raw.*, slot_ty, tok, exn), _ => ()),
+        .Some(v) => match(v, Rc(.IntLit(raw)) => try(check_comptime_int_value_fits(&raw.*, slot_ty, tok)), _ => ()),
         .None => ()
       );
-      Option(TypeValue).Some(Rc.clone(slot_ty))
+      .Ok(Option(TypeValue).Some(Rc.clone(slot_ty)))
     },
-    ((is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && is_float_type(slot_ty)) => Option(TypeValue).Some(Rc.clone(slot_ty)),
-    true => Option(TypeValue).None
+    ((is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && is_float_type(slot_ty)) => .Ok(Option(TypeValue).Some(Rc.clone(slot_ty))),
+    true => .Ok(Option(TypeValue).None)
   )
 );
 evaluate_integer_literal :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   if(!(tok.*.kind == TokenKind.Integer), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Expected integer literal, got ${tok.*.value.*}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Expected integer literal, got ${tok.*.value.*}`
+            )
           )
         )
       )
@@ -149,17 +153,18 @@ evaluate_integer_literal :: (
     parse_raw_int(&tok.*.value.*),
     .Some(n) => n,
     .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              `Failed to parse integer literal: ${tok.*.value.*}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                `Failed to parse integer literal: ${tok.*.value.*}`
+              )
             )
           )
         )
-      );
-      i64(0) // unreachable
+      ) // unreachable
     }
   );
   raw := parsed.to_string();
@@ -187,11 +192,11 @@ evaluate_integer_literal :: (
   // (issues/fixed/context-typed-integer-literal-is-not-range-checked.md).
   // The magnitude comes from the TOKEN, not `parsed`: a literal above
   // `i64::MAX` is carried as its i64 bit pattern.
-  check_literal_fits(tok.*.value.*.clone(), &ty, &tok, exn);
+  try(check_literal_fits(tok.*.value.*.clone(), &ty, &tok));
   val := Rc.new(EvalValueNode.IntLit(raw.clone()));
   info := new_expr_info(env, &ty);
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_integer_literal, check_literal_fits, comptime_int_value_misfit, check_comptime_int_value_fits, comptime_numeric_slot_type);
