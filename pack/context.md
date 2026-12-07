@@ -258,10 +258,9 @@ export(main);
   `for(&m, (k, v) => ...)`.
 - `xs.iter()` / `xs.iter_mut()` lend (Rust's), `xs.into_iter()` consumes.
   Map entries are `Tuple(K, V)` (`kv.0`, `kv.1`).
-- `xs(i)` copies out a `Copy` element; `xs.get(i)` is the checked form and
-  lends (`Option(&T)`, Rust's): `.copied()`/`.cloned()` own it; `first`,
-  `last`, `front`, `back`, `peek` and map `get` lend too; `xs.get_mut(i)`
-  lends `Option(&mut T)`.
+- `xs(i)` copies a `Copy` element; `xs.get(i)` lends `Option(&T)` (so do
+  `first`/`last`/`front`/`back`/`peek`/map `get`; `get_mut`:
+  `Option(&mut T)`): `.copied()`/`.cloned()` own it.
 Full rules: `yo context --doc OWNERSHIP_AND_BORROWING`.
 
 ## Pattern matching
