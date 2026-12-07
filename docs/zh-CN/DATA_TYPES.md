@@ -535,7 +535,7 @@ printf("Length: %zu\n", list.length());
 printf("Capacity: %zu\n", list.capacity());
 
 // 通过索引获取元素
-first := list.get(usize(0));
+first := list.get(usize(0)).copied();
 match(
   first,
   .Some(value) => printf("First element: %d\n", value),
@@ -584,7 +584,7 @@ match(
 );
 
 // 获取值
-value_opt := map.get(i32(1));
+value_opt := map.get(&i32(1)).copied();
 match(
   value_opt,
   .Some(v) => printf("Value: %d\n", v),
