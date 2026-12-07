@@ -121,7 +121,7 @@ These were filed since v0.2.59 and are still open at develop's tip:
 | `issues/fixed/a-field-write-through-a-shared-borrow-parameter-is-accepted-and-lost.md` | S2 | Fixed by #1436 |
 | `issues/fixed/a-hashmap-of-a-move-only-key-or-value-does-not-compile.md` | S2 | Fixed 2026-10-16 (`fix/hashmap-move-only-key-value`) |
 | `issues/fixed/an-impl-fn-local-returning-a-future-is-declared-as-a-void-pointer.md` | S2 | |
-| `issues/cond-arms-with-different-impl-future-types-mix-c-pointer-types.md` | S2 | |
+| `issues/fixed/cond-arms-with-different-impl-future-types-mix-c-pointer-types.md` | S2 | |
 | `issues/dyn-before-the-impl-in-source-order-reports-the-trait-not-implemented.md` | S2 | |
 | `issues/check-of-the-tests-directory-leaks-state-between-files.md` | S3 | Filed with #1340 |
 | `issues/retired/yo-fix-migrate-markers-skips-verify-pragma-files.md` | S3 | |

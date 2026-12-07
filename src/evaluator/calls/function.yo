@@ -85,7 +85,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, is_param_quoted, is_macro_fn, macro_return_is_unquote, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, evaluate_origin_argument } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_note_erased } :: import("../async/await-analysis.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, t_expr_t, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -206,7 +206,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject } :: import("../../error.yo");
-{ E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, Span } :: import("../../diagnostics.yo");
+{ E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, E_SPAWN_SCOPED_IN_HANDLER_BODY, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { Exception, AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -1266,7 +1266,7 @@ _reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &S
     (marker.* == "__yo_box_future_new") => String.from("`alloc` cannot place this box: its future is already a block (a boxed or erased future, or an `IoFuture`), and boxing it makes that block the box without allocating"),
     true => String.from("`alloc` cannot place this task: its future is already a block (a boxed or erased future, or an `IoFuture`), and `io.spawn` makes that block the task without allocating")
   );
-  exn.throw(dyn(Box.new(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`__yo_box_future_new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))))));
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`__yo_box_future_new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))), E_ALLOC_OF_A_BLOCK))));
 });
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
   ty_args := ArrayList(AstExpr).new();
@@ -4914,7 +4914,7 @@ _note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environme
   );
   in_async_body := match(&body, .Some(b) => is_io_async_body_site(b), .None => false);
   if(!in_async_body, {
-    exn.throw(dyn(Box.new(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` starts a child in the calling task's frame, and this call is not inside an `io.async` body"), Option(String).Some(String.from("move the code into an `io.async` body and await it, or use `io.spawn`"))))));
+    exn.throw(dyn(Box.new(with_code(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` starts a child in the calling task's frame, and this call is not inside an `io.async` body"), Option(String).Some(String.from("move the code into an `io.async` body and await it, or use `io.spawn`"))), E_SPAWN_SCOPED_OUTSIDE_TASK))));
   });
   row_is_io := match(
     &closure_ty,
@@ -4923,7 +4923,7 @@ _note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environme
   );
   catches := match(&body, .Some(b) => (unwind_catches_of_body(b).len() > usize(0)), .None => false);
   if(!row_is_io || catches, {
-    exn.throw(dyn(Box.new(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` is not available in an `io.async` body that takes a handler bundle or catches an unwind: an unwind through this frame would drop the child's handle without waiting for it"), Option(String).Some(String.from("start the scoped child from a body whose row is `Io`"))))));
+    exn.throw(dyn(Box.new(with_code(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` is not available in an `io.async` body that takes a handler bundle or catches an unwind: an unwind through this frame would drop the child's handle without waiting for it"), Option(String).Some(String.from("start the scoped child from a body whose row is `Io`"))), E_SPAWN_SCOPED_IN_HANDLER_BODY))));
   });
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(out_expr)),
@@ -7276,7 +7276,11 @@ _box_future_result :: (fn(ret : &TypeValue, args : &ArrayList(AstExpr), ctx : &E
     ),
     .None => Option(TypeValue).None
   );
-  match(output, .Some(o) => _with_future_output_resolution(&fresh, &o), .None => fresh)
+  boxed := match(output, .Some(o) => _with_future_output_resolution(&fresh, &o), .None => fresh);
+  // The box is the erased future: it is no `io.async` instance, and every
+  // box has this one identity in an `Impl(Future)` slot (rejection 2).
+  match(&boxed, Rc(.SomeT({ id : bid })) => await_graph_note_erased(&bid.*), _ => ());
+  boxed
 });
 /// Per-call whole-callee freshening for io.async: rebuild each FORALL SomeT (`T`, `E`) with a fresh id + no
 /// resolution and substitute it CONSISTENTLY through the callee's param

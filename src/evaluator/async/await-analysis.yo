@@ -32,11 +32,14 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
+{ Exception } :: import("std/error");
 { type_to_string } :: import("../../types/string.yo");
-{ TokenKind } :: import("../../token.yo");
+{ TokenKind, Token } :: import("../../token.yo");
+{ format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_macro_expansion, scope_variables, some_resolution } :: import("../../expr-info.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
 { Variable, Environment, get_variables_from_env } :: import("../../env.yo");
 {
@@ -884,6 +887,145 @@ await_graph_instance_of :: (fn(t : &TypeValue) -> Option(String))({
   });
   Option(String).None
 });
+/// The erased futures (`__yo_box_future_new` results, AFA-4b), by the SomeT
+/// id of their type.
+(g_ag_erased : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Record that the future type whose SomeT id is `some_id` is erased: a box.
+await_graph_note_erased :: (fn(some_id : &String) -> unit)({
+  sid := some_id.clone();
+  g_ag_erased.with_mut({ sid }(m) => {
+    m.insert(sid);
+  });
+});
+/// The concrete future a future of type `t` is, for the one-future-per-slot
+/// rule (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rejection 2), following
+/// its resolution chain: `instance:<key>` for an `io.async` instance,
+/// `erased` for a box, `extern:<C name>` for an extern future (`IoFuture`).
+/// `.None` when `t` is not a future, or when its future is not known yet (a
+/// type variable of a generic body, judged again in each specialization).
+future_slot_identity :: (fn(t : &TypeValue) -> Option(String))({
+  if(extract_future_trait_from_type(t).is_none(), {
+    return(Option(String).None);
+  });
+  (cur : TypeValue) = Rc.clone(t);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      &cur,
+      Rc(.SomeT({ id : sid })) => {
+        match(
+          g_ag_instance_of.with({ sid : &sid.* }(m) => m.get_cloned(sid.clone())),
+          .Some(k) => return(Option(String).Some(`instance:${k}`)),
+          .None => ()
+        );
+        if(g_ag_erased.with({ sid : &sid.* }(m) => m.contains(sid.clone())), {
+          return(Option(String).Some(String.from("erased")));
+        });
+      },
+      _ => ()
+    );
+    match(
+      some_resolution(&cur),
+      .Some(Rc(.ExternOpaqueT(_, ec))) => return(Option(String).Some(`extern:${ec.*}`)),
+      .Some(next) => {
+        cur = next;
+      },
+      .None => return(Option(String).None)
+    );
+  });
+  Option(String).None
+});
+/// The output of the future type `t`, written for a diagnostic.
+_future_output_text :: (fn(t : &TypeValue) -> String)(
+  match(
+    extract_future_trait_from_type(t),
+    .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o), .Some(r) => type_to_string(&r), .None => type_to_string(&o)),
+    _ => String.from("T")
+  )
+);
+/// Rejection 2 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630): a future
+/// of type `t` flows, at `tok`, into an `Impl(Future(...))` slot that already
+/// holds another future. `Impl(Future(T))` is one concrete future, as every
+/// `Impl(Trait)` is one type; the erased future that holds either is
+/// `BoxFuture(T)`.
+raise_two_futures_in_one_slot :: (fn(tok : &Token, t : &TypeValue, exn : Exception) -> unit)({
+  out := _future_output_text(t);
+  msg := `Two different futures flow into one \`Impl(Future(${out}))\` slot: \`Impl(Future(${out}))\` is one concrete future, like every \`Impl(Trait)\`, and this one is another`;
+  help := `a slot holds one future; use \`BoxFuture(${out})\` to hold either: \`BoxFuture.new(f)\` for each`;
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_TWO_FUTURES_ONE_SLOT))));
+});
+/// The result of `t` when it is an `Impl(Future(...))` that names no one
+/// future (no `io.async` instance, extern future or box): the result a `Dyn`
+/// slot or a function-pointer type cannot have (rejection 4 of
+/// plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+erased_future_result_of :: (fn(result : &TypeValue) -> Option(TypeValue))(
+  if(type_implements_future(result) && future_slot_identity(result).is_none(), Option(TypeValue).Some(Rc.clone(result)), Option(TypeValue).None)
+);
+/// E0632 (rejection 4): a `Dyn` method, a `Dyn(Fn(...))`'s call, or a
+/// function-pointer type returns `Impl(Future(...))`. Each payload or each
+/// function behind the slot returns its own future, of its own type, and the
+/// one slot cannot name them all. `what` names the slot.
+raise_erased_future_result :: (fn(what : &String, result : &TypeValue, tok : &Token, exn : Exception) -> unit)({
+  out := match(extract_future_trait_from_type(result), .Some(Rc(.FutureTraitT({ output : fo }))) => type_to_string(&fo), _ => String.from("T"));
+  msg := `${what.*} cannot return \`Impl(Future(${out}))\`: every function or payload behind it returns the future of its own body, a type of its own, and one slot cannot name them all`;
+  help := `return \`BoxFuture(${out})\`, the erased future (\`BoxFuture.new(f)\`)`;
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_ERASED_FUTURE_RESULT))));
+});
+/// The result of the function-pointer type `t` (`fn(...) -> R`, not a
+/// closure's `Impl(Fn(...))`) when it is an erased future
+/// (`erased_future_result_of`).
+fn_pointer_erased_future_result :: (fn(t : &TypeValue) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.Func({ result : fr })) => erased_future_result_of(&t_slot_pointee(&fr.*)),
+    _ => Option(TypeValue).None
+  )
+);
+/// E0632 when `t`, the type written for `what` (a parameter, a result, a
+/// binding, a field, a type argument), is a function-pointer type that
+/// returns `Impl(Future(...))`.
+reject_fn_pointer_future_result :: (fn(t : &TypeValue, what : &String, tok : &Token, exn : Exception) -> unit)(
+  match(
+    fn_pointer_erased_future_result(t),
+    .Some(r) => raise_erased_future_result(&`The function-pointer type of ${what.*}`, &r, tok, exn),
+    .None => ()
+  )
+);
+/// Whether futures of types `a` and `b` are two different futures: both are
+/// known (`future_slot_identity`) and they differ.
+futures_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
+  match(
+    future_slot_identity(a),
+    .Some(ia) => match(future_slot_identity(b), .Some(ib) => (ia != ib), .None => false),
+    .None => false
+  )
+);
+/// Rejection 2 for the arms of a `cond` or a `match` that reach its join
+/// (`bodies`): every arm that yields a future yields the same one.
+reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoTable, exn : Exception) -> unit)({
+  (first : Option(String)) = Option(String).None;
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    body := Rc.clone(bodies(i));
+    match(
+      expr_info_table_get(table, ast_expr_id(&body)),
+      .Some(info) => match(
+        future_slot_identity(&info.ty()),
+        .Some(id) => match(
+          &first,
+          .None => {
+            first = Option(String).Some(id);
+          },
+          .Some(f) => if(f.* != id, {
+            raise_two_futures_in_one_slot(ast_expr_token(&body), &info.ty(), exn);
+          })
+        ),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+});
 /// Record that a call of the function `func_id` returns a future of type
 /// `body_ty` (its body's type).
 await_graph_note_function :: (fn(func_id : &String, body_ty : &TypeValue) -> unit)({
@@ -1162,6 +1304,15 @@ export(
   await_graph_note_instance,
   await_graph_note_function,
   await_graph_instance_of,
+  await_graph_note_erased,
+  future_slot_identity,
+  futures_differ,
+  raise_two_futures_in_one_slot,
+  reject_mixed_future_arms,
+  erased_future_result_of,
+  raise_erased_future_result,
+  fn_pointer_erased_future_result,
+  reject_fn_pointer_future_result,
   await_graph_cycles,
   print_await_graph_if_requested,
   // Future-trait helpers
