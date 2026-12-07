@@ -130,9 +130,11 @@ Only these methods get a vtable slot. Calling one of the others through a `Dyn` 
 
 `Future` cannot be listed in a `Dyn` either, in any position (E0614 where the type is written). A
 future is one pointer to its state machine, and awaiting or spawning it consumes it
-(`io.await(f, e)`, `io.spawn(f, e)`). One future is typed `Impl(Future(T, E))`. Several different
-running tasks are kept as `JoinHandle(T)`: spawn each and collect the handles in an
-`ArrayList(JoinHandle(T))`, which `join_all` and `race` in `std/async` take.
+(`io.await(f)`, `io.spawn(f)`). One future is typed `Impl(Future(T))`; any future of output `T`,
+erased, is `BoxFuture(T)`, whose block carries its own table, so several different cold futures
+are kept as `ArrayList(BoxFuture(T))`. Several different running tasks are kept as
+`JoinHandle(T)`: spawn each and collect the handles in an `ArrayList(JoinHandle(T))`, which
+`join_all` and `race` in `std/async` take.
 
 ```yo ignore
 Sp :: trait(speak : (fn(self : &Self) -> i32), me : (fn(self : &Self) -> Self));
@@ -469,10 +471,11 @@ use_mk :: (fn(generic(G : Type), mk : &Impl(Fn(x : i32) -> G), v : i32, where(G 
 ```
 
 To store functions with different closure results in one slot, return
-`Box(Dyn(Fn(...)))` (one boxed representation). Not rejected: `Impl(Future(...))`
-(every future is one pointer to a state machine, so
-`fn(x : i32, io : Io) -> Impl(Future(i32, Io))` is a valid parameter type); a
-`comptime(f)` parameter (specialized per value); a local annotation
+`Box(Dyn(Fn(...)))` (one boxed representation). A function-pointer type or a
+`Dyn` whose result is `Impl(Future(...))` is rejected too (E0632): each
+function behind it returns the future of its own body; such a slot returns
+`BoxFuture(T)`, the erased future. Not rejected: a `comptime(f)` parameter
+(specialized per value); a local annotation
 `(h : (fn(x : i32) -> Impl(Fn() -> i32))) = mk`, which takes `mk`'s own
 function type the way an `Impl(Fn(...))` annotation takes its closure's (a
 later `h = other` with a different closure result is E0601).
