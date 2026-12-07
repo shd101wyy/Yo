@@ -7916,7 +7916,12 @@ try_to_call_function_with_arguments :: (
     ctx : &mut EvalContext,
     is_method_call : bool,
     skip_specialization : bool,
-    skip_ctfe_execution : bool
+    skip_ctfe_execution : bool,
+    /// The callee is an `extern` declaration named directly (its value is the
+    /// declaration's compile-time placeholder, not a runtime function value),
+    /// so its parameter defaults apply (rule 1 of the default-parameter
+    /// ruling). A caller that passes `func_val` decides from it instead.
+    (callee_is_declared_extern : bool) ?= false
   ) -> Result(FuncCallResult, AnyError)
 )({
   callee_expr.*;
@@ -8117,7 +8122,10 @@ try_to_call_function_with_arguments :: (
           true => Option(String).None
         ),
         .Some(_) => Option(String).None,
-        .None => Option(String).None
+        .None => cond(
+          (callee_is_extern && callee_is_declared_extern) => __fm8.*.*.origin_id.clone(),
+          true => Option(String).None
+        )
       );
       call_param_defaults := match(&defaults_key, .Some(dk) => get_func_param_defaults(dk.clone()), .None => ArrayList(Option(EvalValue)).new());
       // Parallel to call_param_defaults: the omitted-parameter default-value
