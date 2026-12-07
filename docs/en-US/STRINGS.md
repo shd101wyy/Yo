@@ -219,7 +219,9 @@ std's own text parameters are `&str`: `push_str`, `concat`, `insert_str`,
 `replace`'s new value, the separator of `join`, `StringBuilder.write_str` and
 `write_line`, `std/fmt`'s padding, the names and descriptions of `std/cli`'s
 `ArgParser`, `std/log`'s target and message, the inputs of `std/encoding`'s
-decoders and parsers, and `std/regex`'s pattern, flags, input and replacement.
+decoders and parsers, `std/regex`'s pattern, flags, input and replacement,
+`Command`'s program, arguments, environment and directory, and `std/env`'s
+variable names and values.
 A literal fits as it is (`items.join(", ")`, `Regex.new("[a-z]+")`) and a
 `String` lends its text (`s.push_str(t.as_str())`, `re.find(line.as_str())`).
 
