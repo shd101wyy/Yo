@@ -171,7 +171,7 @@ recommendation above is overruled on one point: no interim error for `?=` on an
 
 | Step | Release | Content |
 | --- | --- | --- |
-| **D-0** | v0.2.86, first | The verifier binds a call's arguments as the call does: `issues/2026-12-07-a-requires-naming-a-defaulted-or-labelled-parameter-is-a-false-e0601-under-verify.md` (S2) and `issues/2026-12-07-a-call-that-omits-a-default-of-an-uncontracted-callee-is-outside-subset.md` (S3), each reproducer a test in `tests/spec/` |
+| **D-0** | v0.2.86, first | The verifier binds a call's arguments as the call does: `issues/fixed/2026-12-07-a-requires-naming-a-defaulted-or-labelled-parameter-is-a-false-e0601-under-verify.md` (S2) and `issues/fixed/2026-12-07-a-call-that-omits-a-default-of-an-uncontracted-callee-is-outside-subset.md` (S3), each reproducer a test in `tests/spec/` |
 | **D-1** | v0.2.86 (Generation A), after D-0 | Rules 1–6 in the compiler; the `io.spawn` and `__yo_box_future_new` lowerings read `alloc` from the bound arguments when the declaration has it and keep the label match otherwise; rule 5's error coded, in the registry in both languages and in `yo explain`; `yo explain E0603` corrected; `docs/*/FUNCTIONS.md` and `pack/context.md`. Closes `issues/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md` |
 | **D-2** | v0.2.87 (Generation B, once `SEED_VERSION` is v0.2.86) | The prelude declares `(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and `__yo_box_future_new`; the label match and its side table are deleted; ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declaration does not list it" sentences; this doc moves out of `questions/`. AFA-6's numbers must not move |
 
