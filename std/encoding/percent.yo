@@ -86,14 +86,14 @@ _hex_val :: (fn(b : u8) -> Option(u8))(
   )
 );
 /// Percent-encode `input` for use as a URI component.
-encode :: (fn(input : &String) -> String)({
-  bytes := &input.*;
+encode :: (fn(input : &str) -> String)({
+  bytes := input.as_bytes();
   n := bytes.len();
   mut(out) := String.with_capacity(n);
   hex := _HEX_UPPER.to_string();
   (mut(i) : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
-    b := match(bytes.get_byte(i), .Some(x) => x, .None => u8(0));
+    b := bytes(i);
     cond(
       _is_unreserved(b) => out.push_byte(b),
       true => {
@@ -108,20 +108,20 @@ encode :: (fn(input : &String) -> String)({
 /// Percent-decode `input` to raw bytes. `%XX` becomes one byte; every other
 /// byte passes through (including `+`, which stays `+` — RFC 3986, not the
 /// form dialect).
-decode_bytes :: (fn(input : &String) -> Result(ArrayList(u8), PercentError))({
-  bytes := &input.*;
+decode_bytes :: (fn(input : &str) -> Result(ArrayList(u8), PercentError))({
+  bytes := input.as_bytes();
   n := bytes.len();
   mut(out) := ArrayList(u8).with_capacity(n);
   (mut(i) : usize) = usize(0);
   while(i < n, {
-    b := match(bytes.get_byte(i), .Some(x) => x, .None => u8(0));
+    b := bytes(i);
     cond(
       (b == u8(37)) => {
         if((i + usize(2)) >= n, {
           return(Result(ArrayList(u8), PercentError).Err(PercentError.TruncatedEscape(i)));
         });
-        hi_b := match(bytes.get_byte(i + usize(1)), .Some(x) => x, .None => u8(0));
-        lo_b := match(bytes.get_byte(i + usize(2)), .Some(x) => x, .None => u8(0));
+        hi_b := bytes(i + usize(1));
+        lo_b := bytes(i + usize(2));
         hi := match(
           _hex_val(hi_b),
           .Some(v) => v,
@@ -149,7 +149,7 @@ decode_bytes :: (fn(input : &String) -> Result(ArrayList(u8), PercentError))({
 });
 /// Percent-decode `input` to a `String`, validating the decoded bytes as
 /// UTF-8.
-decode :: (fn(input : &String) -> Result(String, PercentError))(
+decode :: (fn(input : &str) -> Result(String, PercentError))(
   match(
     decode_bytes(input),
     .Err(e) => Result(String, PercentError).Err(e),
