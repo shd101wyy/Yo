@@ -2409,6 +2409,104 @@ inherited_contract_clauses :: (
   });
   InheritedClauses(requires : reqs, ensures : enss, return_label : ret)
 });
+/// The verify task of an arrow-function literal (`self -> …`) that implements
+/// a trait member without repeating its clauses: it proves the literal's body
+/// against the inherited clauses `inh` (already in the literal's spelling), as
+/// a `fn(...)` literal's own task does (calls/function-type.yo). Without it no
+/// task proved such a member and a body breaking the trait's `ensures` passed
+/// `yo verify` silently
+/// (issues/fixed/2026-12-06-a-lambda-impl-member-on-an-enum-or-struct-receiver-is-never-proved-against-the-trait-s-ensures.md).
+/// `body` is the literal's unwrapped body, whose nodes the definition-time
+/// trial stamped; `env` is the literal's definition env. Inert unless the
+/// module is a verification target in `verify` or `verify+` mode. The id
+/// carries the column: two members written on one row are two tasks.
+register_inherited_literal_verify_task :: (
+  fn(func_id : &String, tok : &Token, body : &AstExpr, param_labels : &ArrayList(String), fn_ty : &TypeValue, inh : &InheritedClauses, func_val : &EvalValue, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
+)({
+  if(!_is_verify_target(&tok.*.*.module_path.*), {
+    return(.Ok(()));
+  });
+  vmode := resolve_verify_mode(&tok.*.*.module_path.*);
+  if((vmode != "verify") && (vmode != "verify+"), {
+    return(.Ok(()));
+  });
+  (param_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
+  (result_ty : TypeValue) = t_unit();
+  pred_env := snapshot_env(env);
+  pred_env.push_frame(false);
+  match(
+    fn_ty,
+    Rc(.Func({ param_types : slots, result : f_res })) => {
+      result_ty = t_slot_pointee(&f_res.*);
+      (i : usize) = usize(0);
+      while(i < slots.len(), {
+        p_ty := match(slot_pointee_at(&slots.*, i), .Some(t) => t, .None => t_unit());
+        param_types.push(p_ty.clone());
+        p_name := match(param_labels.get_cloned(i), .Some(l) => l, .None => String.new());
+        if(p_name.len() > usize(0), {
+          p_var := add_variable_to_env(&pred_env, p_name, p_ty.clone(), Option(EvalValue).Some(create_unknown_val(p_ty.clone())), false, false, false, false, tok);
+          // A reference parameter stays one in its predicates, as in the
+          // `fn(...)` literal's task.
+          match(
+            (p_var, slots.get(i)),
+            (.Some(pv), .Some(slot)) => if(t_slot_is_borrow(&slot), {
+              if(t_slot_is_mut_ref(&slot), {
+                variable_set_is_ref(&pv, true);
+              }, {
+                variable_set_is_imm_borrow(&pv, true);
+              });
+            }),
+            _ => ()
+          );
+        });
+        i = (i + usize(1));
+      });
+    },
+    _ => ()
+  );
+  match(
+    &inh.return_label,
+    .Some(rl) => {
+      add_variable_to_env(&pred_env, rl.clone(), result_ty.clone(), Option(EvalValue).Some(create_unknown_val(result_ty.clone())), false, false, false, false, tok);
+    },
+    .None => ()
+  );
+  // Fresh nodes: the inherited clauses themselves are also spliced into the
+  // literal's body as run-time asserts, evaluated there.
+  reqs := ArrayList(AstExpr).new();
+  (ri : usize) = usize(0);
+  while(ri < inh.requires.len(), {
+    reqs.push(try(evaluated_for_verify(&clone_expr_fresh_ids(&inh.requires(ri)), &pred_env, ctx)));
+    ri = (ri + usize(1));
+  });
+  enss := ArrayList(AstExpr).new();
+  (ei : usize) = usize(0);
+  while(ei < inh.ensures.len(), {
+    enss.push(try(evaluated_for_verify(&clone_expr_fresh_ids(&inh.ensures(ei)), &pred_env, ctx)));
+    ei = (ei + usize(1));
+  });
+  pred_env.pop_frame();
+  enforced := requires_enforced_flags(&inh.requires, in_ghost_context(ctx), &ctx.expr_info_table);
+  register_verify_task(
+    VerifyTask(
+      fn_id : `fn@${display_module_path(&tok.*.*.module_path.*)}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`,
+      func_id : func_id.clone(),
+      module_path : tok.*.*.module_path.*.clone(),
+      body : Rc.clone(body.*),
+      param_names : param_labels.clone(),
+      param_types : param_types,
+      result_type : result_ty,
+      requires_exprs : reqs,
+      ensures_exprs : enss,
+      return_label : inh.return_label.clone(),
+      table : ctx.expr_info_table.clone(),
+      mode : vmode,
+      func_val : Rc.clone(func_val.*),
+      requires_enforced : enforced
+    )
+  );
+  .Ok(())
+});
 _inherited_clause :: (fn(p : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)({
   out := _rename_names_fresh(p, from, to);
   out_id := ast_expr_id(&out);
@@ -4604,7 +4702,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   .Ok(Rc.clone(expr.*))
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
-export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses);
+export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses, register_inherited_literal_verify_task);
 export(wrap_function_body_with_contracts, check_contracted_macro_expansion, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,

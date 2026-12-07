@@ -148,6 +148,7 @@ pragma(Pragma.AllowUnsafe);
 {
   inherited_contract_of,
   inherited_contract_clauses,
+  register_inherited_literal_verify_task,
   InheritedClauses,
   wrap_function_body_with_contracts,
   requires_is_runtime_checkable,
@@ -2203,13 +2204,18 @@ evaluate_anonymous_function_implementation :: (
   proj_body_raw := if(fn_result_is_ref(&function_type), try(_closure_projection_body(&body_expr, fn_result_is_mut_ref(&function_type))), body_expr.clone());
   // A literal implementing a trait member (an `impl` member, a trait's `?=`
   // default) owes the member's contract: its body asserts the clauses as a
-  // `fn(...)` literal's does. No verify task proves a closure's body, so its
-  // `ensures` asserts stay in every mode.
+  // `fn(...)` literal's does. No verify task proves a `=>` closure's body; an
+  // arrow function's gets one below, after its definition-time trial
+  // (`register_inherited_literal_verify_task`). Its `ensures` asserts stay in
+  // every mode all the same: whether the body is deferred, and so unproved,
+  // is decided only after this splice.
   (inherited_clauses : Option(InheritedClauses)) = match(
     inherited_contract_of(&ctx.inherited_contract, expr),
     .Some(ic) => Option(InheritedClauses).Some(inherited_contract_clauses(&ic, &actual_param_labels, &Option(String).None)),
     .None => Option(InheritedClauses).None
   );
+  // The unwrapped body the inherited contract's verify task walks.
+  (inherited_verify_body : Option(AstExpr)) = match(&inherited_clauses, .Some(_) => Option(AstExpr).Some(proj_body_raw.clone()), .None => Option(AstExpr).None);
   proj_body := match(
     &inherited_clauses,
     .Some(inh) => {
@@ -2963,6 +2969,16 @@ evaluate_anonymous_function_implementation :: (
         match(&closure_body_caps, .Some(nested_caps) => propagate_captures_to_enclosing(&nested_caps.*, ctx), .None => ());
       })
     );
+    // An arrow function implementing a trait member without repeating its
+    // clauses: its body, now typed by the trial, is proved against them
+    // (issues/fixed/2026-12-06-a-lambda-impl-member-on-an-enum-or-struct-receiver-is-never-proved-against-the-trait-s-ensures.md).
+    if(!is_creating_closure, {
+      match(
+        (&inherited_clauses, &inherited_verify_body),
+        (.Some(inh), .Some(ivb)) => try(register_inherited_literal_verify_task(&func_id, &tok, ivb, &actual_param_labels, &corrected_func_type, inh, &func_val, env, ctx)),
+        _ => ()
+      );
+    });
   });
   // Deferred generic body: trial-evaluate a CLONE to catch a concrete
   // return against the declared generic return type (`(value -> i32(0))`

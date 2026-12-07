@@ -293,3 +293,58 @@ test("trait variance: the INLINE clause spelling loads and proves (was the claus
   assert(ok_n == usize(2), `the method and its variance task must prove (main passes as the outside-subset degrade), got: [${_reports_dump(&reports)}]`);
   assert(variance_ok, `the impl-variance task must prove for the inline-spelled method, got: [${_reports_dump(&reports)}]`);
 });
+
+/// The outcomes of the reports, in order.
+_outcomes :: (fn(reports : &ArrayList(VerifyFnReport)) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get_cloned(i),
+      .Some(rp) => {
+        out.push(rp.outcome.clone());
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+
+test("an arrow-function impl member is proved against the trait's ensures it inherits: a breaking body REFUTES", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/trait-inherit-lambda-false.yo"),
+    io,
+    true
+  );
+  // One task per member (an enum, a struct and a `match` body), each refuted.
+  // Before the fix there was none, and `yo verify` reported nothing.
+  assert(reports.len() == usize(3), `one task per arrow-function member, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  outcomes := _outcomes(&reports);
+  (mut(i) : usize) = usize(0);
+  while(i < outcomes.len(), {
+    assert(outcomes(i) == "refuted", `each member breaks the inherited ensures, got: [${_reports_dump(&reports)}]`);
+    i = (i + usize(1));
+  });
+});
+
+test("an arrow-function impl member keeping the trait's ensures it inherits PROVES", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/trait-inherit-lambda.yo"),
+    io,
+    true
+  );
+  assert(reports.len() == usize(3), `one task per arrow-function member, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  outcomes := _outcomes(&reports);
+  (mut(i) : usize) = usize(0);
+  while(i < outcomes.len(), {
+    assert(outcomes(i) == "ok", `each member keeps the inherited ensures, got: [${_reports_dump(&reports)}]`);
+    i = (i + usize(1));
+  });
+});
