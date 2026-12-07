@@ -59,6 +59,47 @@ After a swallowed trial, a later pass over the now-hollow body can raise a DERIV
 - `YO_DEBUG_SELF_PATTERN_CHECK=1`: at a generic impl's receiver match (`fmg_spec_ty`, `src/evaluator/values/impl.yo`), substitutes the receiver pattern without the `Self` binding and prints `[self-pattern-mismatch] pattern=… receiver=… keys_equal=… exact=…/… got_key=… recv_key=…` when its `type_key` or exact compatibility (both ways) differs from the receiver's. Zero lines over `check ./src` and `check ./std` is the invariant that one instance has one key however it was presented (`plans/reference/TYPE_IDENTITY.md`, "Recursive types").
 - `YO_AUDIT_VARIABLE_TY=1` (a check, no build; the seed carries it): `[variable-ty] mode mismatch: <pos> <name> stored <slot type>` where a reference binding's stored mode is not the mode `variable_is_mut_borrow` gives it (`exprs/identifer-and-operator.yo`). Run it on a failing file and on a working twin: the lines that only the failing file prints name the binding whose mode the access checks misread (it confirmed `issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md` on the seed). `check ./src` and `check ./std` print no line: a loan-less reference binding (a capture-list entry, or `y := &r.*;` in an `AllowUnsafe` file) has its mode read from its slot (`issues/fixed/2026-11-29-in-an-allowunsafe-file-a-local-borrow-of-a-place-behind-a-dereference-is-read-as-a-mut-borrow-by-variable-is-mut-borrow.md`).
 
+### The generic-bounds census (`YO_DEBUG_GENERIC_BOUNDS=census`)
+
+Sizes the sweep of `plans/backlog/GENERIC_CONTRACT_MODEL.md` (GCM-1c; its counts and its per-class
+fidelity are that plan's "The census" measurements): where a generic body uses a type variable that
+none of its declared bounds provides. With the knob on, every definition-time trial of a body pushes a
+frame (`gbc_push_frame`, `src/evaluator/utils.yo`, section "The generic-bounds census") that records the
+signature's type binders with the bounds they declare, and each site the trial reaches where a type
+variable is used prints one line:
+
+```text
+[gb] class=<op|method|field|smember|ctor|conv|copy|callee> verdict=<bound|missing|duck|indirect> member=<m> recv=<type> bounds=<declared> via=<the bound|-> resolved=<n> direct=<0|1> site=<file:line:col> owner=<file:line:col>
+```
+
+- `verdict` is the census's own, not the trial's. `missing`: no declared bound, nor a supertrait of one,
+  provides the member (`op`, `method`, `field`, `smember`), or the declared bounds do not entail the
+  trait a `copy` (needs `Copy`) or a `callee` (the callee's `where`) requires. `T(...)` (`ctor`) and a
+  numeric conversion of a type variable's value (`conv`) are `missing` by rule: no trait provides
+  either. `bound`: a bound provides it, named in `via`. `duck`: the binder is in a `duck(...)` clause
+  (skipped and counted). `indirect`: a `callee` site whose argument is a type built from a type
+  variable; not judged.
+- `direct=1`: the receiver IS the type variable, judged against its declared bounds. `direct=0`: a
+  type built from one (a method on an `Option(T)` value); whether that needs `T`'s bounds is the
+  method's own `where`, so the table counts it apart and judges nothing.
+- `resolved` is what the evaluator found at the site. A `bound` line with `resolved=0` is a correctly
+  bounded use the trial cannot resolve today.
+- `op` is a binary operator with a type variable operand. A unary one (`-x`, `!x`) fails the trial at
+  its bare operator callee and prints from that failure, so `resolved` is 0 there by construction; when
+  the operand's type is not resolved yet the line names no type variable (`recv=` is empty) and the
+  script counts it apart (`untyped`).
+- `copy` rides on the copy audit (`YO_AUDIT_COPY_TRAIT`'s hold-and-judge): a store of a variable of a
+  type variable's type that a later read needs.
+- `callee` prints today only for a call resolved through the method path (`Self.from_raw(cell)`); a
+  plain call of a `where`-bounded function inside a trial prints nothing
+  (`issues/2026-12-06-the-generic-bounds-census-prints-no-callee-line-for-a-plain-call-of-a-where-bounded-generic-function.md`).
+- `owner` is the site of the outermost trial on the stack: the signature a `duck` clause goes on.
+- With the knob off nothing is computed, printed or changed: every hook reads one module-level bool.
+- `YO=<stage-1> OUT=<dir> bash scripts/soundness/generic-bounds-census.sh [./std ./src ./tests]` runs
+  the census (the tests as `check --test-bodies`, 25 files per process) and prints the table: sites by
+  class and verdict, the signatures with a missing-bound site (the `duck` candidates) and the files
+  with the most. `REPORT_ONLY=1` reprints it from the saved lines.
+
 ## Evaluator facts that mislead
 
 - **A struct's `id` does not contain its name**: `struct_decl_<module stem>_<anchor>_r<row>c<col>` (`stable_position_id`, `src/utils.yo`). Recognize a std type by `name` plus the module-stem prefix.

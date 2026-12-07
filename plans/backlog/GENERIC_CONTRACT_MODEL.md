@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84).** Answers
+> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 > (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
@@ -48,7 +48,7 @@ writes `T.from_int_literal(0)`.
 | GCM-0a | v0.2.84 | `std/spec` families and gates declare `where(T <: Integer)`; `Bounded` adds `Ord(T)` |
 | GCM-0b | v0.2.84 | `FromIntLiteral` in the prelude |
 | GCM-0c | v0.2.84 | `duck(T)` accepted and name-checked, no other effect (the seed gate for std's sweep) |
-| GCM-1 | v0.2.85 | the check behind a census knob; counts recorded below; `Integer` declares supertraits, `MIN`/`MAX`/`BITS`, `FromIntLiteral` (below); the verifier folds compile-time static trait calls |
+| GCM-1 | v0.2.85 | the check behind a census knob, `YO_DEBUG_GENERIC_BOUNDS=census` (landed: the census below); `Integer` declares supertraits, `MIN`/`MAX`/`BITS`, `FromIntLiteral` (below); the verifier folds compile-time static trait calls |
 | GCM-2 | v0.2.86 | std and src at zero; one coded diagnostic, severity warning, on by default; `duck` enforced; `yo fix --generic-bounds` |
 | GCM-3 | v0.2.87 | Generation B: the same code is an error; the warning path is deleted; docs rewritten |
 | GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members (today: equality only) |
@@ -92,8 +92,99 @@ make `x << n` ambiguous (E0604). Whether the integers keep `Shl(Self)` at all is
   constant is.
 - A contracted generic body is verified once with `T` an opaque sort; scope: equality only.
 
-GCM-1 fills in: missing-bound sites per operation class in std, src, tests; `duck` binders needed;
-`check ./src` time before and after the `Integer` redesign.
+### The census (GCM-1c, v0.2.85)
+
+The check sits in the evaluator behind `YO_DEBUG_GENERIC_BOUNDS=census` (the core is "The generic-bounds
+census", `src/evaluator/utils.yo`: a frame per definition-time trial — `_trial_eval_fn_body`,
+`_trial_eval_anon_body` — holding the signature's type binders with their declared bounds; a hook at
+each evaluator site that resolves such a member). With the knob off nothing is computed, printed or
+changed: every hook reads one module-level bool, `check ./src` takes the same instructions as the
+base's stage 1 and `src/main.yo` emits byte-identical C (below). `scripts/soundness/generic-bounds-census.sh`
+runs it over a tree.
+
+**Method.** `YO_DEBUG_GENERIC_BOUNDS=census <stage 1> check <dir> --std-path ./std`: std and src in one
+process each; the language tests as `check --test-bodies`, 25 files per process (their generic bodies sit
+in `test(...)` bodies). Tree `a57aff7f8` (base `001e9ae2d`), stage 1 built by the v0.2.84 seed. One line
+per site; a site whose receiver IS the type variable (`direct=1`) is judged against the binder's declared
+bounds and their supertraits.
+
+| class | std | src | tests |
+| --- | --- | --- | --- |
+| `op` | 59 / 62 | 0 / 0 | 4 / 17 |
+| `method` | 21 / 309 | 1 / 0 | 11 / 84 |
+| `field` | 1 / 0 | 0 / 0 | 5 / 0 |
+| `smember` | 3 / 102 | 1 / 0 | 0 / 36 |
+| `ctor` | 24 / 0 | 0 / 0 | 1 / 0 |
+| `conv` | 0 / 0 | 0 / 0 | 0 / 0 |
+| `copy` | 85 / 1 | 11 / 0 | 58 / 1 |
+| `callee` | 32 / 57 | 0 / 0 | 9 / 3 |
+| **total** | **225 / 531** | **13 / 0** | **88 / 141** |
+
+Not judged, counted apart: 6534 sites on a type built from a type variable (`direct=0`; std 1285, src 2388, tests 2861), 15 `callee` sites with a compound argument (`indirect`) and 18 unary operators whose operand's type the trial had not resolved (`untyped`).
+
+src prints no `op`, `field`, `ctor` or `conv` line: its generic signatures are bounded by `Clone`,
+`Trait`, `Iterator`, `Drop`, `Send`, `Copy`, `Display` and the like, none an operator trait, and their
+bodies reach a type variable through the methods of types built from it (all 2,388 of its built-from
+sites are `method`).
+
+**`duck` candidates** (a signature with a missing-bound site): std 179 signatures (most: `std/prelude.yo` 88, `std/collections/hash-map.yo` 26, `std/collections/ordered-map.yo` 14, `std/collections/btree-map.yo` 13, `std/spec/numeric.yo` 12); src 5 signatures (most: `src/evaluator/shared/suspension-analysis.yo` 2, `src/evaluator/async/await-analysis.yo` 1, `src/evaluator/exprs/assignment.yo` 1, `src/types/definitions.yo` 1); tests 77 signatures (most: `tests/async/combinators.test.yo` 9, `tests/algebraic-effects.test.yo` 7, `tests/async-await.test.yo` 5, `tests/async-future-parameter.test.yo` 3, `tests/closure.test.yo` 3). No `duck(...)` clause exists in std, src or the language tests, so the census prints no `duck` line; the sweep turns these signatures into bounds where a bound can say it and needs `duck` for the rest.
+
+**Fidelity** (one probe per class and verdict; the fixture of `tests/internal/generic-bounds-census.test.yo`):
+
+| class | probe (missing case / bounded case) | verdict |
+| --- | --- | --- |
+| `op`, binary, a `T` operand | `x + y` under `Eq(T)` / under `Add(T)(Output := T)` | Exact. `x > y` and `x == y` under `Integer` are `missing` until `Integer` declares `Ord` and `Eq` (question 3). |
+| `op`, binary, a `&T` operand | `x == y` with no bound | Only `==` and `!=` reach the lookup: the other operators on `&T` fail the trial with E0926 first and are not counted. |
+| `op`, unary | `-x` with no bound / under `Neg(Output := T)` | Exact by declared member (`neg`, `(!)`, `(~)`); the trial never resolves a unary operator on a type variable, so `resolved` is 0 there. Over-reports one shape: a `!` whose operand's type the trial had not resolved (`!woken` for a local) prints `missing` naming no type variable; the script keeps those lines out of the counts (`untyped`, 18 sites). |
+| `method` on `T` | `x.clone()` with no bound / under `Clone` | Exact. A `bound` line with `resolved=0` (19 sites in std: 15 `method`, 4 `op`) is a bounded use the trial cannot resolve: a trial fix GCM-2 owes. |
+| `method` on a type built from a `T` | `xs.len()` on an `ArrayList(T)` | Not judged (`direct=0`): the method's own `where` decides at its instantiation (question 2). |
+| `field` | `p.count` on a `T` value | Exact: no trait provides a field. |
+| `smember` | `T.default()` with no bound / under `Default`; `T.MAX` under `Integer` | Exact, except a `generic(T)` binder no parameter mentions: the trial drops its where-bounds and the line says `missing bounds=-` (such a function is uncallable: E0603 at every call). |
+| `ctor` | `T(0)` under `Integer` | Exact by rule. Under-reports reach (below). |
+| `conv` | `u64(x)`, with and without `Integer` | Exact by rule (question 1); reach as `ctor`. |
+| `copy` | `y := x`, `x` read again after: with no bound / under `Copy` | Exact by the copy audit's judgment (under `Integer` too: it declares `Copy`). Not counted: a move, and a copy whose source is a field of a type built from a type variable (`s.v`). |
+| `callee` | `needs_clone(x)` with no bound / under `Clone` | UNDER-REPORTS: a plain call of a `where`-bounded function inside a trial prints nothing; only a call resolved through the method path prints (`Self.from_raw(cell)`). The `callee` row is a lower bound: issues/2026-12-06-the-generic-bounds-census-prints-no-callee-line-for-a-plain-call-of-a-where-bounded-generic-function.md carries the reproducer and the prepared patch. |
+| pattern | — | Not instrumented: not in the brief's class list. |
+
+**Reach.** A trial abandons an expression at its first failure, so a site behind it is not seen: `x > T(0)`
+prints the `>` and not the `T(0)`; the census reaches 24 of the 122 textual `T(<literal>)` sites in
+std. GCM-2's diagnostic must not stop at the first site of a body.
+
+**DESIGN QUESTIONs** for GCM-2:
+
+1. **A numeric conversion of a `T` value** (`u64(x)`): no trait provides one, so every such site is
+   `missing` by rule (0 in std, src and the tests together). Does a bound provide conversions, or do these sites take `duck`?
+2. **Sites on a type built from a type variable** (6,534 sites, `method` nearly all): whether
+   `xs.push(x)` needs `T`'s bounds is `ArrayList(T)`'s own `where`, decided where it is defined. The
+   recommendation is that GCM-2's zero does not include them.
+3. **`Integer` and the comparison operators**: `Integer` does not declare `Eq` and `Ord` (the ten
+   `X(Self)` supertraits wait on a seed fix), so 51 `op` sites in std, src and the tests compare under
+   `where(T <: Integer)` and count as `missing`; the count falls when GCM-1b declares them.
+4. **`copy` needs `Copy`, not `Clone`**: 134 sites in std, src and the tests pass a `T` by value where the signature
+   declares `Clone`, `Eq`, `Ord` or a marker (Risk 3). Passing by value is a copy when the source is read
+   again; GCM-2 decides whether those signatures take `Copy` or the parameter takes `&T`.
+
+**Cost of `check ./src`** (instruction counts are the measure: two seed runs on one tree repeat to
+1.2e-7. The wall column follows the box's load: the base stage 1's row ran on a much quieter box than
+the two rows of this stage 1. One run per stage-1 binary.):
+
+| compiler | tree | instructions | wall |
+| --- | --- | --- | --- |
+| seed v0.2.84 | v0.2.84, before the `Integer` redesign | 7,591,056,746,793; 7,591,057,692,420 | 2715 s; 2825 s |
+| seed v0.2.84 | batch-1 union with this census, knob off | 7,639,430,083,040 | 2482 s |
+| base stage 1 (`001e9ae2d`) | this tree, knob off | 6,434,437,353,180 | 1241.916 s |
+| this stage 1 (`a57aff7f8`) | this tree, knob off | 6,434,426,143,163 | 2205.568 s |
+| this stage 1 | this tree, knob on | 6,450,065,277,199 | 2414.371 s |
+
+The `Integer` redesign, measured with one compiler (the seed) on two trees: +0.637% instructions. The
+second tree is the batch-1 union, which carried the redesign together with every other batch-1 row and
+this census, so the number is the union's and not the redesign's alone; the redesign on its own was not
+measured. The knob, off: 11.2 million instructions fewer than the base's stage 1 on the same tree, 0.0002%
+(noise); on: +0.243% against the same binary with it off.
+
+`yo build` compiles with `--optimize 2` (`build.Optimize.ReleaseSafe`), so the seed and every stage-1
+binary here is the `-O2` build; the `-O0` pair of Risk 2 would be two more two-hour builds each way and
+was not run.
 
 ## Risks
 
