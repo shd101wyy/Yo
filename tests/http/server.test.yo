@@ -25,7 +25,7 @@ import("std/fmt");
 // Echo handler: method, path, a request header and the body, as text.
 _echo :: (fn(req : &HttpRequest) -> HttpResponse)({
   tag := match(req.get_header("X-Tag"), .Some(v) => v, .None => `-`);
-  HttpResponse.with_status(StatusCode.OK()).header("X-Echo", "yes").with_body(`${req.method.to_string()} ${req.path} tag=${tag} body=[${req.body}]`)
+  HttpResponse.with_status(StatusCode.OK()).header("X-Echo", "yes").with_body(`${req.method.to_string()} ${req.path} tag=${tag} body=[${req.body}]`.as_str())
 });
 // Read one full response off a raw stream (until the server closes).
 _read_all :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
@@ -246,7 +246,7 @@ test("serve loops until stop(); local_addr reports the bound port", {
         },
         true => ()
       );
-      HttpResponse.with_status(StatusCode.OK()).with_body(`n=${seen.*.with(l => l.len())}`)
+      HttpResponse.with_status(StatusCode.OK()).with_body(`n=${seen.*.with(l => l.len())}`.as_str())
     }, io)
   );
   r1 := io.await(fetch("http://127.0.0.1:19974/a", io)).expect("unexpected error");
@@ -273,7 +273,7 @@ test("the server round-trips a binary request body byte-for-byte", {
   srv := io.await(HttpServer.bind(SocketAddr.loopback(u16(19979)), io)).expect("unexpected error");
   task := io.spawn(
     srv.clone().serve_once(req => {
-      resp := HttpResponse.with_status(StatusCode.OK()).with_body(&req.body);
+      resp := HttpResponse.with_status(StatusCode.OK()).with_body(req.body.as_str());
       resp
     }, io)
   );
@@ -283,7 +283,7 @@ test("the server round-trips a binary request body byte-for-byte", {
   payload.push(u8(0xFF));
   payload.push(u8(66));
   body := String.from_bytes(payload);
-  opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(&body);
+  opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(body.as_str());
   r := io.await(fetch_with("http://127.0.0.1:19979/echo", &opts, io)).expect("unexpected error");
   task.await(io);
   match(ioe.io.await(srv.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
@@ -330,7 +330,7 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
         (n >= usize(8)) => req.body.substring(n - usize(8), n),
         true => req.body.clone()
       );
-      HttpResponse.with_status(StatusCode.OK()).with_body(`${n}|${tail}`)
+      HttpResponse.with_status(StatusCode.OK()).with_body(`${n}|${tail}`.as_str())
     }, io)
   );
   body := _big_body();
@@ -382,7 +382,7 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
         },
         true => ()
       );
-      HttpResponse.with_status(StatusCode.OK()).with_body(`${req.path} body=[${req.body}]`)
+      HttpResponse.with_status(StatusCode.OK()).with_body(`${req.path} body=[${req.body}]`.as_str())
     }, io)
   );
   r1 := io.await(_raw_exchange(u16(19981), `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io));
