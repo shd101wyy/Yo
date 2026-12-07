@@ -153,7 +153,7 @@ pragma(Pragma.AllowUnsafe);
   sync_in_flight_ctx_at,
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl } :: import("../utils.yo");
+{ check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM } :: import("../../diagnostics.yo");
@@ -561,6 +561,9 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
     ki = (ki + usize(1));
   });
   owner := registration_owner();
+  // The generic-bounds check reads a blanket impl over a bare type variable
+  // as a provider of its members (GCM-2).
+  if(generic_bounds_check_on(), gbc_note_blanket_impl(&entry.receiver_type_pattern, &entry.trait_type, &entry.field_names, &entry.where_constraint_some_types, &entry.where_constraint_traits, &entry.site, &owner));
   match(
     key_idx,
     .Some(idx) => {
@@ -612,6 +615,7 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
 /// Move-only declarations need no undo here: only a `Drop` impl records one,
 /// and `Drop` never reaches the post-registration rejection.
 _undo_generic_impl_registration :: (fn(entry : &GenericImplEntry) -> unit)({
+  gbc_forget_blanket_impl(&entry.site);
   // Bucket + owner: registration appends, so the entry to drop is the LAST
   // one with this site. Both lists are taken out of their slots, mutated and
   // stored back (the `register_generic_impl`/`purge_generic_impls_owned_by`
@@ -707,6 +711,7 @@ purge_generic_impls_owned_by :: (fn(owner : &String) -> unit)({
   if(owner.len() == usize(0), {
     return(());
   });
+  gbc_purge_blanket_impls_owned_by(owner);
   // A purge changes what the registries answer: move the trait-impl epoch so
   // the dispatch caches (`g_ctor_method_cache`,
   // `find_methods_from_generic_impls`) re-derive. This purge is LSP-only in

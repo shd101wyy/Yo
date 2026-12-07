@@ -54,7 +54,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_0, is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
 { adopt_never_type, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message, future_view_error } :: import("../utils.yo");
-{ generic_bounds_check_on, gbc_push_frame, gbc_pop_frame_if_on } :: import("../utils.yo");
+{ generic_bounds_check_on, gbc_push_frame, gbc_pop_frame_if_on, gbc_set_trial_where, gbc_warnings_raised } :: import("../utils.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
@@ -2499,6 +2499,25 @@ try_to_implement_function_by_function_type :: (
             // body's nodes, which codegen reads for an `io.async` closure in
             // it (`R` lowered to `void*`, tests/async_generic_future_return).
             dg_binders := if(is_type_hierarchy_type(&result_box), _ctor_binder_some_ids(&dg_env, &forall_labels.*.items, &param_labels.*.items), ArrayList(String).new());
+            // The generic-bounds check: the signature's where entries, for a
+            // binder that reaches the trial env without its bounds.
+            dg_gbc_raised := gbc_warnings_raised();
+            if(generic_bounds_check_on(), {
+              dg_gbc_labels := ArrayList(String).new();
+              dg_gbc_traits := ArrayList(TypeValue).new();
+              (dg_gbc_i : usize) = usize(0);
+              while(dg_gbc_i < dg_where.len(), dg_gbc_i = (dg_gbc_i + usize(1)), {
+                match(
+                  dg_where.get_cloned(dg_gbc_i),
+                  .Some(dg_gbc_e) => if(!dg_gbc_e.is_negated, {
+                    dg_gbc_labels.push(dg_gbc_e.lhs_label.clone());
+                    dg_gbc_traits.push(Rc.clone(dg_gbc_e.trait_ty));
+                  }),
+                  .None => ()
+                );
+              });
+              gbc_set_trial_where(&dg_gbc_labels, &dg_gbc_traits);
+            });
             _trial_eval_fn_body(if(dg_check_result, body_expr.clone(), clone_expr_fresh_ids(&body_expr)), &dg_env, &mut dg_ctx, &mut dg_out);
             truncate_forcing_depths(dg_depths);
             if(dg_binders.len() > usize(0), {
@@ -2584,7 +2603,7 @@ try_to_implement_function_by_function_type :: (
               });
             }, {
               clear_generic_trial_error(&dg_site);
-              if(dg_memo_eligible, {
+              if(dg_memo_eligible && (gbc_warnings_raised() == dg_gbc_raised), {
                 _ := g_deferred_trial_clean.with_mut(s => s.insert(dg_memo_key.clone()));
               });
             });

@@ -556,6 +556,11 @@ is_valid_variable_name :: (fn(expr : &AstExpr) -> bool)({
 (mut(g_gbc_warn) : bool) = false;
 /// Whether the check records the bounds `yo fix --generic-bounds` writes.
 (mut(g_gbc_fix) : bool) = false;
+/// How many E0634 sites the check has raised (`gbc_warnings_raised`): a trial
+/// that raised one is not memoized as clean, so a re-analysis (the LSP)
+/// raises it again.
+(mut(g_gbc_raised) : usize) = usize(0);
+gbc_warnings_raised :: (fn() -> usize)(g_gbc_raised);
 /// Turn the check's warning on or off (`main`, the LSP, `yo fix`).
 set_generic_bounds_check :: (fn(on : bool) -> unit)({
   g_gbc_warn = (on && !g_gbc_forced_off);
@@ -581,6 +586,28 @@ derive(GbcFrame, Clone);
 (g_gbc_printed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// The SomeT ids of the binders a `duck(...)` clause lists.
 (g_gbc_duck : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// A registered blanket impl whose receiver is a bare type variable
+/// (`impl(generic(U), where(...), U, ...)`): its receiver binder's id, its
+/// trait (`inherent` when none), the members an inherent one defines, its
+/// `where` bounds (the binder each constrains, and the trait), its site and
+/// its registration owner (the LSP purges by owner). Read by the check: such
+/// an impl provides its members, or its trait, to a type variable whose
+/// declared bounds entail every one of its `where` bounds
+/// (the blanket-impl verdict of 2026-12-08, adopting
+/// issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md).
+GbcBlanket :: struct(
+  receiver_id : String,
+  trait_ty : TypeValue,
+  inherent : bool,
+  members : ArrayList(String),
+  where_ids : ArrayList(String),
+  where_traits : ArrayList(TypeValue),
+  site : String,
+  owner : String
+);
+derive(GbcBlanket, Clone);
+(g_gbc_blankets : RefCell(ArrayList(GbcBlanket))) = RefCell(ArrayList(GbcBlanket)).new(ArrayList(GbcBlanket).new());
+_gbc_blankets_snapshot :: (fn(xs : &ArrayList(GbcBlanket)) -> ArrayList(GbcBlanket))(xs.clone());
 _gbc_frames_len :: (fn(xs : &ArrayList(GbcFrame)) -> usize)(xs.len());
 /// `file:line:col` of `tok`, 1-based.
 _gbc_pos :: (fn(tok : &Token) -> String)(
@@ -716,7 +743,11 @@ gbc_push_frame :: (fn(env : &Environment, body : &AstExpr) -> unit)({
               frame.variable_at(vi),
               .Some(v) => match(
                 v.*.value().get(usize(0)),
-                .Some(Rc(.TypeVal(Rc(.SomeT(b_id, _, _, _, b_bounds, _, _))))) => _gbc_add_binder(depth, b_id.clone(), b_bounds.required(), v.*.name.clone(), Rc.clone(v.*.token)),
+                .Some(Rc(.TypeVal(Rc(.SomeT(b_id, _, _, _, b_bounds, _, _))))) => {
+                  mut(b_traits) := b_bounds.required();
+                  b_traits.append(_gbc_pending_where_for(&v.*.name));
+                  _gbc_add_binder(depth, b_id.clone(), b_traits, v.*.name.clone(), Rc.clone(v.*.token));
+                },
                 _ => ()
               ),
               .None => ()
@@ -728,10 +759,44 @@ gbc_push_frame :: (fn(env : &Environment, body : &AstExpr) -> unit)({
       .None => ()
     );
   });
+  g_gbc_pending_where_labels.with_mut(xs => xs.clear());
+  g_gbc_pending_where_traits.with_mut(xs => xs.clear());
   owner := _gbc_pos(ast_expr_token(body));
   gbc_env := Rc.clone(env);
   g_gbc_frames.with_mut({ owner, gbc_env }(xs) => xs.push(GbcFrame(owner : owner, env : gbc_env)));
   ()
+});
+/// The where-clause entries of the definition whose trial starts next
+/// (`gbc_set_trial_where`): a binder the trial records takes those that name
+/// it, as its declared bounds. A binder only an `Impl(Fn ...)` parameter
+/// mentions reaches the trial's env without them.
+(g_gbc_pending_where_labels : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(g_gbc_pending_where_traits : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+/// Set the where-clause entries (`labels(i) <: traits(i)`) of the definition
+/// whose trial starts next; the trial's frame takes and clears them.
+gbc_set_trial_where :: (fn(labels : &ArrayList(String), traits : &ArrayList(TypeValue)) -> unit)({
+  if(generic_bounds_check_on(), {
+    g_gbc_pending_where_labels.with_mut({ labels : labels.clone() }(xs) => {
+      xs.* = labels;
+    });
+    g_gbc_pending_where_traits.with_mut({ traits : traits.clone() }(xs) => {
+      xs.* = traits;
+    });
+  });
+  ()
+});
+_gbc_pending_where_for :: (fn(name : &String) -> ArrayList(TypeValue))({
+  labels := g_gbc_pending_where_labels.with(xs => xs.clone());
+  traits := g_gbc_pending_where_traits.with(xs => xs.clone());
+  mut(out) := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < labels.len(), {
+    if(match(labels.get_cloned(i), .Some(l) => (l == name.*), .None => false), {
+      match(traits.get_cloned(i), .Some(t) => out.push(t), .None => ());
+    });
+    i = (i + usize(1));
+  });
+  out
 });
 /// Record binder `id` with `traits` unless a frame already recorded it.
 _gbc_add_binder :: (fn(depth : usize, id : String, traits : ArrayList(TypeValue), name : String, decl : Token) -> unit)({
@@ -1002,7 +1067,13 @@ _gbc_trait_declares :: (fn(t : &TypeValue, member : &String, depth : u32) -> Opt
 /// as a supertrait. An applied trait constructor (`Eq(K)`, `Ord(K)`) has no
 /// id: two of them are the same trait when they declare the same members
 /// (`_gbc_labels_key`), as the declared `Eq(K)` entails a callee's `Eq(K)`.
-gbc_bounds_entail :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue) -> bool)({
+gbc_bounds_entail :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue) -> bool)(
+  _gbc_entails(bounds, wanted, u32(0))
+);
+/// `gbc_bounds_entail` at `depth`: one of `bounds` is `wanted` or has it as a
+/// supertrait, or a blanket trait impl of `wanted` over a bare type variable
+/// (`_gbc_blanket_entailed`) applies (VERDICTS: BLANKET_IMPL_BOUNDS, rule 3).
+_gbc_entails :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue, depth : u32) -> bool)({
   wanted_id := _gbc_trait_id(wanted);
   wanted_labels := _gbc_labels_key(wanted);
   (out : bool) = false;
@@ -1017,14 +1088,168 @@ gbc_bounds_entail :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue) ->
     );
     i = (i + usize(1));
   });
+  if(!out && (depth < u32(8)), {
+    blankets := g_gbc_blankets.with(_gbc_blankets_snapshot);
+    (bi : usize) = usize(0);
+    while((bi < blankets.len()) && !out, {
+      match(
+        blankets.get_cloned(bi),
+        .Some(e) => {
+          if(!e.inherent && !_gbc_blanket_is_duck(&e) && _gbc_trait_is(&e.trait_ty, wanted_id.clone(), wanted_labels.clone(), u32(0)), {
+            out = _gbc_blanket_entailed(bounds, &e, depth + u32(1));
+          });
+        },
+        .None => ()
+      );
+      bi = (bi + usize(1));
+    });
+  });
   out
 });
+/// Record a generic impl at its registration (`register_generic_impl`) when
+/// its receiver is a bare type variable and the check is on.
+gbc_note_blanket_impl :: (
+  fn(
+    receiver : &TypeValue,
+    trait_ty : &TypeValue,
+    members : &ArrayList(String),
+    where_somes : &ArrayList(TypeValue),
+    where_traits : &ArrayList(TypeValue),
+    site : &String,
+    owner : &String
+  ) -> unit
+)({
+  if(!generic_bounds_check_on() || !is_some_type(receiver), {
+    return(());
+  });
+  mut(ids) := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < where_somes.len(), {
+    match(
+      where_somes.get_cloned(i),
+      .Some(w) => ids.push(_gbc_some_id(&w)),
+      .None => ids.push(String.new())
+    );
+    i = (i + usize(1));
+  });
+  entry := GbcBlanket(
+    receiver_id : _gbc_some_id(receiver),
+    trait_ty : Rc.clone(trait_ty),
+    inherent : !is_trait_type(trait_ty),
+    members : members.clone(),
+    where_ids : ids,
+    where_traits : where_traits.clone(),
+    site : site.clone(),
+    owner : owner.clone()
+  );
+  g_gbc_blankets.with_mut({ entry }(xs) => xs.push(entry));
+  ()
+});
+/// Drop the blanket impls registered by `owner` (`purge_generic_impls_owned_by`).
+gbc_purge_blanket_impls_owned_by :: (fn(owner : &String) -> unit)({
+  g_gbc_blankets.with_mut({ owner : owner.clone() }(xs) => {
+    mut(kept) := ArrayList(GbcBlanket).new();
+    (i : usize) = usize(0);
+    while(i < xs.len(), {
+      match(
+        xs.get_cloned(i),
+        .Some(e) => {
+          if(e.owner != owner, {
+            kept.push(e);
+          });
+        },
+        .None => ()
+      );
+      i = (i + usize(1));
+    });
+    xs.* = kept;
+  });
+  ()
+});
+/// Drop the last blanket impl recorded at `site` (an impl whose registration
+/// a later check rejected, `_undo_generic_impl_registration`).
+gbc_forget_blanket_impl :: (fn(site : &String) -> unit)({
+  g_gbc_blankets.with_mut({ site : site.clone() }(xs) => {
+    (cut : Option(usize)) = Option(usize).None;
+    (i : usize) = xs.len();
+    while((i > usize(0)) && cut.is_none(), {
+      i = (i - usize(1));
+      if(match(xs.get_cloned(i), .Some(e) => (e.site == site), .None => false), {
+        cut = Option(usize).Some(i);
+      });
+    });
+    match(
+      cut,
+      .Some(ci) => {
+        _gone := xs.remove(ci);
+      },
+      .None => ()
+    );
+  });
+  ()
+});
+/// A blanket impl whose own receiver binder is `duck` provides nothing to a
+/// checked body (calling it would pass a checked variable to a `duck` binder).
+_gbc_blanket_is_duck :: (fn(e : &GbcBlanket) -> bool)(
+  g_gbc_duck.with({ id : e.receiver_id.clone() }(s) => s.contains(&id))
+);
+/// Whether `bounds` entail every `where` bound of the blanket impl `e`, each
+/// on its receiver binder (a bound on another binder is not decided here, so
+/// the impl does not apply).
+_gbc_blanket_entailed :: (fn(bounds : &ArrayList(TypeValue), e : &GbcBlanket, depth : u32) -> bool)({
+  (ok : bool) = true;
+  (i : usize) = usize(0);
+  while((i < e.where_traits.len()) && ok, {
+    on_receiver := match(e.where_ids.get_cloned(i), .Some(wid) => (wid == e.receiver_id), .None => false);
+    ok = (on_receiver && match(e.where_traits.get_cloned(i), .Some(wt) => _gbc_entails(bounds, &wt, depth), .None => false));
+    i = (i + usize(1));
+  });
+  ok
+});
+/// The sites of the blanket impls over a bare type variable that provide
+/// `member` to a type variable whose declared bounds are `bounds`: an inherent
+/// one that defines it, or a trait one whose trait declares it, every `where`
+/// bound of which `bounds` entail.
+_gbc_blanket_providers :: (fn(bounds : &ArrayList(TypeValue), member : &String) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  blankets := g_gbc_blankets.with(_gbc_blankets_snapshot);
+  (bi : usize) = usize(0);
+  while(bi < blankets.len(), {
+    match(
+      blankets.get_cloned(bi),
+      .Some(e) => {
+        declares := cond(
+          e.inherent => e.members.contains(member),
+          true => _gbc_trait_declares(&e.trait_ty, member, u32(0)).is_some()
+        );
+        if(declares && !_gbc_blanket_is_duck(&e) && !out.contains(&e.site) && _gbc_blanket_entailed(bounds, &e, u32(1)), {
+          out.push(e.site.clone());
+        });
+      },
+      .None => ()
+    );
+    bi = (bi + usize(1));
+  });
+  out
+});
+/// Whether `t` is an applied trait constructor (`Eq(K)`): a trait with no name.
+_gbc_trait_is_anonymous :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.TraitT(gbc_an_name, _, _, _, _, _)) => gbc_an_name.is_empty(),
+    _ => false
+  )
+);
 /// The members a trait declares, joined: an anonymous trait's identity for
-/// `gbc_bounds_entail` ("" for a type that is not a trait).
+/// `gbc_bounds_entail` ("" for a type that is not a trait, or a named one:
+/// a named trait is its id).
 _gbc_labels_key :: (fn(t : &TypeValue) -> String)(
   match(
     t,
-    Rc(.TraitT(_, gbc_lk_body, _, _, _, _)) => gbc_lk_body.field_labels().join(","),
+    Rc(.TraitT(gbc_lk_name, gbc_lk_body, _, _, _, _)) => cond(
+      gbc_lk_name.is_empty() => gbc_lk_body.field_labels().join(","),
+      true => String.from("")
+    ),
     _ => String.from("")
   )
 );
@@ -1033,7 +1258,7 @@ _gbc_trait_is :: (fn(t : &TypeValue, wanted_id : String, wanted_labels : String,
   if(!tid.is_empty() && (tid == wanted_id), {
     return(true);
   });
-  if(tid.is_empty() && wanted_id.is_empty() && !wanted_labels.is_empty() && (_gbc_labels_key(t) == wanted_labels), {
+  if(!wanted_labels.is_empty() && _gbc_trait_is_anonymous(t) && (_gbc_labels_key(t) == wanted_labels), {
     return(true);
   });
   if(depth >= u32(8), {
@@ -1071,7 +1296,9 @@ _gbc_print :: (
     via : &Option(TypeValue),
     resolved : usize,
     direct : usize,
-    tok : &Token
+    tok : &Token,
+    /// The provider when it is not a bound (`impl@<site>`), else empty.
+    via_note : &String
   ) -> unit
 )({
   if(!g_gbc_census, {
@@ -1084,7 +1311,10 @@ _gbc_print :: (
     via_text := match(
       via,
       .Some(t) => _gbc_trait_text(t),
-      .None => String.from("-")
+      .None => cond(
+        via_note.is_empty() => String.from("-"),
+        true => via_note.clone()
+      )
     );
     member_text := member.replace(" ", "");
     recv_text := _gbc_recv_text(recv, direct);
@@ -1138,6 +1368,34 @@ gbc_trace_call :: (
   });
   ()
 });
+/// `YO_DEBUG_GBC_TRACE`: the forall binders of a callee's registered type and
+/// of the call's type (`[gbc-types] reg=<name:bounds:duck,...> call=<...>`).
+gbc_trace_types :: (fn(reg : &TypeValue, call : &Option(TypeValue)) -> unit)({
+  if(g_gbc_trace, {
+    call_text := match(call, .Some(ct) => _gbc_trace_foralls(ct), .None => String.from("none"));
+    eprintln(`[gbc-types] reg=${_gbc_trace_foralls(reg)} call=${call_text}`);
+  });
+  ()
+});
+_gbc_trace_foralls :: (fn(ft : &TypeValue) -> String)(
+  match(
+    ft,
+    Rc(.Func({ forall_types : tf_fts })) => {
+      mut(parts) := ArrayList(String).new();
+      (i : usize) = usize(0);
+      while(i < tf_fts.len(), {
+        match(
+          tf_fts.get(i),
+          .Some(tf_t) => parts.push(`${_gbc_some_name(&tf_t)}:${match(&tf_t, Rc(.SomeT({ bounds : tf_b })) => tf_b.required().len().to_string(), _ => String.from("?"))}:${_gbc_is_duck(&tf_t).to_string()}`),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+      `[${parts.join(",")}]`
+    },
+    _ => String.from("not-a-fn")
+  )
+);
 /// The trial's record of the type variable `some`, if a trial recorded it.
 _gbc_binder_of :: (fn(some : &TypeValue) -> Option(GbcBinder))({
   id := _gbc_some_id(some);
@@ -1320,6 +1578,7 @@ _gbc_warn :: (
       .None => `bound \`${t}\` by a trait that provides it, or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to check this use at each instantiation instead`
     )
   );
+  g_gbc_raised = (g_gbc_raised + usize(1));
   mut(d) := warning_diagnostic_of_token(tok, &message, &Option(String).Some(shown_help));
   d.code = Option(String).Some(String.from(E_GENERIC_BOUND_MISSING));
   emit_warning(&d);
@@ -1343,6 +1602,15 @@ _gbc_warn :: (
     g_gbc_fixes.with_mut({ fix }(xs) => xs.push(fix));
   });
   ()
+});
+/// E0634 for a member of the type variable `some` that two or more blanket
+/// impls provide (`providers`, their sites): which one a call binds would
+/// depend on registration order, so the use is ambiguous.
+_gbc_warn_ambiguous :: (fn(member : &String, some : &TypeValue, providers : &ArrayList(String), tok : &Token) -> unit)({
+  t := _gbc_some_name(some);
+  message := `\`${member.*}\` on \`${t}\` is provided by ${providers.len().to_string()} blanket impls (${providers.join(", ")}): the use is ambiguous`;
+  help := `call the member through the impl's trait, \`(${t} <: Tr).${member.*}(...)\`, or list \`${t}\` in the \`duck(...)\` clause of the signature that declares it`;
+  _gbc_warn(tok, some, message, Option(String).None, Option(String).Some(help), false, String.new(), u32(0));
 });
 /// E0634 for a `missing` operator, method, field or `T.member` site on the
 /// type variable `some`.
@@ -1408,6 +1676,7 @@ gbc_member_site :: (
   );
   (verdict : String) = String.from("missing");
   mut(via) := Option(TypeValue).None;
+  mut(providers) := ArrayList(String).new();
   if(direct, {
     duck_id := _gbc_some_id(&cur);
     if(g_gbc_duck.with({ duck_id }(s) => s.contains(&duck_id)), {
@@ -1416,6 +1685,17 @@ gbc_member_site :: (
       via = gbc_bound_providing(&bounds, member);
       if(via.is_some(), {
         verdict = String.from("bound");
+      }, {
+        providers = _gbc_blanket_providers(&bounds, member);
+        cond(
+          (providers.len() == usize(1)) => {
+            verdict = String.from("bound");
+          },
+          (providers.len() > usize(1)) => {
+            verdict = String.from("ambiguous");
+          },
+          true => ()
+        );
       });
     });
   }, {
@@ -1423,10 +1703,16 @@ gbc_member_site :: (
       verdict = String.from("bound");
     });
   });
-  _gbc_print(kind, &verdict, member, recv, &bounds, &via, resolved, cond(direct => usize(1), true => usize(0)), tok);
-  if(direct && (verdict == "missing"), {
-    _gbc_warn_member(kind, member, &cur, &bounds, tok, env, false);
-  });
+  via_note := cond(
+    (providers.len() == usize(0)) => String.new(),
+    true => `impl@${providers.join(",impl@")}`
+  );
+  _gbc_print(kind, &verdict, member, recv, &bounds, &via, resolved, cond(direct => usize(1), true => usize(0)), tok, &via_note);
+  cond(
+    (direct && (verdict == "missing")) => _gbc_warn_member(kind, member, &cur, &bounds, tok, env, false),
+    (direct && (verdict == "ambiguous")) => _gbc_warn_ambiguous(member, &cur, &providers, tok),
+    true => ()
+  );
   ()
 });
 /// Record a use no trait provides — `T(...)` (`ctor`), a numeric conversion of
@@ -1446,7 +1732,7 @@ gbc_unprovided_site :: (
   });
   bounds := gbc_declared_bounds(env, ty, ctx);
   none_via := Option(TypeValue).None;
-  _gbc_print(kind, &verdict, member, ty, &bounds, &none_via, usize(0), usize(1), tok);
+  _gbc_print(kind, &verdict, member, ty, &bounds, &none_via, usize(0), usize(1), tok, &String.new());
   if(verdict == "missing", {
     t := _gbc_some_name(ty);
     is_ctor := (String.from(kind) == "ctor");
@@ -1507,14 +1793,43 @@ gbc_unary_op_site :: (fn(callee : &AstExpr, ty : &TypeValue, env : &Environment,
     ci = (ci + usize(1));
   });
   (verdict : String) = String.from("missing");
+  mut(providers) := ArrayList(String).new();
   if(via.is_some(), {
     verdict = String.from("bound");
+  }, {
+    (pi : usize) = usize(0);
+    while((pi < candidates.len()) && (providers.len() == usize(0)), {
+      match(
+        candidates.get_cloned(pi),
+        .Some(c) => {
+          providers = _gbc_blanket_providers(&bounds, &c);
+        },
+        .None => ()
+      );
+      pi = (pi + usize(1));
+    });
+    cond(
+      (providers.len() == usize(1)) => {
+        verdict = String.from("bound");
+      },
+      (providers.len() > usize(1)) => {
+        verdict = String.from("ambiguous");
+      },
+      true => ()
+    );
   });
   if(_gbc_is_duck(ty), {
     verdict = String.from("duck");
   });
   gbc_recv := Rc.clone(ty);
-  _gbc_print("op", &verdict, &gbc_op, &gbc_recv, &bounds, &via, usize(0), usize(1), &gbc_tok);
+  via_note := cond(
+    (providers.len() == usize(0)) => String.new(),
+    true => `impl@${providers.join(",impl@")}`
+  );
+  _gbc_print("op", &verdict, &gbc_op, &gbc_recv, &bounds, &via, usize(0), usize(1), &gbc_tok, &via_note);
+  if((verdict == "ambiguous") && _gbc_judged_binder(ty, ctx), {
+    _gbc_warn_ambiguous(&gbc_op, ty, &providers, &gbc_tok);
+  });
   // An operand whose type the trial had not resolved (`!woken` for a local)
   // names no type variable: the census lists it, the warning does not.
   if((verdict == "missing") && is_some_type(ty) && _gbc_judged_binder(ty, ctx), {
@@ -1557,7 +1872,7 @@ gbc_callee_site :: (
       gbc_member := `${label} <: ${_gbc_trait_text(trait_ty)}`;
       gbc_none := ArrayList(TypeValue).new();
       gbc_via := Option(TypeValue).None;
-      _gbc_print("callee", &gbc_indirect, &gbc_member, bound_ty, &gbc_none, &gbc_via, usize(0), usize(0), tok);
+      _gbc_print("callee", &gbc_indirect, &gbc_member, bound_ty, &gbc_none, &gbc_via, usize(0), usize(0), tok, &String.new());
     });
     return(());
   });
@@ -1588,7 +1903,7 @@ gbc_callee_site :: (
     });
   });
   member := `${label} <: ${_gbc_trait_text(trait_ty)}`;
-  _gbc_print("callee", &verdict, &member, &target, &bounds, &via, usize(0), usize(1), tok);
+  _gbc_print("callee", &verdict, &member, &target, &bounds, &via, usize(0), usize(1), tok, &String.new());
   if((verdict == "missing") && recorded, {
     t := _gbc_some_name(&target);
     spelled := _gbc_spell_trait(trait_ty, &t);
@@ -1616,7 +1931,7 @@ gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx :
   help := `list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\`: \`duck\` is contagious`;
   _gbc_warn(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
 });
-export(generic_bounds_check_on, set_generic_bounds_check, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
+export(generic_bounds_check_on, set_generic_bounds_check, gbc_set_trial_where, gbc_warnings_raised, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_trace_types, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
 // ---------------------------------------------------------------------------
 // check_duck_clause
 // ---------------------------------------------------------------------------
