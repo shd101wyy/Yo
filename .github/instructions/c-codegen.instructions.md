@@ -308,6 +308,17 @@ Arguments and operands are ordered only by the statements they emit: an argument
 
 An exit (`break`/`continue`) between a flush and the end of the enclosing scope consults `emitted_deferred_drop_ids` before re-emitting a pending drop (`_emit_loop_body_drops_before_exit`). Consult only: an exit path never records into the set, or the normal path's scope-end flush would skip its own release.
 
+### A zero-sized field's argument is still generated
+
+A `unit` field has no C field and no constructor parameter, so nothing is passed — but the argument EXPRESSION is still
+generated, and any code it hands back is emitted as a statement: a call that returns `unit` has side effects, and a `try`
+in it returns the error. The struct constructor (`src/codegen/exprs/other-fn-call.yo`, "A `unit` field is zero-sized") and
+`_generate_runtime_enum_construct` in the same file both do it; the enum path skipped the field whole, so `.Ok(side())` and
+`Option(unit).Some(side())` compiled to the tag alone
+(`issues/fixed/2026-12-07-a-unit-typed-enum-constructor-argument-is-not-generated.md`). A unit value is never copied into a
+sequencing local (`operand_hold_type`); the other operands are still sequenced against it, because it is in the operand
+list. The v0.2.84 seed keeps the old codegen: a tree compiled by it loses those calls.
+
 ### Inside a state machine, a temp declared as a C local must also be stored to its slot
 
 A minted temp that has a `sm->var_<id>` slot has its deferred drop rendered against the slot. A site that declares it as a C local (`T tv = <ctor or call>;`) calls `_store_temp_var_to_state_machine_if_needed(tv, indent, context)` right after, or the drop releases calloc zero and the value leaks per iteration. Every temp-declaring site in `other-fn-call.yo` does this. A consumer that reads such a temp after a later operand's await reads the slot, never the C local: `_sm_lent_temp_slot` maps the temp name to its slot for a by-value argument (`_apply_ref_amp`), a pointer argument and a borrowing `match` subject.
