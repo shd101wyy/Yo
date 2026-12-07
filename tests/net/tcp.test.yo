@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { TcpListener, TcpStream, Shutdown } :: import("std/net/tcp");
 { SocketAddr, IpAddr } :: import("std/net/addr");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 { Stream } :: import("std/async/stream");
 { timeout } :: import("std/async");
 { Duration } :: import("std/time/duration");
@@ -203,7 +203,7 @@ test("IPv6 loopback connect round-trip", {
   // WSAEINVAL before bind) wildcard-binds an AF_INET6 client with a sockaddr_in
   // and then answers WSAEINVAL, breaking every v6 connect with nothing here to
   // notice: issues/fixed/windows-blocking-connect-parks-the-event-loop.md.
-  // On a host with no IPv6 loopback the bind throws and the test skips.
+  // On a host with no IPv6 loopback the bind fails and the test skips.
   mut(v6_loopback) := Array(u16, usize(8)).fill(u16(0));
   v6_loopback(usize(7)) = u16(1);
   // ::1
@@ -249,16 +249,6 @@ test("bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::1)",
   // 0x0db8
   segs(usize(7)) = u16(1);
   doc_addr := SocketAddr.new(IpAddr.V6(segs), u16(0));
-  exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        unsafe(printf("  bind(2001:db8::1) correctly failed: %s\n", msg.to_cstr().ptr().unwrap()));
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := match(
     io.await(TcpListener.bind(doc_addr, io)),
     .Ok(v) => v,
@@ -268,7 +258,7 @@ test("bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::1)",
       return(());
     }
   );
-  match(ioe.io.await(listener.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io)).expect("unexpected exception");
   assert(false, "bind to non-local 2001:db8::1 must fail — the sockaddr was hardcoded to ::1");
 });
 test("ephemeral bind reports the real port via local_addr", {
@@ -579,27 +569,11 @@ test("connecting to a non-routable address does not park the event loop", {
   // first, at the ring's teardown. On Windows (no cancel path for ConnectEx
   // yet) the task stays `Aborted` and is released when the connect
   // completes. A connect that already finished is left alone.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.new(IpAddr.V4(u8(192), u8(0), u8(2), u8(1)), u16(81));
   h := io.spawn(
     io.async((io : Io) => {
-      task_exn := Exception(
-        throw : (
-          err -> {
-            unwind(());
-          }
-        )
-      );
-      te := IoExn(io : io, exn : task_exn);
-      stream := match(te.io.await(TcpStream.connect(addr, io)), .Ok(v) => v, .Err(err) => te.exn.throw(dyn(Box.new(err))));
-      match(te.io.await(stream.close(io)), .Ok(v) => v, .Err(err) => te.exn.throw(dyn(Box.new(err))));
+      stream := match(io.await(TcpStream.connect(addr, io)), .Ok(v) => v, .Err(_) => return(()));
+      match(io.await(stream.close(io)), .Ok(_) => (), .Err(_) => ());
       return(());
     })
   );
@@ -630,16 +604,8 @@ _lowest_free_fd :: (fn() -> i32)({
 _abort_a_connect :: (fn(addr : SocketAddr, io : Io) -> unit)({
   h := io.spawn(
     io.async((io : Io) => {
-      task_exn := Exception(
-        throw : (
-          err -> {
-            unwind(());
-          }
-        )
-      );
-      te := IoExn(io : io, exn : task_exn);
-      stream := match(te.io.await(TcpStream.connect(addr, io)), .Ok(v) => v, .Err(err) => te.exn.throw(dyn(Box.new(err))));
-      match(te.io.await(stream.close(io)), .Ok(v) => v, .Err(err) => te.exn.throw(dyn(Box.new(err))));
+      stream := match(io.await(TcpStream.connect(addr, io)), .Ok(v) => v, .Err(_) => return(()));
+      match(io.await(stream.close(io)), .Ok(_) => (), .Err(_) => ());
       return(());
     })
   );
@@ -669,24 +635,22 @@ test("aborting a task whose connect is pending closes its socket", {
   after := _lowest_free_fd();
   assert(after == before, `four aborted connects left ${after - before} descriptors open`);
 });
-// A write to a peer that has closed must THROW (EPIPE, or ECONNRESET once the
+// A write to a peer that has closed must be an Err (EPIPE, or ECONNRESET once the
 // peer's RST has arrived), not raise SIGPIPE: the signal's default action
 // killed the whole process, so any std server could be taken down by a client
 // that disconnected mid-response
 // (issues/fixed/a-std-net-stream-write-to-a-closed-peer-kills-the-process-with-sigpipe.md).
 _tcp_write_until_error :: (fn(s : &TcpStream, io : Io) -> bool)({
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  write failed: ${err.*}`);
-        unwind(true);
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
-    match(e.io.await(s.write_str("x", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(
+      io.await(s.write_str("x", io)),
+      .Ok(_) => (),
+      .Err(err) => {
+        eprintln(`  write failed: ${err}`);
+        return(true);
+      }
+    );
     io.await(sleep(u64(2), io));
   });
   false

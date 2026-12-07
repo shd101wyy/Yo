@@ -5,7 +5,7 @@ pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
 pragma(Pragma.SkipWasm32Wasi);
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ Error, Exception } :: import("std/error");
+{ Error } :: import("std/error");
 { Display } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -149,35 +149,26 @@ Boom :: struct(msg : String);
 impl(Boom, Display(fmt : ((self, f) -> f.write(&self.msg))));
 impl(Boom, Error());
 derive(Boom, Clone);
-// The handler is installed inside the async body: its unwind resolves THIS
-// future with the value.
+// An early return inside the async body resolves THIS future with its value.
 _guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String))))(
   io.async((io : Io) => {
-    local_exn := Exception(
-      throw : (
-        err -> {
-          unwind(Result(String, String).Err(err.*.to_string()));
-        }
-      )
-    );
     io.await(yield_now(io));
     cond(
-      fail => local_exn.throw(dyn(Box.new(Boom(msg : `framing broke`)))),
+      fail => return(Result(String, String).Err(Boom(msg : `framing broke`).to_string())),
       true => Result(String, String).Ok(`ok body`)
     )
   })
 );
 _show :: (fn(r : &Result(String, String)) -> String)(match(r, .Ok(s) => s.clone(), .Err(m) => `ERR ${m}`));
-// Returns what the three awaits produced: a frame that "caught" the unwind by
-// returning early (the old lowering) cannot fake this result.
+// Returns what the three awaits produced.
 _three_guarded :: (fn(io : Io) -> String)({
   a := _show(io.await(_guarded(false, io)));
   b := _show(io.await(_guarded(true, io)));
   c := _show(io.await(_guarded(false, io)));
   `${a} | ${b} | ${c}`
 });
-test("an unwind from a handler installed in an io.async body resolves that future", {
-  assert(_three_guarded(io) == `ok body | ERR framing broke | ok body`, "the handler's value resolved the guarded future");
+test("an early return in an io.async body resolves that future", {
+  assert(_three_guarded(io) == `ok body | ERR framing broke | ok body`, "the returned value resolved the guarded future");
 });
 // A synchronous frame that only awaits the guarded future reads its value.
 _run_fail :: (fn(io : Io) -> String)(_show(io.await(_guarded(true, io))));
@@ -243,8 +234,8 @@ test("a JoinHandle of a raw I/O future reads its result and can abort it", {
 
 // issues/fixed/an-escape-after-a-closed-branch-re-drops-its-value-enum-locals.md
 // A value enum with an RC payload, bound in a branch that ends before the task
-// exits on its own handler's unwind, is dropped at the branch's end; the
-// exit's release must not drop it again. It did (#989 widened the sweep to
+// returns early, is dropped at the branch's end; the exit's release must not
+// drop it again. It did (#989 widened the sweep to
 // value enums; the scope-end drop did not clear the field), so each Thing was
 // released twice.
 _SmWrap :: enum(A(t : Thing), B(t : Thing));
@@ -256,7 +247,6 @@ _sm_make :: (fn(n : i32, io : Io) -> Impl(Future(_SmWrap)))(
 );
 _sm_exit_after_branch :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    stop_exn := Exception(throw : (err -> unwind(i32(-1))));
     (mut(i) : i32) = i32(0);
     (mut(sum) : i32) = i32(0);
     while(i < i32(3), {
@@ -273,7 +263,7 @@ _sm_exit_after_branch :: (fn(io : Io) -> Impl(Future(i32)))(
       sum = (sum + match(w, .A(t) => t.*.n, .B(t) => t.*.n));
       cond(
         (i == i32(1)) => {
-          stop_exn.throw(dyn(Box.new(`stop`)));
+          return(i32(-1));
         },
         true => ()
       );
@@ -282,7 +272,7 @@ _sm_exit_after_branch :: (fn(io : Io) -> Impl(Future(i32)))(
     sum
   })
 );
-test("an exit on its own handler's unwind after a closed branch drops each value-enum local once", {
+test("an early return after a closed branch drops each value-enum local once", {
   before := g_disposed;
   (mut(exited) : bool) = false;
   // The block owns the future's initial reference (the call's temp), so the
@@ -291,7 +281,7 @@ test("an exit on its own handler's unwind after a closed branch drops each value
     h := io.spawn(_sm_exit_after_branch(io));
     exited = (h.await(io) == Option(i32).Some(i32(-1)));
   };
-  assert(exited, "the task's own handler ended it");
+  assert(exited, "the task's early return ended it");
   assert(g_disposed == (before + i32(2)), `both Things were released exactly once, disposed ${g_disposed - before}`);
 });
 
@@ -396,21 +386,19 @@ impl(
     })
   )
 );
-_sm_throw_after_await :: (fn(io : Io) -> Impl(Future(i32)))(
+_sm_fail_after_await :: (fn(io : Io) -> Impl(Future(Result(i32, _SmErr))))(
   io.async((io : Io) => {
-    exn := Exception(throw : (err -> unwind(i32(-1))));
     io.await(yield_now(io));
-    exn.throw(dyn(Box.new(_SmErr(n : i32(1)))));
-    i32(1)
+    return(.Err(_SmErr(n : i32(1))));
   })
 );
-test("an error a task throws after an await is released", {
+test("an error a task returns after an await is released", {
   before := g_disposed;
   {
-    h := io.spawn(_sm_throw_after_await(io));
-    assert(h.await(io) == Option(i32).Some(i32(-1)), "the task's own handler unwound");
+    h := io.spawn(_sm_fail_after_await(io));
+    assert(match(h.await(io), .Some(.Err(e)) => (e.n == i32(1)), _ => false), "the task returned its error");
   };
-  assert(g_disposed == (before + i32(1)), `the thrown error was disposed, ${g_disposed - before} times`);
+  assert(g_disposed == (before + i32(1)), `the returned error was disposed, ${g_disposed - before} times`);
 });
 
 // plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2: `completed(r)`

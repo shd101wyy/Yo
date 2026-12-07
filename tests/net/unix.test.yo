@@ -8,7 +8,7 @@ pragma(Pragma.SkipWasm32Wasi); // no AF_UNIX in standalone WASI
 { printf } :: import("std/libc/stdio");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 { UnixListener, UnixStream } :: import("std/net/unix");
 { Reader, Writer } :: import("std/io");
 { Path } :: import("std/path");
@@ -31,15 +31,6 @@ _sock :: (fn(name : &(str, static)) -> Path)(
   Path.new(temp_dir().to_string() + `/yo_unix_`.to_string() + String.from(name))
 );
 test("bind, connect, accept, echo round-trip", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   path := _sock("echo.sock");
   // A run that died before its cleanup leaves the socket file behind.
   _remove_stale(&path, io);
@@ -110,39 +101,27 @@ test("binding an existing path is an AddressInUse Err", {
   io.await(first.close(io)).expect("close the first listener");
 });
 test("dup.sock cleanup", {
-  // The socket file the AddressInUse test above leaves behind (it unwinds
-  // at the expected throw, before closing the first listener).
-  e0 := Exception(
-    throw : (
-      err0 -> {
-        assert(true, "already clean");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : e0);
+  // The socket file the AddressInUse test above leaves behind.
   io.await(remove_file(_sock("dup.sock"), io)).expect("unexpected exception");
   assert(true, "cleaned");
 });
 _remove_stale :: (fn(path : &Path, io : Io) -> unit)({
   match(io.await(remove_file(path, io)), .Ok(v) => v, .Err(_err) => return(()));
 });
-// A write to a peer that has closed must THROW (EPIPE), not raise SIGPIPE,
+// A write to a peer that has closed must be an Err (EPIPE), not raise SIGPIPE,
 // whose default action killed the whole process
 // (issues/fixed/a-std-net-stream-write-to-a-closed-peer-kills-the-process-with-sigpipe.md).
 _unix_write_until_error :: (fn(s : &UnixStream, io : Io) -> bool)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unsafe(printf("  write failed as expected\n"));
-        unwind(true);
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
-    match(e.io.await(s.write_str("x", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(
+      io.await(s.write_str("x", io)),
+      .Ok(_) => (),
+      .Err(_) => {
+        unsafe(printf("  write failed as expected\n"));
+        return(true);
+      }
+    );
     io.await(sleep(u64(2), io));
   });
   false

@@ -10,7 +10,7 @@ import("std/string");
 import("std/fmt");
 { UdpSocket } :: import("std/net/udp");
 { SocketAddr, IpAddr } :: import("std/net/addr");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 IO_tcp :: import("std/sys/tcp");
 { sleep } :: import("std/sys/timer");
 { Instant } :: import("std/time/instant");
@@ -146,16 +146,6 @@ test("UDP bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::
   // 0x0db8
   segs(usize(7)) = u16(1);
   doc_addr := SocketAddr.new(IpAddr.V6(segs), u16(0));
-  exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        unsafe(printf("  bind(2001:db8::1) correctly failed: %s\n", msg.to_cstr().ptr().unwrap()));
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   sock := match(
     io.await(UdpSocket.bind(doc_addr, io)),
     .Ok(v) => v,
@@ -165,7 +155,7 @@ test("UDP bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::
       return(());
     }
   );
-  match(ioe.io.await(sock.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(sock.close(io)).expect("unexpected exception");
   assert(false, "UDP bind to non-local 2001:db8::1 must fail — the sockaddr was hardcoded to ::1");
 });
 // `bind` used to ECHO its argument as `_local_addr`, so a port-0 (ephemeral)
@@ -216,14 +206,6 @@ test("a quiet recv_from parks the task, not the event loop", {
   // pending — measured however long the datagram took. This test pins the
   // shared shape: the spawned recv_from suspends, the sleep runs on time, and
   // only then is the datagram sent.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
   server := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   client := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   // The receiving task owns the server socket (a move-only value): its
@@ -232,18 +214,8 @@ test("a quiet recv_from parks the task, not the event loop", {
 
   recv_task := io.spawn(
     io.async((io : Io) => {
-      task_exn := Exception(
-        throw : (
-          err -> {
-            unwind(());
-          }
-        )
-      );
       recv_buf := (*u8)(malloc(usize(64)).unwrap());
-      // `recv_from`'s future borrows the socket (moved into this task), so
-      // its bundle must be a place.
-      task_ioe := IoExn(io : io, exn : task_exn);
-      got := match(task_ioe.io.await(server.recv_from(recv_buf, usize(64), io)), .Ok(v) => v, .Err(err) => task_ioe.exn.throw(dyn(Box.new(err))));
+      got := match(io.await(server.recv_from(recv_buf, usize(64), io)), .Ok(v) => v, .Err(_) => return(()));
       (n, from) := got;
       assert(n == usize(5), "the datagram arrived whole");
       assert(from.ip.is_loopback(), "the sender address was decoded");

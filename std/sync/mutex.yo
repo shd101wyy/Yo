@@ -3,8 +3,8 @@
 //! Phase D (THREAD_SAFETY): Mutex parameterized over the protected data.
 //! Access is granted via `with_lock(closure)` — the closure receives a
 //! `v : &mut T` that is second-class (cannot escape the closure scope).
-//! The private `__MutexUnlocker` handles unlock on both normal return
-//! and unwind via its `Drop` impl.
+//! The private `__MutexUnlocker` handles unlock on a normal and an early
+//! return via its `Drop` impl.
 //!
 //! Both locks are move-only values with their state in a private `Box`,
 //! shared as `Arc(Mutex(T))` / `Arc(RawMutex)` — Rust's shape. `m2 := m`
@@ -233,9 +233,8 @@ impl(
 );
 
 // __MutexUnlocker — private object that unlocks its core on Drop.
-// Allocated locally inside with_lock; Yo's drop-on-scope-exit and
-// drop-on-unwind machinery guarantees unlock under both normal return
-// and unwind(...). It points at the core inside the mutex's box, which
+// Allocated locally inside with_lock; Yo's drop-on-scope-exit guarantees
+// unlock under a normal and an early return. It points at the core inside the mutex's box, which
 // outlives it: the mutex is borrowed for the whole `with_lock` call.
 __MutexUnlocker :: struct(_core : *_LockCore);
 impl(
@@ -274,8 +273,8 @@ impl(
   ///
   /// Release is structural, not by falling off the end: a private
   /// `__MutexUnlocker` is created inside the critical section and its
-  /// `Drop` impl unlocks, so an early `return` out of `body` or an
-  /// `unwind` through this frame still releases the lock. Nothing marks the
+  /// `Drop` impl unlocks, so an early `return` out of `body` still releases
+  /// the lock. Nothing marks the
   /// mutex poisoned in that case (see the type doc).
   ///
   /// **Re-entering the same mutex from the same thread PANICS** — on every
@@ -307,7 +306,7 @@ impl(
   /// still have a value.
   ///
   /// Release is by the same `__MutexUnlocker` `with_lock` uses, so an early
-  /// `return` or an `unwind` out of `body` still unlocks.
+  /// `return` out of `body` still unlocks.
   ///
   /// **Do not spin on this.** A `while(!took, ...)` loop around `try_with_lock`
   /// is a busy-wait that starves the holder on a single core; `with_lock`

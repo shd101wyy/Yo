@@ -11,7 +11,7 @@ pragma(Pragma.SkipWasm32Wasi); // https needs a network stack + TLS
 { HttpHeader, HeaderMap, StatusCode } :: import("std/http/http");
 { fetch, fetch_with, FetchOptions, HttpClient } :: import("std/http/client");
 _wire :: import("std/http/wire.yo");
-{ Exception, IoExn, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { println, eprintln } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -154,32 +154,31 @@ test("fetch still refuses an unsupported scheme", {
 });
 test("fetch over https returns a real response (mandatory under CI)", {
   // https speaks TLS (D6: OpenSSL on unix, Schannel on Windows). A box with
-  // no egress SKIPS; under CI a failure is a FAILURE — the old handler
-  // unwound out of the test on every error, so a broken TLS stack passed
-  // with no assertion at all
+  // no egress SKIPS; under CI a failure is a FAILURE — an earlier version
+  // left the test on every error, so a broken TLS stack passed with no
+  // assertion at all
   // (issues/fixed/live-tls-tests-pass-vacuously-when-the-handshake-fails.md).
   reached := Rc.new(RefCell(bool).new(false));
   ok := Rc.new(RefCell(bool).new(false));
-  exn := Exception(
-    throw : (
-      err -> {
-        detail := err.*.to_string();
-        cond(
-          (_network_required() && !_is_dns_failure(&err)) => {
-            // eprintln, not println: a buffered println is lost when the
-            // panic below aborts the test child.
-            eprintln(`  https fetch FAILED where the network is required: ${detail}`);
-            panic(`https fetch failed under CI — see the message above`);
-          },
-          true => {
-            println(`  https fetch skipped (no egress?): ${detail}`);
-            unwind(());
-          }
-        );
-      }
-    )
+  resp := match(
+    io.await(fetch("https://example.com", io)),
+    .Ok(v) => v,
+    .Err(err) => {
+      detail := err.*.to_string();
+      cond(
+        (_network_required() && !_is_dns_failure(&err)) => {
+          // eprintln, not println: a buffered println is lost when the
+          // panic below aborts the test child.
+          eprintln(`  https fetch FAILED where the network is required: ${detail}`);
+          panic(`https fetch failed under CI — see the message above`);
+        },
+        true => {
+          println(`  https fetch skipped (no egress?): ${detail}`);
+          return(());
+        }
+      )
+    }
   );
-  resp := match(io.await(fetch("https://example.com", io)), .Ok(v) => v, .Err(err) => exn.throw(err));
   reached.*.with_mut(cur => {
     cur.* = true;
   });
@@ -300,15 +299,6 @@ test("fetch follows redirects, resolving relative and absolute-path Locations", 
   server.await(io);
 });
 test("fetch is a TooManyRedirects Err past max_redirects", {
-  exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        assert(msg.contains(`Too many redirects`), `expected TooManyRedirects, got: ${msg}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19961));
   listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
   mut(responses) := ArrayList(String).new();
@@ -345,15 +335,6 @@ test("fetch with max_redirects 0 returns the 3xx verbatim", {
   server.await(io);
 });
 test("fetch is a ResponseTooLarge Err past max_response_bytes", {
-  exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        assert(msg.contains(`Response too large`), `expected ResponseTooLarge, got: ${msg}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19963));
   listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
   mut(body) := String.new();
@@ -398,15 +379,6 @@ _serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> 
   })
 );
 test("fetch is a Timeout Err when the server never answers", {
-  exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        assert(msg.contains(`timed out`), `expected Timeout, got: ${msg}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19964));
   listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
   server := io.spawn(_serve_silent(listener, Duration.from_millis(i64(400)), io));
@@ -473,14 +445,11 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
   assert(r2.body == "hello, chunked!!!", `chunk extension + upper-case size, got "${r2.body}"`);
   server.await(io);
 });
-// The throwing fetch runs as its OWN spawned task: its handler unwinds that
-// task only, `JoinHandle.await` then yields `.None` for the unwound task, and
-// the test joins the server, whose task owns the listener and closes it.
-// Unwinding out of the test body itself left the server task parked in
-// `accept` on a never-closed listener, which keeps the Linux event loop alive
-// after the last test — the process never exited (hollow sweep rc=124).
+// The failing fetch runs as its OWN spawned task, and the test joins the
+// server, whose task owns the listener and closes it. A server task left
+// parked in `accept` on a never-closed listener keeps the Linux event loop
+// alive after the last test — the process never exits (hollow sweep rc=124).
 test("a malformed chunk size is a typed HttpError, not a garbage body", {
-
   addr := SocketAddr.loopback(u16(19966));
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
@@ -1252,43 +1221,15 @@ test("HttpClient: the pool never crosses ports", {
   t1.await(io);
   t2.await(io);
 });
-// Phase of the host-isolation test below, written from the test's own stack —
-// which is synchronous code, so the write lands where the handler can see it
-// (unlike a write from inside a suspending async body; see `_KaStats`) — and
-// read by that handler through a module-level fn.
-(mut(g_iso_phase) : i32) = i32(0);
-_iso_phase :: (fn() -> i32)(g_iso_phase);
 test("HttpClient: the pool never crosses hosts", {
-  // The handler is where this test's assertions live: a request for another
-  // host must FAIL rather than be answered over the pooled connection, and
-  // failing means the exception arrives here.
-  exn := Exception(
-    throw : (
-      err -> {
-        // Reaching this handler during phase 1 IS the proof: the request for
-        // the other host was not answered over the pooled connection. What
-        // the failure IS depends on the box — a DNS miss where `.invalid`
-        // does not resolve, a refused or immediately-closed connection where
-        // a resolver hijacks NXDOMAIN — so the error text is not asserted,
-        // only the phase (a capture-free handler cannot read the test's
-        // locals, but it can call a module-level binding, #396).
-        assert(
-          _iso_phase() == i32(1),
-          `unexpected exception before the isolation request: ${err.*.to_string()}`
-        );
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
   listener := io.await(_ka_bind(u16(19852), io));
-  // HALF_CLOSE so the server task FINISHES after one exchange: the throw
-  // below unwinds the test body, and a server left parked on a read would
-  // keep the event loop alive and stop the process from exiting.
+  // HALF_CLOSE so the server task FINISHES after one exchange: a server left
+  // parked on a read would keep the event loop alive and stop the process
+  // from exiting.
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch("http://127.0.0.1:19852/a", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := io.await(client.fetch("http://127.0.0.1:19852/a", io)).expect("unexpected exception before the isolation request");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), "pooled");
   task.await(io);
@@ -1296,9 +1237,15 @@ test("HttpClient: the pool never crosses hosts", {
   // only thing that answers `n=K`, and it is no longer listening, so this
   // request can only be ANSWERED by being sent over the pooled 127.0.0.1
   // connection — a request delivered to the wrong peer.
-  g_iso_phase = i32(1);
-  resp := match(e.io.await(client.fetch("http://pool-isolation.invalid:19852/b", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-  assert(false, `a request for another host was answered: ${resp.body}`);
+  // The request must FAIL. What the failure IS depends on the box — a DNS
+  // miss where `.invalid` does not resolve, a refused or immediately-closed
+  // connection where a resolver hijacks NXDOMAIN — so the error text is not
+  // asserted.
+  match(
+    io.await(client.fetch("http://pool-isolation.invalid:19852/b", io)),
+    .Ok(resp) => assert(false, `a request for another host was answered: ${resp.body}`),
+    .Err(_) => ()
+  );
 });
 // RFC 9112 §6.3 rule 1 on a keep-alive connection is not a nicety, it is the
 // difference between an answer and a hang: a 204 and a 304 routinely carry no
@@ -1328,15 +1275,6 @@ test("HttpClient: a 204 ends at its headers, whatever its Content-Length says", 
   task.await(io);
 });
 test("HttpClient: a HEAD response ends at its headers and the connection is reused", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
   listener := io.await(_ka_bind(u16(19854), io));
   task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
@@ -1481,14 +1419,6 @@ _serve_until_hangup :: (fn(sink(listener) : TcpListener, io : Io) -> Impl(Future
   })
 );
 test("an aborted HttpClient fetch takes its exchange down with it", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected exception");
   port := listener.local_addr().port;
   srv := io.spawn(_serve_until_hangup(listener, io));
@@ -1499,10 +1429,7 @@ test("an aborted HttpClient fetch takes its exchange down with it", {
     r := io.await(
       timeout(
         io.async({ &client, &url, &opts }(io : Io) => {
-          wexn := Exception(throw : (err -> unwind(false)));
-          wb := IoExn(io : io, exn : wexn);
-          _r := match(wb.io.await(client.fetch_with(url.as_str(), &opts.*, io)), .Ok(v) => v, .Err(err) => wb.exn.throw(err));
-          true
+          match(io.await(client.fetch_with(url.as_str(), &opts.*, io)), .Ok(_) => true, .Err(_) => false)
         }),
         Duration.from_millis(i64(100)),
         io

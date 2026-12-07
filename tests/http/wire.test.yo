@@ -11,7 +11,6 @@ pragma(Pragma.AllowUnsafe); // pointer writes into the reader's buffer
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ Exception, IoExn } :: import("std/error");
 { Reader } :: import("std/io");
 { IoError } :: import("std/sys/errors");
 { println } :: import("std/fmt");
@@ -58,8 +57,6 @@ _R2 :: "HTTP/1.1 201 Created\r\nContent-Length: 6\r\n\r\nsecond";
 // Framing the second by "whatever arrives next" is response smuggling
 // (RFC 9112 §11.2) and is a heisenbug — it only shows when writes coalesce.
 test("two pipelined responses in one read: the first is framed exactly, the second is carried", {
-  // A `ctl` handler unwinds the frame it is installed in, so it cannot be
-  // returned from a helper — each test installs its own.
   // A chunk larger than both responses together, so ONE read delivers both.
   r := _scripted(`${_R1}${_R2}`, usize(4096));
   carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
@@ -99,8 +96,6 @@ test("two pipelined responses in one read: the first is framed exactly, the seco
 // The same, byte-at-a-time: the framing decision must not depend on how the
 // peer's writes happen to split.
 test("one-byte reads frame the same two messages", {
-  // A `ctl` handler unwinds the frame it is installed in, so it cannot be
-  // returned from a helper — each test installs its own.
   r := _scripted(`${_R1}${_R2}`, usize(1));
   carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
   raw1 := match(
@@ -125,8 +120,6 @@ test("one-byte reads frame the same two messages", {
 // A chunked body's terminating zero chunk is the boundary; `Dechunk.Done` now
 // reports where it ended, which is what lets the next message be carried.
 test("a chunked response followed by another response carries the tail", {
-  // A `ctl` handler unwinds the frame it is installed in, so it cannot be
-  // returned from a helper — each test installs its own.
   chunked := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
   r := _scripted(`${chunked}${_R2}`, usize(4096));
   carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
@@ -155,8 +148,6 @@ test("a chunked response followed by another response carries the tail", {
 // and DISCARDS the rest, which is correct only because its connection is
 // about to be closed.
 test("read_http_message frames the first message and discards the rest", {
-  // A `ctl` handler unwinds the frame it is installed in, so it cannot be
-  // returned from a helper — each test installs its own.
   r := _scripted(`${_R1}${_R2}`, usize(4096));
   raw := match(
     io.await(wire.read_http_message(&r, usize(0), wire.MessageKind.Response, io)).expect("unexpected error"),
@@ -171,17 +162,6 @@ test("read_http_message frames the first message and discards the rest", {
 // A response with no framing header at all is delimited by the close, so every
 // byte read is body and nothing can be carried.
 test("a close-delimited response consumes everything", {
-  // A `ctl` handler unwinds the frame it is installed in, so it cannot be
-  // returned from a helper — each test installs its own.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected error: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   body := "HTTP/1.0 200 OK\r\nServer: x\r\n\r\nno length here";
   r := _scripted(String.from(body), usize(4096));
   carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
@@ -213,7 +193,7 @@ _R204 :: "HTTP/1.1 204 No Content\r\nContent-Length: 7\r\n\r\n";
 _R304 :: "HTTP/1.1 304 Not Modified\r\nContent-Length: 99\r\n\r\n";
 _RHEAD :: "HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n";
 _frame_one :: (
-  fn(text : &String, chunk : usize, kind : wire.MessageKind, io : Io, e : IoExn) -> String
+  fn(text : &String, chunk : usize, kind : wire.MessageKind, io : Io) -> String
 )({
   r := _scripted(text, chunk);
   carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
@@ -227,41 +207,32 @@ _frame_one :: (
   )
 });
 test("a 204 is framed at its headers at every chunk size, Content-Length notwithstanding", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected error: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   // One byte per read is the pathological split: every header, and the blank
   // line that ends them, arrives in pieces. A reader that honours the 204's
   // `Content-Length: 7` never stops, because the server sends no body.
   assert(
-    _frame_one(String.from(_R204), usize(1), wire.MessageKind.Response, io, e) == String.from(_R204),
+    _frame_one(String.from(_R204), usize(1), wire.MessageKind.Response, io) == String.from(_R204),
     "one byte at a time"
   );
   // A split INSIDE the CRLFCRLF that ends the header section.
   assert(
-    _frame_one(String.from(_R204), usize(42), wire.MessageKind.Response, io, e) == String.from(_R204),
+    _frame_one(String.from(_R204), usize(42), wire.MessageKind.Response, io) == String.from(_R204),
     "split inside the header terminator"
   );
   // And the whole thing in one read.
   assert(
-    _frame_one(String.from(_R204), usize(4096), wire.MessageKind.Response, io, e) == String.from(_R204),
+    _frame_one(String.from(_R204), usize(4096), wire.MessageKind.Response, io) == String.from(_R204),
     "all at once"
   );
   // 304 is the other status on §6.3 rule 1's list.
   assert(
-    _frame_one(String.from(_R304), usize(1), wire.MessageKind.Response, io, e) == String.from(_R304),
+    _frame_one(String.from(_R304), usize(1), wire.MessageKind.Response, io) == String.from(_R304),
     "a 304 too"
   );
   // A HEAD response carries a `Content-Length` describing the body the GET
   // would have had. Only the sender of the request knows it was a HEAD.
   assert(
-    _frame_one(String.from(_RHEAD), usize(1), wire.MessageKind.HeadResponse, io, e) == String.from(_RHEAD),
+    _frame_one(String.from(_RHEAD), usize(1), wire.MessageKind.HeadResponse, io) == String.from(_RHEAD),
     "a HEAD response is body-less by kind, not by status"
   );
   // The same bytes read as a plain response DO wait for a body — the contrast

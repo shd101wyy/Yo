@@ -6,7 +6,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 { println } :: import("std/fmt");
 { Path } :: import("std/path");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 fs_file :: import("std/fs/file");
 { File, OpenMode } :: import("std/fs/file");
 fs_dir :: import("std/fs/dir");
@@ -15,8 +15,6 @@ fs_metadata :: import("std/fs/metadata");
 { temp_dir, path_join } :: import("../helper");
 { platform, Platform } :: import("std/process");
 { Command } :: import("std/process/command");
-// Probe wrappers: the expected-throw tests await through a SEPARATE handler,
-// and a top-level await's IoExn arm needs a fn boundary for unwind to land in.
 // Windows link tests use JUNCTIONS: creating a symlink needs
 // SeCreateSymbolicLinkPrivilege there, but `cmd /c mklink /J` creates a
 // mount-point reparse point with no privilege at all. mklink parses a
@@ -252,15 +250,6 @@ test("try_exists: true, false for absent, an Err for a denied parent", {
   // the POSIX-only block below: a chmod-0 directory does not deny traversal
   // under Windows ACLs, so the contract is not expressible there
   // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   base := temp_dir();
   here := Path.new(path_join(base.clone(), `s3_te_here.txt`.to_string()));
   io.await(fs_file.write_string(&here, `x`.to_string(), io)).expect("unexpected exception");
@@ -296,15 +285,6 @@ test("try_exists denied-dir cleanup", {
     unsafe(printf("  skipped on windows\n"));
     return(());
   });
-  e0 := Exception(
-    throw : (
-      err0 -> {
-        assert(true, "already clean");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : e0);
   base := temp_dir();
   denied_dir := Path.new(path_join(base.clone(), `s3_te_denied`.to_string()));
   io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(448)), io)).expect("unexpected exception");
