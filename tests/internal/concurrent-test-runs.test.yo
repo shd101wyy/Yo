@@ -17,7 +17,6 @@ pragma(Pragma.SkipWasm32Wasi); // spawns native child processes
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { env } :: import("std/env");
-{ Exception, IoExn } :: import("std/error");
 { Command } :: import("std/process/command");
 { Path } :: import("std/path");
 { write_string } :: import("std/fs/file");
@@ -40,7 +39,7 @@ _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
 /// Write one fixture test file: two trivial asserts, so a runner child spends
 /// its time in the batch compile/run cycle (where the collision lives), not
 /// in the tests themselves.
-_write_fixture_file :: (fn(dir : &String, name : &String, io : Io, e : IoExn) -> unit)({
+_write_fixture_file :: (fn(dir : &String, name : &String, io : Io) -> unit)({
   src := `{ assert } :: import("std/assert");
 
 test("${name} one", {
@@ -51,24 +50,11 @@ test("${name} two", {
   assert((2 * 3) == 6, "times works");
 });
 `;
-  match(
-    e.io.await(
+  io.await(
       write_string(Path.new(`${dir}/${name}.test.yo`), &src, io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => e.exn.throw(dyn(Box.new(err)))
-  );
+    ).expect("unexpected error");
 });
 test("two concurrent yo test runs over one directory both finish green", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O error while spawning runner children");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   // The runner's own executable, exported so a batch can re-invoke it. An
   // installed `yo` running this suite leaves it pointing at itself; a
   // tree-built one at yo-out/<target>/bin. Either resolves std the same way
@@ -80,7 +66,7 @@ test("two concurrent yo test runs over one directory both finish green", {
   // window in which the pre-fix shared names collided.
   fixture := `tmp/yo-runner-conc-fixture`;
   _remove_tolerant(fixture.clone(), io);
-  match(e.io.await(create_dir_all(Path.new(fixture.clone()), io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(fixture.clone()), io)).expect("unexpected I/O error while spawning runner children");
   mut(names) := ArrayList(String).new();
   names.push(`a`);
   names.push(`b`);
@@ -95,7 +81,7 @@ test("two concurrent yo test runs over one directory both finish green", {
       .Some(x) => x,
       .None => String.from("")
     );
-    _write_fixture_file(fixture.clone(), &n, io, e);
+    _write_fixture_file(fixture.clone(), &n, io);
     ni = (ni + usize(1));
   });
   // Spawn BOTH children before waiting on either — the whole regression is
@@ -108,10 +94,10 @@ test("two concurrent yo test runs over one directory both finish green", {
   run_b = run_b.arg("test");
   run_b = run_b.arg(fixture.as_str());
   run_b = run_b.arg("--disable-sanitize");
-  child_a := match(e.io.await(run_a.spawn(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  child_b := match(e.io.await(run_b.spawn(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  status_a := match(e.io.await(child_a.wait(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  status_b := match(e.io.await(child_b.wait(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  child_a := io.await(run_a.spawn(io)).expect("unexpected I/O error while spawning runner children");
+  child_b := io.await(run_b.spawn(io)).expect("unexpected I/O error while spawning runner children");
+  status_a := io.await(child_a.wait(io)).expect("unexpected I/O error while spawning runner children");
+  status_b := io.await(child_b.wait(io)).expect("unexpected I/O error while spawning runner children");
   // Each child's summary is its exit code: the runner exits 0 only when
   // every test in every file passed, and the collision killed a child
   // mid-directory (rc=1, no summary for the file it died on).

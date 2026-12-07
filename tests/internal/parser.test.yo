@@ -2,7 +2,6 @@
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { println } :: import("std/fmt");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { StringBuilder } :: import("std/string/string-builder");
 { AstExpr, ast_expr_to_string, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
@@ -825,12 +824,8 @@ _ts :: (fn(inner : &(str, static)) -> String)({
   sb.write_byte(u8(96));
   sb.to_string()
 });
-// `exn` is passed in rather than built here: the file's other tests build the
-// throwing handler INSIDE the `test(...)` body, and a `(err) -> { …; unwind(()); }`
-// closure hoisted into a top-level helper emits a `Failed to transpile` stub
-// under the seed compiler (issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md).
-_parse_ts :: (fn(inner : &(str, static), exn : Exception) -> String)({
-  prog := match(parse(_ts(inner), `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err));
+_parse_ts :: (fn(inner : &(str, static)) -> String)({
+  prog := parse(_ts(inner), `test.yo`).expect("parse error");
   assert(prog.len() == usize(2), "template string should parse to import + rendering");
   match(
     prog.get_cloned(usize(1)),
@@ -839,46 +834,25 @@ _parse_ts :: (fn(inner : &(str, static), exn : Exception) -> String)({
   )
 });
 test("Peel a format spec off a MULTIBYTE template expression", {
-  exn := Exception(
-    throw : (
-      err -> {
-        panic("unexpected parse error in a template string");
-      }
-    )
-  );
   cut :: (fn(got : String, expr : &(str, static), spec : &(str, static)) -> bool)(
     got.contains(`spec_begin)("${spec}")`) && got.contains(`(${expr}.fmt)(`)
   );
-  assert(cut(_parse_ts("${x:>8}", exn), "x", ">8"), "ASCII control case");
-  assert(cut(_parse_ts("${名前:>8}", exn), "名前", ">8"), "3-byte runes before the colon");
-  assert(cut(_parse_ts("${名前:.2}", exn), "名前", ".2"), "precision spec after 3-byte runes");
-  assert(cut(_parse_ts("${é:#08x}", exn), "é", "#08x"), "2-byte rune before the colon");
-  assert(cut(_parse_ts("${a.名前:^10.4}", exn), "(a.名前)", "^10.4"), "dotted path with a multibyte segment");
+  assert(cut(_parse_ts("${x:>8}"), "x", ">8"), "ASCII control case");
+  assert(cut(_parse_ts("${名前:>8}"), "名前", ">8"), "3-byte runes before the colon");
+  assert(cut(_parse_ts("${名前:.2}"), "名前", ".2"), "precision spec after 3-byte runes");
+  assert(cut(_parse_ts("${é:#08x}"), "é", "#08x"), "2-byte rune before the colon");
+  assert(cut(_parse_ts("${a.名前:^10.4}"), "(a.名前)", "^10.4"), "dotted path with a multibyte segment");
 });
 test("A spaced colon-pair stays a colon-pair with multibyte content", {
-  exn := Exception(
-    throw : (
-      err -> {
-        panic("unexpected parse error in a template string");
-      }
-    )
-  );
   // The `space before the colon` guard reads `tc(k - 2)`, a RUNE index; the
   // whole point of S4 is that the cut that follows agrees with it.
-  assert_str_eq(_parse_ts("${名前 : y}", exn), `((名前 : y).to_string)()`, "spaced colon is not a spec");
-  assert_str_eq(_parse_ts("${名前}", exn), `(名前.to_string)()`, "no spec at all");
+  assert_str_eq(_parse_ts("${名前 : y}"), `((名前 : y).to_string)()`, "spaced colon is not a spec");
+  assert_str_eq(_parse_ts("${名前}"), `(名前.to_string)()`, "no spec at all");
 });
 test("Peeling survives multibyte literal text around the interpolation", {
-  exn := Exception(
-    throw : (
-      err -> {
-        panic("unexpected parse error in a template string");
-      }
-    )
-  );
   // A template of several parts lowers to one formatter block: an empty
   // formatter, then every part written into it in order.
-  got := _parse_ts("中${名前:>8}文", exn);
+  got := _parse_ts("中${名前:>8}文");
   assert(got.contains(`("".formatter)()`), `the formatter starts empty: ${got}`);
   assert(got.contains(`write_str)("中")`), `the first literal part is written from its bytes: ${got}`);
   assert(got.contains(`spec_begin)(">8")`), `the spec'd part opens its frame: ${got}`);
@@ -887,16 +861,9 @@ test("Peeling survives multibyte literal text around the interpolation", {
   assert(got.contains(`write_str)("文")`), `the last literal part is written from its bytes: ${got}`);
 });
 test("A template lowers to to_string for one part, to a Formatter for several", {
-  exn := Exception(
-    throw : (
-      err -> {
-        panic("unexpected parse error in a template string");
-      }
-    )
-  );
-  assert_str_eq(_parse_ts("${x}", exn), `(x.to_string)()`, "one interpolated part");
-  assert_str_eq(_parse_ts("lit", exn), `("lit".to_string)()`, "one literal part");
-  got := _parse_ts("a${x}b", exn);
+  assert_str_eq(_parse_ts("${x}"), `(x.to_string)()`, "one interpolated part");
+  assert_str_eq(_parse_ts("lit"), `("lit".to_string)()`, "one literal part");
+  got := _parse_ts("a${x}b");
   assert(got.contains(`("".formatter)()`), `the formatter starts empty: ${got}`);
   assert(got.contains(`write_str)("a")`), `a literal part is written by write_str: ${got}`);
   assert(got.contains(`(x.fmt)(`), `an interpolated part is written by its fmt: ${got}`);
@@ -904,20 +871,13 @@ test("A template lowers to to_string for one part, to a Formatter for several", 
   assert(!got.contains(`append_to`), `nothing is appended through append_to: ${got}`);
 });
 test("A spec'd part is written in a spec frame; a trailing ? selects Debug", {
-  exn := Exception(
-    throw : (
-      err -> {
-        panic("unexpected parse error in a template string");
-      }
-    )
-  );
-  one := _parse_ts("${x:>8}", exn);
+  one := _parse_ts("${x:>8}");
   assert(one.contains(`("".formatter)()`), `a one-part spec'd template is a formatter block too: ${one}`);
   assert(!one.contains(`format)`), `no part goes through a format call: ${one}`);
-  dbg := _parse_ts("${x:?}", exn);
+  dbg := _parse_ts("${x:?}");
   assert(dbg.contains(`(x.debug_fmt)(`), `?: the part is written by debug_fmt: ${dbg}`);
   assert(!dbg.contains(`spec_begin`), `a bare ? opens no frame: ${dbg}`);
-  wide := _parse_ts("a${x:>8?}", exn);
+  wide := _parse_ts("a${x:>8?}");
   assert(wide.contains(`spec_begin)(">8")`), `the spec before ? opens a frame: ${wide}`);
   assert(wide.contains(`(x.debug_fmt)(`), `and the part is written by debug_fmt: ${wide}`);
 });
@@ -968,36 +928,29 @@ test("More malformed specs: what the grammar does not admit", {
   _expect_e0931(&String.from("x := 1;\ny := `${n:>8.2q?}`;"), "q");
 });
 test("Every spec form the grammar admits still parses exactly as before", {
-  exn := Exception(
-    throw : (
-      err -> {
-        panic("unexpected parse error in a template string");
-      }
-    )
-  );
   cut :: (fn(got : String, spec : &(str, static)) -> bool)(got.contains(`spec_begin)("${spec}")`));
   // width, precision alone, each align, fill+align, `+`, `#`, `0`, each
   // kind, and the stages combined in grammar order.
-  assert(cut(_parse_ts("${x:8}", exn), "8"), "width");
-  assert(cut(_parse_ts("${x:.2}", exn), ".2"), "precision alone");
-  assert(cut(_parse_ts("${x:<8}", exn), "<8"), "left");
-  assert(cut(_parse_ts("${x:>8}", exn), ">8"), "right");
-  assert(cut(_parse_ts("${x:^8}", exn), "^8"), "center");
-  assert(cut(_parse_ts("${x:*>8}", exn), "*>8"), "fill and align");
-  assert(cut(_parse_ts("${x:+}", exn), "+"), "sign alone");
-  assert(cut(_parse_ts("${x:#}", exn), "#"), "alternate alone");
-  assert(cut(_parse_ts("${x:0}", exn), "0"), "zero alone");
-  assert(cut(_parse_ts("${x:x}", exn), "x"), "hex");
-  assert(cut(_parse_ts("${x:X}", exn), "X"), "upper hex");
-  assert(cut(_parse_ts("${x:b}", exn), "b"), "binary");
-  assert(cut(_parse_ts("${x:o}", exn), "o"), "octal");
-  assert(cut(_parse_ts("${x:*<+#08.3x}", exn), "*<+#08.3x"), "every stage in order");
-  assert(cut(_parse_ts("${x:*<+#08.3x?}", exn), "*<+#08.3x"), "every stage before the Debug ?");
-  assert(cut(_parse_ts("${x:<>}", exn), "<>"), "fill `<` with align `>`");
+  assert(cut(_parse_ts("${x:8}"), "8"), "width");
+  assert(cut(_parse_ts("${x:.2}"), ".2"), "precision alone");
+  assert(cut(_parse_ts("${x:<8}"), "<8"), "left");
+  assert(cut(_parse_ts("${x:>8}"), ">8"), "right");
+  assert(cut(_parse_ts("${x:^8}"), "^8"), "center");
+  assert(cut(_parse_ts("${x:*>8}"), "*>8"), "fill and align");
+  assert(cut(_parse_ts("${x:+}"), "+"), "sign alone");
+  assert(cut(_parse_ts("${x:#}"), "#"), "alternate alone");
+  assert(cut(_parse_ts("${x:0}"), "0"), "zero alone");
+  assert(cut(_parse_ts("${x:x}"), "x"), "hex");
+  assert(cut(_parse_ts("${x:X}"), "X"), "upper hex");
+  assert(cut(_parse_ts("${x:b}"), "b"), "binary");
+  assert(cut(_parse_ts("${x:o}"), "o"), "octal");
+  assert(cut(_parse_ts("${x:*<+#08.3x}"), "*<+#08.3x"), "every stage in order");
+  assert(cut(_parse_ts("${x:*<+#08.3x?}"), "*<+#08.3x"), "every stage before the Debug ?");
+  assert(cut(_parse_ts("${x:<>}"), "<>"), "fill `<` with align `>`");
   // The two shapes that must keep parsing EXACTLY as on the base: no spec
   // at all, and the empty spec through a bare `?`.
-  assert_str_eq(_parse_ts("${x}", exn), `(x.to_string)()`, "no spec at all");
-  dbg := _parse_ts("${x:?}", exn);
+  assert_str_eq(_parse_ts("${x}"), `(x.to_string)()`, "no spec at all");
+  dbg := _parse_ts("${x:?}");
   assert(dbg.contains(`(x.debug_fmt)(`), `a bare ? is still debug_fmt: ${dbg}`);
   assert(!dbg.contains(`spec_begin`), `a bare ? opens no frame: ${dbg}`);
 });
@@ -1028,23 +981,19 @@ test("Reject adjacent different operators without parentheses", {
 // ─── E0003's canonical-grouping hint ────────────────────────────────────────
 // The pair table these follow is in
 // issues/retired/2026-10-22-should-the-structural-operators-carry-precedence.md.
-/// Parse `src` and return the thrown diagnostic's text, "" when it parses
-/// (a handler is capture-free, so the text travels as the fn's value).
-_parse_error_text :: (fn(src : &String) -> String)({
-  exn := Exception(
-    throw : (
-      err -> {
-        match(
-          downcast(&err.*, YoError),
-          .Some(ye) => unwind(ye.to_string()),
-          .None => unwind(String.from("<not a YoError>"))
-        );
-      }
-    )
-  );
-  match(parse(src, `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err));
-  String.new()
-});
+/// Parse `src` and return the diagnostic's text, "" when it parses.
+_parse_error_text :: (fn(src : &String) -> String)(
+  match(
+    parse(src, `test.yo`),
+    .Ok(_) => String.new(),
+    .Err(err) =>
+      match(
+        downcast(&err.*, YoError),
+        .Some(ye) => ye.to_string(),
+        .None => String.from("<not a YoError>")
+      )
+  )
+);
 /// Parse `src`, expecting E0003. A non-empty `want` is the exact hint sentence
 /// the message must carry; an empty one means the pair has no canonical
 /// grouping, so the message must carry no hint at all.
@@ -1065,29 +1014,25 @@ _expect_e0003 :: (fn(src : &String, want : &String) -> unit)({
 });
 // ─── E0010: compound assignment ─────────────────────────────────────────────
 // issues/fixed/2026-11-25-compound-assignment-is-reported-as-a-paren-less-call.md
-/// The replacement of the thrown diagnostic's repair: "<no repair>" when it
-/// has none, "<parsed>" when `src` parses.
-_parse_error_repair :: (fn(src : &String) -> String)({
-  exn := Exception(
-    throw : (
-      err -> {
-        match(
-          downcast(&err.*, YoError),
-          .Some(ye) => unwind(
-            match(
-              ye.diagnostics.get_cloned(usize(0)),
-              .Some(d) => match(&d.repair, .Some(r) => r.replacement.clone(), .None => String.from("<no repair>")),
-              .None => String.from("<no diagnostic>")
-            )
+/// The replacement of the diagnostic's repair: "<no repair>" when it has
+/// none, "<parsed>" when `src` parses.
+_parse_error_repair :: (fn(src : &String) -> String)(
+  match(
+    parse(src, `test.yo`),
+    .Ok(_) => String.from("<parsed>"),
+    .Err(err) =>
+      match(
+        downcast(&err.*, YoError),
+        .Some(ye) =>
+          match(
+            ye.diagnostics.get_cloned(usize(0)),
+            .Some(d) => match(&d.repair, .Some(r) => r.replacement.clone(), .None => String.from("<no repair>")),
+            .None => String.from("<no diagnostic>")
           ),
-          .None => unwind(String.from("<not a YoError>"))
-        );
-      }
-    )
-  );
-  match(parse(src, `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err));
-  String.from("<parsed>")
-});
+        .None => String.from("<not a YoError>")
+      )
+  )
+);
 /// `src` is E0010 written out as `written`, repaired by `repair`.
 _expect_e0010 :: (fn(src : String, written : String, repair : String) -> unit)({
   s := _parse_error_text(&src);

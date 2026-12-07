@@ -11,7 +11,6 @@
 //!
 //! Solver-free: keys are computed from the walked obligations.
 { String } :: import("std/string");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 {
@@ -46,13 +45,6 @@ _SOLVER :: "Z3 version 5.1.0 - 64 bit";
 _ModuleObligation :: struct(name : String, query : VcQuery, automatic : bool, mode : String);
 derive(_ModuleObligation, Clone);
 _module_obligations :: (fn(path : &String, io : Io) -> ArrayList(_ModuleObligation))({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `verifier_cache_keys: unexpected throw: ${err.*}`);
-      }
-    )
-  );
   std_path := resolve_std_path();
   mut(targets) := ArrayList(String).new();
   targets.push(path.clone());
@@ -61,8 +53,8 @@ _module_obligations :: (fn(path : &String, io : Io) -> ArrayList(_ModuleObligati
   set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_cache_keys: unexpected throw");
+  outcome := mm_load_file(path.clone(), std_path.clone(), true, io).expect("verifier_cache_keys: unexpected throw");
   match(
     _take_load_error(),
     .Some(rendered) => {

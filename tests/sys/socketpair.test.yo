@@ -19,7 +19,6 @@ fcntl :: import("std/sys/fcntl");
 { ArrayList } :: import("std/collections/array-list");
 { TcpListener, TcpStream } :: import("std/net/tcp");
 { SocketAddr } :: import("std/net/addr");
-{ Exception, IoExn } :: import("std/error");
 { BufReader } :: import("std/io/bufio");
 { Duration } :: import("std/time/duration");
 test("socketpair create and close", {
@@ -566,24 +565,15 @@ _not_filled :: (fn(b : &ArrayList(u8)) -> usize)({
   bad
 });
 _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
-  listener := match(ioe.io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  client := match(ioe.io.await(TcpStream.connect(listener.local_addr(), io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  server0 := match(ioe.io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected exception");
+  client := io.await(TcpStream.connect(listener.local_addr(), io)).expect("unexpected exception");
+  server0 := io.await(listener.accept(io)).expect("unexpected exception");
   mut(server) := Option(TcpStream).Some(server0);
   (mut(total) : usize) = usize(0);
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
-    _w := match(ioe.io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io)).expect("unexpected exception");
     io.await(yield_now(io));
     s := match(
       server.take(),

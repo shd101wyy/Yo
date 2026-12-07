@@ -10,12 +10,10 @@ pragma(Pragma.SkipWasm32Emscripten); // no process model in WASM
 pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { String } :: import("std/string");
 import("std/fmt");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { assert, panic } :: import("std/assert");
 { DAGNode, DAGNodeKind, build_dag, detect_cycle, artifact_input_stamp, set_compiler_identity, optimize_level_for, level_wants_debug_symbols, _resolve_c_compiler } :: import("../../src/build-runner.yo");
-{ IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { remove_dir_all } :: import("std/fs/walker");
@@ -80,12 +78,8 @@ _deps1 :: (fn(a : &String) -> ArrayList(String))({
   l.push(a.clone());
   l
 });
-/// Drive `_resolve_c_compiler`'s default (no explicit `--cc`) expecting the
-/// no-compiler error: effect handlers are capture-free
-/// (docs/en-US/ALGEBRAIC_EFFECTS.md), so the handler cannot record into an
-/// outer variable — it UNWINDS past this helper with the error string, which
-/// becomes the helper's result (the loud handlers in the test below unwind
-/// unit for the same reason).
+/// Drive `_resolve_c_compiler`'s default (no explicit `--cc`); the
+/// no-compiler error is the helper's `Err`, as its message.
 _resolve_default_or_error :: (fn(io : Io) -> Result(String, String))({
   Result(String, String).Ok(match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => return(Result(String, String).Err(err.*.to_string()))))
 });
@@ -306,27 +300,19 @@ test("artifact stamp: a different compiler binary is a different stamp", {
   /// with the second compiler served the first one's artifact
   /// (issues/fixed/yo-build-cache-ignores-which-compiler-built-the-artifact.md).
   /// The RECORD pass reads only the depfile, so the inputs here are fixed.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_build_stamp_identity_fixture`;
-  match(ioexn.io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   depfile := `${dir}/app.deps`;
-  match(ioexn.io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io)).expect("test io failed");
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
   set_compiler_identity(String.from("compiler-A"));
-  a1 := match(ioexn.io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  a1 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   set_compiler_identity(String.from("compiler-B"));
-  b := match(ioexn.io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  b := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   set_compiler_identity(String.from("compiler-A"));
-  a2 := match(ioexn.io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  a2 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   assert(a1.len() > usize(0), "the record pass produced a stamp");
   assert(!(a1 == b), "a different compiler binary must not match the recorded stamp");
   assert(a1 == a2, "the same compiler and inputs reproduce the stamp");
@@ -337,18 +323,10 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   /// proved by another solver (plans/backlog/DEFAULT_ON_VERIFICATION.md §5
   /// item 8). `/bin/echo --version` prints a line and exits 0, so the probe
   /// takes it for a solver.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_build_stamp_solver_fixture`;
-  match(ioexn.io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   depfile := `${dir}/app.deps`;
-  match(ioexn.io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io)).expect("test io failed");
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
@@ -356,13 +334,13 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   saved_z3_path := env.var("YO_Z3_PATH");
   _ := env.set_var("YO_Z3_PATH", "/nonexistent/yo-stamp-z3");
   forget_solver_probe();
-  without1 := match(ioexn.io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  without1 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   _ := env.set_var("YO_Z3_PATH", "/bin/echo");
   forget_solver_probe();
-  with_solver := match(ioexn.io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  with_solver := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   _ := env.set_var("YO_Z3_PATH", "/nonexistent/yo-stamp-z3");
   forget_solver_probe();
-  without2 := match(ioexn.io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  without2 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   match(
     saved_z3_path,
     .Ok(p) => {
@@ -380,9 +358,9 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
 test("artifact stamp: an input the depfile names that is gone disables the cache", {
   /// The DECISION pass re-hashes every input the last depfile names; one that
   /// cannot be read (deleted since) must disable the cache (an empty stamp),
-  /// not be hashed as empty bytes. `yo fix --errors-as-values` turned the
-  /// read task's swallowing `unwind` into a `return` of an empty list, so the
-  /// failure read as a successful empty read
+  /// not be hashed as empty bytes. A conversion of the read task once
+  /// answered the failure with a `return` of an empty list, so the failure
+  /// read as a successful empty read
   /// (issues/retired/2026-12-04-yo-fix-errors-as-values-turns-an-unwind-that-aborts-a-task-into-a-return.md).
   dir := `/tmp/yo_build_stamp_missing_input_fixture`;
   io.await(create_dir_all(Path.new(dir.clone()), io)).expect("create the fixture dir");
@@ -392,18 +370,10 @@ test("artifact stamp: an input the depfile names that is gone disables the cache
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
   set_compiler_identity(String.from("compiler-A"));
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  stamp := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, false, ArrayList(String).new(), io)), .Ok(v) => v, .Err(err) => exn.throw(err));
+  stamp := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, false, ArrayList(String).new(), io)).expect("test io failed");
   assert(stamp.len() == usize(0), "a vanished input disables the cache");
 });
-/// Remove a fixture dir, tolerating absence (an `unwind` exits this helper,
-/// not the test body).
+/// Remove a fixture dir, tolerating absence.
 _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
   match(
     io.await(remove_dir_all(Path.new(path.clone()), io)),
@@ -436,11 +406,7 @@ test("the build's default C compiler is probed, not the literal clang", {
     .Err(_) => ()
   );
   // Parent mode — drive the default resolution against controlled PATHs.
-  // The helper throws in statement position, so every handler here resumes
-  // unit (the io awaits' handlers too): the loud handlers unwind unit out of
-  // this test body; the expecting-failure call goes through
-  // `_resolve_default_or_error`, whose handler unwinds past IT with the
-  // error string.
+  // The expecting-failure call goes through `_resolve_default_or_error`.
 
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   // Arm the child gate AFTER this body's own check has run: every probe

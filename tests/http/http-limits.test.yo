@@ -43,32 +43,14 @@ test("with_timeout drives a too-short deadline to HttpError.Timeout", {
   // A listener that is bound but never accepts: the kernel completes the TCP
   // handshake from its backlog, the request is sent, and no response can ever
   // arrive, so the 1 ms deadline is the only way out.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(19988)), io)).expect("unexpected error");
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(1)));
   err := _fetch_error(`http://127.0.0.1:19988/`, &opts, io);
   assert(match(&err, .Some(m) => m.contains(`timed out`), .None => false), `fetch must be a Timeout Err under a 1ms deadline against a silent peer, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
-  match(ioe.io.await(listener.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io)).expect("unexpected exception");
 });
 test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
   // The server answers with a 64-byte body; a 16-byte ceiling is exceeded.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19989)), io)).expect("unexpected error");
   stopper := server.clone();
   task := io.spawn(
@@ -81,7 +63,7 @@ test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
   err := _fetch_error(`http://127.0.0.1:19989/`, &opts, io);
   assert(match(&err, .Some(m) => m.contains(`too large`), .None => false), `fetch must be a ResponseTooLarge Err over a 16-byte cap, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
   task.await(io);
-  match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  io.await(server.close(io)).expect("unexpected exception");
 });
 /// `/r/<n>` answers 302 `Location: /r/<n-1>` while `n > 0`, and 200 `done`
 /// at `/r/0` — a redirect chain of any length on loopback.
@@ -149,15 +131,6 @@ test("a redirect chain over the cap is a TooManyRedirects Err", {
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
 test("a redirect chain under the cap is followed to its 200", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19986)), io)).expect("unexpected error");
   stopper := server.clone();
   task := io.spawn(
@@ -175,7 +148,7 @@ test("a redirect chain under the cap is followed to its 200", {
   assert(r.status == StatusCode.OK(), `expected a 200 after following 3 redirects, got ${r.status}`);
   assert(r.body == "done", `expected the final body, got ${r.body}`);
   task.await(io);
-  match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  io.await(server.close(io)).expect("unexpected exception");
 });
 test("FetchOptions builders set the new fields", {
   o := FetchOptions.new().with_timeout(Duration.from_secs(i64(5))).with_max_redirects(usize(3)).with_max_response_bytes(usize(1024));
@@ -212,15 +185,6 @@ _dotdot_redirect :: (fn(req : &HttpRequest) -> HttpResponse)(
   )
 );
 test("a `../` Location climbs a directory instead of being pasted verbatim", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19987)), io)).expect("unexpected error");
   stopper := server.clone();
   task := io.spawn(
@@ -238,5 +202,5 @@ test("a `../` Location climbs a directory instead of being pasted verbatim", {
   assert(r.status == StatusCode.OK(), `expected a 200 at /a/x, got ${r.status}`);
   assert(r.body == "landed", `expected the /a/x body, got ${r.body}`);
   task.await(io);
-  match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  io.await(server.close(io)).expect("unexpected exception");
 });

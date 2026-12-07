@@ -16,7 +16,6 @@
 { String } :: import("std/string");
 { assert, panic } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
-{ Exception } :: import("std/error");
 { DocModule, DocField, DocVariant, DocFunction } :: import("../../src/doc/model.yo");
 { tokenize } :: import("../../src/lexer.yo");
 { extract_doc_comments } :: import("../../src/doc/extractor.yo");
@@ -188,16 +187,7 @@ test("a doc comment separated from the member by a plain note still attaches", {
 // top-level declarations, with members attached to their types.
 // ---------------------------------------------------------------------------
 token_module_ :: (fn(source : &String) -> DocModule)({
-  // The lex handler is bound per call: a `ctl`-typed Exception cannot live at
-  // module level (it would outlive its frame).
-  lex_exn := Exception(
-    throw : (
-      err -> {
-        panic(`fixture did not lex: ${err.*.to_string()}`);
-      }
-    )
-  );
-  tokens := match(tokenize(source, `fixture.yo`), .Ok(v) => v, .Err(err) => lex_exn.throw(err));
+  tokens := tokenize(source, `fixture.yo`).expect("fixture did not lex");
   build_doc_module_from_tokens(
     String.from("fixture"),
     String.from("fixture"),

@@ -10,7 +10,6 @@
 //! evaluator puts THIS branch's enum.yo in the binary, so the fixture
 //! evaluation runs the fixed code.
 { String } :: import("std/string");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 {
@@ -25,17 +24,10 @@
 /// diagnostic (empty string when none).
 LoadOutcomePair :: struct(ok : bool, rendered : String);
 _load_fixture :: (fn(rel_path : &String, io : Io) -> LoadOutcomePair)({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `recursive_enum: unexpected throw: ${err.*}`);
-      }
-    )
-  );
   std_path := resolve_std_path();
   clear_module_cache();
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("recursive_enum: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("recursive_enum: unexpected throw");
   rendered := match(
     _take_load_error(),
     .Some(r) => r,

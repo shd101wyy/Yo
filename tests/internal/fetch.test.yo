@@ -7,7 +7,6 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
 { symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
 { temp_dir, env } :: import("std/env");
-{ Exception, IoExn } :: import("std/error");
 {
   normalize_line_endings,
   sort_dir_entries,
@@ -345,7 +344,7 @@ test("compute_content_hash: a symbolic link in a tree is an error", {
 // fetch_package store reuse: a mutated inner file is detected
 // ---------------------------------------------------------------------------
 /// Run `git -C <dir> <a> [<b> [<c>]]`, failing the test on a non-zero exit.
-_fm_git :: (fn(dir : &String, io : Io, e : IoExn, (a : &(str, static)) ?= "", (b : &(str, static)) ?= "", (c : &(str, static)) ?= "") -> unit)({
+_fm_git :: (fn(dir : &String, io : Io, (a : &(str, static)) ?= "", (b : &(str, static)) ?= "", (c : &(str, static)) ?= "") -> unit)({
   mut(cmd) := git_command();
   cmd = cmd.arg("-C");
   cmd = cmd.arg(dir.as_str());
@@ -358,50 +357,50 @@ _fm_git :: (fn(dir : &String, io : Io, e : IoExn, (a : &(str, static)) ?= "", (b
   if(c.len() > usize(0), {
     cmd = cmd.arg(c);
   });
-  status := match(e.io.await(cmd.status(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  status := io.await(cmd.status(io)).expect("unexpected error");
   if(!status.success(), {
-    e.exn.throw(dyn(Box.new(`git ${a} failed in ${dir}`)));
+    panic(`git ${a} failed in ${dir}`);
   });
 });
 /// A one-commit repository and an empty cache under `root` (removed first:
 /// a previous run's read-only store tree outlives its test). Returns the
 /// repository, the cache and the commit.
 _FmFixture :: struct(repo : String, cache : String, sha : String);
-_fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
+_fm_fixture :: (fn(root : &Path, io : Io) -> _FmFixture)({
   if(io.await(exists(root.clone(), io)), {
-    match(ioexn.io.await(remove_store_tree(root.to_string(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    io.await(remove_store_tree(root.to_string(), io)).expect("unexpected error");
   });
   repo := root.join(Path.new(String.from("repo"))).to_string();
-  match(ioexn.io.await(create_dir_all(Path.new(repo.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  _fm_git(&repo, io, ioexn, "init", "--quiet");
-  _fm_git(&repo, io, ioexn, "config", "user.email", "fixture@example.com");
-  _fm_git(&repo, io, ioexn, "config", "user.name", "fixture");
-  match(ioexn.io.await(write_string(Path.new(`${repo}/lib.yo`), String.from("VERSION :: `1.0.0`;\n"), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  _fm_git(&repo, io, ioexn, "add", "lib.yo");
-  _fm_git(&repo, io, ioexn, "commit", "--quiet", "-m one");
+  io.await(create_dir_all(Path.new(repo.clone()), io)).expect("unexpected error");
+  _fm_git(&repo, io, "init", "--quiet");
+  _fm_git(&repo, io, "config", "user.email", "fixture@example.com");
+  _fm_git(&repo, io, "config", "user.name", "fixture");
+  io.await(write_string(Path.new(`${repo}/lib.yo`), String.from("VERSION :: `1.0.0`;\n"), io)).expect("unexpected error");
+  _fm_git(&repo, io, "add", "lib.yo");
+  _fm_git(&repo, io, "commit", "--quiet", "-m one");
   mut(rp) := git_command();
   rp = rp.arg("-C");
   rp = rp.arg(repo.as_str());
   rp = rp.arg("rev-parse");
   rp = rp.arg("HEAD");
-  out := match(ioexn.io.await(rp.output(io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  out := io.await(rp.output(io)).expect("unexpected error");
   sha := String.from_bytes(out.stdout.clone()).trim();
   assert(sha.len() == usize(40), "rev-parse HEAD returned a commit");
   cache := root.join(Path.new(String.from("cache"))).to_string();
   // The resolver's `ensure_cache_layout` normally creates these before any
   // fetch: the store (the lock file and the landed trees), the bare mirrors.
-  match(ioexn.io.await(create_dir_all(Path.new(`${cache}/store`), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(ioexn.io.await(create_dir_all(Path.new(`${cache}/git`), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(`${cache}/store`), io)).expect("unexpected error");
+  io.await(create_dir_all(Path.new(`${cache}/git`), io)).expect("unexpected error");
   _FmFixture(repo : repo, cache : cache, sha : sha)
 });
 /// `path`'s permission bits.
-_fm_mode :: (fn(path : &String, io : Io, ioexn : IoExn) -> u32)({
-  md := match(ioexn.io.await(symlink_metadata(Path.new(path.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+_fm_mode :: (fn(path : &String, io : Io) -> u32)({
+  md := io.await(symlink_metadata(Path.new(path.clone()), io)).expect("unexpected error");
   (md.mode() & u32(0o7777))
 });
 /// Is `path`'s owner-write bit clear?
-_fm_read_only :: (fn(path : &String, io : Io, ioexn : IoExn) -> bool)({
-  md := match(ioexn.io.await(symlink_metadata(Path.new(path.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+_fm_read_only :: (fn(path : &String, io : Io) -> bool)({
+  md := io.await(symlink_metadata(Path.new(path.clone()), io)).expect("unexpected error");
   ((md.mode() & u32(0o200)) == u32(0))
 });
 test("fetch_package: a landed tree is read-only; a mutated one is detected and re-fetched", {
@@ -413,69 +412,39 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   // path's re-hash, which re-fetches the tree under `repair` (`yo install`)
   // (issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md).
   root := temp_dir().join(Path.new(String.from("yo_fm_store_repair")));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
-  fx := _fm_fixture(&root, io, ioexn);
+  fx := _fm_fixture(&root, io);
   no_lock := Option(String).None;
-  first := match(
-    ioexn.io.await(
+  first := io.await(
       fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => ioexn.exn.throw(err)
-  );
-  assert(_fm_read_only(`${first.dir}/lib.yo`, io, ioexn), "a landed file is read-only");
-  assert(_fm_read_only(&first.dir, io, ioexn), "a landed directory is read-only");
+    ).expect("fixture io failed");
+  assert(_fm_read_only(`${first.dir}/lib.yo`, io), "a landed file is read-only");
+  assert(_fm_read_only(&first.dir, io), "a landed directory is read-only");
   // Exact modes: a store tree carries no mode bits of its own.
-  assert(_fm_mode(`${first.dir}/lib.yo`, io, ioexn) == u32(0o444), "a landed file is 0444");
-  assert(_fm_mode(&first.dir, io, ioexn) == u32(0o555), "a landed directory is 0555");
+  assert(_fm_mode(`${first.dir}/lib.yo`, io) == u32(0o444), "a landed file is 0444");
+  assert(_fm_mode(&first.dir, io) == u32(0o555), "a landed directory is 0555");
   locked_commit := Option(String).Some(fx.sha.clone());
   locked_integrity := Option(String).Some(first.integrity.clone());
-  second := match(
-    ioexn.io.await(
+  second := io.await(
       fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => ioexn.exn.throw(err)
-  );
+    ).expect("fixture io failed");
   landed := io.await(exists(Path.new(`${second.dir}/lib.yo`), io));
   assert(landed, "the locked reuse found the landed tree");
   // The corruption: a writer that restores write permission, then writes
   // into the STORED tree, marker and all.
-  match(ioexn.io.await(set_tree_writable(&second.dir, true, io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(ioexn.io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  third := match(
-    ioexn.io.await(
+  io.await(set_tree_writable(&second.dir, true, io)).expect("fixture io failed");
+  io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io)).expect("fixture io failed");
+  third := io.await(
       fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => ioexn.exn.throw(err)
-  );
-  text := match(ioexn.io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+    ).expect("fixture io failed");
+  text := io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io)).expect("fixture io failed");
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
-  assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
-  match(ioexn.io.await(remove_store_tree(root.to_string(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  assert(_fm_read_only(`${third.dir}/lib.yo`, io), "the re-fetched tree is read-only again");
+  io.await(remove_store_tree(root.to_string(), io)).expect("fixture io failed");
 });
 test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commit", {
   root := temp_dir().join(Path.new(String.from("yo_fm_mistyped_tag")));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
-  fx := _fm_fixture(&root, io, ioexn);
+  fx := _fm_fixture(&root, io);
   match(
     io.await(resolve_git_ref(fx.repo.clone(), String.from("v9.9.9"), io)),
     .Ok(c) => panic(`a missing tag resolved to ${c}`),
@@ -496,32 +465,19 @@ test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commi
     .Ok(c) => assert(c == fx.sha, "the commit id itself"),
     .Err(err) => panic(`a commit id failed: ${err.to_string()}`)
   );
-  match(ioexn.io.await(remove_store_tree(root.to_string(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  io.await(remove_store_tree(root.to_string(), io)).expect("fixture io failed");
 });
 test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
   root := temp_dir().join(Path.new(String.from("yo_fm_shallow")));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
-  fx := _fm_fixture(&root, io, ioexn);
+  fx := _fm_fixture(&root, io);
   // A second commit: the first must arrive without it.
-  match(ioexn.io.await(write_string(Path.new(`${fx.repo}/two.yo`), String.from("TWO :: 2;\n"), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  _fm_git(&fx.repo, io, ioexn, "add", "two.yo");
-  _fm_git(&fx.repo, io, ioexn, "commit", "--quiet", "-m two");
+  io.await(write_string(Path.new(`${fx.repo}/two.yo`), String.from("TWO :: 2;\n"), io)).expect("fixture io failed");
+  _fm_git(&fx.repo, io, "add", "two.yo");
+  _fm_git(&fx.repo, io, "commit", "--quiet", "-m two");
   no_lock := Option(String).None;
-  fetched := match(
-    ioexn.io.await(
+  fetched := io.await(
       fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => ioexn.exn.throw(err)
-  );
+    ).expect("fixture io failed");
   assert(fetched.commit == fx.sha, "the asked-for commit");
   assert(!io.await(exists(Path.new(`${fetched.dir}/two.yo`), io)), "the later commit's file is not in the tree");
   mut(cnt) := git_command();
@@ -530,18 +486,14 @@ test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
   cnt = cnt.arg("rev-list");
   cnt = cnt.arg("--count");
   cnt = cnt.arg("--all");
-  out := match(ioexn.io.await(cnt.output(io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  out := io.await(cnt.output(io)).expect("fixture io failed");
   assert(String.from_bytes(out.stdout.clone()).trim() == "1", `the mirror holds one commit: ${String.from_bytes(out.stdout.clone())}`);
   // An abbreviated rev: not fetchable by its id, so the branches and tags
   // are fetched; the lock gets the full id.
   short_rev := fx.sha.substring(usize(0), usize(10));
-  by_short := match(
-    ioexn.io.await(
+  by_short := io.await(
       fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), &short_rev, &no_lock, &no_lock, false, false, true, false, io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => ioexn.exn.throw(err)
-  );
+    ).expect("fixture io failed");
   assert(by_short.commit == fx.sha, `the full id: ${by_short.commit}`);
-  match(ioexn.io.await(remove_store_tree(root.to_string(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  io.await(remove_store_tree(root.to_string(), io)).expect("fixture io failed");
 });
