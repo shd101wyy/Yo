@@ -211,6 +211,50 @@ a `.*` operand of a borrowing operator, a moved-and-reassigned accumulator, an a
 (`issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`).
 std's zero waits on those census fixes, which are src's.
 
+## The warning (GCM-2, v0.2.86)
+
+The census's hooks are the check. `check`, `compile`, `build` and the LSP run it
+(`generic_bounds_check_on()`, `src/evaluator/utils.yo`); `yo test` does not, and
+`YO_DEBUG_GENERIC_BOUNDS=off` turns it off. Each site below is warning **E0634**
+(`E_GENERIC_BOUND_MISSING`), which never changes the exit code and is the error of GCM-3:
+
+- a `missing` site whose receiver is one of the trial's own binders (or a trait's `Self` in its
+  own body): `op`, `method`, `field`, `smember`, `ctor`, `conv`; the message names the binder and
+  its declared bounds, and the help the bound that provides the use when one trait does
+  (`Add(T)(Output := T)` for `+`, `Eq(T)`, `Ord(T)`, a named trait in scope that alone declares the
+  member), or `T.from_int_literal(...)` with `FromIntLiteral` for `T(<integer literal>)`;
+- a `callee` site whose callee's bound the caller's bounds do not entail, for a plain call and a
+  call through the method path alike (the callee's where-traits come off its registered function
+  type's binders when its table entry is empty);
+- `duck` contagion: a checked type variable passed to a callee's `duck(...)` binder;
+- a member two blanket impls provide (`verdict=ambiguous`).
+
+Not warned: the `copy` class (the census's alone, below); a type built from a type variable
+(question 2's recommendation); a type variable that is not one of the trial's binders (a struct
+constructor's `V` reached through a field's type, an associated type a `where` binds).
+
+**Decisions taken here.**
+
+- **One code**, `E0634`, for the missing bound and for `duck` contagion: both say the body uses `T`
+  beyond what its signature declares.
+- **The `copy` class waits.** The copy audit's judgment over-reports four shapes (a lent operand,
+  a `.*` comparison, a reassigned or disjoint-arm move, a closure's own capture), so a copy is
+  counted by the census and not warned; making it a warning (and in GCM-3 an error) needs that
+  judgment fixed first.
+- **Blanket impls** (the 2026-12-08 verdict on
+  `issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`):
+  a member of a blanket impl over a bare type variable, every `where` bound of which the declared
+  bounds entail, is a bound use (`verdict=bound via=impl@<site>`), and such a trait impl entails its
+  trait (recursively, depth 8). Visibility is registration order: the impl counts once its module has
+  loaded, so an impl only in a caller's module does not. A `duck` blanket impl provides nothing.
+  The inherent overlap it exposes is
+  `issues/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md` (S2, before GCM-3).
+- **An applied trait entails by its members**: the declared `Eq(K)` entails a callee's `Eq(K)`.
+- **The LSP publishes the document's coded warnings** (E0634); the uncoded families stay the CLI's.
+- **`yo fix --generic-bounds`** (`src/fix-generic-bounds.yo`) writes each bound the warning names
+  into the `where(...)` of the `fn(...)` or `impl(...)` that declares the binder, rewrites
+  `T(<literal>)`, adds `duck(T)` for contagion, and reports the rest (rc 1).
+
 ## Risks
 
 1. **The trial is not a checker yet.** GCM-1 must make it exact both ways (the silent cases, the

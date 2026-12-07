@@ -608,6 +608,38 @@ GbcBlanket :: struct(
 derive(GbcBlanket, Clone);
 (g_gbc_blankets : RefCell(ArrayList(GbcBlanket))) = RefCell(ArrayList(GbcBlanket)).new(ArrayList(GbcBlanket).new());
 _gbc_blankets_snapshot :: (fn(xs : &ArrayList(GbcBlanket)) -> ArrayList(GbcBlanket))(xs.clone());
+/// The where-clause entries of the definition whose trial starts next
+/// (`gbc_set_trial_where`): a binder the trial records takes those that name
+/// it, as its declared bounds. A binder only an `Impl(Fn ...)` parameter
+/// mentions reaches the trial's env without them.
+(g_gbc_pending_where_labels : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(g_gbc_pending_where_traits : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+/// One E0634 site as `yo fix --generic-bounds` reads it
+/// (`take_generic_bound_fixes`): the site, the binder's declaration (the
+/// token of `T` in `generic(T : Type)`, by byte offset; `decl_path` is empty
+/// when no trial recorded the binder), the bound to add (empty when none is
+/// known), whether the binder takes `duck(...)` instead, and a rewrite at the
+/// site (`.from_int_literal` inserted at `rewrite_byte`, after the callee of
+/// `T(<integer literal>)`).
+GenericBoundFix :: struct(
+  site_path : String,
+  site_row : u32,
+  site_col : u32,
+  site_byte : u32,
+  decl_path : String,
+  decl_byte : u32,
+  binder : String,
+  bound : String,
+  duck : bool,
+  rewrite : String,
+  rewrite_byte : u32,
+  message : String
+);
+derive(GenericBoundFix, Clone);
+/// The E0634 sites `yo fix --generic-bounds` reads (`take_generic_bound_fixes`).
+(g_gbc_fixes : RefCell(ArrayList(GenericBoundFix))) = RefCell(ArrayList(GenericBoundFix)).new(ArrayList(GenericBoundFix).new());
+/// `YO_DEBUG_GBC_TRACE=1`: one `[gbc-call]` line per generic call the check reads.
+(g_gbc_trace : bool) = debug_knob(`YO_DEBUG_GBC_TRACE`).is_some();
 _gbc_frames_len :: (fn(xs : &ArrayList(GbcFrame)) -> usize)(xs.len());
 /// `file:line:col` of `tok`, 1-based.
 _gbc_pos :: (fn(tok : &Token) -> String)(
@@ -766,12 +798,6 @@ gbc_push_frame :: (fn(env : &Environment, body : &AstExpr) -> unit)({
   g_gbc_frames.with_mut({ owner, gbc_env }(xs) => xs.push(GbcFrame(owner : owner, env : gbc_env)));
   ()
 });
-/// The where-clause entries of the definition whose trial starts next
-/// (`gbc_set_trial_where`): a binder the trial records takes those that name
-/// it, as its declared bounds. A binder only an `Impl(Fn ...)` parameter
-/// mentions reaches the trial's env without them.
-(g_gbc_pending_where_labels : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-(g_gbc_pending_where_traits : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 /// Set the where-clause entries (`labels(i) <: traits(i)`) of the definition
 /// whose trial starts next; the trial's frame takes and clears them.
 gbc_set_trial_where :: (fn(labels : &ArrayList(String), traits : &ArrayList(TypeValue)) -> unit)({
@@ -1325,29 +1351,6 @@ _gbc_print :: (
 // ---------------------------------------------------------------------------
 // The warning E0634 (GCM-2) and what `yo fix --generic-bounds` reads
 // ---------------------------------------------------------------------------
-/// One E0634 site as `yo fix --generic-bounds` reads it
-/// (`take_generic_bound_fixes`): the site, the binder's declaration (the
-/// token of `T` in `generic(T : Type)`, by byte offset; `decl_path` is empty
-/// when no trial recorded the binder), the bound to add (empty when none is
-/// known), whether the binder takes `duck(...)` instead, and a rewrite at the
-/// site (`.from_int_literal` inserted at `rewrite_byte`, after the callee of
-/// `T(<integer literal>)`).
-GenericBoundFix :: struct(
-  site_path : String,
-  site_row : u32,
-  site_col : u32,
-  site_byte : u32,
-  decl_path : String,
-  decl_byte : u32,
-  binder : String,
-  bound : String,
-  duck : bool,
-  rewrite : String,
-  rewrite_byte : u32,
-  message : String
-);
-derive(GenericBoundFix, Clone);
-(g_gbc_fixes : RefCell(ArrayList(GenericBoundFix))) = RefCell(ArrayList(GenericBoundFix)).new(ArrayList(GenericBoundFix).new());
 /// Record each E0634 site for `yo fix --generic-bounds`; turns the check on.
 set_generic_bounds_fix :: (fn(on : bool) -> unit)({
   g_gbc_fix = on;
@@ -1357,8 +1360,6 @@ set_generic_bounds_fix :: (fn(on : bool) -> unit)({
 take_generic_bound_fixes :: (fn() -> ArrayList(GenericBoundFix))(
   g_gbc_fixes.with_mut(xs => xs.split_off(usize(0)))
 );
-/// `YO_DEBUG_GBC_TRACE=1`: one `[gbc-call]` line per generic call the check reads.
-(g_gbc_trace : bool) = debug_knob(`YO_DEBUG_GBC_TRACE`).is_some();
 gbc_trace_call :: (
   fn(func_id : &String, from_table : usize, n_labels : usize, bound_names : &ArrayList(String), n_duck : usize, tok : &Token, ctx : &EvalContext) -> unit
 )({
