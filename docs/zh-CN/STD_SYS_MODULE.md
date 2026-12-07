@@ -103,9 +103,9 @@ file :: import("std/sys/file");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
 
 main :: (fn(io : Io) -> unit)({
-  fd := io.await(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io), io);
+  fd := io.await(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io));
   if(fd >= i32(0), {
-    _c := io.await(file.close(fd, io), io);
+    _c := io.await(file.close(fd, io));
   });
 });
 export(main);
@@ -356,7 +356,7 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 
 ### 状态机集成
 
-任务内的 `io.await(file.read(fd, buf, n, offset, io), io)` 调用该 `Io` 的 `read`
+任务内的 `io.await(file.read(fd, buf, n, offset, io))` 调用该 `Io` 的 `read`
 条目；对原生 `Io` 而言，它把操作提交给本线程的后端并返回其 `IoFuture`
 （`__yo_io_future_t`，布局与状态机相同：future 前缀加 `result`）。随后 await 读取
 future 的 `state`：已经完成的操作（`-1`，macOS 和 Windows 上普通文件的常见情况）

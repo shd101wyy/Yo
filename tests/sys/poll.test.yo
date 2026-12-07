@@ -36,8 +36,8 @@ test("poll init/start/stop", {
   stop_ret := events.poll_stop(handle, io);
   assert(stop_ret == i32(0), "poll_stop failed");
   events.poll_close(handle, io);
-  cr1 := io.await(file.close(read_fd, io), io);
-  cr2 := io.await(file.close(write_fd, io), io);
+  cr1 := io.await(file.close(read_fd, io));
+  cr2 := io.await(file.close(write_fd, io));
   assert(cr1 == i32(0), "close read_fd failed");
   assert(cr2 == i32(0), "close write_fd failed");
 });
@@ -50,7 +50,7 @@ test("poll detects readable pipe", {
   write_fd := (pipefd.add(usize(1))).*;
   // Write data to make read end readable BEFORE starting poll
   data := (*u8)("hello");
-  wr := io.await(file.write(write_fd, data, u32(5), u64(0), io), io);
+  wr := io.await(file.write(write_fd, data, u32(5), u64(0), io));
   assert(wr == i32(5), "write failed");
   mut(result_buf) := MaybeUninit(i32).new();
   result_ptr := (*i32)(result_buf.as_ptr());
@@ -59,15 +59,15 @@ test("poll detects readable pipe", {
   ret := events.poll_start(handle, events.POLL_READABLE, on_poll_record, (*u8)(result_ptr), io);
   assert(ret == i32(0), "poll_start failed");
   // Yield to event loop so tick fires
-  io.await(sleep(u64(50), io), io);
+  io.await(sleep(u64(50), io));
   recorded := result_ptr.*;
   unsafe(printf("  poll detected events: %d\n", recorded));
   assert((recorded & events.POLL_READABLE) != i32(0), "expected POLL_READABLE");
   stop_ret := events.poll_stop(handle, io);
   assert(stop_ret == i32(0), "poll_stop failed");
   events.poll_close(handle, io);
-  cr1 := io.await(file.close(read_fd, io), io);
-  cr2 := io.await(file.close(write_fd, io), io);
+  cr1 := io.await(file.close(read_fd, io));
+  cr2 := io.await(file.close(write_fd, io));
   assert(cr1 == i32(0), "close read_fd failed");
   assert(cr2 == i32(0), "close write_fd failed");
 });
@@ -86,15 +86,15 @@ test("poll detects writable pipe", {
   ret := events.poll_start(handle, events.POLL_WRITABLE, on_poll_record, (*u8)(result_ptr), io);
   assert(ret == i32(0), "poll_start failed");
   // Yield to event loop
-  io.await(sleep(u64(50), io), io);
+  io.await(sleep(u64(50), io));
   recorded := result_ptr.*;
   unsafe(printf("  poll detected events: %d\n", recorded));
   assert((recorded & events.POLL_WRITABLE) != i32(0), "expected POLL_WRITABLE");
   stop_ret := events.poll_stop(handle, io);
   assert(stop_ret == i32(0), "poll_stop failed");
   events.poll_close(handle, io);
-  cr1 := io.await(file.close(read_fd, io), io);
-  cr2 := io.await(file.close(write_fd, io), io);
+  cr1 := io.await(file.close(read_fd, io));
+  cr2 := io.await(file.close(write_fd, io));
   assert(cr1 == i32(0), "close read_fd failed");
   assert(cr2 == i32(0), "close write_fd failed");
 });
@@ -109,12 +109,12 @@ test("poll detects disconnect", {
   result_ptr := (*i32)(result_buf.as_ptr());
   result_ptr.* = i32(0);
   // Close write end first to trigger HUP on read end
-  cw := io.await(file.close(write_fd, io), io);
+  cw := io.await(file.close(write_fd, io));
   assert(cw == i32(0), "close write_fd failed");
   handle := events.poll_init(read_fd, io);
   ret := events.poll_start(handle, events.POLL_READABLE, on_poll_record, (*u8)(result_ptr), io);
   assert(ret == i32(0), "poll_start failed");
-  io.await(sleep(u64(50), io), io);
+  io.await(sleep(u64(50), io));
   recorded := result_ptr.*;
   unsafe(printf("  poll detected events: %d (expect READABLE|DISCONNECT)\n", recorded));
   // When write end is closed, read end gets POLLIN|POLLHUP
@@ -122,7 +122,7 @@ test("poll detects disconnect", {
   stop_ret := events.poll_stop(handle, io);
   assert(stop_ret == i32(0), "poll_stop failed");
   events.poll_close(handle, io);
-  cr1 := io.await(file.close(read_fd, io), io);
+  cr1 := io.await(file.close(read_fd, io));
   assert(cr1 == i32(0), "close read_fd failed");
 });
 test("poll stop prevents further callbacks", {
@@ -143,16 +143,16 @@ test("poll stop prevents further callbacks", {
   assert(stop_ret == i32(0), "poll_stop failed");
   // Now write data
   data := (*u8)("hi");
-  wr := io.await(file.write(write_fd, data, u32(2), u64(0), io), io);
+  wr := io.await(file.write(write_fd, data, u32(2), u64(0), io));
   assert(wr == i32(2), "write failed");
   // Yield to event loop
-  io.await(sleep(u64(50), io), io);
+  io.await(sleep(u64(50), io));
   recorded := result_ptr.*;
   unsafe(printf("  after stop, recorded: %d (expect 0)\n", recorded));
   assert(recorded == i32(0), "callback should not fire after stop");
   events.poll_close(handle, io);
-  cr1 := io.await(file.close(read_fd, io), io);
-  cr2 := io.await(file.close(write_fd, io), io);
+  cr1 := io.await(file.close(read_fd, io));
+  cr2 := io.await(file.close(write_fd, io));
   assert(cr1 == i32(0), "close read_fd failed");
   assert(cr2 == i32(0), "close write_fd failed");
 });
@@ -199,15 +199,15 @@ _poll_wakes_a_blocked_loop :: (fn(io : Io) -> unit)({
     _w := unsafe(write(int(write_fd), (*void)((*u8)("x")), usize(1)));
     ()
   });
-  io.await(sleep(u64(1000), io), io);
+  io.await(sleep(u64(1000), io));
   t.join();
   unsafe(printf("  poll callback fired at %lld ms (loop blocked in a 1000 ms sleep)\n", stamp.*));
   assert(stamp.* > i64(0), "the callback fired");
   assert(stamp.* < i64(700), "the callback fired while the loop was blocked, not after the sleep");
   events.poll_stop(handle, io);
   events.poll_close(handle, io);
-  io.await(file.close(read_fd, io), io);
-  io.await(file.close(write_fd, io), io);
+  io.await(file.close(read_fd, io));
+  io.await(file.close(write_fd, io));
 });
 test("a poll watch fires while the loop is blocked on an unrelated timer", {
   if(platform == Platform.Linux, {

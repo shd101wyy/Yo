@@ -39,12 +39,11 @@ test("a waker fired from another OS thread resumes its task on the owning loop",
   main_tid := thread_id();
   h := io.spawn(
     io.async({ p, resumed_on : Arc.clone(resumed_on), stamped : Arc.clone(stamped) }(io : Io) => {
-      io.await(p.wait(io), io);
+      io.await(p.wait(io));
       resumed_on.*.store(thread_id(), MemoryOrder.Release);
       _a := stamped.*.fetch_add(i32(100), MemoryOrder.AcqRel);
       i32(0)
-    }),
-    io
+    })
   );
   t := Thread(unit).spawn({ stamped : Arc.clone(stamped), w }(tio : Io) => {
     // Genuinely blocking, on its own thread: the loop has no I/O and no
@@ -73,25 +72,23 @@ test("two parks woken from two different threads", {
   both_on_main := Arc.new(AtomicI32.new(i32(0)));
   h1 := io.spawn(
     io.async({ p1, main_tid, both_on_main : Arc.clone(both_on_main), order : Arc.clone(order) }(io : Io) => {
-      io.await(p1.wait(io), io);
+      io.await(p1.wait(io));
       if(thread_id() == main_tid, {
         _x := both_on_main.*.fetch_add(i32(1), MemoryOrder.AcqRel);
       });
       _a := order.*.fetch_add(i32(1), MemoryOrder.AcqRel);
       i32(0)
-    }),
-    io
+    })
   );
   h2 := io.spawn(
     io.async({ p2, main_tid, both_on_main : Arc.clone(both_on_main), order : Arc.clone(order) }(io : Io) => {
-      io.await(p2.wait(io), io);
+      io.await(p2.wait(io));
       if(thread_id() == main_tid, {
         _y := both_on_main.*.fetch_add(i32(1), MemoryOrder.AcqRel);
       });
       _b := order.*.fetch_add(i32(10), MemoryOrder.AcqRel);
       i32(0)
-    }),
-    io
+    })
   );
   t1 := Thread(unit).spawn((tio : Io) => {
     sleep_blocking(Duration.from_millis(i64(20)));
@@ -125,11 +122,10 @@ test("a wake that arrives BEFORE the task suspends is not lost", {
   ran := Arc.new(AtomicI32.new(i32(0)));
   h := io.spawn(
     io.async({ p, ran : Arc.clone(ran) }(io : Io) => {
-      io.await(p.wait(io), io);
+      io.await(p.wait(io));
       _a := ran.*.fetch_add(i32(1), MemoryOrder.AcqRel);
       i32(0)
-    }),
-    io
+    })
   );
   _r := h.await(io);
   assert(ran.*.load(MemoryOrder.Acquire) == i32(1), "the early wake was observed rather than lost");
@@ -158,7 +154,7 @@ test("a wake posted before the owner drops its waker handle still resumes the pa
       worker.join();
       _owner := w;
     };
-    io.await(p.wait(io), io);
+    io.await(p.wait(io));
     round = (round + i32(1));
   });
   assert(round == i32(5), "every park whose wake preceded the owner's release resumed");
@@ -181,7 +177,7 @@ test("the common ordering — owner drops its waker handle first, worker wakes l
         ()
       });
     };
-    io.await(p.wait(io), io);
+    io.await(p.wait(io));
     round = (round + i32(1));
   });
   assert(round == i32(5), "every park woken after the owner's release resumed");
@@ -203,7 +199,7 @@ test("spawn_blocking from a task on a spawned thread, 2000 times: each loop outl
   (mut(i) : i32) = i32(0);
   while(i < i32(2000), {
     t := Thread(unit).spawn({ total : Arc.clone(total) }(io : Io) => {
-      v := io.await(spawn_blocking(() => i32(1), io), io);
+      v := io.await(spawn_blocking(() => i32(1), io));
       _n := total.*.fetch_add(v, MemoryOrder.AcqRel);
       ()
     });
@@ -230,12 +226,11 @@ test("a waker clone released on a worker thread leaves the owner's handle able t
     worker.join();
     h := io.spawn(
       io.async({ p }(io : Io) => {
-        _r := io.await(p.wait(io), io);
+        _r := io.await(p.wait(io));
         i32(1)
-      }),
-      io
+      })
     );
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     w.wake();
     r := h.await(io);
     assert(match(r, .Some(v) => (v == i32(1)), .None => false), "the owner's handle woke the park");
@@ -259,7 +254,7 @@ test("the last of two waker handles, released on a worker after its wake, resume
       wc.wake();
       ()
     });
-    _r := io.await(p.wait(io), io);
+    _r := io.await(p.wait(io));
     worker.join();
     round = (round + i32(1));
   });

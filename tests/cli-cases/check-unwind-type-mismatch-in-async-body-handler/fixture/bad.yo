@@ -1,15 +1,12 @@
-{ Error, Exception, IoExn } :: import("std/error");
+{ Error, Exception } :: import("std/error");
 { String } :: import("std/string");
 { println, Display } :: import("std/fmt");
 Boom :: struct(msg : String);
 impl(Boom, Display(fmt : ((self, f) -> f.write(&self.msg))));
 impl(Boom, Error());
 derive(Boom, Clone);
-_may_fail :: (fn(fail : bool, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => cond(fail => e.exn.throw(dyn(Box.new(Boom(msg : `framing broke`)))), true => `ok body`))
-);
-_guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String), IoExn)))(
-  io.async((e : IoExn) => {
+_guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String))))(
+  io.async((io : Io) => {
     local_exn := Exception(
       throw : (
         err -> {
@@ -17,20 +14,15 @@ _guarded :: (fn(fail : bool, io : Io) -> Impl(Future(Result(String, String), IoE
         }
       )
     );
-    raw := e.io.await(_may_fail(fail, e.io), IoExn(io : e.io, exn : local_exn));
-    Result(String, String).Ok(raw)
+    cond(
+      fail => local_exn.throw(dyn(Box.new(Boom(msg : `framing broke`)))),
+      true => ()
+    );
+    Result(String, String).Ok(`ok body`)
   })
 );
 main :: (fn(io : Io) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  r := io.await(_guarded(true, io), e);
+  r := io.await(_guarded(true, io));
   println(match(r, .Ok(s) => s, .Err(m) => m));
 });
 export(main);

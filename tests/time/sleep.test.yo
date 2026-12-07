@@ -32,7 +32,7 @@ test("sleep_blocking truncates sub-millisecond Durations to no wait", {
 // ============================================================================
 test("sleep waits at least the requested Duration", {
   start := Instant.now();
-  io.await(sleep(Duration.from_millis(i64(60)), io), io);
+  io.await(sleep(Duration.from_millis(i64(60)), io));
   elapsed := start.elapsed();
   unsafe(printf("  sleep(60ms) took %lld ms\n", elapsed.as_millis()));
   assert(elapsed.as_millis() >= i64(50), "sleep should wait ~60ms");
@@ -59,13 +59,13 @@ test("sleep suspends the task instead of blocking the loop", {
     order.*.with_mut(cur => {
       cur.* = (cur.* + i32(100));
     });
-    io.await(sleep(Duration.from_millis(i64(200)), io), io);
+    io.await(sleep(Duration.from_millis(i64(200)), io));
     order.*.with_mut(cur => {
       cur.* = (cur.* + i32(10));
     });
   });
   fast := io.async({ order : Rc.clone(order) }(io : Io) => {
-    io.await(sleep(Duration.from_millis(i64(20)), io), io);
+    io.await(sleep(Duration.from_millis(i64(20)), io));
     // 100 = the slow task started and has NOT finished. 0 would mean it never
     // started (fast ran first, serially); 110 would mean it finished first.
     assert(order.*.with(cur => cur.*) == i32(100), "fast task must finish while the slow one sleeps");
@@ -74,8 +74,8 @@ test("sleep suspends the task instead of blocking the loop", {
     });
   });
   start := Instant.now();
-  hs := io.spawn(slow, io);
-  hf := io.spawn(fast, io);
+  hs := io.spawn(slow);
+  hf := io.spawn(fast);
   _rs := hs.await(io);
   _rf := hf.await(io);
   elapsed := start.elapsed();
@@ -102,11 +102,11 @@ test("interval's schedule advances by exactly one period per tick", {
   // schedule at all, which is exactly what it cannot do.
   period := Duration.from_millis(i64(30));
   mut(t) := interval(period, io);
-  io.await(t.tick(io), io);
+  io.await(t.tick(io));
   due_after_first := t.next_tick();
   // Burn real time between ticks — more than a whole period.
-  io.await(sleep(Duration.from_millis(i64(45)), io), io);
-  io.await(t.tick(io), io);
+  io.await(sleep(Duration.from_millis(i64(45)), io));
+  io.await(t.tick(io));
   due_after_second := t.next_tick();
   delta := due_after_second.duration_since(due_after_first);
   assert(
@@ -114,7 +114,7 @@ test("interval's schedule advances by exactly one period per tick", {
     `the schedule advanced by exactly one period, got ${delta.as_millis()}ms`
   );
   // And again, with no work at all — same advance.
-  io.await(t.tick(io), io);
+  io.await(t.tick(io));
   delta2 := t.next_tick().duration_since(due_after_second);
   assert(delta2.as_millis() == i64(30), `and again, got ${delta2.as_millis()}ms`);
   assert(t.period().as_millis() == i64(30), "period() reports the configured period");
@@ -128,7 +128,7 @@ test("interval's first tick is due immediately", {
   mut(t) := interval(Duration.from_millis(i64(40)), io);
   // The first tick is due at construction time, so it is already due.
   assert(t.next_tick().duration_since(before).as_millis() < i64(5), "the first tick is due at once");
-  io.await(t.tick(io), io);
+  io.await(t.tick(io));
   // After it, the next is due one period later — never two.
   assert(t.next_tick().duration_since(before).as_millis() >= i64(35), "the second tick is a period out");
 });
@@ -141,16 +141,16 @@ test("interval bursts to catch up after an overrun", {
   // long enough is `sleep`'s contract, tested by the sleep cases above; it is
   // not interval's, and re-asserting it here only imports that flakiness.
   mut(t) := interval(Duration.from_millis(i64(30)), io);
-  io.await(t.tick(io), io);
+  io.await(t.tick(io));
   // Missed ticks BURST: after an overrun the owed ticks are already due, so
   // the schedule catches up one period at a time rather than re-anchoring to
   // now. Checked on the schedule again — how FAST the burst comes back is a
   // property of the runner's timers, not of the interval.
   before_overrun := t.next_tick();
-  io.await(sleep(Duration.from_millis(i64(100)), io), io);
+  io.await(sleep(Duration.from_millis(i64(100)), io));
   (mut(n) : i64) = i64(0);
   while(n < i64(3), {
-    io.await(t.tick(io), io);
+    io.await(t.tick(io));
     n = (n + i64(1));
   });
   advanced := t.next_tick().duration_since(before_overrun);
@@ -174,7 +174,7 @@ test("sub-tick sleeps honor their deadline on Windows (1 ms wait resolution)", {
   (mut(i) : i64) = i64(0);
   while(i < i64(30), {
     t := Instant.now();
-    io.await(sleep(Duration.from_millis(i64(4)), io), io);
+    io.await(sleep(Duration.from_millis(i64(4)), io));
     total_ms = (total_ms + t.elapsed().as_millis());
     i = (i + i64(1));
   });

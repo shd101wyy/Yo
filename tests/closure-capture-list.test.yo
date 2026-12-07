@@ -14,7 +14,6 @@
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { Thread } :: import("std/thread");
-{ IoExn, Exception } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 (g_cl_total : i32) = i32(0);
 _cl_call0 :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f());
@@ -565,9 +564,9 @@ test("escape: an `io.async` body and a thread body", {
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
   // §3.13 A2: the body may capture `f`; its future then borrows `w` too.
   // Bound, it freezes `w` until its last use (decision 43 step 4).
-  assert(io.await(io.async(e => f()), io) == i32(1), "an awaited `io.async` body may capture a second-class closure");
+  assert(io.await(io.async(e => f())) == i32(1), "an awaited `io.async` body may capture a second-class closure");
   fut := io.async(e => f());
-  assert(io.await(fut, io) == i32(1), "a bound future over a second-class closure runs at its await");
+  assert(io.await(fut) == i32(1), "a bound future over a second-class closure runs at its await");
   comptime_expect_error(Thread(i32).spawn((tio : Io) => f()), "does not implement Send");
 });
 test("escape: a captured place cannot be moved while the closure lives", {
@@ -695,43 +694,34 @@ test("borrow places: a `mut` capture's place must be writable", {
 });
 test("borrow places: an `io.async` body's capture list may borrow, and its future is second-class (§3.13 A2)", {
   mut(k) := i32(1);
-  assert(io.await(io.async({ &k }(io : Io) => k.*), io) == i32(1), "the awaited future reads the borrowed local");
+  assert(io.await(io.async({ &k }(io : Io) => k.*)) == i32(1), "the awaited future reads the borrowed local");
   io.await(
     io.async({ &mut k }(io : Io) => {
       k.* = (k.* + i32(1));
-    }),
-    io
+    })
   );
   assert(k == i32(2), "a `&mut` entry writes the caller's place");
   comptime_expect_error({
     f := io.async({ &k }(io : Io) => k.*);
     k = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `k` here");
 });
 // An annotated parameter after a capture list binds the future's context type
-// the way a plain `(e : IoExn) => ...` does, with no expected type to lean on
+// the way a plain `(io : Io) => ...` does, with no expected type to lean on
 // (issues/fixed/2026-10-23-an-io-async-capture-list-hides-the-annotated-context-parameter.md).
-test("an `io.async` body's capture list keeps its annotated `IoExn` parameter", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  b := IoExn(io : io, exn : exn);
+test("an `io.async` body's capture list keeps its annotated `Io` parameter", {
   k := i32(5);
-  w := io.await(io.async({ k }(e : IoExn) => (k + i32(1))), b);
-  assert(w == i32(6), "the IoExn-context body ran with its by-value capture");
-  r := io.await(io.async({ &k }(e : IoExn) => (k.* + i32(2))), b);
-  assert(r == i32(7), "the IoExn-context body read its borrowed capture");
+  w := io.await(io.async({ k }(io : Io) => (k + i32(1))));
+  assert(w == i32(6), "the body ran with its by-value capture");
+  r := io.await(io.async({ &k }(io : Io) => (k.* + i32(2))));
+  assert(r == i32(7), "the body read its borrowed capture");
 });
 test("an `io.async` body's by-value capture list moves a captured future out", {
   k := i32(1);
   inner := io.async((io : Io) => (k + i32(40)));
-  outer := io.async({ inner, k }(io : Io) => (io.await(inner, io) + k));
-  assert(io.await(outer, io) == i32(42), "the body awaited the future it owns");
+  outer := io.async({ inner, k }(io : Io) => (io.await(inner) + k));
+  assert(io.await(outer) == i32(42), "the body awaited the future it owns");
 });
 // A `cond`/`match` TAIL joins at the arms' concrete closure type, not the
 // declared `Impl(Fn)` result, so a borrowing closure returned through one
@@ -1056,7 +1046,7 @@ test("a capture-list closure that copies a shared reference cannot lend `&mut` f
   );
   // An `io.async` body is a capture-list closure too.
   comptime_expect_error(
-    (fn(io : Io, xs : &ArrayList(i32)) -> Impl(Future(unit, Io)))(
+    (fn(io : Io, xs : &ArrayList(i32)) -> Impl(Future(unit)))(
       io.async({ xs }(io : Io) => {
         for(xs, x => {
           x.* = i32(99);
@@ -1265,10 +1255,10 @@ _cl_recur_depth :: (fn(generic(T : Type), x : T, n : i32) -> i32)({
   ));
   g(n)
 });
-_cl_recur_leaf :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(io.async((e : Io) => (n + i32(1))));
-_cl_recur_in_async :: (fn(io : Io, k : i32) -> Impl(Future(i32, Io)))(
+_cl_recur_leaf :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(io.async((e : Io) => (n + i32(1))));
+_cl_recur_in_async :: (fn(io : Io, k : i32) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_cl_recur_leaf(e, k), e);
+    r := e.await(_cl_recur_leaf(e, k));
     (g : Impl(Fn(n : i32) -> i32)) = ({ r }(n : i32) => cond(
       (n <= i32(0)) => i32(0),
       true => (r + recur(n - i32(1)))
@@ -1279,7 +1269,7 @@ _cl_recur_in_async :: (fn(io : Io, k : i32) -> Impl(Future(i32, Io)))(
 // `recur` in the `io.async` lambda itself names the lambda (ASYNC_AWAIT.md),
 // a closure over the implicit capture `n`.
 (mut(g_cl_recur_left) : i32) = i32(0);
-_cl_recur_lambda :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(
+_cl_recur_lambda :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(
   io.async(
     (e : Io) => cond(
       (g_cl_recur_left <= i32(0)) => n,
@@ -1351,9 +1341,9 @@ test("`recur` in a returned, boxed, generic or io.async-nested closure", {
   assert(d(i32(3)) == i32(9), "a `Box(Dyn(Fn))`: the context is the box payload");
   assert(_cl_recur_depth(i32(7), i32(3)) == i32(3), "a specialization at `i32`");
   assert(_cl_recur_depth(`str`, i32(4)) == i32(4), "a specialization at `String`");
-  assert(io.await(_cl_recur_in_async(io, i32(1)), io) == i32(6), "a closure inside an awaiting `io.async` body");
+  assert(io.await(_cl_recur_in_async(io, i32(1))) == i32(6), "a closure inside an awaiting `io.async` body");
   g_cl_recur_left = i32(3);
-  assert(io.await(_cl_recur_lambda(io, i32(10)), io) == i32(13), "the `io.async` lambda itself");
+  assert(io.await(_cl_recur_lambda(io, i32(10))) == i32(13), "the `io.async` lambda itself");
 });
 test("`recur` in a closure leaves an `Rc` capture's count alone", {
   t := Rc.new(_ClRc(v : i32(4)));

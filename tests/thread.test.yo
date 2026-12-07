@@ -40,9 +40,9 @@ test("Thread spawn and join with multiple captures", {
 test("Thread with async task", {
   thread := Thread(unit).spawn(io => {
     task := io.async((io : Io) => {
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
     });
-    io.await(task, io);
+    io.await(task);
   });
   thread.join();
 });
@@ -51,10 +51,10 @@ test("Thread with async returning value", {
     x := 10;
     y := 20;
     task := io.async((io : Io) => {
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       return(x + y);
     });
-    result := io.await(task, io);
+    result := io.await(task);
     assert(result == i32(30), "async result should be 30");
   });
   thread.join();
@@ -65,11 +65,11 @@ test("Thread with async loop", {
       mut(counter) := 0;
       while(counter < i32(5), {
         counter = (counter + 1);
-        io.await(yield_now(io), io);
+        io.await(yield_now(io));
       });
       return(counter);
     });
-    result := io.await(task, io);
+    result := io.await(task);
     assert(result == i32(5), "counter should be 5");
   });
   thread.join();
@@ -77,15 +77,15 @@ test("Thread with async loop", {
 test("Thread with multiple async tasks", {
   thread := Thread(unit).spawn(io => {
     task1 := io.async((io : Io) => {
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       return(i32(1));
     });
     task2 := io.async((io : Io) => {
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       return(i32(2));
     });
-    r1 := io.await(task1, io);
-    r2 := io.await(task2, io);
+    r1 := io.await(task1);
+    r2 := io.await(task2);
     assert((r1 + r2) == i32(3), "sum should be 3");
   });
   thread.join();
@@ -457,13 +457,12 @@ _dir_iter_roundtrip :: (fn(k : i32, io : Io) -> unit)({
     tmp := temp_dir();
     base := path_join(&tmp, `yo_thread_dir_iter_${k}`);
     dpath := Path.new(base.clone());
-    io.await(fs_dir.create_dir(&dpath, io), io).expect("unexpected error");
+    io.await(fs_dir.create_dir(&dpath, io)).expect("unexpected error");
     (mut(i) : usize) = usize(0);
     while(i < usize(5), {
       match(
         io.await(
-          fs_file.write_string(Path.new(path_join(base.clone(), `f${i}.txt`)), String.from("x"), io),
-          io
+          fs_file.write_string(Path.new(path_join(base.clone(), `f${i}.txt`)), String.from("x"), io)
         ),
         .Ok(v) => v,
         .Err(err) => {
@@ -475,7 +474,7 @@ _dir_iter_roundtrip :: (fn(k : i32, io : Io) -> unit)({
     });
     (mut(n) : i64) = i64(0);
     while(n < i64(40), {
-      entries := io.await(fs_dir.read_dir(&dpath, io), io).expect("unexpected error");
+      entries := io.await(fs_dir.read_dir(&dpath, io)).expect("unexpected error");
       assert(entries.len() == usize(5), "expected the 5 files back");
       n = (n + i64(1));
     });
@@ -483,8 +482,7 @@ _dir_iter_roundtrip :: (fn(k : i32, io : Io) -> unit)({
     while(j < usize(5), {
       match(
         io.await(
-          fs_dir.remove_file(Path.new(path_join(base.clone(), `f${j}.txt`)), io),
-          io
+          fs_dir.remove_file(Path.new(path_join(base.clone(), `f${j}.txt`)), io)
         ),
         .Ok(v) => v,
         .Err(err) => {
@@ -494,9 +492,9 @@ _dir_iter_roundtrip :: (fn(k : i32, io : Io) -> unit)({
       );
       j = (j + usize(1));
     });
-    io.await(fs_dir.remove_dir(&dpath, io), io).expect("unexpected error");
+    io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
   });
-  io.await(task, io);
+  io.await(task);
 });
 test("concurrent directory iteration on three threads", {
   t1 := Thread(unit).spawn(io => _dir_iter_roundtrip(i32(1), io));

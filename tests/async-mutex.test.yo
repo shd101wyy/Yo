@@ -22,7 +22,7 @@ test("lock/unlock/get/set basics", {
 
 test("with_lock runs the body under the lock and returns its value", {
   m := Mutex(i64).new(i64(5));
-  r := io.await(m.with_lock(v => (v.* + i64(1)), io), io);
+  r := io.await(m.with_lock(v => (v.* + i64(1)), io));
   assert(r == i64(6), "with_lock result");
   assert(!m.is_locked(), "released after the section");
 });
@@ -32,12 +32,12 @@ test("with_lock with two different R bodies on ONE mutex (the C54 shape)", {
   // The second specialization's `R := String` used to clobber the first's
   // `R := i64` in the emitted C (last-writer global registry); both orders
   // are pinned.
-  n := io.await(m.with_lock(v => (v.* + i64(1)), io), io);
-  s := io.await(m.with_lock(v => `v=${v}`, io), io);
+  n := io.await(m.with_lock(v => (v.* + i64(1)), io));
+  s := io.await(m.with_lock(v => `v=${v}`, io));
   assert(n == i64(11), "i64 body result");
   assert(s == "v=10", "String body result");
-  s2 := io.await(m.with_lock(v => `v=${v}`, io), io);
-  n2 := io.await(m.with_lock(v => (v.* * i64(3)), io), io);
+  s2 := io.await(m.with_lock(v => `v=${v}`, io));
+  n2 := io.await(m.with_lock(v => (v.* * i64(3)), io));
   assert(s2 == "v=10", "String body result (reverse order)");
   assert(n2 == i64(30), "i64 body result (reverse order)");
 });
@@ -53,8 +53,7 @@ test("with_lock's body runs under the async lock alone and may probe the mutex",
     m.with_lock({ &m }(v : &mut i64) => {
       v.* = (v.* + i64(1));
       m.is_locked() && !m.try_lock()
-    }, io),
-    io
+    }, io)
   );
   assert(r, "the body sees its own section held, and try_lock refuses");
   assert(!m.is_locked(), "the unlocker released the section");
@@ -70,26 +69,24 @@ test("a contended lock suspends the waiter, and the loop stays live", {
   m_holder := Arc.clone(m);
   holder := io.spawn(
     io.async({ m_holder : Arc.clone(m_holder) }(io : Io) => {
-      io.await(m_holder.*.lock(io), io);
-      io.await(sleep(u64(10), io), io);
+      io.await(m_holder.*.lock(io));
+      io.await(sleep(u64(10), io));
       m_holder.*.set(m_holder.*.get() + i64(1));
       m_holder.*.unlock();
       return(());
-    }),
-    io
+    })
   );
   // Let the holder enter its (sleeping) section before probing.
-  io.await(sleep(u64(2), io), io);
+  io.await(sleep(u64(2), io));
   assert(m.*.is_locked(), "the holder is inside its section");
   m_waiter := Arc.clone(m);
   waiter := io.spawn(
     io.async({ m_waiter : Arc.clone(m_waiter) }(io : Io) => {
-      io.await(m_waiter.*.lock(io), io);
+      io.await(m_waiter.*.lock(io));
       m_waiter.*.set(m_waiter.*.get() + i64(10));
       m_waiter.*.unlock();
       return(());
-    }),
-    io
+    })
   );
   // The waiter parks on the lock; the loop keeps servicing the holder's timer
   // (a parked loop would deadlock both, and the test runner's deadline would

@@ -21,23 +21,23 @@
 //! capture rather than a local or an `await_future_<n>` slot.
 { assert } :: import("std/assert");
 { String } :: import("std/string");
-_take :: (fn(sink(fut) : Impl(Future(i32, Io)), io : Io) -> Impl(Future(i32, Io)))(
-  io.async({ fut }(e : Io) => e.await(fut, e))
+_take :: (fn(sink(fut) : Impl(Future(i32)), io : Io) -> Impl(Future(i32)))(
+  io.async({ fut }(e : Io) => e.await(fut))
 );
-_work :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io2 : Io) => i32(42)));
+_work :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io2 : Io) => i32(42)));
 test("a future passed as a parameter can be awaited inside an async closure", {
-  r := io.await(_take(_work(io), io), io);
+  r := io.await(_take(_work(io), io));
   assert(r == i32(42), `expected 42, got ${r.to_string()}`);
 });
-_twice :: (fn(sink(a) : Impl(Future(i32, Io)), sink(b) : Impl(Future(i32, Io)), io : Io) -> Impl(Future(i32, Io)))(
+_twice :: (fn(sink(a) : Impl(Future(i32)), sink(b) : Impl(Future(i32)), io : Io) -> Impl(Future(i32)))(
   io.async({ a, b }(e : Io) => {
-    x := e.await(a, e);
-    y := e.await(b, e);
+    x := e.await(a);
+    y := e.await(b);
     x + y
   })
 );
 test("two future parameters each keep their own capture slot", {
-  r := io.await(_twice(_work(io), _work(io), io), io);
+  r := io.await(_twice(_work(io), _work(io), io));
   assert(r == i32(84), `expected 84, got ${r.to_string()}`);
 });
 // A function-pointer type returning `Impl(Future(...))` is rejected wherever
@@ -55,17 +55,17 @@ test("a function-pointer type returning Impl(Future) is rejected in every positi
     ()
   }, "cannot return `Impl(Future(i32))`");
 });
-_fp_twice :: (fn(x : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((io2 : Io) => (x * i32(2))));
-_fp_plus :: (fn(x : i32, io : Io) -> Impl(Future(i32, Io)))(
+_fp_twice :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(io.async((io2 : Io) => (x * i32(2))));
+_fp_plus :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io2 : Io) => {
     s := String.from("abc");
     x + i32(s.len())
   })
 );
 // A body with an await is a full state machine (`_state_t`), not a sync future.
-_fp_awaiting :: (fn(x : i32, io : Io) -> Impl(Future(i32, Io)))(
+_fp_awaiting :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    y := e.await(_fp_twice(x, e), e);
+    y := e.await(_fp_twice(x, e));
     y + i32(1)
   })
 );
@@ -73,8 +73,8 @@ _fp_awaiting :: (fn(x : i32, io : Io) -> Impl(Future(i32, Io)))(
 // is declared with the argument's own resolved state machine. The value passed
 // is still the erased-signature thunk, so the callee must call through the
 // erased result too, as must a caller of a function value a generic returns.
-_fp_run_impl :: (fn(f : Impl(Fn(x : i32, io : Io) -> Impl(Future(i32, Io))), io : Io) -> i32)(io.await(f(i32(21), io), io));
-_fp_run_generic :: (fn(generic(F : Type), f : F, io : Io) -> i32)(io.await(f(i32(21), io), io));
+_fp_run_impl :: (fn(f : Impl(Fn(x : i32, io : Io) -> Impl(Future(i32))), io : Io) -> i32)(io.await(f(i32(21), io)));
+_fp_run_generic :: (fn(generic(F : Type), f : F, io : Io) -> i32)(io.await(f(i32(21), io)));
 _fp_id :: (fn(generic(F : Type), f : F) -> F)(f);
 test("an async function passed to a specialized higher-order callee", {
   assert(_fp_run_impl(_fp_twice, io) == i32(42), "Impl(Fn) parameter, sync future");
@@ -82,7 +82,7 @@ test("an async function passed to a specialized higher-order callee", {
   assert(_fp_run_generic(_fp_twice, io) == i32(42), "generic parameter, sync future");
   assert(_fp_run_generic(_fp_plus, io) == i32(24), "generic parameter, second function");
   g := _fp_id(_fp_twice);
-  r := io.await(g(i32(21), io), io);
+  r := io.await(g(i32(21), io));
   assert(r == i32(42), `generic identity: expected 42, got ${r.to_string()}`);
 });
 // A by-value future parameter is generic, like an `Impl(Fn(...))` one
@@ -91,25 +91,25 @@ test("an async function passed to a specialized higher-order callee", {
 // and a state machine, and a call with a type it has seen reuses that
 // specialization. A specialization over another specialization of itself is
 // two instances, not a cycle.
-_spec_one :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => i32(1)));
-_spec_two :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_spec_one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(1)));
+_spec_two :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => {
-    y := e.await(_spec_one(e), e);
+    y := e.await(_spec_one(e));
     y + n
   })
 );
-_spec_twice :: (fn(sink(f) : Impl(Future(i32, Io)), io : Io) -> Impl(Future(i32, Io)))(
-  io.async({ f }(e : Io) => (e.await(f, e) * i32(2)))
+_spec_twice :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> Impl(Future(i32)))(
+  io.async({ f }(e : Io) => (e.await(f) * i32(2)))
 );
-_spec_run :: (fn(sink(f) : Impl(Future(i32, Io)), io : Io) -> i32)(io.await(f, io));
+_spec_run :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> i32)(io.await(f));
 test("a future parameter takes each future type it is called with", {
-  assert(io.await(_spec_twice(_spec_one(io), io), io) == i32(2), "a no-await future");
-  assert(io.await(_spec_twice(_spec_two(i32(41), io), io), io) == i32(84), "a state machine");
-  assert(io.await(_spec_twice(_spec_one(io), io), io) == i32(2), "the first future type again");
-  assert(io.await(_spec_twice(_spec_twice(_spec_one(io), io), io), io) == i32(4), "a specialization over itself");
+  assert(io.await(_spec_twice(_spec_one(io), io)) == i32(2), "a no-await future");
+  assert(io.await(_spec_twice(_spec_two(i32(41), io), io)) == i32(84), "a state machine");
+  assert(io.await(_spec_twice(_spec_one(io), io)) == i32(2), "the first future type again");
+  assert(io.await(_spec_twice(_spec_twice(_spec_one(io), io), io)) == i32(4), "a specialization over itself");
   assert(_spec_run(_spec_two(i32(1), io), io) == i32(2), "a sync function awaiting its parameter");
   match(
-    io.spawn(_spec_twice(_spec_two(i32(2), io), io), io).await(io),
+    io.spawn(_spec_twice(_spec_two(i32(2), io), io)).await(io),
     .Some(v) => assert(v == i32(6), `spawned: expected 6, got ${v.to_string()}`),
     .None => assert(false, "spawned: aborted")
   );

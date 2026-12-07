@@ -33,8 +33,10 @@ pragma(Pragma.AllowUnsafe);
   branch_group_stack_len,
   truncate_branch_group_stack,
   expr_info_set_case_executed,
-  expr_info_adopt_env
+  expr_info_adopt_env,
+  future_io_row_recording
 } :: import("../../expr-info.yo");
+{ note_unreached_io_row_awaits } :: import("../../expr-traversal.yo");
 { Environment, snapshot_env, env_adopt } :: import("../../env.yo");
 { Variable } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
@@ -336,6 +338,30 @@ evaluate_cond :: (
       });
     });
     fti = (fti + usize(1));
+  });
+  // `yo fix --future-io-row`: an arm no evaluation reaches (a compile-time
+  // condition selects another, or this one's is false) keeps its two-argument
+  // awaits and spawns unwritten for the tool unless they are noted here.
+  if(future_io_row_recording(), {
+    (ur_i : usize) = usize(0);
+    while(ur_i < evaluated_conds.len(), ur_i = (ur_i + usize(1)), {
+      match(
+        evaluated_conds.get_cloned(ur_i),
+        .Some(ur_c) => {
+          // A compile-time false condition is the one arm the join pass skips.
+          ur_false := match(
+            ur_c.cond_value.clone(),
+            .Some(v) => match(v, Rc(.BoolVal(b)) => !b, _ => false),
+            .None => false
+          );
+          ur_reached := match(first_true_index, .Some(ur_t) => (ur_t == ur_i), .None => !ur_false);
+          if(!ur_reached, {
+            note_unreached_io_row_awaits(&ur_c.case_body_expr);
+          });
+        },
+        .None => ()
+      );
+    });
   });
   // -------------------------------------------------------------------------
   // Fourth pass: evaluate bodies

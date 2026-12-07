@@ -22,12 +22,11 @@
 //! ch := Channel(i32).new(usize(8));
 //! producer := io.spawn(
 //!   io.async((io : Io) => {
-//!     _s := io.await(ch.send(i32(42), io), io);
+//!     _s := io.await(ch.send(i32(42), io));
 //!     return(());
-//!   }),
-//!   io
+//!   })
 //! );
-//! v := io.await(ch.recv(io), io); // .Some(42)
+//! v := io.await(ch.recv(io)); // .Some(42)
 //! ```
 //!
 //! ## Two APIs over one channel
@@ -49,10 +48,10 @@
 //! rx := Channel(i32).receiver(usize(4)); // channel + its one consumer
 //! {
 //!   tx := rx.sender(); // a counted producer
-//!   io.await(tx.send(i32(1), io), io);
+//!   io.await(tx.send(i32(1), io));
 //! }; // last sender dropped -> closed
-//! io.await(rx.recv(io), io); // .Ok(1)
-//! io.await(rx.recv(io), io); // .Err(Disconnected)
+//! io.await(rx.recv(io)); // .Ok(1)
+//! io.await(rx.recv(io)); // .Err(Disconnected)
 //! ```
 //!
 //! A `Sender` moved into an `io.async` body (`io.async({ tx }(io : Io) => …)`)
@@ -189,7 +188,7 @@ impl(
   /// `.Ok(())` once buffered, or `.Err(value)` if the channel is (or
   /// becomes) closed, or its `Receiver` has been dropped — the failed value
   /// is handed back.
-  send : (fn(self : &Self, value : T, io : Io) -> Impl(Future(Result(unit, T), Io)))(
+  send : (fn(self : &Self, value : T, io : Io) -> Impl(Future(Result(unit, T))))(
     io.async({ ch : self.clone(), value }(io : Io) => {
       (mut(waiting) : bool) = true;
       while(waiting, {
@@ -202,7 +201,7 @@ impl(
           // says "space may have appeared", and a `try_send` from a third
           // task can have taken that slot in between.
           p := ch._st.*.with_mut({ io }(s) => s._park_sender(io));
-          io.await(p.wait(io), io);
+          io.await(p.wait(io));
         });
       });
       cond(
@@ -219,7 +218,7 @@ impl(
   ),
   /// Receive the oldest value, suspending while the channel is empty.
   /// Resolves to `.None` once the channel is closed AND drained.
-  recv : (fn(self : &Self, io : Io) -> Impl(Future(Option(T), Io)))(
+  recv : (fn(self : &Self, io : Io) -> Impl(Future(Option(T))))(
     io.async({ ch : self.clone() }(io : Io) => {
       (mut(waiting) : bool) = true;
       while(waiting, {
@@ -228,7 +227,7 @@ impl(
         });
         if(waiting, {
           p := ch._st.*.with_mut({ io }(s) => s._park_receiver(io));
-          io.await(p.wait(io), io);
+          io.await(p.wait(io));
         });
       });
       cond(
@@ -402,7 +401,7 @@ impl(
   }),
   /// Send a value, suspending while the buffer is full. `.Err(value)` once
   /// the channel is closed or the `Receiver` is gone (Rust's `SendError(T)`).
-  send : (fn(self : &Self, value : T, io : Io) -> Impl(Future(Result(unit, T), Io)))(
+  send : (fn(self : &Self, value : T, io : Io) -> Impl(Future(Result(unit, T))))(
     self._ch.send(value, io)
   ),
   /// Send without suspending: `.Err(value)` if the buffer is full, the
@@ -482,11 +481,11 @@ impl(
   ///
   /// The future holds its own copy of the channel handle, so it borrows
   /// nothing from the `Receiver`.
-  recv : (fn(self : &Self, io : Io) -> Impl(Future(Result(T, TryRecvError), Io)))(
+  recv : (fn(self : &Self, io : Io) -> Impl(Future(Result(T, TryRecvError))))(
     io.async({ ch : self._ch.clone() }(io : Io) => {
       // Bound first, matched second: an `io.await` in a match SCRUTINEE is one
       // of the async-body shapes that miscompiles to an empty value.
-      got := io.await(ch.recv(io), io);
+      got := io.await(ch.recv(io));
       match(
         got,
         .Some(v) => Result(T, TryRecvError).Ok(v),
@@ -543,8 +542,8 @@ impl(
   /// ```yo
   /// rx := Channel(i32).receiver(usize(4));
   /// tx := rx.sender();
-  /// _s := io.await(tx.send(i32(1), io), io);
-  /// v := io.await(rx.recv(io), io).unwrap();
+  /// _s := io.await(tx.send(i32(1), io));
+  /// v := io.await(rx.recv(io)).unwrap();
   /// ```
   ///
   /// This is the form to use when the end of the stream matters: each handle
@@ -568,8 +567,8 @@ impl(
   /// match(
   ///   Channel(i32).pair(usize(2)),
   ///   (tx, rx) => {
-  ///     _s := io.await(tx.send(i32(1), io), io);
-  ///     v := io.await(rx.recv(io), io);
+  ///     _s := io.await(tx.send(i32(1), io));
+  ///     v := io.await(rx.recv(io));
   ///   }
   /// );
   /// ```
@@ -584,14 +583,14 @@ impl(
 /// A channel IS an async stream of the values sent to it: `next` is `recv`,
 /// and `recv`'s `.None` (closed AND drained) is exactly the stream's
 /// terminal answer. Registering it means a consumer loop is a combinator
-/// chain — `ch.map(f).take(n)`, `io.await(ch.for_each(f, io), io)` — instead
+/// chain — `ch.map(f).take(n)`, `io.await(ch.for_each(f, io))` — instead
 /// of a `recv`/`try_recv` dance.
 impl(
   generic(T : Type),
   Channel(T),
   Stream(
     Item : T,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(T), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(T))))(
       self.recv(io)
     )
   )

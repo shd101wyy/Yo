@@ -187,12 +187,12 @@ _merge_into :: (fn(dst : &mut PkgConfigResult, src : &PkgConfigResult) -> unit)(
 is_pkg_config_available :: (
   fn(
     io : Io
-  ) -> Impl(Future(Result(bool, AnyError), Io))
+  ) -> Impl(Future(Result(bool, AnyError)))
 )(
   io.async((e : Io) => {
     mut(cmd) := Command.new(String.from("pkg-config"));
     cmd = cmd.arg(String.from("--version"));
-    status := try(e.await(cmd.status(e), e));
+    status := try(e.await(cmd.status(e)));
     .Ok(status.success())
   })
 );
@@ -202,7 +202,7 @@ query_pkg_config :: (
   fn(
     pkg_name : &String,
     io : Io
-  ) -> Impl(Future(Result(Option(PkgConfigResult), AnyError), Io))
+  ) -> Impl(Future(Result(Option(PkgConfigResult), AnyError)))
 )({
   // The async body owns its copy of the name (a borrowed parameter
   // cannot be captured by a closure that outlives the call).
@@ -212,7 +212,7 @@ query_pkg_config :: (
     mut(cflags_cmd) := Command.new(String.from("pkg-config"));
     cflags_cmd = cflags_cmd.arg(String.from("--cflags"));
     cflags_cmd = cflags_cmd.arg(&name_own);
-    cflags_out := try(e.await(cflags_cmd.output(e), e));
+    cflags_out := try(e.await(cflags_cmd.output(e)));
     if(!cflags_out.status.success(), {
       return(.Ok(Option(PkgConfigResult).None));
     });
@@ -220,7 +220,7 @@ query_pkg_config :: (
     mut(ldflags_cmd) := Command.new(String.from("pkg-config"));
     ldflags_cmd = ldflags_cmd.arg(String.from("--libs"));
     ldflags_cmd = ldflags_cmd.arg(&name_own);
-    ldflags_out := try(e.await(ldflags_cmd.output(e), e));
+    ldflags_out := try(e.await(ldflags_cmd.output(e)));
     if(!ldflags_out.status.success(), {
       return(.Ok(Option(PkgConfigResult).None));
     });
@@ -238,12 +238,12 @@ resolve_system_library :: (
     sink(lib) : BuildSystemLibrary,
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(PkgConfigResult, AnyError), Io))
+  ) -> Impl(Future(Result(PkgConfigResult, AnyError)))
 )(
   io.async({ lib }(e : Io) => {
-    pkg_available := try(e.await(is_pkg_config_available(e), e));
+    pkg_available := try(e.await(is_pkg_config_available(e)));
     if(pkg_available, {
-      pkg_result := try(e.await(query_pkg_config(&lib.name, e), e));
+      pkg_result := try(e.await(query_pkg_config(&lib.name, e)));
       match(
         pkg_result,
         .Some(r) => {
@@ -262,7 +262,7 @@ resolve_all_system_libraries :: (
     libs : &ArrayList(BuildSystemLibrary),
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(PkgConfigResult, AnyError), Io))
+  ) -> Impl(Future(Result(PkgConfigResult, AnyError)))
 )({
   // The async body cannot capture a borrowed parameter (a closure that
   // outlives the call), so it owns a copy of the libraries.
@@ -284,7 +284,7 @@ resolve_all_system_libraries :: (
         },
         .Some(p) => p
       );
-      resolved := try(e.await(resolve_system_library(lib, verbose, e), e));
+      resolved := try(e.await(resolve_system_library(lib, verbose, e)));
       _merge_into(&mut merged, &resolved);
       k = (k + usize(1));
     });

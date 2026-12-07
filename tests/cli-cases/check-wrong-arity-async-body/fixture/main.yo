@@ -2,23 +2,23 @@ import("std/libc/stdio");
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 
-is_cached :: (fn(v : &String, io : Io, extra : i32) -> Impl(Future(bool, Io)))(
+is_cached :: (fn(v : &String, io : Io, extra : i32) -> Impl(Future(bool)))(
   io.async((io : Io) => true)
 );
 
-do_call :: (fn(v : &String, io : Io) -> Impl(Future(bool, Io)))(
+do_call :: (fn(v : &String, io : Io) -> Impl(Future(bool)))(
   io.async((io : Io) => {
     // WRONG ARITY: two args for the three-param is_cached. This exact shape
     // (an async helper called with a missing parameter from another async
     // body) shipped broken `yo version install` in v0.2.19/v0.2.20 — check
     // stayed green and the state machine emitted a too-few-arguments C call.
-    cached := io.await(is_cached(v, io), io);
+    cached := io.await(is_cached(v, io));
     cached
   })
 );
 
 main :: (fn() -> unit)({
-  r := io.await(do_call(String.from("v"), io), io);
+  r := io.await(do_call(String.from("v"), io));
   println(r.to_string());
 });
 export(main);
