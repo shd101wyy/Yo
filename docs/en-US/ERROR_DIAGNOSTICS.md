@@ -143,6 +143,22 @@ condition does not select, or one written after the first error of a
 error; what follows is left as it is. Rewritten files are formatted;
 `--dry-run` prints the summary and writes nothing.
 
+`yo fix <path>... --generic-bounds` writes the bounds warning E0634 asks for
+(below). Each site names its binder and, when one trait provides the use, the
+bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
+`x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
+the `where(...)` of the `fn(...)` or `impl(...)` that declares the binder (an
+existing clause gains an entry; a new one goes before the contract clauses of
+a function, right after an `impl`'s `generic(...)`), several bounds of one
+binder as one tuple, `T <: (A, B)`. `T(0)` becomes `T.from_int_literal(0)` with
+`T <: FromIntLiteral`, and a checked `T` passed to a callee's `duck(U)` binder
+puts `T` in the caller's `duck(...)`. A use no known bound provides (a field of
+`T`, a numeric conversion, a method no trait or several traits declare) is
+reported with its line and left as it is; the run then exits non-zero. A
+definition-time trial stops at a body's first failure, so a site behind it
+shows once that failure is gone: run the fix again until it reports nothing.
+Rewritten files are formatted; `--dry-run` prints what it would do.
+
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or
