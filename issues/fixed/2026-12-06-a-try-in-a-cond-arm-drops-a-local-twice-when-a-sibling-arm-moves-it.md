@@ -9,13 +9,17 @@ The 27-line program below passes `yo check`, compiles with rc 0 and aborts when 
 the path of every parse error through a `(`, `[`, `{` or template group: a stage-1 binary built from
 the first E-4d tree answered `yo check main.yo` on an unclosed `{` with rc 139.
 
+**Status: FIXED (2026-12-07).** Fixed by lane v85-tryarm (branch `v0285/fix-try-arm-drop`,
+`714d8ca56`): the early-return-only drop now yields to a drop the scope channel releases at the same
+exit — one release per value (`## Fix` below).
+
 - Filed: 2026-12-06 by lane v85-e4d (ERRORS_AS_VALUES E-4d). Reproduced with the v0.2.84 seed, so it
   predates E-4d; `try` is what E-4 uses for every failure, which is how it reached the parser. The
   compiler this tree builds has it too: the stage-1 binary of `b2210dac9` (E-4c-2's tip, with this
-  tree's `--std-path`) compiles the reproducer to the same two drops (ASan: heap-use-after-free). Status:
-  open.
+  tree's `--std-path`) compiles the reproducer to the same two drops (ASan: heap-use-after-free).
 - E-4d works around it at its two parser sites by cloning instead of moving (`parse_primary` and
-  `parse_primary_end`); the codegen is not changed there.
+  `parse_primary_end`); the codegen is not changed there. The workaround stays for v0.2.85 (see
+  `## Workaround` below).
 
 ## Reproducer (`issues/repros/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.yo`)
 
@@ -144,6 +148,90 @@ A scan of an emitted `yo.c` for a drop glue called twice on one lvalue before on
 
 ## Workaround
 
-Not fixed here. The regression test once it is: the reproducer as a `tests/` case; it aborts without ASan
-too. Until then a `try` that is the value of an arm is safe only when no sibling arm moves a local of
-the enclosing function (or the `try` is bound by a statement first).
+E-4d's two parser sites (`parse_primary`, `parse_primary_end`) clone instead of moving, and the clones
+stay for v0.2.85: the release's compiler binary is built by the v0.2.84 seed, which still emits the
+double drop, and beside a moving arm a `try` is now unsafe in the other direction too — in the FINAL
+arm it leaks what this issue freed twice
+(`issues/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`).
+Once a compiler with this fix builds the tree and that leak is fixed, the clones can go. The regression
+test is `tests/try-in-a-cond-arm-drop.test.yo` (the reproducer, the `match` shape, the two block-arm
+shapes and the controls); it aborts without ASan too.
+
+## Fix
+
+The wrong emission was the FIRST, uncommented line: the early-return-only drop (M3,
+`generate_early_return_only_deferred_drop_expressions`, `src/codegen/exprs/drop-dup.yo`), which runs
+before the pending flush and emits no comment. The line under
+`// Drop local variables before early return` is the arm's own drop riding the scope channel's pending
+list — `cond.yo`'s `_emit_value_arm` feeds it for every `return` inside a keeping arm, and
+`UndoneMove.arm_drop`'s doc names it THE release at such a `return`. M3 attaches anyway because `try`
+places its expansion's nodes just past the operand's last AST token: a `try` at the END of an arm value
+puts its `return` past `_last_token_of(body)`, so the evaluator's before-the-move window covers it.
+
+The fix (`714d8ca56`, codegen only): at a `return`, codegen computes what the scope channel releases
+at that exit, and an early-return-only drop of one of those values is not emitted — one release per
+value.
+
+- `src/codegen/exprs/return.yo`: `_pending_drops_to_emit` is the selection
+  `generate_pending_deferred_drops` made, factored out (the same `already`/`additional_skip`
+  environment check and the emitted-once guard over `emitted_deferred_drop_ids`);
+  `_drops_released_at_return` returns the return node's own deferred drops plus that selection;
+  `generate_return` passes it to the early-return-only emitter on both of its paths (the
+  directly-consumed-own-parameter skip is now computed once, before the first flush, so both flushes
+  see it).
+- `src/codegen/exprs/drop-dup.yo`: `generate_early_return_only_deferred_drop_expressions` takes
+  `(released : &Option(ArrayList(AstExpr))) ?= None` and skips a drop whose target Variable is one of
+  them (`_releases_a_released_value`; two drops are of one value when the Variable each target atom
+  resolves to is one, by name only when a target resolves to no Variable — a later binding of the same
+  name is another value). The `break`/`continue` callers are unchanged (the default keeps their
+  emission).
+
+## Verification
+
+Branch `v0285/fix-try-arm-drop`, fix commit `714d8ca56`; `src/` and `std/` are byte-identical from that
+commit to the branch's final tip (the later commits touch only `tests/`, `issues/` and `plans/`), so
+the stage-1 binary the seed built of it (`yo-714d8ca56`) is the final tip's binary. Logs under
+`~/Workspace/Yo-wt/v85-tryarm-logs/`.
+
+- The seed (v0.2.84) `yo check ./src --std-path ./std`: rc 0, 271/271 files (`seedcheck-final/`).
+- Stage-1 build by the seed (`nix develop … yo build --std-path ./std --cc clang`): rc 0
+  (`build-final/`).
+- `yo check ./std --std-path ./std` with the binary: rc 1, 196/197 files — the one failure is
+  `std/heap/logging.test.yo` (E0610 `push_string`), which the seed fails identically on the file alone:
+  pre-existing at the round-B base, not this fix
+  (`issues/2026-12-07-std-heap-logging-test-yo-calls-string-push-string-which-does-not-exist.md`).
+- `yo compile src/main.yo --std-path ./std --emit-c-to … --skip-c-compiler` with the binary: rc 0
+  (the compiler's own `yo.c`, three pre-existing unused-variable warnings; `yo-c-after/`).
+- The regression file `tests/try-in-a-cond-arm-drop.test.yo`: the seed rc 1 (3 failed / 3 passed, the
+  three abort cases exit 256); the fixed binary rc 0, 6/6 (`testfile/before.txt`, `after.txt`).
+- The reproducer, compiled by the fixed binary (`--optimize 2 --cc clang`): 5 of 5 plain runs rc 0
+  (default allocator; `wrap-gates/`), 3 of 3 with `--allocator system` rc 0, and under
+  `--sanitize address --allocator system` rc 0 with `ASAN_OPTIONS=detect_leaks=0` and with
+  `detect_leaks=1` (`gates/`). Before the fix, the seed: rc 134 x3 (tcache abort) and ASan
+  heap-use-after-free (`repro-seed/`).
+- The second shape (`tmp/probes/shape2a.yo`, the `parse_primary_end` shape — a block arm moving the
+  local deep inside, a sibling block arm with `x := try(…)` then more statements): with the fixed
+  binary plain x3 rc 0, system x3 rc 0, ASan rc 0 both leak modes (`gates/`); the seed rc 134 x3 and
+  ASan heap-use-after-free (`shape2-seed/`).
+- The scan (a drop glue called twice on one lvalue before one `return`) over the compiler's own
+  emitted C: the seed's emit of this tree 19 sites in 6 functions; the fixed binary's emit 15 sites in
+  3 functions. The four removed are the four `try`-shape sites "Where a scan finds it" names
+  (`src/doc-command.yo` `full` x2, `src/context-command.yo` `value` x2). The fifteen that remain sit in
+  `if (__yo_effect_escaped)` unwind-propagation blocks (twelve in `src/types/compatibility.yo`'s
+  variance walk, three at funcval-call sites) — the older shape that section already lists, which only
+  a `throw` reaches and `src/` has none after E-4d.
+- Language files with the fixed binary, one `yo test` call each (`--parallel 1`), all rc 0:
+  `try-in-a-cond-arm-drop`, `try`, `errors-as-values-styles`, `contracts-every-return`, `async-await`,
+  `error`, `error-ergonomics`, `nested-fn-early-return-drop`, `shadowed-binding-early-return-drop`,
+  `loop-body-return-drops`, `short-circuit-drops`, `return-call-clone-arg-drop`, `move-only`, `rc`,
+  `match-guards`, `deferred-dup-return-single-eval`. (`tests/async/fusion.test.yo` fails under the
+  fixed binary, under the base's own binary and under the seed, identically — 25/25 "the batch failed
+  to compile", `Failed to infer enum variant type` — pre-existing at the base:
+  `issues/2026-12-07-tests-async-fusion-test-yo-at-the-round-b-base-does-not-compile.md`.)
+- The final-arm leak is NOT fixed by this change, as intended: its reproducer still leaks under the
+  fixed binary (`gates/leakmin.lsan-run.txt`, LSan rc 1;
+  `issues/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`).
+- `yo fmt --check` (the branch's binary) on every `.yo` file the branch created or modified: rc 0.
+- `scripts/check-embedded-yo.sh <the branch's binary>`: `EMBEDDED_YO: sites=12 failures=0`, rc 0;
+  `scripts/check-issue-refs.sh`: rc 0; `python3 scripts/check-docs.py --checks pack,links,parity`: no
+  findings.
