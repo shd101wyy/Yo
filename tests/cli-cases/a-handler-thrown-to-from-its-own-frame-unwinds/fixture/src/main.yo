@@ -1,0 +1,27 @@
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+
+Exn :: struct(throw : (ctl(err : i32) -> i32));
+
+// The installer calls its own handler from its own frame; the call is its tail.
+_tail :: (fn() -> i32)({
+  local_exn := Exn(throw : (err -> unwind((err + i32(1)))));
+  local_exn.throw(i32(5))
+});
+
+_fails :: (fn() -> Result(i32, i32))({ .Err(i32(7)) });
+
+// The call sits in a `match` arm, where `yo fix --errors-as-values` writes it
+// for a caller the conversion leaves on handlers.
+_arm :: (fn() -> i32)({
+  local_exn := Exn(throw : (err -> unwind(i32(42))));
+  value := match(_fails(), .Ok(v) => v, .Err(err) => local_exn.throw(err));
+  assert(false, "The unwind ends this function: the line after the call is not reached");
+  value
+});
+
+main :: (fn() -> unit)({
+  println(`result: ${_tail().to_string()} ${_arm().to_string()}`);
+});
+
+export(main);
