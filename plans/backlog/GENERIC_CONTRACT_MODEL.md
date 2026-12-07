@@ -70,10 +70,10 @@ counted in the census, decided in GCM-2.
 
 GCM-1b lands the constants, `Shl(u32)`/`Shr(u32)` (with their `Comptime` twins) on every integer,
 and the supertraits a `where(Self <: ...)` clause accepts today: `BitNot`, `Shl(u32)`, `Shr(u32)`,
-`Hash`, `Copy`, `FromIntLiteral`. The ten `X(Self)` supertraits wait for
+`Hash`, `Copy`, `FromIntLiteral`. The ten `X(Self)` supertraits waited for
 `issues/fixed/2026-11-26-a-supertrait-clause-applying-a-parametric-trait-to-self-is-unsatisfiable.md` and a
-seed carrying its fix, because the seed evaluates the prelude; if the fix misses the v0.2.84 cut,
-they slip to v0.2.86. `Integer` does not require `Shl(Self)` as well: two `Shl` bounds on one `T`
+seed carrying its fix, because the seed evaluates the prelude; the v0.2.84 seed rejected them (E0602),
+so they landed in v0.2.86 on the v0.2.85 seed, with `SignedInteger`'s `Neg(Output := Self)`. `Integer` does not require `Shl(Self)` as well: two `Shl` bounds on one `T`
 make `x << n` ambiguous (E0604). Whether the integers keep `Shl(Self)` at all is
 `issues/questions/2026-12-05-should-the-integers-keep-shl-self-and-shr-self.md`.
 
@@ -164,6 +164,7 @@ std. GCM-2's diagnostic must not stop at the first site of a body.
 3. **`Integer` and the comparison operators**: `Integer` does not declare `Eq` and `Ord` (the ten
    `X(Self)` supertraits wait on a seed fix), so 51 `op` sites in std, src and the tests compare under
    `where(T <: Integer)` and count as `missing`; the count falls when GCM-1b declares them.
+   **Done (GCM-2, v0.2.86):** `Integer` declares them with the other eight `X(Self)` supertraits.
 4. **`copy` needs `Copy`, not `Clone`**: 134 sites in std, src and the tests pass a `T` by value where the signature
    declares `Clone`, `Eq`, `Ord` or a marker (Risk 3). Passing by value is a copy when the source is read
    again; GCM-2 decides whether those signatures take `Copy` or the parameter takes `&T`.
@@ -196,8 +197,11 @@ std, first pieces (v0.2.86): the HashMap, HashSet and OrderedMap iterator, entry
 constructors declare the `K <: (Eq(K), Hash)` their map field's constructor requires; every impl over
 `Rc(T)`, `Arc(T)` and `ArcWeak(T)` declares the payload's `Escapable`; std's 112
 `T(<literal>)` code sites are `T.from_int_literal(<literal>)`; the batteries convert through
-`UnsignedCounterpart` (question 1). The ten `X(Self)` supertraits of `Integer` follow once
-`SEED_VERSION` is v0.2.85 (question 3).
+`UnsignedCounterpart` (question 1). `Integer` declares its ten `X(Self)` supertraits (`+ - * / %`,
+`& | ^`, `Eq(Self)`, `Ord(Self)`) and `SignedInteger` declares `Neg(Output := Self)` (question 3, on
+the v0.2.85 seed): std's `op` missing sites go from 61 to 0 (all missing sites 243 to 182, signatures
+192 to 151). The 61 sites are now `bound`, 60 of them with `resolved=0`: the trial still cannot resolve an
+operator through `Integer`'s supertraits (66 such `op` sites in std), the trial fix GCM-2 owes.
 
 Not reachable by bounds: eight shapes the census prints `missing` for bounded code
 (`issues/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md`: a lent operand,
