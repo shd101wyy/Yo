@@ -3372,6 +3372,9 @@ transfer_explicit_copy_value :: (fn(rhs : &AstExpr, ei : &ExprInfo, variable_nam
       },
       v.*.is_module_level() => try(_throw_explicit_copy_violation(rhs, &ei.ty(), String.from("it is a module-level binding, which lives for the whole program and is never moved. Copy it with `.clone()`, or lend it with `&` (a call may borrow a module-level binding only while nothing writes it)."), ctx)),
       moves_reference_itself(rhs, &ei.ty(), &v) => try(set_expr_as_consumed(rhs, &ei.env(), false, ctx)),
+      // `r.*` through a reference binding copies the referent: the place is
+      // the storage `r` points to, not the binding (`Option(&T).copied`).
+      (v.*.is_ref() && _is_deref_place(rhs)) => try(_throw_explicit_copy_violation(rhs, &ei.ty(), String.from("it is the value a reference points to, and that storage still owns it (a dereference copies, it never moves)."), ctx)),
       (v.*.is_ref() && !v.*.is_borrow_match_binding()) => try(_throw_explicit_copy_violation(rhs, &ei.ty(), String.from("it is a `&mut` borrow, which names storage the caller owns. Lend it on with `&mut`, or move the caller's value."), ctx)),
       is_fn_capture_value_binding(v.*.id()) => try(_throw_fn_closure_moves_capture(rhs, &ei.ty(), v.*.id(), ctx)),
       _is_implicit_closure_capture(&v, &ei.env(), ctx) => try(_throw_implicit_capture_move(rhs, &ei.ty(), ctx)),

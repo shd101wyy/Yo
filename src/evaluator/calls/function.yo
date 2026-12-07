@@ -11067,7 +11067,10 @@ _copying_accessor_info :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCo
     return(Option(AccessorCallInfo).None);
   });
   ca_method := ca_name_tok.*.value.*.clone();
-  ca_cloned := `${ca_method}_cloned`;
+  // `copied`'s cloning sibling is Rust's `cloned` (`Option(&T)`, the
+  // lending getters' result; STD_RUST_ALIGNMENT §3.4), every other
+  // accessor's is its `_cloned` twin.
+  ca_cloned := if(ca_method == "copied", String.from("cloned"), `${ca_method}_cloned`);
   ca_has_cloned := (get_type_trait_methods_by_name_from_env(env, &ca_cloned, &ca_recv_ty).len() > usize(0));
   // The sibling can be registered for an element without `Clone` (its
   // `where(T <: Clone)` is asked at the call): the help must not name it
@@ -11127,10 +11130,12 @@ _accessor_help_sentence :: (fn(info : &AccessorCallInfo) -> String)({
     if(info.has_with, {
       parts.push(`write through it with \`${info.recv_text}.with(i, ...)\``);
     });
-    parts.push(`give the element \`Clone\` (a \`derive\`) to copy it`);
+    give_verb := if(parts.is_empty(), String.from("Give"), String.from("give"));
+    parts.push(`${give_verb} the element \`Clone\` (a \`derive\`) to copy it`);
   }, {
     copy_verb := if(parts.is_empty(), String.from("Copy"), String.from("copy"));
-    parts.push(`${copy_verb} it with \`${info.recv_text}.${info.cloned}(...)\``);
+    cloned_args := if(info.cloned == "cloned", String.from("()"), String.from("(...)"));
+    parts.push(`${copy_verb} it with \`${info.recv_text}.${info.cloned}${cloned_args}\``);
     if(info.has_with, {
       parts.push(`write through it with \`${info.recv_text}.with(i, ...)\``);
     });
