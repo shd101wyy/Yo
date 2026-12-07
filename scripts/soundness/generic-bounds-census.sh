@@ -6,9 +6,9 @@
 # site where a generic body's definition-time trial uses a type variable
 # (ruling 2 of the contract model):
 #   [gb] class=<op|method|field|smember|ctor|conv|copy|callee>
-#        verdict=<bound|missing|duck> member=<m> recv=<type> bounds=<declared>
-#        via=<the bound|-> resolved=<n> direct=<0|1> site=<file:line:col>
-#        owner=<file:line:col>
+#        verdict=<bound|missing|duck|indirect> member=<m> recv=<type>
+#        bounds=<declared> via=<the bound|-> resolved=<n> direct=<0|1>
+#        site=<file:line:col> owner=<file:line:col>
 # A line prints once per (class, verdict, site). `missing`: no declared bound
 # (nor one of its supertraits) provides the member, or does not entail the
 # trait a copy or a bounded callee requires. `bound`: one does. `duck`: the
@@ -16,11 +16,13 @@
 # found at the site, so `bound` with `resolved=0` (classes op, method, smember,
 # field) is a correctly bounded use the trial cannot resolve today.
 # The census judges a site whose receiver IS a type variable (`direct=1`).
-# It does not judge two kinds, which the table keeps out of its counts:
+# It does not judge three kinds, which the table keeps out of its counts:
 # `direct=0`, a receiver that is a type BUILT from one (`x.unwrap()` on an
-# `Option(T)`: the line carries what the evaluator resolved), and
+# `Option(T)`: the line carries what the evaluator resolved);
 # `verdict=indirect`, a type built from one passed where the callee requires a
-# bound (`Option(T)` into `where(U <: Clone)`: a blanket impl decides).
+# bound (`Option(T)` into `where(U <: Clone)`: a blanket impl decides); and a
+# unary operator whose operand's type the trial had not resolved (the line
+# names no type variable: `recv=` is empty).
 # `site` and `owner` are relative to the cwd; `owner` is the signature whose
 # trial reached the site (a nested closure's owner is the outermost trial).
 # With the knob off nothing prints.
@@ -101,12 +103,15 @@ export YO OUT STD
 # report <file with distinct [gb] lines> : the sites by class and verdict.
 # A site is counted under each verdict it printed (a body can be trialled with
 # different binders); the `missing` column is the sweep's size. Sites the
-# census does not judge are counted apart and in no verdict.
+# census does not judge are counted apart and in no verdict: `built-from` (a
+# type built from a type variable), `indirect` (a callee site with a compound
+# argument) and `untyped` (a unary operator whose operand's type the trial
+# had not resolved: the line names no type variable).
 report() {
   awk '
     function val(tok,   a) { split(tok, a, "="); return a[2] }
     /^\[gb\] / {
-      cls = ""; ver = ""; res = ""; dir = ""; site = ""; owner = ""
+      cls = ""; ver = ""; res = ""; dir = ""; site = ""; owner = ""; rec = "x"
       for (i = 2; i <= NF; i++) {
         if ($i ~ /^class=/) cls = val($i)
         else if ($i ~ /^verdict=/) ver = val($i)
@@ -114,8 +119,14 @@ report() {
         else if ($i ~ /^direct=/) dir = val($i)
         else if ($i ~ /^site=/) site = val($i)
         else if ($i ~ /^owner=/) owner = val($i)
+        else if ($i ~ /^recv=/) rec = substr($i, 6)
       }
       key = cls SUBSEP site
+      if (rec == "") {
+        untyped[key] = 1
+        seen[key] = 1
+        next
+      }
       if (ver == "indirect") ind[key] = 1
       else if (dir == "0") built[key] = 1
       else if (ver == "missing") {
@@ -132,10 +143,10 @@ report() {
     }
     END {
       n = split("op method field smember ctor conv copy callee", classes, " ")
-      printf("   %-10s %8s %8s %8s %16s %12s %10s\n", "class", "missing", "bound", "duck", "bound-unresolved", "built-from", "indirect")
-      tm = tb = td = tu = tk = ti = 0
+      printf("   %-10s %8s %8s %8s %16s %12s %10s %8s\n", "class", "missing", "bound", "duck", "bound-unresolved", "built-from", "indirect", "untyped")
+      tm = tb = td = tu = tk = ti = tq = 0
       for (c = 1; c <= n; c++) {
-        m = b = d = u = k = q = 0
+        m = b = d = u = k = q = z = 0
         for (key in seen) {
           if (index(key, classes[c] SUBSEP) != 1) continue
           if (key in miss) m++
@@ -144,12 +155,14 @@ report() {
           if (key in unres) u++
           if (key in built) k++
           if (key in ind) q++
+          # Untyped only when no typed line names the site too.
+          if ((key in untyped) && !(key in miss) && !(key in bnd) && !(key in dck) && !(key in built) && !(key in ind)) z++
         }
-        tm += m; tb += b; td += d; tu += u; tk += k; ti += q
-        if (m + b + d + k + q > 0)
-          printf("   %-10s %8d %8d %8d %16d %12d %10d\n", classes[c], m, b, d, u, k, q)
+        tm += m; tb += b; td += d; tu += u; tk += k; ti += q; tq += z
+        if (m + b + d + k + q + z > 0)
+          printf("   %-10s %8d %8d %8d %16d %12d %10d %8d\n", classes[c], m, b, d, u, k, q, z)
       }
-      printf("   %-10s %8d %8d %8d %16d %12d %10d\n", "total", tm, tb, td, tu, tk, ti)
+      printf("   %-10s %8d %8d %8d %16d %12d %10d %8d\n", "total", tm, tb, td, tu, tk, ti, tq)
       nsig = 0
       for (o in sigs) { nsig++; f = o; sub(/:[0-9]+:[0-9]+$/, "", f); file[f]++ }
       printf("   signatures with a missing-bound site (the duck candidates): %d\n", nsig)

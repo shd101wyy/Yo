@@ -85,9 +85,14 @@ variable is used prints one line:
 - `resolved` is what the evaluator found at the site. A `bound` line with `resolved=0` is a correctly
   bounded use the trial cannot resolve today.
 - `op` is a binary operator with a type variable operand. A unary one (`-x`, `!x`) fails the trial at
-  its bare operator callee and prints from that failure, so `resolved` is 0 there by construction.
+  its bare operator callee and prints from that failure, so `resolved` is 0 there by construction; when
+  the operand's type is not resolved yet the line names no type variable (`recv=` is empty) and the
+  script counts it apart (`untyped`).
 - `copy` rides on the copy audit (`YO_AUDIT_COPY_TRAIT`'s hold-and-judge): a store of a variable of a
   type variable's type that a later read needs.
+- `callee` prints today only for a call resolved through the method path (`Self.from_raw(cell)`); a
+  plain call of a `where`-bounded function inside a trial prints nothing
+  (`issues/2026-12-06-the-generic-bounds-census-prints-no-callee-line-for-a-plain-call-of-a-where-bounded-generic-function.md`).
 - `owner` is the site of the outermost trial on the stack: the signature a `duck` clause goes on.
 - With the knob off nothing is computed, printed or changed: every hook reads one module-level bool.
 - `YO=<stage-1> OUT=<dir> bash scripts/soundness/generic-bounds-census.sh [./std ./src ./tests]` runs
