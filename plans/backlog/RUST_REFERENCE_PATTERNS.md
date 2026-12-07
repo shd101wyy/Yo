@@ -20,7 +20,7 @@ this document is the seed of the user-facing porting guide (`docs/en-US/`
 filed with a recommendation and cited where it applies (a fourth, `Rc`'s
 `get_mut`/`try_unwrap`/`make_mut`, was decided as Rust's on 2026-10-14:
 `plans/reference/VALUES_AND_OWNERSHIP.md` decision 46):
-`issues/questions/hashmap-lookup-by-borrowed-key-form.md`,
+`issues/fixed/hashmap-lookup-by-borrowed-key-form.md` (decided 2026-12-07: `Equivalent(K)`),
 `issues/questions/refcell-inside-a-plain-value.md`,
 `issues/retired/borrowed-for-over-user-defined-collections.md`.
 
@@ -787,7 +787,7 @@ payload provides one, and is move-only otherwise.
 | `Vec<&mut T>` | `ArrayList(&mut(T, xs))`: legal, filled from one `&mut` cursor (O3 step 2); a second `&mut xs` by name while it lives is E0911 |
 | `Vec<&T>` shared through an `Rc` | `ArrayList(Rc(T))` handles, `ArrayList(usize)` indices, or the values themselves — an `Rc` payload is `Escapable` (O9) |
 | `HashMap<&K, V>` | `HashMap(&(K, p), V)` with `p` declared; own the keys, or `HashMap(Rc(K), V)`, beyond `p` |
-| `map.get("literal")` on a `HashMap<String, V>` (`Borrow<Q>`) | **undecided** — `get` takes `key : &K`; a `str` lookup is `String.from(s)` per call today; `issues/questions/hashmap-lookup-by-borrowed-key-form.md` |
+| `map.get("literal")` on a `HashMap<String, V>` (`Borrow<Q>`) | `map.get("literal")`: the lookups take `key : &Q` with `Q <: Equivalent(K)` (`BTreeMap`: `Comparable(K)`), and `str` is `Equivalent(String)`; `issues/fixed/hashmap-lookup-by-borrowed-key-form.md` |
 
 ## 10. Globals — `&'static`
 
