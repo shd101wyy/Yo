@@ -43,6 +43,22 @@ needs_clone :: (fn(generic(U : Type), u : &U, where(U <: Clone)) -> U)(u.clone()
 callee_missing :: (fn(generic(T : Type), x : T) -> T)(needs_clone(&x));
 callee_bound :: (fn(generic(T : Type), x : T, where(T <: Clone)) -> T)(needs_clone(&x));
 duck_binder :: (fn(generic(T : Type), x : &T, duck(T)) -> T)(x.clone());
+duck_caller :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)(duck_binder(x));
+_Tr :: trait(t_id : (fn(self : &Self) -> usize));
+_C :: trait(c_id : (fn(self : &Self) -> usize));
+_B2 :: trait(b2_id : (fn(self : &Self) -> usize));
+_Sub :: trait(s_id : (fn(self : &Self) -> usize), where(Self <: _Tr));
+impl(generic(U : Type), where(U <: _Tr), U, twice : (fn(self : &U) -> usize)(usize(2)));
+impl(generic(U : Type), where(U <: (_Tr, _C)), U, thrice : (fn(self : &U) -> usize)(usize(3)));
+impl(generic(U : Type), where(U <: _Tr), U, _B2(b2_id : (fn(self : &Self) -> usize)(usize(4))));
+impl(generic(U : Type), duck(U), U, quack : (fn(self : &U) -> usize)(usize(5)));
+needs_b2 :: (fn(generic(V : Type), v : &V, where(V <: _B2)) -> usize)(v.b2_id());
+blanket_bound :: (fn(generic(T : Type), x : &T, where(T <: _Tr)) -> usize)(x.twice());
+blanket_partial :: (fn(generic(T : Type), x : &T, where(T <: _Tr)) -> usize)(x.thrice());
+blanket_trait :: (fn(generic(T : Type), x : &T, where(T <: _Tr)) -> usize)(x.b2_id());
+blanket_chain :: (fn(generic(T : Type), x : &T, where(T <: _Tr)) -> usize)(needs_b2(x));
+blanket_super :: (fn(generic(T : Type), x : &T, where(T <: _Sub)) -> usize)(x.twice());
+blanket_duck :: (fn(generic(T : Type), x : &T) -> usize)(x.quack());
 `;
 
 /// Remove a path, tolerating absence (a leftover fixture of a former run must

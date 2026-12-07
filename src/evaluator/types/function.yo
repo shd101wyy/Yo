@@ -5660,8 +5660,9 @@ evaluate_function_type :: (
   // table (see WhereConstraintEntry above) BEFORE popping the parameter frame:
   // a regular `comptime(T) : Type` parameter's constrained SomeT placeholder
   // lives only in this frame (pass 3 pre-added it; the where clause mutated its
-  // required/negative trait lists in place). Forall params carry their SomeT in
-  // `params_result.forall_params[].ty` directly.
+  // required/negative trait lists in place). A forall param's `ty` is its
+  // annotation (`Type` for `generic(T : Type)`), not its SomeT: the SomeT is
+  // the frame's binding of its label, as for the comptime parameters below.
   where_constraint_entries := ArrayList(WhereConstraintEntry).new();
   (wce_i : usize) = usize(0);
   while(wce_i < params_result.forall_params.len(), {
@@ -5673,7 +5674,15 @@ evaluate_function_type :: (
         break;
       }
     );
-    _collect_where_constraints_from_some_t(&wfp.label, &wfp.ty, &mut where_constraint_entries);
+    match(
+      get_variables_from_env(&env_mut, &wfp.label).last_cloned(),
+      .Some(wfp_var) => match(
+        wfp_var.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(wfp_tb))) => _collect_where_constraints_from_some_t(&wfp.label, &wfp_tb, &mut where_constraint_entries),
+        _ => ()
+      ),
+      .None => ()
+    );
     wce_i = (wce_i + usize(1));
   });
   (wcp_i : usize) = usize(0);
