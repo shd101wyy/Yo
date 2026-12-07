@@ -20,7 +20,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { println } :: import("std/fmt");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Path } :: import("std/path");
 { read, write_string } :: import("std/fs/file");
 { Token, TokenKind } :: import("./token.yo");
@@ -50,7 +50,7 @@ _fr_is_closer :: (fn(k : TokenKind) -> bool)((k == TokenKind.RParen) || (k == To
 /// as ONE token and the parser lexes each `${...}` body from the file on its
 /// own; the body is code with sites of its own (`${io.await(f, io)}`), so the
 /// tokens of its bodies follow a template's.
-_fr_append_code_tokens :: (fn(toks : &ArrayList(Token), end : usize, out : &mut ArrayList(_FrTok), exn : Exception) -> unit)({
+_fr_append_code_tokens :: (fn(toks : &ArrayList(Token), end : usize, out : &mut ArrayList(_FrTok)) -> Result(unit, AnyError))({
   n := toks.len();
   (i : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
@@ -59,23 +59,26 @@ _fr_append_code_tokens :: (fn(toks : &ArrayList(Token), end : usize, out : &mut 
       en := if((i + usize(1)) < n, usize(toks((i + usize(1))).*.byte_offset), end);
       out.push(_FrTok(kind : t.*.kind, text : t.*.value.*.clone(), start : usize(t.*.byte_offset), end : en, close : _FR_NONE));
       if(t.*.kind == TokenKind.TemplateString, {
-        _fr_append_template_bodies(&t, out, exn);
+        try(_fr_append_template_bodies(&t, out));
       });
     });
   });
+  .Ok(())
 });
 /// The code tokens of every `${...}` body of the template token `tok`, in
 /// order: each body is lexed from the file over its own bytes, so its last
 /// token ends at the body's `}`.
-_fr_append_template_bodies :: (fn(tok : &Token, out : &mut ArrayList(_FrTok), exn : Exception) -> unit)({
+_fr_append_template_bodies :: (fn(tok : &Token, out : &mut ArrayList(_FrTok)) -> Result(unit, AnyError))({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   scan := _template_scan(tok);
   (bi : usize) = usize(0);
   while(bi < scan.bodies.len(), bi = (bi + usize(1)), {
     from := scan.bodies(bi).byte;
     to := interpolation_body_end(&tok.*.*.input.*, from);
     body := tokenize_span(Rc.clone(tok.*.*.input), Rc.clone(tok.*.*.module_path), from, to, scan.bodies(bi).row, scan.bodies(bi).col, scan.bodies(bi).ch, exn);
-    _fr_append_code_tokens(&body, to, out, exn);
+    try(_fr_append_code_tokens(&body, to, out));
   });
+  .Ok(())
 });
 /// The code tokens of `src` with their brackets matched; `.None` when the
 /// file does not lex or its brackets do not pair.
@@ -83,7 +86,7 @@ _fr_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_FrTok)))({
   lex_exn := Exception(throw : (_e -> unwind(Option(ArrayList(_FrTok)).None)));
   all := tokenize(src, path, lex_exn);
   out := ArrayList(_FrTok).new();
-  _fr_append_code_tokens(&all, src.len(), &mut out, lex_exn);
+  match(_fr_append_code_tokens(&all, src.len(), &mut out), .Ok(v) => v, .Err(_e) => lex_exn.throw(_e));
   stack := ArrayList(usize).new();
   (j : usize) = usize(0);
   while(j < out.len(), j = (j + usize(1)), {
@@ -243,17 +246,17 @@ _fr_apply :: (fn(src : &String, edits : &mut ArrayList(_FrEdit), applied : &mut 
 /// `yo fix --future-io-row`: rewrite the sites in `files`. Returns the files
 /// it rewrote (the caller formats them), or throws after printing what it
 /// could not do.
-run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io, exn : Exception) -> ArrayList(String))({
+run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Result(ArrayList(String), AnyError))({
   prefer_entry_std_root(files);
   std_path := resolve_std_path();
   future_io_row_recording_start();
-  if(!mm_preload_prelude(&std_path, false, io, exn), {
-    exn.throw(dyn(Box.new(`fix: could not load the prelude from ${std_path}`)));
+  if(!try(mm_preload_prelude(&std_path, false, io)), {
+    return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
   (n_failed : usize) = usize(0);
   (li : usize) = usize(0);
   while(li < files.len(), li = (li + usize(1)), {
-    outcome := mm_load_file(&files(li), &std_path, false, io, exn);
+    outcome := try(mm_load_file(&files(li), &std_path, false, io));
     if(!outcome.ok, {
       n_failed = (n_failed + usize(1));
       println(`fix: future-io-row: ${files(li)} does not evaluate; run \`yo check ${files(li)}\` first`);
@@ -261,7 +264,7 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
     });
   });
   if(n_failed > usize(0), {
-    exn.throw(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`)));
+    return(.Err(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`))));
   });
   // The sites, by file; a site outside `files` (std's, a dependency's) stays.
   by_file := HashMap(String, ArrayList(FutureIoRowSite)).new();
@@ -316,8 +319,8 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
     abs := _fr_canon(&files(wi), &std_path);
     file_sites := match(by_file.get_cloned(&abs), .Some(l) => l, .None => ArrayList(FutureIoRowSite).new());
     if(file_sites.len() > usize(0), {
-      src := String.from_bytes(match(io.await(read(Path.new(abs.clone()), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
-      toks := match(_fr_lex(&src, &abs), .Some(t) => t, .None => exn.throw(dyn(Box.new(`fix: ${abs} does not lex`))));
+      src := String.from_bytes(try(io.await(read(Path.new(abs.clone()), io))));
+      toks := match(_fr_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs} does not lex`)))));
       index := HashMap(usize, usize).new();
       (ti : usize) = usize(0);
       while(ti < toks.len(), ti = (ti + usize(1)), {
@@ -338,7 +341,7 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
         n_edits = (n_edits + applied);
         rewritten.push(abs.clone());
         if(!dry_run, {
-          match(io.await(write_string(Path.new(abs.clone()), &out, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+          try(io.await(write_string(Path.new(abs.clone()), &out, io)));
         });
       });
     });
@@ -350,8 +353,8 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
   verb := if(dry_run, String.from("would make"), String.from("made"));
   println(`fix: future-io-row: ${verb} ${n_edits.to_string()} edit(s) in ${rewritten.len().to_string()} file(s)`);
   if(reports.len() > usize(0), {
-    exn.throw(dyn(Box.new(`fix: future-io-row: ${reports.len().to_string()} site(s) need a hand edit; see above`)));
+    return(.Err(dyn(Box.new(`fix: future-io-row: ${reports.len().to_string()} site(s) need a hand edit; see above`))));
   });
-  rewritten
+  .Ok(rewritten)
 });
 export(run_fix_future_io_row);
