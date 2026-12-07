@@ -76,7 +76,7 @@ export(main);
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
   is a one-element array (`[x]` is a slice).
 - Control flow is calls: `cond(...)`, `match(...)`, `while(c, body)`,
-  `return(v)`, `return()`, `unwind(v)`; `break`/`continue` are bare; `if(c, a)`
+  `return(v)`, `return()`; `break`/`continue` are bare; `if(c, a)`
   and `if(c, a, b)` are sugar for `cond`. Sibling arms have one type (a block
   ending in `;` is `unit`). `return(...)` is the last expression of its block,
   and a `-> unit` function writes `return()` (`unit` alone is the type).
@@ -443,30 +443,37 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-## Effects, async, threads
+## Capabilities, async, threads
 
-- An effect is a `ctl(...) -> R` value passed as an ordinary parameter. In its
-  handler, `return(v)` RESUMES the caller with `v`; `unwind(v)` DISCARDS the
-  continuation and returns `v` from the function that installed the handler.
+- A function uses only what it is handed: I/O as `io : Io`, allocation as an
+  allocator argument, failure as a `Result` result (`yo effects` lists them).
+  It leaves only through its own `return` (`try` is one), so a handler is a
+  trait value passed as a parameter, and it cannot end its caller; an
+  operation that can fail returns a `Result`. `ctl`/`unwind` do not exist.
 
 ```yo
 { assert } :: import("std/assert");
 
-Fail :: (ctl(code : i32) -> i32);
-
-checked_div :: (fn(a : i32, b : i32, fail : Fail) -> i32)(
-  cond((b == i32(0)) => fail(i32(1)), true => (a / b))
+Emit :: trait(
+  emit : (fn(self : &mut Self, v : i32) -> unit)
 );
+Sum :: struct(total : i32);
+impl(Sum, Emit(emit : (fn(self : &mut Self, v : i32) -> unit)({
+  self.total = (self.total + v);
+})));
 
-or_minus_one :: (fn(b : i32) -> i32)({
-  (fail : Fail) = (code -> unwind(i32(-1))); // or_minus_one returns -1
-  checked_div(i32(6), b, fail) + i32(100)
+evens :: (fn(generic(H : Type), n : i32, out : &mut H, where(H <: Emit)) -> unit)({
+  mut(i) := i32(0);
+  while(i < n, {
+    out.emit(i);
+    i = (i + i32(2));
+  });
 });
 
 main :: (fn() -> unit)({
-  (zero : Fail) = (code -> return(i32(0))); // the call fail(...) yields 0
-  assert(checked_div(i32(6), i32(0), zero) == i32(0), "resumed");
-  assert(or_minus_one(i32(0)) == i32(-1), "unwound");
+  mut(s) := Sum(total : i32(0));
+  evens(i32(10), &mut s);
+  assert(s.total == i32(20), "0 + 2 + 4 + 6 + 8");
 });
 export(main);
 ```

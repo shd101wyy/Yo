@@ -628,12 +628,8 @@ which never run.
 A run-time `ensures` is checked on every exit: on the body's value and on
 each `return(...)` that leaves the function (a `return` inside a nested
 function or closure literal leaves that literal and is not one of them).
-A function with an `ensures` may not install a handler whose `unwind(...)`
-leaves it, error `E0932`: the unwound value would reach the caller
-unchecked, by the assert and by the verifier alike. Install the handler in a
-helper function without an `ensures` and call the helper; the `ensures` is
-then checked on the value the helper returns. A `return(...)` that
-`try(...)` puts in the body counts as written there.
+A `return(...)` that `try(...)` puts in the body counts as written there.
+These are all of a function's exits ([One kind of exit](#one-kind-of-exit)).
 
 The verifier proves the `ensures` at the same exits: at the body's value
 (obligation `ensures#N`) and at each `return(v)` with `v` as the result
@@ -649,6 +645,58 @@ out only when every exit's obligation for it proved.
 pragma is the source of truth when present. Mode effects apply only to
 the files being verified — imported files (the standard library, `std/`)
 keep their runtime behavior untouched.
+
+## One kind of exit
+
+A function leaves only through its own `return`, and `try(...)` is one: its
+failure arm is a `return` written in the function's body. There is no other
+way out, so a caller receives exactly the value the function returned, and
+the `ensures` checked (or proved) at each exit covers every value any caller
+can receive. A caller's proof may rely on it.
+
+That is why a failure is a `Result` value. The `ensures` describes the `Err`
+like any other result, so a contract can say what a failure means, and a
+wrong recovery is refuted with a counter-example instead of leaving the
+proof:
+
+```yo
+pragma(Pragma.Verify);
+
+Odd :: enum(Odd);
+derive(Odd, Copy, Clone);
+
+half :: (
+  fn(
+    x : i32,
+    requires(x >= i32(0)),
+    ensures(match(result, .Ok(q) => (q == (x / i32(2))), .Err(_) => ((x % i32(2)) != i32(0))))
+  ) -> (result : Result(i32, Odd))
+)(
+  cond(
+    ((x % i32(2)) != i32(0)) => .Err(.Odd),
+    true => .Ok(x / i32(2))
+  )
+);
+
+// The first failure is passed on by `try`, a `return` in this body,
+// so it owes this `ensures` too.
+quarter :: (
+  fn(
+    x : i32,
+    requires(x >= i32(0)),
+    ensures(match(result, .Ok(q) => (q <= x), .Err(_) => ((x % i32(4)) != i32(0))))
+  ) -> (result : Result(i32, Odd))
+)({
+  a := try(half(x));
+  half(a)
+});
+```
+
+It is also why a handler passed as a parameter cannot end its caller: a
+handler is a value whose operations are called and return
+([CAPABILITIES.md](./CAPABILITIES.md#handlers)). An operation that cannot
+answer returns a `Result`, and the function passes it on with `try`, through
+its own `return`. A `panic` ends the process and hands no value to anyone.
 
 ## Laws: claims stated outside the code
 

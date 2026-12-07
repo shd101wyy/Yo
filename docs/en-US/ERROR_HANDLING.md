@@ -161,4 +161,20 @@ Every error enum the standard library returns has its `From` impl into
 `error_chain` (`std/error`) walk an error's `source()` chain, and `Context`
 wraps an error with a message.
 
+## One kind of exit
+
+A function leaves only through its own `return`, and `try(...)` is one: its
+failure arm returns from the function it is written in. Nothing else hands a
+value to the caller, so the function's result type, and its `ensures` when it
+has one, cover every value a caller receives
+([FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#one-kind-of-exit)).
+
+That is why a failure is a `Result` value and not a jump to some other
+frame: the caller sees it in the type, decides what to do with it, and a
+contract describes it like any other result. It is also why a handler passed
+as a parameter ([CAPABILITIES.md](./CAPABILITIES.md#handlers)) cannot end its
+caller: its operation returns, and an operation that can fail returns a
+`Result` the caller passes on with `try`. A panic is not an exit to a caller:
+it ends the process.
+
 For more examples, see `tests/error.test.yo` and `tests/try.test.yo`.

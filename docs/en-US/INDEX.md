@@ -72,9 +72,9 @@ any page named here; `yo context --docs` lists them.
   cycles.
 - [EXPLICIT_ALLOCATORS](./EXPLICIT_ALLOCATORS.md): choosing where an object's
   bytes live with an `alloc :` argument.
-- [ALGEBRAIC_EFFECTS](./ALGEBRAIC_EFFECTS.md): handlers (`ctl`), `return`
-  (answer the call) and `unwind` (end the function that built the handler),
-  `Exception` and `ResumableException`.
+- [CAPABILITIES](./CAPABILITIES.md): the signature is the capability list
+  (`io : Io`, an allocator, a `Result`), `yo effects`, and handlers as trait
+  values passed as parameters.
 - [ASYNC_AWAIT](./ASYNC_AWAIT.md): `io.async`/`io.await` on a single-threaded
   event loop.
 - [STD_SYS_MODULE](./STD_SYS_MODULE.md): the platform async-I/O backends behind

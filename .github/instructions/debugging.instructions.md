@@ -26,7 +26,7 @@ Function and closure bodies are trial-evaluated at DEFINITION time; a failing tr
 
 | line | emitted by | covers |
 | --- | --- | --- |
-| `[trial] <pos>` / `[swallow] <err>` | `evaluator/calls/function-type.yo` | named `fn`/`ctl` bodies |
+| `[trial] <pos>` / `[swallow] <err>` | `evaluator/calls/function-type.yo` | named `fn` bodies |
 | `[anon-trial] <pos>` / `[anon-swallow] <err>` | `evaluator/values/anonymous-function.yo` | `=>` and `->` bodies, including every `io.async` closure |
 | `[mat-default-swallow] <err>` | `evaluator/values/impl.yo` | per-impl materialization of a trait `?=` default |
 | `[reeval-swallow] <err>` | `evaluator/calls/helper.yo` | a closure body re-evaluated at a specialization |
@@ -156,6 +156,6 @@ Emitted C names are position hashes (`yo_id_<hash><occurrence>`). With `YO_DEBUG
 ## Design docs for context
 
 - Drop glue and the cell runtime: `c-codegen.instructions.md` ("Drop glue and the cell runtime")
-- Async/await: `docs/en-US/ASYNC_AWAIT.md`; parallelism: `docs/en-US/PARALLELISM.md`; handlers (`ctl`, `unwind`): `docs/en-US/ALGEBRAIC_EFFECTS.md`
+- Async/await: `docs/en-US/ASYNC_AWAIT.md`; parallelism: `docs/en-US/PARALLELISM.md`; capabilities and handlers: `docs/en-US/CAPABILITIES.md`
 - Low-level sys module: `docs/en-US/STD_SYS_MODULE.md`
 - Reference cycles (they leak; `Weak` breaks them): `docs/en-US/MEMORY_SAFETY.md`, `docs/en-US/WEAK.md`

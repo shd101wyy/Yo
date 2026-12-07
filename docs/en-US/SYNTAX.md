@@ -35,12 +35,10 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`main` may take an `io : Io` effect parameter (`main :: (fn(io : Io) -> unit)`);
+`main` may take an `io : Io` parameter (`main :: (fn(io : Io) -> unit)`);
 the result type must be `unit`, and `Io` is the ONLY parameter the runtime
-provides — the C wrapper zero-initializes parameters, so any other effect
-record would carry NULL handler pointers and crash on first use. Bind other
-handlers inside `main` instead (for example:
-`exn := Exception(throw : ((err) -> { unwind(()); }));`).
+provides. Build any other capability (an allocator, a handler value) inside
+`main` and pass it on.
 
 ## Calls, operators and blocks
 

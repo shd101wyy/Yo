@@ -4949,9 +4949,7 @@ _flush_deferred_sibling_rules_here :: (fn(expr : &AstExpr, ctx : &EvalContext) -
 /// calling task, so the call is written directly in an `io.async` body (D4,
 /// judged by the body's source position, `is_io_async_body_site`, so a
 /// nested closure or a helper function is not one), and only in a body AFA-3
-/// could embed: its row is exactly `Io` and it catches no unwind (D5; an
-/// unwound frame is not walked, so its handle would be dropped without
-/// waiting for the child). The handle's type then gets its reserved borrow
+/// could embed: its row is exactly `Io` (D5). The handle's type then gets its reserved borrow
 /// entry (`note_scoped_handle_type`), which makes it second-class.
 _note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   tok := ast_expr_token(expr);
@@ -10087,11 +10085,9 @@ _evaluate_funcval_runtime_call :: (
   // always specialize; additionally a NON-generic soft-generic function (one with a
   // SomeType param, e.g. a closure param `cb : Impl(Fn(...))`) also
   // specializes so its concrete arg types lower into the specialized C
-  // function (e.g. Thread.spawn's `cb` → its capture struct). Control
-  // (ctl/effect-handler) functions are excluded — the effect system handles
-  // them.
+  // function (e.g. Thread.spawn's `cb` → its capture struct).
   // Soft-generic spec trigger: the bare
-  // generic-and-not-control guard is not enough —
+  // generic guard is not enough —
   // closure-param narrowing left SomeT-param functions WITHOUT
   // closure params on the rtcall path — the parametric-trait `!=` default
   // (`lhs : Self, rhs : str`) called heterogeneously (`a != "abcd"`) then
@@ -17476,9 +17472,8 @@ Fix: wrap the call:
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_m);
           // Attach the call-result temp (attached for
           // EVERY runtime call, methods included). Without it a method call's
-          // result has no variable_name, so codegen's effect-unwind check has
-          // no statement position to wrap — `p.get_program(...)` emitted with
-          // NO escape check and a swallowed throw crashed the stage-2 binary
+          // result has no variable_name, so codegen has no statement position
+          // for its deferred drops
           // (issues/retired/yo-self-stage2-unwind-check-coverage.md).
           attach_temp_variable_to_expr(expr, true, ctx);
           return(.Ok(Rc.clone(expr.*)));

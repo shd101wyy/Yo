@@ -214,7 +214,7 @@ pragma(Pragma.AllowUnsafe);
 // throw_rhs_contains_control_flow_expression_error
 // ---------------------------------------------------------------------------
 /// Throw a descriptive error when the RHS of an assignment unconditionally
-/// transfers control flow (return / unwind / break / continue).
+/// transfers control flow (return / break / continue).
 /// The runtime type a comptime right-hand side takes in a slot of type
 /// `slot_ty`: the slot's own type when it coerces a comptime numeric
 /// (values/integer.yo `comptime_numeric_slot_type`, which range-checks an
@@ -2965,11 +2965,6 @@ evaluate_assignment :: (
     });
     register_thread_local(&tl_tok.*.module_path.*, variable_name.clone());
   });
-  // §4 escape boundary 2 for the typed form `(g : T) = init` at module level
-  // (the `:=` form is checked in initialization-assignment.yo): a module-level
-  // binding outlives every call frame, so it cannot hold a `ctl` handler —
-  // one invoked later would unwind into a frame that no longer exists
-  // (issues/fixed/module-level-control-bound-binding-not-rejected.md).
   if(is_typed_binding_lhs && is_mut_binding(&lr_tok, &lr_tok.*.value.*), {
     mut_tok := ast_expr_token(&lhs_resolved);
     match(
@@ -3621,8 +3616,8 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // A store into a moved variable revives it, and `consumed_at_token` is
   // reset below (the next move overwrites it), so nothing would remember
   // that the variable owned nothing between the move and this store. A
-  // cleanup point there (an early `return`, `break`, `continue`, `unwind`
-  // or effect escape) must not release it again: record the window as a
+  // cleanup point there (an early `return`, `break` or `continue`)
+  // must not release it again: record the window as a
   // move undone at the end of this statement, which every cleanup decider
   // reads through `variable_moved_at_cleanup_point`
   // (issues/fixed/2026-10-23-an-exit-between-a-move-and-a-reassignment-drops-the-moved-value.md).

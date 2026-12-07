@@ -1,0 +1,121 @@
+# 能力
+
+Yo 函数只能使用交给它的东西。I/O、内存分配和失败都写在它的签名里：
+
+| 能力         | 函数如何得到它                     | 参数或结果示例              |
+| ------------ | ---------------------------------- | --------------------------- |
+| I/O、异步    | 一个 `Io` 参数                     | `io : Io`                   |
+| 内存分配     | 一个 `Allocator` 实参              | `alloc : Allocator`         |
+| 失败         | 一个 `Result` 结果                 | `-> Result(i32, String)`    |
+| 其他能力     | 一个实现某 trait 的值，作为参数传入 | `out : &mut H`，`where(H <: Emit)` |
+
+所以**签名就是能力清单**。类型检查器保证两个方向都成立：函数体拿不到没有交给
+它的 `Io`，调用者也不能省略参数。没有 `Io` 参数的函数不做 I/O；不返回 `Result`
+的函数不会以一个调用者必须处理的值失败。
+
+## 只有一种退出
+
+函数只通过它自己的 `return` 离开，`try(...)` 也是一种 `return`。所以调用者收到
+的总是该函数返回的值，函数的类型和它的 `ensures` 描述了每一个结果。因此失败是
+一个值，即 `Result` 的 `Err`（[ERROR_HANDLING.md](./ERROR_HANDLING.md#只有一种退出)），
+而作为参数传入的处理器不能结束调用它的函数。
+
+## 报告能力：`yo effects`
+
+`yo effects <file-or-dir>` 从每个导出的顶层 `fn` 的函数类型中读出这份清单，不读
+函数体，因此代理或沙箱可以回答"这段代码会不会做 I/O、分配内存或失败"：
+
+```text
+lib.yo
+  add: (none)
+  parse: -> Result(i32, String) [fallible]
+  tick: io : Io [io]
+  fill: alloc : Allocator [alloc]
+  later: io : Io [io]
+```
+
+- prelude 的 `Io` 类型的参数，或带有 `Io` 字段的结构体或枚举类型的参数，种类为
+  `io`。
+- prelude 的 `Allocator` 类型（或持有它的结构体）的参数，种类为 `alloc`。
+- `Result` 结果，或其 future，种类为 `fallible`。
+
+`--json` 每个模块输出一个对象：
+`{"file", "functions": [{"name", "effects": [{"param", "type", "via", "kinds"}]}]}`，
+参数的 `"via"` 为 `"param"`，可失败的结果的 `"via"` 为 `"result"`（`"param"` 为
+`"result"`）。
+
+## 处理器
+
+当函数需要一种 Yo 没有对应类型的能力（报告进度、收集输出、询问一个值）时，这种
+能力是一个 trait，处理器是实现它的类型的值。函数像接收其他参数一样把处理器作为
+参数接收：
+
+```yo
+{ println } :: import("std/fmt");
+
+// 接口是一个 trait，操作是一个方法。
+Emit :: trait(
+  emit : (fn(self : &mut Self, v : i32) -> unit)
+);
+
+// 处理器是实现该接口的类型的值。
+Sum :: struct(total : i64);
+impl(
+  Sum,
+  Emit(
+    emit : (fn(self : &mut Self, v : i32) -> unit)({
+      self.total = (self.total + i64(v));
+    })
+  )
+);
+
+// 函数把处理器作为参数接收：静态分派。
+evens :: (fn(generic(H : Type), n : i32, out : &mut H, where(H <: Emit)) -> unit)({
+  mut(i) := i32(0);
+  while(i < n, {
+    out.emit(i);
+    i = (i + i32(2));
+  });
+});
+
+// 同样的函数，通过擦除类型的处理器。
+evens_dyn :: (fn(n : i32, out : &mut Dyn(Emit)) -> unit)({
+  mut(i) := i32(0);
+  while(i < n, {
+    out.emit(i);
+    i = (i + i32(2));
+  });
+});
+
+main :: (fn() -> unit)({
+  mut(s) := Sum(total : i64(0));
+  evens(i32(10), &mut s);
+  println(`sum ${s.total}`);
+  mut(t) := Sum(total : i64(0));
+  evens_dyn(i32(10), dyn(&mut t));
+  println(`sum ${t.total}`);
+});
+export(main);
+```
+
+- `evens` 能发出值，别的什么也做不了；它的签名就是这么写的。
+- 接收处理器有三种方式：
+  - `out : &mut H` 配 `where(H <: Emit)`：每种处理器类型一份函数副本，调用可内联。
+  - `out : &mut Impl(Emit)`：同上，但不必命名 `H`。
+  - `out : &mut Dyn(Emit)`：函数只有一份，每次操作一次间接调用。
+- 接收者的种类是接口的一部分。`self : &mut Self` 是改变处理器状态的操作，调用
+  期间处理器被独占借出；`self : &Self` 是多个持有者可以同时调用的操作。
+- 操作通过返回来作答。无法作答的处理器让操作返回一个 `Result`，函数用 `try`
+  把失败传下去：操作永远不会结束调用它的函数。
+
+处理器不持有状态时，函数值的记录是更轻的写法：
+`Callbacks :: struct(report : (fn(code : i32) -> unit))`，调用写作
+`cb.report(i32(3))`。用 `->` 写的函数值不能捕获调用者的运行时局部变量（需要
+捕获时用闭包 `=>` 和 `Impl(Fn(...))` 参数）。
+
+## 另见
+
+- [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)：`Io`、future 与任务。
+- [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)：分配器实参。
+- [ERROR_HANDLING.md](./ERROR_HANDLING.md)：`Result`、`try` 与 `AnyError`。
+- [TRAITS.md](./TRAITS.md)：trait、`Impl` 与 `Dyn`。

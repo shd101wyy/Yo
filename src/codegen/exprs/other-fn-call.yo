@@ -1882,8 +1882,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     dmethod_args := match(Rc.clone(func_expr), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
     dm_runtime := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
     // `recv_is_dyn` = is the prepended runtime-arg[0] itself a Dyn? Used ONLY by
-    // the concrete-dispatch branch below to exclude a `ctl`-FIELD effect call like
-    // `exn.throw(dyn(err))`, whose receiver `exn` is NOT prepended so the dyn
+    // the concrete-dispatch branch below to exclude a function-typed FIELD call like
+    // `cb.report(dyn(err))`, whose receiver `cb` is NOT prepended so the dyn
     // ARGUMENT sits at runtime-arg[0]. NOT used to gate the dyn dispatch (a
     // `self : *(Self)` dyn method wraps its prepended receiver in `&(..)`, making
     // runtime-arg[0] a `*(Dyn)` pointer rather than a Dyn — see below).
@@ -1891,9 +1891,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // The DOT-RECEIVER (`obj` in `obj.method`) must itself be a Dyn for this to be
     // a real Dyn method-dispatch — key the check off the DOT-RECEIVER,
     // NOT the prepended runtime arg. Two reasons the dot-receiver is the correct signal:
-    //   1. A `ctl`-FIELD effect call like `exn.throw(dyn(err))` (Exception.throw is
-    //      a `ctl(...)` struct field) does NOT prepend the receiver, so the dyn arg
-    //      sits at runtime-arg[0]; gating on the dot-receiver `exn` (a struct, not a
+    //   1. A function-typed FIELD call like `cb.report(dyn(err))` (`report` is
+    //      an `fn(...)` struct field) does NOT prepend the receiver, so the dyn arg
+    //      sits at runtime-arg[0]; gating on the dot-receiver `cb` (a struct, not a
     //      Dyn) correctly excludes it.
     //   2. For a `self : *(Self)` trait method the receiver IS prepended but gets
     //      WRAPPED in `&(recv)` (needs_pointer_conversion), so runtime-arg[0] is a
@@ -2085,8 +2085,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // args...)`. The recorded runtime args lead with the receiver (pre-wrapped
     // `&(..)` by the evaluator when self is by-pointer). Falls through if
     // unresolved/uncollected.
-    // `recv_is_dyn` without a Dyn DOT-receiver is the `ctl`-field shape
-    // (`exn.throw(dyn(err))`, receiver not prepended) and stays excluded; a Dyn
+    // `recv_is_dyn` without a Dyn DOT-receiver is the function-field shape
+    // (`cb.report(dyn(err))`, receiver not prepended) and stays excluded; a Dyn
     // dot-receiver reaching here named no vtable slot, so its method is a
     // blanket inherent one and dispatches concretely.
     if(method_atom_ok && !(recv_is_dyn && !dot_recv_is_dyn), {
@@ -2972,7 +2972,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   (mut(result_type) : TypeValue) = fn_result_pointee(&function_type);
   // A SHARED field-fn type's declared result can be an unresolved per-call
-  // generic SomeT (Exception.throw's ResumeType) — the CALL's ExprInfo carries
+  // generic SomeT (a `fn(generic(T), ...) -> T` field's `T`) — the CALL's ExprInfo carries
   // the per-call resolution (try_to_call rebuilds the result SomeT with
   // resolved_concrete from expected/enclosing-return). Prefer it: reading the
   // DECLARED result emitted `void*` fn-ptr casts/temps merge-assigned to
@@ -3225,8 +3225,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         // (issues/fixed/runtime-callbacks-are-called-through-an-incompatible-function-pointer-type.md).
         // So the cast and the argument casts are spelled by the prototype
         // generator itself (the abstract declarator `(*)`), exactly as the C
-        // parameter was declared — `get_storage_type_string` erases a `ctl`
-        // parameter to `void*`, the prototype does not.
+        // parameter was declared — `get_storage_type_string` may erase a
+        // function-typed parameter to `void*`, the prototype does not.
         (sig_fn : Option(TypeValue)) = match(
           _callee_param_fn_type(&func_expr, context),
           .Some(t) => match(&t, Rc(.Func({ param_types : sig_pt })) => if(sig_pt.len() == param_types.len(), Option(TypeValue).Some(Rc.clone(t)), Option(TypeValue).None), _ => Option(TypeValue).None),

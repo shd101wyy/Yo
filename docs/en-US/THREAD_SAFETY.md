@@ -270,7 +270,7 @@ The closure receives `v : &mut T` — a **second-class reference** that:
 
 This is structurally guaranteed by the compiler, so the lock window cannot escape the closure scope. There is no user-visible guard type or lifetime to manage.
 
-Unlock is automatic — a private unlocker object releases the lock on both normal return and `unwind(...)`, guaranteeing structured unlock pairing.
+Unlock is automatic — a private unlocker object releases the lock when the closure returns, guaranteeing structured unlock pairing.
 
 **Re-entrant locking panics.** Calling `with_lock` from inside another `with_lock` on the same mutex, on the same thread, panics with `Mutex: locked again by the thread that already holds it` on every platform (rule D5), where Rust's `std::sync::Mutex` may deadlock or panic. Yo does not provide a reentrant mutex.
 

@@ -158,7 +158,7 @@ _wrapper_carrier_args_concrete :: (fn(rtts : &ArrayList(TypeValue)) -> bool)({
         // TOP-LEVEL SomeT check only (after the resolution chain): the gate's
         // purpose is to reject a RAW forall carrier arg (`Future(T, E)`
         // unresolved), not a concrete effect bundle that merely CONTAINS
-        // nested SomeTs (an effect struct's ctl members carry ResumeType
+        // nested SomeTs (a bundle struct's generic function fields carry
         // SomeTs by construction — a deep SomeT-freeness test rejected
         // every annotated `Impl(Future(_, Ctx))` binding, the async_await
         // arm-65 family).
@@ -584,8 +584,8 @@ _compat_impl :: (
   // `where(S <: Iterator(Item := A), A <: Add(A))` refused an `i32` iterator
   // (issues/fixed/self-referential-bound-rejects-every-candidate.md).
   // --- Concrete (actual) vs SomeType (expected) ------------------------------
-  // An UNCONSTRAINED SomeType (bare generic param, e.g. a ctl
-  // handler's free `ResumeType`) accepts ANY concrete type — non-exact only
+  // An UNCONSTRAINED SomeType (bare generic param, e.g. the free `T` of a
+  // `fn(generic(T), ...) -> T` value) accepts ANY concrete type — non-exact only
   // (exact/cache comparisons keep them distinct). A CONSTRAINED SomeType
   // accepts a concrete type that implements ALL
   // its required traits (`type_implements_trait_bool`, routed through the hook
@@ -593,7 +593,7 @@ _compat_impl :: (
   // tag-mismatch guard below: a match/cond arm evaluated under a
   // constrained-SomeT expected type (the prelude `(!)` operator module's
   // `_Self : (LogicalNot)` param during overload trials) threw "Incompatible
-  // type with expected type", and a throw-arm's free `ResumeType` refused to
+  // type with expected type", and an arm typed by a free generic result refused to
   // unify with a concrete sibling arm — both def-time body-eval halts (stage-2
   // "Failed to transpile" holes).
   if(!require_exact && is_some_type(expected) && !is_some_type(actual), {
@@ -610,9 +610,9 @@ _compat_impl :: (
     // The comparison result is returned directly: a failed
     // resolution-comparison must not fall through to the trait test, which is
     // the hole. Scoped to `is_bound_closure_identity`: a per-call resolution
-    // (`_with_resolved_concrete`) still names an OPEN bound — a ctl handler's
-    // `ResumeType` carries its trial's resolution, and the hop hardened the
-    // handler's `unit` arm join in src/lexer.yo into E0601. An UNRESOLVED
+    // (`_with_resolved_concrete`) still names an OPEN bound — a generic
+    // function value's free result carries its trial's resolution, and the
+    // hop hardened a `unit` arm join against it into E0601. An UNRESOLVED
     // bound keeps today's trait test below.
     if(is_bound_closure_identity(expected), {
       match(

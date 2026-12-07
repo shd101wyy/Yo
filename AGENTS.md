@@ -28,7 +28,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `open(...)`                                                                                              | `{ ... } :: import("m")`, `{ a, b } :: SomeModule`, `{ x, y } := s` (`plans/reference/REMOVE_OPEN_BUILTIN.md`) |
 | `imm(x) : T`, `mut(x) : T`, `inout(x) : T`, `imm(self)`, `-> imm(T)`, `for(xs, inout(x) => …)`           | `x : &T`, `x : &mut T`, `self : &Self`, `-> &T`, `for(&mut xs, x => …)` (decision 42; a mode word is now E0009) |
 | a bare `{ a, b }` / `{ k : v }` VALUE; a value `{}`                                                      | the record `.{ a, b }` / `.{ k : v }`; `.{}` (`{}` is the unit block). Binders are unchanged (`plans/reference/BRACE_BLOCKS.md`) |
-| `escape`                                                                                                 | `unwind`                                                                                                |
+| `escape`, `unwind`, `ctl(...) -> R`, `Exception`, `ResumableException`, `IoExn`, `exn : Exception`, `docs/en-US/ALGEBRAIC_EFFECTS.md` | gone (ERRORS_AS_VALUES E-5): a failure is a `Result` passed on with `try`; a handler is a trait value passed as a parameter; `docs/en-US/CAPABILITIES.md` |
 | the operator traits `Mod`, `Negate`, `BitLeftShift`, `BitRightShift` and their `Comptime*` twins           | `Rem`, `Neg`, `Shl`, `Shr` (`ComptimeRem`, …); members unchanged (`plans/backlog/STD_RUST_ALIGNMENT.md` §9) |
 | `plans/backlog/NON_ESCAPABLE_TYPES.md`, `FUTURE_ORIGINS.md`                                              | `plans/backlog/REFERENCES_AND_ORIGINS.md` (decision 43; "non-escapable" is O10's `Escapable` bound)     |
 | `BK_SUBTYPE_OF`, `src/evaluator/exprs/subtype-of.yo`, `evaluate_subtype_of`                               | `BK_IMPLEMENTS`, `src/evaluator/exprs/implements.yo`, `evaluate_implements` (`<:` is the bound operator, read *implements*; VERDICTS-85) |
@@ -102,7 +102,7 @@ The linked doc is authoritative.
 - **No runtime dependent types**; runtime properties go through the verifier (`plans/reference/DEPENDENT_TYPES_POSITION.md`).
 - **`match` is real pattern matching** (`plans/reference/MATCH_PATTERN_MATCHING.md`): exhaustiveness is usefulness (integer constants and ranges are intervals); an arm covered only collectively by earlier arms is a warning, single-arm subsumption an error; every infix pattern is parenthesized (`(p && (g))`, `(x := p)`); a bare identifier binds unless it names a literal/enum `::` constant.
 - **No backward-compatibility scaffolding** (no external users): no deprecation windows, aliases or shims; the only gate is the seed (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
-- **Handlers (`ctl`/`unwind`; being deleted, `plans/backlog/ERRORS_AS_VALUES.md`)**: in a handler, `return(expr)` **resumes** the continuation; `unwind(expr)` **discards** it and exits the enclosing `fn` (an unwound async task enters `FutureState.Aborted`, state -2). C's `abort()` (process termination on panic) is unrelated. Why they go: that plan's "Why `ctl` and `unwind` are removed".
+- **One kind of exit** (`plans/backlog/ERRORS_AS_VALUES.md`, E-5): a function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives; a failure is a `Result`, and a handler is a trait value passed as a parameter that cannot end its caller (`docs/en-US/CAPABILITIES.md`). `ctl` and `unwind` are ordinary unbound names. An aborted async task (`JoinHandle.abort()`) enters `FutureState.Aborted`, state -2; C's `abort()` (process termination on panic) is unrelated.
 - **Async is single-threaded per thread** (like JavaScript's event loop or tokio's `current_thread`, not C#): one event-loop thread owns all I/O submissions and completions, and a started task never migrates. No mutexes or atomics on async runtime variables. The parallelism runtime (`src/codegen/parallelism/`) is a separate, multi-threaded concern.
 
 ---
@@ -118,8 +118,8 @@ yo build --std-path ./std          # → yo-out/<target>/bin/yo; --std-path is l
 yo compile src/main.yo --skip-c-compiler   # catches what check cannot: a hollow `io.async` body (E0905) fires in codegen
 nix develop . --command bash -c 'yo build --std-path ./std --cc clang'   # CI's C compiler; run the built binary inside the same wrapper
 
-yo test ./tests/algebraic-effects.test.yo --bail -v --parallel 1 &> output.txt   # one file; save verbose output
-yo test ./tests/algebraic-effects.test.yo --test-name-pattern "Test fn unwind" --parallel 1
+yo test ./tests/try.test.yo --bail -v --parallel 1 &> output.txt                   # one file; save verbose output
+yo test ./tests/try.test.yo --test-name-pattern "try in a closure" --parallel 1
 yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail          # language suite (both excludes required)
 yo test ./std --bail
 yo test ./tests/internal/parser.test.yo --parallel 1   # internal tests: ONE file at a time, never the whole directory

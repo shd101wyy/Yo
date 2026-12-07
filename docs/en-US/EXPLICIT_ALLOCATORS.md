@@ -237,8 +237,7 @@ export(main);
   FixedBufferAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
   ```
 
-  A container returned out of the function that owns the allocator, or a
-  block left in a caller's list when an `unwind` leaves that function, ends
+  A container returned out of the function that owns the allocator ends
   this way.
 - **An `Allocator` value that outlives its allocator panics.** The value names
   the allocator by a ticket, not by its address. After the drop, an

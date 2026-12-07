@@ -26,7 +26,8 @@ Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全
 - [显式分配器](./EXPLICIT_ALLOCATORS.md) —— 默认使用全局分配器，也可以在创建处传一个参数指定。
 - [形式化验证](./FORMAL_VERIFICATION.md) —— `requires`/`ensures` 契约与精化类型在编译期由 Z3 证明（`yo verify`），不成立时给出反例。
 - [编译期求值](./CTFE.md) —— 类型是一等值，带 `comptime` 参数的函数在编译器中运行。
-- [显式能力](./ALGEBRAIC_EFFECTS.md)与 [async/await](./ASYNC_AWAIT.md) —— I/O 与内存分配是使用它们的函数的参数，失败是一个 `Result` 值；async 是编译器基于 `Io` 做的变换，运行在单线程事件循环上。
+- [显式能力](./CAPABILITIES.md) —— I/O、内存分配和失败都写在每个签名里（`io : Io`、一个分配器实参、一个 `Result`），`yo effects` 会报告它们。
+- [async/await](./ASYNC_AWAIT.md) —— 编译器基于 `Io` 做的变换，运行在单线程事件循环上。
 - [并行](./PARALLELISM.md) —— 线程与自有工作线程的线程池，每个线程一个事件循环，与 async 相互独立。
 - [C 互操作](./FFI.md) —— `c_include(...)` 与 `extern(...)` 绑定 C 头文件和符号。
 - [每件事只有一种写法](./GRAMMAR.md) —— 没有运算符优先级，没有函数重载。

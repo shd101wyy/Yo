@@ -114,29 +114,6 @@ flow_violation_error :: (fn() -> Option(YoError))(g_flow_violation_box.with(_c_f
 /// false again deterministically (the eval's catch returns control
 /// to the caller, which clears it), so no non-expect-error path is affected.
 (g_propagate_def_time_errors_box : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
-/// Derive-scope depth: the derived-impl evaluation (builtins/derive.yo's
-/// `_derive_eval_guarded`) is running. The ctl-return rule (a function's
-/// declared result may not be control-bound) exempts functions evaluated
-/// inside this scope: a derived `clone` of an effect record — a record whose
-/// fields include `ctl(...) -> ret` handler slots — copies each field of the
-/// `&Self` receiver it was handed; it creates no handler and extends no
-/// handler's lifetime past a frame (the record already sits wherever its
-/// owner put it). Hand-written functions keep the full rule. The counter is
-/// a depth (derives nest); the guarded eval's exception handler pops too, so
-/// an unwind leaves it balanced.
-(g_in_derive_impl_box : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
-push_in_derive_impl :: (fn() -> unit)(
-  g_in_derive_impl_box.with_mut(xs => xs.push(usize(1)))
-);
-pop_in_derive_impl :: (fn() -> unit)(
-  g_in_derive_impl_box.with_mut(xs => {
-    _ := xs.pop();
-  })
-);
-/// True iff a derive-synthesized impl is being evaluated.
-in_derive_impl :: (fn() -> bool)(
-  g_in_derive_impl_box.with(xs => (xs.len() > usize(0)))
-);
 /// Enter/leave "propagate all def-time body-eval errors" mode.
 set_propagate_def_time_errors :: (fn(on : bool) -> unit)({
   g_propagate_def_time_errors_box.with_mut(xs => xs.clear());
@@ -194,11 +171,11 @@ raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, 
 /// `raise_flow_violation`, which flags it anew.
 ///
 /// Re-flagging is what carries the error through an ENCLOSING trial. A
-/// definition can sit inside another definition's trial (an exception handler
+/// definition can sit inside another definition's trial (a function literal
 /// inside an `io.async` closure body): the re-raise then lands in that outer
 /// trial's swallow, and only the flag reaches the outer caller's own re-raise.
-/// Clearing without re-flagging lost it there, so an `unwind` type mismatch in
-/// a handler inside an `io.async` body passed `yo check`
+/// Clearing without re-flagging lost it there, so a type mismatch in such a
+/// literal passed `yo check`
 /// (issues/fixed/unwind-type-mismatch-in-an-io-async-body-handler-is-swallowed.md).
 reraise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
   clear_flow_violation();
@@ -1520,31 +1497,7 @@ require_valid_ref_argument_places :: (
   .Ok(())
 });
 
-/// Record a def-time swallowed throw for the cee observation channel.
-/// Lives HERE (a plain module fn) rather than inline in the wrapper's `->` handler.
-///
-/// CORRECTED 2026-08-12: the old note here claimed a BRANCH inside a capture-free
-/// handler miscompiles. That premise is stale and was actively misleading — it
-/// talks a reader out of designs that are in fact fine.
-/// `issues/fixed/yo-ts-codegen-branch-in-effect-handler-corruption.md` ("Root
-/// cause: FOUND + FIXED", 2026-08-07, shipped in `4c10894cb`) found the real
-/// defect: the unwind emitter raised `__yo_effect_escaped = 1` BEFORE evaluating
-/// the unwind ARGUMENT, so a may-unwind call inside that argument emitted the
-/// caller-side pre-clear and cancelled the in-progress unwind. Both compilers now
-/// evaluate the argument first, and every published seed (0.2.0+) carries the fix.
-///
-/// The nuance worth keeping: the branch WAS the trigger — it changed which calls
-/// the argument path makes, and the bisect table in that doc shows the same
-/// `unwind(make_err_expr())` shape green 6/6 before it and red after. So "branches
-/// are irrelevant" would also be wrong; it simply is not a codegen soundness limit.
-///
-/// The REAL constraints on these handlers are: they cannot capture outer runtime
-/// variables (a hard evaluator error — see
-/// issues/fixed/throw-handler-lambda-scope-restriction.md), which is why such a
-/// handler can never reach the enclosing `exn`; and `unwind(v)` memcpys into a
-/// fixed 64-byte `__yo_unwind_value` buffer, so `v` must stay small. Calling a
-/// module fn from the handler — what this function exists for — is fine.
-/// Keeping the body straight-line is now style, and it costs nothing.
+/// Record a def-time swallowed error for the cee observation channel.
 note_def_time_swallow :: (fn(err : &AnyError) -> unit)({
   if(propagate_def_time_errors(), {
     set_cee_observed_error();
@@ -1572,10 +1525,7 @@ export(
   clear_cee_observed_error,
   cee_observed_error,
   record_cee_error_message,
-  cee_observed_messages,
-  push_in_derive_impl,
-  pop_in_derive_impl,
-  in_derive_impl
+  cee_observed_messages
 );
 derive(_DeferredSiblingRule, Clone);
 
