@@ -463,7 +463,7 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
   ctx.is_evaluating_contract_predicate = prev_pred_flag;
   ctx.spec_context = prev_ghost;
   ctx.ghost_statement_call = prev_statement;
-  // A call whose callee did not reach the call arm (a builtin, a macro, an
+  // A call whose callee did not reach the call arm (a builtin, an
   // operator) is checked here.
   is_lemma_call := match(
     &evaluated,
@@ -2564,7 +2564,7 @@ _prepare_callsite_contracts :: (
     e,
     Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
-      // Macro calls: the semantics live in the expansion.
+      // A lowered call: the semantics live in the expansion.
       expanded := match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
         .Some(ei) => expr_info_macro_expansion(&ei),
@@ -3642,8 +3642,8 @@ _ReturnEnsures :: struct(
   bind_op : String
 );
 derive(_ReturnEnsures, Clone);
-/// A call in the body of a function with an `ensures`, recorded so that a
-/// macro expanded there is held to the same rules as the body
+/// A call in the body of a function with an `ensures`, recorded so that an
+/// expansion put there (`try`'s) is held to the same rules as the body
 /// (`check_contracted_macro_expansion`): `depth` is the call's
 /// function-literal depth in the body, and `returns` what a `return(...)` of
 /// the expansion checks (only at depth 0, only when the `ensures` is asserted
@@ -3655,8 +3655,8 @@ _ContractedSite :: struct(
 derive(_ContractedSite, Clone);
 /// The recorded calls. A call written in the body is keyed by its token,
 /// which a generic body's per-specialization fresh-id clone keeps; a call
-/// inside a macro expansion by its node id, because the expansion's tokens
-/// are the macro definition's, shared by every expansion of it.
+/// inside `try`'s expansion by its node id, because the expansion's nodes
+/// are synthesized at the call.
 (g_contracted_call_sites : RefCell(HashMap(String, _ContractedSite))) = RefCell(HashMap(String, _ContractedSite)).new(HashMap(String, _ContractedSite).new());
 _site_key :: (fn(e : &AstExpr, by_id : bool) -> String)(
   if(by_id, `id:${ast_expr_id(e).to_string()}`, {
@@ -3842,7 +3842,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
     true => match(
       e,
       Rc(.FnCall(cr_id, cr_f, Rc(cr_args), cr_infix, cr_tok)) => {
-        // A macro expanded here returns from this function too.
+        // A `try` here writes a `return` into this function.
         _record_contracted_site(e, by_id, usize(0), Option(_ReturnEnsures).Some(s.clone()));
         in_branch := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
         (changed : bool) = false;
@@ -3918,7 +3918,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
 /// counts too, an over-approximation: the walk is lexical and every miss is a
 /// skipped `ensures`. A `cond`/`match` arm is not a literal, and a
 /// `quote(...)` is data. Each call it passes at depth 0 or 1 is recorded
-/// (`_record_contracted_site`) for a macro expanded there.
+/// (`_record_contracted_site`) for a `try` expanded there.
 _unwind_leaving_body :: (fn(e : &AstExpr, depth : usize, by_id : bool) -> Option(AstExpr))(
   match(
     e,
@@ -3970,15 +3970,14 @@ _unwind_leaving_body :: (fn(e : &AstExpr, depth : usize, by_id : bool) -> Option
     }
   )
 );
-_throw_ensures_on_unwinding_installer :: (fn(at : &Token, through_macro : bool, exn : Exception) -> unit)({
-  what := if(through_macro, String.from("This function has an `ensures(...)`, and this macro's expansion installs a handler that unwinds out of it"), String.from("This function has an `ensures(...)` and installs a handler that unwinds out of it"));
+_throw_ensures_on_unwinding_installer :: (fn(at : &Token, exn : Exception) -> unit)({
   exn.throw(
     dyn(
       Box.new(
         with_code(
           format_error_message(
             at,
-            `${what}: \`unwind(...)\` makes its argument the function's result without checking the postcondition. Move the handler and the calls that use it into a helper function without an \`ensures\`, and call the helper from this one: the \`ensures\` is then checked on the value the helper returns.`
+            `This function has an \`ensures(...)\` and installs a handler that unwinds out of it: \`unwind(...)\` makes its argument the function's result without checking the postcondition. Move the handler and the calls that use it into a helper function without an \`ensures\`, and call the helper from this one: the \`ensures\` is then checked on the value the helper returns.`
           ),
           E_ENSURES_ON_UNWINDING_INSTALLER
         )
@@ -3998,22 +3997,23 @@ reject_ensures_on_unwinding_installer :: (fn(body : &AstExpr, ensures_exprs : &A
   match(
     _unwind_leaving_body(body, usize(0), false),
     .Some(uw) => {
-      _throw_ensures_on_unwinding_installer(ast_expr_token(&uw), false, exn);
+      _throw_ensures_on_unwinding_installer(ast_expr_token(&uw), exn);
     },
     .None => ()
   );
 });
-/// A macro expanded in the body of a function with an `ensures` is held to
-/// the body's rules (E-0b): an `unwind` its expansion puts one literal deep is
-/// E0932 at the call, and each `return(...)` of the expansion that leaves the
-/// function checks the `ensures`. `expansion` is returned rewritten.
+/// An expansion put at a call in the body of a function with an `ensures` is
+/// held to the body's rules (E-0b): an `unwind` the expansion puts one
+/// literal deep is E0932 at the call, and each `return(...)` of the expansion
+/// that leaves the function checks the `ensures`. `expansion` is returned
+/// rewritten.
 check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr, exn : Exception) -> AstExpr)(
   match(
     _contracted_site_of(call),
     .None => expansion,
     .Some(site) => {
       if(_unwind_leaving_body(&expansion, site.depth, true).is_some(), {
-        _throw_ensures_on_unwinding_installer(ast_expr_token(call), true, exn);
+        _throw_ensures_on_unwinding_installer(ast_expr_token(call), exn);
       });
       match(
         &site.returns,

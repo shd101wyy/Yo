@@ -1,5 +1,4 @@
 pragma(Pragma.AllowUnsafe);
-pragma(Pragma.AllowMacroDef); // the macro that expands to `__yo_drop` below
 { assert, panic } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -159,12 +158,9 @@ test("unsafe(...) around a call does not admit __yo_drop_in_place written in a s
 
 // `__yo_drop(x)` is the compiler's own drop (VERDICTS-70 row 15). Only code
 // the compiler synthesizes spells it: not an unsafe-capable file like this
-// one, not a macro expanding to it, not a derive rule whose output parses a
-// code string. Source code ends a value with `drop(x)`, and destroys a slot
-// it owns through a raw pointer with `unsafe(drop_in_place(p))`.
-_drop_spelled_by_macro :: (fn(quote(x) : Expr) -> unquote(Expr))(
-  return(quote(__yo_drop(unquote(x))))
-);
+// one, not a derive rule whose output parses a code string. Source code ends
+// a value with `drop(x)`, and destroys a slot it owns through a raw pointer
+// with `unsafe(drop_in_place(p))`.
 _DropSpelled :: trait(spell : (fn(self : &Self) -> unit));
 __derive_drop_spelled :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(tp) : ComptimeList(Expr)) -> comptime(Expr))({
   src :: "__yo_drop(self)";
@@ -176,10 +172,6 @@ test("__yo_drop is not spellable in an unsafe-capable file or through an expansi
   comptime_expect_error({
     xs := ArrayList(i32).new();
     __yo_drop(xs);
-  }, "'__yo_drop(...)' is the compiler's own drop");
-  comptime_expect_error({
-    xs := ArrayList(i32).new();
-    _drop_spelled_by_macro(xs);
   }, "'__yo_drop(...)' is the compiler's own drop");
   comptime_expect_error({
     derive(_DropSpelledPt, _DropSpelled);
