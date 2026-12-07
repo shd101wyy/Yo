@@ -105,15 +105,15 @@ impl(
     o
   }),
   /// Add a request header.
-  with_header : (fn(self : Self, name : &String, value : &String) -> Self)({
+  with_header : (fn(self : Self, name : &str, value : &str) -> Self)({
     mut(o) := self;
     o.headers.append(name, value);
     o
   }),
   /// Set the request body.
-  with_body : (fn(self : Self, body : &String) -> Self)({
+  with_body : (fn(self : Self, body : &str) -> Self)({
     mut(o) := self;
-    o.body = body.clone();
+    o.body = body.to_owned();
     o
   }),
   /// Give the whole request (redirects included) a deadline.
@@ -267,8 +267,8 @@ DEFAULT_IDLE_TIMEOUT_SECS :: i64(30);
 ///
 /// ```yo
 /// client := HttpClient.new();
-/// a := io.await(client.fetch(`http://127.0.0.1:8080/one`, io));
-/// b := io.await(client.fetch(`http://127.0.0.1:8080/two`, io)); // same socket
+/// a := io.await(client.fetch("http://127.0.0.1:8080/one", io));
+/// b := io.await(client.fetch("http://127.0.0.1:8080/two", io)); // same socket
 /// client.close_idle(); // both closed
 /// ```
 ///
@@ -309,7 +309,7 @@ impl(
   // idle past the age limit on the way past. Purging here rather than on a
   // timer is what keeps the pool free of a background task: the only moment
   // a `std` client is guaranteed to be running is a request.
-  _take : (fn(self : &mut Self, key : &String) -> Option(_Idle))({
+  _take : (fn(self : &mut Self, key : &str) -> Option(_Idle))({
     limit := self.idle_timeout;
     limit_ms := limit.as_millis();
     (mut(found) : Option(_Idle)) = Option(_Idle).None;
@@ -338,11 +338,11 @@ impl(
   // reuse is off): the caller then closes it — Go's answer too: the
   // connection in hand is closed rather than evicting one already in the
   // pool, so a burst of parallel requests cannot churn the whole pool.
-  _put : (fn(self : &mut Self, key : &String, sink(transport) : _Transport, carry : &Rc(RefCell(ArrayList(u8)))) -> Option(_Transport))(
+  _put : (fn(self : &mut Self, key : &str, sink(transport) : _Transport, carry : &Rc(RefCell(ArrayList(u8)))) -> Option(_Transport))(
     cond(
       (self._idle.len() >= self.max_idle) => Option(_Transport).Some(transport),
       true => {
-        self._idle.push(_Idle(key : key.clone(), transport : transport, carry : Rc.clone(carry), since : Instant.now()));
+        self._idle.push(_Idle(key : key.to_owned(), transport : transport, carry : Rc.clone(carry), since : Instant.now()));
         Option(_Transport).None
       }
     )
@@ -400,7 +400,7 @@ export(HttpClient, DEFAULT_MAX_IDLE_CONNECTIONS, DEFAULT_IDLE_TIMEOUT_SECS);
 // ============================================================================
 // Whether a comma-separated field value lists `token` (RFC 9110 §5.6.1.2 —
 // `Connection` is a `#token` list, so `keep-alive, Upgrade` lists both).
-_value_has_token :: (fn(value : &String, token : &String) -> bool)({
+_value_has_token :: (fn(value : &str, token : &str) -> bool)({
   parts := value.split(",");
   mut(i) := usize(0);
   (mut(found) : bool) = false;
@@ -418,13 +418,13 @@ _value_has_token :: (fn(value : &String, token : &String) -> bool)({
 });
 // Whether the response's `Connection` field (all of its field lines) lists
 // `token`.
-_response_has_conn_token :: (fn(resp : &HttpResponse, token : &String) -> bool)({
-  values := resp.headers.get_all(`Connection`);
+_response_has_conn_token :: (fn(resp : &HttpResponse, token : &str) -> bool)({
+  values := resp.headers.get_all("Connection");
   mut(i) := usize(0);
   (mut(found) : bool) = false;
   while(i < values.len(), {
     cond(
-      _value_has_token(&values(i), token) => {
+      _value_has_token(values(i).as_str(), token) => {
         found = true;
       },
       true => ()
@@ -447,7 +447,7 @@ _body_is_delimited :: (fn(resp : &HttpResponse, kind : MessageKind) -> bool)({
     true => ()
   );
   chunked := match(
-    resp.get_header(`Transfer-Encoding`),
+    resp.get_header("Transfer-Encoding"),
     .Some(v) => v.to_lowercase().ends_with(`chunked`),
     .None => false
   );
@@ -457,7 +457,7 @@ _body_is_delimited :: (fn(resp : &HttpResponse, kind : MessageKind) -> bool)({
     },
     true => ()
   );
-  resp.get_header(`Content-Length`).is_some()
+  resp.get_header("Content-Length").is_some()
 });
 // RFC 9112 §9.3, in the order the RFC states it: whether this connection may
 // carry another request after this response.
@@ -477,7 +477,7 @@ _response_keeps_alive :: (fn(resp : &HttpResponse, kind : MessageKind) -> bool)(
   );
   // A `Connection: close` from the server ends it, whatever the version.
   cond(
-    _response_has_conn_token(resp, `close`) => {
+    _response_has_conn_token(resp, "close") => {
       return(false);
     },
     true => ()
@@ -488,7 +488,7 @@ _response_keeps_alive :: (fn(resp : &HttpResponse, kind : MessageKind) -> bool)(
   cond(
     (resp.version != `HTTP/1.1`) => {
       cond(
-        !_response_has_conn_token(resp, `keep-alive`) => {
+        !_response_has_conn_token(resp, "keep-alive") => {
           return(false);
         },
         true => ()
@@ -523,7 +523,7 @@ derive(_Prepared, Clone);
 // that makes a close-delimited response terminate. A pooled request says
 // nothing — HTTP/1.1 is persistent by default, and saying `keep-alive`
 // explicitly is what an HTTP/1.0 client does.
-_prepare :: (fn(url_str : &String, opts : &FetchOptions, keep_alive : bool) -> Result(_Prepared, AnyError))({
+_prepare :: (fn(url_str : &str, opts : &FetchOptions, keep_alive : bool) -> Result(_Prepared, AnyError))({
   url := try(Url.parse(url_str));
   scheme := url.scheme();
   is_http := (scheme.* == `http`);
@@ -561,8 +561,8 @@ _prepare :: (fn(url_str : &String, opts : &FetchOptions, keep_alive : bool) -> R
     },
     .None => ()
   );
-  mut(req) := HttpRequest.new(opts.method, &req_path);
-  req.set_host(&host);
+  mut(req) := HttpRequest.new(opts.method, req_path.as_str());
+  req.set_host(host.as_str());
   // Add user-provided headers. APPEND, not set: a caller who added the same
   // name twice (two Accept-Encoding values, say) meant both, and `set_header`
   // now replaces rather than accumulates. A caller who wrote
@@ -573,9 +573,9 @@ _prepare :: (fn(url_str : &String, opts : &FetchOptions, keep_alive : bool) -> R
   (mut(user_close) : bool) = false;
   while(hi < user_headers.len(), {
     h := user_headers(hi).clone();
-    req.headers.append(&h.name, &h.value);
+    req.headers.append(h.name.as_str(), h.value.as_str());
     cond(
-      ((h.name.to_lowercase() == `connection`) && _value_has_token(&h.value, `close`)) => {
+      ((h.name.to_lowercase() == `connection`) && _value_has_token(h.value.as_str(), "close")) => {
         user_close = true;
       },
       true => ()
@@ -585,14 +585,14 @@ _prepare :: (fn(url_str : &String, opts : &FetchOptions, keep_alive : bool) -> R
   // Set Content-Length if body is provided
   cond(
     !opts.body.is_empty() => {
-      req.set_body(&opts.body);
-      req.set_header(`Content-Length`, `${opts.body.len()}`);
+      req.set_body(opts.body.as_str());
+      req.set_header("Content-Length", `${opts.body.len()}`.as_str());
     },
     true => ()
   );
   cond(
     !keep_alive => {
-      req.set_header(`Connection`, `close`);
+      req.set_header("Connection", "close");
     },
     true => ()
   );
@@ -664,13 +664,13 @@ _connect :: (fn(prep : &_Prepared, io : Io) -> Impl(Future(Result(_Transport, An
 /// `ConnectionFailed` instead, so a non-idempotent replay is the caller's
 /// decision to make.
 _fetch_once :: (
-  fn(url_str : &String, opts : &FetchOptions, pool : Option(*_HttpClientState), io : Io) ->
+  fn(url_str : &str, opts : &FetchOptions, pool : Option(*_HttpClientState), io : Io) ->
     Impl(Future(Result(HttpResponse, AnyError)))
 )({
-  url_str_owned := url_str.clone();
+  url_str_owned := url_str.to_owned();
   opts_owned := opts.clone();
   io.async(e => {
-    prep := try(_prepare(&url_str_owned, &opts_owned, pool.is_some()));
+    prep := try(_prepare(url_str_owned.as_str(), &opts_owned, pool.is_some()));
     idempotent := _is_idempotent(opts_owned.method);
     (mut(out) : Option(HttpResponse)) = Option(HttpResponse).None;
     // A `done`/`attempt` pair rather than break/continue: an awaiting loop is
@@ -692,7 +692,7 @@ _fetch_once :: (
               // SAFETY: `pool` points into the `HttpClient` whose `fetch`
               // future is running this exchange; that future borrows the
               // client, and it joins the exchange before it completes.
-              taken = unsafe(p.*._take(&prep.key));
+              taken = unsafe(p.*._take(prep.key.as_str()));
             },
             .None => ()
           );
@@ -776,7 +776,7 @@ _fetch_once :: (
       cond(
         !dead => {
           resp := match(
-            parse_response(&raw),
+            parse_response(raw.as_str()),
             .Ok(r) => r,
             .Err(err) => {
               conn.close_sync();
@@ -795,7 +795,7 @@ _fetch_once :: (
         (keep && pool.is_some()) => match(
           pool,
           // SAFETY: as at `_take` above.
-          .Some(p) => unsafe(p.*._put(&prep.key, conn, &carry)),
+          .Some(p) => unsafe(p.*._put(prep.key.as_str(), conn, &carry)),
           .None => Option(_Transport).Some(conn)
         ),
         true => Option(_Transport).Some(conn)
@@ -811,7 +811,7 @@ _fetch_once :: (
       );
       attempt = (attempt + usize(1));
     });
-    match(out, .Some(r) => .Ok(r), .None => .Ok(HttpResponse.new(StatusCode.OK(), ``)))
+    match(out, .Some(r) => .Ok(r), .None => .Ok(HttpResponse.new(StatusCode.OK(), "")))
   })
 });
 // ============================================================================
@@ -829,14 +829,14 @@ _fetch_once :: (
 /// A cross-scheme hop still passes through and then fails in `_fetch_once`'s
 /// scheme check as `UnsupportedScheme` (C1's rule) rather than being
 /// downgraded.
-_resolve_location :: (fn(base_str : &String, location : &String) -> Result(String, AnyError))({
+_resolve_location :: (fn(base_str : &str, location : &str) -> Result(String, AnyError))({
   base := try(Url.parse(base_str));
   match(
     base.join(location),
     .Ok(u) => .Ok(u.to_string()),
     // An unresolvable `Location` is the server's problem, not ours; pass it
     // on so the next hop's own parse reports it with its own error.
-    .Err(_) => .Ok(location.clone())
+    .Err(_) => .Ok(location.to_owned())
   )
 });
 /// The options for the next hop. 303 always becomes a GET, and so do 301/302
@@ -862,10 +862,10 @@ _redirect_options :: (fn(opts : &FetchOptions, status : StatusCode) -> FetchOpti
 /// host takes a connection to THAT host out of the pool (or opens one) — a
 /// pooled connection is never handed to a different target.
 _fetch_follow :: (
-  fn(url_str : &String, opts : &FetchOptions, pool : Option(*_HttpClientState), io : Io) ->
+  fn(url_str : &str, opts : &FetchOptions, pool : Option(*_HttpClientState), io : Io) ->
     Impl(Future(Result(HttpResponse, AnyError)))
 )({
-  url_str_owned := url_str.clone();
+  url_str_owned := url_str.to_owned();
   opts_owned := opts.clone();
   max_redirects := opts.max_redirects;
   io.async(e => {
@@ -877,8 +877,8 @@ _fetch_follow :: (
     // state machine (C24).
     mut(done) := false;
     while(!done, {
-      resp := try(e.await(_fetch_once(current.clone(), &hop_opts, pool, e)));
-      location := match(resp.get_header(`Location`), .Some(l) => l, .None => ``);
+      resp := try(e.await(_fetch_once(current.as_str(), &hop_opts, pool, e)));
+      location := match(resp.get_header("Location"), .Some(l) => l, .None => ``);
       // `max_redirects == 0` means "do not follow": the first 3xx comes back
       // verbatim (reqwest's `Policy::none`). Otherwise the cap counts hops
       // FOLLOWED, so the (max+1)th 3xx is the `.Err`.
@@ -892,7 +892,7 @@ _fetch_follow :: (
             true => ()
           );
           hops = (hops + usize(1));
-          current = try(_resolve_location(&current, &location));
+          current = try(_resolve_location(current.as_str(), location.as_str()));
           hop_opts = _redirect_options(&hop_opts, resp.status);
         },
         true => {
@@ -901,24 +901,24 @@ _fetch_follow :: (
         }
       );
     });
-    match(result, .Some(r) => .Ok(r), .None => .Ok(HttpResponse.new(StatusCode.OK(), ``)))
+    match(result, .Some(r) => .Ok(r), .None => .Ok(HttpResponse.new(StatusCode.OK(), "")))
   })
 });
 // The whole exchange — redirects included — against `opts.timeout`. Shared by
 // the free `fetch_with` and by `HttpClient.fetch_with`; the only difference
 // between them is `pool`.
 _fetch_deadline :: (
-  fn(url_str : &String, opts : &FetchOptions, pool : Option(*_HttpClientState), io : Io) ->
+  fn(url_str : &str, opts : &FetchOptions, pool : Option(*_HttpClientState), io : Io) ->
     Impl(Future(Result(HttpResponse, AnyError)))
 )({
-  url_str_owned := url_str.clone();
+  url_str_owned := url_str.to_owned();
   opts_owned := opts.clone();
   io.async(e => {
-    (mut(result) : HttpResponse) = HttpResponse.new(StatusCode.OK(), ``);
+    (mut(result) : HttpResponse) = HttpResponse.new(StatusCode.OK(), "");
     match(
       opts_owned.timeout,
       .None => {
-        result = try(e.await(_fetch_follow(&url_str_owned, &opts_owned, pool, e)));
+        result = try(e.await(_fetch_follow(url_str_owned.as_str(), &opts_owned, pool, e)));
       },
       .Some(limit) => {
         // The whole exchange is `timeout`'s operand, a scoped child of the
@@ -936,7 +936,7 @@ _fetch_deadline :: (
         // A connection cut off here is owned by the aborted state machine, so
         // its `Drop` closes it — it never reaches the pool.
         match(
-          e.await(timeout(_fetch_follow(&url_str_owned, &opts_owned, pool, e), limit, e)),
+          e.await(timeout(_fetch_follow(url_str_owned.as_str(), &opts_owned, pool, e), limit, e)),
           .Ok(resp) => {
             result = try(resp);
           },
@@ -969,18 +969,18 @@ _fetch_deadline :: (
 ///
 /// ```yo
 /// opts := FetchOptions.new().with_method(.POST).with_body(`{"key": "value"}`).with_timeout(Duration.from_secs(i64(10)));
-/// resp := io.await(fetch_with(`http://example.com/api`, opts, io), { io, exn });
+/// resp := io.await(fetch_with("http://example.com/api", opts, io), { io, exn });
 /// ```
 fetch_with :: (
-  fn(url_str : &String, opts : &FetchOptions, io : Io) ->
+  fn(url_str : &str, opts : &FetchOptions, io : Io) ->
     Impl(Future(Result(HttpResponse, AnyError)))
 )({
-  url_str_owned := url_str.clone();
+  url_str_owned := url_str.to_owned();
   opts_owned := opts.clone();
   io.async(e => {
     // Hoisted: `io.await` directly inside `return(...)` is rejected by the
     // async state-machine codegen (a restriction `yo check` cannot see).
-    resp := try(e.await(_fetch_deadline(&url_str_owned, &opts_owned, Option(*_HttpClientState).None, e)));
+    resp := try(e.await(_fetch_deadline(url_str_owned.as_str(), &opts_owned, Option(*_HttpClientState).None, e)));
     return(.Ok(resp));
   })
 });
@@ -991,18 +991,18 @@ export(fetch_with);
 /// ## Example
 ///
 /// ```yo
-/// resp := io.await(fetch(`http://example.com`, io), { io, exn });
+/// resp := io.await(fetch("http://example.com", io), { io, exn });
 /// cond(resp.is_ok() => println(resp.body), true => println(`Error`));
 /// ```
 fetch :: (
-  fn(url_str : &String, io : Io) ->
+  fn(url_str : &str, io : Io) ->
     Impl(Future(Result(HttpResponse, AnyError)))
 )({
-  url_str_owned := url_str.clone();
+  url_str_owned := url_str.to_owned();
   io.async(e => {
     // Hoisted: `io.await` directly inside `return(...)` is rejected by the
     // async state-machine codegen (a restriction `yo check` cannot see).
-    resp := try(e.await(fetch_with(&url_str_owned, FetchOptions.new(), e)));
+    resp := try(e.await(fetch_with(url_str_owned.as_str(), FetchOptions.new(), e)));
     return(.Ok(resp));
   })
 });
@@ -1018,8 +1018,8 @@ impl(
   ///
   /// The future borrows the client (the exchange reaches its pool): await it
   /// where it is made.
-  fetch : (fn(self : &Self, url_str : &String, io : Io) -> Impl(Future(Result(HttpResponse, AnyError))))(
-    io.async({ self : &self.*, url_str : &url_str.* }(e : Io) => {
+  fetch : (fn(self : &Self, url_str : &str, io : Io) -> Impl(Future(Result(HttpResponse, AnyError))))(
+    io.async({ self : &self.*, url_str : url_str }(e : Io) => {
       resp := try(
         e.await(
           _fetch_deadline(url_str, FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e)
@@ -1030,10 +1030,10 @@ impl(
   ),
   /// `fetch_with`'s options, over this client's connection pool.
   fetch_with : (
-    fn(self : &Self, url_str : &String, opts : &FetchOptions, io : Io) ->
+    fn(self : &Self, url_str : &str, opts : &FetchOptions, io : Io) ->
       Impl(Future(Result(HttpResponse, AnyError)))
   )(
-    io.async({ self : &self.*, url_str : &url_str.*, opts : &opts.* }(e : Io) => {
+    io.async({ self : &self.*, url_str : url_str, opts : &opts.* }(e : Io) => {
       resp := try(e.await(_fetch_deadline(url_str, opts, Option(*_HttpClientState).Some(self._pool()), e)));
       return(.Ok(resp));
     })

@@ -24,8 +24,8 @@ import("std/fmt");
 // issues/fixed/ctl-handler-escaping-its-defining-fn-is-untypeable.md.
 // Echo handler: method, path, a request header and the body, as text.
 _echo :: (fn(req : &HttpRequest) -> HttpResponse)({
-  tag := match(req.get_header(`X-Tag`), .Some(v) => v, .None => `-`);
-  HttpResponse.with_status(StatusCode.OK()).header(`X-Echo`, `yes`).with_body(`${req.method.to_string()} ${req.path} tag=${tag} body=[${req.body}]`)
+  tag := match(req.get_header("X-Tag"), .Some(v) => v, .None => `-`);
+  HttpResponse.with_status(StatusCode.OK()).header("X-Echo", "yes").with_body(`${req.method.to_string()} ${req.path} tag=${tag} body=[${req.body}]`)
 });
 // Read one full response off a raw stream (until the server closes).
 _read_all :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
@@ -87,23 +87,23 @@ _big_body :: (fn() -> String)({
   s
 });
 test("parse_request: request line, headers, body, and the error cases", {
-  r := parse_request(`POST /a/b?x=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello`);
+  r := parse_request("POST /a/b?x=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello");
   match(
     r,
     .Ok(req) => {
       assert(match(req.method, .POST => true, _ => false), "method");
       assert(req.path == "/a/b?x=1", `path ${req.path}`);
-      assert(req.get_header(`host`).unwrap() == "h", "header lookup is case-insensitive");
+      assert(req.get_header("host").unwrap() == "h", "header lookup is case-insensitive");
       assert(req.body == "hello", `body [${req.body}]`);
     },
     .Err(msg) => assert(false, `unexpected parse error: ${msg}`)
   );
-  assert(match(parse_request(`BREW /pot HTTP/1.1\r\n\r\n`), .Err(m) => match(m, .UnknownMethod(name) => (name == "BREW"), _ => false), .Ok(_) => false), "unknown method");
-  assert(match(parse_request(`GET /x HTTP/2\r\n\r\n`), .Err(m) => match(m, .UnsupportedVersion(v) => (v == "HTTP/2"), _ => false), .Ok(_) => false), "unsupported version");
-  assert(match(parse_request(`GET /x\r\n\r\n`), .Err(m) => match(m, .InvalidRequestLine(_) => true, _ => false), .Ok(_) => false), "two-part request line");
-  assert(match(parse_request(``), .Err(m) => match(m, .Empty => true, _ => false), .Ok(_) => false), "empty");
-  assert(match(parse_request(`GET /x HTTP/1.1\r\nno-colon-here\r\n\r\n`), .Err(m) => m.to_string().contains(`Invalid header line: no-colon-here`), .Ok(_) => false), "header line without a colon, rendered for a 400 body");
-  assert(match(HttpMethod.from_string(`OPTIONS`), .Some(m) => (m.to_string() == "OPTIONS"), .None => false), "OPTIONS round-trips");
+  assert(match(parse_request("BREW /pot HTTP/1.1\r\n\r\n"), .Err(m) => match(m, .UnknownMethod(name) => (name == "BREW"), _ => false), .Ok(_) => false), "unknown method");
+  assert(match(parse_request("GET /x HTTP/2\r\n\r\n"), .Err(m) => match(m, .UnsupportedVersion(v) => (v == "HTTP/2"), _ => false), .Ok(_) => false), "unsupported version");
+  assert(match(parse_request("GET /x\r\n\r\n"), .Err(m) => match(m, .InvalidRequestLine(_) => true, _ => false), .Ok(_) => false), "two-part request line");
+  assert(match(parse_request(""), .Err(m) => match(m, .Empty => true, _ => false), .Ok(_) => false), "empty");
+  assert(match(parse_request("GET /x HTTP/1.1\r\nno-colon-here\r\n\r\n"), .Err(m) => m.to_string().contains(`Invalid header line: no-colon-here`), .Ok(_) => false), "header line without a colon, rendered for a 400 body");
+  assert(match(HttpMethod.from_string("OPTIONS"), .Some(m) => (m.to_string() == "OPTIONS"), .None => false), "OPTIONS round-trips");
 });
 // The request-side half of the same defect: `read_http_message` on a REQUEST
 // completes a body-less request at its headers, but returned the whole buffer —
@@ -128,9 +128,9 @@ test("bytes pipelined after a body-less request are not its body", {
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
 test("HttpResponse.to_string adds Content-Length and keeps explicit headers", {
-  s := HttpResponse.with_status(StatusCode.NOT_FOUND()).header(`X-A`, `1`).with_body(`nope`).to_string();
+  s := HttpResponse.with_status(StatusCode.NOT_FOUND()).header("X-A", "1").with_body("nope").to_string();
   assert(s == "HTTP/1.1 404 Not Found\r\nX-A: 1\r\nContent-Length: 4\r\n\r\nnope", `wire form: ${s}`);
-  t := HttpResponse.with_status(StatusCode.OK()).header(`Content-Length`, `0`).to_string();
+  t := HttpResponse.with_status(StatusCode.OK()).header("Content-Length", "0").to_string();
   assert(t == "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "an explicit Content-Length is not duplicated");
 });
 test("serve_once answers a GET from fetch (method, path, header, empty body)", {
@@ -145,12 +145,12 @@ test("serve_once answers a GET from fetch (method, path, header, empty body)", {
   ioe := IoExn(io : io, exn : exn);
   server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19970)), io)).expect("unexpected error");
   task := io.spawn(server.clone().serve_once(_echo, io));
-  resp := io.await(fetch(`http://127.0.0.1:19970/hello?q=1`, io)).expect("unexpected error");
+  resp := io.await(fetch("http://127.0.0.1:19970/hello?q=1", io)).expect("unexpected error");
   assert(resp.status == StatusCode.OK(), `status ${resp.status}`);
   assert(resp.body == "GET /hello?q=1 tag=- body=[]", `echo body: ${resp.body}`);
-  assert(resp.get_header(`X-Echo`).unwrap() == "yes", "handler header survives");
-  assert(resp.get_header(`Content-Length`).unwrap() == resp.body.len().to_string(), "Content-Length matches the body");
-  assert(resp.get_header(`Connection`).unwrap() == "close", "server adds Connection: close");
+  assert(resp.get_header("X-Echo").unwrap() == "yes", "handler header survives");
+  assert(resp.get_header("Content-Length").unwrap() == resp.body.len().to_string(), "Content-Length matches the body");
+  assert(resp.get_header("Connection").unwrap() == "close", "server adds Connection: close");
   task.await(io);
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
@@ -166,8 +166,8 @@ test("serve_once reads a POST body and forwards request headers", {
   ioe := IoExn(io : io, exn : exn);
   server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19971)), io)).expect("unexpected error");
   task := io.spawn(server.clone().serve_once(_echo, io));
-  opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(`payload — 3 bytes of dash`).with_header(`X-Tag`, `t1`);
-  resp := io.await(fetch_with(`http://127.0.0.1:19971/post`, &opts, io)).expect("unexpected error");
+  opts := FetchOptions.new().with_method(HttpMethod.POST).with_body("payload — 3 bytes of dash").with_header("X-Tag", "t1");
+  resp := io.await(fetch_with("http://127.0.0.1:19971/post", &opts, io)).expect("unexpected error");
   assert(resp.body == "POST /post tag=t1 body=[payload — 3 bytes of dash]", `echo body: ${resp.body}`);
   task.await(io);
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
@@ -249,9 +249,9 @@ test("serve loops until stop(); local_addr reports the bound port", {
       HttpResponse.with_status(StatusCode.OK()).with_body(`n=${seen.*.with(l => l.len())}`)
     }, io)
   );
-  r1 := io.await(fetch(`http://127.0.0.1:19974/a`, io)).expect("unexpected error");
-  r2 := io.await(fetch(`http://127.0.0.1:19974/b`, io)).expect("unexpected error");
-  r3 := io.await(fetch(`http://127.0.0.1:19974/last`, io)).expect("unexpected error");
+  r1 := io.await(fetch("http://127.0.0.1:19974/a", io)).expect("unexpected error");
+  r2 := io.await(fetch("http://127.0.0.1:19974/b", io)).expect("unexpected error");
+  r3 := io.await(fetch("http://127.0.0.1:19974/last", io)).expect("unexpected error");
   assert((r1.body == "n=1") && ((r2.body == "n=2") && (r3.body == "n=3")), `three sequential requests: ${r1.body} ${r2.body} ${r3.body}`);
   task.await(io);
   assert(hits.*.with(l => l.len()) == usize(3), "serve returned after stop()");
@@ -284,7 +284,7 @@ test("the server round-trips a binary request body byte-for-byte", {
   payload.push(u8(66));
   body := String.from_bytes(payload);
   opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(&body);
-  r := io.await(fetch_with(`http://127.0.0.1:19979/echo`, &opts, io)).expect("unexpected error");
+  r := io.await(fetch_with("http://127.0.0.1:19979/echo", &opts, io)).expect("unexpected error");
   task.await(io);
   match(ioe.io.await(srv.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   assert(r.status == StatusCode.OK(), "200");
@@ -418,7 +418,7 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
         },
         true => ()
       );
-      HttpResponse.with_status(StatusCode.OK()).with_body(`ok`)
+      HttpResponse.with_status(StatusCode.OK()).with_body("ok")
     }, io)
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19976)), io)).expect("unexpected error");
@@ -429,7 +429,7 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
   match(ioe.io.await(s.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(hits.*.with(l => l.len()) == usize(0), "handler must not run for a malformed frame");
   // The server is still there for the next client.
-  r := io.await(fetch(`http://127.0.0.1:19976/last`, io)).expect("unexpected error");
+  r := io.await(fetch("http://127.0.0.1:19976/last", io)).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await(io);
   assert(hits.*.with(l => l.len()) == usize(1), "exactly the good request reached the handler");
@@ -455,7 +455,7 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
         },
         true => ()
       );
-      HttpResponse.with_status(StatusCode.OK()).with_body(`ok`)
+      HttpResponse.with_status(StatusCode.OK()).with_body("ok")
     }, io)
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19977)), io)).expect("unexpected error");
@@ -464,7 +464,7 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 413 `), `status line: ${raw}`);
   match(ioe.io.await(s.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  r := io.await(fetch(`http://127.0.0.1:19977/last`, io)).expect("unexpected error");
+  r := io.await(fetch("http://127.0.0.1:19977/last", io)).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await(io);
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));

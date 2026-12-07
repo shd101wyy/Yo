@@ -93,9 +93,9 @@ _ascii_lower :: (fn(b : u8) -> u8)(
 //   - the OWS after the colon is OPTIONAL and is any run of SP/HTAB, so
 //     `Content-Length:5` is as legal as `Content-Length:  5`;
 //   - trailing OWS is stripped too.
-_header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &String) -> ArrayList(String))({
+_header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &str) -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
-  key := &name.*;
+  key := name.as_bytes();
   klen := key.len();
   mut(line_start) := usize(0);
   mut(on_start_line) := true;
@@ -124,7 +124,7 @@ _header_values :: (fn(data : &ArrayList(u8), header_end : usize, name : &String)
         mut(k) := usize(0);
         while(matched && (k < klen), {
           cond(
-            (_ascii_lower(data(line_start + k)) != key.byte_at(k)) => {
+            (_ascii_lower(data(line_start + k)) != key(k)) => {
               matched = false;
             },
             true => ()
@@ -179,8 +179,8 @@ _MAX_CONTENT_LENGTH :: (usize.MAX >> usize(4));
 // RFC 9112 §6.2 is `Content-Length = 1*DIGIT`: no sign, no leading `+`, no
 // trailing junk, no comma list. `String.parse(i32)` accepts `-5` and `+5`, so the
 // digits are walked here instead.
-_parse_content_length :: (fn(value : &String) -> Option(usize))({
-  bytes := &value.*;
+_parse_content_length :: (fn(value : &str) -> Option(usize))({
+  bytes := value.as_bytes();
   cond(
     (bytes.len() == usize(0)) => {
       return(Option(usize).None);
@@ -190,7 +190,7 @@ _parse_content_length :: (fn(value : &String) -> Option(usize))({
   mut(n) := usize(0);
   mut(i) := usize(0);
   while(i < bytes.len(), {
-    d := bytes.byte_at(i);
+    d := bytes(i);
     cond(
       ((d < u8(48)) || (d > u8(57))) => {
         return(Option(usize).None);
@@ -211,7 +211,7 @@ _parse_content_length :: (fn(value : &String) -> Option(usize))({
 /// The `Content-Length` framing declared by the header section (bytes
 /// `[0, header_end)`).
 find_content_length :: (fn(data : &ArrayList(u8), header_end : usize) -> ContentLength)({
-  values := _header_values(data, header_end, `content-length`);
+  values := _header_values(data, header_end, "content-length");
   cond(
     (values.len() == usize(0)) => {
       return(ContentLength.Absent);
@@ -219,7 +219,7 @@ find_content_length :: (fn(data : &ArrayList(u8), header_end : usize) -> Content
     true => ()
   );
   first := match(
-    _parse_content_length(&values(usize(0))),
+    _parse_content_length(values(usize(0)).as_str()),
     .Some(n) => n,
     .None => {
       return(ContentLength.Invalid(`"${values(usize(0))}" is not a non-negative integer`));
@@ -231,7 +231,7 @@ find_content_length :: (fn(data : &ArrayList(u8), header_end : usize) -> Content
   mut(i) := usize(1);
   while(i < values.len(), {
     match(
-      _parse_content_length(&values(i)),
+      _parse_content_length(values(i).as_str()),
       .Some(n) => {
         cond(
           (n != first) => {
@@ -256,7 +256,7 @@ find_content_length :: (fn(data : &ArrayList(u8), header_end : usize) -> Content
 /// `find_content_length`, because chunked framing wins over a
 /// `Content-Length` that arrives with it.
 is_chunked :: (fn(data : &ArrayList(u8), header_end : usize) -> bool)({
-  values := _header_values(data, header_end, `transfer-encoding`);
+  values := _header_values(data, header_end, "transfer-encoding");
   cond(
     (values.len() == usize(0)) => false,
     true => values(values.len() - usize(1)).to_lowercase().ends_with(`chunked`)

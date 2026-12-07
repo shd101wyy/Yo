@@ -74,7 +74,7 @@ test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
   task := io.spawn(
     server.clone().serve(req => {
       stopper.stop();
-      HttpResponse.with_status(StatusCode.OK()).with_body(`0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`)
+      HttpResponse.with_status(StatusCode.OK()).with_body("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
     }, io)
   );
   opts := FetchOptions.new().with_max_response_bytes(usize(16));
@@ -90,10 +90,10 @@ _redirect_hop :: (fn(req : &HttpRequest) -> HttpResponse)({
   cond(
     (n > u64(0)) => {
       mut(resp) := HttpResponse.with_status(StatusCode.FOUND());
-      resp.headers.append(`Location`, `/r/${n - u64(1)}`);
+      resp.headers.append("Location", `/r/${n - u64(1)}`);
       resp
     },
-    true => HttpResponse.with_status(StatusCode.OK()).with_body(`done`)
+    true => HttpResponse.with_status(StatusCode.OK()).with_body("done")
   )
 });
 /// `fetch(url)` and report whether it threw `TooManyRedirects` — the handler
@@ -171,7 +171,7 @@ test("a redirect chain under the cap is followed to its 200", {
       _redirect_hop(req)
     }, io)
   );
-  r := io.await(fetch(`http://127.0.0.1:19986/r/3`, io)).expect("unexpected error");
+  r := io.await(fetch("http://127.0.0.1:19986/r/3", io)).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `expected a 200 after following 3 redirects, got ${r.status}`);
   assert(r.body == "done", `expected the final body, got ${r.body}`);
   task.await(io);
@@ -204,10 +204,10 @@ _dotdot_redirect :: (fn(req : &HttpRequest) -> HttpResponse)(
   cond(
     (req.path == `/a/b/c`) => {
       mut(resp) := HttpResponse.with_status(StatusCode.FOUND());
-      resp.headers.append(`Location`, `../x`);
+      resp.headers.append("Location", "../x");
       resp
     },
-    (req.path == `/a/x`) => HttpResponse.with_status(StatusCode.OK()).with_body(`landed`),
+    (req.path == `/a/x`) => HttpResponse.with_status(StatusCode.OK()).with_body("landed"),
     true => HttpResponse.with_status(StatusCode.NOT_FOUND()).with_body(`no such path: ${req.path}`)
   )
 );
@@ -234,7 +234,7 @@ test("a `../` Location climbs a directory instead of being pasted verbatim", {
       _dotdot_redirect(req)
     }, io)
   );
-  r := io.await(fetch(`http://127.0.0.1:19987/a/b/c`, io)).expect("unexpected error");
+  r := io.await(fetch("http://127.0.0.1:19987/a/b/c", io)).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `expected a 200 at /a/x, got ${r.status}`);
   assert(r.body == "landed", `expected the /a/x body, got ${r.body}`);
   task.await(io);

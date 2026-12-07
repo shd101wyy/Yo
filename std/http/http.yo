@@ -58,15 +58,15 @@ impl(
   HttpMethod,
   /// Parse a request-line method token (case-sensitive, as RFC 9110 §9.1
   /// requires). `.None` for anything not in the enum.
-  from_string : (fn(s : &String) -> Option(HttpMethod))(
+  from_string : (fn(s : &str) -> Option(HttpMethod))(
     cond(
-      (s.* == `GET`) => .Some(HttpMethod.GET),
-      (s.* == `POST`) => .Some(HttpMethod.POST),
-      (s.* == `PUT`) => .Some(HttpMethod.PUT),
-      (s.* == `DELETE`) => .Some(HttpMethod.DELETE),
-      (s.* == `HEAD`) => .Some(HttpMethod.HEAD),
-      (s.* == `PATCH`) => .Some(HttpMethod.PATCH),
-      (s.* == `OPTIONS`) => .Some(HttpMethod.OPTIONS),
+      (s == "GET") => .Some(HttpMethod.GET),
+      (s == "POST") => .Some(HttpMethod.POST),
+      (s == "PUT") => .Some(HttpMethod.PUT),
+      (s == "DELETE") => .Some(HttpMethod.DELETE),
+      (s == "HEAD") => .Some(HttpMethod.HEAD),
+      (s == "PATCH") => .Some(HttpMethod.PATCH),
+      (s == "OPTIONS") => .Some(HttpMethod.OPTIONS),
       true => .None
     )
   )
@@ -78,8 +78,8 @@ derive(HttpHeader, Clone);
 impl(
   HttpHeader,
   /// Create a new header with the given name and value.
-  new : (fn(name : &String, value : &String) -> Self)(
-    Self(name : name.clone(), value : value.clone())
+  new : (fn(name : &str, value : &str) -> Self)(
+    Self(name : name.to_owned(), value : value.to_owned())
   )
 );
 /// A header section — Rust's `http::HeaderMap`.
@@ -115,7 +115,7 @@ impl(
     self._entries.is_empty()
   ),
   /// The first value for `name`, or `.None`. Case-insensitive.
-  get : (fn(self : &Self, name : &String) -> Option(String))({
+  get : (fn(self : &Self, name : &str) -> Option(String))({
     lower := name.to_lowercase();
     (mut(i) : usize) = usize(0);
     while(i < self._entries.len(), i = (i + usize(1)), {
@@ -131,7 +131,7 @@ impl(
   }),
   /// Every value for `name`, in the order the field lines appeared. Empty when
   /// the field is absent — which is what makes `Set-Cookie` usable.
-  get_all : (fn(self : &Self, name : &String) -> ArrayList(String))({
+  get_all : (fn(self : &Self, name : &str) -> ArrayList(String))({
     lower := name.to_lowercase();
     mut(out) := ArrayList(String).new();
     (mut(i) : usize) = usize(0);
@@ -147,25 +147,25 @@ impl(
     out
   }),
   /// True when `name` has at least one value. Case-insensitive.
-  contains_key : (fn(self : &Self, name : &String) -> bool)(
+  contains_key : (fn(self : &Self, name : &str) -> bool)(
     self.get(name).is_some()
   ),
   /// Add a value for `name`, KEEPING any existing values. Rust's
   /// `HeaderMap::append`.
-  append : (fn(self : &mut Self, name : &String, value : &String) -> unit)({
+  append : (fn(self : &mut Self, name : &str, value : &str) -> unit)({
     self._entries.push(HttpHeader.new(name, value));
   }),
   /// Set `name` to exactly `value`, dropping every value it had. Rust's
   /// `HeaderMap::insert`. Returns the first previous value, if any — a caller
   /// overwriting a header usually wants to know it was there.
-  insert : (fn(self : &mut Self, name : &String, value : &String) -> Option(String))({
+  insert : (fn(self : &mut Self, name : &str, value : &str) -> Option(String))({
     prev := self.get(name);
     self.remove(name);
     self._entries.push(HttpHeader.new(name, value));
     prev
   }),
   /// Remove every value for `name`, returning how many field lines went.
-  remove : (fn(self : &mut Self, name : &String) -> usize)({
+  remove : (fn(self : &mut Self, name : &str) -> usize)({
     lower := name.to_lowercase();
     mut(kept) := ArrayList(HttpHeader).new();
     (mut(removed) : usize) = usize(0);
@@ -221,40 +221,40 @@ HttpRequest :: struct(
 impl(
   HttpRequest,
   /// Create a new request with the given method and path.
-  new : (fn(method : HttpMethod, path : &String) -> Self)(
-    Self(method : method, path : path.clone(), headers : HeaderMap.new(), body : ``)
+  new : (fn(method : HttpMethod, path : &str) -> Self)(
+    Self(method : method, path : path.to_owned(), headers : HeaderMap.new(), body : ``)
   ),
   /// Add a header and return the request (builder pattern). APPENDS, so a
   /// repeatable field can be built up by chaining.
-  header : (fn(self : Self, name : &String, value : &String) -> Self)({
+  header : (fn(self : Self, name : &str, value : &str) -> Self)({
     mut(r) := self;
     r.headers.append(name, value);
     r
   }),
   /// Set the request body and return the request (builder pattern).
-  with_body : (fn(self : Self, body : &String) -> Self)({
+  with_body : (fn(self : Self, body : &str) -> Self)({
     mut(r) := self;
-    r.body = body.clone();
+    r.body = body.to_owned();
     r
   }),
   /// Set the Host header, REPLACING any existing one — there is exactly one
   /// Host per request (RFC 9112 SS3.2), and appending a second would put both
   /// on the wire.
-  set_host : (fn(self : &mut Self, host : &String) -> unit)({
-    self.headers.insert(`Host`, host);
+  set_host : (fn(self : &mut Self, host : &str) -> unit)({
+    self.headers.insert("Host", host);
   }),
   /// Set a header, REPLACING every existing value for that name. Use
   /// `self.headers.append(...)` for a field that may legitimately repeat.
-  set_header : (fn(self : &mut Self, name : &String, value : &String) -> unit)({
+  set_header : (fn(self : &mut Self, name : &str, value : &str) -> unit)({
     self.headers.insert(name, value);
   }),
   /// Set the request body.
-  set_body : (fn(self : &mut Self, body : &String) -> unit)({
-    self.body = body.clone();
+  set_body : (fn(self : &mut Self, body : &str) -> unit)({
+    self.body = body.to_owned();
   }),
   /// Look up a header value by name (case-insensitive). The first value, when
   /// the field repeats — `self.headers.get_all(name)` for all of them.
-  get_header : (fn(self : &Self, name : &String) -> Option(String))(
+  get_header : (fn(self : &Self, name : &str) -> Option(String))(
     self.headers.get(name)
   )
 );
@@ -468,17 +468,17 @@ HttpResponse :: struct(
 impl(
   HttpResponse,
   /// Create a response with the given status and reason phrase.
-  new : (fn(status : StatusCode, status_text : &String) -> Self)(
-    Self(status : status, status_text : status_text.clone(), version : `HTTP/1.1`, headers : HeaderMap.new(), body : ``)
+  new : (fn(status : StatusCode, status_text : &str) -> Self)(
+    Self(status : status, status_text : status_text.to_owned(), version : `HTTP/1.1`, headers : HeaderMap.new(), body : ``)
   ),
   /// Look up a header value by name (case-insensitive). The first value, when
   /// the field repeats — `self.headers.get_all(name)` for all of them, which
   /// is what `Set-Cookie` needs.
-  get_header : (fn(self : &Self, name : &String) -> Option(String))(
+  get_header : (fn(self : &Self, name : &str) -> Option(String))(
     self.headers.get(name)
   ),
   /// Set a header, REPLACING every existing value for that name.
-  set_header : (fn(self : &mut Self, name : &String, value : &String) -> unit)({
+  set_header : (fn(self : &mut Self, name : &str, value : &str) -> unit)({
     self.headers.insert(name, value);
   }),
   /// True if the status is 2xx.
@@ -495,19 +495,19 @@ impl(
   ),
   /// A response with `status` and its registered reason phrase.
   with_status : (fn(status : StatusCode) -> Self)(
-    Self.new(status, status.reason())
+    Self.new(status, status.reason().as_str())
   ),
   /// Add a header and return the response (builder pattern). APPENDS, so a
   /// repeatable field can be built up by chaining.
-  header : (fn(self : Self, name : &String, value : &String) -> Self)({
+  header : (fn(self : Self, name : &str, value : &str) -> Self)({
     mut(r) := self;
     r.headers.append(name, value);
     r
   }),
   /// Set the body and return the response (builder pattern).
-  with_body : (fn(self : Self, body : &String) -> Self)({
+  with_body : (fn(self : Self, body : &str) -> Self)({
     mut(r) := self;
-    r.body = body.clone();
+    r.body = body.to_owned();
     r
   })
 );
@@ -523,7 +523,7 @@ impl(
         & {
           mut(result) := `${self.version} ${self.status.to_string()} ${self.status_text}\r\n${self.headers.to_string()}`;
           cond(
-            self.get_header(`Content-Length`).is_none() => {
+            self.get_header("Content-Length").is_none() => {
               result = `${result}Content-Length: ${self.body.len().to_string()}\r\n`;
             },
             true => ()
@@ -574,16 +574,16 @@ derive(
 /// `\r\n` and re-joining the tail lines one concatenation at a time would be
 /// quadratic in the body size, and a `substring` over a UTF-8 continuation
 /// byte panics.
-parse_response :: (fn(raw : &String) -> Result(HttpResponse, HttpParseError))({
+parse_response :: (fn(raw : &str) -> Result(HttpResponse, HttpParseError))({
   header_end := match(raw.find(`\r\n\r\n`), .Some(p) => p, .None => raw.len());
-  head := raw.substring(usize(0), header_end);
+  head := String.from(&raw(usize(0) .. header_end));
   body := cond(
     ((header_end + usize(4)) <= raw.len()) => {
-      raw_b := &raw.*;
+      raw_b := raw.as_bytes();
       mut(body_b) := ArrayList(u8).new();
       mut(bi) := (header_end + usize(4));
       while(bi < raw_b.len(), {
-        body_b.push(raw_b.byte_at(bi));
+        body_b.push(raw_b(bi));
         bi = (bi + usize(1));
       });
       String.from_bytes(body_b)
@@ -639,7 +639,7 @@ parse_response :: (fn(raw : &String) -> Result(HttpResponse, HttpParseError))({
       return(.Err(HttpParseError.InvalidStatusCode(code_str)));
     }
   );
-  mut(resp) := HttpResponse.new(status, &status_text);
+  mut(resp) := HttpResponse.new(status, status_text.as_str());
   resp.version = version;
   mut(j) := usize(1);
   while(j < lines.len(), j = (j + usize(1)), {
@@ -653,7 +653,7 @@ parse_response :: (fn(raw : &String) -> Result(HttpResponse, HttpParseError))({
             hname := lines(j).substring(usize(0), colon).trim();
             hval := lines(j).substring(colon + usize(1), lines(j).len()).trim();
             // APPEND: a repeated field (Set-Cookie) must keep every value.
-            resp.headers.append(&hname, &hval);
+            resp.headers.append(hname.as_str(), hval.as_str());
           },
           .None => ()
         );
@@ -667,20 +667,20 @@ parse_response :: (fn(raw : &String) -> Result(HttpResponse, HttpParseError))({
 /// `HttpRequest`. The body is taken verbatim — `read_http_message` has
 /// already decoded chunked framing when it read the message. Errors name the
 /// defect (`Invalid request line`, unknown method, unsupported HTTP version).
-parse_request :: (fn(raw : &String) -> Result(HttpRequest, HttpParseError))({
+parse_request :: (fn(raw : &str) -> Result(HttpRequest, HttpParseError))({
   header_end := match(raw.find(`\r\n\r\n`), .Some(p) => p, .None => raw.len());
-  head := raw.substring(usize(0), header_end);
+  head := String.from(&raw(usize(0) .. header_end));
   // The body is sliced as BYTES: it may be binary (a body starting with a
   // UTF-8 continuation byte panicked the boundary-checked `substring`) —
   // bodies are byte-transparent end to end (plans/archive/STD_API_AUDIT.md, the
   // binary-bodies row; pinned by tests/http/server.test.yo).
   body := cond(
     ((header_end + usize(4)) <= raw.len()) => {
-      raw_b := &raw.*;
+      raw_b := raw.as_bytes();
       mut(body_b) := ArrayList(u8).new();
       mut(bi) := (header_end + usize(4));
       while(bi < raw_b.len(), {
-        body_b.push(raw_b.byte_at(bi));
+        body_b.push(raw_b(bi));
         bi = (bi + usize(1));
       });
       String.from_bytes(body_b)
@@ -703,7 +703,7 @@ parse_request :: (fn(raw : &String) -> Result(HttpRequest, HttpParseError))({
     true => ()
   );
   method := match(
-    HttpMethod.from_string(&parts(usize(0))),
+    HttpMethod.from_string(parts(usize(0)).as_str()),
     .Some(m) => m,
     .None => {
       return(.Err(HttpParseError.UnknownMethod(parts(usize(0)).clone())));
@@ -716,7 +716,7 @@ parse_request :: (fn(raw : &String) -> Result(HttpRequest, HttpParseError))({
     },
     true => ()
   );
-  mut(req) := HttpRequest.new(method, &parts(usize(1)));
+  mut(req) := HttpRequest.new(method, parts(usize(1)).as_str());
   mut(j) := usize(1);
   while(j < lines.len(), j = (j + usize(1)), {
     // Read in place; only the error copies the line out.
@@ -725,7 +725,7 @@ parse_request :: (fn(raw : &String) -> Result(HttpRequest, HttpParseError))({
       .Some(colon) => {
         hname := lines(j).substring(usize(0), colon).trim();
         hval := lines(j).substring(colon + usize(1), lines(j).len()).trim();
-        req.headers.append(&hname, &hval);
+        req.headers.append(hname.as_str(), hval.as_str());
       },
       .None => {
         return(.Err(HttpParseError.InvalidHeaderLine(lines(j).clone())));
