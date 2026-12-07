@@ -72,7 +72,7 @@ _str_rune_count :: (fn(s : &str) -> usize)({
 /// sb := StringBuilder.new();
 /// sb.write_str("Hello");
 /// sb.write_str(", ");
-/// sb.write_string(`world`);
+/// sb.write_str("world");
 /// sb.write_byte(u8(33)); // '!'
 /// result := sb.to_string();
 /// assert(result == `Hello, world!`, "built string");
@@ -122,24 +122,6 @@ impl(
       self._buf.extend_from_ptr(s.ptr(), byte_len);
     });
   }),
-  /// Append a `String` to the buffer.
-  write_string : (fn(self : &mut Self, s : &String) -> unit)({
-    // Bulk-copy, the same path `write_str` takes. The byte-at-a-time
-    // `push` loop this replaces was the top user-code cost of a
-    // self-compile (sample-profiled: ArrayList(u8).push 2778) — each
-    // byte paid a bounds check, an Option match, and a capacity test.
-    // `src` points into `s`'s buffer, a different allocation from
-    // `self._buf`, so the growth realloc inside cannot invalidate it.
-    al := &s._bytes;
-    n := al.len();
-    if(n > usize(0), {
-      match(
-        al.ptr(),
-        .Some(src) => self._buf.extend_from_ptr(src, n),
-        .None => ()
-      );
-    });
-  }),
   /// Append a single byte to the buffer.
   write_byte : (fn(self : &mut Self, b : u8) -> unit)({
     self._buf.push(b);
@@ -155,9 +137,9 @@ impl(
   write_rune : (fn(self : &mut Self, r : rune) -> unit)({
     utf8.encode_into(r, &mut self._buf);
   }),
-  /// Append a `String` followed by a newline byte (`\n`).
-  write_line : (fn(self : &mut Self, s : &String) -> unit)({
-    self.write_string(s);
+  /// Append a `str` followed by a newline byte (`\n`).
+  write_line : (fn(self : &mut Self, s : &str) -> unit)({
+    self.write_str(s);
     self._buf.push(u8(10));
   }),
   /// Detach the accumulated bytes as a `String`, leaving the builder EMPTY and
@@ -194,14 +176,14 @@ impl(
     buf := Array(u8, usize(20)).fill(u8(0));
     buf_ptr := addr_of(buf(usize(0)));
     unsafe(snprintf((*char)(buf_ptr), usize(20), "%llx", n));
-    self.write_string(String.from_cstr(buf_ptr).unwrap());
+    self.write_str(String.from_cstr(buf_ptr).unwrap().as_str());
   }),
   /// Append `n` with exactly `precision` decimal places.
   write_f64 : (fn(self : &mut Self, n : f64, precision : i32) -> unit)({
     buf := Array(u8, usize(64)).fill(u8(0));
     buf_ptr := addr_of(buf(usize(0)));
     unsafe(snprintf((*char)(buf_ptr), usize(64), "%.*f", precision, n));
-    self.write_string(String.from_cstr(buf_ptr).unwrap());
+    self.write_str(String.from_cstr(buf_ptr).unwrap().as_str());
   }),
   /// Append `s` padded to `width` RUNES with `pad`, aligned per `align`.
   /// A `s` already at or over the width is written unpadded.

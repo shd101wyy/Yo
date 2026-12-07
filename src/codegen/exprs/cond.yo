@@ -144,7 +144,7 @@ _maybe_address_of :: (fn(value_expr : &AstExpr, code : String, cond_outer_is_ptr
   arm_is_ptr := match(context.base.get_expr_info(value_expr), .Some(ei) => is_pointer_type(&ei.ty()), .None => true);
   if(arm_is_ptr, code, {
     mut(out) := String.from("&(");
-    out.push_string(&code);
+    out.push_str(code.as_str());
     out.push_str(")");
     out
   })
@@ -214,7 +214,7 @@ _emit_unassigned_arm_code :: (fn(value : &AstExpr, value_code : &String, indent 
   );
   if((value_code.len() > usize(0)) && is_stmt, {
     mut(line) := indent.clone();
-    line.push_string(value_code);
+    line.push_str(value_code.as_str());
     line.push_str(";");
     context.base.emitter.emit_string_line(&line);
   });
@@ -263,7 +263,7 @@ _emit_value_arm_body :: (fn(value : &AstExpr, value_indent : &String, temp_var_o
   value_code := _call_generate_expr(value, value_indent.clone(), context);
   if(_is_cf_code(value, value_code.clone(), context), {
     mut(line) := value_indent.clone();
-    line.push_string(value_code.clone());
+    line.push_str(value_code.as_str());
     line.push_str(";");
     context.base.emitter.emit_string_line(&line);
   }, if(value_code.len() == usize(0), (), {
@@ -271,9 +271,9 @@ _emit_value_arm_body :: (fn(value : &AstExpr, value_indent : &String, temp_var_o
       temp_var_opt,
       .Some(tv) => if(!is_unit, {
         mut(line) := value_indent.clone();
-        line.push_string(tv.clone());
+        line.push_str(tv.as_str());
         line.push_str(" = ");
-        line.push_string(_maybe_address_of(value, value_code.clone(), cond_outer_is_ptr, context));
+        line.push_str(_maybe_address_of(value, value_code.clone(), cond_outer_is_ptr, context).as_str());
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
         true
@@ -311,7 +311,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
             arg_code := _call_generate_expr(&barg, value_indent.clone(), context);
             if((arg_code.len() > usize(0)) && !is_temp_variable_name(&bei.env().module_path().*, arg_code.clone()), {
               mut(line) := value_indent.clone();
-              line.push_string(&arg_code);
+              line.push_str(arg_code.as_str());
               line.push_str(";");
               context.base.emitter.emit_string_line(&line);
             });
@@ -342,16 +342,16 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
             final_code.len() > usize(0),
             if(_is_cf_code(&final_expr, final_code.clone(), context), {
               mut(line) := value_indent.clone();
-              line.push_string(final_code.clone());
+              line.push_str(final_code.as_str());
               line.push_str(";");
               context.base.emitter.emit_string_line(&line);
             }, match(
               temp_var_opt,
               .Some(tv) => if(!is_unit, {
                 mut(line) := value_indent.clone();
-                line.push_string(tv.clone());
+                line.push_str(tv.as_str());
                 line.push_str(" = ");
-                line.push_string(_maybe_address_of(&final_expr, final_code.clone(), cond_outer_is_ptr, context));
+                line.push_str(_maybe_address_of(&final_expr, final_code.clone(), cond_outer_is_ptr, context).as_str());
                 line.push_str(";");
                 context.base.emitter.emit_string_line(&line);
               }),
@@ -399,7 +399,7 @@ _emit_cond_if_head :: (fn(condition : &AstExpr, indent : &String, context : &mut
   }, {
     mut(h) := indent.clone();
     h.push_str("if (");
-    h.push_string(&cc);
+    h.push_str(cc.as_str());
     h.push_str(") {");
     context.base.emitter.emit_string_line(&h);
   });
@@ -470,9 +470,9 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
       &temp_var_opt,
       .Some(tv) => {
         mut(d) := indent.clone();
-        d.push_string(get_type_string(&value_type, &mut context.base));
+        d.push_str(get_type_string(&value_type, &mut context.base).as_str());
         d.push_str(" ");
-        d.push_string(tv.clone());
+        d.push_str(tv.as_str());
         d.push_str(";");
         context.base.emitter.emit_string_line(&d);
         // Register the declaration: the deferred-drop pass skips a temp it
@@ -512,7 +512,7 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
               is_unit || temp_var_opt.is_none(),
               if(cf_unit, {
                 mut(cf_line) := indent.clone();
-                cf_line.push_string(value_code.clone());
+                cf_line.push_str(value_code.as_str());
                 cf_line.push_str(";");
                 context.base.emitter.emit_string_line(&cf_line);
               }, _emit_unassigned_arm_code(&value, value_code.clone(), indent.clone(), context))
@@ -540,18 +540,18 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
                   // enough to break the stage2≡stage3 fixpoint. See
                   // issues/retired/yo-self-round7-tail.md, cache.test.yo.)
                   if(!(value_code == tv.*), {
-                    line.push_string(get_type_string(&value_type, &mut context.base));
+                    line.push_str(get_type_string(&value_type, &mut context.base).as_str());
                     line.push_str(" ");
                     declare_c_var_name(&context.base, tv.clone());
                   });
-                  line.push_string(tv.clone());
+                  line.push_str(tv.as_str());
                   line.push_str(" = ");
-                  line.push_string(value_code.clone());
+                  line.push_str(value_code.as_str());
                   line.push_str(";");
                   context.base.emitter.emit_string_line(&line);
                 }, if((value_code.len() > usize(0)) && is_cf, {
                   mut(line) := indent.clone();
-                  line.push_string(value_code.clone());
+                  line.push_str(value_code.as_str());
                   line.push_str(";");
                   context.base.emitter.emit_string_line(&line);
                   // The cond still names `tv` as its value, and a reader after

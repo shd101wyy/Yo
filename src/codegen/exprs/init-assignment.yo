@@ -51,7 +51,7 @@ _all_digits :: (fn(s : &String) -> bool)({
 _emit_unbound_rhs :: (fn(code : String, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   if(code.len() > usize(0), {
     stmt := indent.clone();
-    stmt.push_string(&code);
+    stmt.push_str(code.as_str());
     stmt.push_str(";");
     context.base.emitter.emit_string_line(&stmt);
   });
@@ -167,11 +167,11 @@ _emit_destructurings :: (fn(destructurings : &ArrayList(RuntimeDestructuring), r
           _newtype_single_label(rhs_type),
           .Some(nl) => if(nl == rd.label, {
             mut(line) := indent.clone();
-            line.push_string(var_type_and_name.clone());
+            line.push_str(var_type_and_name.as_str());
             line.push_str(" = ");
-            line.push_string(rhs_code.clone());
+            line.push_str(rhs_code.as_str());
             line.push_str("; // Destructuring ");
-            line.push_string(rd.label.clone());
+            line.push_str(rd.label.as_str());
             line.push_str(" (newtype)");
             context.base.emitter.emit_string_line(&line);
             true
@@ -181,7 +181,7 @@ _emit_destructurings :: (fn(destructurings : &ArrayList(RuntimeDestructuring), r
         if(!handled_newtype, {
           field_name := if(_all_digits(&rd.label), {
             mut(f) := String.from("_");
-            f.push_string(rd.label.clone());
+            f.push_str(rd.label.as_str());
             f
           }, sanitize_for_c_identifier(rd.label.clone(), false));
           // Tuple label → positional `_index`.
@@ -191,7 +191,7 @@ _emit_destructurings :: (fn(destructurings : &ArrayList(RuntimeDestructuring), r
               _tuple_index_of(rhs_type, rd.label.clone()),
               .Some(idx) => {
                 mut(f) := String.from("_");
-                f.push_string(idx.to_string());
+                f.push_str(idx.to_string().as_str());
                 f
               },
               .None => field_name
@@ -199,13 +199,13 @@ _emit_destructurings :: (fn(destructurings : &ArrayList(RuntimeDestructuring), r
             field_name
           );
           mut(line) := indent.clone();
-          line.push_string(&var_type_and_name);
+          line.push_str(var_type_and_name.as_str());
           line.push_str(" = ");
-          line.push_string(rhs_code.clone());
-          line.push_string(member_op.clone());
-          line.push_string(&field_name2);
+          line.push_str(rhs_code.as_str());
+          line.push_str(member_op.as_str());
+          line.push_str(field_name2.as_str());
           line.push_str("; // Destructuring ");
-          line.push_string(rd.label.clone());
+          line.push_str(rd.label.as_str());
           context.base.emitter.emit_string_line(&line);
         });
         _clear_sm_move_flag(&var_type_and_name, indent.clone(), context);
@@ -284,7 +284,7 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
     lookup_local_borrow_step_pin(ast_expr_id(lhs)),
     .Some(sp) => if(!is_unit_type(&variable_value_type(&sp)), {
       mut(sp_decl) := indent.clone();
-      sp_decl.push_string(match(_sm_local_slot(&sp, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&sp), sp.*.name.clone(), &mut context.base)));
+      sp_decl.push_str(match(_sm_local_slot(&sp, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&sp), sp.*.name.clone(), &mut context.base)).as_str());
       sp_decl.push_str(" = NULL;");
       context.base.emitter.emit_string_line(&sp_decl);
     }),
@@ -300,9 +300,9 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
         .Some(pin_expr) => {
           pin_code := _call_generate_expr(&pin_expr, indent.clone(), context);
           mut(pin_decl) := indent.clone();
-          pin_decl.push_string(match(_sm_local_slot(&pin_var, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&pin_var), pin_var.*.name.clone(), &mut context.base)));
+          pin_decl.push_str(match(_sm_local_slot(&pin_var, context), .Some(slot) => slot, .None => get_variable_type_string(&variable_value_type(&pin_var), pin_var.*.name.clone(), &mut context.base)).as_str());
           pin_decl.push_str(" = ");
-          pin_decl.push_string(counted_handle_retain_code(&pin_code, &variable_value_type(&pin_var), context));
+          pin_decl.push_str(counted_handle_retain_code(&pin_code, &variable_value_type(&pin_var), context).as_str());
           pin_decl.push_str(";");
           context.base.emitter.emit_string_line(&pin_decl);
         },
@@ -319,9 +319,9 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
   // reference).
   if(!(type_is_sized(&place_type)), {
     mut(uline) := indent.clone();
-    uline.push_string(get_variable_type_string(&t_ptr(&place_type), var_name.clone(), &mut context.base));
+    uline.push_str(get_variable_type_string(&t_ptr(&place_type), var_name.clone(), &mut context.base).as_str());
     uline.push_str(" = ");
-    uline.push_string(if(place_code.starts_with("(*") && place_code.ends_with(")"), place_code.substring(usize(2), place_code.len() - usize(1)), place_code.clone()));
+    uline.push_str(if(place_code.starts_with("(*") && place_code.ends_with(")"), place_code.substring(usize(2), place_code.len() - usize(1)), place_code.clone()).as_str());
     uline.push_str(";");
     context.base.emitter.emit_string_line(&uline);
     return(Option(String).Some(String.from("")));
@@ -341,7 +341,7 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
       return(Option(String).Some(codegen_fatal_expr(`local borrow "${var_name}": place lowered to a non-lvalue C expression: ${place_code}`)));
     });
     addr = String.from("(&(");
-    addr.push_string(place_code.clone());
+    addr.push_str(place_code.as_str());
     addr.push_str("))");
   }));
   mut(line) := indent.clone();
@@ -356,9 +356,9 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
     },
     .None => Option(String).None
   );
-  line.push_string(match(ref_slot, .Some(slot) => slot, .None => get_variable_type_string(t_ptr(&place_type), var_name.clone(), &mut context.base)));
+  line.push_str(match(ref_slot, .Some(slot) => slot, .None => get_variable_type_string(t_ptr(&place_type), var_name.clone(), &mut context.base)).as_str());
   line.push_str(" = ");
-  line.push_string(&addr);
+  line.push_str(addr.as_str());
   line.push_str(";");
   context.base.emitter.emit_string_line(&line);
   Option(String).Some(String.from(""))
@@ -608,9 +608,9 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
                 true => {
                   tv := get_variable_type_string(&rei.ty(), temp_var_name.clone(), &mut context.base);
                   line := indent.clone();
-                  line.push_string(&tv);
+                  line.push_str(tv.as_str());
                   line.push_str(" = ");
-                  line.push_string(&rhs_expr_code);
+                  line.push_str(rhs_expr_code.as_str());
                   line.push_str(";");
                   context.base.emitter.emit_string_line(&line);
                   temp_var_name
@@ -626,9 +626,9 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
       if(!is_unit_type(&lhs_type), {
         var_type_and_name := get_variable_type_string(&lhs_type, var_name.clone(), &mut context.base);
         line := indent.clone();
-        line.push_string(&var_type_and_name);
+        line.push_str(var_type_and_name.as_str());
         line.push_str(" = ");
-        line.push_string(&rhs_code);
+        line.push_str(rhs_code.as_str());
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       });
@@ -689,7 +689,7 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
                 // miscompile. Emit whatever came back as a statement instead.
                 if(rhs_expr_code.len() > usize(0), {
                   ustmt := indent.clone();
-                  ustmt.push_string(rhs_expr_code.clone());
+                  ustmt.push_str(rhs_expr_code.as_str());
                   ustmt.push_str(";");
                   context.base.emitter.emit_string_line(&ustmt);
                 });
@@ -697,9 +697,9 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
                 if(!(rhs_expr_code == temp_var_name), {
                   tv := get_variable_type_string(&effective_type, temp_var_name.clone(), &mut context.base);
                   line := indent.clone();
-                  line.push_string(&tv);
+                  line.push_str(tv.as_str());
                   line.push_str(" = ");
-                  line.push_string(&rhs_expr_code);
+                  line.push_str(rhs_expr_code.as_str());
                   line.push_str(";");
                   context.base.emitter.emit_string_line(&line);
                 });
@@ -729,9 +729,9 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
         // sanitize_for_c_identifier is idempotent, so emission is unchanged.
         var_type_and_name := get_variable_type_string(&lhs_type, sanitized_var_name.clone(), &mut context.base);
         line := indent.clone();
-        line.push_string(&var_type_and_name);
+        line.push_str(var_type_and_name.as_str());
         line.push_str(" = ");
-        line.push_string(&rhs_code);
+        line.push_str(rhs_code.as_str());
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       });
