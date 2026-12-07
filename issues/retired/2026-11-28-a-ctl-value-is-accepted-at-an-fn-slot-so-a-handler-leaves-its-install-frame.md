@@ -1,6 +1,8 @@
 # A `ctl` value is accepted at an `fn` slot, so a handler leaves its install frame
 
-**Severity:** S2 — a handler returned from its install frame as a plain `fn` passes `yo check`; calling it later unwinds with no installer, and `main` ends silently with rc 0, skipping the rest of the program. With F1 (`issues/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md`) the unwind can instead be caught by an unrelated frame that reads its value as its own result type: S1 then.
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
+**Severity:** S2 — a handler returned from its install frame as a plain `fn` passes `yo check`; calling it later unwinds with no installer, and `main` ends silently with rc 0, skipping the rest of the program. With F1 (`issues/retired/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md`) the unwind can instead be caught by an unrelated frame that reads its value as its own result type: S1 then.
 
 - Filed: 2026-11-28, finding F3 of VERDICTS-94 (Fable 5.2, §8), with its probe `p05`.
 - Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.

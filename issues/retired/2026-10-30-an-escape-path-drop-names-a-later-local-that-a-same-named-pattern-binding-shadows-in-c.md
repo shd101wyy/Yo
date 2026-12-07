@@ -1,5 +1,7 @@
 # An effect-escape drop names a later local that a same-named pattern binding shadows in C
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — a valid program that `check` accepts fails in the C compiler; were the two bindings the same C type, the escape path would release the wrong value.
 
 Found by the static-argument-inference B2 sweep (2026-10-30): a local `uc_res`

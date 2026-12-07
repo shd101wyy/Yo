@@ -1,5 +1,7 @@
 # The ctl-in-a-shared-cell diagnostic names field `"*"` and suggests a value struct for an `Rc` payload
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S3 — a misleading diagnostic: for `Rc(Slot)` where `Slot` is a value struct holding a `ctl` handler, the error says `Field "*" of a reference type cannot hold Slot` and advises "keep it in a value struct", which `Slot` already is.
 
 **Not fixed:** retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). The bug is documented only: `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.

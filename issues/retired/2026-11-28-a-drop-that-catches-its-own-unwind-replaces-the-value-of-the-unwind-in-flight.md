@@ -1,5 +1,7 @@
 # A `Drop` that catches its own unwind replaces the value of the unwind in flight
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S1 — while an unwind is travelling, a destructor that calls a function which installs and catches its own handler overwrites the in-flight unwind's value and target: the installer returns the destructor's value instead of its own (`-1` for `100`), and with different types it reads a freed `String` as its result (ASan heap-use-after-free in safe code).
 
 - Filed: 2026-11-28, finding F5 of VERDICTS-95 (Fable 5.2, §7), with its probes `q01` and `q01b`.

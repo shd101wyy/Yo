@@ -50,10 +50,10 @@ syn match yoNumber /\v<\d[\d_]*(\.\d[\d_]*)?([eE][+-]?\d[\d_]*)?>/
 syn match yoOperator /[-=+*\/<>@$~&%|!?^.:\\#]\+/
 
 " Control-flow heads — ordinary calls the evaluator recognizes
-syn keyword yoKeyword if cond match while for return unwind recur break continue
+syn keyword yoKeyword if cond match while for return recur break continue
 
 " Declarations and type constructors
-syn keyword yoKeyword fn ctl unsafe_fn type struct union enum newtype trait impl dyn
+syn keyword yoKeyword fn unsafe_fn type struct union enum newtype trait impl dyn
 syn keyword yoKeyword export import extern c_include test thread_local
 
 " Parameter label modifiers, signature clauses, ghost/contract surface

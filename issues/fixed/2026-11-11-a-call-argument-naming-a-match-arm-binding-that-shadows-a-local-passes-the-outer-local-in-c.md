@@ -61,7 +61,7 @@ The check should compare against the resolved C name (`shadow_binding_c_name`), 
 
 Related, distinct defects (all in the same shadowed-name family, none on the argument path):
 
-- `issues/2026-10-30-an-escape-path-drop-names-a-later-local-that-a-same-named-pattern-binding-shadows-in-c.md`:
+- `issues/retired/2026-10-30-an-escape-path-drop-names-a-later-local-that-a-same-named-pattern-binding-shadows-in-c.md`:
   an effect-escape DROP names a later local through a same-named pattern binding (C compile error). Here the
   value passed to a call is wrong, and no drop path is involved. The repro above also shows that drop-path
   shape: the escape branch after `eat(…)` drops `__yo_v_x`.

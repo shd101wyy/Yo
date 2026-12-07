@@ -1,5 +1,7 @@
 # An effect-handler local moved out after a conditional `unwind` leaks on the unwind path
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S3 — a silent RC leak per unwind: a local of an effect-handler body that is later moved into an `own` argument is never released when a conditional `unwind` fires first
 
 **Not fixed:** retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). The bug is documented only: `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.

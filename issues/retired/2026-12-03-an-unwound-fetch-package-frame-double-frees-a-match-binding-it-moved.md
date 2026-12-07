@@ -1,5 +1,7 @@
 # An unwound `fetch_package` frame double-frees a match binding it moved into a local
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — a double free (ASan `attempting double-free`, the test binary aborts) when an effect handler `unwind`s out of `fetch_package` after its fast path ran: the aborted frame's local walk drops both the match binding `d` and the local `known_dir` the binding was moved into. Bounded: only an `unwind` out of the task reaches the walk here (the CLI's handlers exit the process, so `yo build`'s E1504 prints and exits cleanly), and `unwind` itself is being deleted (`plans/backlog/ERRORS_AS_VALUES.md`); whether a plain task abort (a `timeout` or `select` loser) reaches the same drop is not established.
 
 - Filed: 2026-12-03 (lane v84-buildfix, while writing the E1504 test of `issues/fixed/2026-12-02-yo-build-uses-a-modified-store-tree-and-trees-are-writable.md`).

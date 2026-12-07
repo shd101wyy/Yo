@@ -1,5 +1,7 @@
 # A `canonicalize` throw handled by an unwinding handler inside an `io.async` fn corrupts the heap (Windows)
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — deterministic STATUS_HEAP_CORRUPTION crash of a user program on a primary platform, in the textbook error path of a common fs API
 
 **Not fixed:** retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). The bug is documented only: `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5. E-3 (v0.2.84) already removes the throwing `fs` path it needs: `canonicalize` returns a `Result`.

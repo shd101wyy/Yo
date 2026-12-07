@@ -8,7 +8,9 @@ for algebraic effect." The plan is VERDICTS-94's E-0a to E-5 with VERDICTS-96
 (VERDICTS-95's "keep and make correct", adopted and superseded on the same
 day). E-0a, the adoption PR that wrote this plan, E-0b and E-0c (v0.2.82) and E-1
 and E-1v (v0.2.83) are done; E-2's tool and evals landed in v0.2.83; its pilot and measurement are on parked branches. E-3
-landed in v0.2.84; E-4c, E-4c-2 and E-4d (`src/` takes no handler) land in v0.2.85. The
+landed in v0.2.84; E-4c, E-4c-2 and E-4d (`src/` takes no handler) land in v0.2.85. E-5
+(`ctl` and `unwind` deleted) lands in v0.2.86 in two PRs, E-5a (tests and std stop using
+handlers) and E-5b (the feature, its docs and its issues). The
 verdicts and their probes are in the coordinator's directory
 (`VERDICTS-94.md`, `VERDICTS-95.md`, `VERDICTS-96.md`; `v94-probes/`,
 `v95-probes/`, `v96-probes/`); the fact base is `origin/develop` `06c6306f3`
@@ -107,7 +109,7 @@ behind it.
 
 Related: [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md) (L-1, `try(expr)`, is
 E-1), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (AFA-3 ports no
-unwind; AFA-7 waits for E-5),
+unwind; AFA-7 follows E-5),
 [`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
 interface value; the effect row, E-6),
 [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) (S5's exit paths are
@@ -257,7 +259,7 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 | --- | --- | --- | --- | --- | --- |
 | **E-0a** | v0.2.81 | no | This plan, the edits of VERDICTS-96 §8, F8–F10 filed. Markdown and `issues/` only | S | refs check; fmt |
 | PR A | v0.2.81 | no | VERDICTS-89 PR A (E0627) as it stands: the last mechanism fix | — | its own |
-| PR B | — | no | VERDICTS-89 PR B: closed 2026-11-28 by maintainer decision, without merging (the fall-through it rejects goes with `ctl` at E-5; `issues/2026-11-27-a-generic-resume-handler-that-falls-through-aborts-the-process-with-no-message.md` stays open until then) | — | — |
+| PR B | — | no | VERDICTS-89 PR B: closed 2026-11-28 by maintainer decision, without merging (the fall-through it rejects goes with `ctl` at E-5; `issues/retired/2026-11-27-a-generic-resume-handler-that-falls-through-aborts-the-process-with-no-message.md` stays open until then) | — | — |
 | **E-0b** | v0.2.82 | no | **Landed.** A contracted body's `ensures` is asserted on every `return(...)`; an `ensures` on a function that installs an unwinding handler is an error (E0932, at the `unwind` one function literal deep). F8, F10 | S–M, lane E | VERDICTS-96 `v01`–`v03`, `v09`, `v11`, `v12` as fixtures (`tests/contracts-every-return.test.yo`, the `contracts-runtime-*early-return*` and `contracts-ensures-unwinding-installer` cli-cases) |
 | **E-0c** | v0.2.82 | no | **Landed.** The dead effect code deleted (about 1,300 lines of `src/`, 480 of `tests/internal/`): `effect-analysis.yo` and its types with the never-written `ExprInfo.effect_analysis`, `EvidenceParameter` / `get_evidence_parameters` with the never-set `current_evidence_params`, `_module_type_contains_ctl_field`, and the write-only `EvalContext` fields `is_control_function_type`, `has_control_function_implicit_params`, `is_inside_given_handler`. The evaluator's `given` evidence (`FuncValData.evidence_params`) is live and stays | S | emit-diff identity |
 | **E-1** | v0.2.83 | A | **Landed.** L-1, the `try(expr)` builtin, with VERDICTS-94 §6's additions: inside a closure or an `io.async` body it returns from that body; `try` on `Option`; the error conversion through `From` by value. The evaluator expands it to a binding of the operand and a `match` whose failure arm is an ordinary `return(...)` (`src/evaluator/builtins/try.yo`), so the early-exit drops and E-0b's `ensures` check apply unchanged; the conversion is the prelude-internal `__yo_try_from`. E0934 (the operand or the enclosing result is not a `Result`/`Option` of the same kind, or no enclosing body) and E0935 (no `From`) | M | `tests/try.test.yo`; the `contracts-runtime-try-early-return`, `try-operand-not-result-or-option` and `try-error-not-convertible` cli-cases |

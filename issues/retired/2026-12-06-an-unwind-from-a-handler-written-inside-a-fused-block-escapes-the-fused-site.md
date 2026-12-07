@@ -1,5 +1,7 @@
 # An `unwind` from a handler written inside a fused block escapes the fused site
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — a single-await wrapper whose block installs a handler that unwinds resolves its future correctly on its own and loses the value once a task awaits it inline (the fused lowering): the task is aborted, a join reads `.None`, and a plain function awaiting it exits with `unhandled effect unwind escaped to top level` (rc 134) for an unwind that was handled.
 
 - Filed: 2026-12-06 by lane v85-e6b (ERRORS_AS_VALUES E-6b), while converting

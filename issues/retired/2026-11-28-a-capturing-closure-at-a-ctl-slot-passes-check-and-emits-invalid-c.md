@@ -1,5 +1,7 @@
 # A capturing closure at a `ctl` slot passes `yo check` and emits invalid C
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — a `=>` closure that captures a local, bound to a `ctl(...)` type, passes `yo check`; `yo compile` then fails in the C compiler on a `void *` initialised with the closure's capture struct.
 
 - Filed: 2026-11-28, finding F2 of VERDICTS-94 (Fable 5.2, §8), with its probe `p03b`.

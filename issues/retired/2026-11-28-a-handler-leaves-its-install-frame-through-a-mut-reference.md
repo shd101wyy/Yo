@@ -1,6 +1,8 @@
 # A handler leaves its install frame through a `&mut` reference
 
-**Severity:** S2 — a function may write its local handler into a caller's `&mut Option(Raise)` or a `&mut` struct's field; calling the handler after its frame returned aborts with "unhandled effect unwind escaped to top level". With F1 (`issues/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md`) a frame that installs a handler of another result type catches the dead handler's unwind and reads its value as its own: S1 then.
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
+**Severity:** S2 — a function may write its local handler into a caller's `&mut Option(Raise)` or a `&mut` struct's field; calling the handler after its frame returned aborts with "unhandled effect unwind escaped to top level". With F1 (`issues/retired/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md`) a frame that installs a handler of another result type catches the dead handler's unwind and reads its value as its own: S1 then.
 
 - Filed: 2026-11-28, finding F6 of VERDICTS-95 (Fable 5.2, §7), with its probes `q04`, `q05` and `q04b`.
 - Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.

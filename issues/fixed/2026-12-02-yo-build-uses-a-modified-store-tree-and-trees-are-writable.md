@@ -81,5 +81,5 @@ the tree makes `yo build run --locked` fail with E1504 instead of printing the
 edited answer) and `tests/internal/fetch.test.yo` (a landed tree is read-only;
 a mutated tree is re-fetched with `repair`). An internal test of the E1504
 path tripped a double free in the aborted frame's local walk, filed as
-`issues/2026-12-03-an-unwound-fetch-package-frame-double-frees-a-match-binding-it-moved.md`;
+`issues/retired/2026-12-03-an-unwound-fetch-package-frame-double-frees-a-match-binding-it-moved.md`;
 the cli-case covers that path end to end.

@@ -1,5 +1,7 @@
 # An `unwind` inside a closure that returns a `String` drops a temp declared after it and returns the unwind value as the closure's result
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — a valid program fails to compile (the C compiler rejects the closure); an unwinding closure argument works only for a closure whose result type happens to accept the unwind value.
 
 **Not fixed:** retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). The bug is documented only: `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.

@@ -1,10 +1,12 @@
 # A frame that installs a handler and forwards an outer one hands its own `unwind` to the outer installer
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S1 — a frame's own handler unwinds, and instead of that frame returning the handler's value, the outer frame that installed the forwarded handler returns early with an empty result: the program prints a wrong value with rc 0, and when the two result types differ one is read as the other.
 
 - Filed: 2026-12-02 by lane v83-e2 (ERRORS_AS_VALUES E-2), while writing the handler half of `tests/errors-as-values-styles.test.yo`. Reproduced with a stage 1 of develop `4aed994b4` (v0.2.82 + `try`).
 - Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (§3, amendment 1: no mechanism fixes). It moves to `issues/retired/` with E-5.
-- Related: the mirror image of `issues/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md` (F1), where the inner installer catches the outer handler's unwind. Here the inner installer's own unwind is taken by the outer installer.
+- Related: the mirror image of `issues/retired/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md` (F1), where the inner installer catches the outer handler's unwind. Here the inner installer's own unwind is taken by the outer installer.
 
 ## Reproducer
 

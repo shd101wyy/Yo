@@ -1,5 +1,7 @@
 # A generic-resume handler that falls through aborts the process with no message
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2. `yo check` accepts the program, and the docs call it legal. At run time the process aborts (exit 134) with no diagnostic when the handler falls off its end.
 
 - Filed 2026-11-27 from VERDICTS-89 §9 finding 1 (Fable 5.2, probes p3, p4, p6, p10 in `~/Workspace/Yo-wt/v0273/probe-ctl/`). Reproduced with a stage 1 of `wip/v0281-dupdrop-r9` merged with develop `bc706b0a3` (v0.2.80).

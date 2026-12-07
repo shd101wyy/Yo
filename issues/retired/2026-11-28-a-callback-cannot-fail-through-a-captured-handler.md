@@ -1,5 +1,7 @@
 # A callback cannot fail through a captured handler
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S3 — expressiveness: a closure passed to a higher-order function may not capture a handler even when it cannot escape, so the everyday shape "fail from inside the callback" (`each(xs, x => raise(...))`) is rejected; the workaround is a loop in the handler's own frame or a callback that returns a `Result`.
 
 - Filed: 2026-11-28, finding F7 of VERDICTS-95 (Fable 5.2, §7), with its probe `q10`.

@@ -1,5 +1,7 @@
 # An effect-unwound task's locals are dropped when its last handle is released
 
+**Status:** RETIRED 2026-12-08 (lane v86-e5, ERRORS_AS_VALUES E-5): `ctl` and `unwind` are deleted, and with them the mechanism this bug lives in; a failure is a `Result` value now.
+
 **Severity:** S2 — when an effect handler `unwind`s out of a task, the task's locals are not dropped at the unwind: a local's `Drop` runs only when the task's last handle is released, and a `_Scoped` combinator operand the task holds (a `select` or `timeout` it was running) keeps running until then, on every backend.
 
 **Not fixed:** retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). The bug is documented only: `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5. AFA-3 leaves it to amendment 4, as the E-6 ruling widens it (`issues/fixed/2026-11-28-does-future-keep-an-effect-row.md`): only a body whose row is exactly `Io` and that installs no unwinding handler is embedded, every other body keeps today's cell, and no unwind is carried into embedded frames, so K-8 of the archived `plans/archive/CAPABILITIES_AND_HANDLERS.md` is not built. The one exception is an embedded child that sees an aborted future: it answers `aborted`, and its parent drops the child's frame at once, before it aborts too.

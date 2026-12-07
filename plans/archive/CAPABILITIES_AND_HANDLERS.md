@@ -93,7 +93,7 @@ reading the code (S up to two days, M up to a week, L one to two weeks).
 | **K-5** | `Exception.throw : (ctl(error : AnyError) -> never)`, with a `yo fix` repair; `generic` on a `ctl` is an error; `ResumableException` (0 users) and the generic-resume code (about 925 lines) are deleted | "does not return" encoded as a polymorphic result | M | compiler v0.2.83; std one seed later (v0.2.84) | K-4; PR A and PR B |
 | **K-6** | Delete the dead effect code (about 1,200 lines: `effect-analysis.yo` and its types, `get_evidence_parameters`, `EvidenceParameter`, `_module_type_contains_ctl_field`, three write-only context fields) | — | S | v0.2.82–83 | — |
 | **K-7** | A handler value carries the origin of its installer. The control-bound predicate and its 11 call sites are replaced by O3, O4 and O10. A non-escaping closure may capture a handler once P4 lands | the escape rules as one structural check; F6 for good; F7; the two bundle issues; lets bundles go (§5) | L | v0.2.83–84, lane A | N2c–N2f; P4 for the capture half |
-| **K-8** | Unwind through embedded frames is AFA's `aborted` status with a target; the abort walk drops in place | `issues/2026-11-26-an-effect-unwound-tasks-locals-are-dropped-when-its-last-handle-is-released.md` (S2) | M, inside AFA-3 | v0.2.83–84 | AFA-3 |
+| **K-8** | Unwind through embedded frames is AFA's `aborted` status with a target; the abort walk drops in place | `issues/retired/2026-11-26-an-effect-unwound-tasks-locals-are-dropped-when-its-last-handle-is-released.md` (S2) | M, inside AFA-3 | v0.2.83–84 | AFA-3 |
 | **K-9** | The other open issues, one PR each (list below) | 5 of the 9 open issues | 5 × S–M | v0.2.83–85 | the S1 first (v0.2.83) |
 | **K-10** | Docs and positioning (§6): the name, the three false sentences, the page rename | the name | S | v0.2.82 | — |
 | **K-11** | An unwinding call is elaborated as the early exit `try(expr)` produces: `try` exits mid-expression with temporaries live, which is the unwind-path problem, so it is built once | the largest historical defect class (drops, temporaries and flags on unwind paths); about 480 unwind-only lines go | L | v0.2.84–85 | E-1 (L-1); **only if E-2 keeps `exn`** |
@@ -104,10 +104,10 @@ K-9's issues:
 | Issue | Severity |
 | --- | --- |
 | `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` | S1 |
-| `issues/canonicalize-throw-inside-io-async-corrupts-the-heap-on-windows.md` | S2 |
-| `issues/2026-10-23-an-unwind-in-a-closure-returning-a-string-drops-a-temp-declared-after-it.md` | S2 |
-| `issues/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md` | S3 |
-| `issues/2026-11-05-the-ctl-in-a-shared-cell-diagnostic-names-field-star-and-suggests-a-value-struct-for-an-rc-payload.md` | S3 |
+| `issues/retired/canonicalize-throw-inside-io-async-corrupts-the-heap-on-windows.md` | S2 |
+| `issues/retired/2026-10-23-an-unwind-in-a-closure-returning-a-string-drops-a-temp-declared-after-it.md` | S2 |
+| `issues/retired/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md` | S3 |
+| `issues/retired/2026-11-05-the-ctl-in-a-shared-cell-diagnostic-names-field-star-and-suggests-a-value-struct-for-an-rc-payload.md` | S3 |
 
 The two bundle issues wait for K-7 and the row question of §5:
 `issues/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md`
@@ -131,13 +131,13 @@ each lands with the K-item that fixes it.
 
 | Finding | Issue | Severity | Closed by |
 | --- | --- | --- | --- |
-| F1 (VERDICTS-94) | `issues/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md` | S1 | K-1 |
-| F2 (VERDICTS-94) | `issues/2026-11-28-a-capturing-closure-at-a-ctl-slot-passes-check-and-emits-invalid-c.md` | S2 | K-3 |
-| F3 (VERDICTS-94) | `issues/2026-11-28-a-ctl-value-is-accepted-at-an-fn-slot-so-a-handler-leaves-its-install-frame.md` | S2 (S1 with F1) | K-3 |
-| F4 (VERDICTS-94) | `issues/2026-11-28-a-handler-record-built-inline-in-the-call-is-not-an-installation.md` | S2 | K-1 |
-| F5 (VERDICTS-95) | `issues/2026-11-28-a-drop-that-catches-its-own-unwind-replaces-the-value-of-the-unwind-in-flight.md` | S1 | K-2 |
-| F6 (VERDICTS-95) | `issues/2026-11-28-a-handler-leaves-its-install-frame-through-a-mut-reference.md` | S2 (S1 with F1) | K-3 (stopgap), K-7 |
-| F7 (VERDICTS-95) | `issues/2026-11-28-a-callback-cannot-fail-through-a-captured-handler.md` | S3 | K-7 |
+| F1 (VERDICTS-94) | `issues/retired/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md` | S1 | K-1 |
+| F2 (VERDICTS-94) | `issues/retired/2026-11-28-a-capturing-closure-at-a-ctl-slot-passes-check-and-emits-invalid-c.md` | S2 | K-3 |
+| F3 (VERDICTS-94) | `issues/retired/2026-11-28-a-ctl-value-is-accepted-at-an-fn-slot-so-a-handler-leaves-its-install-frame.md` | S2 (S1 with F1) | K-3 |
+| F4 (VERDICTS-94) | `issues/retired/2026-11-28-a-handler-record-built-inline-in-the-call-is-not-an-installation.md` | S2 | K-1 |
+| F5 (VERDICTS-95) | `issues/retired/2026-11-28-a-drop-that-catches-its-own-unwind-replaces-the-value-of-the-unwind-in-flight.md` | S1 | K-2 |
+| F6 (VERDICTS-95) | `issues/retired/2026-11-28-a-handler-leaves-its-install-frame-through-a-mut-reference.md` | S2 (S1 with F1) | K-3 (stopgap), K-7 |
+| F7 (VERDICTS-95) | `issues/retired/2026-11-28-a-callback-cannot-fail-through-a-captured-handler.md` | S3 | K-7 |
 
 ## 4. The error style: E-1 and E-2
 
