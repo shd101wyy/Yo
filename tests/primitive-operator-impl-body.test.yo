@@ -1,0 +1,106 @@
+//! An operator impl whose receiver is a primitive runs its own body. Only the
+//! prelude's impls, whose bodies are the `__yo_op_*` builtin applied to their
+//! parameters, lower to the C operator
+//! (issues/fixed/2026-12-05-an-operator-impl-on-a-primitive-receiver-is-lowered-as-the-c-operator-not-its-body.md).
+{ assert } :: import("std/assert");
+V :: struct(x : i32, y : i32);
+impl(i32, Sub(bool)(Output : i32, (-) : ((lhs, rhs) -> cond(rhs => (lhs * i32(10)), true => lhs))));
+impl(i32, Mul(V)(Output : V, (*) : ((lhs, rhs) -> V(x : (lhs * rhs.x), y : (lhs * rhs.y)))));
+impl(u16, Rem(i8)(Output : u16, (%) : ((lhs, rhs) -> (lhs + u16(1000)))));
+impl(i64, Shl(bool)(Output : i64, (<<) : ((lhs, rhs) -> cond(rhs => (lhs * i64(100)), true => lhs))));
+impl(i32, Eq(bool)((==) : ((lhs, rhs) -> ((lhs.* > i32(0)) == rhs.*)), (!=) : ((lhs, rhs) -> ((lhs.* > i32(0)) != rhs.*))));
+impl(u8, Neg(Output : u8, neg : (self -> (u8(100) - self))));
+impl(i32, LogicalNot((!) : (self -> (self > i32(3)))));
+impl(bool, BitNot(Output : i32, (~) : (self -> cond(self => i32(7), true => i32(9)))));
+/// The same operators through a generic body, where the operand's type is
+/// the binder `T` until a call gives it a primitive type.
+_through_neg :: (fn(generic(T : Type), x : T, where(T <: Neg(Output := T))) -> T)(-x);
+_through_not :: (fn(generic(T : Type), x : T, where(T <: LogicalNot)) -> bool)(!x);
+_through_sub :: (fn(generic(T : Type), x : T, y : bool, where(T <: Sub(bool)(Output := T))) -> T)(x - y);
+/// A unary operator on a RUNTIME PARAMETER of a generic body, a concrete type
+/// that does not depend on the binder. In the specialization that a call
+/// passing a comptime literal requests, the method recorded for the call does
+/// not settle the lowering, so it asks the operand's type. Each is called with
+/// literals only: a call with a runtime argument records the method for every
+/// later call.
+_negate_bool_in_generic :: (fn(generic(T : Type), b : bool) -> bool)(!b);
+_negate_i32_in_generic :: (fn(generic(T : Type), x : i32) -> i32)(-x);
+_complement_u32_in_generic :: (fn(generic(T : Type), x : u32) -> u32)(~x);
+/// A user impl in the same position: its method is recorded, and its body runs.
+_negate_u8_in_generic :: (fn(generic(T : Type), x : u8) -> u8)(-x);
+_not_i32_in_generic :: (fn(generic(T : Type), x : i32) -> bool)(!x);
+/// The same negation inside a generic impl's method.
+_FlagBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  _FlagBox(T),
+  _held : (fn(self : &Self) -> bool)(true),
+  _released : (fn(self : &Self) -> bool)(!self._held())
+);
+test("a binary operator impl on a primitive receiver runs its body", {
+  (b : bool) = true;
+  assert((i32(3) - b) == i32(30), "Sub(bool) on i32: the body, not C's 3 - 1");
+  v := V(x : i32(1), y : i32(2));
+  w := (i32(3) * v);
+  assert((w.x == i32(3)) && (w.y == i32(6)), "Mul(V) on i32 builds the struct");
+  (d : i8) = i8(3);
+  assert((u16(7) % d) == u16(1007), "Rem(i8) on u16: the body, not C's 7 % 3");
+  (s : i64) = i64(3);
+  assert((s << b) == i64(300), "Shl(bool) on i64: the body, not C's 3 << 1");
+  (n : i32) = i32(5);
+  assert(n == b, "Eq(bool) on i32: 5 is positive, so it equals true");
+  assert(!(n != b), "Ne on i32: the body, not C's 5 != 1");
+});
+test("a unary operator impl on a primitive operand runs its body", {
+  (x : u8) = u8(5);
+  assert(-x == u8(95), "Neg on u8: the body, not C's -5");
+  (z : i32) = i32(5);
+  assert(!z, "LogicalNot on i32: 5 > 3, not C's !5");
+  (t : bool) = true;
+  assert(~t == i32(7), "BitNot on bool: the body, not C's ~1");
+});
+test("the prelude's primitive operators keep their C lowering", {
+  (a : i32) = i32(7);
+  (c : i32) = i32(3);
+  assert((a + c) == i32(10), "i32 +");
+  assert((a - c) == i32(4), "i32 -");
+  assert((a * c) == i32(21), "i32 *");
+  assert((a / c) == i32(2), "i32 /");
+  assert((a % c) == i32(1), "i32 %");
+  assert(-a == (i32(0) - i32(7)), "i32 unary -");
+  assert(~a == (i32(0) - i32(8)), "i32 ~");
+  assert((a << c) == i32(56), "i32 <<");
+  assert((a >> i32(1)) == i32(3), "i32 >>");
+  assert(((a & c) == i32(3)) && ((a | c) == i32(7)) && ((a ^ c) == i32(4)), "i32 & | ^");
+  assert((a > c) && (a >= c) && (c < a) && (c <= a) && (a != c), "i32 comparisons");
+  (p : u8) = u8(250);
+  (q : u8) = u8(5);
+  assert((p + q) == u8(255), "u8 +");
+  assert((p >> u8(4)) == u8(15), "u8 >>");
+  (f : f64) = 1.5;
+  (g : f64) = 0.5;
+  assert(((f + g) == 2.0) && ((f * g) == 0.75) && (f > g), "f64 + * >");
+  (yes : bool) = true;
+  assert(!!yes && (yes == true) && (yes != false), "bool ! == !=");
+});
+test("an operator impl on a primitive operand runs its body through a generic body too", {
+  (x : u8) = u8(5);
+  assert(_through_neg(x) == u8(95), "Neg on u8 through a generic body: the body, not C's -5");
+  (z : i32) = i32(5);
+  assert(_through_not(z), "LogicalNot on i32 through a generic body: 5 > 3, not C's !5");
+  (b : bool) = true;
+  assert(_through_sub(i32(3), b) == i32(30), "Sub(bool) on i32 through a generic body: the body, not C's 3 - 1");
+  (a : i32) = i32(7);
+  assert(_through_neg(a) == (i32(0) - i32(7)), "the prelude's Neg on i32 through the same body");
+});
+test("a unary operator on a primitive parameter of a generic body lowers as it does outside one", {
+  assert(!_negate_bool_in_generic(true) && _negate_bool_in_generic(false), "`!` on a bool parameter of a generic body, called with literals: false, then true");
+  assert(_negate_i32_in_generic(i32(5)) == (i32(0) - i32(5)), "`-` on an i32 parameter of a generic body, called with a literal: -5");
+  assert(_complement_u32_in_generic(u32(0)) == u32(4294967295), "`~` on a u32 parameter of a generic body, called with a literal: every bit set");
+  assert(_negate_u8_in_generic(u8(5)) == u8(95), "a user Neg on u8 in the same position runs its body: 95, not C's 251");
+  (y : u8) = u8(5);
+  assert(_negate_u8_in_generic(y) == u8(95), "the same with a runtime argument");
+  assert(_not_i32_in_generic(i32(5)), "a user LogicalNot on i32 in the same position runs its body: 5 > 3");
+  (f : _FlagBox(bool)) = _FlagBox(bool)(v : true);
+  assert(!f._released(), "a generic impl's method that negates a field: false");
+});
