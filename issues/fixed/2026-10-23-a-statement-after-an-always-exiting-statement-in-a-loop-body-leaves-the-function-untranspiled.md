@@ -10,6 +10,9 @@ statements. The same dead statement in an `io.async` body fails the C build,
 and a borrowed-element `for(&mut xs, x => { …; return(v); })` aborts even with
 the `return` last (both below).
 
+**Status:** FIXED (2026-12-08) by lane v86-bugs (branch `v0286/fix-dead-statement-after-exit`):
+codegen generates a block's statements up to the first one that always exits (`## Fix` below).
+
 **Found:** 2026-10-23, in the adversarial review of
 `issues/fixed/2026-10-22-a-cond-with-a-compile-time-condition-returns-a-borrowed-handle-without-a-dup.md`.
 The v0.2.68 seed and develop `265faa941` both have it. `yo check` reports
@@ -137,3 +140,29 @@ export(main);
 
 E-4b binds the error once and returns it (`src/resolver.yo`); the compiler
 defect stays open here.
+
+## Fix
+
+The analysis held: the evaluator's `begin` loop stops at a statement whose `control_flow` is set
+and leaves the rest untyped, and codegen generated them. On develop `81e9bd694` four emitters did:
+a `while` body (`generate_loop_body`, `src/codegen/exprs/while-loop.yo`), a statement-form block
+(`generate_begin`, `src/codegen/exprs/begin.yo`), a `match` arm block (`generate_case_body`,
+`src/codegen/exprs/match.yo`: its statement loop stopped, but the arm's final expression was
+generated anyway, which is the E-4b shape) and an `io.async` body
+(`src/codegen/async/state-machine.yo`: `*__yo_res = // Failed to transpile i32(0);`). The
+borrowed-element `for(&mut xs, …)` shape no longer reproduces: RM-1 made `for` a builtin form (a
+`return` last in its body compiles and returns), so it needs nothing here. The function body, the
+expression-form block and the `cond` arm already stopped.
+
+`live_block_statements` (`src/codegen/functions/context.yo`) cuts a block's statements after the
+first one whose ExprInfo carries control flow. The four emitters, and the fused-wrapper statement
+emitters in `src/codegen/exprs/async.yo`, generate only those: the C is that of the block with the
+dead statements deleted, the workaround this doc names.
+
+The test is `tests/dead-statement-after-exit.test.yo`: a `while` body (a runtime `cond` whose arms
+both break, a compile-time `cond(true => break)`, an `if` whose branches both `continue`), a
+statement block, the E-4b `match` arm and an `io.async` body after an await.
+
+## Verification
+
+VERIFICATION_PLACEHOLDER
