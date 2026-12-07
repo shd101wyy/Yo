@@ -207,14 +207,14 @@ The core rule (`return(expr)` in a handler resumes, `unwind(expr)` discards the 
 
 ## Futures, `io.async` and `io.await`
 
-- `Future(T)` or `Future(T, E)`: `E` is ONE type, typically a struct bundling every effect the async body needs (`Ctx :: struct(io : Io, raise : Raise)`). A function using `io : Io` that runs an async body names the bundle in its return type: `Impl(Future(Result(T, E), Ctx))`, and `Impl(Future(T, Io))` for an `(io : Io) =>` body. `Future(T)` means the row `Io` (E-6a): an `Io`-bundled future fits it, and an await or spawn through it injects the call's `Io`; a future whose bundle holds more than an `Io` is never viewed as `Future(T)` (E0605). A raw `IoFuture` flows into any bundle. `io.await(f)` / `io.spawn(f)` take the receiver as the bundle (`io.await(f, io)`). `sleep`, `yield` and the async `Mutex`/channel methods return `Impl(Future(T, Io))`: a struct-bundled task awaits them with its `Io`, `ctx.io.await(sleep(d, ctx.io))`. `yo fix --future-io-row` drops the spelled `Io` row.
-- `io.async` takes one closure typed `Impl(FnOnce(e : E) -> T)` and returns `Impl(Future(T, E))` (`std/prelude.yo`). The closure takes exactly ONE parameter, the effects struct: `(io : Io) =>` for an `Io`-only future (every std future), `(ctx : Ctx) =>` for a struct bundle, with every operation through `ctx.io` / `ctx.raise`. The body must NOT capture `io` or a handler from the enclosing scope (control-bound values cannot be captured). A fallible body returns a `Result` and reads a fallible future with `try(io.await(f, io))`.
-- `io.await(future, e)` takes the future's effects type: `Future(T, Io)` → `io.await(future, io)`; `Future(T, Ctx)` → `ctx.io.await(future, ctx)`; low-level IO futures (`IO_*`, e.g. `IO_dir.mkdir`) take the `Io` last and are awaited where they are made: `io.await(IO_dir.mkdir(fd, path, mode, io), io)`.
+- `Future(T)` or `Future(T, E)`: `E` is ONE type, typically a struct bundling every effect the async body needs (`Ctx :: struct(io : Io, raise : Raise)`). A function using `io : Io` that runs an async body returns `Impl(Future(T))`, or `Impl(Future(Result(T, E)))` when the body fails; one with a struct bundle names it, `Impl(Future(Result(T, E), Ctx))`. `Future(T)` means the row `Io`: an await or spawn through it injects the call's `Io`; a future whose bundle holds more than an `Io` is never viewed as `Future(T)` (E0605). A raw `IoFuture` flows into any bundle. `io.await(f)` / `io.spawn(f)` take the receiver as the bundle. `sleep`, `yield` and the async `Mutex`/channel methods return `Impl(Future(T))`: a struct-bundled task awaits them with its `Io`, `ctx.io.await(sleep(d, ctx.io))`. `yo fix --future-io-row` drops a spelled `Io` row.
+- `io.async` takes one closure typed `Impl(FnOnce(e : E) -> T)` and returns `Impl(Future(T, E))` (`std/prelude.yo`). The closure takes exactly ONE parameter, the effects struct: `(io : Io) =>` for an `Io`-only future (every std future), `(ctx : Ctx) =>` for a struct bundle, with every operation through `ctx.io` / `ctx.raise`. The body must NOT capture `io` or a handler from the enclosing scope (control-bound values cannot be captured). A fallible body returns a `Result` and reads a fallible future with `try(io.await(f))`.
+- `io.await(future)` awaits a `Future(T)`; a future with a struct bundle is awaited with its bundle: `Future(T, Ctx)` → `ctx.io.await(future, ctx)`. Low-level IO futures (`IO_*`, e.g. `IO_dir.mkdir`) take the `Io` last and are awaited where they are made: `io.await(IO_dir.mkdir(fd, path, mode, io))`.
 - Return `io.async(...)` directly as the last expression, or through a local that a later statement returns (or that is the body tail); both infer the closure's bare-variant tail from the function's result type (`issues/fixed/io-async-variant-inference-passes-check-but-fails-compile.md`):
 
 ```yo
 // CORRECT — return io.async directly:
-my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String), Io)))(
+my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String))))(
   io.async((io : Io) => {
     zero := i32(0);
     .Ok(i32(42) + zero)
@@ -222,7 +222,7 @@ my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String), Io)))(
 );
 
 // CORRECT — through an intermediate local that is returned (or is the tail):
-my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String), Io)))({
+my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String))))({
   task := io.async((io : Io) => {
     zero := i32(0);
     .Ok(i32(42) + zero)
@@ -235,9 +235,9 @@ my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String), Io)))({
 // io.async((ctx : Ctx) => { io.await(future, io); });
 
 // CORRECT — all effects through the one parameter; `try` passes an IoError on:
-my_fn :: (fn(path : Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+my_fn :: (fn(path : Path, io : Io) -> Impl(Future(Result(unit, IoError))))(
   io.async((io : Io) => {
-    try(io.await(create_dir_all(path, io), io));
+    try(io.await(create_dir_all(path, io)));
     .Ok(())
   })
 );
@@ -250,7 +250,7 @@ The async analogue of `Iterator` (`plans/reference/ASYNC_ITERATION_STREAM.md`):
 ```yo
 Stream :: trait(
   Item : Type,
-  next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item), Io)))
+  next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item))))
 );
 ```
 
@@ -258,32 +258,32 @@ Stream :: trait(
 - `next`'s future borrows the source, so it is awaited where it is made.
 - **`.None` is terminal and stays terminal.** Every combinator preserves it.
 - **The associated type is named `Item`.** The assoc-type registry is keyed by (type id, label) with no trait discrimination, so a type implementing both `Stream` and `Iterator` must give them the SAME `Item` (`FromIterator` uses `Elem` to dodge this).
-- The loop is written out: `mut(s) := stream;` then `while(true, …)` around `n := io.await(s.next(io), io);` and `match(n, .Some(x) => body, .None => { break; })`, so `break`/`continue`/`return` work. There is deliberately no named loop form: **a suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending.** A name that hides the await hides the suspension point. For the same reason an `Iterator.next` that awaits, driven by a plain `for` inside a task, compiles silently and serialises or deadlocks.
+- The loop is written out: `mut(s) := stream;` then `while(true, …)` around `n := io.await(s.next(io));` and `match(n, .Some(x) => body, .None => { break; })`, so `break`/`continue`/`return` work. There is deliberately no named loop form: **a suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending.** A name that hides the await hides the suspension point. For the same reason an `Iterator.next` that awaits, driven by a plain `for` inside a task, compiles silently and serialises or deadlocks.
 
 ## JoinHandle(T): spawned task handle
 
 `JoinHandle(T)` is the prelude struct `io.spawn` returns; it OWNS one reference to the spawned task's future.
 
 ```yo
-handle := io.spawn(task, ctx); // → JoinHandle(T), ctx is the task's effect bundle
+handle := io.spawn(task); // → JoinHandle(T); the receiver `io` is the task's bundle
 result := handle.await(io); // → Option(T), blocking: main / plain fns only
-result := io.await(handle.join(io), io); // → Option(T), suspending: the form inside a task (std/async)
+result := io.await(handle.join(io)); // → Option(T), suspending: the form inside a task (std/async)
 handle.state();
 handle.is_finished();
 handle.abort();
 ```
 
-- **A future is move-only** (`plans/archive/VALUES_BY_DEFAULT.md` §3.13 A1): `io.await(f, e)` and `io.spawn(f, e)` consume `f`; `io.state(&f)` borrows it. A second await, or an await after a spawn, is E0901; a result several tasks need is joined once and shared (`Rc(T)`, a channel). An `io.async` body that awaits a CAPTURED future moves it in with a capture list (`io.async({ f }(io : Io) => io.await(f, io))`; an implicit capture is E0913), and a function that awaits or captures a future parameter takes it `sink(f) : Impl(Future(T, E))`.
-- `io.spawn(task, e)` copies the bundle `e` into the cold future, runs the task INLINE up to its first suspension point (spawn is not itself one), and returns the handle.
-- **A future may borrow, and is then second-class** (§3.13 A2). An `io.async` body with a borrow in its capture list (`{ &x }`, `{ &mut x }`) makes a future that is awaited where it is made (`io.await(bump(&mut c, io), io)`).
+- **A future is move-only** (`plans/archive/VALUES_BY_DEFAULT.md` §3.13 A1): `io.await(f)` and `io.spawn(f)` consume `f`; `io.state(&f)` borrows it. A second await, or an await after a spawn, is E0901; a result several tasks need is joined once and shared (`Rc(T)`, a channel). An `io.async` body that awaits a CAPTURED future moves it in with a capture list (`io.async({ f }(io : Io) => io.await(f))`; an implicit capture is E0913), and a function that awaits or captures a future parameter takes it `sink(f) : Impl(Future(T))`.
+- `io.spawn(task)` copies the receiver, the bundle, into the cold future, runs the task INLINE up to its first suspension point (spawn is not itself one), and returns the handle.
+- **A future may borrow, and is then second-class** (§3.13 A2). An `io.async` body with a borrow in its capture list (`{ &x }`, `{ &mut x }`) makes a future that is awaited where it is made (`io.await(bump(&mut c, io))`).
   - It may be returned only when every borrow is rooted at the returning function's own `&`/`&mut` parameters. Binding it to a local, storing or spawning it is E0909.
   - Also E0909: lending it a place through an `Rc`/`Arc` deref (pass the handle, `h : &Rc(S)`, and read `h.*.f` inside), or a place rooted in a `mut(G)` / `thread_local(mut(x))` binding (another task can reassign it during the await; lend a local copy). Unmarked globals and `::` constants are fine. The `Rc` rule is checked at the call that makes the future, so arms and block tails do not hide it, and it covers index places (`&mut xs(i)`).
   - A `&T` parameter reaches C by value, so the future keeps its own copy of a lent `&` parameter (`__yo_lent_<label>`) and borrows the parameter whole: `{ &p.f }` on a `&` parameter is an error in a capture list, and a returned future reaching a `&T` parameter only through a captured closure is E0909.
   - A call through a function value is assumed to borrow every place it lends; a match-arm binding and `_ := ...` are bindings. With a borrowing future, `io.await`'s bundle must be a place (`io`, `self.io`; E0910), and a later argument of the call that makes it may not move, assign or `&mut`-lend (also as a `&mut self` receiver) a place an earlier argument lends (E0910). `dyn(v)` is E0909 when a vtable method of `v` returns a borrowing future.
 - `handle.await(io)` returns `.Some(result)` on completion, `.None` when the task was aborted (an `unwind`, or `handle.abort()`). **A `JoinHandle` is move-only (§3.13 A3): awaiting or `join` CONSUMES it** (a second is E0901); `state()`, `is_finished()`, `abort()` and `as_ptr()` borrow it.
-  - `handle.await(io)` is a BLOCKING poll loop in every context; inside an `io.async` body it nests the event loop (`YO_ASYNC_STRICT=1` panics there). Inside a task use `io.await(handle.join(io), io)`; a body that joins a captured handle moves it in (`io.async({ h }(io : Io) => io.await(h.join(io), io))`).
-  - The `std/async` combinators (`join_all`, `race`, `race_first`, `any`, `any_first`, `timeout`) are futures of the same kind and take their handles BY VALUE: `io.await(join_all(handles, io), io)` in `main` and in a task alike. `join_all`/`race_first`/`any_first` drain the list and `timeout` consumes its handle; `race`/`any` hand the list back (`(w, rest) := io.await(race(handles, io), io)`) so the losers can still be aborted. Walk a handle list by borrowing in place (`hs(i).abort()`), own one with `pop()`/`remove(i)`; `get(i)` copies and is E0901.
-- Dropping the handle without awaiting DETACHES the task (it keeps running and frees itself), which makes a fire-and-forget `io.spawn(task, e);` correct. Abort-on-drop is deliberately NOT the semantics.
+  - `handle.await(io)` is a BLOCKING poll loop in every context; inside an `io.async` body it nests the event loop (`YO_ASYNC_STRICT=1` panics there). Inside a task use `io.await(handle.join(io))`; a body that joins a captured handle moves it in (`io.async({ h }(io : Io) => io.await(h.join(io)))`).
+  - The `std/async` combinators (`join_all`, `race`, `race_first`, `any`, `any_first`, `timeout`) are futures of the same kind and take their handles BY VALUE: `io.await(join_all(handles, io))` in `main` and in a task alike. `join_all`/`race_first`/`any_first` drain the list and `timeout` consumes its handle; `race`/`any` hand the list back (`(w, rest) := io.await(race(handles, io))`) so the losers can still be aborted. Walk a handle list by borrowing in place (`hs(i).abort()`), own one with `pop()`/`remove(i)`; `get(i)` copies and is E0901.
+- Dropping the handle without awaiting DETACHES the task (it keeps running and frees itself), which makes a fire-and-forget `io.spawn(task);` correct. Abort-on-drop is deliberately NOT the semantics.
 - `JoinHandle(T)` and `Io` are `!Send` and `!Sync` (the task lives on the spawner's loop thread).
 - Definition: `JoinHandle :: (fn(comptime(T) : Type) -> comptime(Type))(struct(__future : *T));` the `*T` field makes `T` appear in the fields, so the type synthesizer can extract `T` during generic impl matching.
 
@@ -439,12 +439,12 @@ When you add or change a fallible std API, pick one of these two; if neither fit
 
 | Situation | Style |
 | --- | --- |
-| a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E), Io))` |
+| a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E)))` |
 | lookups where absence is not an error | **`Option(T)`** |
 
 The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. **No `exn` parameter and no `ctl` type in `std/` or new `src/` code.** `ctl` and `unwind` are being deleted (`plans/backlog/ERRORS_AS_VALUES.md`); `src/`'s own handler-style functions move to `Result` at E-4.
 
-`try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (`src/evaluator/builtins/try.yo`; E0934, E0935). In an `io.async` body, `try(io.await(f, io))`.
+`try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (`src/evaluator/builtins/try.yo`; E0934, E0935). In an `io.async` body, `try(io.await(f))`.
 
 Rules that follow from it:
 
@@ -504,7 +504,7 @@ Decided in `plans/archive/STD_API_AUDIT.md` D2: one name per concept across the 
 | `collect::<T>()`, `parse::<T>()`, `into()` | `collect(T)`, `parse(T)`, `into(T)` | the type is an argument: Yo does not infer from the result type |
 | `lock()`, `borrow()`/`borrow_mut()` | `with_lock(v => ..)`, `with_read`/`with_write`, `with`/`with_mut` | closure-scoped access; a guard cannot have `g.*` outside the prelude (E0622); no poisoning |
 | `Cell<T>` | `Cell(T)` (`std/sync/cell`, `T <: Copy`): `get`, `set`, `replace`, `take` | copy in, copy out: nothing is lent, so there is no mark and no panic; `!Sync` |
-| `io::Result<T>`, blocking calls, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)`, `io : Io`, `-> Impl(Future(Result(T, IoError), Io))`, `Thread(T).spawn((io : Io) => ..)`, `join() -> T` | effects and the `Io` interface |
+| `io::Result<T>`, blocking calls, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)`, `io : Io`, `-> Impl(Future(Result(T, IoError)))`, `Thread(T).spawn((io : Io) => ..)`, `join() -> T` | effects and the `Io` interface |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | one flat prelude namespace: `Weak` and `Ordering` are taken |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` | no 128-bit integers; a negative span is representable |
 | serde's `from_str`/`to_string` | `json`/`toml` `parse`/`stringify` | one verb pair for every text format |

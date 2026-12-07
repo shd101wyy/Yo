@@ -2927,7 +2927,7 @@ _find_specialization_cache :: (
                     );
                     // Two FUTURE WRAPPERS are one argument type only when
                     // their resolution chains end in one future: two
-                    // producers' `Impl(Future(i32, Io))` results are
+                    // producers' `Impl(Future(i32))` results are
                     // compat-equal by traits, but one may borrow (§3.13 A2)
                     // and the other not. A combinator specialized for the
                     // first-class one never registered its future as
@@ -3713,7 +3713,7 @@ _eval_and_check_specialized_body :: (
       // A bundled future returned as a bundle-less `Impl(Future(T))`
       // (VERDICTS-68). Judged before `sb_skip`, which passes every `Impl`
       // result: an instantiation is where a generic `R`'s bundle is concrete
-      // (a `-> Impl(Future(R))` over `Mutex.with_lock`'s `Impl(Future(R, Io))`).
+      // (a `-> Impl(Future(R))` over `Mutex.with_lock`'s declared `Impl(Future(R))`, `R` concrete).
       if(!has_any_control_flow(sb_info.control_flow()), {
         match(
           future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty),
@@ -8116,6 +8116,19 @@ _impl_fn_callee_result :: (fn(callee_ty : &TypeValue, declared : &TypeValue) -> 
     .None => Rc.clone(declared)
   )
 });
+/// The prelude's `Io` struct type, as `env` binds the name; unit when the name
+/// is not bound (a bundle is then never taken for it).
+_prelude_io_type :: (fn(env : &Environment) -> TypeValue)({
+  match(
+    get_variables_from_env(env, &String.from("Io")).last_cloned(),
+    .Some(pit_v) => match(
+      pit_v.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(pit_ty))) => Rc.clone(pit_ty),
+      _ => t_unit()
+    ),
+    .None => t_unit()
+  )
+});
 try_to_call_function_with_arguments :: (
   fn(
     func_val : &Option(EvalValue),
@@ -9680,6 +9693,9 @@ try_to_call_function_with_arguments :: (
       // are top-level structs, they must share the struct id or the exact
       // field-label list (an anonymous `{ io, exn }` record has IoExn's
       // layout and stays legal, per std/error's documented construction).
+      // A `Future(T)` names no bundle: its row is `Io` (the E-6 ruling), so
+      // the bundle it reads is the prelude's `Io`, and the check is the same
+      // (issues/fixed/2026-12-06-a-future-t-awaited-with-a-struct-bundle-is-accepted-and-segfaults.md).
       // Non-struct/unresolved sides skip — def-time generic bodies re-check
       // at each concrete call.
       if((is_io_await_call(expr) || is_io_task_start_call(expr)) && (arg_vals.len() >= usize(2)), {
@@ -9689,8 +9705,8 @@ try_to_call_function_with_arguments :: (
           extract_future_trait_from_type(&ebc_fut_ty),
           .Some(ebc_ft) => match(
             ebc_ft,
-            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if(ebc_ets.len() == usize(1), {
-              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => t_unit());
+            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if((ebc_ets.len() == usize(1)) || (ebc_ets.len() == usize(0)), {
+              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => _prelude_io_type(caller_env));
               match(
                 &ebc_te,
                 Rc(.Struct({ id : ebc_tid, field_labels : ebc_tlabels, field_types : ebc_ttypes })) => match(

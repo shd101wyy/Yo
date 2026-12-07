@@ -1042,7 +1042,7 @@ says who owns it: `Box(Dyn(Trait))` owns it, `Rc(Dyn(Trait))` shares it, and
 
 ### Futures
 
-- A future is move-only. `io.await(f, io)` and `io.spawn(f, io)` consume it;
+- A future is move-only. `io.await(f)` and `io.spawn(f)` consume it;
   a future cannot be awaited twice.
 - The `io.async` body is a by-value `FnOnce`: it owns its captures.
 - A future may borrow. A function whose future captures its `&`/`&mut`
@@ -1053,7 +1053,7 @@ says who owns it: `Box(Dyn(Trait))` owns it, `Rc(Dyn(Trait))` shares it, and
 { assert } :: import("std/assert");
 
 Counter :: struct(n : i32);
-bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
+bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
   io.async({ c : &mut c.* }(io : Io) => {
     c.n = (c.n + i32(1));
   })
@@ -1062,7 +1062,7 @@ bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
 main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   f := bump(&mut c, io); // f borrows c until its last use
-  io.await(f, io); // a write of c before this line is E0911
+  io.await(f); // a write of c before this line is E0911
   assert(c.n == i32(1), "the future wrote c");
 });
 export(main);

@@ -41,17 +41,17 @@ _env_count :: (fn(name : String, deflt : i32) -> i32)(
 // ---------------------------------------------------------------------------
 // chain: `leaf` has two awaits (not fusable), `mid` awaits `leaf` twice.
 // ---------------------------------------------------------------------------
-leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(io : Io) => {
-    a := io.await(io.async({ n }(io : Io) => (n + i32(1))), io);
-    b := io.await(io.async({ a }(io : Io) => (a + i32(1))), io);
+    a := io.await(io.async({ n }(io : Io) => (n + i32(1))));
+    b := io.await(io.async({ a }(io : Io) => (a + i32(1))));
     b
   })
 );
-mid :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+mid :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(io : Io) => {
-    a := io.await(leaf(n, io), io);
-    b := io.await(leaf(a, io), io);
+    a := io.await(leaf(n, io));
+    b := io.await(leaf(a, io));
     a + b
   })
 );
@@ -60,7 +60,7 @@ _run_chain :: (fn(count : i32, io : Io) -> i32)({
   (mut(i) : i32) = i32(0);
   (mut(acc) : i32) = i32(0);
   while(i < count, i = (i + i32(1)), {
-    r := io.await(mid(i, io), io);
+    r := io.await(mid(i, io));
     acc = (acc ^ r);
   });
   acc
@@ -70,13 +70,13 @@ _run_chain :: (fn(count : i32, io : Io) -> i32)({
 // select / timeout / spawn: a no-await operand, so the figure is the
 // combinator's (or the task's) own cost.
 // ---------------------------------------------------------------------------
-value :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async({ n }(io : Io) => (n + i32(1))));
+value :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(io : Io) => (n + i32(1))));
 
 _run_select :: (fn(count : i32, io : Io) -> i32)({
   (mut(i) : i32) = i32(0);
   (mut(acc) : i32) = i32(0);
   while(i < count, i = (i + i32(1)), {
-    r := io.await(select(value(i, io), value(i + i32(1), io), io), io);
+    r := io.await(select(value(i, io), value(i + i32(1), io), io));
     acc = (acc ^ match(r, .Some(.First(v)) => v, .Some(.Second(v)) => v, .None => i32(-1)));
   });
   acc
@@ -87,7 +87,7 @@ _run_timeout :: (fn(count : i32, io : Io) -> i32)({
   (mut(i) : i32) = i32(0);
   (mut(acc) : i32) = i32(0);
   while(i < count, i = (i + i32(1)), {
-    r := io.await(timeout(value(i, io), limit, io), io);
+    r := io.await(timeout(value(i, io), limit, io));
     acc = (acc ^ match(r, .Ok(v) => v, .Err(_) => i32(-1)));
   });
   acc
@@ -97,7 +97,7 @@ _run_spawn :: (fn(count : i32, io : Io) -> i32)({
   (mut(i) : i32) = i32(0);
   (mut(acc) : i32) = i32(0);
   while(i < count, i = (i + i32(1)), {
-    h := io.spawn(value(i, io), io);
+    h := io.spawn(value(i, io));
     acc = (acc ^ match(h.await(io), .Some(v) => v, .None => i32(-1)));
   });
   acc
@@ -112,17 +112,17 @@ _run_pingpong :: (fn(count : i32, io : Io) -> i32)({
   echo := io.async({ ping : ping.clone(), pong : pong.clone(), count }(io : Io) => {
     (mut(i) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
-      v := match(io.await(ping.recv(io), io), .Some(x) => x, .None => i32(-1));
-      _s := io.await(pong.send(v + i32(1), io), io);
+      v := match(io.await(ping.recv(io)), .Some(x) => x, .None => i32(-1));
+      _s := io.await(pong.send(v + i32(1), io));
     });
     return(());
   });
-  h := io.spawn(echo, io);
+  h := io.spawn(echo);
   (mut(i) : i32) = i32(0);
   (mut(acc) : i32) = i32(0);
   while(i < count, i = (i + i32(1)), {
-    _s := io.await(ping.send(i, io), io);
-    acc = (acc ^ match(io.await(pong.recv(io), io), .Some(x) => x, .None => i32(-1)));
+    _s := io.await(ping.send(i, io));
+    acc = (acc ^ match(io.await(pong.recv(io)), .Some(x) => x, .None => i32(-1)));
   });
   _done := h.await(io);
   acc

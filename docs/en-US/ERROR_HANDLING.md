@@ -40,8 +40,8 @@ real error enum where one covers the function (`IoError` for files,
 processes, sockets and every `Reader` and `Writer`, `NetError` for address
 parsing and name lookup, `CryptoError`, `JsonError`, `EncodingError`,
 `UrlError`, …). An asynchronous function
-returns a future of a `Result`, `Impl(Future(Result(T, E), Io))`, and is
-awaited with `io.await(f, io)`.
+returns a future of a `Result`, `Impl(Future(Result(T, E)))`, and is
+awaited with `io.await(f)`.
 
 ## Propagating with `try`
 
@@ -93,7 +93,7 @@ are dropped (a value the operand moved is not dropped again), and a
 function's run-time `ensures` is checked on the value it returns. Inside a
 closure or an `io.async` body, `try` returns from that closure or body, not
 from the function around it; in an `io.async` body it works over an awaited
-result, `try(io.await(f, io))`. A `test(...)` body returns no value, so `try`
+result, `try(io.await(f))`. A `test(...)` body returns no value, so `try`
 is not available there: `match` the value, or call `expect`.
 
 To recover instead of passing the failure on, `match` at the call. The arms
@@ -101,7 +101,7 @@ see the caller's locals:
 
 ```yo ignore
 entries := match(
-  io.await(read_dir(Path.new(dir.clone()), io), io),
+  io.await(read_dir(Path.new(dir.clone()), io)),
   .Ok(entries) => entries,
   .Err(_) => ArrayList(DirEntry).new()
 );

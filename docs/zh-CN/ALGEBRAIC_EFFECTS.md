@@ -208,56 +208,41 @@ result := run(pure_func, .{});
 
 ### 异步 + 效应
 
-`Future` 由返回类型和零个或多个效应类型参数构成。每个效应参数应当
-本身是结构体类型（或绑定到结构体的 generic E），调用方传入含实际
-处理器的结构体值：
+future 没有效应行。`io.await(f)` 和 `io.spawn(f)` 只接收 future，任务运行在等待者的 `Io` 之下
+（见 `ASYNC_AWAIT.md`）。因此任务无法通过等待者安装的处理器发出效应：处理器绑定在安装它的
+栈帧上，闭包无法捕获它。要执行效应的任务，在使用效应的地方（它自己的函数体内）安装处理器：
 
 ```yo
+{ yield_now } :: import("std/async/waker");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+
 Raise :: (ctl(msg : String) -> i32);
-Ctx :: struct(io : Io, raise : Raise);
 
-// 单个捆绑（最常见）
-fut1 : Impl(Future(i32, Ctx));
-y := io.await(fut1, Ctx(io : io, raise : raise));
-
-// 单效应 future — 直接传递效应值
-fut2 : Impl(Future(i32, Io));
-x := io.await(fut2, io);
-```
-
-传给 `io.async` 的闭包必须显式标注 `e` 的类型 — 推断器无法从孤立
-的闭包字面量推出 `E`。顶层调用点用 `type_of(effects)`；位于带返回
-类型注解的函数体内时，可省略闭包参数注解：
-
-```yo
-effects := .{ raise, log };
-
-// 顶层：用 type_of(effects) 标注 e
-fut := io.async((e : type_of(effects)) => {
-  e.raise(`err`);
-  e.log(`hello`);
-});
-
-result := io.await(fut, effects);
-```
-
-```yo
-// 函数体内、返回类型已标注 — E 由返回类型固定，闭包参数可不标注：
-do_work :: (fn(io : Io) -> Impl(Future(i32, Ctx)))(
-  io.async(e => {
-    e.io.await(some_io_call(...), e.io);
-    e.raise(`failed`)
+checked :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    // 安装在任务自己的栈帧里：处理器绑定在安装它的栈帧上，闭包无法捕获它。
+    (raise : Raise) = (
+      msg -> {
+        println(&msg);
+        return(i32(0));
+      }
+    );
+    io.await(yield_now(io));
+    // 处理器以 0 恢复任务。
+    (raise(`recoverable`) + i32(42))
   })
 );
+
+main :: (fn(io : Io) -> unit)({
+  result := io.await(checked(io));
+  println(`result ${result.to_string()}`);
+});
+export(main);
 ```
 
-宽度匹配是**严格**的 — Yo 的结构体是名义类型。如果调用方持有
-`e : Ctx` 但嵌套 future 只需要 `Io`，必须显式投影：
-
-```yo
-// fut 需要 Io；投影到 e.io
-result := io.await(fut, e.io);
-```
+一个任务报告给另一个任务的失败是一个值：任务返回 `Result(T, E)`，等待者读取 `Err`
+（见 `ERROR_HANDLING.md`）。
 
 ## 控制函数的类型规则
 
@@ -402,8 +387,6 @@ Exception :: struct(
 - **多方法效应**（`exn.throw(...)`、`logger.warn(...)`）：把处理器
   包在 `struct(...)` 里，让方法共享同一个命名空间，作为一个值一起
   传递。
-- **Future 的效应捆绑**（`Future(T, E)`，`generic(E : Type.Struct)`）：
-  捆绑本来就是 struct，处理器自然作为字段存在。
 
 两种形态在安装点、逃逸约束和代码生成上的语义完全一致。裸 `ctl`
 值就是一个函数类型的参数；结构体的 `ctl` 字段在被访问之后表现也
@@ -520,25 +503,22 @@ standalone, not closures" 一节是同一条规则在实现层面的表述。）
   不会生成闭包/捕获结构体。参见[处理器函数不是闭包](#处理器函数不是闭包)。
 - `return(value)` 是**一次性**的 — 捕获的续延最多恢复一次。
 - `unwind(value)` 退出**安装**该处理器的那一帧：处理器字面量所在的函数或 `io.async`
-  块。中间的帧会被展开穿过，安装者以内联方式等待的任务也一样（`io.await(task, ctx)`：
-  任务被中止，安装者退出）。**用 `io.spawn` 启动的任务是一道边界，而不是要被展开穿过的帧：**
-  在其中发出的 `unwind` 只会中止该任务（`FutureState.Aborted`），不会影响其他任何东西。
-  安装者会越过它的 `spawn` 继续运行，等待 `JoinHandle` 得到 `.None`，因此安装者既不会退出，
-  也拿不到被 unwind 的值。当安装者是一个
+  块。中间的帧会被展开穿过。任务安装自己的处理器（闭包无法捕获处理器，future 也不携带它），
+  因此没有 unwind 会越过任务的边界。当安装者是一个
   `io.async` 块时，这个值会**兑现该块的 future**，因此它必须是该块的结果类型：
 
   ```yo
-  guarded := io.async((e : Ctx) => {
+  guarded := io.async((io : Io) => {
     (local : Raise) = (
       msg -> {
         unwind(Result(i32, String).Err(msg));
       }
     );
-    v := e.io.await(may_fail(e.io), Ctx(io : e.io, raise : local));
+    v := may_fail(local, i32(9));
     Result(i32, String).Ok(v)
   });
   // may_fail 调用 raise 时得到 .Err("...")：失败按任务被捕获。
-  r := io.await(guarded, e);
+  r := io.await(guarded);
   ```
 
   只是把处理器传下去的帧永远不会捕获它的 unwind，因此没有哪一帧会把另一帧的值当作
@@ -581,12 +561,11 @@ lib.yo
   parse_or_throw: exn : Exception [ctl]
   tick: io : Io [io]
   run: e : Ctx [io, ctl]
-  later: io : Io [io]; future Ctx [io, ctl]
+  later: io : Io [io]
 ```
 
 当参数类型（沿结构体字段传递地）是处理器记录（带 `ctl(...)` 字段的结构体——
 `Exception`、`ResumableException(T)`：种类 `ctl`）或 prelude 的 `Io`（种类 `io`）
-时，该参数即为效应。返回的 `Impl(Future(T, E))`
-把 `E` 列在 `future` 下，因为等待者必须提供它。`--json` 每个模块输出一个对象：
+时，该参数即为效应。`--json` 每个模块输出一个对象：
 `{"file", "functions": [{"name", "effects": [{"param", "type", "via": "param" |
-"implicit" | "future", "kinds"}]}]}`。
+"implicit", "kinds"}]}]}`。

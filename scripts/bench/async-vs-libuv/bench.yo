@@ -4,7 +4,6 @@ pragma(Pragma.AllowUnsafe);
 // 100000 round trips / 200000 timer fires over BENCH_K=5000 timers).
 { TcpListener, TcpStream } :: import("std/net/tcp");
 { SocketAddr } :: import("std/net/addr");
-{ Exception, IoExn } :: import("std/error");
 { sleep } :: import("std/sys/timer");
 { Duration } :: import("std/time/duration");
 { Instant } :: import("std/time/instant");
@@ -49,68 +48,43 @@ main :: (fn(io : Io) -> unit)({
 
 _run_pingpong :: (fn(io : Io) -> unit)({
   count := _env_count(`BENCH_COUNT`.to_string(), i64(100000));
-  bind_exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  listener := io.await(
-    TcpListener.bind(SocketAddr.loopback(u16(0)), io),
-    IoExn(io : io, exn : bind_exn)
-  );
+
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io));
   addr := listener.local_addr();
   server := io.async((io : Io) => {
-    exn := Exception(
-      throw : (
-        err -> {
-          unwind(());
-        }
-      )
-    );
-    e := IoExn(io : io, exn : exn);
-    s := io.await(listener.accept(io), e);
-    io.await(s.set_nodelay(true, io), e);
+    s := io.await(listener.accept(io));
+    io.await(s.set_nodelay(true, io));
     rbuf := (*u8)(malloc(usize(64)).unwrap());
     (running : bool) = true;
     while(running, {
-      n := io.await(s.read(rbuf, usize(64), io), e);
+      n := io.await(s.read(rbuf, usize(64), io));
       cond(
         (n == usize(0)) => {
           running = false;
         },
         true => {
-          io.await(s.write(rbuf, n, io), e);
+          io.await(s.write(rbuf, n, io));
         }
       );
     });
     free(.Some((*void)(rbuf)));
-    io.await(s.close(io), e);
+    io.await(s.close(io));
   });
   client := io.async((io : Io) => {
-    exn := Exception(
-      throw : (
-        err -> {
-          unwind(());
-        }
-      )
-    );
-    e := IoExn(io : io, exn : exn);
-    c := io.await(TcpStream.connect(addr, io), e);
-    io.await(c.set_nodelay(true, io), e);
+    c := io.await(TcpStream.connect(addr, io));
+    io.await(c.set_nodelay(true, io));
     rbuf := (*u8)(malloc(usize(64)).unwrap());
-    io.await(c.write(rbuf, usize(1), io), e);
+    io.await(c.write(rbuf, usize(1), io));
     t0 := Instant.now();
     (rtt : i64) = i64(0);
     while(rtt < count, {
-      n := io.await(c.read(rbuf, usize(64), io), e);
+      n := io.await(c.read(rbuf, usize(64), io));
       cond(
         (n == usize(0)) => {
           rtt = count;
         },
         true => {
-          io.await(c.write(rbuf, n, io), e);
+          io.await(c.write(rbuf, n, io));
           rtt = (rtt + i64(1));
         }
       );
@@ -126,21 +100,14 @@ _run_pingpong :: (fn(io : Io) -> unit)({
       )
     );
     free(.Some((*void)(rbuf)));
-    io.await(c.close(io), e);
+    io.await(c.close(io));
   });
-  hs := io.spawn(server, io);
-  hc := io.spawn(client, io);
+  hs := io.spawn(server);
+  hc := io.spawn(client);
   _rc := hc.await(io);
   _rs := hs.await(io);
   {
-    exn := Exception(
-      throw : (
-        err -> {
-          unwind(());
-        }
-      )
-    );
-    io.await(listener.close(io), IoExn(io : io, exn : exn));
+    io.await(listener.close(io));
   }
 });
 
@@ -156,17 +123,17 @@ _run_timers :: (fn(io : Io) -> unit)({
     task := io.async((io : Io) => {
       (left : i64) = left_i;
       while(left > i64(0), {
-        io.await(sleep(u64(1), io), io);
+        io.await(sleep(u64(1), io));
         left = (left - i64(1));
       });
       match(done.try_send(()), .Ok(_) => (), .Err(_) => ());
     });
-    io.spawn(task, io);
+    io.spawn(task);
     fi = (fi + i64(1));
   });
   (ri : i64) = i64(0);
   while(ri < ktimers, {
-    io.await(done.recv(io), io);
+    io.await(done.recv(io));
     ri = (ri + i64(1));
   });
   secs2 := t0.elapsed().as_secs_f64();
@@ -192,20 +159,11 @@ _run_multi :: (fn(io : Io) -> unit)({
     .Err(_) => i64(8)
   );
   per := (((count + npair) - i64(1)) / npair);
-  bind_exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
+
   listeners := ArrayList(TcpListener).new();
   (li : i64) = i64(0);
   while(li < npair, {
-    l := io.await(
-      TcpListener.bind(SocketAddr.loopback(u16(0)), io),
-      IoExn(io : io, exn : bind_exn)
-    );
+    l := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io));
     listeners.push(l);
     li = (li + i64(1));
   });
@@ -226,78 +184,55 @@ _run_multi :: (fn(io : Io) -> unit)({
     );
     addr_i := lst.local_addr();
     server := io.async((io : Io) => {
-      exn := Exception(
-        throw : (
-          err -> {
-            unwind(());
-          }
-        )
-      );
-      e := IoExn(io : io, exn : exn);
-      s := io.await(lst.accept(io), e);
-      io.await(s.set_nodelay(true, io), e);
+      s := io.await(lst.accept(io));
+      io.await(s.set_nodelay(true, io));
       rbuf := (*u8)(malloc(usize(64)).unwrap());
       (running : bool) = true;
       while(running, {
-        n := io.await(s.read(rbuf, usize(64), io), e);
+        n := io.await(s.read(rbuf, usize(64), io));
         cond(
           (n == usize(0)) => {
             running = false;
           },
           true => {
-            io.await(s.write(rbuf, n, io), e);
+            io.await(s.write(rbuf, n, io));
           }
         );
       });
       free(.Some((*void)(rbuf)));
-      io.await(s.close(io), e);
+      io.await(s.close(io));
     });
     client := io.async((io : Io) => {
-      exn := Exception(
-        throw : (
-          err -> {
-            unwind(());
-          }
-        )
-      );
-      e := IoExn(io : io, exn : exn);
-      c := io.await(TcpStream.connect(addr_i, io), e);
-      io.await(c.set_nodelay(true, io), e);
+      c := io.await(TcpStream.connect(addr_i, io));
+      io.await(c.set_nodelay(true, io));
       rbuf := (*u8)(malloc(usize(64)).unwrap());
-      io.await(c.write(rbuf, usize(1), io), e);
+      io.await(c.write(rbuf, usize(1), io));
       (rtt : i64) = i64(0);
       while(rtt < per, {
-        n := io.await(c.read(rbuf, usize(64), io), e);
+        n := io.await(c.read(rbuf, usize(64), io));
         cond(
           (n == usize(0)) => {
             rtt = per;
           },
           true => {
-            io.await(c.write(rbuf, n, io), e);
+            io.await(c.write(rbuf, n, io));
             rtt = (rtt + i64(1));
           }
         );
       });
       free(.Some((*void)(rbuf)));
-      io.await(c.close(io), e);
+      io.await(c.close(io));
       match(done.try_send(()), .Ok(_) => (), .Err(_) => ());
     });
-    servers.push(io.spawn(server, io));
-    io.spawn(client, io);
+    servers.push(io.spawn(server));
+    io.spawn(client);
     pi = (pi + i64(1));
   });
   t0 := Instant.now();
-  exn2 := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  e2 := IoExn(io : io, exn : exn2);
+
   (ri : i64) = i64(0);
   while(ri < npair, {
-    io.await(done.recv(io), io);
+    io.await(done.recv(io));
     ri = (ri + i64(1));
   });
   total_rt := (per * npair);
@@ -320,7 +255,7 @@ _run_multi :: (fn(io : Io) -> unit)({
         break;
       }
     );
-    io.await(l.close(io), e2);
+    io.await(l.close(io));
     ci = (ci + i64(1));
   });
   (si : usize) = usize(0);

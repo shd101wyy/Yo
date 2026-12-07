@@ -1,0 +1,58 @@
+// issues/2026-12-06-a-task-s-early-return-drops-a-local-the-return-never-stored.md
+//
+// `r := try(f())` returns from the body through `try`'s failure arm before
+// `r` is stored. In a plain function nothing of `r` is released (it never
+// existed). In a task the state machine releases `r`'s slot anyway, and the
+// slot is zeroed: a `Drop` of plain fields runs on the zeroes. The same for
+// the `match` `try` expands to, the shape `yo fix --errors-as-values` writes.
+//
+//   $ yo compile issues/repros/<this file> --std-path ./std --optimize 2 -o /tmp/er && /tmp/er
+//   sync try: drops 0 (expected 0)
+//   task try: drops 1 (expected 0)
+//   task match: drops 1 (expected 0)
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+(mut(g_drops) : i32) = i32(0);
+_MoFd :: struct(n : i32);
+impl(
+  _MoFd,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+_fail :: (fn() -> Result(_MoFd, i32))(Result(_MoFd, i32).Err(i32(-1)));
+// The failure arm of `try` returns from the task before `r` is stored.
+_by_try :: (fn(io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
+    r := try(_fail());
+    io.await(yield_now(io));
+    .Ok(r.n)
+  })
+);
+_by_match :: (fn(io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
+    r := match(_fail(), .Ok(v) => v, .Err(e) => return(.Err(e)));
+    io.await(yield_now(io));
+    .Ok(r.n)
+  })
+);
+// The plain function: the same body, synchronously.
+_by_try_sync :: (fn() -> Result(i32, i32))({
+  r := try(_fail());
+  .Ok(r.n)
+});
+main :: (fn(io : Io) -> unit)({
+  d0 := g_drops;
+  _ := _by_try_sync();
+  d1 := g_drops;
+  println(`sync try: drops ${(d1 - d0).to_string()} (expected 0)`);
+  _ := io.await(_by_try(io));
+  d2 := g_drops;
+  println(`task try: drops ${(d2 - d1).to_string()} (expected 0)`);
+  _ := io.await(_by_match(io));
+  d3 := g_drops;
+  println(`task match: drops ${(d3 - d2).to_string()} (expected 0)`);
+});
+export(main);

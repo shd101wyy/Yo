@@ -279,7 +279,7 @@ is_version_cached :: (
   fn(
     version : &String,
     io : Io
-  ) -> Impl(Future(bool, Io))
+  ) -> Impl(Future(bool))
 )({
   owned_version := version.clone();
   io.async((e : Io) => {
@@ -301,12 +301,12 @@ is_version_cached :: (
       .Some(d) => cached_binary_path(&d),
       .None => _never_path()
     );
-    installed := e.await(exists(Path.new(&inst_path), e), e);
+    installed := e.await(exists(Path.new(&inst_path), e));
     if(installed, {
       return(true);
     });
     version_dir := get_version_cache_dir(&owned_version);
-    e.await(exists(Path.new(cached_binary_path(&version_dir)), e), e)
+    e.await(exists(Path.new(cached_binary_path(&version_dir)), e))
   })
 });
 /// Resolve the directory holding `version`, preferring a script-installed copy
@@ -315,7 +315,7 @@ resolve_version_dir :: (
   fn(
     version : &String,
     io : Io
-  ) -> Impl(Future(Option(String), Io))
+  ) -> Impl(Future(Option(String)))
 )({
   owned_version := version.clone();
   io.async((e : Io) => {
@@ -326,12 +326,12 @@ resolve_version_dir :: (
       .Some(d) => d,
       .None => _never_path()
     );
-    inst_found := e.await(exists(Path.new(cached_binary_path(inst_dir.clone())), e), e);
+    inst_found := e.await(exists(Path.new(cached_binary_path(inst_dir.clone())), e));
     if(inst_found, {
       return(Option(String).Some(inst_dir));
     });
     cached := get_version_cache_dir(&owned_version);
-    cached_found := e.await(exists(Path.new(cached_binary_path(cached.clone())), e), e);
+    cached_found := e.await(exists(Path.new(cached_binary_path(cached.clone())), e));
     if(cached_found, {
       return(Option(String).Some(cached));
     });
@@ -366,17 +366,17 @@ _scan_versions_root :: (
     versions_dir : &String,
     known : &ArrayList(String),
     io : Io
-  ) -> Impl(Future(Result(ArrayList(String), AnyError), Io))
+  ) -> Impl(Future(Result(ArrayList(String), AnyError)))
 )({
   owned_known := known.clone();
   owned_versions_dir := versions_dir.clone();
   io.async((e : Io) => {
     found := ArrayList(String).new();
-    root_exists := e.await(exists(Path.new(owned_versions_dir.clone()), e), e);
+    root_exists := e.await(exists(Path.new(owned_versions_dir.clone()), e));
     if(!root_exists, {
       return(.Ok(found));
     });
-    entries := try(e.await(read_dir(Path.new(owned_versions_dir.clone()), e), e));
+    entries := try(e.await(read_dir(Path.new(owned_versions_dir.clone()), e)));
     i := usize(0);
     while(i < entries.len(), {
       match(
@@ -385,7 +385,7 @@ _scan_versions_root :: (
         .Some(entry) => {
           if(match(entry.file_type, .Directory => true, _ => false), {
             entry_path := `${owned_versions_dir}/${entry.file_name}`;
-            bin_exists := e.await(exists(Path.new(cached_binary_path(&entry_path)), e), e);
+            bin_exists := e.await(exists(Path.new(cached_binary_path(&entry_path)), e));
             // The install root names a version by its tag (`v0.2.81`), the
             // cache by the bare version: list both as the bare version.
             name := version_of_install_dir_name(&entry.file_name);
@@ -404,7 +404,7 @@ _scan_versions_root :: (
 list_cached_versions :: (
   fn(
     io : Io
-  ) -> Impl(Future(Result(ArrayList(String), AnyError), Io))
+  ) -> Impl(Future(Result(ArrayList(String), AnyError)))
 )(
   io.async((e : Io) => {
     versions := ArrayList(String).new();
@@ -423,9 +423,9 @@ list_cached_versions :: (
       .Some(d) => d,
       .None => _never_path()
     );
-    installed := try(e.await(_scan_versions_root(&inst_root, &versions, e), e));
+    installed := try(e.await(_scan_versions_root(&inst_root, &versions, e)));
     versions.extend(installed);
-    cached := try(e.await(_scan_versions_root(get_global_versions_cache_dir(), &versions, e), e));
+    cached := try(e.await(_scan_versions_root(get_global_versions_cache_dir(), &versions, e)));
     versions.extend(cached);
     .Ok(_sort_by_semver(&versions))
   })
@@ -435,7 +435,7 @@ clean_version_cache :: (
   fn(
     version_opt : &Option(String),
     io : Io
-  ) -> Impl(Future(Result(unit, AnyError), Io))
+  ) -> Impl(Future(Result(unit, AnyError)))
 )({
   owned_version_opt := version_opt.clone();
   io.async((e : Io) => {
@@ -443,16 +443,16 @@ clean_version_cache :: (
       &owned_version_opt,
       .Some(version) => {
         version_dir := get_version_cache_dir(&version.*);
-        dir_exists := e.await(exists(Path.new(&version_dir), e), e);
+        dir_exists := e.await(exists(Path.new(&version_dir), e));
         if(dir_exists, {
-          try(e.await(remove_dir_all(Path.new(&version_dir), e), e));
+          try(e.await(remove_dir_all(Path.new(&version_dir), e)));
         });
       },
       .None => {
         versions_dir := get_global_versions_cache_dir();
-        dir_exists := e.await(exists(Path.new(&versions_dir), e), e);
+        dir_exists := e.await(exists(Path.new(&versions_dir), e));
         if(dir_exists, {
-          try(e.await(remove_dir_all(Path.new(&versions_dir), e), e));
+          try(e.await(remove_dir_all(Path.new(&versions_dir), e)));
         });
       }
     );
@@ -469,7 +469,7 @@ _download_file :: (
     url : &String,
     dest_path : &String,
     io : Io
-  ) -> Impl(Future(Result(String, AnyError), Io))
+  ) -> Impl(Future(Result(String, AnyError)))
 )({
   owned_dest_path := dest_path.clone();
   owned_url := url.clone();
@@ -480,8 +480,8 @@ _download_file :: (
     // Release bundles are tens of MiB; give them ample headroom over the
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
-    resp := try(e.await(fetch_with(&owned_url, &opts, e), e));
-    try(e.await(write_string(Path.new(&owned_dest_path), &resp.body, e), e));
+    resp := try(e.await(fetch_with(&owned_url, &opts, e)));
+    try(e.await(write_string(Path.new(&owned_dest_path), &resp.body, e)));
     .Ok(`${resp.status}`)
   })
 });
@@ -492,15 +492,15 @@ _cleanup_failed_download :: (
     version_dir : &String,
     tmp_path : &Path,
     io : Io
-  ) -> Impl(Future(Result(unit, AnyError), Io))
+  ) -> Impl(Future(Result(unit, AnyError)))
 )({
   owned_version_dir := version_dir.clone();
   io.async({ owned_version_dir, tmp_path : &tmp_path.* }(e : Io) => {
-    ver_exists := e.await(exists(Path.new(&owned_version_dir), e), e);
+    ver_exists := e.await(exists(Path.new(&owned_version_dir), e));
     if(ver_exists, {
-      try(e.await(remove_dir_all(Path.new(&owned_version_dir), e), e));
+      try(e.await(remove_dir_all(Path.new(&owned_version_dir), e)));
     });
-    try(e.await(remove_dir_all(tmp_path, e), e));
+    try(e.await(remove_dir_all(tmp_path, e)));
     .Ok(())
   })
 });
@@ -510,7 +510,7 @@ download_version :: (
   fn(
     version : &String,
     io : Io
-  ) -> Impl(Future(Result(String, AnyError), Io))
+  ) -> Impl(Future(Result(String, AnyError)))
 )(download_version_to(version, get_version_cache_dir(version), io));
 /// Download a version's native bundle and extract it to `dest_dir` (the
 /// version cache's `<version>/`, or `yo upgrade`'s `<prefix>/lib/yo/v<version>`).
@@ -521,7 +521,7 @@ download_version_to :: (
     version : &String,
     dest_dir : &String,
     io : Io
-  ) -> Impl(Future(Result(String, AnyError), Io))
+  ) -> Impl(Future(Result(String, AnyError)))
 )({
   owned_version := version.clone();
   owned_dest := dest_dir.clone();
@@ -567,13 +567,13 @@ download_version_to :: (
     // `yo version install` after a completed download+extraction
     // (issues/version-install-cross-device-link.md). Same-filesystem staging
     // makes the rename structural, with no cross-device fallback needed.
-    try(e.await(create_dir_all(Path.new(&staging_root), e), e));
-    tmp_dir := try(e.await(TempDir.new_in(Path.new(&staging_root), e), e));
+    try(e.await(create_dir_all(Path.new(&staging_root), e)));
+    tmp_dir := try(e.await(TempDir.new_in(Path.new(&staging_root), e)));
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
     println(`Downloading Yo v${owned_version} (${bundle_name}) from GitHub Releases...`);
-    code_str := try(e.await(_download_file(&url, &tarball_path, e), e));
+    code_str := try(e.await(_download_file(&url, &tarball_path, e)));
     (code : i64) = match(code_str.parse(i64).ok(), .None => i64(0), .Some(c) => c);
     // Pre-triple fallback: the short `yo-v<v>-<os>-<arch>[-musl]` name.
     if(code == i64(404), {
@@ -588,7 +588,7 @@ download_version_to :: (
       bundle_name = short_name;
       url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
-      short_code_str := try(e.await(_download_file(&url, &tarball_path, e), e));
+      short_code_str := try(e.await(_download_file(&url, &tarball_path, e)));
       code = match(short_code_str.parse(i64).ok(), .None => i64(0), .Some(c1) => c1);
     });
     // Linux glibc-era fallback: releases that predate the musl legs only
@@ -601,18 +601,18 @@ download_version_to :: (
       bundle_name = legacy;
       url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
-      legacy_code_str := try(e.await(_download_file(&url, &tarball_path, e), e));
+      legacy_code_str := try(e.await(_download_file(&url, &tarball_path, e)));
       code = match(legacy_code_str.parse(i64).ok(), .None => i64(0), .Some(c2) => c2);
     });
     if(code == i64(404), {
-      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e), e));
+      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e)));
       msg := `Yo v${owned_version} has no ${bundle_name}.tar.gz release asset.`;
       msg.push_string(String.from("\nRun `yo version list --remote` to see the published releases, or check "));
       msg.push_string(`https://github.com/${yo_github_repo()}/releases`);
       return(.Err(dyn(Box.new(msg))));
     });
     if(code >= i64(400), {
-      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e), e));
+      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e)));
       return(.Err(dyn(Box.new(`HTTP ${code.to_string()} downloading ${url}`))));
     });
     // 2. Extract; the tarball root is a `<bundleName>/` directory holding
@@ -623,9 +623,9 @@ download_version_to :: (
     tar_cmd = tar_cmd.arg(&tarball_path);
     tar_cmd = tar_cmd.arg(String.from("-C"));
     tar_cmd = tar_cmd.arg(&tmp_path_str);
-    tar_out := try(e.await(tar_cmd.output(e), e));
+    tar_out := try(e.await(tar_cmd.output(e)));
     if(!tar_out.status.success(), {
-      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e), e));
+      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e)));
       return(.Err(dyn(Box.new(`Failed to extract ${bundle_name}.tar.gz for Yo v${owned_version}`))));
     });
     // The tarball root is conventionally named after the asset, but do not
@@ -636,12 +636,12 @@ download_version_to :: (
     // conventional name only for the error message.
     (extracted_dir : String) = `${tmp_path_str}/${bundle_name}`;
     (found_root : bool) = false;
-    entries := try(e.await(read_dir(Path.new(&tmp_path_str), e), e));
+    entries := try(e.await(read_dir(Path.new(&tmp_path_str), e)));
     (ei : usize) = usize(0);
     while((ei < entries.len()) && (found_root == false), {
       cand := `${tmp_path_str}/${entries(ei).file_name}`;
-      cand_bin := e.await(exists(Path.new(`${cand}/bin`), e), e);
-      cand_std := e.await(exists(Path.new(`${cand}/std`), e), e);
+      cand_bin := e.await(exists(Path.new(`${cand}/bin`), e));
+      cand_std := e.await(exists(Path.new(`${cand}/std`), e));
       if(cand_bin && cand_std, {
         extracted_dir = cand;
         found_root = true;
@@ -649,19 +649,19 @@ download_version_to :: (
       ei = (ei + usize(1));
     });
     if(found_root == false, {
-      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e), e));
+      try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e)));
       return(.Err(dyn(Box.new(`Unexpected bundle layout in ${bundle_name}.tar.gz (no directory with bin/ and std/).`))));
     });
     // 3. Remove any existing partial extraction (or a dead npm-shaped
     // entry), then MOVE the extracted bundle root to the version directory.
-    ver_exists := e.await(exists(Path.new(&version_dir), e), e);
+    ver_exists := e.await(exists(Path.new(&version_dir), e));
     if(ver_exists, {
-      try(e.await(remove_dir_all(Path.new(&version_dir), e), e));
+      try(e.await(remove_dir_all(Path.new(&version_dir), e)));
     });
-    try(e.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e), e));
+    try(e.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e)));
     println(`Installed Yo v${owned_version} to ${version_dir}`);
     // 4. Clean up the temp directory (the tarball stays behind in it).
-    try(e.await(remove_dir_all(tmp_dir.path(), e), e));
+    try(e.await(remove_dir_all(tmp_dir.path(), e)));
     // 5. The release's Z3 solver comes with the compiler
     // (plans/backlog/DEFAULT_ON_VERIFICATION.md, step SD). A release that
     // publishes none, or a failed download, is a note, not a failed install:
@@ -681,7 +681,7 @@ ensure_cached_version :: (
   fn(
     version : &String,
     io : Io
-  ) -> Impl(Future(Result(String, AnyError), Io))
+  ) -> Impl(Future(Result(String, AnyError)))
 )({
   owned_version := version.clone();
   io.async((e : Io) => {
@@ -692,11 +692,11 @@ ensure_cached_version :: (
     // (rc=0, nothing cached), falsy garbage continued into corrupted state
     // (rc=134) — `yo version install` was broken in every release
     // (issues/fixed/wrong-arity-call-silently-accepted-version-install-broken.md).
-    cached := e.await(is_version_cached(&owned_version, e), e);
+    cached := e.await(is_version_cached(&owned_version, e));
     if(cached, {
       return(.Ok(get_version_cache_dir(&owned_version)));
     });
-    e.await(download_version(&owned_version, e), e)
+    e.await(download_version(&owned_version, e))
   })
 });
 /// Every published Yo version, semver-sorted ascending (tags with the `v`
@@ -711,11 +711,11 @@ ensure_cached_version :: (
 fetch_remote_versions :: (
   fn(
     io : Io
-  ) -> Impl(Future(Result(ArrayList(String), AnyError), Io))
+  ) -> Impl(Future(Result(ArrayList(String), AnyError)))
 )(
   io.async((e : Io) => {
     repo_url := `https://github.com/${yo_github_repo()}.git`;
-    listed := try(e.await(ls_remote_tags(&repo_url, e), e));
+    listed := try(e.await(ls_remote_tags(&repo_url, e)));
     text := match(
       listed,
       .Ok(t) => t,
@@ -873,7 +873,7 @@ update_notice_off_reason :: (fn(stderr_is_terminal : bool) -> Option(String))(
 /// user agent, no cookies, no identifiers: the request says nothing about who
 /// asks. Throws on a network failure, a timeout, or an answer that names no
 /// release.
-fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(LatestRelease, AnyError), Io)))(
+fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(LatestRelease, AnyError))))(
   io.async((e : Io) => {
     if(!tls_available(), {
       return(.Err(dyn(Box.new(`TLS is unavailable in this build, and checking for a newer Yo release requires HTTPS.`))));
@@ -884,7 +884,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
     opts = opts.with_header(`User-Agent`, `yo`);
     opts = opts.with_max_redirects(usize(0));
     opts = opts.with_timeout(Duration.from_secs(timeout_secs));
-    resp := try(e.await(fetch_with(&probe, &opts, e), e));
+    resp := try(e.await(fetch_with(&probe, &opts, e)));
     location := match(resp.get_header(`Location`), .Some(l) => l, .None => String.new());
     version := match(
       version_from_release_location(&location),
@@ -899,14 +899,14 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
 );
 /// Write `<cache>/latest.json` atomically: a temp file in the same directory,
 /// then a rename over the old one, so a reader never sees half a file.
-write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))({
+write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(unit, AnyError))))({
   text := encode_latest_release(r);
   io.async({ text }(e : Io) => {
-    try(e.await(create_dir_all(Path.new(get_global_cache_dir()), e), e));
+    try(e.await(create_dir_all(Path.new(get_global_cache_dir()), e)));
     final_path := update_check_cache_path();
     tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
-    try(e.await(write_string(Path.new(&tmp_path), &text, e), e));
-    try(e.await(rename(Path.new(&tmp_path), Path.new(&final_path), e), e));
+    try(e.await(write_string(Path.new(&tmp_path), &text, e)));
+    try(e.await(rename(Path.new(&tmp_path), Path.new(&final_path), e)));
     .Ok(())
   })
 });

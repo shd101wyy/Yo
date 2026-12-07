@@ -118,10 +118,10 @@ thread.join();
 // Spawn a thread with async I/O
 thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     return(i32(42));
   });
-  result := io.await(task, io);
+  result := io.await(task);
   assert(result == i32(42), "async result");
 });
 thread.join();
@@ -209,9 +209,9 @@ spawn(&pool, (io : Io) => {
 // Async tasks on the pool — each worker thread has its own event loop
 spawn(&pool, (io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 
 // One task per worker, each on its own shard
@@ -474,9 +474,9 @@ no value: to return a result from a pool task, hand it back over a
 thread := Thread(unit).spawn((io : Io) => {
   // This thread has its own event loop
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 thread.join();
 

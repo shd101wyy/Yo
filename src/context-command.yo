@@ -163,22 +163,22 @@ _find_bundled_docs :: (fn(io : Io, exn : Exception) -> Option(Path))({
 _is_dir :: (
   fn(p : &Path, io : Io, exn : Exception) -> bool
 )({
-  found := io.await(exists(p.clone(), io), io);
+  found := io.await(exists(p.clone(), io));
   if(!found, {
     return(false);
   });
-  md := match(io.await(metadata(p.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  md := match(io.await(metadata(p.clone(), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   md.is_dir()
 });
 /// Does `p` exist and name a plain file?
 _is_file :: (
   fn(p : &Path, io : Io, exn : Exception) -> bool
 )({
-  found := io.await(exists(p.clone(), io), io);
+  found := io.await(exists(p.clone(), io));
   if(!found, {
     return(false);
   });
-  md := match(io.await(metadata(p.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  md := match(io.await(metadata(p.clone(), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   md.is_file()
 });
 /// The pack's `pack-version: N` citation, or `.None` when the file carries
@@ -440,10 +440,10 @@ _dep_corpora :: (
   );
   base := Path.new(manifest_path.clone()).parent().unwrap_or(Path.new(String.from(".")));
   lock_path := base.join(Path.new(String.from("yo.lock"))).to_string();
-  if(!io.await(exists(Path.new(lock_path.clone()), io), io), {
+  if(!io.await(exists(Path.new(lock_path.clone()), io)), {
     _fail(_EXIT_USAGE, tr(`context: --deps: ${lock_path} does not exist. Run yo install.`, `context：--deps：${lock_path} 不存在。请运行 yo install。`), exn);
   });
-  text := match(io.await(read_to_string(Path.new(lock_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  text := match(io.await(read_to_string(Path.new(lock_path.clone()), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   lock := match(
     parse_lock_file(&text),
     .Ok(l) => l,
@@ -460,7 +460,7 @@ _dep_corpora :: (
       match(
         store_tree_dir(get_global_cache_dir(), pkg.integrity.clone()),
         .Ok(tree) => {
-          if(!io.await(exists(Path.new(tree.clone()), io), io), {
+          if(!io.await(exists(Path.new(tree.clone()), io)), {
             _fail(
               _EXIT_USAGE,
               tr(
@@ -478,7 +478,7 @@ _dep_corpora :: (
       rel := pkg.path();
       if(rel.len() > usize(0), {
         root := base.join(Path.new(&rel)).normalize().to_string();
-        if(!io.await(exists(Path.new(root.clone()), io), io), {
+        if(!io.await(exists(Path.new(root.clone()), io)), {
           _fail(_EXIT_USAGE, tr(`context: path dependency '${pkg.name}' not found at ${root}`, `context：路径依赖 '${pkg.name}' 不在 ${root}`), exn);
         });
         out.push(Corpus(root : root, prefix : pkg.name.clone()));
@@ -897,10 +897,10 @@ _module_page :: (fn(mods : &ArrayList(ContextIndexModule), module : &String, io 
     i = (i + usize(1));
     if(m.module == module.*, {
       path := Path.new(module_md_dir(m.index_dir.clone(), module.clone())).join(Path.new(`${module_leaf(module.clone())}.md`));
-      if(!io.await(exists(path.clone(), io), io), {
+      if(!io.await(exists(path.clone(), io)), {
         return(String.new());
       });
-      return(String.from_bytes(match(io.await(read(&path, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))))));
+      return(String.from_bytes(match(io.await(read(&path, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))))));
     });
   });
   String.new()
@@ -1418,7 +1418,7 @@ _run_context_describe_bare :: (fn(q : &ContextQuery, world : &LoadedWorld, io : 
 /// The manuals in `dir`: every `*.md` file's name without the extension,
 /// sorted.
 _doc_names :: (fn(dir : &Path, io : Io, exn : Exception) -> ArrayList(String))({
-  entries := match(io.await(read_dir(dir.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  entries := match(io.await(read_dir(dir.clone(), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   names := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < entries.len(), {
@@ -1481,7 +1481,7 @@ _run_context_docs_list :: (fn(as_json : bool, io : Io, exn : Exception) -> unit)
   titles := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < names.len(), {
-    content := match(io.await(read_to_string(dir.join(Path.new(`${names(i)}.md`)), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    content := match(io.await(read_to_string(dir.join(Path.new(`${names(i)}.md`)), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     titles.push(_doc_title(&content));
     i = (i + usize(1));
   });
@@ -1537,7 +1537,7 @@ _run_context_doc :: (fn(query : &String, as_json : bool, io : Io, exn : Exceptio
       String.new()
     }
   );
-  content := match(io.await(read_to_string(dir.join(Path.new(`${name}.md`)), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  content := match(io.await(read_to_string(dir.join(Path.new(`${name}.md`)), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   if(as_json, {
     o := JsonValue.object();
     o.insert(String.from("name"), _jstr(name.clone()));
@@ -1645,7 +1645,7 @@ run_context :: (
       Path.new(String.new())
     }
   );
-  content := match(io.await(read_to_string(&pack_path, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  content := match(io.await(read_to_string(&pack_path, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   // Citation header first (D2): which toolchain version and which pack
   // revision produced this text, so an agent can cite what it read.
   println(`yo ${String.from(CURRENT_YO_VERSION)} — ${_pack_version_line(&content).unwrap_or(String.from("pack-version: unknown"))}`);

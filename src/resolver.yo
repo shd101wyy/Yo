@@ -603,7 +603,7 @@ ls_remote_tags :: (
   fn(
     url : &String,
     io : Io
-  ) -> Impl(Future(Result(Result(String, String), AnyError), Io))
+  ) -> Impl(Future(Result(Result(String, String), AnyError)))
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
@@ -614,7 +614,7 @@ ls_remote_tags :: (
     args.push(owned_url.clone());
     // Nonzero exit (repository not found / not accessible / a login refused)
     // yields Err below; spawn failure (git missing) is the outer `.Err`.
-    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    out := try(e.await(git_remote_output(&owned_url, &args, e)));
     if(!out.status.success() && is_auth_refusal(String.from_bytes(out.stderr.clone())), {
       return(.Ok(Result(String, String).Err(auth_refusal_message(&owned_url))));
     });
@@ -630,7 +630,7 @@ resolve_default_branch :: (
   fn(
     url : &String,
     io : Io
-  ) -> Impl(Future(Result(String, AnyError), Io))
+  ) -> Impl(Future(Result(String, AnyError)))
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
@@ -642,7 +642,7 @@ resolve_default_branch :: (
     args.push(String.from("HEAD"));
     // Nonzero exit (unreachable repo / no HEAD symref) falls back to "main";
     // spawn failure (git missing) is the outer `.Err`.
-    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    out := try(e.await(git_remote_output(&owned_url, &args, e)));
     if(!out.status.success(), return(.Ok(String.from("main"))));
     text := String.from_bytes(out.stdout.clone()).trim();
     lines := text.split(String.from("\n"));
@@ -674,11 +674,11 @@ resolve_latest_tag :: (
     url : &String,
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(Result(Option(String), String), AnyError), Io))
+  ) -> Impl(Future(Result(Result(Option(String), String), AnyError)))
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
-    listed := try(e.await(ls_remote_tags(owned_url.clone(), e), e));
+    listed := try(e.await(ls_remote_tags(owned_url.clone(), e)));
     text := match(
       listed,
       .Err(msg) => {
@@ -1208,7 +1208,7 @@ _resolve_package :: (
     sink(state) : Rc(_State),
     pi : usize,
     io : Io
-  ) -> Impl(Future(Result(bool, AnyError), Io))
+  ) -> Impl(Future(Result(bool, AnyError)))
 )(
   io.async({ state : Rc.clone(state), pi }(e : Io) => {
     pkg := state.*.packages.with(ps => ps(pi).clone());
@@ -1277,7 +1277,7 @@ _resolve_package :: (
     // remote, or nothing; online it is fetched once per run and recorded.
     (indexed : Option(String)) = Option(String).None;
     if(fetch_tags && state.*.options.offline, {
-      from_index := try(e.await(read_tags_index(state.*.cache_root.clone(), remote.clone(), e), e));
+      from_index := try(e.await(read_tags_index(state.*.cache_root.clone(), remote.clone(), e)));
       indexed = from_index;
     });
     if(fetch_tags && state.*.options.offline && indexed.is_none(), {
@@ -1299,13 +1299,13 @@ _resolve_package :: (
       if(verbose, {
         println(`  ${pkg.name}: listing the tags of ${pkg.url}...`);
       });
-      listed := try(e.await(ls_remote_tags(remote.clone(), e), e));
+      listed := try(e.await(ls_remote_tags(remote.clone(), e)));
       text := match(
         listed,
         .Ok(t) => t.clone(),
         .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))))
       );
-      try(e.await(write_tags_index(state.*.cache_root.clone(), remote.clone(), text.clone(), e), e));
+      try(e.await(write_tags_index(state.*.cache_root.clone(), remote.clone(), text.clone(), e)));
       l_url := pkg.url.clone();
       state.*.remote.with_mut({ l_url, text }(r) => {
         r.tag_urls.push(l_url);
@@ -1342,7 +1342,7 @@ _resolve_package :: (
       );
     });
     if(resolve_branch, {
-      branch := try(e.await(resolve_default_branch(remote.clone(), e), e));
+      branch := try(e.await(resolve_default_branch(remote.clone(), e)));
       b_url := pkg.url.clone();
       state.*.remote.with_mut({ b_url, branch }(r) => {
         r.branch_urls.push(b_url);
@@ -1383,8 +1383,7 @@ _resolve_package :: (
           state.*.options.repair_store,
           verbose,
           e
-        ),
-        e
+        )
       )
     );
     new_dir := if(pkg.subdir.len() > usize(0), abs_under(fetched.dir.clone(), pkg.subdir.clone()), fetched.dir.clone());
@@ -1416,17 +1415,17 @@ _resolve_round :: (
   fn(
     sink(state) : Rc(_State),
     io : Io
-  ) -> Impl(Future(Result(bool, AnyError), Io))
+  ) -> Impl(Future(Result(bool, AnyError)))
 )(
   io.async({ state : Rc.clone(state) }(e : Io) => {
     count := state.*.packages.with(_packages_len);
     handles := ArrayList(JoinHandle(Result(bool, AnyError))).new();
     (i : usize) = usize(0);
     while(i < count, {
-      handles.push(e.spawn(_resolve_package(Rc.clone(state), i, e), e));
+      handles.push(e.spawn(_resolve_package(Rc.clone(state), i, e)));
       i = (i + usize(1));
     });
-    outs := e.await(join_all(handles, e), e);
+    outs := e.await(join_all(handles, e));
     (changed : bool) = false;
     i = usize(0);
     while(i < count, {
@@ -1514,13 +1513,13 @@ resolve_and_fetch :: (
     manifest : &Manifest,
     sink(options) : ResolveOptions,
     io : Io
-  ) -> Impl(Future(Result(LockFile, AnyError), Io))
+  ) -> Impl(Future(Result(LockFile, AnyError)))
 )({
   manifest_owned := manifest.clone();
   io.async({ manifest_owned, options }(e : Io) => {
     root_dir := manifest_owned.dir.clone();
-    cache_root := try(e.await(ensure_cache_layout(e), e));
-    read := try(e.await(read_lock_file(Path.new(root_dir.clone()), e), e));
+    cache_root := try(e.await(ensure_cache_layout(e)));
+    read := try(e.await(read_lock_file(Path.new(root_dir.clone()), e)));
     match(
       &read.problem,
       .Some(msg) => {
@@ -1567,7 +1566,7 @@ resolve_and_fetch :: (
     (changed : bool) = true;
     while(changed && (round < usize(64)), {
       round = (round + usize(1));
-      progressed := try(e.await(_resolve_round(Rc.clone(state), e), e));
+      progressed := try(e.await(_resolve_round(Rc.clone(state), e)));
       changed = progressed;
     });
     if(changed, {
@@ -1591,7 +1590,7 @@ resolve_and_fetch :: (
     });
     write_lock := (!unchanged || read.absent);
     if(write_lock, {
-      try(e.await(save_lock_file(Path.new(root_dir.clone()), &new_lock, e), e));
+      try(e.await(save_lock_file(Path.new(root_dir.clone()), &new_lock, e)));
     });
     if(write_lock, {
       println(`Wrote yo.lock (${new_lock.packages.len().to_string()} package(s)).`);
@@ -1603,7 +1602,7 @@ resolve_and_fetch :: (
     // so gc keeps them; a project of path packages alone references nothing.
     uses_store := _lock_uses_store(&new_lock);
     if(uses_store, {
-      try(e.await(record_project(cache_root.clone(), root_dir.clone(), e), e));
+      try(e.await(record_project(cache_root.clone(), root_dir.clone(), e)));
     });
     .Ok(new_lock)
   })

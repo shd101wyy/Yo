@@ -5,7 +5,7 @@
 //! the second. The first two tests use different `T`s for exactly that reason.
 //!
 //! Two of these tests were REPAIRED on the way in: they used
-//! `io.await(handle, io)` on an `io.spawn` result, which does not type-check
+//! `io.await(handle)` on an `io.spawn` result, which does not type-check
 //! (`io.spawn` returns a JOIN HANDLE — `handle.await(io)`, yielding
 //! `Option(T)`). That had gone unnoticed for as long as the file sat outside
 //! every gate. A test that has never been run is a draft.
@@ -40,7 +40,7 @@
 { platform, Platform } :: import("std/process");
 { println } :: import("std/fmt");
 test("spawn_blocking returns the worker's value", {
-  n := io.await(spawn_blocking(() => (i32(20) + i32(22)), io), io);
+  n := io.await(spawn_blocking(() => (i32(20) + i32(22)), io));
   assert(n == i32(42), "the blocking callee's value came back");
 });
 _Pair :: struct(lo : i32, hi : i32);
@@ -49,7 +49,7 @@ test("spawn_blocking carries a non-scalar result", {
   // A VALUE struct of Send fields. `String` is a non-atomic `ref` struct and
   // so is deliberately not Send — it may not cross a thread, and the bound on
   // `spawn_blocking` rejects it at compile time.
-  pr := io.await(spawn_blocking(() => _Pair(lo : i32(3), hi : i32(4)), io), io);
+  pr := io.await(spawn_blocking(() => _Pair(lo : i32(3), hi : i32(4)), io));
   assert((pr.lo + pr.hi) == i32(7), "a value struct crossed back from the worker thread");
 });
 test("a sibling task keeps running while spawn_blocking blocks", {
@@ -61,13 +61,12 @@ test("a sibling task keeps running while spawn_blocking blocks", {
     io.async({ progress : Arc.clone(progress) }(io : Io) => {
       (mut(i) : i32) = i32(0);
       while(i < i32(40), {
-        io.await(yield_now(io), io);
+        io.await(yield_now(io));
         progress.*.fetch_add(i32(1), MemoryOrder.AcqRel);
         i = (i + i32(1));
       });
       i32(0)
-    }),
-    io
+    })
   );
   // The blocking callee: a genuinely blocking sleep on its own thread, waiting
   // for the sibling to make progress. BOUNDED, so a stalled loop fails with a
@@ -80,8 +79,7 @@ test("a sibling task keeps running while spawn_blocking blocks", {
         spins = (spins + i32(1));
       });
       progress.*.load(MemoryOrder.Acquire)
-    }, io),
-    io
+    }, io)
   );
   // The oracle differs by platform because the CONTRACT differs by platform,
   // and asserting the one the target does not have is asserting something
@@ -105,7 +103,7 @@ test("a sibling task keeps running while spawn_blocking blocks", {
   });
   // `io.spawn` hands back a JOIN HANDLE, not a future: it is awaited as
   // `handle.await(io)` and yields `Option(T)` (`.None` if the task unwound).
-  // `io.await(handle, io)` does not type-check.
+  // `io.await(handle)` does not type-check.
   _r := sib.await(io);
   // This holds on EVERY target, inline fallback included: the loop is free
   // again once the blocking call returns, so the sibling still runs to
@@ -152,15 +150,13 @@ test("repeated pairs of spawn_blocking do not corrupt the wake inbox", {
       spawn_blocking(() => {
         sleep_blocking(Duration.from_millis(i64(2)));
         i32(1)
-      }, io),
-      io
+      }, io)
     );
     b := io.spawn(
       spawn_blocking(() => {
         sleep_blocking(Duration.from_millis(i64(2)));
         i32(2)
-      }, io),
-      io
+      }, io)
     );
     ra := a.await(io);
     rb := b.await(io);
@@ -175,15 +171,13 @@ test("two spawn_blocking calls in flight at once", {
     spawn_blocking(() => {
       sleep_blocking(Duration.from_millis(i64(20)));
       i32(1)
-    }, io),
-    io
+    }, io)
   );
   b := io.spawn(
     spawn_blocking(() => {
       sleep_blocking(Duration.from_millis(i64(20)));
       i32(2)
-    }, io),
-    io
+    }, io)
   );
   ra := a.await(io);
   rb := b.await(io);
