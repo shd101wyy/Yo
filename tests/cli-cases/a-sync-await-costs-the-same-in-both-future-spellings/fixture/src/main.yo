@@ -1,0 +1,30 @@
+//! A `Future(T)` means the row `Io` (ERRORS_AS_VALUES E-6a), so an await
+//! outside `io.async` keeps its future's cell on the C stack
+//! (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-3b) whichever way the row and
+//! the await are spelled. One state machine and one no-await future per row
+//! spelling; each row is awaited both ways. The stats line counts no cell.
+{ println } :: import("std/fmt");
+
+machine :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => {
+    _ := io.await(io.async((io : Io) => i32(0)));
+    n
+  })
+);
+machine_io :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(io : Io) => {
+    _ := io.await(io.async((io : Io) => i32(0)));
+    n
+  })
+);
+plain :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(io : Io) => n));
+plain_io :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async({ n }(io : Io) => n));
+
+main :: (fn(io : Io) -> unit)({
+  a := io.await(machine(i32(1), io));
+  b := io.await(machine_io(i32(2), io), io);
+  c := io.await(plain(i32(3), io), io);
+  d := io.await(plain_io(i32(4), io));
+  println(`result: ${a + b + c + d}`);
+});
+export(main);
