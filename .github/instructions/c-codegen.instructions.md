@@ -71,6 +71,8 @@ Every Yo-derived LOCAL, PARAMETER, FIELD and enum VARIANT payload member is emit
 
 `yo build` compiles `std/` and `src/` with the SEED's codegen (`SEED_VERSION` in `.github/workflows/test.yml`). After fixing a miscompile, keep every workaround spelling in `std/`/`src/` until `SEED_VERSION` carries the fix. Tests do not catch a premature rewrite (test binaries use the tree's codegen); a seed-built stage 1 scoring the cli-cases (`scripts/bootstrap/gates_fast.sh`) does, as does comparing a suite run's file count with `find tests -name '*.test.yo'` (issues/fixed/seed-built-compiler-read-dir-reports-every-entry-as-the-zero-file-type.md).
 
+The same holds for a handler thrown to from the frame that built it: before v0.2.85 the seed's codegen does not unwind there (the installer answers a zero value and the unwind stays in flight), so `src/` answers BY VALUE at such a site until `SEED_VERSION` is v0.2.85 or later. The v0.2.85 round-A union met it as four cli-cases failing (`check` aborting on a `main` that returns a value, on an unboxed await cycle and on a tripped compile deadline; `yo fix` aborting on its E0936 repair): `mm_load_file`'s two sites, three in `src/main.yo` and `_fr_lex` now return (the "Thread-local unwind flag" section).
+
 ## Async/await threading model
 
 The model (one single-threaded event loop per OS thread; parallelism is separate) is in AGENTS.md. Worker threads from the parallelism runtime that share an OS thread share its event loop.
@@ -404,6 +406,8 @@ When an `io.await` sees an aborted Future (state == -2):
 - **Propagation** (the effect arrives as an evidence parameter): set `__yo_effect_escaped = 1` and return `(ReturnType){0}`.
 
 `_call_is_handler_installation` (`src/codegen/exprs/other-fn-call.yo`) decides by locating the handler binding locally (a control/effect-record callee or its name bound in a begin-block frame of the enclosing function, or a fn-typed/ctl-bound parameter whose threaded argument resolves to one); `emit_effect_unwind_check`'s `is_handler_installation` parameter (`src/codegen/exprs/return.yo`) carries the verdict.
+
+The installer may also CALL its own handler — `local_exn.throw(x)` on a record bound in the function's own frame (`unwind` then ends that function). That callee is a member call, not an atom: `_handler_root_name` (`src/codegen/exprs/other-fn-call.yo`) names the binding for the rule (the callee's text for an atom, the receiver's for an infix `.` on an atom), and a new call shape through which a handler member is reached must go through it too. Read as a pass-through, the installer answered `(T){0}` with the flag still set and the unwind ended an outer installation point or aborted the program (`issues/fixed/2026-12-07-a-handler-thrown-to-from-the-frame-that-built-it-loses-its-unwind.md`). A `yo test` batch cannot hold such a regression: its own post-call check returns the test body early on the in-flight flag and the test reports a pass without running its asserts — the regression test is a cli-case that builds and runs a program.
 
 ### Which effect functions get emitted
 
