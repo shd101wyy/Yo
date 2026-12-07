@@ -1,0 +1,48 @@
+# The generic-bounds census reports bounded sites as `missing`
+
+**Severity:** S3 — `YO_DEBUG_GENERIC_BOUNDS=census` (a developer instrument, GCM-1c) prints `verdict=missing` for six shapes of correctly bounded code, so std's census cannot reach zero by adding bounds; GCM-2's on-by-default warning would print the same false diagnostics.
+
+**Found:** 2026-12-07, lane v86-gcm2 (GCM-2's std sweep), with the stage 1 of develop `d52db8f1b`. **Status:** OPEN.
+
+## Reproducer
+
+`issues/repros/2026-12-07-gcm2-census-false-positives.yo` checks clean (rc 0):
+
+```bash
+YO_DEBUG_GENERIC_BOUNDS=census yo check issues/repros/2026-12-07-gcm2-census-false-positives.yo --std-path ./std 2>&1 \
+  | grep -a 'site=issues/' | grep missing
+```
+
+Each line below is a site whose bound is declared (positions are the file's):
+
+```text
+[gb] class=copy verdict=missing member=param recv=A bounds=- ... site=…:21:11
+[gb] class=copy verdict=missing member=argument recv=A bounds=- ... site=…:21:11
+[gb] class=smember verdict=missing member=cmp recv=K bounds=- ... site=…:37:5
+[gb] class=copy verdict=missing member=argument recv=K bounds=Hash ... site=…:55:22
+[gb] class=copy verdict=missing member=argument recv=T bounds={==,!=} ... site=…:71:47
+[gb] class=callee verdict=missing member=K<:{==,!=} recv=K bounds={==,!=},Hash ... site=…:84:46
+[gb] class=method verdict=missing member=clone recv=V bounds=- ... site=…:89:121
+```
+
+## The six shapes
+
+| | shape | the line | why it is bounded |
+| --- | --- | --- | --- |
+| (a) | `self._hash(&key)` in a method, `key : K` | `copy … argument recv=K` | `&key` lends `key`; nothing is copied. |
+| (b) | `a.* == b.*` on two `&T` match bindings | `copy … argument recv=T` | `==` takes `&Self`: the operands are borrowed in place. A `.*` parses as a field read, which the copy hook counts as a copy at once. |
+| (c) | `acc = f(acc)` then `acc` read | `copy … param`/`argument recv=A` | `acc` is moved into the call and reassigned from its result; the later read is of the new value. The pending copy is judged by byte offset and never sees the reassignment. |
+| (d) | `HashMap(K, i32).new()` under `where(K <: (Eq(K), Hash))` | `callee … K<:{==,!=} bounds={==,!=},Hash` | The declared `Eq(K)` IS the required trait. `gbc_bounds_entail` compares `_gbc_trait_id`s, and an applied trait constructor (`Eq(K)`, `Ord(K)`) has none, so no applied trait is ever entailed. |
+| (e) | `self.xs(i).1.clone()` under `where(V <: Clone)` | `method clone recv=V bounds=-` | The `V` reached through the receiver's own field type is the struct constructor's binder, whose bounds are empty; the impl's `V`, which declares `Clone`, is not looked up. |
+| (f) | `K.cmp(&a, &b)` with `K` mentioned only in `key : Impl(Fn() -> K)` and `where(K <: Ord(K))` | `smember cmp recv=K bounds=-` | The trial drops the where-bounds of a binder that only an `Impl(Fn ...)` parameter mentions (the plan's fidelity table notes the same for a binder no parameter mentions). |
+
+The repro's (g) (a method of a blanket impl the declared bound entails, `x.twice()` under `where(T <: _Tr)`) also prints `missing`; whether that is a bound use is a design question, filed as
+`issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`.
+
+## Weight in std
+
+At GCM-2's first std pieces (`v0286/gcm2-std`, `v0286/gcm2-numeric`) std's census counts these shapes among its remaining `missing` sites; the lane's PR text lists the per-class numbers. Every `copy` site in std that the lane inspected is (a), (b) or (c); every `callee` site with a non-empty `bounds=` is (d); the `clone` sites on `btree-map.yo`, `ordered-map.yo` and `array-list.yo` `get_cloned` are (e); `sort_by_key`'s `cmp` and `spawn_blocking`'s `Channel(T)` are (f).
+
+## Where the fix goes
+
+`src/evaluator/utils.yo`, "The generic-bounds census": (a)–(c) in `audit_record_copy_trait`'s census arm (`gbc_source_is_a_copy`: a lent operand, a borrowing parameter and a reassigned local are not copies); (d) in `gbc_bounds_entail` (compare an applied trait by its constructor and arguments, not by `_gbc_trait_id`); (e) in `gbc_declared_bounds` (map a struct constructor's binder to the trial's binder of the same position); (f) in the trial frame's binder collection (`_trial_eval_fn_body`). A test asserting each line's absence goes in `tests/internal/generic-bounds-census.test.yo`, whose fixture holds the census probes.

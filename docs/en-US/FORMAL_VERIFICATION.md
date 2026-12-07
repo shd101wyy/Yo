@@ -579,7 +579,7 @@ and its gate declare the bound their predicate needs: `NonZero`, `Positive`,
 so `Positive(bool)` or `Positive(f64)` is E0602 at the use:
 
 ```yo
-NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
+NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
 Composition — `refine(refine(T, p), q)` — acts as the conjunction: the

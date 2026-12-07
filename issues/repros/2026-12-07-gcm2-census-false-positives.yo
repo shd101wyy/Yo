@@ -1,0 +1,92 @@
+// Generic-bounds census false positives: every site below is bounded, and the census
+// (YO_DEBUG_GENERIC_BOUNDS=census) prints a `missing` line for each one marked (a)-(g).
+// issues/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md
+{ HashMap } :: import("std/collections/hash-map");
+
+// (a) a reference argument is not a copy of `K`
+_hash_of :: (fn(generic(K : Type), k : &K, where(K <: Hash)) -> u64)(u64(0));
+a_ref_arg :: (fn(generic(K : Type), key : &K, where(K <: Hash)) -> u64)(_hash_of(key));
+a_borrow_arg :: (fn(generic(K : Type), key : K, where(K <: Hash)) -> u64)({
+  h := _hash_of(&key);
+  consume(key);
+  h
+});
+
+// (b) `a.* == b.*` borrows both operands
+b_deref_eq :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(T))) -> bool)(a.* == b.*);
+
+// (c) an accumulator moved into a call and reassigned from its result
+c_fold :: (fn(generic(A : Type), acc0 : A, f : Impl(Fn(a : A) -> A)) -> A)({
+  mut(acc) := acc0;
+  acc = f(acc);
+  acc
+});
+
+// (d) a callee requiring an applied trait the caller declares
+_needs_eq :: (fn(generic(T : Type), x : &T, where(T <: Eq(T))) -> bool)(x == x);
+d_applied :: (fn(generic(T : Type), x : &T, where(T <: Eq(T))) -> bool)(_needs_eq(x));
+
+// (e) a type variable reached through a struct field
+_Box1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), where(T <: Clone), _Box1(T), get : (fn(self : &Self) -> T)(self.v.clone()));
+
+// (f) a binder mentioned only in an `Impl(Fn ...)` parameter
+f_fn_only :: (fn(generic(K : Type), key : Impl(Fn() -> K), where(K <: Ord(K))) -> bool)({
+  a := key();
+  b := key();
+  K.cmp(&a, &b) == Ordering.Equal
+});
+
+// (g) a method of a blanket impl the declared bound entails
+_Tr :: trait(id := "_Tr");
+impl(generic(T : Type), where(T <: _Tr), T, twice : (fn(self : &T) -> usize)(usize(2)));
+g_blanket :: (fn(generic(T : Type), x : &T, where(T <: _Tr)) -> usize)(x.twice());
+{ ArrayList } :: import("std/collections/array-list");
+
+_M :: (fn(comptime(K) : Type) -> comptime(Type))(struct(n : usize));
+impl(
+  generic(K : Type),
+  where(K <: Hash),
+  _M(K),
+  _hash : (fn(self : &Self, k : &K) -> u64)(u64(0)),
+  // (a) a reference argument through a method call
+  a1 : (fn(self : &Self, key : &K) -> u64)(self._hash(key)),
+  a2 : (fn(self : &Self, key : K) -> u64)({
+    h := self._hash(&key);
+    consume(key);
+    h
+  })
+);
+
+// (b) `a.* == b.*` in an impl over a generic enum
+_E :: (fn(comptime(T) : Type) -> comptime(Type))(enum(A(v : T), B));
+impl(
+  generic(T : Type),
+  where(T <: Eq(T)),
+  _E(T),
+  Eq(_E(T))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(
+      match(
+        lhs,
+        .A(a) => match(rhs, .A(b) => (a.* == b.*), .B => false),
+        .B => match(rhs, .A(_) => false, .B => true)
+      )
+    )
+  )
+);
+
+// (d) a bounded type constructor applied in a bounded impl
+_W :: (fn(comptime(K) : Type) -> comptime(Type))(struct(n : usize));
+impl(
+  generic(K : Type),
+  where(K <: (Eq(K), Hash)),
+  _W(K),
+  mk : (fn(self : &Self) -> HashMap(K, i32))(HashMap(K, i32).new())
+);
+
+// (e) a type variable reached through a tuple element of a list element
+_L :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(struct(xs : ArrayList(Tuple(K, V))));
+impl(generic(K : Type, V : Type), where(V <: Clone), _L(K, V), second : (fn(self : &Self, i : usize) -> V)(self.xs(i).1.clone()));
+
+main :: (fn() -> unit)(());
+export(main);
