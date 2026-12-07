@@ -2107,7 +2107,7 @@ _mo_tmp_receiver :: (fn(c : bool) -> i32)(
 );
 _mo_tmp_fail :: (fn(c : bool) -> Result(_MoFd, i32))(cond(c => .Err(i32(-1)), true => .Ok(_mo_make(i32(2)))));
 _mo_tag_fail :: (fn(c : bool) -> Result(i32, i32))(cond(c => .Err(i32(-1)), true => .Ok(i32(5))));
-_mo_res :: (fn(r : Result(i32, i32)) -> i32)(match(r, .Ok(v) => v, .Err(e) => e));
+_mo_either :: (fn(r : Result(i32, i32)) -> i32)(match(r, .Ok(v) => v, .Err(e) => e));
 _mo_tmp_try :: (fn(c : bool) -> Result(i32, i32))(.Ok(_mo_add2(_mo_make(i32(1)), try(_mo_tmp_fail(c)))));
 // The named-local shape of the same exit gate: `k` passed by value (to a
 // call, to a struct literal's field) is still owned when a later argument
@@ -2138,15 +2138,15 @@ test("move-only: a temporary or named argument is dropped when a later argument 
   d6 := _mo_counts_reset();
   assert(_mo_shape(_mo_tmp_receiver(true), i32(0), d6, i32(1), i32(1)), "receiver: the temporary receiver dropped");
   d7 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_tmp_try(true)), i32(-1), d7, i32(1), i32(1)), "try: the temporary dropped");
+  assert(_mo_shape(_mo_either(_mo_tmp_try(true)), i32(-1), d7, i32(1), i32(1)), "try: the temporary dropped");
   d8 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_tmp_try(false)), i32(3), d8, i32(2), i32(3)), "no early return: both moved");
+  assert(_mo_shape(_mo_either(_mo_tmp_try(false)), i32(3), d8, i32(2), i32(3)), "no early return: both moved");
   d9 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_named_call_try(true)), i32(-1), d9, i32(1), i32(1)), "try: the named argument dropped");
+  assert(_mo_shape(_mo_either(_mo_named_call_try(true)), i32(-1), d9, i32(1), i32(1)), "try: the named argument dropped");
   d10 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_named_struct_try(true)), i32(-1), d10, i32(1), i32(1)), "try: the named struct field dropped");
+  assert(_mo_shape(_mo_either(_mo_named_struct_try(true)), i32(-1), d10, i32(1), i32(1)), "try: the named struct field dropped");
   d11 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_named_struct_try(false)), i32(5), d11, i32(1), i32(1)), "no early return: the holder drops the field once");
+  assert(_mo_shape(_mo_either(_mo_named_struct_try(false)), i32(5), d11, i32(1), i32(1)), "no early return: the holder drops the field once");
 });
 // A `match` with one arm that moves and another that always leaves (`break`,
 // `continue`, `return`): the join keeps the moving arm's move, so the local is
@@ -2864,9 +2864,9 @@ test("move-only: a move in a compile-time-folded nested cond is dropped once at 
   d7 := _mo_counts_reset();
   assert(_mo_shape(_mo_fold_continue(i32(2)), i32(26), d7, i32(3), i32(6)), "in a loop: continue");
   d8 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_fold_try(i32(2))), i32(100), d8, i32(1), i32(2)), "a failed `try` through the sink callee");
+  assert(_mo_shape(_mo_either(_mo_fold_try(i32(2))), i32(100), d8, i32(1), i32(2)), "a failed `try` through the sink callee");
   d9 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_fold_try(i32(3))), i32(13), d9, i32(1), i32(3)), "a `try` that succeeds");
+  assert(_mo_shape(_mo_either(_mo_fold_try(i32(3))), i32(13), d9, i32(1), i32(3)), "a `try` that succeeds");
   d10 := _mo_counts_reset();
   assert(_mo_shape(_mo_fold_impls(_MoFd, i32(2)), i32(-2), d10, i32(1), i32(2)), "`Type.impls` in a generic instance: return");
   d11 := _mo_counts_reset();
@@ -3394,9 +3394,9 @@ test("move-only: a move on a loop's `break` path stands only on the paths after 
   d5 := _mo_counts_reset();
   assert(_mo_shape(_mo_rb_not_last(i32(1)), i32(1), d5, i32(1), i32(1)), "not last: moved");
   d6 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_rb_try(i32(3))), i32(100), d6, i32(1), i32(3)), "a failed `try` later in the body");
+  assert(_mo_shape(_mo_either(_mo_rb_try(i32(3))), i32(100), d6, i32(1), i32(3)), "a failed `try` later in the body");
   d7 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_rb_try(i32(1))), i32(1), d7, i32(1), i32(1)), "try shape: moved");
+  assert(_mo_shape(_mo_either(_mo_rb_try(i32(1))), i32(1), d7, i32(1), i32(1)), "try shape: moved");
   d8 := _mo_counts_reset();
   assert(_mo_shape(_mo_rb_nested(i32(3)), i32(-2), d8, i32(1), i32(3)), "the inner loop's return");
   d9 := _mo_counts_reset();
@@ -3414,13 +3414,13 @@ test("move-only: a move on a loop's `break` path stands only on the paths after 
   d15 := _mo_counts_reset();
   assert(_mo_shape(_mo_rb_in_arm(i32(2)), i32(2), d15, i32(1), i32(2)), "in arm: no return");
   d16 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_rb_escape_after_move(i32(2))), i32(100), d16, i32(1), i32(2)), "a failed `try` between the move and its break drops nothing");
+  assert(_mo_shape(_mo_either(_mo_rb_escape_after_move(i32(2))), i32(100), d16, i32(1), i32(2)), "a failed `try` between the move and its break drops nothing");
   d17 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_rb_escape_after_move(i32(3))), i32(3), d17, i32(1), i32(3)), "after move: no early return");
+  assert(_mo_shape(_mo_either(_mo_rb_escape_after_move(i32(3))), i32(3), d17, i32(1), i32(3)), "after move: no early return");
   d18 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_rb_escape_before_move(i32(2))), i32(100), d18, i32(1), i32(2)), "a failed `try` before the move in its arm drops it");
+  assert(_mo_shape(_mo_either(_mo_rb_escape_before_move(i32(2))), i32(100), d18, i32(1), i32(2)), "a failed `try` before the move in its arm drops it");
   d19 := _mo_counts_reset();
-  assert(_mo_shape(_mo_res(_mo_rb_escape_before_move(i32(3))), i32(3), d19, i32(1), i32(3)), "before move: no early return");
+  assert(_mo_shape(_mo_either(_mo_rb_escape_before_move(i32(3))), i32(3), d19, i32(1), i32(3)), "before move: no early return");
   d20 := _mo_counts_reset();
   assert(_mo_shape(_mo_rb_move_then_choose(i32(1)), i32(1), d20, i32(1), i32(1)), "move, then break");
   d21 := _mo_counts_reset();
