@@ -19,7 +19,7 @@ yo: error: test: tmp/tl/tl.test.yo — 0 of 1 tests in this batch ran: the batch
 ```yo
 { assert } :: import("std/assert");
 
-_is :: (fn(s : &str) -> bool)((s == "heap"));
+_is :: (fn(s : &str) -> bool)(s == "heap");
 
 test("a template literal at a &str parameter", {
   assert(_is(`heap`));
