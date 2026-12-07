@@ -96,11 +96,10 @@
   BF_SLICE_PTR,
   BF_SLICE_FROM_RAW_PARTS
 } :: import("../../expr.yo");
-{ has_any_control_flow, ExprInfo, lookup_macro_expansion, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_macro_expansion, scope_variables } :: import("../../expr-info.yo");
+{ has_any_control_flow, ExprInfo, lookup_macro_expansion, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_macro_expansion, scope_variables } :: import("../../expr-info.yo");
 { is_func_val, is_unknown_val, is_struct_val, is_enum_val, EvalValue } :: import("../../value.yo");
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
-{ t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
-{ get_type_trait_methods_for_type, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
+{ t_slot_pointee } :: import("../../types/definitions.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
@@ -219,195 +218,10 @@ _unary_operator_inline_name :: (fn(op : &String) -> Option(String))(
     true => Option(String).None
   )
 );
-/// The builtin inline function the operator method `fv` lowers to, or
-/// `.None` when its body is anything else.
-///
-/// A method lowers to a builtin when its body is that builtin applied to its
-/// parameters (`is_function_value_with_only_builtin_yo_inline_function_call`),
-/// or when its body forwards its parameters, in order, to a method that
-/// lowers to one: a prelude operator module's candidate does
-/// (`neg :: … ({ return(self.neg()); })`), and the forwarded call's resolved
-/// method is the evaluator's (`lookup_method_callee_value`). `depth` bounds
-/// the forwarding chain.
-_operator_method_builtin :: (fn(fv : &EvalValue, depth : usize) -> Option(String))({
-  match(is_function_value_with_only_builtin_yo_inline_function_call(fv), .Some(op) => return(.Some(op)), .None => ());
-  if(depth == usize(0), return(.None));
-  (body : AstExpr) = match(fv, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => return(.None));
-  params := match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.*.params.clone(), _ => return(.None));
-  // Look through a one-expression block, `return(e)` and `unsafe(e)`. A
-  // block whose one statement is `return(e);` parses with the unit `()` the
-  // `;` leaves after it (`{ return(self.neg()); }`), which the `return` never
-  // reaches.
-  (stripping : bool) = true;
-  while(stripping, {
-    stripping = match(
-      Rc.clone(body),
-      Rc(.FnCall(_, _, Rc(wargs), _, _)) => {
-        is_wrapper := (ast_expr_is_fn_call_of(&body, BK_BEGIN, .None) || ast_expr_is_fn_call_of(&body, BK_RETURN, .None) || ast_expr_is_fn_call_of(&body, BF_UNSAFE, .None));
-        returns_before_unit := (ast_expr_is_fn_call_of(&body, BK_BEGIN, Option(usize).Some(usize(2))) && match(wargs.get_cloned(usize(0)), .Some(w0) => ast_expr_is_fn_call_of(&w0, BK_RETURN, Option(usize).Some(usize(1))), .None => false) && match(wargs.get_cloned(usize(1)), .Some(w1) => ast_expr_is_fn_call_of(&w1, BK_TUPLE, Option(usize).Some(usize(0))), .None => false));
-        if((is_wrapper && (wargs.len() == usize(1))) || returns_before_unit, {
-          body = match(wargs.get_cloned(usize(0)), .Some(w) => w, .None => return(.None));
-          true
-        }, false)
-      },
-      Rc(.Atom(_, _)) => false
-    );
-  });
-  // A method call `p0.m(p1, …)` naming every parameter once, in order.
-  forwarded := match(
-    Rc.clone(body),
-    Rc(.FnCall(_, mfunc, Rc(margs), false, _)) => if(
-      ast_expr_is_fn_call_of(&mfunc, BF_DOT, Option(usize).Some(usize(2))),
-      match(
-        Rc.clone(mfunc),
-        Rc(.FnCall(_, _, Rc(dargs), _, _)) => {
-          names := ArrayList(AstExpr).new();
-          match(dargs.get_cloned(usize(0)), .Some(recv) => names.push(recv), .None => return(.None));
-          (mi : usize) = usize(0);
-          while(mi < margs.len(), mi = (mi + usize(1)), {
-            match(margs.get_cloned(mi), .Some(ma) => names.push(ma), .None => return(.None));
-          });
-          names
-        },
-        Rc(.Atom(_, _)) => return(.None)
-      ),
-      return(.None)
-    ),
-    _ => return(.None)
-  );
-  if(forwarded.len() != params.len(), return(.None));
-  (i : usize) = usize(0);
-  while(i < params.len(), i = (i + usize(1)), {
-    fwd_name := match(forwarded.get_cloned(i), .Some(Rc(.Atom(_, tok))) => tok.*.value.*.clone(), _ => return(.None));
-    if(match(params.get_cloned(i), .Some(pn) => (pn != fwd_name), .None => true), return(.None));
-  });
-  match(lookup_method_callee_value(ast_expr_id(&body)), .Some(next) => _operator_method_builtin(&next, (depth - usize(1))), .None => .None)
-});
-/// True when the operator call `expr` runs the builtin `inline_name` lowers:
-/// the method the evaluator resolved for it (stamped on the callee node)
-/// lowers to exactly that builtin. Any other method, a user's
-/// `impl(i32, Sub(bool)(…))` or a body that does more than call the builtin,
-/// is what must run, so the call takes the trait-method path
-/// (issues/fixed/2026-12-05-an-operator-impl-on-a-primitive-receiver-is-lowered-as-the-c-operator-not-its-body.md).
-///
-/// The stamp does not always answer a UNARY call. A unary operator on a
-/// runtime parameter of a generic body reaches codegen with no method that
-/// settles the question in two shapes measured: the specialization that a
-/// call passing a comptime literal requests (`negate(true)` for
-/// `negate :: (fn(generic(T : Type), b : bool) -> bool)(!b)`), and one minted
-/// inside the thread runtime (`Mutex(bool)`'s unlock path under
-/// `Thread(T).spawn`). A call passing a runtime argument stamps the method.
-/// So a unary call is also asked of its operand's type, by the label the
-/// prelude's operator forwards to (`member_label`,
-/// `_operand_type_runs_builtin`). An infix call is not: a primitive type can
-/// carry two methods of one label (`Sub(i32)` and a user's `Sub(bool)` on
-/// `i32`), and the right operand's type picks between them.
-/// `YO_DEBUG_OPERATOR_LOWERING` reports each verdict.
-_operator_call_runs_builtin :: (
-  fn(
-    expr : &AstExpr,
-    inline_name : &String,
-    operand_ty : &TypeValue,
-    member_label : &Option(String),
-    context : &FunctionGenerationContext
-  ) -> bool
-)({
-  recorded := match(
-    expr,
-    Rc(.FnCall(_, callee, _, _, _)) => match(
-      context.base.get_expr_info(&callee.*),
-      .Some(cei) => match(
-        cei.value(),
-        .Some(fv) => _operator_method_builtin(&fv, usize(4)),
-        .None => Option(String).None
-      ),
-      .None => Option(String).None
-    ),
-    Rc(.Atom(_, _)) => Option(String).None
-  );
-  stamped := match(
-    recorded,
-    .Some(op) => (op == inline_name.*),
-    .None => false
-  );
-  // The stamp's word is final when it names the builtin; otherwise a unary
-  // call is asked of its operand's type.
-  runs := match(
-    member_label.clone(),
-    .Some(label) => (stamped || _operand_type_runs_builtin(operand_ty, &label, inline_name)),
-    .None => stamped
-  );
-  if(debug_knob(`YO_DEBUG_OPERATOR_LOWERING`).is_some(), {
-    otk := ast_expr_token(expr);
-    verdict := cond(runs => `builtin ${inline_name.*}`, true => String.from("impl body"));
-    ceg_eprintln(`operator: ${otk.*.module_path.*}:${otk.*.row.to_string()}:${otk.*.column.to_string()} ${_func_name(expr)} ${verdict}`);
-  });
-  runs
-});
-/// The unary operator's method for `operand_ty`, read from the trait-method
-/// registry the evaluator resolves a method call against: true when the
-/// method registered under `member_label` takes the one parameter and its
-/// body is exactly the builtin `inline_name`.
-///
-/// The prelude's impls of the primitive types are concrete (`neg : (self ->
-/// __yo_op_neg(self))`), so the entry is the method itself. A comptime twin of
-/// the operator (`ComptimeLogicalNot`'s `!` on `bool`) carries the same label
-/// but lowers to a `__yo_comptime_*` builtin, so it never answers for a
-/// runtime operator. A user impl is never taken for the builtin: its body is
-/// not the builtin call, and it sits on a type the prelude left without the
-/// operator, since a second impl of a trait the prelude implements is E0612.
-/// It answers `false` there, which leaves the call to its recorded method.
-_operand_type_runs_builtin :: (fn(operand_ty : &TypeValue, member_label : &String, inline_name : &String) -> bool)({
-  tid := type_id_or_empty(operand_ty);
-  if(tid.len() == usize(0), {
-    return(false);
-  });
-  entries := get_type_trait_methods_for_type(&tid);
-  (found : bool) = false;
-  (i : usize) = usize(0);
-  while((i < entries.len()) && !found, {
-    match(
-      entries.get_cloned(i),
-      .Some(entry) => match(
-        entry.value.clone(),
-        .Some(rfv) => match(
-          Rc.clone(rfv),
-          Rc(.FuncVal(rfvd, _)) => {
-            if(((entry.label == member_label.*) && (rfvd.*.params.len() == usize(1))), {
-              match(
-                is_function_value_with_only_builtin_yo_inline_function_call(&rfv),
-                .Some(rop) => if((rop == inline_name.*), {
-                  found = true;
-                }),
-                .None => ()
-              );
-            });
-          },
-          _ => ()
-        ),
-        .None => ()
-      ),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  found
-});
-/// The label of the method the prelude's unary operator module forwards to:
-/// the `(!)` module's candidates call `self.(!)()`, `(~)`'s `self.(~)()` and
-/// `(-)`'s `self.neg()`. The registry is asked by this label.
-_unary_operator_member_label :: (fn(op : &String) -> Option(String))(
-  cond(
-    (op.* == "!") => Option(String).Some(String.from("!")),
-    (op.* == "~") => Option(String).Some(String.from("~")),
-    (op.* == "-") => Option(String).Some(String.from("neg")),
-    true => Option(String).None
-  )
-);
 /// True when `expr` is a primitive infix-operator call (`x op y` on primitive
-/// operands) whose resolved method is the builtin the operator symbol lowers
-/// to (`_operator_call_runs_builtin`), so it lowers via the builtin-inline
-/// path. Every other operator call routes to the trait-method path.
+/// operands) that should lower via the builtin-inline path. Gated to primitive
+/// operands so custom operator overloads on non-primitive types still route to
+/// the trait-method path.
 _is_primitive_infix_operator :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> bool)(
   match(
     expr,
@@ -434,7 +248,7 @@ _is_primitive_infix_operator :: (fn(expr : &AstExpr, context : &FunctionGenerati
         // functions, so the trait-method path emits a real call for them.
         .Some(lhs) => match(
           context.base.get_expr_info(&lhs),
-          .Some(lei) => (is_primitive_type(&lei.ty()) && !is_unit_type(&lei.ty()) && match(_operator_inline_name(_func_name(expr)), .Some(iname) => _operator_call_runs_builtin(expr, &iname, &lei.ty(), &Option(String).None, context), .None => false)),
+          .Some(lei) => (is_primitive_type(&lei.ty()) && !is_unit_type(&lei.ty())),
           .None => false
         ),
         .None => false
@@ -460,9 +274,8 @@ _is_primitive_infix_operator :: (fn(expr : &AstExpr, context : &FunctionGenerati
 /// `runtime_arg_exprs_in_order` is absent, so it does not depend on the field
 /// that was missing.
 ///
-/// Gated like the infix gate: the operand is primitive and the resolved method
-/// lowers to the builtin (`_operator_call_runs_builtin`), so a user `Neg` on
-/// `u8` runs its body.
+/// Gated to primitive operands for the same reason as the infix gate: a custom
+/// `Not` overload on a non-primitive type must still reach the trait-method path.
 ///
 /// ALL THREE prefix operators qualify, and the resolution goes through
 /// `_unary_operator_inline_name`, never `_operator_inline_name`. That
@@ -478,13 +291,6 @@ _is_primitive_infix_operator :: (fn(expr : &AstExpr, context : &FunctionGenerati
 /// `// Failed to transpile` marker and then an `__attribute__((error))` stub —
 /// `~self` in a `where(T <: Integer)` blanket impl simply could not be
 /// written (issues/fixed/unary-operator-on-a-generic-parameter-fails-to-transpile.md).
-///
-/// A unary operator on a RUNTIME PARAMETER of a generic body stays on this
-/// path too once a call gives the parameter a primitive type
-/// (`negate :: (fn(generic(T : Type), b : bool) -> bool)(!b)`): the stamp
-/// answers nothing in some specializations of that body (a call passing a
-/// comptime literal), so the gate also asks the operand's type
-/// (`_operand_type_runs_builtin`).
 _is_primitive_unary_operator :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> bool)(
   match(
     expr,
@@ -495,7 +301,7 @@ _is_primitive_unary_operator :: (fn(expr : &AstExpr, context : &FunctionGenerati
         op_args.get_cloned(usize(0)),
         .Some(operand) => match(
           context.base.get_expr_info(&operand),
-          .Some(oei) => (is_primitive_type(&oei.ty()) && match(_unary_operator_inline_name(_func_name(expr)), .Some(iname) => _operator_call_runs_builtin(expr, &iname, &oei.ty(), &_unary_operator_member_label(_func_name(expr)), context), .None => false)),
+          .Some(oei) => is_primitive_type(&oei.ty()),
           .None => false
         ),
         .None => false
@@ -1183,9 +989,8 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // Primitive infix operator (`x + y`, `a == b`, …): lower directly to the
   // builtin-inline (`__yo_op_add` → `(a + b)`) via the inline path. This avoids
   // resolving the (generic, SomeType-bearing) operator trait method in codegen,
-  // which get_type_string cannot lower (Gap 6). Gated to primitive operands
-  // whose resolved method is that builtin, so any other operator impl runs its
-  // body through the trait-method path.
+  // which get_type_string cannot lower (Gap 6). Gated to primitive operands so
+  // custom non-primitive operator overloads still use the trait-method path.
   if(_is_primitive_infix_operator(expr, context), return(_generate_inline_call(expr, indent.clone(), context)));
   // Same treatment for a primitive UNARY operator (`!(x)`) — see
   // `_is_primitive_unary_operator`. Without this the dispatcher below bails when

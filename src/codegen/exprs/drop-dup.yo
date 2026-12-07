@@ -18,6 +18,7 @@
 //! For the monomorphized corpus the value type is already concrete, so this is
 //! a no-op; unresolved-SomeT params (Phase-3 generics) need Gap-6 resolution.
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at } :: import("../../types/definitions.yo");
@@ -32,7 +33,7 @@
 { take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { Emitter } :: import("../../emitter.yo");
-{ get_type_string, get_variable_type_string, get_variable_name_for_codegen, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
+{ get_type_string, get_variable_type_string, get_variable_name_for_codegen, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, deferred_drop_target_variable, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { get_variables_from_env } :: import("../../env.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
@@ -732,11 +733,74 @@ generate_deferred_drop_expressions :: (
     .None => ()
   )
 );
+/// Whether two drop target names are one name.
+_same_drop_name :: (fn(a : &Option(String), b : &Option(String)) -> bool)(
+  match(
+    a.clone(),
+    .Some(x) => match(
+      b.clone(),
+      .Some(y) => (x == y),
+      .None => false
+    ),
+    .None => false
+  )
+);
+/// The id of the Variable a drop's target atom resolves to, if any.
+_drop_target_id :: (fn(drop_expr : &AstExpr, context : &FunctionGenerationContext) -> Option(usize))(
+  match(
+    deferred_drop_target_variable(drop_expr, &context.base),
+    .Some(v) => Option(usize).Some(v.*.id()),
+    .None => Option(usize).None
+  )
+);
+/// Whether `drop_expr` releases a value one of `released` releases. Two drops
+/// are of one value when the Variable each target atom resolves to is one: a
+/// later binding of the same name is another value. A target that resolves to
+/// no Variable goes by its name.
+_releases_a_released_value :: (fn(drop_expr : &AstExpr, released : &ArrayList(AstExpr), context : &FunctionGenerationContext) -> bool)({
+  own := _drop_target_id(drop_expr, context);
+  own_name := get_deferred_drop_target_atom_name(drop_expr);
+  (found : bool) = false;
+  (i : usize) = usize(0);
+  while((i < released.len()) && !found, {
+    match(
+      released.get_cloned(i),
+      .Some(other) => {
+        other_name := get_deferred_drop_target_atom_name(&other);
+        by_name := _same_drop_name(&own_name, &other_name);
+        if(match(
+          own.clone(),
+          .Some(a) => match(
+            _drop_target_id(&other, context),
+            .Some(b) => (a == b),
+            .None => by_name
+          ),
+          .None => by_name
+        ), {
+          found = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  found
+});
 /// Emit the early-exit-only deferred drops attached to `expr` (a
 /// `return`/`unwind` node, or a `break`/`continue` atom) — M3: the drops of
 /// the consumed locals the exit leaves before their move. Closure-capture
 /// drops are skipped, the rest emitted.
-generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)(
+/// `released` names what the other channels release at the same exit: a
+/// `return`'s own drops and the scope channel's pending drops
+/// (`return.yo`'s `_drops_released_at_return`). An early-return-only drop of
+/// one of those values is not emitted. The evaluator attaches one to every
+/// exit that precedes the move by source position, and a `try(...)` that ends
+/// a `cond`/`match` arm places its `return` past the arm's last token, though
+/// the arm's own drop of the local its sibling arm moved rides the pending
+/// list for every `return` inside that arm: both were emitted and the local
+/// was freed twice
+/// (issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md).
+generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, (released : &Option(ArrayList(AstExpr))) ?= Option(ArrayList(AstExpr)).None) -> unit)(
   match(
     context.base.get_expr_info(expr),
     .Some(ei) => match(
@@ -779,7 +843,12 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
                 },
                 .None => false
               );
-              if(!skip_undeclared, {
+              released_elsewhere := match(
+                released,
+                .Some(rs) => _releases_a_released_value(&drop_expr, rs, context),
+                .None => false
+              );
+              if(!skip_undeclared && !released_elsewhere, {
                 code := _call_generate_expr(&drop_expr, indent.clone(), context);
                 if(code.len() > usize(0), {
                   line := indent.clone();
