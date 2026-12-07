@@ -9,7 +9,7 @@
 //! { Command } :: import("std/process/command");
 //!
 //! main :: (fn(io : Io) -> unit)({
-//!   cmd := Command.new(`echo`).arg(`hello`).arg(`world`);
+//!   cmd := Command.new("echo").arg("hello").arg("world");
 //!   out := io.await(cmd.output(io)).expect("spawn echo");
 //!   assert(out.status.success(), "echo should succeed");
 //! });
@@ -26,7 +26,7 @@
 //! { Command, Stdio } :: import("std/process/command");
 //! { BufReader } :: import("std/io/buffered");
 //!
-//! cmd := Command.new(`sort`).stdin(Stdio.Piped).stdout(Stdio.Piped);
+//! cmd := Command.new("sort").stdin(Stdio.Piped).stdout(Stdio.Piped);
 //! child := try(io.await(cmd.spawn(io)));
 //! match(
 //!   child.take_stdin(),
@@ -179,9 +179,9 @@ impl(
   /// Create a new `Command` invoking `program`. The program name is also used
   /// as `argv[0]` unless a different first arg is pushed manually before
   /// invocation.
-  new : (fn(program : &String) -> Self)(
+  new : (fn(program : &str) -> Self)(
     Self(
-      _program : program.clone(),
+      _program : program.to_owned(),
       _args : ArrayList(String).new(),
       _env_overrides : ArrayList(String).new(),
       _env_clear : false,
@@ -192,9 +192,9 @@ impl(
     )
   ),
   /// Append a single argument to the argv list.
-  arg : (fn(self : Self, a : &String) -> Self)({
+  arg : (fn(self : Self, a : &str) -> Self)({
     mut(c) := self;
-    c._args.push(a.clone());
+    c._args.push(a.to_owned());
     c
   }),
   /// Append multiple arguments to the argv list.
@@ -221,11 +221,11 @@ impl(
   /// this is how a caller reads back what it assembled.
   get_args : (fn(self : &Self) -> ArrayList(String))(self._args.clone()),
   /// Set an environment variable for the child (overrides an inherited one).
-  env : (fn(self : Self, key : &String, value : &String) -> Self)({
+  env : (fn(self : Self, key : &str, value : &str) -> Self)({
     mut(c) := self;
-    mut(entry) := key.clone();
+    mut(entry) := key.to_owned();
     entry.push_str("=");
-    entry.push_str(value.as_str());
+    entry.push_str(value);
     c._env_overrides.push(entry);
     c
   }),
@@ -233,9 +233,9 @@ impl(
   /// posix_spawn_file_actions_addchdir_np (spawn reports ENOSYS on a libc
   /// without it — macOS 10.15+/glibc 2.29+/musl 1.2.5+ all have it);
   /// Windows passes lpCurrentDirectory.
-  current_dir : (fn(self : Self, dir : &String) -> Self)({
+  current_dir : (fn(self : Self, dir : &str) -> Self)({
     mut(c) := self;
-    c._cwd = Option(String).Some(dir.clone());
+    c._cwd = Option(String).Some(dir.to_owned());
     c
   }),
   /// Stop the child inheriting this process's environment, so it starts
@@ -245,7 +245,7 @@ impl(
   /// **It does not clear the `env()` entries already recorded, and Rust's
   /// does.** This sets a flag that is consulted at spawn time and only
   /// suppresses the walk over `environ`; the overrides are collected
-  /// separately and always survive. So `cmd.env(`A`, `1`).env_clear()`
+  /// separately and always survive. So `cmd.env("A", "1").env_clear()`
   /// runs the child with `A=1` here, and with nothing at all in Rust —
   /// call order makes no difference in either direction.
   ///

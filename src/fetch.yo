@@ -528,9 +528,9 @@ remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(Result(unit, Any
 /// line, so a private or missing remote fails instead of hanging the install.
 /// Every git child the compiler spawns is built here.
 git_command :: (fn() -> Command)({
-  mut(cmd) := Command.new(String.from("git"));
-  cmd = cmd.env(String.from("GIT_TERMINAL_PROMPT"), String.from("0"));
-  cmd = cmd.env(String.from("GIT_ASKPASS"), String.from("echo"));
+  mut(cmd) := Command.new("git");
+  cmd = cmd.env("GIT_TERMINAL_PROMPT", "0");
+  cmd = cmd.env("GIT_ASKPASS", "echo");
   cmd
 });
 /// The credentials sent to one HTTPS remote: git reads `config_key` =
@@ -619,9 +619,9 @@ git_remote_command :: (fn(url : &String) -> Command)({
   match(
     git_auth_for_url(url),
     .Some(auth) => {
-      cmd = cmd.env(String.from("GIT_CONFIG_COUNT"), String.from("1"));
-      cmd = cmd.env(String.from("GIT_CONFIG_KEY_0"), auth.config_key.clone());
-      cmd = cmd.env(String.from("GIT_CONFIG_VALUE_0"), auth.header.clone());
+      cmd = cmd.env("GIT_CONFIG_COUNT", "1");
+      cmd = cmd.env("GIT_CONFIG_KEY_0", auth.config_key.as_str());
+      cmd = cmd.env("GIT_CONFIG_VALUE_0", auth.header.as_str());
     },
     .None => ()
   );
@@ -929,11 +929,11 @@ ensure_mirror :: (
     });
     tmp := `${mirror}.tmp-${_random_suffix()}`;
     mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("init"));
-    cmd = cmd.arg(String.from("--bare"));
-    cmd = cmd.arg(String.from("--quiet"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(tmp.clone());
+    cmd = cmd.arg("init");
+    cmd = cmd.arg("--bare");
+    cmd = cmd.arg("--quiet");
+    cmd = cmd.arg("--");
+    cmd = cmd.arg(tmp.as_str());
     out := try(e.await(cmd.output(e)));
     if(!out.status.success(), {
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git init --bare ${tmp} failed: ${_last_stderr_line(&out)}`)))));
@@ -966,11 +966,11 @@ mirror_rev_parse :: (
     (i : usize) = usize(0);
     while(i < candidates.len(), {
       mut(cmd) := git_command();
-      cmd = cmd.arg(String.from("--git-dir"));
-      cmd = cmd.arg(&owned_mirror);
-      cmd = cmd.arg(String.from("rev-parse"));
-      cmd = cmd.arg(String.from("--verify"));
-      cmd = cmd.arg(String.from("--quiet"));
+      cmd = cmd.arg("--git-dir");
+      cmd = cmd.arg(owned_mirror.as_str());
+      cmd = cmd.arg("rev-parse");
+      cmd = cmd.arg("--verify");
+      cmd = cmd.arg("--quiet");
       cmd = cmd.arg(candidates(i).clone());
       i = (i + usize(1));
       out := try(e.await(cmd.output(e)));
@@ -994,11 +994,11 @@ _mirror_has_commit :: (
   owned_commit := commit.clone();
   io.async((e : Io) => {
     mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("--git-dir"));
-    cmd = cmd.arg(&owned_mirror);
-    cmd = cmd.arg(String.from("cat-file"));
-    cmd = cmd.arg(String.from("-e"));
-    cmd = cmd.arg(`${owned_commit}^{commit}`);
+    cmd = cmd.arg("--git-dir");
+    cmd = cmd.arg(owned_mirror.as_str());
+    cmd = cmd.arg("cat-file");
+    cmd = cmd.arg("-e");
+    cmd = cmd.arg(`${owned_commit}^{commit}`.as_str());
     // `.output()`, not `.status()`: a MISS is the normal pre-fetch answer, and
     // `.status()` inherits stderr, so git's `fatal: Not a valid object name`
     // printed straight into the install output.
@@ -1114,11 +1114,11 @@ ensure_commit :: (
     // Reachable from a fetched branch or tag only: keep it under its own ref
     // too, so a later force-push upstream cannot leave it unreferenced here.
     mut(keep) := git_command();
-    keep = keep.arg(String.from("--git-dir"));
-    keep = keep.arg(owned_mirror.clone());
-    keep = keep.arg(String.from("update-ref"));
-    keep = keep.arg(`refs/yo/${owned_commit}`);
-    keep = keep.arg(owned_commit.clone());
+    keep = keep.arg("--git-dir");
+    keep = keep.arg(owned_mirror.as_str());
+    keep = keep.arg("update-ref");
+    keep = keep.arg(`refs/yo/${owned_commit}`.as_str());
+    keep = keep.arg(owned_commit.as_str());
     _ := try(e.await(keep.output(e)));
     .Ok(())
   })
@@ -1140,28 +1140,28 @@ _extract_tree :: (
     try(e.await(create_dir_all(Path.new(owned_dest.clone()), e)));
     index := `${owned_dest}.index`;
     mut(cmd) := git_command();
-    cmd = cmd.env(String.from("GIT_INDEX_FILE"), index.clone());
+    cmd = cmd.env("GIT_INDEX_FILE", index.as_str());
     // The blobs' bytes on every host: no CR-LF conversion of its own, and
     // `text` attributes resolve to LF rather than to the host's line ending,
     // so the yo1 hash (which folds nothing) agrees across platforms.
-    cmd = cmd.arg(String.from("-c"));
-    cmd = cmd.arg(String.from("core.autocrlf=false"));
-    cmd = cmd.arg(String.from("-c"));
-    cmd = cmd.arg(String.from("core.eol=lf"));
+    cmd = cmd.arg("-c");
+    cmd = cmd.arg("core.autocrlf=false");
+    cmd = cmd.arg("-c");
+    cmd = cmd.arg("core.eol=lf");
     // A link is written as a plain file holding its target (what a checkout
     // on a host without symlinks does anyway): nothing in the store points
     // outside it.
-    cmd = cmd.arg(String.from("-c"));
-    cmd = cmd.arg(String.from("core.symlinks=false"));
-    cmd = cmd.arg(String.from("--git-dir"));
-    cmd = cmd.arg(&owned_mirror);
-    cmd = cmd.arg(String.from("--work-tree"));
-    cmd = cmd.arg(owned_dest.clone());
-    cmd = cmd.arg(String.from("checkout"));
-    cmd = cmd.arg(String.from("--quiet"));
-    cmd = cmd.arg(owned_commit.clone());
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(String.from("."));
+    cmd = cmd.arg("-c");
+    cmd = cmd.arg("core.symlinks=false");
+    cmd = cmd.arg("--git-dir");
+    cmd = cmd.arg(owned_mirror.as_str());
+    cmd = cmd.arg("--work-tree");
+    cmd = cmd.arg(owned_dest.as_str());
+    cmd = cmd.arg("checkout");
+    cmd = cmd.arg("--quiet");
+    cmd = cmd.arg(owned_commit.as_str());
+    cmd = cmd.arg("--");
+    cmd = cmd.arg(".");
     status := try(e.await(cmd.status(e)));
     index_present := e.await(exists(Path.new(index.clone()), e));
     if(index_present, {
