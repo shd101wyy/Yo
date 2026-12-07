@@ -12,7 +12,7 @@ The program passes `yo check`, compiles with rc 0 and runs without it.
   `33dd35a9b` none of the 123 `.Ok(<call>)` sites in `src/` calls a function declared
   `-> unit` or `-> Result(unit, _)` (callees resolved by name); E-4d's conversion writes
   `.Ok(try(f(...)))` for every converted `f`, and its tip has 16 such call sites and two
-  `.Ok(if(…))` sites, each a lost rejection in a seed-built binary:
+  `.Ok(if(…))` sites, each a lost call in a seed-built binary:
   `issues/2026-12-07-after-e-4d-a-comptime-trial-no-longer-observes-an-error-raised-in-a-function-bodys-definition-time-evaluation.md`.
 - `tests/unit-value-side-effects.test.yo` covers the neighbouring positions (a binding, a
   tuple element, a valued block;

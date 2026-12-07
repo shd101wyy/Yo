@@ -1,7 +1,7 @@
-# After E-4d a seed-built compiler accepts invalid programs: 18 of its rejections are compiled out
+# After E-4d a seed-built compiler accepts invalid programs: 18 of its checks are compiled out
 
 **Severity:** S1 — a stage-1 compiler built from E-4d's tree accepts programs the base rejects: a
-write through a `&` borrow (E0908), a closure that captures a `ctl`-typed value, and the other
+write through a `&` borrow (E0908), a closure that captures a `ctl`-typed value, and 16 more
 checks listed below. Their code is not generated, so nothing in the compiler runs them. The
 cause is pinned: E-4d's conversion spells each of those checks as the unit-typed argument of
 `.Ok(...)` (`.Ok(try(f(...)))`), and the codegen of every current compiler — the v0.2.84 seed
@@ -219,8 +219,9 @@ one):
 | `utils.yo` (`local_borrow_require_writable`) | 8210 | `.Ok(if(root_read_only, { … }))`       |
 | `types/function.yo` (`reject_annotation_naming_its_binding`) | 1370 | `.Ok(if(…, try(…)))` |
 
-Not every one was traced to an accepted program; the first reproducer is the line-8210 site
-and the second is line 781 (through its caller at line 966 and the capture check's own call).
+Not every one was traced to an accepted program: the first reproducer is the line-8210 site
+and the second the line-781 site (the capture check calls `_raise_capture_rejection` directly);
+the other 16 are lost by the same rule and were not each run.
 
 ## Own-frame throw check (the constraint the coordinator set for E-4d, 2026-12-07 13:08)
 
