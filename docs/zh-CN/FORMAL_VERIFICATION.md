@@ -430,7 +430,7 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 因此 `Positive(bool)` 或 `Positive(f64)` 在使用处报 E0602：
 
 ```yo
-NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
+NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
 组合 —— `refine(refine(T, p), q)` —— 表现为合取：验证器对链上每一条

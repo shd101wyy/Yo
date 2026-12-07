@@ -5259,28 +5259,28 @@ impl(
   /// `self + rhs`, or `.None` if it would overflow.
   checked_add : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      ((rhs > T(0)) && (self > (T.MAX - rhs))) => Option(T).None,
-      ((rhs < T(0)) && (self < (T.MIN - rhs))) => Option(T).None,
+      ((rhs > T.from_int_literal(0)) && (self > (T.MAX - rhs))) => Option(T).None,
+      ((rhs < T.from_int_literal(0)) && (self < (T.MIN - rhs))) => Option(T).None,
       true => Option(T).Some(self + rhs)
     )
   ),
   /// `self - rhs`, or `.None` if it would overflow.
   checked_sub : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      ((rhs < T(0)) && (self > (T.MAX + rhs))) => Option(T).None,
-      ((rhs > T(0)) && (self < (T.MIN + rhs))) => Option(T).None,
+      ((rhs < T.from_int_literal(0)) && (self > (T.MAX + rhs))) => Option(T).None,
+      ((rhs > T.from_int_literal(0)) && (self < (T.MIN + rhs))) => Option(T).None,
       true => Option(T).Some(self - rhs)
     )
   ),
   /// `self * rhs`, or `.None` if it would overflow.
   checked_mul : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      ((self == T(0)) || (rhs == T(0))) => Option(T).Some(T(0)),
-      ((self > T(0)) && (rhs > T(0))) =>
+      ((self == T.from_int_literal(0)) || (rhs == T.from_int_literal(0))) => Option(T).Some(T.from_int_literal(0)),
+      ((self > T.from_int_literal(0)) && (rhs > T.from_int_literal(0))) =>
         cond((self > (T.MAX / rhs)) => Option(T).None, true => Option(T).Some(self * rhs)),
-      ((self > T(0)) && (rhs < T(0))) =>
+      ((self > T.from_int_literal(0)) && (rhs < T.from_int_literal(0))) =>
         cond((rhs < (T.MIN / self)) => Option(T).None, true => Option(T).Some(self * rhs)),
-      ((self < T(0)) && (rhs > T(0))) =>
+      ((self < T.from_int_literal(0)) && (rhs > T.from_int_literal(0))) =>
         cond((self < (T.MIN / rhs)) => Option(T).None, true => Option(T).Some(self * rhs)),
       true =>
         cond((self < (T.MAX / rhs)) => Option(T).None, true => Option(T).Some(self * rhs))
@@ -5288,21 +5288,22 @@ impl(
   ),
   /// `self / rhs`, or `.None` on divide-by-zero and on `MIN / -1`.
   ///
-  /// `-1` is spelled `T(0) - rhs == T(1)` rather than `T(-1)`: a negative
-  /// literal does not type-check at the unsigned specializations, and the
-  /// `rhs < T(0)` guard short-circuits before the subtraction there.
+  /// `rhs == -1` is spelled `0 - rhs == 1` rather than
+  /// `T.from_int_literal(-1)`: a negative literal is out of range at the
+  /// unsigned specializations, and the `rhs < 0` guard short-circuits before
+  /// the subtraction there.
   checked_div : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      (rhs == T(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T(0)) && ((T(0) - rhs) == T(1))) => Option(T).None,
+      (rhs == T.from_int_literal(0)) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
       true => Option(T).Some(self / rhs)
     )
   ),
   /// `self % rhs`, or `.None` on divide-by-zero and on `MIN % -1`.
   checked_rem : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      (rhs == T(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T(0)) && ((T(0) - rhs) == T(1))) => Option(T).None,
+      (rhs == T.from_int_literal(0)) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
       true => Option(T).Some(self % rhs)
     )
   ),
@@ -5311,7 +5312,7 @@ impl(
     match(
       self.checked_add(rhs),
       .Some(v) => v,
-      .None => cond((rhs > T(0)) => T.MAX, true => T.MIN)
+      .None => cond((rhs > T.from_int_literal(0)) => T.MAX, true => T.MIN)
     )
   ),
   /// `self - rhs`, clamped to the type's bounds instead of overflowing.
@@ -5319,7 +5320,7 @@ impl(
     match(
       self.checked_sub(rhs),
       .Some(v) => v,
-      .None => cond((rhs < T(0)) => T.MAX, true => T.MIN)
+      .None => cond((rhs < T.from_int_literal(0)) => T.MAX, true => T.MIN)
     )
   ),
   /// `(wrapped sum, did it overflow)` — Rust's `overflowing_add`.
@@ -5331,12 +5332,12 @@ impl(
     match(self.checked_sub(rhs), .Some(v) => (v, false), .None => (self.wrapping_sub(rhs), true))
   ),
   /// `|self|`, or `.None` for `MIN` — which has no positive counterpart in a
-  /// two's-complement range. On the unsigned types the `T.MIN < T(0)` guard is
+  /// two's-complement range. On the unsigned types the `T.MIN < T.from_int_literal(0)` guard is
   /// false, so this is the identity.
   checked_abs : (fn(self : &T) -> Option(T))(
     cond(
-      ((self.* == T.MIN) && (T.MIN < T(0))) => Option(T).None,
-      (self.* < T(0)) => Option(T).Some(T(0) - self.*),
+      ((self.* == T.MIN) && (T.MIN < T.from_int_literal(0))) => Option(T).None,
+      (self.* < T.from_int_literal(0)) => Option(T).Some(T.from_int_literal(0) - self.*),
       true => Option(T).Some(self.*)
     )
   ),
@@ -5346,7 +5347,7 @@ impl(
   ),
   /// `self` raised to `exp`, or `.None` if any step would overflow.
   checked_pow : (fn(self : &T, exp : u32) -> Option(T))({
-    (mut(acc) : T) = T(1);
+    (mut(acc) : T) = T.from_int_literal(1);
     (mut(i) : u32) = u32(0);
     (mut(overflowed) : bool) = false;
     while((i < exp) && !overflowed, {
@@ -5374,7 +5375,7 @@ impl(
       .Some(v) => v,
       .None =>
         cond(
-          (((self > T(0)) && (rhs > T(0))) || ((self < T(0)) && (rhs < T(0)))) => T.MAX,
+          (((self > T.from_int_literal(0)) && (rhs > T.from_int_literal(0))) || ((self < T.from_int_literal(0)) && (rhs < T.from_int_literal(0)))) => T.MAX,
           true => T.MIN
         )
     )
@@ -5383,10 +5384,10 @@ impl(
   /// and any non-zero value for an unsigned one.
   checked_neg : (fn(self : &T) -> Option(T))(
     cond(
-      (self.* == T(0)) => Option(T).Some(T(0)),
-      (T.MIN == T(0)) => Option(T).None,
+      (self.* == T.from_int_literal(0)) => Option(T).Some(T.from_int_literal(0)),
+      (T.MIN == T.from_int_literal(0)) => Option(T).None,
       (self.* == T.MIN) => Option(T).None,
-      true => Option(T).Some(T(0) - self.*)
+      true => Option(T).Some(T.from_int_literal(0) - self.*)
     )
   ),
   /// `(wrapped product, did it overflow)` — Rust's `overflowing_mul`.
@@ -5413,7 +5414,7 @@ impl(
         cond(
           // A negative base to an ODD power saturates low; every other
           // overflowing case saturates high.
-          ((self.* < T(0)) && ((exp % u32(2)) == u32(1))) => T.MIN,
+          ((self.* < T.from_int_literal(0)) && ((exp % u32(2)) == u32(1))) => T.MIN,
           true => T.MAX
         )
     )
@@ -5425,7 +5426,7 @@ impl(
   div_euclid : (fn(self : T, rhs : T) -> T)({
     q := (self / rhs);
     cond(
-      ((self % rhs) < T(0)) => cond((rhs > T(0)) => (q - T(1)), true => (q + T(1))),
+      ((self % rhs) < T.from_int_literal(0)) => cond((rhs > T.from_int_literal(0)) => (q - T.from_int_literal(1)), true => (q + T.from_int_literal(1))),
       true => q
     )
   }),
@@ -5434,7 +5435,7 @@ impl(
   rem_euclid : (fn(self : T, rhs : T) -> T)({
     r := (self % rhs);
     cond(
-      (r < T(0)) => cond((rhs < T(0)) => (r - rhs), true => (r + rhs)),
+      (r < T.from_int_literal(0)) => cond((rhs < T.from_int_literal(0)) => (r - rhs), true => (r + rhs)),
       true => r
     )
   }),
@@ -5465,15 +5466,15 @@ impl(
   /// so no intermediate product can overflow either.
   isqrt : (fn(self : &T) -> T)(
     cond(
-      (self.* < T(0)) => __yo_panic("isqrt: the receiver is negative"),
-      (self.* < T(2)) => self.*,
-      (self.* < T(4)) => T(1),
+      (self.* < T.from_int_literal(0)) => __yo_panic("isqrt: the receiver is negative"),
+      (self.* < T.from_int_literal(2)) => self.*,
+      (self.* < T.from_int_literal(4)) => T.from_int_literal(1),
       true => {
         (mut(r) : T) = self.*;
-        (mut(next) : T) = (self.* / T(2));
+        (mut(next) : T) = (self.* / T.from_int_literal(2));
         while(next < r, {
           r = next;
-          next = ((r + (self.* / r)) / T(2));
+          next = ((r + (self.* / r)) / T.from_int_literal(2));
         });
         r
       }
@@ -5484,7 +5485,7 @@ impl(
   /// intermediate can leave the type (signed overflow is undefined behaviour
   /// in C, so the product must never be formed unchecked).
   wrapping_pow : (fn(self : T, exp : u32) -> T)({
-    (mut(acc) : T) = T(1);
+    (mut(acc) : T) = T.from_int_literal(1);
     (mut(base) : T) = self;
     (mut(e) : u32) = exp;
     while(e > u32(0), {
@@ -5519,12 +5520,12 @@ impl(
   /// quotient does not fit; that wraps back to `T.MIN`.
   ///
   /// The `-1` test is spelled `rhs < 0 && 0 - rhs == 1`, not `rhs == 0 - 1`:
-  /// on an unsigned instantiation `T(0) - T(1)` is a comptime overflow and a
-  /// HARD ERROR, while `rhs < T(0)` short-circuits before the subtraction is
+  /// on an unsigned instantiation `0 - 1` is a comptime overflow and a
+  /// HARD ERROR, while `rhs < 0` short-circuits before the subtraction is
   /// ever evaluated. `checked_div` above already uses that idiom.
   wrapping_div : (fn(self : T, rhs : T) -> T)(
     cond(
-      ((self == T.MIN) && (rhs < T(0)) && ((T(0) - rhs) == T(1))) => T.MIN,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => T.MIN,
       true => (self / rhs)
     )
   ),
@@ -5533,7 +5534,7 @@ impl(
   /// mathematical remainder is `0`.
   wrapping_rem : (fn(self : &T, rhs : &T) -> T)(
     cond(
-      ((self.* == T.MIN) && (rhs.* < T(0)) && ((T(0) - rhs.*) == T(1))) => T(0),
+      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs.*) == T.from_int_literal(1))) => T.from_int_literal(0),
       true => (self.* % rhs.*)
     )
   ),
@@ -5541,7 +5542,7 @@ impl(
   /// `T.MIN / -1` saturates to `T.MAX`; every other quotient already fits.
   saturating_div : (fn(self : &T, rhs : &T) -> T)(
     cond(
-      ((self.* == T.MIN) && (rhs.* < T(0)) && ((T(0) - rhs.*) == T(1))) => T.MAX,
+      ((self.* == T.MIN) && (rhs.* < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs.*) == T.from_int_literal(1))) => T.MAX,
       true => (self.* / rhs.*)
     )
   ),
@@ -5556,8 +5557,8 @@ impl(
   /// `checked_div_euclid`. `.None` for a zero divisor and for `T.MIN / -1`.
   checked_div_euclid : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      (rhs == T(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T(0)) && ((T(0) - rhs) == T(1))) => Option(T).None,
+      (rhs == T.from_int_literal(0)) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
       true => Option(T).Some(self.div_euclid(rhs))
     )
   ),
@@ -5566,8 +5567,8 @@ impl(
   /// `checked_div_euclid`: the pair is computed together.
   checked_rem_euclid : (fn(self : T, rhs : T) -> Option(T))(
     cond(
-      (rhs == T(0)) => Option(T).None,
-      ((self == T.MIN) && (rhs < T(0)) && ((T(0) - rhs) == T(1))) => Option(T).None,
+      (rhs == T.from_int_literal(0)) => Option(T).None,
+      ((self == T.MIN) && (rhs < T.from_int_literal(0)) && ((T.from_int_literal(0) - rhs) == T.from_int_literal(1))) => Option(T).None,
       true => Option(T).Some(self.rem_euclid(rhs))
     )
   ),
@@ -5581,12 +5582,12 @@ impl(
   /// unsigned type, which a `where(T <: Integer)` body cannot spell.
   ilog2 : (fn(self : &T) -> u32)(
     cond(
-      (self.* <= T(0)) => __yo_panic("ilog2: the receiver must be positive"),
+      (self.* <= T.from_int_literal(0)) => __yo_panic("ilog2: the receiver must be positive"),
       true => {
         (mut(v) : T) = self.*;
         (mut(n) : u32) = u32(0);
-        while(v > T(1), {
-          v = (v / T(2));
+        while(v > T.from_int_literal(1), {
+          v = (v / T.from_int_literal(2));
           n = (n + u32(1));
         });
         n
@@ -5596,12 +5597,12 @@ impl(
   /// `floor(log10(self))`. PANICS for a receiver at or below zero.
   ilog10 : (fn(self : &T) -> u32)(
     cond(
-      (self.* <= T(0)) => __yo_panic("ilog10: the receiver must be positive"),
+      (self.* <= T.from_int_literal(0)) => __yo_panic("ilog10: the receiver must be positive"),
       true => {
         (mut(v) : T) = self.*;
         (mut(n) : u32) = u32(0);
-        while(v > T(9), {
-          v = (v / T(10));
+        while(v > T.from_int_literal(9), {
+          v = (v / T.from_int_literal(10));
           n = (n + u32(1));
         });
         n
@@ -5613,8 +5614,8 @@ impl(
   /// terminating loop at all.
   ilog : (fn(self : &T, base : &T) -> u32)(
     cond(
-      (self.* <= T(0)) => __yo_panic("ilog: the receiver must be positive"),
-      (base.* < T(2)) => __yo_panic("ilog: the base must be at least 2"),
+      (self.* <= T.from_int_literal(0)) => __yo_panic("ilog: the receiver must be positive"),
+      (base.* < T.from_int_literal(2)) => __yo_panic("ilog: the base must be at least 2"),
       true => {
         (mut(v) : T) = self.*;
         (mut(n) : u32) = u32(0);
@@ -5692,40 +5693,95 @@ impl(
   abs : (fn(self : &T) -> T)(
     cond(
       (self.* == T.MIN) => __yo_panic("abs: the absolute value of MIN does not fit"),
-      (self.* < T(0)) => (T(0) - self.*),
+      (self.* < T.from_int_literal(0)) => (T.from_int_literal(0) - self.*),
       true => self.*
     )
   ),
   /// `-1`, `0` or `1` according to the sign.
   signum : (fn(self : &T) -> T)(
-    cond((self.* > T(0)) => T(1), (self.* < T(0)) => (T(0) - T(1)), true => T(0))
+    cond((self.* > T.from_int_literal(0)) => T.from_int_literal(1), (self.* < T.from_int_literal(0)) => (T.from_int_literal(0) - T.from_int_literal(1)), true => T.from_int_literal(0))
   ),
   /// `-self` modulo the type's range: `T.MIN` negates to itself.
   wrapping_neg : (fn(self : &T) -> T)(
-    cond((self.* == T.MIN) => T.MIN, true => (T(0) - self.*))
+    cond((self.* == T.MIN) => T.MIN, true => (T.from_int_literal(0) - self.*))
   ),
   /// The absolute value modulo the type's range: `T.MIN` maps to itself.
   wrapping_abs : (fn(self : &T) -> T)(
-    cond((self.* == T.MIN) => T.MIN, (self.* < T(0)) => (T(0) - self.*), true => self.*)
+    cond((self.* == T.MIN) => T.MIN, (self.* < T.from_int_literal(0)) => (T.from_int_literal(0) - self.*), true => self.*)
   )
 );
-/// The same-width UNSIGNED counterpart of a signed integer type.
+/// The same-width UNSIGNED counterpart of an integer type, and the
+/// conversions through it that the width-generic batteries below need.
 ///
 /// An ASSOCIATED TYPE, which is the whole point: `unsigned_abs` needs to name
 /// "the unsigned type of the same width" in its RESULT position, and
 /// `T.Unsigned` is exactly that name. Without it the method would have to be
 /// written out once per signed type — five copies of one body, differing only
 /// in a cast.
+///
+/// The three members are the conversions a body over `T` may not spell as a
+/// cast (a cast of a type variable resolves through no bound,
+/// plans/backlog/GENERIC_CONTRACT_MODEL.md). Each is two's-complement
+/// bit-preserving, as Yo's integer conversions and Rust's `as` are:
+/// `i8(-1).cast_unsigned()` is `u8(255)`, `i8(-1).to_bits_u64()` is
+/// `u64(255)` (the receiver's own bits, never sign-extended), and
+/// `i8.from_bits_u64(u64(511))` is `i8(-1)` (the low 8 bits).
 UnsignedCounterpart :: trait(
   id := "UnsignedCounterpart",
-  Unsigned : Type
+  Unsigned : Type,
+  /// The same bits as the unsigned type — Rust's `cast_unsigned`.
+  cast_unsigned : (fn(self : Self) -> Self.Unsigned),
+  /// The receiver's bits, zero-extended to 64.
+  to_bits_u64 : (fn(self : Self) -> u64),
+  /// The low bits of `bits`, as many as `Self` is wide, as a `Self`.
+  from_bits_u64 : (fn(bits : u64) -> Self)
 );
 export(UnsignedCounterpart);
-impl(i8, UnsignedCounterpart(Unsigned : u8));
-impl(i16, UnsignedCounterpart(Unsigned : u16));
-impl(i32, UnsignedCounterpart(Unsigned : u32));
-impl(i64, UnsignedCounterpart(Unsigned : u64));
-impl(isize, UnsignedCounterpart(Unsigned : usize));
+impl(
+  i8,
+  UnsignedCounterpart(
+    Unsigned : u8,
+    cast_unsigned : (fn(self : Self) -> u8)(u8(self)),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(u8(self))),
+    from_bits_u64 : (fn(bits : u64) -> Self)(i8(u8(bits)))
+  )
+);
+impl(
+  i16,
+  UnsignedCounterpart(
+    Unsigned : u16,
+    cast_unsigned : (fn(self : Self) -> u16)(u16(self)),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(u16(self))),
+    from_bits_u64 : (fn(bits : u64) -> Self)(i16(u16(bits)))
+  )
+);
+impl(
+  i32,
+  UnsignedCounterpart(
+    Unsigned : u32,
+    cast_unsigned : (fn(self : Self) -> u32)(u32(self)),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(u32(self))),
+    from_bits_u64 : (fn(bits : u64) -> Self)(i32(u32(bits)))
+  )
+);
+impl(
+  i64,
+  UnsignedCounterpart(
+    Unsigned : u64,
+    cast_unsigned : (fn(self : Self) -> u64)(u64(self)),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(u64(self))),
+    from_bits_u64 : (fn(bits : u64) -> Self)(i64(u64(bits)))
+  )
+);
+impl(
+  isize,
+  UnsignedCounterpart(
+    Unsigned : usize,
+    cast_unsigned : (fn(self : Self) -> usize)(usize(self)),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(usize(self))),
+    from_bits_u64 : (fn(bits : u64) -> Self)(isize(usize(bits)))
+  )
+);
 impl(
   generic(T : Type),
   where(T <: (Integer, SignedInteger, UnsignedCounterpart)),
@@ -5737,28 +5793,28 @@ impl(
   ///
   /// The body is `wrapping_abs` reinterpreted: at `MIN` that is `MIN` itself,
   /// whose two's-complement bit pattern IS the unsigned magnitude.
-  unsigned_abs : (fn(self : &T) -> T.Unsigned)(T.Unsigned(self.wrapping_abs()))
+  unsigned_abs : (fn(self : &T) -> T.Unsigned)(T.cast_unsigned(self.wrapping_abs()))
 );
 /**
 * Bit-level integer batteries, Rust's shapes — ONE blanket impl over all ten
 * integer types.
 *
 * Every one of them is WIDTH-dependent, and each needs the receiver widened to
-* `u64` THROUGH its own unsigned type. Two associated members name exactly
-* those two things: `T.BITS` (beside `MIN`/`MAX`) and `T.Unsigned` (from
+* `u64` THROUGH its own unsigned type. Two trait members name exactly those
+* two things: `T.BITS` (beside `MIN`/`MAX`) and `T.to_bits_u64` (from
 * `UnsignedCounterpart` above). With both, the ten methods below are written
 * once instead of a hundred times, and the helpers stay `u64`-shaped — which
 * is also how Rust implements them, its macro pasting the width in.
 *
-* The widening MUST go through `T.Unsigned`. Yo's integer conversions are
+* The widening MUST go through the unsigned type. Yo's integer conversions are
 * two's-complement bit-preserving, exactly like Rust's `as`: `u8(i8(-1))` is
 * `255` and `i8(u8(255))` is `-1`. So `u64(i8(-1))` sign-extends to
 * sixty-four ones, while `u64(u8(i8(-1)))` is `255` — and `i8(-1)
-* .count_ones()` has to be `8`, not `64`.
+* .count_ones()` has to be `8`, not `64`. `to_bits_u64` is that second form.
 *
-* The result comes back the same way: `T(T.Unsigned(x))` truncates the `u64`
-* to the receiver's width and only then reinterprets the sign, so a rotate or
-* a byte swap cannot leak bits from above the type.
+* The result comes back the same way: `T.from_bits_u64(x)` truncates the
+* `u64` to the receiver's width and only then reinterprets the sign, so a
+* rotate or a byte swap cannot leak bits from above the type.
 *
 * `is_power_of_two` and the two `next_power_of_two`s follow in a SECOND
 * blanket, restricted to `UnsignedInteger`: Rust defines them only there.
@@ -5853,13 +5909,53 @@ impl(usize, ByteWidth(BYTES : _USIZE_BYTES));
 impl(isize, ByteWidth(BYTES : _USIZE_BYTES));
 // An unsigned type's own unsigned counterpart is ITSELF. Trivial, and it is
 // what lets the batteries below cover all ten integer types from one blanket:
-// `T.Unsigned` is the type every receiver is widened through, so the unsigned
-// half has to name it too.
-impl(u8, UnsignedCounterpart(Unsigned : u8));
-impl(u16, UnsignedCounterpart(Unsigned : u16));
-impl(u32, UnsignedCounterpart(Unsigned : u32));
-impl(u64, UnsignedCounterpart(Unsigned : u64));
-impl(usize, UnsignedCounterpart(Unsigned : usize));
+// `T.to_bits_u64` is how every receiver is widened, so the unsigned half has
+// to provide it too.
+impl(
+  u8,
+  UnsignedCounterpart(
+    Unsigned : u8,
+    cast_unsigned : (fn(self : Self) -> u8)(self),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(self)),
+    from_bits_u64 : (fn(bits : u64) -> Self)(u8(bits))
+  )
+);
+impl(
+  u16,
+  UnsignedCounterpart(
+    Unsigned : u16,
+    cast_unsigned : (fn(self : Self) -> u16)(self),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(self)),
+    from_bits_u64 : (fn(bits : u64) -> Self)(u16(bits))
+  )
+);
+impl(
+  u32,
+  UnsignedCounterpart(
+    Unsigned : u32,
+    cast_unsigned : (fn(self : Self) -> u32)(self),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(self)),
+    from_bits_u64 : (fn(bits : u64) -> Self)(u32(bits))
+  )
+);
+impl(
+  u64,
+  UnsignedCounterpart(
+    Unsigned : u64,
+    cast_unsigned : (fn(self : Self) -> u64)(self),
+    to_bits_u64 : (fn(self : Self) -> u64)(self),
+    from_bits_u64 : (fn(bits : u64) -> Self)(bits)
+  )
+);
+impl(
+  usize,
+  UnsignedCounterpart(
+    Unsigned : usize,
+    cast_unsigned : (fn(self : Self) -> usize)(self),
+    to_bits_u64 : (fn(self : Self) -> u64)(u64(self)),
+    from_bits_u64 : (fn(bits : u64) -> Self)(usize(bits))
+  )
+);
 /// Marks the UNSIGNED integers — the mirror of `SignedInteger`, and what
 /// restricts the power-of-two blanket below to the half of the integers Rust
 /// defines it on. `is_power_of_two` on a signed type would have to answer for
@@ -5880,54 +5976,46 @@ impl(
   /// The number of one bits — Rust's `count_ones`.
   ///
   /// Counted over the receiver's OWN two's-complement pattern, which is what
-  /// the trip through `T.Unsigned` buys: `i8(-1).count_ones()` is `8`, not
+  /// the trip through `T.to_bits_u64` buys: `i8(-1).count_ones()` is `8`, not
   /// `64`.
-  count_ones : (fn(self : &T) -> u32)(_popcount_u64(u64(T.Unsigned(self.*)))),
+  count_ones : (fn(self : &T) -> u32)(_popcount_u64(T.to_bits_u64(self.*))),
   /// The number of zero bits.
-  count_zeros : (fn(self : &T) -> u32)(T.BITS - _popcount_u64(u64(T.Unsigned(self.*)))),
+  count_zeros : (fn(self : &T) -> u32)(T.BITS - _popcount_u64(T.to_bits_u64(self.*))),
   /// The number of leading zero bits, the full width for zero — and always
   /// `0` for a negative receiver, whose sign bit is set.
   leading_zeros : (fn(self : &T) -> u32)(
-    _leading_zeros_u64(u64(T.Unsigned(self.*))) - (u32(64) - T.BITS)
+    _leading_zeros_u64(T.to_bits_u64(self.*)) - (u32(64) - T.BITS)
   ),
   /// The number of trailing zero bits, the full width for zero.
   trailing_zeros : (fn(self : &T) -> u32)(
-    cond((self.* == T(0)) => T.BITS, true => _trailing_zeros_u64(u64(T.Unsigned(self.*))))
+    cond((self.* == T.from_int_literal(0)) => T.BITS, true => _trailing_zeros_u64(T.to_bits_u64(self.*)))
   ),
   /// The number of leading one bits.
   leading_ones : (fn(self : &T) -> u32)(
-    _leading_zeros_u64(u64(T.Unsigned(~self.*))) - (u32(64) - T.BITS)
+    _leading_zeros_u64(T.to_bits_u64(~self.*)) - (u32(64) - T.BITS)
   ),
   /// The number of trailing one bits.
   trailing_ones : (fn(self : &T) -> u32)({
-    c := u64(T.Unsigned(~self.*));
+    c := T.to_bits_u64(~self.*);
     cond((c == u64(0)) => T.BITS, true => _trailing_zeros_u64(c))
   }),
   /// `self` rotated left by `n` bits, wrapping the bits that fall off the top
   /// back in at the bottom. NOT a shift: no bit is lost, and `n` is taken
   /// modulo the width, so a full turn is the identity.
   rotate_left : (fn(self : &T, n : u32) -> T)(
-    T(T.Unsigned(_rotate_left_u64(u64(T.Unsigned(self.*)), n, T.BITS)))
+    T.from_bits_u64(_rotate_left_u64(T.to_bits_u64(self.*), n, T.BITS))
   ),
   /// `self` rotated right by `n` bits.
   rotate_right : (fn(self : &T, n : u32) -> T)(
-    T(T.Unsigned(_rotate_right_u64(u64(T.Unsigned(self.*)), n, T.BITS)))
+    T.from_bits_u64(_rotate_right_u64(T.to_bits_u64(self.*), n, T.BITS))
   ),
   /// `self` with its bit order reversed.
   reverse_bits : (fn(self : &T) -> T)(
-    T(
-      T.Unsigned(
-        _reverse_bits_u64(u64(T.Unsigned(self.*))) >> (u64(64) - u64(T.BITS))
-      )
-    )
+    T.from_bits_u64(_reverse_bits_u64(T.to_bits_u64(self.*)) >> (u64(64) - u64(T.BITS)))
   ),
   /// `self` with its byte order reversed — the host-endianness swap.
   swap_bytes : (fn(self : &T) -> T)(
-    T(
-      T.Unsigned(
-        _swap_bytes_u64(u64(T.Unsigned(self.*))) >> (u64(64) - u64(T.BITS))
-      )
-    )
+    T.from_bits_u64(_swap_bytes_u64(T.to_bits_u64(self.*)) >> (u64(64) - u64(T.BITS)))
   )
 );
 // The byte-conversion battery, written ONCE over `T` instead of four times per
@@ -5936,73 +6024,57 @@ impl(
 // constant, so one signature covers every width — and `usize`/`isize` get these
 // at all, which they could not before, because their width is the target's.
 //
-// Every intermediate goes through `T.Unsigned`. A signed intermediate is the
-// recurring bug in this file's integer helpers: `i8.MIN >> 8` is
-// implementation-defined arithmetic shift, and masking a negative value gives
-// the wrong byte. `swap_bytes` above routes through the unsigned counterpart
-// for exactly this reason.
+// Every intermediate is the receiver's own bits zero-extended to `u64`
+// (`T.to_bits_u64`). A signed intermediate is the recurring bug in this
+// file's integer helpers: `i8.MIN >> 8` is implementation-defined arithmetic
+// shift, and masking a negative value gives the wrong byte. `swap_bytes`
+// above routes through the unsigned counterpart for exactly this reason.
 impl(
   generic(T : Type),
-  where(T <: (Integer, ByteWidth)),
+  where(T <: (Integer, ByteWidth, UnsignedCounterpart)),
   T,
   /// The big-endian byte representation — most significant byte first.
   to_be_bytes : (fn(self : &T) -> Array(u8, T.BYTES))({
     (mut(out) : Array(u8, T.BYTES)) = Array(u8, T.BYTES).fill(u8(0));
-    u := T.Unsigned(self.*);
+    u := T.to_bits_u64(self.*);
     (mut(i) : usize) = usize(0);
     while(i < T.BYTES, i = (i + usize(1)), {
       sh := ((T.BYTES - usize(1) - i) * usize(8));
-      out(i) = u8((u >> T.Unsigned(sh)) & T.Unsigned(255));
+      out(i) = u8((u >> u64(sh)) & u64(255));
     });
     out
   }),
   /// The little-endian byte representation — least significant byte first.
   to_le_bytes : (fn(self : &T) -> Array(u8, T.BYTES))({
     (mut(out) : Array(u8, T.BYTES)) = Array(u8, T.BYTES).fill(u8(0));
-    u := T.Unsigned(self.*);
+    u := T.to_bits_u64(self.*);
     (mut(i) : usize) = usize(0);
     while(i < T.BYTES, i = (i + usize(1)), {
       sh := (i * usize(8));
-      out(i) = u8((u >> T.Unsigned(sh)) & T.Unsigned(255));
+      out(i) = u8((u >> u64(sh)) & u64(255));
     });
     out
   }),
   /// Rebuild from a big-endian byte array — the inverse of `to_be_bytes`.
   from_be_bytes : (fn(bs : Array(u8, T.BYTES)) -> T)({
-    (mut(acc) : T.Unsigned) = T.Unsigned(0);
+    // `acc` is a `u64` whatever `T`'s width, so `acc << 8` is in range for
+    // a one-byte `T` too (a `T`-wide accumulator would shift a `u8` by its
+    // whole width).
+    (mut(acc) : u64) = u64(0);
     (mut(i) : usize) = usize(0);
     while(i < T.BYTES, i = (i + usize(1)), {
-      // The shift is skipped on the first byte: `acc << 8` on a WIDTH-8
-      // type (u8/i8, BYTES = 1) is a shift count out of range, and even for
-      // wider types shifting the initial zero was pure waste. Found by the
-      // wasm32 leg ("shift count out of range: 8 not in [0, 8)").
-      cond(
-        (i == usize(0)) => {
-          acc = T.Unsigned(bs(i));
-        },
-        true => {
-          acc = ((acc << T.Unsigned(8)) | T.Unsigned(bs(i)));
-        }
-      );
+      acc = ((acc << u64(8)) | u64(bs(i)));
     });
-    T(acc)
+    T.from_bits_u64(acc)
   }),
   /// Rebuild from a little-endian byte array — the inverse of `to_le_bytes`.
   from_le_bytes : (fn(bs : Array(u8, T.BYTES)) -> T)({
-    (mut(acc) : T.Unsigned) = T.Unsigned(0);
+    (mut(acc) : u64) = u64(0);
     (mut(i) : usize) = usize(0);
     while(i < T.BYTES, i = (i + usize(1)), {
-      j := (T.BYTES - usize(1) - i);
-      cond(
-        (i == usize(0)) => {
-          acc = T.Unsigned(bs(j));
-        },
-        true => {
-          acc = ((acc << T.Unsigned(8)) | T.Unsigned(bs(j)));
-        }
-      );
+      acc = ((acc << u64(8)) | u64(bs(T.BYTES - usize(1) - i)));
     });
-    T(acc)
+    T.from_bits_u64(acc)
   })
 );
 // The power-of-two trio, UNSIGNED only, in a LATER impl block than the
@@ -6014,17 +6086,17 @@ impl(
   T,
   /// True when exactly one bit is set. `0` is NOT a power of two.
   is_power_of_two : (fn(self : &T) -> bool)(
-    (self.* != T(0)) && ((self.* & (self.* - T(1))) == T(0))
+    (self.* != T.from_int_literal(0)) && ((self.* & (self.* - T.from_int_literal(1))) == T.from_int_literal(0))
   ),
   /// The smallest power of two at or above `self`, or `.None` when that does
   /// not fit. `0` and `1` both give `1`.
   checked_next_power_of_two : (fn(self : &T) -> Option(T))(
     cond(
-      (self.* <= T(1)) => Option(T).Some(T(1)),
-      (self.* > ((T.MAX >> u32(1)) + T(1))) => Option(T).None,
+      (self.* <= T.from_int_literal(1)) => Option(T).Some(T.from_int_literal(1)),
+      (self.* > ((T.MAX >> u32(1)) + T.from_int_literal(1))) => Option(T).None,
       true =>
         Option(T).Some(
-          T(T.Unsigned(u64(1) << u64(T.BITS - (self.* - T(1)).leading_zeros())))
+          T.from_bits_u64(u64(1) << u64(T.BITS - (self.* - T.from_int_literal(1)).leading_zeros()))
         )
     )
   ),

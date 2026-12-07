@@ -2688,7 +2688,9 @@ _cond_ct_deref :: (fn(p : *_CondCtBox) -> _CondCtBox)(
     true => Rc.clone(&p.*)
   )
 );
-_cond_ct_read :: (fn(generic(T : Type), p : *T) -> T)(
+// `duck(T)`: each arm is checked at the instantiation its compile-time
+// condition selects (plans/backlog/GENERIC_CONTRACT_MODEL.md).
+_cond_ct_read :: (fn(generic(T : Type), p : *T, duck(T)) -> T)(
   cond(
     Type.impls(T, Copy) => p.*,
     // A counted handle is copied only explicitly (decision 17).
@@ -3716,11 +3718,12 @@ test("Rc.try_unwrap succeeds with a Weak alive and leaves the Weak dangling", {
 // A generic method whose result builds `Rc(T)` over a recursive payload is
 // keyed as the payload's own `Rc`, not as a second C type
 // (issues/fixed/2026-10-27-a-generic-method-returning-rc-of-its-parameter-over-a-recursive-struct-gets-a-second-c-type.md).
-_RcHolder :: (fn(comptime(V) : Type) -> comptime(Type))(
+_RcHolder :: (fn(comptime(V) : Type, where(V <: Escapable)) -> comptime(Type))(
   struct(_h : Option(Rc(V)))
 );
 impl(
   generic(T : Type),
+  where(T <: Escapable),
   _RcHolder(T),
   get : (fn(self : &Self) -> Option(Rc(T)))(
     match(&self._h, .Some(h) => .Some(Rc.clone(h)), .None => .None)

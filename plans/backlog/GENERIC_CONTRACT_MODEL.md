@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85).** Answers
+> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep started (v0.2.86, "GCM-2 progress" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 > (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
@@ -154,6 +154,10 @@ std. GCM-2's diagnostic must not stop at the first site of a body.
 
 1. **A numeric conversion of a `T` value** (`u64(x)`): no trait provides one, so every such site is
    `missing` by rule (0 in std, src and the tests together). Does a bound provide conversions, or do these sites take `duck`?
+   **Decided (GCM-2):** a bound provides them. `UnsignedCounterpart` declares `cast_unsigned`
+   (`Self` to `Self.Unsigned`, Rust's name), `to_bits_u64` and `from_bits_u64` (the receiver's own
+   bits zero-extended, and truncated back); the bit and byte batteries use them and cast no type
+   variable.
 2. **Sites on a type built from a type variable** (6,534 sites, `method` nearly all): whether
    `xs.push(x)` needs `T`'s bounds is `ArrayList(T)`'s own `where`, decided where it is defined. The
    recommendation is that GCM-2's zero does not include them.
@@ -185,6 +189,23 @@ measured. The knob, off: 11.2 million instructions fewer than the base's stage 1
 `yo build` compiles with `--optimize 2` (`build.Optimize.ReleaseSafe`), so the seed and every stage-1
 binary here is the `-O2` build; the `-O0` pair of Risk 2 would be two more two-hour builds each way and
 was not run.
+
+### GCM-2 progress
+
+std, first pieces (v0.2.86): the HashMap, HashSet and OrderedMap iterator, entry and key/value view
+constructors declare the `K <: (Eq(K), Hash)` their map field's constructor requires; every impl over
+`Rc(T)`, `Arc(T)` and `ArcWeak(T)` declares the payload's `Escapable`; std's 112
+`T(<literal>)` code sites are `T.from_int_literal(<literal>)`; the batteries convert through
+`UnsignedCounterpart` (question 1). The ten `X(Self)` supertraits of `Integer` follow once
+`SEED_VERSION` is v0.2.85 (question 3).
+
+Not reachable by bounds: eight shapes the census prints `missing` for bounded code
+(`issues/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md`: a lent operand,
+a `.*` operand of a borrowing operator, a moved-and-reassigned accumulator, an applied trait such as
+`Eq(K)` at a callee, a type variable reached through the receiver's own field type, a binder only an
+`Impl(Fn ...)` parameter mentions, a future captured by an `io.async` closure and awaited once, an associated-type binding read as a type variable), and the calls between the integer batteries' blanket impls
+(`issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`).
+std's zero waits on those census fixes, which are src's.
 
 ## Risks
 
