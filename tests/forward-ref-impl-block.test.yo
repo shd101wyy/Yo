@@ -4,7 +4,7 @@
 // Bootstrapping prerequisite: parser needs mutually recursive methods.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
-{ Error, Exception } :: import("std/error");
+{ Error } :: import("std/error");
 { Display } :: import("std/fmt");
 P :: struct(x : i32, y : i32);
 derive(P, Copy, Clone);
@@ -48,10 +48,10 @@ test("mutual recursion in single impl", {
   assert(Q(n : i32(5)).is_odd(), "5 is odd");
   assert(!Q(n : i32(7)).is_even(), "7 is not even");
 });
-// ---------- Test 3: forward call with effect parameters ----------
+// ---------- Test 3: forward call of fallible methods ----------
 //
-// The parser case: methods carry `exn : Exception` and forward-call
-// each other.
+// The parser case: methods return a `Result` and forward-call each other
+// through `try`.
 MyErr :: struct(msg : String);
 impl(MyErr, Display(fmt : ((self, f) -> f.write(&`my err`))));
 impl(MyErr, Error());
@@ -65,29 +65,22 @@ R :: struct(v : i32);
 derive(R, Copy, Clone);
 impl(
   R,
-  outer : (fn(self : *Self, exn : Exception) -> i32)(
-    self.inner(exn)
+  outer : (fn(self : *Self) -> Result(i32, MyErr))(
+    .Ok(try(self.inner()))
   ),
-  inner : (fn(self : *Self, exn : Exception) -> i32)(
+  inner : (fn(self : *Self) -> Result(i32, MyErr))(
     cond(
-      (self.*.v < i32(0)) => exn.throw(dyn(Box.new(MyErr(msg : `neg`)))),
-      true => self.*.v
+      (self.*.v < i32(0)) => .Err(MyErr(msg : `neg`)),
+      true => .Ok(self.*.v)
     )
   )
 );
-test("forward call with effect params", {
+test("forward call of fallible methods", {
   r := R(v : i32(99));
-  exn := Exception(
-    throw : (
-      e -> {
-        unwind(());
-      }
-    )
-  );
-  result := r.outer(exn);
+  result := r.outer().expect("outer should succeed");
   assert(result == i32(99), "outer should return 99");
 });
-// ---------- Test 4: mutual recursion with effect parameters ----------
+// ---------- Test 4: mutual recursion of fallible methods ----------
 //
 // This is the case that originally caused
 // "Maximum call stack size exceeded" during specialization. The fix is in
@@ -98,31 +91,24 @@ test("forward call with effect params", {
 S :: struct(tag : i32);
 impl(
   S,
-  s_even : (fn(self : *Self, i : i32, exn : Exception) -> bool)(
+  s_even : (fn(self : *Self, i : i32) -> Result(bool, MyErr))(
     cond(
-      (i == i32(0)) => true,
-      true => self.s_odd(i - i32(1), exn)
+      (i == i32(0)) => .Ok(true),
+      true => .Ok(try(self.s_odd(i - i32(1))))
     )
   ),
-  s_odd : (fn(self : *Self, i : i32, exn : Exception) -> bool)(
+  s_odd : (fn(self : *Self, i : i32) -> Result(bool, MyErr))(
     cond(
-      (i == i32(0)) => false,
-      true => self.s_even(i - i32(1), exn)
+      (i == i32(0)) => .Ok(false),
+      true => .Ok(try(self.s_even(i - i32(1))))
     )
   )
 );
-test("mutual recursion with effect params (specialization-cycle)", {
+test("mutual recursion of fallible methods (specialization-cycle)", {
   s := S(tag : i32(0));
-  exn := Exception(
-    throw : (
-      e -> {
-        unwind(());
-      }
-    )
-  );
-  assert(s.s_even(i32(10), exn), "10 is even");
-  assert(s.s_odd(i32(11), exn), "11 is odd");
-  assert(!s.s_even(i32(7), exn), "7 is not even");
+  assert(s.s_even(i32(10)).expect("no error"), "10 is even");
+  assert(s.s_odd(i32(11)).expect("no error"), "11 is odd");
+  assert(!s.s_even(i32(7)).expect("no error"), "7 is not even");
 });
 // ---------- Test 5: shell merge does not emit duplicate orphan FunctionValue
 //
