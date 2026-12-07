@@ -102,6 +102,16 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-07): `env.var`'s name becomes `&str` (STD_RUST_ALIGNMENT P-2, process/env)
+
+**Generation A (v0.2.86):** `yo test` writes `env.var("YO_TEST_INDEX")` into each batch (`src/main.yo`, the batch
+`main`), where every released `yo` writes the backtick literal, a `String`. Every released `yo test` compiles that
+batch against the std it is pointed at, so `env.var` keeps `generic(K : ?Sized), name : &K, where(K <: Display)` while
+`set_var` and `remove_var` already take `&str`; std, `src/` and the tests call it with a literal or `s.as_str()`.
+
+**Generation B (once `SEED_VERSION` writes the literal, v0.2.86 or later):** `env.var :: (fn(name : &str) -> …)`, the
+body's `name.to_string()` becomes `name.to_owned()`, and the doc line naming this section goes.
+
 ## Seed-gated follow-up (2026-12-04): the repository's `yo.lock` moves to format 3 and the v2 reading goes
 
 **Generation A (PACKAGE_SOURCES_AND_MIRRORS stage 1 item 1, v0.2.85):** the tree writes `yo.lock` format 3
