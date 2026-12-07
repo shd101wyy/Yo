@@ -128,14 +128,17 @@ box_future_output :: (fn(t : &TypeValue) -> Option(TypeValue))(
     _ => Option(TypeValue).None
   )
 );
-/// Whether a future's effect row is exactly `Io` (the E-6 ruling): AFA-3
-/// embeds only such bodies, any other row keeps the cell until AFA-7, and
-/// only such a body starts a scoped child (the AFA-4c ruling's D5). Shared by
-/// the evaluator and codegen, so check and embedding cannot disagree.
+/// Whether a future's effect row is `Io` (the E-6 ruling): a `Future(T)`
+/// names no bundle and means the row `Io` (E-6a), a `Future(T, Io)` names
+/// it. AFA-3 embeds only such bodies, any other row keeps the cell until
+/// AFA-7, only such a body starts a scoped child (the AFA-4c ruling's D5),
+/// and only such a future awaited outside `io.async` keeps its cell on the C
+/// stack (AFA-3b). Shared by the evaluator and codegen, so check, embedding
+/// and the await cannot disagree.
 frame_row_is_io :: (fn(future_trait_type : &TypeValue) -> bool)(
   match(
     future_trait_type,
-    Rc(.FutureTraitT({ effect_types : ets })) => ((ets.len() == usize(1)) && match(ets.get(usize(0)), .Some(e0) => is_prelude_io_struct(&e0), .None => false)),
+    Rc(.FutureTraitT({ effect_types : ets })) => ((ets.len() == usize(0)) || ((ets.len() == usize(1)) && match(ets.get(usize(0)), .Some(e0) => is_prelude_io_struct(&e0), .None => false))),
     _ => false
   )
 );
