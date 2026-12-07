@@ -661,7 +661,7 @@ impl(
   /// `m.get(&k).copied()` copies a `Copy` value out, `m.get(&k).cloned()`
   /// clones one; `get_mut` lends it writable, and `self(key)` (the `Index`
   /// impl) panics on a missing key rather than answering `.None`.
-  get : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(&V))({
+  get : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(&(V, self)))({
     hash := self._hash(key);
     match(
       Self._find_bucket(self, key, hash),
@@ -672,7 +672,7 @@ impl(
   /// The value for `key` as a `&mut` place into the map, or `.None` when the
   /// key is absent — Rust's `get_mut`. The map is frozen while the place is
   /// live, so no `insert` or `remove` can invalidate it.
-  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(&mut V))({
+  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(&mut(V, self)))({
     cond(
       (self.capacity == usize(0)) => return(.None),
       true => ()
@@ -724,6 +724,10 @@ impl(
   /// Distinct from `get` whenever the key type has equal-but-distinguishable
   /// values (a case-insensitive string key, say): this returns the key the map
   /// actually holds, not the one used to look it up.
+  ///
+  /// The pair is rooted in `key` as well as the map (the elided origin):
+  /// spelling `&(K, self)` here is blocked by
+  /// issues/2026-12-08-a-tuple-of-references-spelled-with-self-is-conflated-with-the-same-tuple-over-an-impl-origin.md.
   get_key_value : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(Tuple(&K, &V)))({
     // A read: it looks the bucket up itself rather than through
     // `get_entry_ptr`, which hands out a writable pointer (`self : &mut Self`).
