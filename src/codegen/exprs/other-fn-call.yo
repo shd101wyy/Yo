@@ -1768,6 +1768,31 @@ _call_may_unwind :: (fn(func_ei_value : &Option(EvalValue), function_type : &Typ
   fid_is_control || fid_is_effect_member || ft_is_control || param_fn_or_ctl
   || (is_function_type(function_type) && callee_is_atom)
 });
+/// The name the direct-handler rule of `_call_is_handler_installation` looks
+/// the binding up by: the callee's when the callee is an atom, and the
+/// receiver's when the callee is a member call on an atom (`local_exn.throw(x)`
+/// is the call of the infix `.` of `local_exn` and `throw`). A handler record
+/// bound in a function's own frame and thrown to from that same frame ends
+/// THAT function: read by the callee's shape alone the call site was taken for
+/// a pass-through, the unwound value was never extracted and the unwind
+/// escaped to top level
+/// (issues/fixed/2026-12-07-a-handler-thrown-to-from-the-frame-that-built-it-loses-its-unwind.md).
+/// None for any other callee.
+_handler_root_name :: (fn(func_expr : &AstExpr) -> Option(String))(
+  cond(
+    ast_expr_is_atom(func_expr) => Option(String).Some(ast_expr_text(func_expr).*.clone()),
+    ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))) => match(
+      match(
+        Rc.clone(func_expr),
+        Rc(.FnCall(_, _, Rc(__hn_args), _, _)) => __hn_args.get_cloned(usize(0)),
+        Rc(.Atom(_, _)) => Option(AstExpr).None
+      ),
+      .Some(__hn_recv) => if(ast_expr_is_atom(&__hn_recv), Option(String).Some(ast_expr_text(&__hn_recv).*.clone()), Option(String).None),
+      .None => Option(String).None
+    ),
+    true => Option(String).None
+  )
+);
 /// Whether the call site is the handler-installation point (where the unwound
 /// value is extracted, vs merely propagated): the direct-control-fn
 /// given-binding check plus the Phase-2 explicit-param fallback. There is no
@@ -3178,7 +3203,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   ou_may_unwind := _call_may_unwind(&func_ei.value(), &function_type, &param_types.*.items, ou_callee_atom);
   ou_callee_name := match(
     expr,
-    Rc(.FnCall(_, __ouf2, _, _, _)) => if(ast_expr_is_atom(&__ouf2.*), Option(String).Some(ast_expr_text(&__ouf2.*).*.clone()), Option(String).None),
+    Rc(.FnCall(_, __ouf2, _, _, _)) => _handler_root_name(&__ouf2.*),
     _ => Option(String).None
   );
   ou_is_install := if(ou_may_unwind, _call_is_handler_installation(ast_expr_id(&func_expr), &func_ei, &function_type, &param_types.*.items, &runtime_args, context, &ou_callee_name), false);
