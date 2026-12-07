@@ -31,7 +31,7 @@
 { tokenize } :: import("./lexer.yo");
 { GenericBoundFix, set_generic_bounds_fix, take_generic_bound_fixes } :: import("./evaluator/utils.yo");
 { mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, prefer_entry_std_root, _take_load_error } :: import("./module-manager.yo");
-/// No index.
+/// No token.
 _GB_NONE :: usize(4294967295);
 /// One code token (whitespace and comments dropped): its kind, text, byte
 /// start, 0-based row and column, and for an opening bracket the index of its
@@ -110,18 +110,57 @@ _gb_arg_end :: (fn(toks : &ArrayList(_GbTok), i : usize) -> usize)({
   });
   j
 });
-/// The `(` of the innermost `fn(...)` or `impl(...)` around token `bi`: the
-/// signature that declares the binder written there. `_GB_NONE` when none.
-_gb_signature_of :: (fn(toks : &ArrayList(_GbTok), bi : usize) -> usize)({
+/// Whether token `o` opens a signature: the `(` of `fn(...)` or `impl(...)`.
+_gb_is_signature :: (fn(toks : &ArrayList(_GbTok), o : usize) -> bool)({
+  t := toks(o).clone();
+  if((o == usize(0)) || (t.kind != TokenKind.LParen) || (t.close == _GB_NONE), {
+    return(false);
+  });
+  head := toks((o - usize(1))).text.clone();
+  (toks((o - usize(1))).kind == TokenKind.Identifier) && ((head == "fn") || (head == "impl"))
+});
+/// The `(` of the innermost `fn(...)` or `impl(...)` whose argument list holds
+/// byte `at` (the binder's declaration): the signature that declares it.
+/// `_GB_NONE` when none.
+_gb_signature_of :: (fn(toks : &ArrayList(_GbTok), at : usize) -> usize)({
   (best : usize) = _GB_NONE;
   (o : usize) = usize(1);
-  while(o < bi, o = (o + usize(1)), {
-    t := toks(o).clone();
-    if((t.kind == TokenKind.LParen) && (t.close != _GB_NONE) && (t.close > bi), {
-      head := toks((o - usize(1))).text.clone();
-      if((toks((o - usize(1))).kind == TokenKind.Identifier) && ((head == "fn") || (head == "impl")), {
-        best = o;
+  while((o < toks.len()) && (toks(o).start < at), o = (o + usize(1)), {
+    if(_gb_is_signature(toks, o) && (toks(toks(o).close).start > at), {
+      best = o;
+    });
+  });
+  best
+});
+/// Whether the signature opened at `open` declares a type binder `name`: in
+/// its `generic(...)`, or as `comptime(name)`.
+_gb_declares :: (fn(toks : &ArrayList(_GbTok), open : usize, name : &String) -> bool)({
+  close := toks(open).close;
+  (i : usize) = (open + usize(1));
+  while(i < close, {
+    head := toks(i).text.clone();
+    if((toks(i).kind == TokenKind.Identifier) && ((head == "generic") || (head == "comptime")) && ((i + usize(1)) < close) && (toks((i + usize(1))).kind == TokenKind.LParen), {
+      g_close := toks((i + usize(1))).close;
+      (j : usize) = (i + usize(2));
+      while(j < g_close, j = (j + usize(1)), {
+        if((toks(j).kind == TokenKind.Identifier) && (toks(j).text == name.*) && ((j == (i + usize(2))) || (toks((j - usize(1))).kind == TokenKind.Comma)), {
+          return(true);
+        });
       });
+    });
+    i = (_gb_arg_end(toks, i) + usize(1));
+  });
+  false
+});
+/// The signature declaring the binder `name` that a site at byte `at` is in:
+/// the last `fn(...)`/`impl(...)` before `at` that declares `name`. For a
+/// binder whose declaration the trial did not record by position.
+_gb_signature_by_name :: (fn(toks : &ArrayList(_GbTok), name : &String, at : usize) -> usize)({
+  (best : usize) = _GB_NONE;
+  (o : usize) = usize(1);
+  while((o < toks.len()) && (toks(o).start < at), o = (o + usize(1)), {
+    if(_gb_is_signature(toks, o) && _gb_declares(toks, o, name), {
+      best = o;
     });
   });
   best
@@ -338,11 +377,6 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
     if(file_fixes.len() > usize(0), {
       src := String.from_bytes(try(io.await(read(Path.new(abs.clone()), io))));
       toks := match(_gb_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs} does not lex`)))));
-      index := HashMap(usize, usize).new();
-      (ti : usize) = usize(0);
-      while(ti < toks.len(), ti = (ti + usize(1)), {
-        _old_i := index.insert(toks(ti).start, ti);
-      });
       sigs := ArrayList(_GbSig).new();
       edits := ArrayList(_GbEdit).new();
       (ei : usize) = usize(0);
@@ -353,8 +387,12 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
         });
         if(!f.decl_path.is_empty() && (_gb_canon(&f.decl_path, &std_path) == abs), {
           decl_at := usize(f.decl_byte);
-          bi := match(index.get_cloned(&decl_at), .Some(i) => i, .None => _GB_NONE);
-          open := if(bi == _GB_NONE, _GB_NONE, _gb_signature_of(&toks, bi));
+          by_decl := if(decl_at == usize(0), _GB_NONE, _gb_signature_of(&toks, decl_at));
+          open := cond(
+            ((by_decl != _GB_NONE) && _gb_declares(&toks, by_decl, &f.binder)) => by_decl,
+            (_gb_canon(&f.site_path, &std_path) == abs) => _gb_signature_by_name(&toks, &f.binder, usize(f.site_byte)),
+            true => _GB_NONE
+          );
           if(open == _GB_NONE, {
             reports.push(`fix: generic-bounds: ${files(wi)}: the signature that declares \`${f.binder}\` is not a \`fn(...)\` or \`impl(...)\`; ${_gb_first_line(&f.message)}: write the bound by hand`);
           }, {
