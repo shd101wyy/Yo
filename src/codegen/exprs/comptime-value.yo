@@ -83,6 +83,10 @@ _strip_str_delims :: (fn(raw : &String) -> String)({
 /// become unambiguous 3-digit octal. A NUL byte pushed verbatim (the old
 /// behavior) poisons the emitted C — see
 /// issues/fixed/c-string-literal-control-chars-emitted-as-unicode-escapes.md
+/// Every `?` is `\?`: the driver compiles with `-std=c11`, under which the C
+/// compiler replaces the nine trigraphs (`??=`, `??/`, …) inside a string
+/// literal, so `"??="` was `"#"` and `"??/"` escaped the closing quote
+/// (issues/fixed/2026-10-23-a-string-literal-containing-a-trigraph-is-rewritten-by-the-c-compiler.md).
 _c_string_literal :: (fn(raw : &String) -> String)({
   mut(out) := String.from("\"");
   // BYTE count (see _strip_str_delims note): this loop reads raw BYTES.
@@ -93,6 +97,7 @@ _c_string_literal :: (fn(raw : &String) -> String)({
     cond(
       (b == u8(34)) => out.push_str("\\\""),
       (b == u8(92)) => out.push_str("\\\\"),
+      (b == u8(63)) => out.push_str("\\?"),
       (b == u8(10)) => out.push_str("\\n"),
       (b == u8(9)) => out.push_str("\\t"),
       (b == u8(13)) => out.push_str("\\r"),
