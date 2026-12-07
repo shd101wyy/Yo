@@ -31,10 +31,6 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_to_string,
   BK_TUPLE,
   BK_BEGIN,
-  BK_RETURN,
-  BK_COND,
-  BK_MATCH,
-  is_function_boundary_arrow,
   clone_expr_fresh_ids,
   ast_expr_is_capture_mode_entry,
   reject_old_mode_spelling,
@@ -52,7 +48,6 @@ pragma(Pragma.AllowUnsafe);
   new_expr_info,
   expr_info_table_set,
   expr_info_table_get,
-  has_control_flow,
   has_any_control_flow,
   expr_info_capture_type,
   expr_info_set_capture_type,
@@ -160,15 +155,14 @@ pragma(Pragma.AllowUnsafe);
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable
 } :: import("../builtins/contracts.yo");
-{ evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
-{ get_all_some_types, type_is_control_bound, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
+{ get_all_some_types, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, future_view_error, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, register_capture_borrows, type_is_second_class, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, variable_is_mut_borrow, note_reference_read } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
-{ E_USE_OF_MOVED_VALUE, E_ORIGIN_MISMATCH, E_CTL_GENERIC_RESUME, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
-{ is_some_type, is_unit_type, is_void_type, is_never_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type } :: import("../../types/guards.yo");
+{ E_USE_OF_MOVED_VALUE, E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
+{ is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { synthesize_types, SynthesizeOptions, TypePair } :: import("../types/synthesizer.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -191,8 +185,7 @@ _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
   flow_violation_error,
   raise_flow_violation,
   reraise_flow_violation,
-  propagate_def_time_errors,
-  in_derive_impl
+  propagate_def_time_errors
 } :: import("../../types/flowability.yo");
 /// Walk a parameter-declaration AST (`(a, b)` tuple or single atom)
 /// and append each param-name token-value to `out`. Used to
@@ -581,49 +574,6 @@ _anon_swallow_message :: (fn() -> String)(
 /// `out`; on error the trial's `.Err` is flagged and THIS helper returns
 /// (`out` stays empty). A deliberate gate rejection inside the body flags
 /// `flow_violation_pending()` before failing; the caller re-raises it.
-/// The `return(v)` arguments of a body, outside any nested function or
-/// closure: the values a `ctl` handler resumes with. A cond/match arm's `=>`
-/// is a branch, not a boundary.
-_collect_resume_args :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr)) -> unit)(
-  match(
-    e,
-    Rc(.Atom(_, _)) => (),
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).Some(usize(1))), {
-        match(args.get_cloned(usize(0)), .Some(ra) => out.push(ra), .None => ());
-        return(());
-      });
-      is_branchy := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
-      if(!is_branchy && is_function_boundary_arrow(e), {
-        return(());
-      });
-      recur(&func_box.*, out);
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-        if(is_branchy && ast_expr_is_fn_call_of(&arg, "=>", .None), {
-          match(
-            arg,
-            Rc(.FnCall(_, _, Rc(arm_parts), _, _)) => {
-              (j : usize) = usize(0);
-              while(j < arm_parts.len(), {
-                match(arm_parts.get_cloned(j), .Some(ap) => recur(&ap, out), .None => ());
-                j = (j + usize(1));
-              });
-            },
-            Rc(.Atom(_, _)) => ()
-          );
-        }, recur(&arg, out));
-        i = (i + usize(1));
-      });
-    }
-  )
-);
-/// A resume value no throw site can receive from a plain `ctl` handler: a
-/// concrete type, neither `()` nor a diverging one, with no type variable.
-_is_concrete_resume_type :: (fn(t : &TypeValue) -> bool)(
-  !is_unit_type(t) && !is_never_type(t) && !is_void_type(t) && (get_all_some_types(t).len() == usize(0))
-);
 /// A closure literal's body value against the result origin of the slot type
 /// it adopted (`ft`, whose labels are the slot's; `labels` are the literal's
 /// own, by position): each root of the value at one of the literal's
