@@ -10,7 +10,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { Path } :: import("std/path");
 { metadata } :: import("std/fs/metadata");
 { current_dir, set_current_dir, current_exe } :: import("std/env");
@@ -147,7 +147,7 @@ derive(StepResult, Clone);
 // execution context makes compile_artifact call f(argv) instead of spawning
 // a child `yo compile`, so the warm evaluator universe (module cache,
 // prelude env, shared ExprInfoTable) is reused across watch rounds.
-InProcessCompileFn :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> bool);
+InProcessCompileFn :: (fn(argv : &ArrayList(String), io : Io) -> Result(bool, AnyError));
 /// The callback, set once by `main.yo` before the build runs; the execution
 /// context takes its value at construction. (A fn value crossing a
 /// suspension point once failed to emit; fixed 2026-09-29,
@@ -604,13 +604,12 @@ _evaluate_dependency_build_file :: (
   owned_dep_name := dep_name.clone();
   owned_defines := defines.clone();
   io.async((e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
     mut(scratch) := BuildRegistry.new();
     scratch.cli_options = _namespaced_defines(owned_dep_name.clone(), &owned_defines);
     dep_manifest_opt := try(project_manifest(owned_dep_dir.clone()));
     scratch.manifest_fields = _manifest_fields(&dep_manifest_opt);
     saved := swap_build_registry(scratch);
-    outcome := mm_load_yo_file(owned_build_file.clone(), e, e_exn);
+    outcome := try(mm_load_yo_file(owned_build_file.clone(), e));
     load_error := _take_load_error();
     evaluated := restore_build_registry(saved);
     if(!outcome.ok, {
@@ -1527,8 +1526,6 @@ _collect_solver_notice :: (fn(path : &String) -> unit)({
 /// solver that cannot run is not replaced, and `--offline` fetches nothing.
 _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Result(unit, AnyError))))(
   io.async((e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
-    e_bundle := IoExn(io : e, exn : e_exn);
     if(!g_build_solver_needed || g_build_solver_fetch_tried, {
       return(.Ok(()));
     });
@@ -1543,7 +1540,7 @@ _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Resul
     });
     version := String.from(CURRENT_YO_VERSION);
     eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := e.await(try_fetch_z3_release(&version, e), e_bundle);
+    fetched := e.await(try_fetch_z3_release(&version, e));
     match(
       fetched,
       .Ok(path) => eprintln(`verify: installed ${path}; the next build proves these modules`),
@@ -1794,7 +1791,6 @@ compile_artifact :: (
   ) -> Impl(Future(Result(Result(unit, String), AnyError)))
 )(
   io.async((e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
     effective_target := match(
       &ctx.*.target_triple,
       .Some(t) => t.clone(),
@@ -2280,7 +2276,7 @@ compile_artifact :: (
       filtered.push(String.from("--compile-watch-mode"));
       compile_ok = match(
         ctx.*.in_process_compile_fn,
-        .Some(f) => f(&filtered, e, e_exn),
+        .Some(f) => try(f(&filtered, e)),
         .None => false
       );
     }, {
@@ -3309,14 +3305,13 @@ evaluate_build_file :: (
   owned_defines := defines.clone();
   owned_manifest_opt := manifest_opt.clone();
   io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
     clear_build_registry();
     // Seed `-Dname=value` overrides BEFORE evaluating: `build.option(...)`
     // reads `cli_options` at evaluation time and returns the override in place
     // of its declared default. The manifest's `[package]` table goes in the
     // same way — `build.manifest.name` reads it during evaluation.
     seed_build_registry(owned_defines.clone(), _manifest_fields(&owned_manifest_opt));
-    outcome := mm_load_yo_file(&owned_build_file, e, e_exn);
+    outcome := try(mm_load_yo_file(&owned_build_file, e));
     load_error := _take_load_error();
     // No `mm_reset()` here: the caller resets once, after the manifest's
     // import roots are resolved. Re-loading the prelude after a reset

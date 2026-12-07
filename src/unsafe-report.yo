@@ -19,7 +19,7 @@ fs_dir :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
 fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 /// Sub-classification for `unsafe(...)` sites: "extern-call", "deref",
 /// "arith", "addr-of", or "other". Plain `String` here so the JSON
@@ -477,9 +477,9 @@ _scan_line :: (
 });
 /// Recursively collect .yo files under `p`, skipping node_modules/.git/dist/
 /// yo-out/build and every dot-directory (but not a `.`/`..` root argument).
-_walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(ArrayList(String), IoExn)))({
+_walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayList(String), AnyError))))({
   owned_root := root.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     // Built on std/fs/walker (its stack loop is the proven async-while
     // shape) with post-filtering: an entry is dropped when ANY path segment
     // below the root matches the skip set (node_modules/.git/dist/yo-out/
@@ -492,21 +492,21 @@ _walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(A
     // with their path-join shape.
     is_dot := (owned_root == ".");
     walk_root := if(is_dot, match(env_cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from(".")), owned_root.clone());
-    exists := e.io.await(fs_file.exists(Path.new(walk_root.clone()), e.io));
+    exists := e.await(fs_file.exists(Path.new(walk_root.clone()), e));
     if(!exists, {
       // Unreadable/missing root → skip.
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    md := match(e.io.await(fs_metadata.metadata(Path.new(walk_root.clone()), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    md := try(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e)));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
         single.push(owned_root.clone());
-        return(single);
+        return(.Ok(single));
       });
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    entries := match(e.io.await(fs_walker.walk(Path.new(walk_root.clone()), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    entries := try(e.await(fs_walker.walk(Path.new(walk_root.clone()), e)));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -542,21 +542,21 @@ _walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(A
     // children walk when a directory name collides with a file-name prefix
     // (e.g. `b/` vs `b.yo`) — acceptable for an audit listing.
     collected.sort();
-    collected
+    .Ok(collected)
   })
 });
 /// Generate the report for every .yo file under `root_path`.
-generate_unsafe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> Impl(Future(UnsafeReport, IoExn)))({
+generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Result(UnsafeReport, AnyError))))({
   owned_root_path := root_path.clone();
-  io.async((e : IoExn) => {
-    yo_files := e.io.await(_walk_yo_files(owned_root_path.clone(), e.io, e.exn), e);
+  io.async((e : Io) => {
+    yo_files := try(e.await(_walk_yo_files(owned_root_path.clone(), e)));
     privileged_files := ArrayList(String).new();
     findings := ArrayList(UnsafeFinding).new();
     // First pass: read every file once; harvest extern "c" names.
     file_srcs := ArrayList(String).new();
     (fi : usize) = usize(0);
     while(fi < yo_files.len(), {
-      src := match(e.io.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      src := try(e.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e)));
       file_srcs.push(src);
       fi = (fi + usize(1));
     });
@@ -687,11 +687,13 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> 
       asm_sites : n_asm,
       extern_sites : n_extern
     );
-    UnsafeReport(
-      privileged_files : privileged_files,
-      findings : findings,
-      totals : totals,
-      top_extern_callees : top
+    .Ok(
+      UnsafeReport(
+        privileged_files : privileged_files,
+        findings : findings,
+        totals : totals,
+        top_extern_callees : top
+      )
     )
   })
 });
