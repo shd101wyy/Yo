@@ -254,7 +254,7 @@ _tk_args_sig :: (fn(head : &String, tas : &SharedList(TypeValue), depth : usize)
       tas.get(i),
       .Some(ta) => {
         node.push_str("|");
-        node.push_string(_tk_arg_id(&ta, depth));
+        node.push_str(_tk_arg_id(&ta, depth).as_str());
       },
       .None => ()
     );
@@ -315,7 +315,7 @@ _tk_enum_cut :: (fn(eid : &String, cut_tas : &SharedList(TypeValue), depth : usi
       enum_decl_identity(eid),
       .Some(decl) => {
         h := String.from("rec:");
-        h.push_string(&decl);
+        h.push_str(decl.as_str());
         hk := eid.clone();
         hv := h.clone();
         _ := g_tk_cut_heads.with_mut({ hk, hv }(m) => m.insert(hk, hv));
@@ -332,7 +332,7 @@ _tk_enum_cut :: (fn(eid : &String, cut_tas : &SharedList(TypeValue), depth : usi
       cut_tas.get(i),
       .Some(cut_ta) => {
         out.push_str("|");
-        out.push_string(_type_key_at(&_tk_resolve_arg_slot(&cut_ta), depth + usize(1)));
+        out.push_str(_type_key_at(&_tk_resolve_arg_slot(&cut_ta), depth + usize(1)).as_str());
       },
       .None => ()
     );
@@ -392,14 +392,14 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       if((sid.len() > usize(0)) && _tk_seen(&tk_node) && tk_head.starts_with("c:"), {
         cyc_gs := ref_pfx.clone();
         cyc_gs.push_str("gs_");
-        cyc_gs.push_string(&scfid);
+        cyc_gs.push_str(scfid.as_str());
         (cgi : usize) = usize(0);
         while(cgi < stas.len(), {
           match(
             stas.get(cgi),
             .Some(cg_ta) => {
               cyc_gs.push_str("_");
-              cyc_gs.push_string(recur(&_tk_resolve_arg_slot(&cg_ta), depth + usize(1)));
+              cyc_gs.push_str(recur(&_tk_resolve_arg_slot(&cg_ta), depth + usize(1)).as_str());
             },
             .None => ()
           );
@@ -422,7 +422,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           .None => sid.clone()
         );
         cyc_out := ref_pfx.clone();
-        cyc_out.push_string(&cyc_inner);
+        cyc_out.push_str(cyc_inner.as_str());
         return(cyc_out);
       });
       if(sid.len() > usize(0), {
@@ -457,7 +457,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                   tk_has_uni = true;
                 });
                 key.push_str("_");
-                key.push_string(recur(&ta, depth + usize(1)));
+                key.push_str(recur(&ta, depth + usize(1)).as_str());
               },
               .None => ()
             );
@@ -477,7 +477,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                 sfts.get(tkf),
                 .Some(tk_ft) => {
                   key.push_str("_f");
-                  key.push_string(recur(&tk_ft, depth + usize(1)));
+                  key.push_str(recur(&tk_ft, depth + usize(1)).as_str());
                 },
                 .None => ()
               );
@@ -550,12 +550,12 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                 sfts.get(sfi),
                 .Some(sft) => {
                   skey.push_str("_");
-                  skey.push_string(
+                  skey.push_str(
                     match(
                       &sft,
                       Rc(.SomeT({ id : cf_sid })) => if(is_capture && (cf_sid.len() > usize(0)), cf_sid.clone(), recur(&sft, depth + usize(1))),
                       _ => recur(&sft, depth + usize(1))
-                    )
+                    ).as_str()
                   );
                 },
                 .None => ()
@@ -572,7 +572,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         true => type_to_string(&st)
       );
       out_key := ref_pfx.clone();
-      out_key.push_string(&raw_key);
+      out_key.push_str(raw_key.as_str());
       out_key
     },
     Rc(.EnumT({ id, variant_fields : vfs })) => {
@@ -655,7 +655,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                       .Some(vfl_row) => match(
                         vfl_row.get(fi),
                         .Some(fl_nm) => {
-                          field_part.push_string(&fl_nm);
+                          field_part.push_str(fl_nm.as_str());
                           field_part.push_str(":");
                         },
                         .None => ()
@@ -678,7 +678,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                         if(rrs && (rid.len() > usize(0)), rid.clone(), recur(&ft, depth + usize(1))),
                       _ => recur(&ft, depth + usize(1))
                     );
-                    field_part.push_string(&fk);
+                    field_part.push_str(fk.as_str());
                   },
                   .None => ()
                 );
@@ -718,7 +718,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
             );
             if((pt_masked && !is_unit_type(&pt)) || pt_free_var, {
               field_part.push_str("_ph:");
-              field_part.push_string(recur(resolve_cell_chain(&pt), depth + usize(1)));
+              field_part.push_str(recur(resolve_cell_chain(&pt), depth + usize(1)).as_str());
             });
             pti = (pti + usize(1));
           });
@@ -726,7 +726,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // Full key = id-based (UNCHANGED behavior). This is what a single,
         // first-seen enum gets.
         key := eid.clone();
-        key.push_string(&field_part);
+        key.push_str(field_part.as_str());
         // Reference-semantics enums keep the id-based key verbatim (no structural
         // dedup — their id is load-bearing for recursion termination).
         if(e_is_ref, key, {
@@ -742,18 +742,18 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           (si : usize) = usize(0);
           while(si < evns.len(), {
             sig.push_str("_");
-            match(evns.get(si), .Some(vn) => sig.push_string(&vn), .None => ());
+            match(evns.get(si), .Some(vn) => sig.push_str(vn.as_str()), .None => ());
             match(
               evds.get(si),
               .Some(d) => {
                 sig.push_str("=");
-                sig.push_string(d.to_string());
+                sig.push_str(d.to_string().as_str());
               },
               .None => ()
             );
             si = (si + usize(1));
           });
-          sig.push_string(&field_part);
+          sig.push_str(field_part.as_str());
           decl := match(enum_decl_identity(&eid), .Some(d) => d, .None => String.new());
           _lookup_or_register_enum_sig(&sig, &decl, &key)
         })
@@ -796,7 +796,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           drtt.get(di),
           .Some(tt) => {
             key.push_str("_");
-            key.push_string(recur(&tt, depth + usize(1)));
+            key.push_str(recur(&tt, depth + usize(1)).as_str());
             // The bound's `Item := T` bindings type the vtable's slots, so
             // `Dyn(Iterator(Item := i32))` and `Dyn(Iterator(Item := str))`
             // are two Dyns.
@@ -806,9 +806,9 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                 (dk : usize) = usize(0);
                 while(dk < dk_acl.len(), dk = (dk + usize(1)), {
                   key.push_str("[");
-                  key.push_string(match(dk_acl.get_cloned(dk), .Some(l) => l, .None => String.new()));
+                  key.push_str(match(dk_acl.get_cloned(dk), .Some(l) => l, .None => String.new()).as_str());
                   key.push_str("=");
-                  key.push_string(match(dk_act.get(dk), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()));
+                  key.push_str(match(dk_act.get(dk), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()).as_str());
                   key.push_str("]");
                 });
               },
@@ -825,7 +825,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           dntt.get(ni),
           .Some(tt) => {
             key.push_str("_n");
-            key.push_string(recur(&tt, depth + usize(1)));
+            key.push_str(recur(&tt, depth + usize(1)).as_str());
           },
           .None => ()
         );
@@ -844,14 +844,14 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
     // issues/fixed/yo-self-specialization-signature-type-identity.md.
     Rc(.Pointer(pointee)) => {
       key := String.from("*(");
-      key.push_string(recur(&pointee.*, depth + usize(1)));
+      key.push_str(recur(&pointee.*, depth + usize(1)).as_str());
       key.push_str(")");
       key
     },
     // `[T]` (decision 49): keyed by its element's key.
     Rc(.SliceT(sl_elem)) => {
       key := String.from("slice(");
-      key.push_string(recur(&sl_elem.*, depth + usize(1)));
+      key.push_str(recur(&sl_elem.*, depth + usize(1)).as_str());
       key.push_str(")");
       key
     },
@@ -872,7 +872,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         match(
           tk_labels.get(ti),
           .Some(tl) => if(tl.len() > usize(0), {
-            key.push_string(&tl);
+            key.push_str(tl.as_str());
             key.push_str(":");
           }),
           .None => ()
@@ -880,7 +880,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         match(
           tk_fts.get(ti),
           .Some(ft) => {
-            key.push_string(recur(&ft, depth + usize(1)));
+            key.push_str(recur(&ft, depth + usize(1)).as_str());
           },
           .None => ()
         );
@@ -1027,13 +1027,13 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
   // collapse different layouts onto one C type.
   if(depth > usize(32), {
     cut := String.from("d#");
-    cut.push_string(
+    cut.push_str(
       match(
         t,
         Rc(.Struct({ id : cut_sid })) => cut_sid.clone(),
         Rc(.EnumT(cut_eid, _, _, _, _, _, _, _, _, _)) => cut_eid.clone(),
         _ => type_to_string(t)
-      )
+      ).as_str()
     );
     return(cut);
   });
@@ -1049,7 +1049,7 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
       pfx := if(s_is_ref, String.from("R#"), String.from(""));
       if((sid.len() > usize(0)) && _sti_seen(&sid), {
         out_cyc := pfx.clone();
-        out_cyc.push_string(&sid);
+        out_cyc.push_str(sid.as_str());
         return(out_cyc);
       });
       if(sid.len() > usize(0), {
@@ -1057,15 +1057,15 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         g_sti_visited.with_mut({ sid_owned }(xs) => xs.push(sid_owned.clone()));
       });
       out := pfx;
-      out.push_string(&sid);
+      out.push_str(sid.as_str());
       (i : usize) = usize(0);
       while(i < sfts.len(), {
         ft := match(sfts.get(i), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
         fl := match(sfls.get_cloned(i), .Some(x) => x, .None => String.from(""));
         out.push_str("_");
-        out.push_string(&fl);
+        out.push_str(fl.as_str());
         out.push_str(":");
-        out.push_string(recur(&ft, depth + usize(1)));
+        out.push_str(recur(&ft, depth + usize(1)).as_str());
         i = (i + usize(1));
       });
       out
@@ -1086,19 +1086,19 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
       e_node := _tk_node_id(&eid, &match(rs, Rc(.EnumT({ type_arguments : sti_tas })) => Rc.clone(sti_tas), _ => no_types()));
       if((eid.len() > usize(0)) && _sti_seen(&e_node), {
         out_cyc := pfx.clone();
-        out_cyc.push_string(&eid);
+        out_cyc.push_str(eid.as_str());
         return(out_cyc);
       });
       if(eid.len() > usize(0), {
         g_sti_visited.with_mut(xs => xs.push(e_node.clone()));
       });
       out := pfx;
-      out.push_string(&eid);
+      out.push_str(eid.as_str());
       (vi : usize) = usize(0);
       while(vi < evfs.len(), {
         vn := match(evns.get_cloned(vi), .Some(x) => x, .None => String.from(""));
         out.push_str("_");
-        out.push_string(&vn);
+        out.push_str(vn.as_str());
         match(
           evfs.get(vi),
           .Some(fields) => {
@@ -1106,7 +1106,7 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
             while(fi < fields.len(), {
               ft := match(fields.get(fi), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
               out.push_str(":");
-              out.push_string(recur(&ft, depth + usize(1)));
+              out.push_str(recur(&ft, depth + usize(1)).as_str());
               fi = (fi + usize(1));
             });
           },
@@ -1118,7 +1118,7 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
     },
     Rc(.Pointer(pointee)) => {
       out := String.from("*(");
-      out.push_string(recur(&pointee.*, depth + usize(1)));
+      out.push_str(recur(&pointee.*, depth + usize(1)).as_str());
       out.push_str(")");
       out
     },
@@ -1132,12 +1132,12 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
     // `MathError` enums in the error.test batch).
     Rc(.Reference(sti_rp, sti_rmut, _)) => {
       out := if(sti_rmut.*, String.from("&mut "), String.from("& "));
-      out.push_string(recur(&sti_rp.*, depth + usize(1)));
+      out.push_str(recur(&sti_rp.*, depth + usize(1)).as_str());
       out
     },
     Rc(.SliceT(sl_elem)) => {
       out := String.from("slice(");
-      out.push_string(recur(&sl_elem.*, depth + usize(1)));
+      out.push_str(recur(&sl_elem.*, depth + usize(1)).as_str());
       out.push_str(")");
       out
     },
@@ -1157,7 +1157,7 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         match(
           sti_labels.get(sti_i),
           .Some(sti_l) => if(sti_l.len() > usize(0), {
-            out.push_string(&sti_l);
+            out.push_str(sti_l.as_str());
             out.push_str(":");
           }),
           .None => ()
@@ -1165,7 +1165,7 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         match(
           sti_fts.get(sti_i),
           .Some(sti_ft) => {
-            out.push_string(recur(&sti_ft, depth + usize(1)));
+            out.push_str(recur(&sti_ft, depth + usize(1)).as_str());
           },
           .None => ()
         );
@@ -1184,12 +1184,12 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
       cond(
         !is_some_type(&sti_term) => {
           out := String.from("S#");
-          out.push_string(recur(&sti_term, depth + usize(1)));
+          out.push_str(recur(&sti_term, depth + usize(1)).as_str());
           out
         },
         (sti_sid.len() > usize(0)) => {
           out := String.from("S#");
-          out.push_string(&sti_sid.*);
+          out.push_str(sti_sid.*.as_str());
           out
         },
         true => type_to_string(t)
@@ -1208,17 +1208,17 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         match(
           &sd_t,
           Rc(.TraitT({ id : sd_id, assoc_constraint_labels : sd_l, assoc_constraint_types : sd_at })) => {
-            out.push_string(cond((sd_id.len() > usize(0)) => sd_id.clone(), true => type_to_string(&sd_t)));
+            out.push_str(cond((sd_id.len() > usize(0)) => sd_id.clone(), true => type_to_string(&sd_t)).as_str());
             (sd_k : usize) = usize(0);
             while(sd_k < sd_l.len(), sd_k = (sd_k + usize(1)), {
               out.push_str("[");
-              out.push_string(match(sd_l.get_cloned(sd_k), .Some(l) => l, .None => String.new()));
+              out.push_str(match(sd_l.get_cloned(sd_k), .Some(l) => l, .None => String.new()).as_str());
               out.push_str("=");
-              out.push_string(match(sd_at.get(sd_k), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()));
+              out.push_str(match(sd_at.get(sd_k), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()).as_str());
               out.push_str("]");
             });
           },
-          _ => out.push_string(type_to_string(&sd_t))
+          _ => out.push_str(type_to_string(&sd_t).as_str())
         );
       });
       out
