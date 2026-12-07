@@ -44,6 +44,15 @@ Not before AFA-6 rewrites `select`, `timeout` and `both` on scoped
 children. That rewrite shows how often the abort-and-join pair is written
 in practice.
 
+## What AFA-6 found
+
+AFA-6 put std on scoped children. It has three `io.spawn_scoped` sites: `select`'s two operands, and `timeout`'s operand and deadline. `std/http/client`'s deadline is now a call to `timeout`.
+
+- **Joins.** Every handle is joined once, at the end of its combinator: two `io.await(h.join(io))` lines in `select` and two in `timeout`.
+- **Aborts before a join.** Three are written. In `select`, the loser is aborted under a condition, once per operand. In `timeout`, the deadline is aborted every time and the operand only when the deadline fired.
+- **Early exits.** No site exits early with a live handle, so D3 never fired while the code was written.
+- **Nested blocks.** A handle bound in a nested block did not compile until this cycle. It was an internal error, fixed in `issues/fixed/2026-12-05-a-scoped-handle-bound-in-a-nested-block-is-an-internal-compiler-error.md`. So std's code has seen only handles bound at the top of a body.
+
 ## Recommendation
 
 No. Keep the static rule (D3). If the waiting scope end is ever adopted,
