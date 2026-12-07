@@ -35,7 +35,8 @@
   sm_lowering_note_emitted,
   sm_lowering_next_state,
   sm_lowering_note_moved_into_slot,
-  sm_lowering_push_suspension
+  sm_lowering_push_suspension,
+  live_block_statements
 } :: import("../functions/context.yo");
 { expr_contains_await, expr_contains_while_with_await, await_fusion_candidate } :: import("../../expr-traversal.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
@@ -2166,7 +2167,9 @@ generate_async_block_resume_function_inline :: (
   // The body's OWN scope-end drops: the only ones a statement-end flush may
   // release (`_flush_stmt_lent_temp_drops`).
   body_own_drops := match(context.base.get_expr_info(body_expr), .Some(bod_ei) => bod_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-  body_exprs := if(ast_expr_is_fn_call_of(body_expr, BK_BEGIN, Option(usize).None), emitted_block_statements(match(body_expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new())), {
+  // Nothing after a statement that always exits runs, and the evaluator left
+  // it untyped (`live_block_statements`).
+  body_exprs := if(ast_expr_is_fn_call_of(body_expr, BK_BEGIN, Option(usize).None), live_block_statements(emitted_block_statements(match(body_expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new())), context), {
     single := ArrayList(AstExpr).new();
     single.push(Rc.clone(body_expr.*));
     single

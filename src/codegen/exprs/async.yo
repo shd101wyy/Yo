@@ -100,7 +100,8 @@
   sm_lowering_analysis,
   sm_lowering_note_moved_into_slot,
   sm_lowering_enter_scope,
-  sm_lowering_restore_scope
+  sm_lowering_restore_scope,
+  live_block_statements
 } :: import("../functions/context.yo");
 {
   CrossBoundaryResult,
@@ -2737,7 +2738,9 @@ _fused_statements :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
 );
 derive(FusedLocalField, Clone);
 /// Emit the statements of a body at `indent`, returning the tail's value code.
-_emit_fused_statements :: (fn(stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String)({
+_emit_fused_statements :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  // Nothing after a statement that always exits runs (`live_block_statements`).
+  stmts := live_block_statements(all_stmts.clone(), context);
   (mut(tail) : String) = String.from("");
   (mut(i) : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
@@ -2998,7 +3001,8 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   Option(String).Some(out)
 });
 /// Emit a statement list whose values are all discarded (a wrapper prologue).
-_emit_fused_statements_no_tail :: (fn(stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+_emit_fused_statements_no_tail :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+  stmts := live_block_statements(all_stmts.clone(), context);
   (mut(i) : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
     match(

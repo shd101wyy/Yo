@@ -7,7 +7,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_token, BK_BEGIN, BK_COMPTIME, BK_ASSIGN } :: import("../../expr.yo");
-{ take_short_circuit_handled, FunctionGenerationContext } :: import("../functions/context.yo");
+{ take_short_circuit_handled, FunctionGenerationContext, live_block_statements } :: import("../functions/context.yo");
 { Emitter } :: import("../../emitter.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { _looks_like_minted_temp, generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
@@ -131,7 +131,9 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       mut(hdr) := indent.clone();
       hdr.push_str("{ // begin block (loop body)");
       context.base.emitter.emit_string_line(&hdr);
-      args := _args(body_expr);
+      // Nothing after a statement that always exits runs, and the evaluator
+      // left it untyped (`live_block_statements`).
+      args := live_block_statements(_args(body_expr), context);
       n := args.len();
       (mut(i) : usize) = usize(0);
       while(i < n, {
