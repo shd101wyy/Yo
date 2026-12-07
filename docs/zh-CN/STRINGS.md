@@ -200,6 +200,12 @@ std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、
 字面量原样传入（`items.join(", ")`、`Regex.new("[a-z]+")`），`String` 借出它的文本
 （`s.push_str(t.as_str())`、`re.find(line.as_str())`）。
 
+以 `String` 为键的映射或集合用 `&str` 查找：`map.get("name")`、
+`set.contains(s.as_str())`、`tree.remove("k")`。`HashMap`、`HashSet` 与 `BTreeMap`
+的查找方法接受任何满足 `Equivalent(K)` 的键类型 `Q`（`BTreeMap` 为 `Comparable(K)`），
+对应 Rust 中由 `K` 借用为 `Q` 的写法；每个类型都与自身等价，`str` 与 `String` 等价。
+插入仍然接收拥有所有权的键（`map.insert(`name`, v)`）。
+
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
 带类型标注的局部变量或集合元素都会拒绝它（E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
