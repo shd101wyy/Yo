@@ -1001,7 +1001,8 @@ export(main);
 | 对自有值 match | 消耗；`match(&x, …)` 借用 | 默认绑定模式 |
 | 闭包捕获 | 捕获列表 `{ x, &y, &mut z }` | `move` 或推断 |
 | trait 对象 | `Box(Dyn(Trait))`、`Rc(Dyn(Trait))`、`&Dyn(Trait)` | `Box<dyn T>`、`Rc<dyn T>`、`&dyn T` |
-| 固定（pinning） | 不需要：值永远不持有指向自身的引用 | `Pin` |
+| 固定（pinning） | 不需要：值永远不持有指向自身的引用，而已启动的 future 不是值（`io.await` 和 `io.spawn` 把它消耗进一个永不移动的位置） | `Pin` |
+| 被擦除的 future | `BoxFuture(T)`；`BoxFuture.new(f)` | `Pin<Box<dyn Future<Output = T>>>` |
 
 ## 延伸阅读
 

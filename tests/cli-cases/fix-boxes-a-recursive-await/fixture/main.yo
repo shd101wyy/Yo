@@ -1,0 +1,19 @@
+//! Two cycles of the await graph, repaired by `yo fix`.
+fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(2)) => n,
+    true => (io.await(fib(n - i32(1), io)) + io.await(fib(n - i32(2), io)))
+  ))
+);
+ping :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n == i32(0)) => n,
+    true => io.await(pong(n - i32(1), io))
+  ))
+);
+pong :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(io : Io) => io.await(ping(n, io))));
+main :: (fn(io : Io) -> unit)({
+  _a := io.await(fib(i32(10), io));
+  _b := io.await(ping(i32(3), io));
+});
+export(main);

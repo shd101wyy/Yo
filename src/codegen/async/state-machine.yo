@@ -8,7 +8,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_flags, fn_param_mut_ref_flags } :: import("../../types/definitions.yo");
-{ is_some_type, is_struct_type, is_function_type, is_dyn_type, is_unit_type, is_prelude_io_struct } :: import("../../types/guards.yo");
+{ is_some_type, is_struct_type, is_function_type, is_dyn_type, is_unit_type, is_prelude_io_struct, is_box_future_type } :: import("../../types/guards.yo");
 { type_implements_future, extract_future_trait_from_type, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { lookup_macro_expansion, lookup_method_callee_value, some_resolution, scope_variables, scope_release_note_hard, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, AwaitPoint, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
@@ -1003,6 +1003,10 @@ compute_overlapping_slots :: (
   OverlappingStorageResult(slot_aliases : slot_aliases, slots : slots)
 });
 uses_generic_future_interface :: (fn(future_type : &TypeValue, context : &FunctionGenerationContext) -> bool)({
+  // `BoxFuture(T)` is the generic interface pointer (ALLOCATION_FREE_ASYNC §2).
+  if(is_box_future_type(future_type), {
+    return(true);
+  });
   if(!(is_some_type(future_type) && type_implements_future(future_type)), {
     return(false);
   });

@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { lookup_struct_ctor_fid, some_resolution } :: import("../../expr-info.yo");
-{ type_value_tag, t_usize, resolve_enum_shell, enum_phantom_positions } :: import("../../types/creators.yo");
+{ type_value_tag, t_usize, resolve_enum_shell, enum_phantom_positions, t_future_trait_simple } :: import("../../types/creators.yo");
 {
   is_some_type,
   is_function_type,
@@ -48,7 +48,8 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_float_type,
   is_comptime_string_type,
   is_str_reference_type,
-  is_unsized_str_type
+  is_unsized_str_type,
+  box_future_output
 } :: import("../../types/guards.yo");
 /// Runtime numeric (Int/Float of any width) — the lowering targets of
 /// comptime_int / comptime_float at a consuming boundary.
@@ -1109,6 +1110,14 @@ _synthesize_types_impl :: (
           },
           (is_future_trait_type(&exp_trait) && is_future_trait_type(given_ty)) => {
             res := _synthesize_future_traits(&exp_trait, &ee, given_ty, &ge, checked, opts, exn);
+            ee = Rc.clone(res.expected_env);
+            ge = Rc.clone(res.given_env);
+          },
+          // `BoxFuture(X)`, the erased future, is a `Future(X)`
+          // (plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+          (is_future_trait_type(&exp_trait) && box_future_output(given_ty).is_some()) => {
+            box_fut := t_future_trait_simple(&String.from("Future"), &match(box_future_output(given_ty), .Some(bo) => bo, .None => Rc.new(TypeValueNode.Unit)));
+            res := _synthesize_future_traits(&exp_trait, &ee, &box_fut, &ge, checked, opts, exn);
             ee = Rc.clone(res.expected_env);
             ge = Rc.clone(res.given_env);
           },

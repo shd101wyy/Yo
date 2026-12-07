@@ -273,7 +273,7 @@ main :: (fn(io : Io) -> unit)({
 // 丢弃一个从未启动的 Future 只丢弃它的捕获，不会创建状态机。
 ```
 
-`Future` 不能出现在 `Dyn` 中：`Dyn(Future(T, E))` 在任何位置都是 E0614。单个 future 的类型写作 `Impl(Future(T, E))`（参数、返回值或结构体字段）。要把多个不同的任务放进同一个集合，就保存它们的句柄：逐个 spawn，保存在 `ArrayList(JoinHandle(T))` 中，`join_all` 和 `race` 接受这个列表。
+`Future` 不能出现在 `Dyn` 中：`Dyn(Future(T, E))` 在任何位置都是 E0614。单个 future 的类型写作 `Impl(Future(T))`（参数或返回值）。要把多个不同的 future 放进同一个集合，就把它们装箱，保存为 `ArrayList(BoxFuture(T))`（见下文）；如果它们已经在运行，就保存它们的句柄：逐个 spawn，保存在 `ArrayList(JoinHandle(T))` 中，`join_all` 和 `race` 接受这个列表。
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -285,6 +285,63 @@ main :: (fn(io : Io) -> unit)({
   hs.push(io.spawn(one(io), io));
   hs.push(io.spawn(add(i32(41), io), io));
   rs := io.await(join_all(hs, io), io); // ArrayList(Option(i32))：.Some(1)、.Some(42)
+});
+export(main);
+```
+
+#### 一个位置一个 future，以及 `BoxFuture`
+
+`Impl(Future(T))` 是在编译期选定的一个具体 future，与每个 `Impl(Trait)` 一样：每个 `io.async`
+块都是一个独立的类型。一个会持有两个不同块的 future 的位置是错误，其修复方式是被擦除的 future：
+
+- `cond` 或 `match` 的两个分支、被重新赋值的局部变量，或同一函数的两个 `return`，让一个位置接收了
+  两个不同的 future（E0630）；
+- 类型为 `Impl(Future(T))` 的结构体字段（E0631）；
+- 返回 `Impl(Future(T))` 的 `Dyn(Fn(...))` 或 `Dyn` 方法，以及为参数、返回值、绑定、字段或类型实参
+  写出的函数指针类型 `fn(...) -> Impl(Future(T))`（E0632）。`Impl(Fn(...) -> Impl(Future(T)))`
+  参数是在每次调用处特化的一个闭包或函数，可以接受；
+- 按值 await 自身的 `io.async` future，无论直接还是经由其他 future（E0936）：它的帧会包含它自己的帧。
+
+`BoxFuture(T)` 可以持有任何输出为 `T` 的 future：它是指向一个按任务布局的块的单个拥有指针，这个块
+自带函数表，因此它不是 `Dyn`（对应 Rust 的 `Pin<Box<dyn Future<Output = T>>>`）。`BoxFuture.new(f)`
+分配这个块并把 `f` 的捕获移入，但不启动它；`alloc : .Some(a)` 把块放在分配器 `a` 中。
+`io.await(b)` 在它的块中启动它，`io.spawn(b)` 把这个块直接变成任务而不再分配，未启动就被丢弃的
+box 会丢弃 `f` 的捕获并释放块。递归调用需要装箱，`yo fix` 会为 E0936 写出这个修复：
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => {
+    io.await(yield_now(io));
+    n + i32(1)
+  })
+);
+fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(2)) => n,
+    true => (io.await(BoxFuture.new(fib(n - i32(1), io))) + io.await(BoxFuture.new(fib(n - i32(2), io))))
+  ))
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(jobs) := ArrayList(BoxFuture(i32)).new(); // 两个不同的体，尚未启动
+  jobs.push(BoxFuture.new(one(io)));
+  jobs.push(BoxFuture.new(later(i32(41), io)));
+  (mut(sum) : i32) = i32(0);
+  while(true, {
+    match(
+      jobs.pop(),
+      .Some(b) => {
+        sum = (sum + io.await(b));
+      },
+      .None => break
+    );
+  });
+  println(`${sum} ${io.await(fib(i32(10), io))}`); // 43 55
 });
 export(main);
 ```
@@ -704,7 +761,7 @@ count_down :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
     (io : Io) =>
       cond(
         (n == i32(0)) => i32(0),
-        true => (io.await(count_down(n - i32(1), io), io) + i32(1))
+        true => (io.await(BoxFuture.new(count_down(n - i32(1), io))) + i32(1))
       )
   )
 );
@@ -716,9 +773,9 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-每一层都是一个独立的 future，并且所有 future 都要存活到最内层那个完成为止，所以内存随深度
-线性增长。在 Linux x86-64 上实测：100,000 层的峰值是 35 MB，1,000,000 层是
-316 MB（每层约 310 字节；不会栈溢出，因为 future 分配在堆上）。
+递归调用被装箱（`BoxFuture.new`）：帧不能包含它自己的帧，所以未装箱的递归 await 是 E0936，
+`yo fix` 会写出这个装箱。每一层都是一个独立的块，并且所有块都要存活到最内层那个完成为止，所以
+内存随深度线性增长（不会栈溢出，因为块分配在堆上）。
 
 当深度取决于数据时（目录树、图），改用显式的工作列表（worklist）：总共只有一个 future，
 待处理的工作放在一个 `ArrayList` 里。
@@ -855,6 +912,50 @@ while(i < rest.len(), i = (i + usize(1)), {
 这些等待之下是一个运行时原语：
 一个由任务完成或中止来唤醒的 park future（通过任务的 `io` 创建的 park，加上
 `std/sys/externs` 的 `__yo_join_wait_add`）；`race`、`timeout` 和 `select` 会把多个任务加到同一个等待上。
+
+### 作用域子任务：`io.spawn_scoped`
+
+`io.spawn_scoped(f)` 把 `f` 作为调用者任务的子任务启动，并返回 `ScopedJoinHandle(T)`。子任务运行在
+启动它的帧中，所以 `f` 可以借用该帧的局部变量，而它的句柄绑定在这个帧上：
+
+- 它直接写在行为 `Io`、且不捕获 unwind 的 `io.async` 体中（其他地方报 E0939；在接收处理器包的体中
+  报 E0940）；
+- 持有句柄的值（句柄本身、`h.join(io)` 返回的 future、捕获了 `h` 的块）可以用 `:=` 绑定、借出、
+  join、await、被 `io.async` 体捕获或传给组合子的 future 槽位，但不能被返回、存储、装箱、赋给已有的
+  位置或按值传到其他地方（E0909）；
+- 在离开绑定它的块的每条路径上都要 join 它，即 `io.await(h.join(io))`；会把它丢弃的路径在那个出口
+  （块的末尾、`return`、`break`、`continue`、`try`）报 E0938。若不再需要这项工作，先调用
+  `h.abort()` 再 join：join 会等到子任务的 I/O 不再能写入它借用的内存；
+- 句柄存活期间，`f` 借用的位置保持冻结。
+
+被中止的父任务会在其中止遍历中丢弃句柄，这会中止子任务并等待它退出。必须比该帧活得更久的任务
+用 `io.spawn(f)` 启动，它的 `JoinHandle` 可以被返回和存储。
+
+```yo
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+import("std/async"); // `ScopedJoinHandle` 的 `join` 定义在这个模块里
+
+fill :: (fn(buf : &mut i32, io : Io) -> Impl(Future(unit)))(
+  io.async({ buf : &mut buf.* }(io : Io) => {
+    io.await(yield_now(io));
+    buf.* = i32(42);
+  })
+);
+outer :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    mut(x) := i32(0);
+    h := io.spawn_scoped(fill(&mut x, io)); // 子任务借用 `x`
+    _r := io.await(h.join(io)); // 在再次读取 `x` 之前 join
+    x
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  assert(io.await(outer(io)) == i32(42), "子任务通过它的借用写入了值");
+});
+export(main);
+```
 
 ### 借用的 Future 上的超时与 select
 
@@ -1172,8 +1273,8 @@ future 再次调用则复用其中一份。
 
 1. **值与单元**：`io.async(fn)` 像闭包一样按值返回闭包的捕获，不分配任何内存。对该 future 的第一次
    `io.await` 或 `io.spawn` 把捕获交给块的构造函数，构造函数（从按类型划分的池中）分配状态机并把捕获移入。
-   启动前就被丢弃的 future 只丢弃它的捕获，从不分配。擦除 future 类型的位置——类型为
-   `Impl(Future(T, E))` 的结构体字段、函数指针或 `Dyn(Fn(...))` 调用的结果——保存的是已启动的单元。单元放在堆上，因为：
+   启动前就被丢弃的 future 只丢弃它的捕获，从不分配。`BoxFuture(T)` 由 `BoxFuture.new` 在未启动时
+   分配，它的 await 或 spawn 在这个块中启动它。单元放在堆上，因为：
 
    - Future 跨 C 栈帧挂起和恢复——状态机必须比创建它的栈帧存活更久
    - 事件循环将续体排入队列，形式为 `(resume_fn, state_machine_ptr)` 对——需要稳定的地址
@@ -1202,7 +1303,7 @@ future 再次调用则复用其中一份。
    `Io`、跨 await 的局部变量）直接建在父状态机的 await 槽中——这是父状态机所有 await 共用的一个
    union——父状态机的 step 直接调用子 future 的 step。没有 await 的子 future 在父 step 的 C 局部变量中
    运行。中止父任务时，子帧的局部变量与父任务的一起被 drop。效果行不止 `Io` 的 future（指名了某个
-   handler 类型）、递归的 future、以及经由被擦除槽位 await 的 future 仍各自拥有单元。编译时设置
+   handler 类型）仍拥有自己的单元，装箱的 future（`BoxFuture`，每个递归都是）拥有自己的块。编译时设置
    `YO_ASYNC_EMBED=0` 可关闭这种内嵌。`yo compile --max-frame-size N` 在任一帧（单元的帧或内嵌的帧）
    大于 `N` 字节时让 C 编译失败，并指出该块的源码行。
 

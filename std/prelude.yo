@@ -14461,6 +14461,28 @@ ScopedJoinHandle :: (fn(comptime(T) : Type) -> comptime(Type))(
 impl(generic(T : Type), ScopedJoinHandle(T), !Send());
 impl(generic(T : Type), ScopedJoinHandle(T), !Sync());
 export(ScopedJoinHandle);
+/// BoxFuture — the erased future (plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+///
+/// One owning pointer to a block laid out like a task: the task header, then
+/// the future's frame. Every future whose output is `T` fits one
+/// `BoxFuture(T)`, whatever its body, so a list of different cold futures is
+/// `ArrayList(BoxFuture(T))`, and a recursive `io.async` call is boxed, so a
+/// frame never contains itself. `BoxFuture.new(f)` allocates the block and
+/// moves `f`'s captures in, without starting it; `alloc : .Some(a)` places
+/// the block in `a`. `io.await(b)` starts it in its block, `io.spawn(b)`
+/// makes that block the task with no second allocation, and a box dropped
+/// cold drops `f`'s captures and frees the block. A move-only value: one box
+/// has one owner.
+BoxFuture :: (fn(comptime(T) : Type) -> comptime(Type))(
+  struct(
+    /// The block (uses `*(T)` so the type parameter is visible).
+    __yo_box_future : *T
+  )
+);
+// A box names a block on its maker's event-loop thread, like a `JoinHandle`.
+impl(generic(T : Type), BoxFuture(T), !Send());
+impl(generic(T : Type), BoxFuture(T), !Sync());
+export(BoxFuture);
 /// The opaque C type behind `IoFuture`: an operation's future, laid out like
 /// an async state machine (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §3).
@@ -14638,15 +14660,22 @@ impl(
   /// `pragma(Pragma.AllowUnsafe)`; everything else takes `io` as an argument.
   native : __yo_io_native
 );
-// The erased future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-4):
+// The erased future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md §2):
 // `__yo_box_future_new(f)` allocates `f`'s task block, cold, and erases its
-// type: the result is one pointer, `Impl(Future(T))` for every future of
-// output `T`, so futures of different bodies fit one slot. An await of the
-// result starts the task in that block, and a spawn makes the block the task.
-// AFA-5 declares `BoxFuture(T)` over it.
+// type, so futures of different bodies fit one `BoxFuture(T)`.
 extern(
   "Yo",
-  __yo_box_future_new : (fn(generic(T : Type), f : Impl(Future(T))) -> Impl(Future(T)))
+  __yo_box_future_new : (fn(generic(T : Type), f : Impl(Future(T))) -> BoxFuture(T))
+);
+impl(
+  generic(T : Type),
+  BoxFuture(T),
+  /// Box the future `f`: allocate its block and move its captures in,
+  /// without starting it. `alloc : .Some(a)` places the block in `a`, which
+  /// takes it back when the box or its task is released; with `alloc`, `f`
+  /// is an `io.async` future (one that is already a block, a box or an
+  /// `IoFuture`, has nothing to place: E0937).
+  new : __yo_box_future_new
 );
 /// JoinHandle methods — defined after Io so `io : Io` resolves.
 extern(
