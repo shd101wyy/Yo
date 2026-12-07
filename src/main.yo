@@ -207,7 +207,7 @@ json :: import("std/encoding/json");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
-{ is_function_type, is_prelude_io_struct } :: import("./types/guards.yo");
+{ is_function_type, is_prelude_io_struct, is_prelude_allocator_struct } :: import("./types/guards.yo");
 { type_to_string } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
@@ -8526,20 +8526,22 @@ run_test :: (
   });
   .Ok(())
 });
-/// `yo effects <path> [--exclude P] [--json]` — which effect capabilities each
+/// `yo effects <path> [--exclude P] [--json]` — which capabilities each
 /// EXPORTED top-level fn of each module requires (audit §3.6, the
 /// ZEROLANG "adopt" item): an agent or a sandbox answers "may this program
-/// touch the network / throw" from the signatures, without reading bodies.
+/// touch the network / allocate / fail" from the signatures, without reading
+/// bodies.
 ///
-/// Yo passes effects as ordinary parameters, so the report is read off the
-/// function TYPE the evaluator already computed — no new analysis, and
+/// Yo passes capabilities as ordinary parameters, so the report is read off
+/// the function TYPE the evaluator already computed — no new analysis, and
 /// exactly as complete as the type checker's own guarantee that a callee
-/// cannot use a capability it was not handed. A parameter is an effect when
-/// its type is (transitively through struct fields):
-///   - a struct with a `ctl(...)` field — a handler record (`Exception`,
-///     `ResumableException(T)`): kind `ctl`;
+/// cannot use a capability it was not handed (docs/en-US/CAPABILITIES.md). A
+/// parameter is a capability when its type is (transitively through struct
+/// and enum fields):
 ///   - the prelude's `Io` (its fields are the async primitives): kind `io`;
-/// `Impl(Future(T, E))` results report `E` the same way under `future`.
+///   - the prelude's `Allocator`: kind `alloc`;
+/// a result that is a `Result`, or a future whose output is one, is kind
+/// `fallible`; `Impl(Future(T, E))` results report `E` under `future`.
 /// Human output is one line per fn; `--json` is one object per module.
 run_effects :: (
   fn(
@@ -8676,6 +8678,12 @@ run_effects :: (
             entries.push(`using ${ilabel} : ${type_to_string(&ity)} [${_join_strings(&kinds, ", ")}]`);
             json_entries.push(`{"param":"${_json_escape(ilabel.clone())}","type":"${_json_escape(type_to_string(&ity))}","via":"implicit","kinds":[${_json_string_list(&kinds)}]}`);
           });
+          // A `Result` result, or a future of one, can fail.
+          rty := t_slot_pointee(&result);
+          if(_result_is_fallible(&rty), {
+            entries.push(`-> ${type_to_string(&rty)} [fallible]`);
+            json_entries.push(`{"param":"result","type":"${_json_escape(type_to_string(&rty))}","via":"result","kinds":["fallible"]}`);
+          });
           // A returned future carries the effects its awaiter must supply.
           // `Impl(Future(T, E))` is a SomeT whose required traits hold the
           // FutureTraitT; a bare FutureTraitT result is read directly.
@@ -8723,53 +8731,96 @@ run_effects :: (
   });
   .Ok(())
 });
-/// The effect kinds a parameter of type `t` hands its callee: `ctl` (a struct
-/// with a `ctl(...)` field — a handler record), `io` (the prelude `Io`),
-/// `row` (an effects row). Struct fields are searched two levels deep so a
-/// bundle like `IoExn` reports both of its members' kinds. Empty = an
-/// ordinary value parameter.
+/// The capability kinds a parameter of type `t` hands its callee: `io` (the
+/// prelude `Io`), `alloc` (the prelude `Allocator`). Struct and enum fields
+/// are searched two levels deep, so a bundle of both reports both and an
+/// `Option(Allocator)` reports `alloc`. Empty = an ordinary value parameter.
 _effect_kinds_of_type :: (fn(t : &TypeValue, depth : usize) -> ArrayList(String))({
   kinds := ArrayList(String).new();
-  match(
-    t,
-    Rc(.Struct({ field_types })) => {
-      (has_ctl : bool) = false;
-      (fi : usize) = usize(0);
-      while(fi < field_types.len(), {
-        fty := match(field_types.get(fi), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
-        fi = (fi + usize(1));
-        match(
-          &fty,
-          Rc(.Func({ meta : fmeta })) => {
-            if(fmeta.*.*.is_control, {
-              has_ctl = true;
-            });
-          },
-          _ => {
-            if(depth < usize(2), {
-              inner := recur(&fty, depth + usize(1));
-              (ki : usize) = usize(0);
-              while(ki < inner.len(), {
-                match(inner.get_cloned(ki), .Some(k) => _push_unique(&mut kinds, k.clone()), .None => ());
-                ki = (ki + usize(1));
-              });
-            });
-          }
-        );
+  // Both are identified by their declaration (a user struct of the same
+  // name is not one); their own fields are a context and a table.
+  cond(
+    is_prelude_io_struct(t) => _push_unique(&mut kinds, String.from("io")),
+    is_prelude_allocator_struct(t) => _push_unique(&mut kinds, String.from("alloc")),
+    (depth >= usize(2)) => (),
+    true => {
+      fields := ArrayList(TypeValue).new();
+      match(
+        t,
+        Rc(.Struct({ field_types })) => {
+          (fi : usize) = usize(0);
+          while(fi < field_types.len(), {
+            match(field_types.get(fi), .Some(x) => fields.push(x), .None => ());
+            fi = (fi + usize(1));
+          });
+        },
+        Rc(.EnumT({ variant_fields })) => {
+          (vi : usize) = usize(0);
+          while(vi < variant_fields.len(), {
+            match(
+              variant_fields.get(vi),
+              .Some(vfs) => {
+                (fi : usize) = usize(0);
+                while(fi < vfs.len(), {
+                  match(vfs.get(fi), .Some(x) => fields.push(x), .None => ());
+                  fi = (fi + usize(1));
+                });
+              },
+              .None => ()
+            );
+            vi = (vi + usize(1));
+          });
+        },
+        _ => ()
+      );
+      (k : usize) = usize(0);
+      while(k < fields.len(), {
+        inner := recur(&fields(k), depth + usize(1));
+        (ki : usize) = usize(0);
+        while(ki < inner.len(), {
+          _push_unique(&mut kinds, &inner(ki));
+          ki = (ki + usize(1));
+        });
+        k = (k + usize(1));
       });
-      if(has_ctl, {
-        _push_unique(&mut kinds, String.from("ctl"));
-      });
-    },
-    _ => ()
+    }
   );
-  // The prelude `Io`, identified by its declaration (a user struct named
-  // `Io` is not one); its fields are a context and a table, no effects.
-  if(is_prelude_io_struct(t), {
-    _push_unique(&mut kinds, String.from("io"));
-  });
   kinds
 });
+/// Whether `t` is a `Result(T, E)`: an enum spelled `Result(...)` whose two
+/// variants are `Ok` and `Err`, the shape `try` accepts.
+_is_result_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.EnumT({ variant_names : vns })) => (
+      (vns.len() == usize(2))
+      && match(vns.get(usize(0)), .Some(a) => (a == "Ok"), .None => false)
+      && match(vns.get(usize(1)), .Some(b) => (b == "Err"), .None => false)
+      && type_to_string(t).starts_with("Result(")
+    ),
+    _ => false
+  )
+);
+/// Whether a function with result `t` can fail: `t` is a `Result`, or a
+/// future (a bare `FutureTraitT` or an `Impl(...)` bounded by one) whose
+/// output is.
+_result_is_fallible :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.FutureTraitT({ output })) => _is_result_type(&output),
+    Rc(.SomeT({ bounds : fb })) => {
+      required := fb.required();
+      (i : usize) = usize(0);
+      (found : bool) = false;
+      while(!found && (i < required.len()), {
+        found = match(required.get_cloned(i), .Some(rt) => match(&rt, Rc(.FutureTraitT({ output })) => _is_result_type(&output), _ => false), .None => false);
+        i = (i + usize(1));
+      });
+      found
+    },
+    _ => _is_result_type(t)
+  )
+);
 /// The effect labels/types of a `Future(T, E)` result: a bare `FutureTraitT`,
 /// or the one inside an `Impl(...)` SomeT's required traits.
 _collect_future_effects :: (
@@ -11501,13 +11552,13 @@ Examples:
       tr(
         `Usage: yo effects <file-or-dir> [options]
 
-Report which effect capabilities each EXPORTED top-level fn requires, read
-off the function types the type checker computed: a parameter whose type is
-a handler record (a struct with a ctl(...) field — Exception,
-ResumableException(T)) is kind 'ctl'; the prelude Io is kind 'io'; an
-effects-row implicit is kind 'row'. A struct bundling several of them
-reports every member's kind. A returned Impl(Future(T, E)) reports E under 'future'.
-A fn with no effect parameters is pure with respect to capabilities.
+Report which capabilities each EXPORTED top-level fn requires, read off the
+function types the type checker computed: a parameter whose type is the
+prelude Io is kind 'io', the prelude Allocator kind 'alloc'; a struct or
+enum holding them (an Option(Allocator)) reports each one's kind. A result
+that is a Result, or a future of one, is kind 'fallible'. A returned
+Impl(Future(T, E)) reports E under 'future'. A fn none of this applies to
+is pure with respect to capabilities: it cannot use what it was not handed.
 
 Options:
   --json                    One JSON object per module: {"file", "functions":
@@ -11521,11 +11572,11 @@ Examples:
   $ yo effects main.yo --json`,
         `用法：yo effects <file-or-dir> [options]
 
-报告每个导出的顶层函数需要哪些效果能力，直接读取类型检查器算出的函数类型：
-参数类型是处理器记录（带 ctl(...) 字段的结构体——Exception、
-ResumableException(T)）时为 'ctl'；prelude 的 Io 为 'io'；效果行隐式参数为
-'row'。把其中几种捆绑在一起的结构体会报告每个成员的种类。返回 Impl(Future(T, E)) 时把 E
-列在 'future' 下。没有效果参数的函数在能力意义上是纯函数。
+报告每个导出的顶层函数需要哪些能力，直接读取类型检查器算出的函数类型：参数
+类型是 prelude 的 Io 时为 'io'，是 prelude 的 Allocator 时为 'alloc'；持有它们
+的结构体或枚举（如 Option(Allocator)）会报告其中每一种。结果是 Result 或其
+future 时为 'fallible'。返回 Impl(Future(T, E)) 时把 E 列在 'future' 下。以上
+都不适用的函数在能力意义上是纯函数：它用不到没有交给它的东西。
 
 选项：
   --json                    每个模块一个 JSON 对象：{"file", "functions":
