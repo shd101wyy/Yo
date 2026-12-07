@@ -4,7 +4,7 @@
 
 `derive` 自己生成七个特征的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（`std/prelude`）以及 `Debug`（`std/fmt`）。这个列表是封闭的；其他任何特征请手写 `impl`。`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）目前仍由 `std` 通过 `derive_rule` 注册的规则派生（见下文），在之后的版本中会改为手写的实现。
 
-`derive` 按参数所指的是哪个特征来识别它，而不是按拼写：`MyClone :: Clone; derive(P, MyClone);` 派生的就是 `Clone`；而你自己的、恰好也叫 `Hash` 的特征不是 std 的 `Hash`（`derive` 会拒绝它，并提示手写 `impl`）。
+`derive` 按参数所指的是哪个特征来识别它，而不是按拼写：`MyClone :: Clone; derive(P, MyClone);` 派生的就是 `Clone`；而你自己的、恰好也叫 `Debug` 的特征不是 std 的 `Debug`（`derive` 会拒绝它，并提示手写 `impl`）。
 
 ## 基本用法
 

@@ -1060,7 +1060,7 @@ result :: add1(i32(2)); // 3
 
 - `derive` is a compiler builtin over seven traits: `Copy`, `Clone`, `Eq(T)`, `Hash`, `Ord(T)`, `Default`
   (prelude) and `Debug` (`std/fmt`: `{ Debug } :: import("std/fmt");` first, or E0401). It goes by what
-  the argument names (`MyClone :: Clone; derive(P, MyClone)` works; a user trait named `Hash` is
+  the argument names (`MyClone :: Clone; derive(P, MyClone)` works; a module's own trait named `Debug` is
   rejected). `Error(...)` (`std/error`), `ToJson`/`FromJson` still derive through std rules until RM-3;
   any other trait: write the `impl`. `Display` is never derived: write
   `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.

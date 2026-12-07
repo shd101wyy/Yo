@@ -4,7 +4,7 @@
 
 `derive` generates the impls of seven traits itself: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (`std/prelude`) and `Debug` (`std/fmt`). The list is closed; for any other trait, write the `impl`. `Error` (`std/error`) and `ToJson` / `FromJson` (`std/encoding/json`) are still derived by rules that `std` registers with `derive_rule` (below); they become written impls in a later release.
 
-`derive` identifies the trait by what its argument names, not by how it is spelled: `MyClone :: Clone; derive(P, MyClone);` derives `Clone`, and a trait of your own that happens to be named `Hash` is not std's `Hash` (`derive` rejects it and says to write the `impl`).
+`derive` identifies the trait by what its argument names, not by how it is spelled: `MyClone :: Clone; derive(P, MyClone);` derives `Clone`, and a trait of your own that happens to be named `Debug` is not std's `Debug` (`derive` rejects it and says to write the `impl`).
 
 ## Basic Usage
 
