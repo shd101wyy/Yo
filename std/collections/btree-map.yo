@@ -86,13 +86,13 @@ impl(
     });
     _FindResult(lo, false)
   }),
-  /// Copy of the value stored under `k`, or `.None` — O(log n) binary
-  /// search. `self(k)` (the `Index` impl) asserts the key is present
-  /// instead.
-  get : (fn(self : &Self, k : &K, where(K <: Ord(K))) -> Option(V))({
+  /// The value stored under `k` as a `&` place into the map, or `.None` —
+  /// O(log n) binary search; Rust's `get`. `self(k)` (the `Index` impl)
+  /// asserts the key is present instead.
+  get : (fn(self : &Self, k : &K, where(K <: Ord(K))) -> Option(&V))({
     r := self._find(k);
     cond(
-      r.found => .Some(self._entries(r.idx).1),
+      r.found => .Some(&self._entries(r.idx).1),
       true => .None
     )
   }),
@@ -175,49 +175,19 @@ impl(
   ///
   /// Rust's `first_key_value`: a MAP returns the key and the value, where a
   /// set's `min`/`max` return the element (plans/archive/STD_API_AUDIT.md §5).
-  /// The pair is copied out (`first_key_value_cloned` clones it).
-  first_key_value : (fn(self : &Self) -> Option(Tuple(K, V)))(
+  /// The pair lends the stored key and value.
+  first_key_value : (fn(self : &Self) -> Option(Tuple(&K, &V)))(
     cond(
       (self._entries.len() == usize(0)) => .None,
-      true => .Some(self._entries(usize(0)))
+      true => .Some((&self._entries(usize(0)).0, &self._entries(usize(0)).1))
     )
   ),
-  /// Return the entry with the largest key, or `.None`.
-  last_key_value : (fn(self : &Self) -> Option(Tuple(K, V)))(
+  /// The entry with the largest key, or `.None` — Rust's `last_key_value`.
+  last_key_value : (fn(self : &Self) -> Option(Tuple(&K, &V)))(
     cond(
       (self._entries.len() == usize(0)) => .None,
-      true => .Some(self._entries(self._entries.len() - usize(1)))
+      true => .Some((&self._entries(self._entries.len() - usize(1)).0, &self._entries(self._entries.len() - usize(1)).1))
     )
-  )
-);
-/// Decision 20's cloning accessors (plans/reference/VALUES_AND_OWNERSHIP.md): `get` for a
-/// value that is not copied implicitly. The stored value is cloned in place,
-/// never copied out first.
-impl(
-  generic(K : Type, V : Type),
-  where(V <: Clone),
-  BTreeMap(K, V),
-  /// A clone of the value stored under `k`, or `.None` — O(log n).
-  get_cloned : (fn(self : &Self, k : &K, where(K <: Ord(K))) -> Option(V))({
-    r := self._find(k);
-    cond(
-      r.found => .Some(self._entries(r.idx).1.clone()),
-      true => .None
-    )
-  })
-);
-impl(
-  generic(K : Type, V : Type),
-  where(K <: Clone, V <: Clone),
-  BTreeMap(K, V),
-  /// A clone of the entry with the smallest key, or `.None` —
-  /// `first_key_value` for a key or value that is not copied implicitly.
-  first_key_value_cloned : (fn(self : &Self) -> Option(Tuple(K, V)))(
-    self._entries.first_cloned()
-  ),
-  /// A clone of the entry with the largest key, or `.None`.
-  last_key_value_cloned : (fn(self : &Self) -> Option(Tuple(K, V)))(
-    self._entries.last_cloned()
   )
 );
 /// Value iterator over a BTreeMap — yields each `Tuple(K, V)` BY VALUE in

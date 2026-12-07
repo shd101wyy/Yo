@@ -421,21 +421,17 @@ impl(
       }
     )
   ),
-  /// Copy of the element at `index`, or `.None` when `index >= len()`.
+  /// The element at `index` as a `&` place into the list, or `.None` when
+  /// `index >= len()` — Rust's `get`.
   ///
-  /// The bounds-checked reader. `self(index)` (the `Index` impl) reads the
-  /// element in place and panics out of range instead; `get_cloned(i)`
-  /// clones an element that is not copied implicitly, and `with(i, body)`
-  /// writes one in place (plans/reference/VALUES_AND_OWNERSHIP.md decision 20).
-  get : (fn(self : &Self, index : usize) -> Option(T))(
+  /// The bounds-checked reader: `xs.get(i).copied()` copies a `Copy`
+  /// element out, `xs.get(i).cloned()` clones one. `self(index)` (the `Index`
+  /// impl) reads the element in place and panics out of range instead, and
+  /// `get_mut(i)` lends it writable.
+  get : (fn(self : &Self, index : usize) -> Option(&T))(
     cond(
       (index >= self._length) => .None,
-      true =>
-        match(
-          self._ptr,
-          .None => .None,
-          .Some(_ptr) => .Some((_ptr.add(index)).*)
-        )
+      true => .Some(&self(index))
     )
   ),
   /// Give the unused tail of the buffer back to the allocator so that
@@ -594,14 +590,16 @@ impl(
       .None => ()
     )
   ),
-  /// First element, or `.None` when empty.
-  first : (fn(self : &Self) -> Option(T))(
+  /// The first element as a `&` place, or `.None` when empty — Rust's
+  /// `first`.
+  first : (fn(self : &Self) -> Option(&T))(
     self.get(usize(0))
   ),
-  /// Last element, or `.None` when empty.
-  last : (fn(self : &Self) -> Option(T))(
+  /// The last element as a `&` place, or `.None` when empty — Rust's
+  /// `last`.
+  last : (fn(self : &Self) -> Option(&T))(
     cond(
-      (self._length == usize(0)) => Option(T).None,
+      (self._length == usize(0)) => .None,
       true => self.get(self._length - usize(1))
     )
   ),
@@ -2160,42 +2158,7 @@ impl(
     while(i < n, i = (i + usize(1)), {
       self.push(other(i).clone());
     });
-  }),
-  /// A clone of the element at `index`, or `.None` when `index >= len()` —
-  /// `get` for an element that is not copied implicitly (decision 20). The
-  /// element is cloned in place, never copied out first.
-  ///
-  /// ```yo
-  /// { ArrayList } :: import("std/collections/array-list");
-  /// { String } :: import("std/string");
-  /// (mut(names) : ArrayList(String)) = ArrayList(String).new();
-  /// names.push(`ada`);
-  /// assert(names.get_cloned(usize(0)) == .Some(`ada`), "a clone of the element");
-  /// ```
-  get_cloned : (fn(self : &Self, index : usize) -> Option(T))(
-    cond(
-      (index >= self._length) => .None,
-      // Clone straight off the buffer: `self(index)` routes through the
-      // `Index` impl, whose element read is a copy of a move-only `T`
-      // (B8) — this fn exists to BE that one copy.
-      true => match(
-        self._ptr,
-        .None => .None,
-        .Some(p) => .Some((p.add(index)).*.clone())
-      )
-    )
-  ),
-  /// A clone of the first element, or `.None` when empty.
-  first_cloned : (fn(self : &Self) -> Option(T))(
-    self.get_cloned(usize(0))
-  ),
-  /// A clone of the last element, or `.None` when empty.
-  last_cloned : (fn(self : &Self) -> Option(T))(
-    cond(
-      (self._length == usize(0)) => Option(T).None,
-      true => self.get_cloned(self._length - usize(1))
-    )
-  )
+  })
 );
 /// Rust's `[Vec<T>]::concat`: the lists end to end, as one list of clones.
 impl(
