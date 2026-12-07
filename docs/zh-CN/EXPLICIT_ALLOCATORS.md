@@ -161,7 +161,7 @@ export(main);
 它不是通用的提速手段：全局分配器（mimalloc）的快速路径已经很快，在期待提速之前先
 测量。
 
-std 提供 `FixedBufferAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
+std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`FailingAllocator`、`LoggingAllocator`、`CAllocator` 和 `PageAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
 
 ## std 的分配器：`std/heap`
 
@@ -211,10 +211,187 @@ export(main);
   panic（`allocation through a FixedBufferAllocator that was dropped: this Allocator value outlived the
   allocator it came from`），即使之后的分配器复用了同一个槽位；路由到它的 `realloc` 或 `free` 同样会 panic。
 - **bump 分配。** 每个块占用接下来满足对齐的字节。释放最近的块会归还它的字节；释放其他块在 `reset`
-  之前不会归还任何字节。最近的块原地增长；其他块增长时会移动。缓冲区满时分配器返回 `.None`：被放置的
+  之前不会归还任何字节。块前面的对齐填充直到 `reset` 前一直占用，所以一个块是最近的块，当且仅当
+  它结束在 `used_bytes()` 处。最近的块原地增长；其他块增长时会移动。缓冲区满时分配器返回 `.None`：被放置的
   `Box.new` 随即以内存不足 panic，容器的 `try_` 操作报告 `AllocError.OutOfMemory`。
 - **线程安全。** 每个操作都会获取分配器的锁，所以块可以在其他线程上释放，多个线程也可以通过同一个
   `Allocator` 的副本分配。
+
+### `StackFallbackAllocator`（`std/heap/stack-fallback`）
+
+在你借给它的缓冲区上分配的 bump 分配器，缓冲区放不下的请求交给一个后备分配器：
+一个作用域里的小块分配来自缓冲区，其余来自后备分配器。
+
+```yo
+{ StackFallbackAllocator } :: import("std/heap/stack-fallback");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(buf) := Array(u8, 1024).fill(u8(0)); // `buf` 一直借给 `sfa`，直到 `sfa` 被 drop
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  {
+    mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
+    xs.push(i32(1));
+    big := Box.new(Array(u8, 4096).fill(u8(0)), alloc : .Some(sfa.allocator())); // 比缓冲区还大
+    println(`${sfa.live_blocks()} blocks, ${sfa.used_bytes()} bytes of the buffer`); // 2 个块，缓冲区用了 32 字节
+  };
+  println(`${sfa.live_blocks()} blocks after the scope`); // 0
+});
+export(main);
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `StackFallbackAllocator.new(buf : &mut [u8], fallback : Allocator) -> Self` | 在 `buf` 上的分配器，`buf` 放不下的请求取自 `fallback`。 |
+| `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
+| `capacity`、`used_bytes`、`live_blocks`（`self : &Self`） | 缓冲区长度；缓冲区中已使用的字节；已放置且尚未释放的块数，无论来自缓冲区还是后备分配器。 |
+| `reset(self : &mut Self)` | 回到空缓冲区。之前构造的 `Allocator` 值仍然有效。 |
+
+- **缓冲区在分配器的整个生命周期内被借出**，规则与 `FixedBufferAllocator` 相同
+  （E0911、E0912、E0909）。
+- **每个块都属于这个分配器**，无论由两者中的哪一个提供：它在这里释放，也在这里计数。
+  从拥有分配器的函数中返回一个容器，结局与 `FixedBufferAllocator` 相同，即使容器的块
+  来自后备分配器：
+
+  ```text
+  StackFallbackAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
+  ```
+
+- **在缓冲区内是 bump 分配**，与 `FixedBufferAllocator` 相同：最近的缓冲区块归还它的
+  字节，并原地增长或缩小；其他缓冲区块增长时会移动，移到缓冲区或后备分配器。后备
+  分配器提供的块由后备分配器调整大小。
+- **过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator` 相同
+  （`allocation through a StackFallbackAllocator that was dropped: ...`）。
+- **线程安全。** 后备分配器在分配器的锁内被调用。
+
+### `FailingAllocator`（`std/heap/failing`）
+
+包在另一个分配器外层的分配器，从指定的那一次调用起拒绝请求，用于测试内存不足的
+路径：
+
+```yo
+{ FailingAllocator } :: import("std/heap/failing");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  failing := FailingAllocator.new(Allocator.global(), usize(1)); // 每种调用的第 1 次失败
+  mut(xs) := ArrayList(i32).new(alloc : .Some(failing.allocator()));
+  mut(i) := i32(0);
+  while(i < i32(5), {
+    match(
+      xs.try_push(i),
+      .Ok(_) => println("pushed"),
+      .Err(_) => println("out of memory")
+    );
+    i = (i + i32(1));
+  }); // pushed 四次；第五次需要第二个缓冲区，即第 1 次重新分配
+});
+export(main);
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `FailingAllocator.new(child : Allocator, fail_index : usize) -> Self` | 在 `child` 上的分配器，序号为 `fail_index` 的那次调用被拒绝。 |
+| `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
+| `has_induced_failure(self : &Self) -> bool` | 是否已有调用被拒绝。 |
+| `live_blocks(self : &Self) -> usize` | 通过这个分配器放置且尚未释放的块数。 |
+
+- **一个失败序号，两个计数器。** `alloc` 和 `realloc` 分别从 0 开始计数。序号等于
+  `fail_index` 的那次调用被拒绝，该类之后的所有调用也一样：分配器返回 `.None`，容器的
+  `try_` 操作把它报告为 `AllocError.OutOfMemory`，被放置的 `Box.new` 则 panic。`free`
+  永远不会被拒绝。
+- **块先于分配器释放**，**过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator`
+  相同。
+- **线程安全。**
+
+### `LoggingAllocator`（`std/heap/logging`）
+
+包在另一个分配器外层的分配器，每次调用向日志写一行：
+
+```yo
+{ LoggingAllocator } :: import("std/heap/logging");
+log :: import("std/log");
+
+main :: (fn() -> unit)({
+  log.set_level(log.Level.Debug); // 默认的过滤级别 Info 会丢掉 Debug 行
+  logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
+  {
+    b := Box.new(i32(7), alloc : .Some(logging.allocator()));
+    consume(b.*);
+  };
+});
+export(main);
+// 写到 stderr：
+// [DEBUG] [heap] alloc 20 bytes, alignment 16
+// [DEBUG] [heap] free 20 bytes, alignment 16
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `LoggingAllocator.new(child : Allocator, level : log.Level) -> Self` | 在 `child` 上的分配器，它的调用以 `level` 级别写入日志。 |
+| `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
+
+- **日志行经由 `std/log`**，target 为 `heap`：日志的级别过滤、输出和 sink 都起作用。
+  `new` 的 `level` 是这个分配器每一行写入的级别。
+- **一行写明调用和原始块**：`alloc`、`realloc` 或 `free`，以及向子分配器请求的大小和
+  对齐，含所有者前缀。被拒绝的调用那一行以 `: refused` 结尾。
+- **块先于分配器释放**，**过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator`
+  相同。
+- **线程安全。** 日志行在分配器的锁释放之后写入。日志 sink 可以释放在这个分配器里
+  放置的块，但不能释放在另一个 `LoggingAllocator` 之下的 `LoggingAllocator` 里放置的
+  块：下层的那个在上层持有锁时写它的日志行，并等待 sink。
+
+### `CAllocator`（`std/heap/system`）
+
+C 库自己的堆（`malloc`、`realloc`、`free`），作为一个 `Allocator` 值：
+
+```yo
+{ CAllocator } :: import("std/heap/system");
+
+main :: (fn() -> unit)({
+  a := CAllocator.allocator();
+  b := Box.new(i32(7), alloc : .Some(a)); // C 库堆上的一个单元
+  consume(b.*);
+});
+export(main);
+```
+
+- **无论 `--allocator` 是什么，都是 libc。** 在 `--allocator fixed` 下全局分配器是一块
+  大小在构建时固定的区域，`CAllocator` 把块放置在区域之外。在 `--allocator mimalloc`
+  下它把块放进 libc 的堆，而不是 mimalloc 的堆。
+- **块带所有者前缀**，与所有 `Allocator` 块一样：交出的指针不是 libc 分配的那个。C 库
+  自己会 `free` 的缓冲区，或它 `malloc` 出来的缓冲区，直接用 `std/libc` 的 `malloc` 和
+  `free` 交换。
+- **没有状态。** 没有什么能比它活得更久，也不统计块。
+- **线程安全。**
+
+### `PageAllocator`（`std/heap/page`）
+
+来自操作系统的整页虚拟内存，每次分配和释放各一次系统调用：
+
+```yo
+{ PageAllocator } :: import("std/heap/page");
+
+main :: (fn() -> unit)({
+  a := PageAllocator.allocator();
+  b := Box.new(i32(7), alloc : .Some(a)); // 独占一页
+  consume(b.*);
+});
+export(main);
+```
+
+- **一个块是若干整页。** 一次分配映射所有者前缀加上向上取整到页大小（`std/sys/pages` 的
+  `page_size()`）的大小；一次释放解除映射。期间什么都不复用，所以它是 `std/heap` 里
+  最慢的分配器，也是立即把内存还给系统的那个。一个被放置的 `Box.new` 占一页。
+- **按请求页对齐。** 请求 `align = page_size()` 的块是页对齐的；高于页大小的对齐用
+  更多的页来满足。
+- **调整大小**：仍在块的页内则原地进行；增长在 Linux 上靠 `mremap` 移动，在其他平台
+  上靠复制；缩小会释放上方的页。
+- **没有状态**，且**线程安全**：没有两个块共用一页。
+- **wasm 上没有。** 在 wasm 上导入这个模块是编译错误：两个 wasm 目标都有一个 C 库
+  堆，在它旁边再放一个是不安全的。
 
 ## 线程与异步任务
 
@@ -424,7 +601,7 @@ yo compile main.yo --allocator fixed --debug-heap -o app && ./app
 
 ## 限制
 
-- **std 中没有 arena 分配器。** `std/heap` 只有 `FixedBufferAllocator`（[std 的分配器](#std-的分配器stdheap)）。
+- **std 中没有 arena 分配器。** [std 的分配器](#std-的分配器stdheap) 是那里列出的 bump、包装和系统分配器，再加上 `MemoryPool(T)`（[单一类型的对象池](#单一类型的对象池memorypool)）。
 - **超对齐的类型。** `Allocator.alloc`、容器和 `Box.new` 会按载荷的对齐申请，所以分配器
   可以满足任意 2 的幂的对齐，对齐超过 16 的类型的全局 `Box` 由对齐分配族提供。全局的
   `Rc`/`Arc` 单元只按 16 对齐，所以这种类型的 `Rc` 或 `Arc` 必须被放置。目前没有 Yo

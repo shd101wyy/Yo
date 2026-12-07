@@ -1,0 +1,174 @@
+// StackFallbackAllocator rows that read raw blocks and count what reached the
+// fallback allocator, which needs the pragma. The safe rows are in
+// `stack-fallback.test.yo`.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("../assert");
+{ AllocOps, GlobalAllocator } :: import("../allocator");
+{ AtomicUsize, MemoryOrder } :: import("../sync/atomic");
+{ FailingAllocator } :: import("./failing");
+{ StackFallbackAllocator } :: import("./stack-fallback");
+registry :: import("./registry");
+// A counting fallback allocator over a static state: how many blocks it
+// holds, how many calls of each kind it has seen. It refuses every resize.
+_Counts :: struct(
+  live : AtomicUsize,
+  allocs : AtomicUsize,
+  reallocs : AtomicUsize,
+  frees : AtomicUsize
+);
+impl(
+  _Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.live.fetch_add(usize(1), MemoryOrder.AcqRel));
+      unsafe(state.*.allocs.fetch_add(usize(1), MemoryOrder.AcqRel));
+      GlobalAllocator.aligned_alloc(align, size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.reallocs.fetch_add(usize(1), MemoryOrder.AcqRel));
+      .None
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.live.fetch_sub(usize(1), MemoryOrder.AcqRel));
+      unsafe(state.*.frees.fetch_add(usize(1), MemoryOrder.AcqRel));
+      GlobalAllocator.aligned_free(ptr);
+    })
+  )
+);
+_COUNTS := _Counts(
+  live : AtomicUsize.new(usize(0)),
+  allocs : AtomicUsize.new(usize(0)),
+  reallocs : AtomicUsize.new(usize(0)),
+  frees : AtomicUsize.new(usize(0))
+);
+_fallback :: (fn() -> Allocator)(Allocator.from(&_COUNTS));
+_fallback_live :: (fn() -> usize)(_COUNTS.live.load(MemoryOrder.Acquire));
+_fallback_allocs :: (fn() -> usize)(_COUNTS.allocs.load(MemoryOrder.Acquire));
+_fallback_reallocs :: (fn() -> usize)(_COUNTS.reallocs.load(MemoryOrder.Acquire));
+_fallback_frees :: (fn() -> usize)(_COUNTS.frees.load(MemoryOrder.Acquire));
+// A buffer that starts one byte past its holder, so it is not 64-aligned.
+_Odd :: struct(pad : u8, data : Array(u8, 1024));
+test("a block the buffer cannot serve comes from the fallback allocator, and is released to it", {
+  mut(buf) := Array(u8, 128).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  a := sfa.allocator();
+  p := a.alloc(usize(32), usize(16)).unwrap();
+  in_buffer := sfa.used_bytes();
+  q := a.alloc(usize(200), usize(16)).unwrap();
+  assert(sfa.used_bytes() == in_buffer, "the large block took none of the buffer");
+  assert(_fallback_allocs() == usize(1), "it came from the fallback allocator");
+  assert(sfa.live_blocks() == usize(2), "both blocks count here");
+  Allocator.free(.Some(q), usize(200), usize(16));
+  assert((_fallback_frees() == usize(1)) && (_fallback_live() == usize(0)), "and went back to the fallback allocator");
+  Allocator.free(.Some(p), usize(32), usize(16));
+  assert(_fallback_frees() == usize(1), "the buffer block is released here, not there");
+  assert(sfa.live_blocks() == usize(0), "none left");
+});
+test("the most recent buffer block gives its bytes back; a fallback block takes none", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  a := sfa.allocator();
+  p := a.alloc(usize(32), usize(16)).unwrap();
+  after_p := sfa.used_bytes();
+  q := a.alloc(usize(32), usize(16)).unwrap();
+  assert(sfa.used_bytes() > after_p, "the second block follows the first in the buffer");
+  Allocator.free(.Some(q), usize(32), usize(16));
+  assert(sfa.used_bytes() == after_p, "the most recent block's bytes come back");
+  big := a.alloc(usize(1000), usize(16)).unwrap();
+  assert((_fallback_allocs() == usize(1)) && (sfa.used_bytes() == after_p), "a fallback block takes none of the buffer");
+  Allocator.free(.Some(big), usize(1000), usize(16));
+  assert(sfa.used_bytes() == after_p, "and its release moves nothing in the buffer");
+  Allocator.free(.Some(p), usize(32), usize(16));
+  assert(sfa.used_bytes() < usize(16), "the last buffer block's bytes come back; only the start's alignment padding stays");
+});
+test("alignment padding in front of a released buffer block stays taken, and keeps the block below it from coming back", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  mut(sfa) := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  a := sfa.allocator();
+  // 20 bytes: the next 16-aligned block starts 12 bytes above its end.
+  p := a.alloc(usize(20), usize(16)).unwrap();
+  after_p := sfa.used_bytes();
+  q := a.alloc(usize(32), usize(16)).unwrap();
+  Allocator.free(.Some(q), usize(32), usize(16));
+  assert(sfa.used_bytes() == (after_p + usize(12)), "the block's bytes come back; the 12 bytes of padding in front of it stay");
+  Allocator.free(.Some(p), usize(20), usize(16));
+  assert((sfa.used_bytes() == (after_p + usize(12))) && (sfa.live_blocks() == usize(0)), "no block is live, but the one below did not end at the bump offset");
+  assert(_fallback_live() == usize(0), "nothing reached the fallback allocator");
+  sfa.reset();
+  assert(sfa.used_bytes() == usize(0), "the reset rewinds past the padding");
+});
+test("realloc resizes a buffer block in place, moves one that grows, and passes a fallback block on", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  a := sfa.allocator();
+  p := a.alloc(usize(16), usize(16)).unwrap();
+  unsafe((*u8)(p).* = u8(11));
+  grown := Allocator.realloc(p, usize(16), usize(64), usize(16)).unwrap();
+  assert(grown == p, "the most recent buffer block grows in place");
+  q := a.alloc(usize(16), usize(16)).unwrap();
+  shrunk := Allocator.realloc(grown, usize(64), usize(32), usize(16)).unwrap();
+  assert(shrunk == grown, "another buffer block that shrinks keeps its place");
+  after_q := sfa.used_bytes();
+  bigger := Allocator.realloc(shrunk, usize(32), usize(48), usize(16)).unwrap();
+  assert(bigger != shrunk, "another buffer block that grows moves");
+  assert(_fallback_allocs() == usize(0), "inside the buffer while that has room");
+  assert(sfa.used_bytes() > after_q, "its new block is carved behind the last one");
+  assert(unsafe((*u8)(bigger).*) == u8(11), "the move copies the bytes");
+  huge := Allocator.realloc(bigger, usize(48), usize(200), usize(16)).unwrap();
+  assert(huge != bigger, "a block that outgrows the buffer moves");
+  assert(_fallback_allocs() == usize(1), "to the fallback allocator");
+  assert(unsafe((*u8)(huge).*) == u8(11), "with its bytes");
+  assert(sfa.live_blocks() == usize(2), "a move replaces one block with one");
+  // A fallback allocator's block is resized by the fallback allocator: this
+  // one refuses, and the block is untouched.
+  assert(Allocator.realloc(huge, usize(200), usize(64), usize(16)).is_none(), "the fallback allocator refused the resize");
+  assert(_fallback_reallocs() == usize(1), "it was asked");
+  assert(unsafe((*u8)(huge).*) == u8(11), "the refused block is untouched");
+  Allocator.free(.Some(q), usize(16), usize(16));
+  Allocator.free(.Some(huge), usize(200), usize(16));
+  assert((sfa.live_blocks() == usize(0)) && (_fallback_live() == usize(0)), "both released");
+});
+test("when the buffer and the fallback allocator both refuse, the allocator returns .None", {
+  mut(buf) := Array(u8, 64).fill(u8(0));
+  failing := FailingAllocator.new(Allocator.global(), usize(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, failing.allocator());
+  a := sfa.allocator();
+  assert(a.alloc(usize(200), usize(16)).is_none(), "too large for the buffer, and the fallback allocator refuses");
+  assert(failing.has_induced_failure(), "the fallback allocator was asked");
+  assert(sfa.live_blocks() == usize(0), "a refused request counts nothing");
+  assert(a.alloc(usize(49), usize(16)).is_none(), "49 bytes and their prefix do not fit 64, and the fallback allocator refuses");
+  // What fits is served, though the fallback allocator refuses.
+  p := a.alloc(usize(8), usize(8)).unwrap();
+  assert(sfa.live_blocks() == usize(1), "a block the buffer can serve");
+  Allocator.free(.Some(p), usize(8), usize(8));
+  assert(sfa.live_blocks() == usize(0), "released");
+});
+test("an alignment of 64 holds in the buffer over a misaligned buffer start", {
+  mut(odd) := _Odd(pad : u8(0), data : Array(u8, 1024).fill(u8(0)));
+  sfa := StackFallbackAllocator.new(&mut odd.data.*, Allocator.global());
+  a := sfa.allocator();
+  // A raw vtable block of alignment 1 starts at the buffer's first byte.
+  first_byte := a.vtable.*.alloc(a.ctx, usize(1), usize(1)).unwrap();
+  a.vtable.*.free(a.ctx, .Some(first_byte), usize(1), usize(1));
+  assert((registry.address_of(first_byte) % usize(64)) != usize(0), "the buffer does start misaligned");
+  p := a.alloc(usize(8), usize(64)).unwrap();
+  assert((registry.address_of(p) % usize(64)) == usize(0), "the block is 64-aligned");
+  assert(sfa.used_bytes() > usize(0), "and it is in the buffer");
+  Allocator.free(.Some(p), usize(8), usize(64));
+});
+test("a dropped allocator's Allocator is not the next one's, though the slot is reused", {
+  mut(prev) := Allocator.global();
+  mut(old_ticket) := usize(0);
+  {
+    mut(buf) := Array(u8, 64).fill(u8(0));
+    sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+    prev = sfa.allocator();
+    old_ticket = sfa.ticket;
+  };
+  mut(buf) := Array(u8, 64).fill(u8(0));
+  next := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  index_mask := ((usize(1) << ((size_of(usize) * usize(8)) / usize(2))) - usize(1));
+  assert((next.ticket & index_mask) == (old_ticket & index_mask), "the vacant slot is reused");
+  assert(next.ticket != old_ticket, "at the next generation");
+  assert(!next.allocator().same(prev), "the old Allocator value is not the new allocator's");
+});

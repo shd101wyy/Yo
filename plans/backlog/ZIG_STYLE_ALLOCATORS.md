@@ -8,8 +8,13 @@
 counting allocator in `tests/` and both manuals moved to them, and T6's grep
 gate (`scripts/check-allocator-tables.sh`). **A1's second piece built
 2026-12-05:** `std/heap/registry.yo` and `FixedBufferAllocator` (§3.2), its
-ticket passed through `Allocator.from_raw` (§8.6). The other `std/heap`
-allocators and the rest of the plan are not started.
+ticket passed through `Allocator.from_raw` (§8.6). **A1's pieces 3–5 built
+2026-12-06 (branch `heap/a1-catalog`):** `StackFallbackAllocator`,
+`FailingAllocator` and `LoggingAllocator` (§3.2, §3.6, §3.7), `CAllocator`
+(§3.4), and `std/sys/pages` with `PageAllocator` (§3.1), each with its *as
+built* note, and the catalog section of both manuals in both languages. Still
+open in A1: row 13's cli-case, which goes with E-5 (v0.2.86). The other
+`std/heap` allocators and the rest of the plan are not started.
 
 **Status: BACKLOG — drafted 2026-10-21 at the maintainer's request** ("I
 was expecting we have real arena … I expect Yo to have all the kinds of
@@ -288,6 +293,20 @@ safe `Allocator.from` over a module-level state with a `Sync` impl (§8.6). Impo
 `std/heap/page` on wasm is a compile error that says why: both wasm targets
 have a libc whose heap owns `sbrk`, and a second grower under it is unsound.
 
+*As built (2026-12-06, branch `heap/a1-catalog`):* `std/sys/pages.yo` has
+`page_size()` (asked from `sysconf`; the constant 4096 on Windows, the 64 KiB
+wasm page), `round_up`, `map`, `map_aligned`, `unmap`, `unmap_tail` and `remap`
+(Linux's `mremap`, `.None` elsewhere). The bindings are libc headers:
+`std/libc/mman.yo` (`<sys/mman.h>`), `sysconf` in `std/libc/unistd.yo` and the
+`VirtualAlloc` family in `std/libc/windows.yo`, imported inside the folded
+`cond` arm that calls them, so no header reaches another platform's C, and the
+flag names reach the C, which gives them their values. No runtime change was
+needed. `PageAllocator` is as written above. The Windows and POSIX back ends
+were evaluated and emitted for `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`
+and `x86_64-unknown-freebsd`, and ran on Linux only: the other OS legs are
+CI's. `tests/cli-cases/heap-page-allocator-is-a-compile-error-on-wasm` is the
+import error.
+
 ### 3.2 `FixedBufferAllocator` and `StackFallbackAllocator`
 
 **Decided by VERDICTS-79 Q1/Q3 (adopted 2026-11-24).** Every stateful
@@ -343,6 +362,20 @@ Zig's `stackFallback(N, fallback)`. It takes a borrowed buffer too,
 `N`: an inline `Array(u8, N)` in a movable value would relocate the bytes
 under live blocks, and nothing could observe it.
 
+*As built (2026-12-06):* `std/heap/stack-fallback.yo`; the record is
+`{base, len, top, fallback}`, the fallback `Allocator` a field of it. Every
+block belongs to the allocator, whichever of the two served it: a release
+arrives through the owner prefix and is passed to the fallback allocator's own
+vtable for a block it served. In the buffer the rule is Zig's, and one rule for
+both bump allocators: a block is the most recent one exactly when it ends at
+the bump offset (`used_bytes()`), so freeing it gives its bytes back and it
+resizes in place; the alignment padding in front of a block stays taken until
+`reset`. Any other buffer block that grows moves, to the buffer or to the
+fallback allocator. Building it showed that `FixedBufferAllocator` decided by a
+`last` offset instead, and gave nothing back for a block that had become the
+most recent one
+(`issues/fixed/2026-12-06-fixed-buffer-allocator-does-not-give-back-a-block-that-became-the-most-recent-one.md`).
+
 ### 3.3 `ArenaAllocator`
 
 Zig's: a linked list of chunks from a backing allocator, growing
@@ -367,6 +400,19 @@ reach libc there, and the owner prefix is what keeps a `CAllocator` block
 from ever entering the region's `free`. A `RawCAllocator` (Zig's
 `raw_c_allocator`, no alignment handling) is not needed: version 2 carries
 the alignment.
+
+*As built (2026-12-06):* `std/heap/system.yo`, a stateless kind: `CAllocator`
+implements `AllocOps` and `Sync()`, and `allocator()` is
+`Allocator.from(&_STATE)`; this settles T7. An alignment of 16 or less takes
+`malloc`/`realloc`/`free`; a larger one takes the aligned family
+(`aligned_alloc` with the size rounded up, `_aligned_malloc` on Windows),
+which `realloc` never sees. *A correction to the first use above:* a
+`CAllocator` block carries the owner prefix, so its pointer is not one a C
+library can `free`. A buffer a C library will free itself, or one it
+`malloc`ed and Yo must free, is exchanged with `std/libc`'s `malloc` and
+`free`, which pass libc's own pointer. `CAllocator` serves the second use, a
+block outside the fixed region (the cli-case
+`heap-c-allocator-places-outside-the-fixed-region`).
 
 ### 3.5 `DebugAllocator`, `--allocator debug` and `yo test --allocator debug`
 
@@ -398,11 +444,26 @@ out-of-memory paths — the `AllocError` the interface already defines. It
 is also the harness that makes the "an allocation through a released
 arena panics" tests deterministic.
 
+*As built (2026-12-06):* `std/heap/failing.yo`, a registry kind.
+`new(child : Allocator, fail_index : usize)`: the call whose number is
+`fail_index` is refused, and so is every later call of that kind; `alloc` and
+`realloc` are counted separately, each from 0; `free` is never refused. A
+refused call returns `.None`, which a container's `try_` operation reports as
+`AllocError.OutOfMemory`. `has_induced_failure()` says whether a call was
+refused.
+
 ### 3.7 `LoggingAllocator`
 
 A wrapper that writes one line per `alloc`/`realloc`/`free` to a `Writer`
 (`std/io`), with the success/failure branch at a configurable level. The
 `--debug-heap` exit report is the batch form; this is the streaming one.
+
+*As built (2026-12-06):* `std/heap/logging.yo`, a registry kind. The lines go
+through `std/log`, not `std/io`'s `Writer`, which is async: target `heap`, one
+line per call at the level `new(child, level)` takes, subject to the log's
+filter (Zig's `std.log` route). A line names the call and the raw block's sizes
+and alignment; a refused call's line says so. The line is written after the
+slot's lock is released, so a sink may free a block placed in the allocator.
 
 ### 3.8 `ThreadSafeAllocator`
 
@@ -539,7 +600,7 @@ The first exists from phase A3; the second from A4.
 | --- | --- | --- | --- |
 | C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7) | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
-| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case; (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), the only PR that touches codegen's runtime. A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal |
+| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each) (**built 2026-12-06**); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case (**built 2026-12-06**); (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), meant to be the only PR that touches codegen's runtime (**built 2026-12-06** through libc headers: no runtime change). A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal. *Run 2026-12-06 on `heap/a1-catalog`, Linux x86_64 with the stage 1; the other OS legs are CI's. Open: row 13's cli-case, with E-5* |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
 | A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
@@ -1240,7 +1301,12 @@ prepare for it.
 
 - **A1 (v0.2.85)** starts with the trait and the two doors, and adds no
   hand-written `AllocatorVTable` literal to `std/heap`. It decides T7 with
-  its first single-threaded allocator.
+  its first single-threaded allocator. *Done 2026-12-06:* T7 is decided by
+  `CAllocator` and `PageAllocator`, stateless kinds through the safe door with
+  a `Sync` impl. v0.2.85 ships `std/heap`'s `FixedBufferAllocator`,
+  `StackFallbackAllocator`, `FailingAllocator`, `LoggingAllocator`,
+  `CAllocator`, `PageAllocator` and `MemoryPool(T)`, every one through the
+  doors.
 - **A6** (`MemoryPool(T)`) is not an `Allocator` value in §3.10. If it gains
   an `.allocator()`, it uses the doors.
 - **C0** (v0.2.87) keeps `GlobalAlloc`'s `state : *Self` receiver, which T2

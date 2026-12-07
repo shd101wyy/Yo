@@ -1,0 +1,25 @@
+// LoggingAllocator writes one line per call to the log: `alloc`, `realloc`
+// and `free`, with the raw sizes and the alignment the child allocator is
+// asked for. A line below the log's filter is not written.
+{ LoggingAllocator } :: import("std/heap/logging");
+{ ArrayList } :: import("std/collections/array-list");
+log :: import("std/log");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  log.set_output(log.LogOutput.Stdout);
+  log.set_level(log.Level.Trace);
+  logging := LoggingAllocator.new(Allocator.global(), log.Level.Info);
+  {
+    mut(xs) := ArrayList(i32).new(alloc : .Some(logging.allocator()));
+    _ := xs.try_push(i32(1));
+    println(`live: ${xs.len()} element(s) placed`);
+  };
+  quiet := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
+  log.set_level(log.Level.Info);
+  {
+    b := Box.new(i32(7), alloc : .Some(quiet.allocator()));
+    println(`live: ${b.*} placed through the quiet allocator`);
+  };
+  println("done");
+});
+export(main);

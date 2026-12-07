@@ -173,7 +173,7 @@ Rust's exact text. Mutex/RwLock guards are out of scope.
    `!Sync`. Two facts go into `refcell.yo`'s doc and one test each: (i) an aborted task releases its guard when the loop releases
    the machine, after the awaiter returns — a `borrow_mut` in the very next statement after `t.await` may panic where Rust
    would not (the `g7` shape, with the two yields, is the test); (ii) a guard moved INTO a task by a by-value capture is never
-   released on abort while `issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md` (S2, open) stands — a
+   released on abort while `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md` (S2, open then; fixed by v0.2.80) stands — a
    liveness bug (the cell stays marked), not memory-unsafe; cross-reference it, do not make it a G2 gate.
 5. **Tests** (in `tests/sync/refcell.test.yo` and the origins corpus): the one-liners (bound guard read/write; temporary guard
    `cell.borrow_mut().get_mut().* = x` once 2 is fixed); two `borrow()` guards live together; `borrow_mut` under `borrow` →
