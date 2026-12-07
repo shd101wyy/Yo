@@ -236,6 +236,21 @@ _failed_outcome :: (fn() -> ModuleLoadOutcome)(
     ctx : eval_context_new(String.from(""), String.from(""))
   )
 );
+/// The failed outcome for an error `mm_load_file` holds as a VALUE: the
+/// stash the local handler makes, then `_failed_outcome()`.
+///
+/// A callee's `.Err` leaves `mm_load_file` this way and is never thrown to
+/// the local handler from this function's own frame: an unwind that starts in
+/// the frame that built its handler is not extracted there by a compiler
+/// built before v0.2.85 (the seed), it stays in flight past `main`, and the
+/// program aborts — `check` lost the "main must return unit" and the E0936
+/// reports and `yo fix` its E0936 repair that way
+/// (issues/fixed/2026-12-07-a-handler-thrown-to-from-the-frame-that-built-it-loses-its-unwind.md).
+_failed_load_outcome :: (fn(err : &AnyError) -> ModuleLoadOutcome)({
+  _stash_load_error(render_any_error(err));
+  stash_error_diagnostics(err);
+  _failed_outcome()
+});
 // ---------------------------------------------------------------------------
 // std path resolution
 // ---------------------------------------------------------------------------
@@ -3025,9 +3040,7 @@ mm_load_file :: (
   local_exn := Exception(
     throw : (
       err -> {
-        _stash_load_error(render_any_error(&err));
-        stash_error_diagnostics(&err);
-        unwind(.Ok(_failed_outcome()))
+        unwind(.Ok(_failed_load_outcome(&err)))
       }
     )
   );
@@ -3100,7 +3113,7 @@ mm_load_file :: (
     if(verbose, {
       emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);
     });
-    _pr := match(mm_load_prelude_file(input_path.clone(), std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => local_exn.throw(err));
+    _pr := match(mm_load_prelude_file(input_path.clone(), std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => return(.Ok(_failed_load_outcome(&err))));
     if(verbose, {
       emit_chatter(`check: ${input_path} — evaluator OK`);
     });
@@ -3119,7 +3132,7 @@ mm_load_file :: (
   });
   // The demand loader must use the LOCAL exn: a nested import's failure has to
   // unwind this file's handler, not the driver's.
-  outcome := match(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => local_exn.throw(err));
+  outcome := match(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => return(.Ok(_failed_load_outcome(&err))));
   if(outcome.ok, {
     module_load_end(&entry_abs, entry_touch_mark);
     // The entry is cached like a demand-loaded module, so a later target
