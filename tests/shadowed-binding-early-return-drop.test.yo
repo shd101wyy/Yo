@@ -455,10 +455,10 @@ test("an unwind out of a shadowing arm drops the binding and the local once", {
 // An early return from a shadowing arm inside an async body, across awaits.
 test("an early return from a shadowing arm in an async body drops each value once", {
   g_sh_drops = i32(0);
-  drive := (fn(flag : bool, rio : Io) -> Impl(Future(i32, Io)))(
+  drive := (fn(flag : bool, rio : Io) -> Impl(Future(i32)))(
     rio.async((aio : Io) => {
       parsed := Rc.new(_ShV(tag : i32(1)));
-      aio.await(yield_now(aio), aio);
+      aio.await(yield_now(aio));
       inner := match(
         _sh_find_cargo(),
         .Some(parsed) => {
@@ -469,14 +469,14 @@ test("an early return from a shadowing arm in an async body drops each value onc
         },
         .None => i32(0)
       );
-      aio.await(yield_now(aio), aio);
+      aio.await(yield_now(aio));
       parsed.*.tag + inner
     })
   );
-  assert(io.await(drive(true, io), io) == i32(110), "the early path");
+  assert(io.await(drive(true, io)) == i32(110), "the early path");
   assert(g_sh_drops == i32(11), `the early path drops each value once, drops=${_sh_n()}`);
   g_sh_drops = i32(0);
-  assert(io.await(drive(false, io), io) == i32(11), "the normal path");
+  assert(io.await(drive(false, io)) == i32(11), "the normal path");
   assert(g_sh_drops == i32(11), `the normal path drops each value once, drops=${_sh_n()}`);
 });
 // A String payload: the leak verdict (LeakSanitizer) is the oracle.
@@ -493,16 +493,16 @@ _ShCargo :: Rc(_ShV);
 _sh_find_cargo :: (fn() -> Option(_ShCargo))(Option(_ShCargo).Some(Rc.new(_ShV(tag : i32(10)))));
 test("a shadowing nullable-pointer arm binding in an async body is dropped once", {
   g_sh_drops = i32(0);
-  drive := (fn(rio : Io) -> Impl(Future(i32, Io)))(
+  drive := (fn(rio : Io) -> Impl(Future(i32)))(
     rio.async((aio : Io) => {
       parsed := Rc.new(_ShV(tag : i32(1)));
-      aio.await(yield_now(aio), aio);
+      aio.await(yield_now(aio));
       inner := match(_sh_find_cargo(), .Some(parsed) => parsed.*.tag, .None => i32(0));
-      aio.await(yield_now(aio), aio);
+      aio.await(yield_now(aio));
       parsed.*.tag + inner
     })
   );
-  assert(io.await(drive(io), io) == i32(11), "each binding reads its own value");
+  assert(io.await(drive(io)) == i32(11), "each binding reads its own value");
   assert(g_sh_drops == i32(11), `each value is dropped once, drops=${_sh_n()}`);
 });
 // A `&` match's binding is a pointer into the scrutinee (decision 43), read

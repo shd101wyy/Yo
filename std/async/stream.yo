@@ -16,7 +16,7 @@
 //! dir := Path.new(`./logs`);
 //! w := try(watch(&dir, WatchOptions.defaults(), io));
 //! names := w.map(e => e.name).take(usize(3));
-//! got := io.await(names.collect(io), io); // ArrayList(String), 3 entries
+//! got := io.await(names.collect(io)); // ArrayList(String), 3 entries
 //! ```
 //!
 //! The combinators (`map`, `filter`, `filter_map`, `take`, `skip`) are LAZY:
@@ -25,7 +25,7 @@
 //!
 //! ## Looping over a stream
 //!
-//! The loop of async iteration is written out: `while` + `io.await(s.next(io), io)`
+//! The loop of async iteration is written out: `while` + `io.await(s.next(io))`
 //! + `match`, and its body is ordinary loop code — `break`, `continue` and
 //! `return` work in it:
 //!
@@ -33,7 +33,7 @@
 //! io.async((io : Io) => {
 //!   mut(s) := conns;
 //!   while(true, {
-//!     n := io.await(s.next(io), io);
+//!     n := io.await(s.next(io));
 //!     match(
 //!       n,
 //!       .Some(c) =>
@@ -64,7 +64,7 @@
 //! `next` takes `self : &mut Self`, the way `Iterator` does, and its future
 //! borrows the stream (plans/archive/VALUES_BY_DEFAULT.md §3.13 A2/A5): the body
 //! names the borrow in its capture list, and the future is second-class, so
-//! it is awaited where it is made (`io.await(s.next(io), io)`) or returned
+//! it is awaited where it is made (`io.await(s.next(io))`) or returned
 //! from a function whose `&mut` parameter it borrows. A stream SOURCE is
 //! therefore a plain value whose fields `next` writes through the borrow:
 //!
@@ -74,7 +74,7 @@
 //!   Countdown,
 //!   Stream(
 //!     Item : i32,
-//!     next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32), Io)))(
+//!     next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
 //!       io.async({ &mut self }(io : Io) =>
 //!         cond(
 //!           (self._n <= i32(0)) => Option(i32).None,
@@ -93,7 +93,7 @@
 //! (`StreamMap`, `StreamFilter`, `StreamFilterMap`, `StreamTake`,
 //! `StreamSkip`) is a plain value that owns what it wraps. The consumers
 //! (`for_each`, `collect`) consume the stream too, so their future owns it and
-//! a task may own that future (`io.spawn(chain.collect(io), io)`).
+//! a task may own that future (`io.spawn(chain.collect(io))`).
 //!
 //! A stream whose items can FAIL carries the failure in the item —
 //! `Item = Result(T, E)`, the way `TcpListener.incoming` yields
@@ -136,7 +136,7 @@ Stream :: trait(
   /// Yield the next item, or `.None` once the stream is finished.
   next :
     (
-      fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item), Io))
+      fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item)))
     )
 );
 export(Stream);
@@ -153,9 +153,9 @@ impl(
   StreamMap(S, B, F),
   Stream(
     Item : B,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(B), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(B))))(
       io.async({ self : &mut self.* }(io : Io) => {
-        nx := io.await(self._inner.next(io), io);
+        nx := io.await(self._inner.next(io));
         match(
           nx,
           .Some(item) => Option(B).Some((self._f)(item)),
@@ -181,12 +181,12 @@ impl(
   StreamFilter(S, F),
   Stream(
     Item : A,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(A), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(A))))(
       io.async({ self : &mut self.* }(io : Io) => {
         (mut(out) : Option(A)) = Option(A).None;
         (mut(searching) : bool) = true;
         while(searching, {
-          nx := io.await(self._inner.next(io), io);
+          nx := io.await(self._inner.next(io));
           match(
             nx,
             .Some(item) => {
@@ -221,12 +221,12 @@ impl(
   StreamFilterMap(S, B, F),
   Stream(
     Item : B,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(B), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(B))))(
       io.async({ self : &mut self.* }(io : Io) => {
         (mut(out) : Option(B)) = Option(B).None;
         (mut(searching) : bool) = true;
         while(searching, {
-          nx := io.await(self._inner.next(io), io);
+          nx := io.await(self._inner.next(io));
           match(
             nx,
             .Some(item) => {
@@ -261,12 +261,12 @@ impl(
   StreamTake(S),
   Stream(
     Item : A,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(A), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(A))))(
       io.async({ self : &mut self.* }(io : Io) => {
         (mut(out) : Option(A)) = Option(A).None;
         if(self._remaining > usize(0), {
           self._remaining = (self._remaining - usize(1));
-          nx := io.await(self._inner.next(io), io);
+          nx := io.await(self._inner.next(io));
           // Upstream finished early: stop pulling on every later `next`.
           // Tested before `nx` moves into `out` (an item may be move-only).
           if(nx.is_none(), {
@@ -294,12 +294,12 @@ impl(
   StreamSkip(S),
   Stream(
     Item : A,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(A), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(A))))(
       io.async({ self : &mut self.* }(io : Io) => {
         (mut(out) : Option(A)) = Option(A).None;
         (mut(pulling) : bool) = true;
         while(pulling, {
-          nx := io.await(self._inner.next(io), io);
+          nx := io.await(self._inner.next(io));
           match(
             nx,
             .Some(item) => {
@@ -400,7 +400,7 @@ impl(
       f : F,
       io : Io,
       where(Self <: Stream(Item := A), F <: (FnMut(item : A) -> unit))
-    ) -> Impl(Future(unit, Io))
+    ) -> Impl(Future(unit))
   )(
     io.async({ self, f }(io : Io) => {
       // A capture-list entry is immutable (decision 47): rebind the stream
@@ -410,7 +410,7 @@ impl(
       mut(g) := f;
       (mut(draining) : bool) = true;
       while(draining, {
-        nx := io.await(st.next(io), io);
+        nx := io.await(st.next(io));
         match(
           nx,
           .Some(item) => {
@@ -432,14 +432,14 @@ impl(
       sink(self) : Self,
       io : Io,
       where(Self <: Stream(Item := A))
-    ) -> Impl(Future(ArrayList(A), Io))
+    ) -> Impl(Future(ArrayList(A)))
   )(
     io.async({ self }(io : Io) => {
       mut(st) := self;
       mut(out) := ArrayList(A).new();
       (mut(draining) : bool) = true;
       while(draining, {
-        nx := io.await(st.next(io), io);
+        nx := io.await(st.next(io));
         match(
           nx,
           .Some(item) => {

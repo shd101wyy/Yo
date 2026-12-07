@@ -42,9 +42,9 @@ test("Test mutex excludes across awaits", {
   m := Arc.new(Mutex(i64).new(i64(0)));
   in_section := Rc.new(RefCell(bool).new(false));
   overlaps := Rc.new(RefCell(i64).new(i64(0)));
-  worker :: (fn(m2 : Arc(Mutex(i64)), ins : &Rc(RefCell(bool)), ovl : &Rc(RefCell(i64)), io : Io) -> Impl(Future(unit, Io)))(
+  worker :: (fn(m2 : Arc(Mutex(i64)), ins : &Rc(RefCell(bool)), ovl : &Rc(RefCell(i64)), io : Io) -> Impl(Future(unit)))(
     io.async({ ins : Rc.clone(ins), m2 : Arc.clone(m2), ovl : Rc.clone(ovl) }(io : Io) => {
-      io.await(m2.*.lock(io), io);
+      io.await(m2.*.lock(io));
       if(ins.*.with(v => v.*), {
         ovl.*.with_mut(n => {
           n.* = (n.* + i64(1));
@@ -54,7 +54,7 @@ test("Test mutex excludes across awaits", {
         v.* = true;
       });
       before := m2.*.get();
-      io.await(sleep(u64(5), io), io);
+      io.await(sleep(u64(5), io));
       m2.*.set(before + i64(1));
       ins.*.with_mut(v => {
         v.* = false;
@@ -63,9 +63,9 @@ test("Test mutex excludes across awaits", {
       return(());
     })
   );
-  h1 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io), io);
-  h2 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io), io);
-  h3 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io), io);
+  h1 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io));
+  h2 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io));
+  h3 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io));
   _r1 := h1.await(io);
   _r2 := h2.await(io);
   _r3 := h3.await(io);
@@ -81,13 +81,13 @@ test("Test mutex lock waits", {
   assert(m.*.try_lock(), "main takes the lock first");
   m2 := Arc.clone(m);
   releaser := io.async({ m2 : Arc.clone(m2) }(io : Io) => {
-    io.await(sleep(u64(10), io), io);
+    io.await(sleep(u64(10), io));
     m2.*.set(i64(1));
     m2.*.unlock();
     return(());
   });
-  h := io.spawn(releaser, io);
-  io.await(m.*.lock(io), io);
+  h := io.spawn(releaser);
+  io.await(m.*.lock(io));
   assert(m.*.get() == i64(1), "lock should only be acquired after the releaser ran");
   m.*.unlock();
   _done := h.await(io);
@@ -108,9 +108,9 @@ test("Test mutex acquisition is FIFO and no waiter is lost", {
   order := Rc.new(RefCell(ArrayList(i64)).new(ArrayList(i64).new()));
   // Main takes the lock first, so every worker below MUST queue.
   assert(m.*.try_lock(), "main holds the lock while the workers queue");
-  worker :: (fn(m2 : Arc(Mutex(i64)), ord : &Rc(RefCell(ArrayList(i64))), tag : i64, io : Io) -> Impl(Future(unit, Io)))(
+  worker :: (fn(m2 : Arc(Mutex(i64)), ord : &Rc(RefCell(ArrayList(i64))), tag : i64, io : Io) -> Impl(Future(unit)))(
     io.async({ m2 : Arc.clone(m2), ord : Rc.clone(ord), tag }(io : Io) => {
-      io.await(m2.*.lock(io), io);
+      io.await(m2.*.lock(io));
       ord.*.with_mut(o => o.push(tag));
       m2.*.unlock();
       return(());
@@ -119,13 +119,13 @@ test("Test mutex acquisition is FIFO and no waiter is lost", {
   // Spawned in order. Each reaches its `lock` and parks before the next runs,
   // because a spawn does not start the task — the first suspension of the
   // spawner does, and there is none between these six lines.
-  h1 := io.spawn(worker(Arc.clone(m), &order, i64(1), io), io);
-  h2 := io.spawn(worker(Arc.clone(m), &order, i64(2), io), io);
-  h3 := io.spawn(worker(Arc.clone(m), &order, i64(3), io), io);
-  h4 := io.spawn(worker(Arc.clone(m), &order, i64(4), io), io);
-  h5 := io.spawn(worker(Arc.clone(m), &order, i64(5), io), io);
+  h1 := io.spawn(worker(Arc.clone(m), &order, i64(1), io));
+  h2 := io.spawn(worker(Arc.clone(m), &order, i64(2), io));
+  h3 := io.spawn(worker(Arc.clone(m), &order, i64(3), io));
+  h4 := io.spawn(worker(Arc.clone(m), &order, i64(4), io));
+  h5 := io.spawn(worker(Arc.clone(m), &order, i64(5), io));
   // Let them all reach the queue before anything is released.
-  io.await(sleep(u64(5), io), io);
+  io.await(sleep(u64(5), io));
   assert(m.*.waiter_count() == usize(5), `all five queued, got ${m.*.waiter_count().to_string()}`);
   m.*.unlock();
   _r1 := h1.await(io);
@@ -158,13 +158,13 @@ test("Test an uncontended lock still costs no suspension", {
   body := io.async({ m2 : Arc.clone(m2) }(io : Io) => {
     (mut(n) : i64) = i64(0);
     while(n < i64(100), n = (n + i64(1)), {
-      io.await(m2.*.lock(io), io);
+      io.await(m2.*.lock(io));
       m2.*.set(m2.*.get() + i64(1));
       m2.*.unlock();
     });
     return(());
   });
-  h := io.spawn(body, io);
+  h := io.spawn(body);
   _d := h.await(io);
   assert(m.*.get() == i64(100), `a hundred uncontended round trips, got ${m.*.get().to_string()}`);
   assert(m.*.waiter_count() == usize(0), "and nothing ever queued");
@@ -183,8 +183,7 @@ test("Test with_lock runs a body that borrows the caller's locals", {
     m.with_lock({ &s }(v : &mut i64) => {
       v.* = (v.* + match(s.get(usize(0)), .Some(e) => e, .None => i64(-1)));
       v.*
-    }, io),
-    io
+    }, io)
   );
   assert(r == i64(42), "the body reads the borrowed list under the lock");
   assert(m.get() == i64(42), "the body wrote the protected value");
@@ -212,14 +211,13 @@ test("Test tasks contend through Arc handles, and lock borrows through them acro
   ha := io.spawn(
     io.async({ a : Arc.clone(a) }(io : Io) => {
       // The receiver is auto-dereferenced: `a.lock(io)` lends `a.*`.
-      io.await(a.*.lock(io), io);
+      io.await(a.*.lock(io));
       before := a.*.get();
-      io.await(sleep(u64(2), io), io);
+      io.await(sleep(u64(2), io));
       a.*.set(before + i64(10));
       a.*.unlock();
       return(());
-    }),
-    io
+    })
   );
   hb := io.spawn(
     io.async({ b : Arc.clone(b) }(io : Io) => {
@@ -227,14 +225,12 @@ test("Test tasks contend through Arc handles, and lock borrows through them acro
         b.*.with_lock((v : &mut i64) => {
           v.* = (v.* + i64(100));
           v.*
-        }, io),
-        io
+        }, io)
       );
       return(r);
-    }),
-    io
+    })
   );
-  io.await(sleep(u64(5), io), io);
+  io.await(sleep(u64(5), io));
   assert(m.*.waiter_count() == usize(2), "both tasks queued on the one lock");
   m.*.set(i64(1));
   m.*.unlock();
@@ -254,30 +250,28 @@ test("Test a waiter cancelled after the lock was handed to it passes the lock on
   ma := Arc.clone(m);
   ha := io.spawn(
     io.async({ ma : Arc.clone(ma) }(io : Io) => {
-      io.await(ma.*.lock(io), io);
+      io.await(ma.*.lock(io));
       ma.*.unlock();
       i32(1)
-    }),
-    io
+    })
   );
   mb := Arc.clone(m);
   hb := io.spawn(
     io.async({ mb : Arc.clone(mb) }(io : Io) => {
-      io.await(mb.*.lock(io), io);
+      io.await(mb.*.lock(io));
       mb.*.set(i64(2));
       mb.*.unlock();
       i32(2)
-    }),
-    io
+    })
   );
   while(m.*.waiter_count() < usize(2), {
-    io.await(sleep(u64(1), io), io);
+    io.await(sleep(u64(1), io));
   });
   // The lock is handed to a, which is cancelled before it ever runs again.
   m.*.unlock();
   ha.abort();
   assert(ha.await(io).is_none(), "a was cancelled");
-  rb := io.await(timeout(hb.join(io), Duration.from_millis(i64(500)), io), io);
+  rb := io.await(timeout(hb.join(io), Duration.from_millis(i64(500)), io));
   assert(match(rb, .Ok(v) => (v == .Some(i32(2))), .Err(_) => false), "b got the lock a was handed");
   assert(m.*.get() == i64(2), "b's section ran");
   assert(!m.*.is_locked(), "and b released it");
@@ -296,25 +290,24 @@ test("Test tasks contend through Rc handles, and lock borrows through them acros
   ha := io.spawn(
     io.async({ a : Rc.clone(a) }(io : Io) => {
       // The receiver is auto-dereferenced: `a.lock(io)` lends `a.*`.
-      io.await(a.*.lock(io), io);
+      io.await(a.*.lock(io));
       before := a.*.get();
-      io.await(sleep(u64(2), io), io);
+      io.await(sleep(u64(2), io));
       a.*.set(before + i64(10));
       a.*.unlock();
       return(());
-    }),
-    io
+    })
   );
-  io.await(sleep(u64(5), io), io);
+  io.await(sleep(u64(5), io));
   assert(r.*.waiter_count() == usize(1), "the task queued on the lock through its own Rc handle");
   r.*.set(i64(1));
   r.*.unlock();
   _a := ha.await(io);
   assert(r.*.get() == i64(11), "the task's section ran under the lock");
-  io.await(r.*.lock(io), io);
+  io.await(r.*.lock(io));
   r.*.unlock();
   ra := Rc.new(Arc.new(Mutex(i64).new(i64(5))));
-  io.await(ra.*.*.lock(io), io);
+  io.await(ra.*.*.lock(io));
   assert(ra.*.*.get() == i64(5), "a lock through an Rc and then an Arc");
   ra.*.*.unlock();
   assert(!r.*.is_locked() && !ra.*.*.is_locked(), "both released");
@@ -323,15 +316,15 @@ Gauge :: struct(n : i64);
 /// A future that borrows its `Gauge` mutably. This file's pragma keeps D3 (a
 /// `&mut` argument through an `Arc`) out of the way, so the E0909 rule is what
 /// answers.
-peek_mut :: (fn(g : &mut Gauge, io : Io) -> Impl(Future(i64, Io)))(
+peek_mut :: (fn(g : &mut Gauge, io : Io) -> Impl(Future(i64)))(
   io.async({ g : &mut g.* }(io : Io) => {
-    io.await(sleep(u64(1), io), io);
+    io.await(sleep(u64(1), io));
     g.n
   })
 );
 test("Test a mutable borrow through an Arc is still E0909", {
   comptime_expect_error({
     a := Arc.new(Gauge(n : i64(1)));
-    _v := io.await(peek_mut(&mut a.*, io), io);
+    _v := io.await(peek_mut(&mut a.*, io));
   }, "mutably across its suspension");
 });

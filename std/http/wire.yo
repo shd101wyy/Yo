@@ -611,7 +611,7 @@ read_http_message_buffered :: (
     carry : &Rc(RefCell(ArrayList(u8))),
     io : Io,
     where(R <: Reader)
-  ) -> Impl(Future(Result(Result(String, HttpError), AnyError), Io))
+  ) -> Impl(Future(Result(Result(String, HttpError), AnyError)))
 )(
   // The future borrows `stream` (a `File`/`TcpStream` is move-only); await it
   // where it is made.
@@ -665,7 +665,7 @@ read_http_message_buffered :: (
       // The pointer is re-read from the OWNER at every read, so `buf_store`
       // is live across this suspension and the state machine keeps it (see
       // the comment at its declaration).
-      n := try(e.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e), e));
+      n := try(e.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e)));
       cond(
         // 0 bytes means the peer closed the connection. A negative count is
         // not representable: read() fails with an `IoError` instead, so it
@@ -805,10 +805,10 @@ read_http_message_buffered :: (
 /// is about to be reused — use `read_http_message_buffered` there.
 read_http_message :: (
   fn(generic(R : Type), stream : &R, max_bytes : usize, kind : MessageKind, io : Io, where(R <: Reader)) ->
-    Impl(Future(Result(Result(String, HttpError), AnyError), Io))
+    Impl(Future(Result(Result(String, HttpError), AnyError)))
 )(
   io.async({ stream : &stream.*, max_bytes, kind }(e : Io) => {
-    e.await(read_http_message_buffered(stream, max_bytes, kind, Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new())), e), e)
+    e.await(read_http_message_buffered(stream, max_bytes, kind, Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new())), e))
   })
 );
 export(
