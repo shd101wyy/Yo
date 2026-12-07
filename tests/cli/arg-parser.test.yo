@@ -2,20 +2,35 @@
 { ArgParser, ParsedArgs } :: import("std/cli/arg-parser");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+// STD_RUST_ALIGNMENT P-2 (cli/log): every name and description is a `&str` —
+// a literal as it is, a `String` through `as_str()`.
+test("ArgParser's names take a &str: a literal, or a String through as_str()", {
+  long := String.from("--name");
+  mut(parser) := ArgParser.new("app", "An app");
+  parser.add_option(long.as_str(), "-n", "A name", "none");
+  mut(args) := ArrayList(String).new();
+  args.push(`app`);
+  args.push(`-n`);
+  args.push(`yo`);
+  parsed := parser.parse(&args).unwrap();
+  assert(match(parsed.get_option(long.as_str()), .Some(v) => (v == "yo"), .None => false), "registered and read back through as_str()");
+  assert(match(parsed.get_option("--name"), .Some(v) => (v == "yo"), .None => false), "read back through a literal");
+  assert(!parsed.get_flag("--absent"), "an unregistered flag is false");
+});
 test("ArgParser parse flags", {
-  mut(parser) := ArgParser.new(`test-app`, `Test application`);
-  parser.add_flag(`--verbose`, `-v`, `Verbose output`);
+  mut(parser) := ArgParser.new("test-app", "Test application");
+  parser.add_flag("--verbose", "-v", "Verbose output");
   mut(args) := ArrayList(String).new();
   args.push(`test-app`);
   args.push(`--verbose`);
   result := parser.parse(&args);
   assert(result.is_ok(), "should parse successfully");
   parsed := result.unwrap();
-  assert(parsed.get_flag(`--verbose`), "verbose should be true");
+  assert(parsed.get_flag("--verbose"), "verbose should be true");
 });
 test("ArgParser parse options", {
-  mut(parser) := ArgParser.new(`test-app`, `Test application`);
-  parser.add_option(`--output`, `-o`, `Output file`, `default.txt`);
+  mut(parser) := ArgParser.new("test-app", "Test application");
+  parser.add_option("--output", "-o", "Output file", "default.txt");
   mut(args) := ArrayList(String).new();
   args.push(`test-app`);
   args.push(`--output`);
@@ -23,47 +38,47 @@ test("ArgParser parse options", {
   result := parser.parse(&args);
   assert(result.is_ok(), "should parse successfully");
   parsed := result.unwrap();
-  opt := parsed.get_option(`--output`);
+  opt := parsed.get_option("--output");
   assert(opt.is_some(), "output should be present");
   assert(opt.unwrap() == `result.txt`, "output should be result.txt");
 });
 test("ArgParser parse short flags", {
-  mut(parser) := ArgParser.new(`test-app`, `Test`);
-  parser.add_flag(`--verbose`, `-v`, `Verbose`);
+  mut(parser) := ArgParser.new("test-app", "Test");
+  parser.add_flag("--verbose", "-v", "Verbose");
   mut(args) := ArrayList(String).new();
   args.push(`test-app`);
   args.push(`-v`);
   result := parser.parse(&args);
   assert(result.is_ok(), "should parse -v");
-  assert(result.unwrap().get_flag(`--verbose`), "-v should set verbose");
+  assert(result.unwrap().get_flag("--verbose"), "-v should set verbose");
 });
 test("ArgParser parse positionals", {
-  mut(parser) := ArgParser.new(`test-app`, `Test`);
-  parser.add_positional(`input`, `Input file`);
+  mut(parser) := ArgParser.new("test-app", "Test");
+  parser.add_positional("input", "Input file");
   mut(args) := ArrayList(String).new();
   args.push(`test-app`);
   args.push(`hello.txt`);
   result := parser.parse(&args);
   assert(result.is_ok(), "should parse positional");
   parsed := result.unwrap();
-  input := parsed.get_positional(`input`);
+  input := parsed.get_positional("input");
   assert(input.is_some(), "input should be present");
   assert(input.unwrap() == `hello.txt`, "input should be hello.txt");
 });
 test("ArgParser default option value", {
-  mut(parser) := ArgParser.new(`test-app`, `Test`);
-  parser.add_option(`--output`, `-o`, `Output`, `default.txt`);
+  mut(parser) := ArgParser.new("test-app", "Test");
+  parser.add_option("--output", "-o", "Output", "default.txt");
   mut(args) := ArrayList(String).new();
   args.push(`test-app`);
   result := parser.parse(&args);
   assert(result.is_ok(), "should parse with defaults");
   parsed := result.unwrap();
-  opt := parsed.get_option(`--output`);
+  opt := parsed.get_option("--output");
   assert(opt.is_some(), "should have default value");
   assert(opt.unwrap() == `default.txt`, "should be default.txt");
 });
 test("ArgParser unknown flag error", {
-  parser := ArgParser.new(`test-app`, `Test`);
+  parser := ArgParser.new("test-app", "Test");
   mut(args) := ArrayList(String).new();
   args.push(`test-app`);
   args.push(`--unknown`);
@@ -71,19 +86,19 @@ test("ArgParser unknown flag error", {
   assert(result.is_err(), "should error on unknown flag");
 });
 test("ArgParser help text generation", {
-  mut(parser) := ArgParser.new(`my-app`, `My cool application`);
-  parser.add_flag(`--verbose`, `-v`, `Enable verbose output`);
-  parser.add_option(`--output`, `-o`, `Output file path`, `out.txt`);
-  parser.add_positional(`input`, `Input file path`);
+  mut(parser) := ArgParser.new("my-app", "My cool application");
+  parser.add_flag("--verbose", "-v", "Enable verbose output");
+  parser.add_option("--output", "-o", "Output file path", "out.txt");
+  parser.add_positional("input", "Input file path");
   help := parser.help_text();
   assert(help.contains(`my-app`), "help should contain app name");
   assert(help.contains(`--verbose`), "help should contain verbose flag");
   assert(help.contains(`--output`), "help should contain output option");
 });
 test("ArgParser simple subcommand", {
-  mut(parser) := ArgParser.new(`git`, `Distributed VCS`);
-  mut(sub_commit) := ArgParser.new(`commit`, `Record changes`);
-  sub_commit.add_flag(`--amend`, `-a`, `Amend previous commit`);
+  mut(parser) := ArgParser.new("git", "Distributed VCS");
+  mut(sub_commit) := ArgParser.new("commit", "Record changes");
+  sub_commit.add_flag("--amend", "-a", "Amend previous commit");
   parser.add_subcommand(sub_commit);
   mut(args) := ArrayList(String).new();
   args.push(`git`);
@@ -97,14 +112,14 @@ test("ArgParser simple subcommand", {
   assert(sub.clone().unwrap() == `commit`, "subcommand should be commit");
   match(
     parsed.get_subcommand_args(),
-    .Some(sub_args) => assert(sub_args.get_flag(`--amend`), "amend flag should be set"),
+    .Some(sub_args) => assert(sub_args.get_flag("--amend"), "amend flag should be set"),
     .None => assert(false, "should have subcommand args")
   );
 });
 test("ArgParser subcommand with option", {
-  mut(parser) := ArgParser.new(`tool`, `Tool`);
-  mut(sub_build) := ArgParser.new(`build`, `Build the project`);
-  sub_build.add_option(`--target`, `-t`, `Build target`, `debug`);
+  mut(parser) := ArgParser.new("tool", "Tool");
+  mut(sub_build) := ArgParser.new("build", "Build the project");
+  sub_build.add_option("--target", "-t", "Build target", "debug");
   parser.add_subcommand(sub_build);
   mut(args) := ArrayList(String).new();
   args.push(`tool`);
@@ -120,7 +135,7 @@ test("ArgParser subcommand with option", {
   match(
     parsed.get_subcommand_args(),
     .Some(sub_args) => {
-      target := sub_args.get_option(`--target`);
+      target := sub_args.get_option("--target");
       assert(target.is_some(), "target should be set");
       assert(target.unwrap() == `release`, "target should be release");
     },
@@ -128,9 +143,9 @@ test("ArgParser subcommand with option", {
   );
 });
 test("ArgParser subcommand default option", {
-  mut(parser) := ArgParser.new(`tool`, `Tool`);
-  mut(sub_build) := ArgParser.new(`build`, `Build`);
-  sub_build.add_option(`--target`, `-t`, `Target`, `debug`);
+  mut(parser) := ArgParser.new("tool", "Tool");
+  mut(sub_build) := ArgParser.new("build", "Build");
+  sub_build.add_option("--target", "-t", "Target", "debug");
   parser.add_subcommand(sub_build);
   mut(args) := ArrayList(String).new();
   args.push(`tool`);
@@ -141,7 +156,7 @@ test("ArgParser subcommand default option", {
   match(
     parsed.get_subcommand_args(),
     .Some(sub_args) => {
-      target := sub_args.get_option(`--target`);
+      target := sub_args.get_option("--target");
       assert(target.is_some(), "should have default");
       assert(target.unwrap() == `debug`, "target default should be debug");
     },
@@ -149,10 +164,10 @@ test("ArgParser subcommand default option", {
   );
 });
 test("ArgParser nested subcommand", {
-  mut(parser) := ArgParser.new(`docker`, `Docker CLI`);
-  mut(ls) := ArgParser.new(`ls`, `List containers`);
-  ls.add_flag(`--all`, `-a`, `Show all containers`);
-  mut(container) := ArgParser.new(`container`, `Container commands`);
+  mut(parser) := ArgParser.new("docker", "Docker CLI");
+  mut(ls) := ArgParser.new("ls", "List containers");
+  ls.add_flag("--all", "-a", "Show all containers");
+  mut(container) := ArgParser.new("container", "Container commands");
   container.add_subcommand(ls);
   parser.add_subcommand(container);
   mut(args) := ArrayList(String).new();
@@ -172,7 +187,7 @@ test("ArgParser nested subcommand", {
       assert(sub2 == `ls`, "second level should be ls");
       match(
         inner.get_subcommand_args(),
-        .Some(inner2) => assert(inner2.get_flag(`--all`), "all flag should be set"),
+        .Some(inner2) => assert(inner2.get_flag("--all"), "all flag should be set"),
         .None => assert(false, "should have nested subcommand args")
       );
     },
@@ -180,9 +195,9 @@ test("ArgParser nested subcommand", {
   );
 });
 test("ArgParser no subcommand chosen", {
-  mut(parser) := ArgParser.new(`tool`, `Tool`);
-  parser.add_subcommand(ArgParser.new(`build`, `Build`));
-  parser.add_subcommand(ArgParser.new(`test`, `Test`));
+  mut(parser) := ArgParser.new("tool", "Tool");
+  parser.add_subcommand(ArgParser.new("build", "Build"));
+  parser.add_subcommand(ArgParser.new("test", "Test"));
   mut(args) := ArrayList(String).new();
   args.push(`tool`);
   result := parser.parse(&args);
@@ -192,9 +207,9 @@ test("ArgParser no subcommand chosen", {
   assert(parsed.get_subcommand_args().is_none(), "no subcommand args");
 });
 test("ArgParser unknown subcommand falls through to positional", {
-  mut(parser) := ArgParser.new(`tool`, `Tool`);
-  parser.add_subcommand(ArgParser.new(`build`, `Build`));
-  parser.add_positional(`name`, `Name`);
+  mut(parser) := ArgParser.new("tool", "Tool");
+  parser.add_subcommand(ArgParser.new("build", "Build"));
+  parser.add_positional("name", "Name");
   mut(args) := ArrayList(String).new();
   args.push(`tool`);
   args.push(`unknown-command`);
@@ -202,14 +217,14 @@ test("ArgParser unknown subcommand falls through to positional", {
   assert(result.is_ok(), "should treat unknown as positional");
   parsed := result.unwrap();
   assert(parsed.get_subcommand().is_none(), "no subcommand matched");
-  pos := parsed.get_positional(`name`);
+  pos := parsed.get_positional("name");
   assert(pos.is_some(), "positional should be set");
   assert(pos.unwrap() == `unknown-command`, "positional value");
 });
 test("ArgParser subcommand error propagates", {
-  mut(parser) := ArgParser.new(`tool`, `Tool`);
-  mut(sub_build) := ArgParser.new(`build`, `Build`);
-  sub_build.add_option(`--target`, `-t`, `Target`, ``);
+  mut(parser) := ArgParser.new("tool", "Tool");
+  mut(sub_build) := ArgParser.new("build", "Build");
+  sub_build.add_option("--target", "-t", "Target", "");
   parser.add_subcommand(sub_build);
   mut(args) := ArrayList(String).new();
   args.push(`tool`);
@@ -220,9 +235,9 @@ test("ArgParser subcommand error propagates", {
   assert(result.is_err(), "should error on missing subcmd opt value");
 });
 test("ArgParser help text includes subcommands", {
-  mut(parser) := ArgParser.new(`git`, `VCS`);
-  parser.add_subcommand(ArgParser.new(`commit`, `Record changes`));
-  parser.add_subcommand(ArgParser.new(`push`, `Upload changes`));
+  mut(parser) := ArgParser.new("git", "VCS");
+  parser.add_subcommand(ArgParser.new("commit", "Record changes"));
+  parser.add_subcommand(ArgParser.new("push", "Upload changes"));
   help := parser.help_text();
   assert(help.contains(`Subcommands:`), "should have subcommands section");
   assert(help.contains(`commit`), "should list commit");
