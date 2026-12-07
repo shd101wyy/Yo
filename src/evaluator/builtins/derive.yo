@@ -510,8 +510,8 @@ _check_derive_trait_constructor_applied :: (
 // `MyClone :: Clone; derive(P, MyClone)` derives `Clone`, and a module's own trait
 // named `Debug` is not std's. Each generator reads the type's shape through
 // one walker (`_derive_shape_of`) and writes the impl as code the compiler
-// synthesizes (`auto-generated://`, D9): the user's own nodes fill the
-// holes for the target, `generic(...)`, `where(...)` and the trait, and the
+// synthesizes (`auto-generated://`, D9): the user's own nodes take the
+// places of the target, `generic(...)`, `where(...)` and the trait, and the
 // std names the bodies use are bound under `__yo_derive_*` names, the
 // compiler's namespace, so a user binding cannot capture them.
 //
@@ -1044,33 +1044,32 @@ _derive_is_std_fmt_trait :: (fn(trait_id : &String, prelude_env : &Option(Enviro
     .None => false
   )
 );
-/// `template` with every atom named in `holes` replaced by the matching
-/// node of `fills`, which keeps its own nodes. Every other node keeps its id
-/// (a one-expression block shares its tail's id, and the evaluator and
-/// codegen read one record for the two).
-_derive_fill_holes :: (fn(template : &AstExpr, holes : &ArrayList(String), fills : &ArrayList(AstExpr)) -> AstExpr)(
+/// `template`, an `impl(<head>..., <trait>(<members>))` parsed from text,
+/// with its head arguments replaced by `head` (the user's own nodes, in
+/// order) and its trait by `trait_node`, by position. The text spelled the
+/// same nodes (`ast_expr_to_string`), so a diagnostic quoting the generated
+/// code shows what the user wrote; the nodes keep their own tokens and ids.
+_derive_place_nodes :: (fn(template : &AstExpr, head : &ArrayList(AstExpr), trait_node : &AstExpr) -> AstExpr)(
   match(
     template,
-    Rc(.Atom(_, tok)) => {
-      (mut(hi) : usize) = usize(0);
-      while(hi < holes.len(), {
-        if(tok.*.*.value.* == holes(hi).*, {
-          return(Rc.clone(fills(hi)));
-        });
-        hi = (hi + usize(1));
-      });
-      Rc.clone(template.*)
-    },
     Rc(.FnCall(id, f, Rc(args), infix, tok)) => {
       mut(new_args) := ArrayList(AstExpr).new();
       (mut(i) : usize) = usize(0);
-      while(i < args.len(), {
-        a := Rc.clone(args(i));
-        new_args.push(recur(&a, holes, fills));
+      while(i < head.len(), {
+        new_args.push(Rc.clone(head(i)));
         i = (i + usize(1));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&f.*, holes, fills), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
-    }
+      last := args.last_cloned();
+      new_args.push(
+        match(
+          &last,
+          .Some(Rc(.FnCall(tid, _, targs, tinfix, ttok))) => Rc.new(AstExprNode.FnCall(tid.*, Rc.clone(trait_node.*), Rc.clone(targs), tinfix.*, Rc.clone(ttok))),
+          _ => make_err_expr()
+        )
+      );
+      Rc.new(AstExprNode.FnCall(id.*, Rc.clone(f.*), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    },
+    Rc(.Atom(_, _)) => Rc.clone(template.*)
   )
 );
 /// The trait node the impl applies: the user's trait argument as written for
@@ -1105,33 +1104,28 @@ _derive_builtin :: (
     .Err(why) => return(.Err(dyn(Box.new(format_error_message(&tok, `derive on "${type_to_string(target_type)}": ${why}`)))))
   );
   try(_derive_bind_std_names(which, env, &ctx.std_path, &tok));
-  mut(holes) := ArrayList(String).new();
-  mut(fills) := ArrayList(AstExpr).new();
-  holes.push(String.from("__yo_derive_target"));
-  fills.push(Rc.clone(target_type_expr.*));
-  holes.push(String.from("__yo_derive_trait"));
-  fills.push(_derive_trait_node(which, trait_arg_expr));
-  // A `where` without a `generic` is not part of the impl, as the rules'
+  // The impl's head: `generic(...)`, the target, then `where(...)`. A
+  // `where` without a `generic` is not part of the impl, as the rules'
   // `make_impl` has it.
-  head := match(
+  mut(head) := ArrayList(AstExpr).new();
+  match(
     forall_arg_opt,
     .Some(g) => {
-      holes.push(String.from("__yo_derive_generic"));
-      fills.push(Rc.clone(g.*));
-      match(
-        where_arg_opt,
-        .Some(w) => {
-          holes.push(String.from("__yo_derive_where"));
-          fills.push(Rc.clone(w.*));
-          String.from("__yo_derive_generic, __yo_derive_target, __yo_derive_where")
-        },
-        .None => String.from("__yo_derive_generic, __yo_derive_target")
-      )
+      head.push(Rc.clone(g.*));
+      head.push(Rc.clone(target_type_expr.*));
+      match(where_arg_opt, .Some(w) => head.push(Rc.clone(w.*)), .None => ());
     },
-    .None => String.from("__yo_derive_target")
+    .None => head.push(Rc.clone(target_type_expr.*))
   );
-  template := try(generate_expr_from_code(`impl(${head}, __yo_derive_trait(${members}))`));
-  .Ok(try(_derive_eval_impl(_derive_fill_holes(&template, &holes, &fills), target_type, &tok, env, ctx)))
+  mut(head_text) := ArrayList(String).new();
+  (mut(hi) : usize) = usize(0);
+  while(hi < head.len(), {
+    head_text.push(ast_expr_to_string(&head(hi)));
+    hi = (hi + usize(1));
+  });
+  trait_node := _derive_trait_node(which, trait_arg_expr);
+  template := try(generate_expr_from_code(`impl(${head_text.join(", ")}, ${ast_expr_to_string(&trait_node)}(${members}))`));
+  .Ok(try(_derive_eval_impl(_derive_place_nodes(&template, &head, &trait_node), target_type, &tok, env, ctx)))
 });
 /// D15 (REMOVE_MACROS; RF2_USER_DERIVE M-h): a derived impl reads, and for
 /// `Clone` builds, every field, so a `derive` of a struct with a
