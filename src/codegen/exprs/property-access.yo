@@ -95,9 +95,9 @@ _enum_field_access :: (fn(object_type : &TypeValue, object_code : &String, field
                     }, {
                       out.push_str(".data.");
                     });
-                    out.push_string(c_variant_member_name(&vname));
+                    out.push_str(c_variant_member_name(&vname).as_str());
                     out.push_str(".");
-                    out.push_string(sanitize_for_c_identifier(field_name.clone(), false));
+                    out.push_str(sanitize_for_c_identifier(field_name.clone(), false).as_str());
                     return(out);
                   }),
                   .None => ()
@@ -110,9 +110,9 @@ _enum_field_access :: (fn(object_type : &TypeValue, object_code : &String, field
           vi = (vi + usize(1));
         });
         err := String.from("/* ERROR: field ");
-        err.push_string(field_name);
+        err.push_str(field_name.as_str());
         err.push_str(" not found in enum ");
-        err.push_string(&ename.*);
+        err.push_str(ename.*.as_str());
         err.push_str(" */");
         err
       },
@@ -149,9 +149,9 @@ _typevalue_enum_access :: (fn(object_value : &Option(EvalValue), field_name : &S
                       .Some(c_name) => {
                         tag_name := get_enum_variant_c_name(&et, field_name.clone(), &context.base);
                         out := String.from("(");
-                        out.push_string(&c_name);
+                        out.push_str(c_name.as_str());
                         out.push_str("){ .tag = ");
-                        out.push_string(&tag_name);
+                        out.push_str(tag_name.as_str());
                         out.push_str(", .data = {  } }");
                         return(out);
                       },
@@ -178,7 +178,7 @@ _typevalue_enum_access :: (fn(object_value : &Option(EvalValue), field_name : &S
 _ptr_field_access :: (fn(object_type : &TypeValue, object_code : &String, field_name : &String) -> String)(
   if(field_name.* == "*", {
     out := String.from("(*");
-    out.push_string(object_code);
+    out.push_str(object_code.as_str());
     out.push_str(")");
     out
   }, {
@@ -198,13 +198,13 @@ _ptr_field_access :: (fn(object_type : &TypeValue, object_code : &String, field_
     if(nt_match, {
       res := if(deref_level == usize(1), {
         out := String.from("(*");
-        out.push_string(object_code.clone());
+        out.push_str(object_code.as_str());
         out.push_str(")");
         out
       }, {
         out := _stars(deref_level);
         out.push_str("(");
-        out.push_string(object_code.clone());
+        out.push_str(object_code.as_str());
         out.push_str(")");
         out
       });
@@ -213,20 +213,20 @@ _ptr_field_access :: (fn(object_type : &TypeValue, object_code : &String, field_
     if(deref_level > usize(0), if(deref_level == usize(1), {
       out := object_code.clone();
       out.push_str("->");
-      out.push_string(c_field_name(&current_type, field_name.clone()));
+      out.push_str(c_field_name(&current_type, field_name.clone()).as_str());
       out
     }, {
       deref := String.from("(");
-      deref.push_string(_stars(deref_level - usize(1)));
-      deref.push_string(object_code.clone());
+      deref.push_str(_stars(deref_level - usize(1)).as_str());
+      deref.push_str(object_code.as_str());
       deref.push_str(")");
       deref.push_str("->");
-      deref.push_string(c_field_name(&current_type, field_name.clone()));
+      deref.push_str(c_field_name(&current_type, field_name.clone()).as_str());
       deref
     }), {
       out := object_code.clone();
       out.push_str(".");
-      out.push_string(c_field_name(&current_type, field_name.clone()));
+      out.push_str(c_field_name(&current_type, field_name.clone()).as_str());
       out
     })
   })
@@ -236,7 +236,7 @@ _tuple_field_access :: (fn(object_type : &TypeValue, object_code : &String, fiel
   if(_all_digits(field_name), {
     out := object_code.clone();
     out.push_str("._");
-    out.push_string(field_name);
+    out.push_str(field_name.as_str());
     out
   }, match(
     object_type,
@@ -258,7 +258,7 @@ _tuple_field_access :: (fn(object_type : &TypeValue, object_code : &String, fiel
       });
       out := object_code.clone();
       out.push_str("._");
-      out.push_string(idx.to_string());
+      out.push_str(idx.to_string().as_str());
       out
     },
     _ => {
@@ -367,7 +367,7 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
     .Some(odt) => if(dyn_type_has_vtable_slot(&odt, field_name.clone()), {
       out := unsized_place_fat_code(&object_code);
       out.push_str(".vtable->");
-      out.push_string(sanitize_for_c_identifier(&field_name, false));
+      out.push_str(sanitize_for_c_identifier(&field_name, false).as_str());
       return(out);
     }, ()),
     .None => ()
@@ -449,7 +449,7 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
   });
   if((field_name == "*") && match(&object_type, Rc(.Reference(_, _, _)) => true, _ => false), {
     out := String.from("(*");
-    out.push_string(object_code.clone());
+    out.push_str(object_code.as_str());
     out.push_str(")");
     return(out);
   });
@@ -478,7 +478,7 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
       .Some(hv) => {
         out := object_code.clone();
         out.push_str("->");
-        out.push_string(c_field_name(&hv.cell, &field_name));
+        out.push_str(c_field_name(&hv.cell, &field_name).as_str());
         return(out);
       },
       .None => ()
@@ -527,26 +527,26 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
     // Rc's `_payload_mut` rely on this naming the pair).
     is_dyn_cell_type(&object_type) => {
       out := String.from("(");
-      out.push_string(object_code.clone());
+      out.push_str(object_code.as_str());
       out.push_str(")");
       out
     },
     dyn_dispatch_receiver_type(&object_type).is_some() => {
       out := unsized_place_fat_code(&object_code);
       out.push_str(".vtable->");
-      out.push_string(sanitize_for_c_identifier(&field_name, false));
+      out.push_str(sanitize_for_c_identifier(&field_name, false).as_str());
       out
     },
     is_reference_struct_type(&object_type) => {
       out := object_code.clone();
       out.push_str("->");
-      out.push_string(c_field_name(&object_type, &field_name));
+      out.push_str(c_field_name(&object_type, &field_name).as_str());
       out
     },
     true => {
       out := object_code.clone();
       out.push_str(".");
-      out.push_string(c_field_name(&object_type, &field_name));
+      out.push_str(c_field_name(&object_type, &field_name).as_str());
       out
     }
   )

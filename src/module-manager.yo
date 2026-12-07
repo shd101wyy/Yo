@@ -179,11 +179,11 @@ mm_keep_module_asts :: (fn() -> unit)({
 });
 /// The AST kept for the module at `abs` (a path with or without `file://`).
 mm_kept_module_ast :: (fn(abs : &String) -> Option(ArrayList(AstExpr)))({
-  key := abs.replace(String.from("file://"), String.new());
+  key := abs.replace(String.from("file://"), "");
   g_kept_module_asts.with({ &key }(m) => match(m, .Some(t) => t.get_cloned(&key.*), .None => Option(ArrayList(AstExpr)).None))
 });
 _keep_module_ast :: (fn(abs : &String, exprs : &ArrayList(AstExpr)) -> unit)({
-  key := abs.replace(String.from("file://"), String.new());
+  key := abs.replace(String.from("file://"), "");
   g_kept_module_asts.with_mut({ k : key, es : exprs.clone() }(m) => match(
     m,
     .Some(t) => {
@@ -721,7 +721,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
       .Some(e) => match(
         classify_pending_def(&e, i),
         .None => {
-          stmt_state.push_string(ast_expr_to_string(&e));
+          stmt_state.push_str(ast_expr_to_string(&e).as_str());
           stmt_state.push_str("\n");
         },
         .Some(_) => ()
@@ -2307,7 +2307,7 @@ export(_eval_module_exprs_capturing_error, _take_load_error);
 _record_static_import_edges :: (
   fn(importer : &String, exprs : &ArrayList(AstExpr), std_path : &String) -> unit
 )({
-  current_file := importer.replace(String.from("file://"), String.new());
+  current_file := importer.replace(String.from("file://"), "");
   current_dir := match(
     Path.new(&current_file).parent(),
     .Some(p) => p.to_string(),
@@ -2381,7 +2381,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   });
   touch_mark := module_load_begin();
   std_path := match(g_loader_std_path.clone(), .Some(s) => s, .None => String.from(""));
-  fs_path := abs.replace(String.from("file://"), String.new());
+  fs_path := abs.replace(String.from("file://"), "");
   // Phase 0: this load's read+parse / evaluation walls. `prof_t0` spans the
   // WHOLE load so the parent window subtracts the load's true total.
   prof_t0 := Instant.now();
@@ -2692,7 +2692,7 @@ mm_load_prelude_file :: (
   profile_record_module(
     mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(
       String.from("file://"),
-      String.new()
+      ""
     ),
     i64(0),
     prof_t0.elapsed().as_nanos() - g_prof_child_load_ns
@@ -2733,7 +2733,7 @@ _reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
     await_graph_next_cycle(),
     .Some(c) => {
       head := c.chain(usize(0)).clone();
-      msg := `The future of \`${head}\` awaits itself by value (${c.chain.join(String.from(" -> "))}): its frame would contain its own frame`;
+      msg := `The future of \`${head}\` awaits itself by value (${c.chain.join(" -> ")}): its frame would contain its own frame`;
       operand_text := ast_expr_to_string(&c.operand_expr);
       tok := ast_expr_first_token(&c.operand_expr);
       start := usize(tok.*.byte_offset);
@@ -2880,7 +2880,7 @@ mm_eval_entry_exprs :: (
 )({
   mm_set_loader_context(std_path.clone());
   try(_load_imports_file());
-  try(_register_manifest_import_roots(entry_abs.replace(String.from("file://"), String.new())));
+  try(_register_manifest_import_roots(entry_abs.replace(String.from("file://"), "")));
   env := mm_fresh_module_env(entry_abs.clone());
   ctx := eval_context_new(std_path.clone(), entry_abs.clone());
   ctx.is_executing = true;
@@ -2915,7 +2915,7 @@ mm_eval_entry_exprs :: (
     });
   });
   profile_record_module(
-    entry_abs.clone().replace(String.from("file://"), String.new()),
+    entry_abs.clone().replace(String.from("file://"), ""),
     i64(0),
     prof_t0.elapsed().as_nanos() - g_prof_child_load_ns
   );
@@ -3032,7 +3032,7 @@ mm_load_file :: (
     )
   );
   try(_load_imports_file());
-  try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), String.new())));
+  try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), "")));
   // A prelude that is already cached is a HIT — never re-evaluate it. The env
   // cache below is populate-once, but before this guard the prelude BODY was
   // still re-evaluated, registering every impl a second time into the

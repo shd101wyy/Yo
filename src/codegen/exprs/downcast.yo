@@ -77,7 +77,7 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   tid := type_key(&target_type);
   type_id_c_name := match(context.base.get_type_c_name(tid.clone()), .Some(cn) => cn, .None => target_type_c_name.clone());
   static_var_name := String.from("__yo_typeid_");
-  static_var_name.push_string(c_symbol_name(&type_id_c_name));
+  static_var_name.push_str(c_symbol_name(&type_id_c_name).as_str());
   if(!context.base.type_id_static_names.contains(static_var_name.clone()), {
     context.base.type_id_static_names.insert(static_var_name.clone());
     context.base.type_id_statics.insert(tid.clone(), static_var_name.clone());
@@ -114,7 +114,7 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   // is-check: the Dyn's vtable type-id equals this target's static address.
   is_check := dyn_code.clone();
   is_check.push_str(".vtable->__yo_type_id == (uintptr_t)&");
-  is_check.push_string(&static_var_name);
+  is_check.push_str(static_var_name.as_str());
   // What the result ternary tests. Normally the inline is-check; the
   // clone path below replaces it with a hoisted flag variable so the
   // clone can be emitted as STATEMENTS behind the same guard.
@@ -194,11 +194,11 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         box_fields := get_runtime_struct_fields(&box_ty);
         field_c := match(box_fields.get_cloned(usize(0)), .Some(f) => sanitize_for_c_identifier(&f.label, false), .None => String.from("_u42_"));
         extract := String.from("((");
-        extract.push_string(&box_cname);
+        extract.push_str(box_cname.as_str());
         extract.push_str(")");
-        extract.push_string(dyn_code.clone());
+        extract.push_str(dyn_code.as_str());
         extract.push_str(".data)->");
-        extract.push_string(&field_c);
+        extract.push_str(field_c.as_str());
         // A payload that owns anything is copied out through the `clone` of
         // the Dyn's `Clone` evidence, which the evaluator requires
         // (evaluate_downcast); any other payload is a bitwise copy. The
@@ -249,23 +249,23 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   // (C11 6.5.4p2 exempts a void type name from the scalar-operand constraint).
   if(statically_impossible, {
     none_out := String.from("(/* never dyn'd: ");
-    none_out.push_string(target_type_c_name.clone());
+    none_out.push_str(target_type_c_name.as_str());
     none_out.push_str(" */ (void)(");
-    none_out.push_string(dyn_code.clone());
+    none_out.push_str(dyn_code.as_str());
     none_out.push_str("), ");
-    none_out.push_string(
+    none_out.push_str(
       match(
         can_optimize_as_nullable_pointer(&option_type),
         .Some(_) => String.from("NULL"),
         .None => {
           o := String.from("(");
-          o.push_string(get_type_string(&option_type, &mut context.base));
+          o.push_str(get_type_string(&option_type, &mut context.base).as_str());
           o.push_str("){ .tag = ");
-          o.push_string(get_enum_variant_c_name(&option_type, String.from("None"), &context.base));
+          o.push_str(get_enum_variant_c_name(&option_type, String.from("None"), &context.base).as_str());
           o.push_str(" }");
           o
         }
-      )
+      ).as_str()
     );
     none_out.push_str(")");
     return(none_out);
@@ -274,9 +274,9 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
     can_optimize_as_nullable_pointer(&option_type),
     .Some(_) => {
       out := String.from("((");
-      out.push_string(cond_expr.clone());
+      out.push_str(cond_expr.as_str());
       out.push_str(") ? ");
-      out.push_string(&cast_expr);
+      out.push_str(cast_expr.as_str());
       out.push_str(" : NULL)");
       out
     },
@@ -285,21 +285,21 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
       some_tag := get_enum_variant_c_name(&option_type, String.from("Some"), &context.base);
       none_tag := get_enum_variant_c_name(&option_type, String.from("None"), &context.base);
       out := String.from("((");
-      out.push_string(cond_expr.clone());
+      out.push_str(cond_expr.as_str());
       out.push_str(") ? (");
-      out.push_string(option_c_name.clone());
+      out.push_str(option_c_name.as_str());
       out.push_str("){ .tag = ");
-      out.push_string(&some_tag);
+      out.push_str(some_tag.as_str());
       out.push_str(", .data = { .");
-      out.push_string(c_variant_member_name(String.from("Some")));
+      out.push_str(c_variant_member_name(String.from("Some")).as_str());
       out.push_str(" = { .");
-      out.push_string(sanitize_for_c_identifier(String.from("value"), false));
+      out.push_str(sanitize_for_c_identifier(String.from("value"), false).as_str());
       out.push_str(" = ");
-      out.push_string(&cast_expr);
+      out.push_str(cast_expr.as_str());
       out.push_str(" } } } : (");
-      out.push_string(&option_c_name);
+      out.push_str(option_c_name.as_str());
       out.push_str("){ .tag = ");
-      out.push_string(&none_tag);
+      out.push_str(none_tag.as_str());
       out.push_str(" })");
       out
     }
