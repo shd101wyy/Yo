@@ -146,6 +146,12 @@ export(main);
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
   `Tr.m(c)` is E0628 (use `(C <: Tr).m`).
   A `T` literal: `T.from_int_literal(0)`.
+- A generic body uses `T` only as its bounds declare: `x + y` needs
+  `where(T <: Add(T)(Output := T))`, `x.clone()` `Clone`, `x == y` `Eq(T)`,
+  `x < y` `Ord(T)`, `T.default()` `Default`. Otherwise warning E0634 (an error
+  from v0.2.87); `yo fix --generic-bounds` writes the bounds. `duck(T)` in the
+  signature checks `T` per instantiation instead, and a caller passing its own
+  `T` to a `duck` binder lists it in `duck(...)` too.
 - A generic type is a compile-time function, used as `Pair(i32)`:
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)

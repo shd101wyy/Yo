@@ -545,13 +545,20 @@ is_valid_variable_name :: (fn(expr : &AstExpr) -> bool)({
   .Some(gbc_value) => (gbc_value == "census"),
   .None => false
 );
+/// `YO_DEBUG_GENERIC_BOUNDS=off`: the check stays off whatever the CLI edge
+/// asks (the A/B of its cost, and an escape hatch while bisecting).
+(g_gbc_forced_off : bool) = match(
+  debug_knob(`YO_DEBUG_GENERIC_BOUNDS`),
+  .Some(gbc_off_value) => (gbc_off_value == "off"),
+  .None => false
+);
 /// Whether the check raises its warning (set once by the CLI edge).
 (mut(g_gbc_warn) : bool) = false;
 /// Whether the check records the bounds `yo fix --generic-bounds` writes.
 (mut(g_gbc_fix) : bool) = false;
 /// Turn the check's warning on or off (`main`, the LSP, `yo fix`).
 set_generic_bounds_check :: (fn(on : bool) -> unit)({
-  g_gbc_warn = on;
+  g_gbc_warn = (on && !g_gbc_forced_off);
 });
 /// Whether the definition-time trials run the bound check: the census knob
 /// is set or the warning is on.
@@ -1113,7 +1120,7 @@ derive(GenericBoundFix, Clone);
 /// Record each E0634 site for `yo fix --generic-bounds`; turns the check on.
 set_generic_bounds_fix :: (fn(on : bool) -> unit)({
   g_gbc_fix = on;
-  g_gbc_warn = on;
+  g_gbc_warn = (on && !g_gbc_forced_off);
 });
 /// Take (and clear) the recorded E0634 sites.
 take_generic_bound_fixes :: (fn() -> ArrayList(GenericBoundFix))(

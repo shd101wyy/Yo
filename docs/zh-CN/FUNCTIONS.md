@@ -199,10 +199,24 @@ y := identity(true); // 类型推断：y: bool
 泛型函数体在特化时做类型检查：每个实例化处，函数体的结果都必须与声明的返回类型一致
 （`(fn(generic(T : Type), x : T) -> i32)(true)` 在第一次调用处报 E0604）。
 
-`duck(T, ...)` 子句与 `where(...)` 写在一起，列出若干类型参数：函数体对它们的使用在每次实例化时检查。
-每个泛型函数体都是这样检查的，因此该子句没有其他效果。函数签名、类型构造器签名和 `impl` 头部都接受它
-（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。每一项都必须是该签名声明的类型参数：`generic(...)`
-中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字以及空的 `duck()` 都报 E0629。
+泛型函数体还会在定义处依照其签名检查一次：类型变量只提供其 `where(...)` 约束（及这些约束的父 trait）
+所声明的东西。运算符（`x + y` 需要 `Add(T)(Output := T)`，`x == y` 需要 `Eq(T)`，`x < y` 需要
+`Ord(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`）以及调用
+`where` 要求 `T` 满足某约束的函数，都需要相应的约束。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换
+或 `T(...)`；类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。没有
+约束提供的用法会产生警告 E0634，无论该函数是否被调用；自 v0.2.87 起它是错误。
+`yo fix <path> --generic-bounds` 会写出它能确定的约束。
+
+```yo
+add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+```
+
+`duck(T, ...)` 子句与 `where(...)` 写在一起，列出若干类型参数：函数体对它们的使用改为在每次实例化时检查，
+正如契约模型之前所有泛型函数体那样；这些参数的 `where` 约束仍然适用。函数签名、类型构造器签名和 `impl`
+头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。每一项都必须是该签名声明的类型参数：
+`generic(...)` 中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字、空的
+`duck()` 以及 trait 成员的 `Self` 都报 E0629。`duck` 具有传染性：在定义处检查的函数体不能把自己的类型
+变量传给被调用方的 `duck` 参数（E0634）；调用方要把该变量列入自己的 `duck(...)`。
 
 ```yo
 { println } :: import("std/fmt");
