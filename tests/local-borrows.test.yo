@@ -1075,23 +1075,15 @@ test("a borrowed temporary is dropped at its statement's end", {
   assert(both == i32(7), "two lent temps in one statement");
   assert(g_tmp_drops == i32(7), "both drop at the statement's end, newest first");
 });
-TmpRaise :: (ctl() -> unit);
-tmp_lend_raise :: (fn(p : &TmpPlain, raise : TmpRaise) -> unit)({
-  raise();
-  ()
+tmp_lend_fail :: (fn(p : &TmpPlain) -> Result(unit, i32))(.Err(p.n));
+tmp_fails :: (fn() -> Result(unit, i32))({
+  try(tmp_lend_fail(&tmp_mk()));
+  .Ok(())
 });
-tmp_unwinds :: (fn() -> unit)({
-  (raise : TmpRaise) = (
-    () -> {
-      unwind(());
-    }
-  );
-  tmp_lend_raise(&tmp_mk(), raise);
-});
-test("a lent temporary is dropped when its statement unwinds past it", {
+test("a lent temporary is dropped when its statement returns early past it", {
   g_tmp_drops = i32(0);
-  tmp_unwinds();
-  assert(g_tmp_drops == i32(1), "the escape path inside the statement drops the lent temporary");
+  assert(tmp_fails().is_err(), "the `try` returned the error");
+  assert(g_tmp_drops == i32(1), "the early return inside the statement drops the lent temporary");
 });
 // A temporary an ENCLOSING statement lends lives to the end of THAT
 // statement, not to the end of a statement nested inside it: `for(&r.items,

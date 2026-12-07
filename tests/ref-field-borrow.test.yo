@@ -221,28 +221,22 @@ test("a container is growable after an interior-ref call returns", {
   assert(xs.len() == usize(2), "push after the borrowed call ran");
   assert(xs(usize(0)) == i32(42), "the bump landed before the growth");
 });
-test("a container is growable after an interior-ref call unwinds", {
-  Raise :: (ctl() -> unit);
-  bump_then_raise :: (fn(v : &mut i32, raise : Raise) -> unit)({
+test("a container is growable after an interior-ref call fails", {
+  bump_then_fail :: (fn(v : &mut i32) -> Result(unit, i32))({
     v.* = (v.* + i32(1));
-    raise(); // the handler unwinds the INSTALLING function, through this call site
-    v.* = i32(0); // never reached
+    .Err(i32(1))
   });
-  run_borrowed :: (fn(target : &mut ArrayList(i32)) -> unit)({
-    (raise : Raise) = (
-      () -> {
-        unwind(());
-      }
-    );
-    bump_then_raise(&mut target(usize(0)), raise);
-    assert(false, "unreachable: the handler unwound run_borrowed");
+  run_borrowed :: (fn(target : &mut ArrayList(i32)) -> Result(unit, i32))({
+    try(bump_then_fail(&mut target(usize(0))));
+    assert(false, "unreachable: the `try` returned from run_borrowed");
+    .Ok(())
   });
   mut(xs) := ArrayList(i32).new();
   xs.push(i32(41));
-  run_borrowed(&mut xs);
-  xs.push(i32(5)); // must not panic: the unwind path released the flag
-  assert(xs.len() == usize(2), "push after the unwound borrowed call ran");
-  assert(xs(usize(0)) == i32(42), "the bump landed before the unwind");
+  assert(run_borrowed(&mut xs).is_err(), "the `try` returned the error");
+  xs.push(i32(5)); // must not panic: the early return released the flag
+  assert(xs.len() == usize(2), "push after the failed borrowed call ran");
+  assert(xs(usize(0)) == i32(42), "the bump landed before the early return");
 });
 
 // Positive: the migration recipe — copy the element out, then the

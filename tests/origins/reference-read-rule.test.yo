@@ -101,30 +101,23 @@ rr_bound :: (fn(x : &i32) -> i32)({
   assert(g_rr_dropped == i32(1), "a bound holder lives to its scope's end");
   n
 });
-RrRaise :: (ctl() -> unit);
-rr_raises :: (fn(x : &i32, raise : RrRaise) -> unit)({
+rr_fail :: (fn() -> Result(unit, i32))(.Err(i32(1)));
+rr_fails :: (fn(x : &i32) -> Result(unit, i32))({
   h := RrHolder(i32, x)(r : x);
   _n := h.r.*;
-  raise();
-  assert(false, "the handler unwinds");
+  try(rr_fail());
+  assert(false, "the `try` returns");
+  .Ok(())
 });
-rr_unwinds :: (fn(x : &i32) -> unit)({
-  (raise : RrRaise) = (
-    () -> {
-      unwind(());
-    }
-  );
-  rr_raises(x, raise);
-});
-test("A holder of a reference with a Drop impl drops at its statement's end as a temporary, at scope end when bound, and on unwind", {
+test("A holder of a reference with a Drop impl drops at its statement's end as a temporary, at scope end when bound, and on an early return", {
   x := i32(3);
   t := rr_holder_read(&RrHolder(i32, x)(r : &x));
   assert(t == i32(3), "a temporary holder reads its place");
   assert(g_rr_dropped == i32(1), "a temporary holder drops at its statement's end");
   assert(rr_bound(&x) == i32(3), "a bound holder reads its place");
   assert(g_rr_dropped == i32(2), "a bound holder drops at its scope's end");
-  rr_unwinds(&x);
-  assert(g_rr_dropped == i32(3), "an unwind drops the holder it passes");
+  assert(rr_fails(&x).is_err(), "the `try` returned the error");
+  assert(g_rr_dropped == i32(3), "an early return drops the holder it passes");
   assert(x == i32(3), "dropping a holder leaves its place alone");
 });
 // A `mut` holder of a `&` lend is writable: read-only is a property of a

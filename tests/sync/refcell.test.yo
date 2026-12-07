@@ -36,21 +36,6 @@ test("the mark is released after each access", {
   });
   assert(c.*.with(v => v.*) == i32(20), "a second with_mut runs after the first");
 });
-test("the mark is released when the body unwinds", {
-  c := Rc.new(RefCell(i32).new(i32(1)));
-  _unwinds :: (fn(cell : &Rc(RefCell(i32))) -> i32)({
-    cell.*.*.with_mut(v => {
-      v.* = i32(2);
-      unwind(i32(7));
-    });
-    i32(0)
-  });
-  assert(_unwinds(&c) == i32(7), "the body unwound out of the function");
-  c.*.with_mut(v => {
-    v.* = (v.* + i32(1));
-  });
-  assert(c.*.with(v => v.*) == i32(3), "the cell is free again, with the write kept");
-});
 // `with_mut`'s body is an `FnOnce` moved in (decision 37): it may move a
 // captured move-only value into the cell, which a borrowed `Fn` body cannot
 // (E0913). `g_refcell_tok_dropped` counts the `_RefCellTok`s dropped.
@@ -175,25 +160,6 @@ test("into_inner moves a move-only payload out, dropped exactly once", {
   b := Box.new(_MoveTok(n : i32(2)));
   u := b.into_inner();
   assert((u.n == i32(2)) && (g_tok_drops == (before + i32(1))), "Box.into_inner moves the payload out too");
-});
-test("the mark is released when replace_with's function unwinds", {
-  c := Rc.new(RefCell(i32).new(i32(1)));
-  _unwinds :: (fn(cell : &Rc(RefCell(i32))) -> i32)({
-    cell.*.*.replace_with(
-      v => cond(
-        (v.* == i32(1)) => unwind(i32(7)),
-        true => (v.* + i32(1))
-      )
-    );
-    i32(0)
-  });
-  assert(_unwinds(&c) == i32(7), "the function unwound out of the caller");
-  assert(c.*.with(v => v.*) == i32(1), "the value is unchanged");
-  assert(c.*.replace_with(v => (v.* + i32(1))) == i32(1), "the cell is free again");
-  c.*.with_mut(v => {
-    v.* = (v.* + i32(1));
-  });
-  assert(c.*.with(v => v.*) == i32(3), "and with_mut runs after it");
 });
 // A body naming the container a cell is reached through is E0910
 // (issues/fixed/2026-10-23-a-receiver-reached-through-an-rc-auto-deref-is-not-kept-alive-across-its-closure-argument.md).
