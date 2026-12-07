@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep started (v0.2.86, "GCM-2 progress" below).** Answers
+> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep started and its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 > (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
@@ -224,8 +224,9 @@ The census's hooks are the check. `check`, `compile`, `build` and the LSP run it
   (`Add(T)(Output := T)` for `+`, `Eq(T)`, `Ord(T)`, a named trait in scope that alone declares the
   member), or `T.from_int_literal(...)` with `FromIntLiteral` for `T(<integer literal>)`;
 - a `callee` site whose callee's bound the caller's bounds do not entail, for a plain call and a
-  call through the method path alike (the callee's where-traits come off its registered function
-  type's binders when its table entry is empty);
+  call through the method path alike (the callee's where-traits are its per-function table entry,
+  which held no `generic(T : Type)` binder's bounds before GCM-2: the census's missing `callee`
+  class);
 - `duck` contagion: a checked type variable passed to a callee's `duck(...)` binder;
 - a member two blanket impls provide (`verdict=ambiguous`).
 

@@ -111,6 +111,19 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 
 它是警告而绝不是错误，`yo fmt` 也不会重命名文件：文件名是仓库层面的事实，因此编译器只指出它，由 `yo fix <root> --module-names`（见上文）完成重命名。
 
+第三个家族是**泛型约束**，即 E0634。泛型函数体按其签名声明的约束检查：类型变量上的运算符、方法、`T.member`、`T(...)` 或数值转换，以及把它传给要求约束的被调函数的调用，都必须由某个声明的约束提供（或由约束蕴含的 trait 提供：超 trait，或以它为条件的 blanket impl）；把受检的类型变量传给被调函数的 `duck(...)` 绑定时，调用方也必须把它列入自己的 `duck(...)` ——
+
+```text
+warning[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
+  --> main.yo:5:49
+  |
+5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+  |                                                 ^^^^^
+help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
+```
+
+`yo fix <path> --generic-bounds`（见上文）会写入这些约束。`std` 与依赖中的使用不报告，`YO_DEBUG_GENERIC_BOUNDS=off` 关闭该检查。它目前是警告，将在之后的版本变为错误（`plans/backlog/GENERIC_CONTRACT_MODEL.md`，GCM-3）。
+
 ## 错误码与 `yo explain`
 
 属于已知家族的错误会在头部携带稳定的 `EXXXX` 错误码，并在 `help:` 尾行指向解释器。错误码属于错误本身，而不属于措辞：报告错误的位置会指明它的家族，因此同一个底层错误无论由哪个阶段报告都得到相同的错误码（类型不对的实参无论是函数实参还是变体载荷都是 E0601），改写消息也不会改变它的错误码。没有家族的错误不带错误码。

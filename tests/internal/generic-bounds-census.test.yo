@@ -89,6 +89,8 @@ _check_fixture :: (fn(yo_exe : &String, fixture : &String, knob : &String, io : 
   mut(cmd) := Command.new(yo_exe.as_str());
   cmd = cmd.arg("check");
   cmd = cmd.arg(fixture.as_str());
+  cmd = cmd.arg("--error-format");
+  cmd = cmd.arg("short");
   cmd = cmd.env("YO_DEBUG_GENERIC_BOUNDS", knob.as_str());
   match(
     io.await(cmd.output(io)),
@@ -112,6 +114,24 @@ _count :: (fn(text : &String, a : &String, b : &String) -> usize)({
     line := lines.get_cloned(i).unwrap();
     if(line.starts_with(String.from("[gb] ")) && line.contains(&String.from("fixture.yo:")), {
       if(line.contains(a) && line.contains(b), {
+        n = (n + usize(1));
+      });
+    });
+    i = (i + usize(1));
+  });
+  n
+});
+
+/// How many E0634 warnings of `text` (the `short` render) are at a site of the
+/// fixture whose line holds `a`.
+_warned :: (fn(text : &String, a : &String) -> usize)({
+  mut(n) := usize(0);
+  lines := text.split(String.from("\n"));
+  mut(i) := usize(0);
+  while(i < lines.len(), {
+    line := lines.get_cloned(i).unwrap();
+    if(line.contains(&String.from("fixture.yo:")) && line.contains(&String.from(": warning[E0634]: ")), {
+      if(line.contains(a), {
         n = (n + usize(1));
       });
     });

@@ -250,6 +250,28 @@ It is a warning and never an error, and `yo fmt` does not rename files: a
 file name is a repository fact, so the compiler points at it and
 `yo fix <root> --module-names` (above) renames it.
 
+The third family is **generic bounds**, E0634. A generic body is checked
+against the bounds its signature declares: an operator, a method, `T.member`,
+`T(...)` or a numeric conversion on a type variable, and a call passing it
+where the callee requires a bound, must be provided by a declared bound (or by
+a trait a bound entails, a supertrait or a blanket impl over it); a checked
+type variable passed to a callee's `duck(...)` binder must be in the caller's
+`duck(...)` too —
+
+```text
+warning[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
+  --> main.yo:5:49
+  |
+5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+  |                                                 ^^^^^
+help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
+```
+
+`yo fix <path> --generic-bounds` (above) writes the bounds. Uses in `std` and
+in dependencies are not reported, and `YO_DEBUG_GENERIC_BOUNDS=off` turns the
+check off. It is a warning for now; it becomes an error in a later release
+(`plans/backlog/GENERIC_CONTRACT_MODEL.md`, GCM-3).
+
 ## Error codes and `yo explain`
 
 Errors of a known family carry a stable `EXXXX` code in the header and a
