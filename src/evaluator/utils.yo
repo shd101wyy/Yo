@@ -136,10 +136,11 @@ pragma(Pragma.AllowUnsafe);
   TokenAndError,
   YoError,
   with_code,
-  with_primary_repair_at_token
+  with_primary_repair_at_token,
+  warning_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT } :: import("../diagnostics.yo");
+{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_warning } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
@@ -529,19 +530,39 @@ is_valid_variable_name :: (fn(expr : &AstExpr) -> bool)({
 // `direct=1`: the receiver IS the type variable; `direct=0`: a type built from
 // one (`Option(T)`), judged by what the evaluator resolved. A line prints once
 // per (class, verdict, site). Positions are 1-based.
-// With the knob off nothing is computed: every hook reads `g_gbc_census`.
+//
+// The same hooks raise the warning E0634 (GCM-2): a `missing` site whose
+// receiver IS a type variable (`direct=1`), a `missing` `callee` site, and a
+// checked type variable passed to a callee's `duck(...)` binder. The CLI turns
+// the check on where warnings surface (`check`, `compile`, `build`), and the
+// LSP and `yo fix --generic-bounds` turn it on for themselves
+// (`set_generic_bounds_check`). The `copy` class stays the census's alone: the
+// copy audit's judgment over-reports (issues/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md).
+// With the knob and the check off nothing is computed: every hook reads
+// `generic_bounds_check_on()`.
 (g_gbc_census : bool) = match(
   debug_knob(`YO_DEBUG_GENERIC_BOUNDS`),
   .Some(gbc_value) => (gbc_value == "census"),
   .None => false
 );
-/// Whether `YO_DEBUG_GENERIC_BOUNDS=census` is set.
-generic_bounds_census_on :: (fn() -> bool)(g_gbc_census);
+/// Whether the check raises its warning (set once by the CLI edge).
+(mut(g_gbc_warn) : bool) = false;
+/// Whether the check records the bounds `yo fix --generic-bounds` writes.
+(mut(g_gbc_fix) : bool) = false;
+/// Turn the check's warning on or off (`main`, the LSP, `yo fix`).
+set_generic_bounds_check :: (fn(on : bool) -> unit)({
+  g_gbc_warn = on;
+});
+/// Whether the definition-time trials run the bound check: the census knob
+/// is set or the warning is on.
+generic_bounds_check_on :: (fn() -> bool)(g_gbc_census || g_gbc_warn);
 /// A type binder of a trialled body: the depth of the trial frame that bound
 /// it, the binder's SomeT id, and the bounds its signature declared when that
 /// trial began. A call grants its callee's bounds to the caller's variable, so
-/// the live list of a trial in progress is not the declared one.
-GbcBinder :: struct(depth : usize, id : String, traits : ArrayList(TypeValue));
+/// the live list of a trial in progress is not the declared one. `name` and
+/// `decl` are the binder as written (`T` in `generic(T : Type)`): the warning
+/// names it, and `yo fix --generic-bounds` finds its signature by `decl`.
+GbcBinder :: struct(depth : usize, id : String, traits : ArrayList(TypeValue), name : String, decl : Token);
 derive(GbcBinder, Clone);
 /// One definition-time trial on the census stack: the body's site and its env
 /// (whose frames hold the signature's where-clause constraints).
@@ -688,7 +709,7 @@ gbc_push_frame :: (fn(env : &Environment, body : &AstExpr) -> unit)({
               frame.variable_at(vi),
               .Some(v) => match(
                 v.*.value().get(usize(0)),
-                .Some(Rc(.TypeVal(Rc(.SomeT(b_id, _, _, _, b_bounds, _, _))))) => _gbc_add_binder(depth, b_id.clone(), b_bounds.required()),
+                .Some(Rc(.TypeVal(Rc(.SomeT(b_id, _, _, _, b_bounds, _, _))))) => _gbc_add_binder(depth, b_id.clone(), b_bounds.required(), v.*.name.clone(), Rc.clone(v.*.token)),
                 _ => ()
               ),
               .None => ()
@@ -706,8 +727,8 @@ gbc_push_frame :: (fn(env : &Environment, body : &AstExpr) -> unit)({
   ()
 });
 /// Record binder `id` with `traits` unless a frame already recorded it.
-_gbc_add_binder :: (fn(depth : usize, id : String, traits : ArrayList(TypeValue)) -> unit)({
-  g_gbc_binders.with_mut({ depth, id, traits }(xs) => {
+_gbc_add_binder :: (fn(depth : usize, id : String, traits : ArrayList(TypeValue), name : String, decl : Token) -> unit)({
+  g_gbc_binders.with_mut({ depth, id, traits, name, decl }(xs) => {
     (known : bool) = false;
     n := xs.len();
     (i : usize) = usize(0);
@@ -724,7 +745,7 @@ _gbc_add_binder :: (fn(depth : usize, id : String, traits : ArrayList(TypeValue)
       i = (i + usize(1));
     });
     if(!known, {
-      xs.push(GbcBinder(depth : depth, id : id, traits : traits));
+      xs.push(GbcBinder(depth : depth, id : id, traits : traits, name : name, decl : decl));
     });
     ()
   })
@@ -755,7 +776,7 @@ gbc_pop_frame :: (fn() -> unit)({
 /// `gbc_pop_frame` for the capture-free swallow handler of a trial (which
 /// cannot read a module-level runtime binding itself).
 gbc_pop_frame_if_on :: (fn() -> unit)({
-  if(g_gbc_census, gbc_pop_frame());
+  if(generic_bounds_check_on(), gbc_pop_frame());
   ()
 });
 /// Record that the binder `some` is listed in a `duck(...)` clause.
@@ -838,7 +859,7 @@ gbc_note_duck_impl :: (fn(duck_expr : &AstExpr, names : &ArrayList(String), some
 /// trial is on the stack, and this is not a specialization re-evaluating
 /// another body (its sites are its own trial's).
 gbc_recording :: (fn(ctx : &EvalContext) -> bool)(
-  g_gbc_census && (g_gbc_frames.with(_gbc_frames_len) > usize(0)) && ctx.currently_specializing_function.is_none()
+  generic_bounds_check_on() && (g_gbc_frames.with(_gbc_frames_len) > usize(0)) && ctx.currently_specializing_function.is_none()
 );
 /// The site of the outermost trial on the stack (the signature a `duck`
 /// clause would be written on).
@@ -971,16 +992,19 @@ _gbc_trait_declares :: (fn(t : &TypeValue, member : &String, depth : u32) -> Opt
   )
 );
 /// Whether `bounds` entail `wanted`: one of them IS it (by trait id) or has it
-/// as a supertrait.
+/// as a supertrait. An applied trait constructor (`Eq(K)`, `Ord(K)`) has no
+/// id: two of them are the same trait when they declare the same members
+/// (`_gbc_labels_key`), as the declared `Eq(K)` entails a callee's `Eq(K)`.
 gbc_bounds_entail :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue) -> bool)({
   wanted_id := _gbc_trait_id(wanted);
+  wanted_labels := _gbc_labels_key(wanted);
   (out : bool) = false;
   (i : usize) = usize(0);
   while((i < bounds.len()) && !out, {
     match(
       bounds.get_cloned(i),
       .Some(b) => {
-        out = _gbc_trait_is(&b, wanted_id.clone(), u32(0));
+        out = _gbc_trait_is(&b, wanted_id.clone(), wanted_labels.clone(), u32(0));
       },
       .None => ()
     );
@@ -988,9 +1012,21 @@ gbc_bounds_entail :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue) ->
   });
   out
 });
-_gbc_trait_is :: (fn(t : &TypeValue, wanted_id : String, depth : u32) -> bool)({
+/// The members a trait declares, joined: an anonymous trait's identity for
+/// `gbc_bounds_entail` ("" for a type that is not a trait).
+_gbc_labels_key :: (fn(t : &TypeValue) -> String)(
+  match(
+    t,
+    Rc(.TraitT(_, gbc_lk_body, _, _, _, _)) => gbc_lk_body.field_labels().join(","),
+    _ => String.from("")
+  )
+);
+_gbc_trait_is :: (fn(t : &TypeValue, wanted_id : String, wanted_labels : String, depth : u32) -> bool)({
   tid := _gbc_trait_id(t);
   if(!tid.is_empty() && (tid == wanted_id), {
+    return(true);
+  });
+  if(tid.is_empty() && wanted_id.is_empty() && !wanted_labels.is_empty() && (_gbc_labels_key(t) == wanted_labels), {
     return(true);
   });
   if(depth >= u32(8), {
@@ -1006,7 +1042,7 @@ _gbc_trait_is :: (fn(t : &TypeValue, wanted_id : String, depth : u32) -> bool)({
         match(
           scs.get_cloned(si),
           .Some(sc) => {
-            out = recur(&sc, wanted_id.clone(), depth + u32(1));
+            out = recur(&sc, wanted_id.clone(), wanted_labels.clone(), depth + u32(1));
           },
           .None => ()
         );
@@ -1031,6 +1067,9 @@ _gbc_print :: (
     tok : &Token
   ) -> unit
 )({
+  if(!g_gbc_census, {
+    return(());
+  });
   site := _gbc_pos(tok);
   key := `${kind}|${verdict}|${site}`;
   key_owned := key.clone();
@@ -1046,11 +1085,286 @@ _gbc_print :: (
   });
   ()
 });
+// ---------------------------------------------------------------------------
+// The warning E0634 (GCM-2) and what `yo fix --generic-bounds` reads
+// ---------------------------------------------------------------------------
+/// One E0634 site as `yo fix --generic-bounds` reads it
+/// (`take_generic_bound_fixes`): the site, the binder's declaration (the
+/// token of `T` in `generic(T : Type)`, by byte offset; `decl_path` is empty
+/// when no trial recorded the binder), the bound to add (empty when none is
+/// known), whether the binder takes `duck(...)` instead, and a rewrite at the
+/// site (`.from_int_literal` inserted at `rewrite_byte`, after the callee of
+/// `T(<integer literal>)`).
+GenericBoundFix :: struct(
+  site_path : String,
+  site_row : u32,
+  site_col : u32,
+  decl_path : String,
+  decl_byte : u32,
+  binder : String,
+  bound : String,
+  duck : bool,
+  rewrite : String,
+  rewrite_byte : u32,
+  message : String
+);
+derive(GenericBoundFix, Clone);
+(g_gbc_fixes : RefCell(ArrayList(GenericBoundFix))) = RefCell(ArrayList(GenericBoundFix)).new(ArrayList(GenericBoundFix).new());
+/// Record each E0634 site for `yo fix --generic-bounds`; turns the check on.
+set_generic_bounds_fix :: (fn(on : bool) -> unit)({
+  g_gbc_fix = on;
+  g_gbc_warn = on;
+});
+/// Take (and clear) the recorded E0634 sites.
+take_generic_bound_fixes :: (fn() -> ArrayList(GenericBoundFix))(
+  g_gbc_fixes.with_mut(xs => xs.split_off(usize(0)))
+);
+/// `YO_DEBUG_GBC_TRACE=1`: one `[gbc-call]` line per generic call the check reads.
+(g_gbc_trace : bool) = debug_knob(`YO_DEBUG_GBC_TRACE`).is_some();
+gbc_trace_call :: (
+  fn(func_id : &String, from_table : usize, n_labels : usize, bound_names : &ArrayList(String), n_duck : usize, tok : &Token, ctx : &EvalContext) -> unit
+)({
+  if(g_gbc_trace, {
+    eprintln(
+      `[gbc-call] fid=${func_id.*} table=${from_table.to_string()} labels=${n_labels.to_string()} bound=${bound_names.join(",")} duck=${n_duck.to_string()} frames=${g_gbc_frames.with(_gbc_frames_len).to_string()} spec=${ctx.currently_specializing_function.is_some().to_string()} site=${_gbc_pos(tok)}`
+    );
+  });
+  ()
+});
+/// The trial's record of the type variable `some`, if a trial recorded it.
+_gbc_binder_of :: (fn(some : &TypeValue) -> Option(GbcBinder))({
+  id := _gbc_some_id(some);
+  g_gbc_binders.with({ id : id.clone() }(xs) => _gbc_binder_traits(xs, &id))
+});
+/// Whether the type binder `some` is listed in a `duck(...)` clause.
+gbc_is_duck_binder :: (fn(some : &TypeValue) -> bool)(_gbc_is_duck(some));
+/// The arithmetic or bitwise operator trait of `op` (`+` is `Add`).
+_gbc_arith_trait_name :: (fn(op : &String) -> Option(String))(
+  cond(
+    (op.* == "+") => Option(String).Some(String.from("Add")),
+    (op.* == "-") => Option(String).Some(String.from("Sub")),
+    (op.* == "*") => Option(String).Some(String.from("Mul")),
+    (op.* == "/") => Option(String).Some(String.from("Div")),
+    (op.* == "%") => Option(String).Some(String.from("Rem")),
+    (op.* == "&") => Option(String).Some(String.from("BitAnd")),
+    (op.* == "|") => Option(String).Some(String.from("BitOr")),
+    (op.* == "^") => Option(String).Some(String.from("BitXor")),
+    true => Option(String).None
+  )
+);
+/// The bound that provides the operator `op` on the type variable `t`, as a
+/// signature writes it (`Add(T)(Output := T)`, `Eq(T)`); `unary` for a prefix
+/// operator. A shift's count type is the author's: no suggestion.
+_gbc_operator_bound :: (fn(op : &String, t : &String, unary : bool) -> Option(String))(
+  cond(
+    unary => cond(
+      (op.* == "-") => Option(String).Some(`Neg(Output := ${t.*})`),
+      (op.* == "neg") => Option(String).Some(`Neg(Output := ${t.*})`),
+      (op.* == "!") => Option(String).Some(String.from("LogicalNot")),
+      (op.* == "~") => Option(String).Some(`BitNot(Output := ${t.*})`),
+      true => Option(String).None
+    ),
+    ((op.* == "==") || (op.* == "!=")) => Option(String).Some(`Eq(${t.*})`),
+    ((op.* == "<") || (op.* == ">") || (op.* == "<=") || (op.* == ">=")) => Option(String).Some(`Ord(${t.*})`),
+    true => match(
+      _gbc_arith_trait_name(op),
+      .Some(n) => Option(String).Some(`${n}(${t.*})(Output := ${t.*})`),
+      .None => Option(String).None
+    )
+  )
+);
+/// The one named trait in scope (a trait value bound in `env`, any frame)
+/// whose own declaration lists `member`; none when no trait or several do.
+_gbc_trait_declaring :: (fn(env : &Environment, member : &String) -> Option(String))({
+  mut(names) := ArrayList(String).new();
+  mut(ids) := ArrayList(String).new();
+  (fi : usize) = usize(0);
+  while(fi < env.frames_len(), {
+    match(
+      env.frame_at(fi),
+      .Some(frame) => {
+        m := frame.variables_len();
+        (vi : usize) = usize(0);
+        while(vi < m, {
+          match(
+            frame.variable_at(vi),
+            .Some(v) => match(
+              v.*.value().get(usize(0)),
+              .Some(Rc(.TypeVal(td_ty))) => match(
+                &td_ty,
+                Rc(.TraitT(td_name, td_body, td_id, _, _, _)) => {
+                  if(!td_name.is_empty() && !ids.contains(td_id) && td_body.field_labels().contains(member), {
+                    names.push(td_name.clone());
+                    ids.push(td_id.clone());
+                  });
+                },
+                _ => ()
+              ),
+              _ => ()
+            ),
+            .None => ()
+          );
+          vi = (vi + usize(1));
+        });
+      },
+      .None => ()
+    );
+    fi = (fi + usize(1));
+  });
+  cond(
+    (names.len() == usize(1)) => names.get_cloned(usize(0)),
+    true => Option(String).None
+  )
+});
+/// The bound that provides `member` (an `op`, `method` or `smember` site) on
+/// the type variable `t`, as a signature writes it, when one is known.
+_gbc_suggest :: (fn(kind : &String, member : &String, t : &String, unary : bool, env : &Environment) -> Option(String))(
+  cond(
+    (kind.* == "op") => _gbc_operator_bound(member, t, unary),
+    ((member.* == "cmp") || (member.* == "max") || (member.* == "min")) => Option(String).Some(`Ord(${t.*})`),
+    true => _gbc_trait_declaring(env, member)
+  )
+);
+/// A bound as a signature writes it, for the type variable `t`: a named
+/// trait's name; an applied operator trait by the operator it declares
+/// (`Eq(T)`); none when neither spells it.
+_gbc_spell_trait :: (fn(tr : &TypeValue, t : &String) -> Option(String))(
+  match(
+    tr,
+    Rc(.TraitT(sp_name, sp_body, _, _, _, _)) => cond(
+      !sp_name.is_empty() => Option(String).Some(sp_name.clone()),
+      true => {
+        sp_labels := sp_body.field_labels();
+        (sp_out : Option(String)) = Option(String).None;
+        (sp_i : usize) = usize(0);
+        while((sp_i < sp_labels.len()) && sp_out.is_none(), {
+          match(
+            sp_labels.get_cloned(sp_i),
+            .Some(sp_l) => {
+              sp_out = _gbc_operator_bound(&sp_l, t, false);
+            },
+            .None => ()
+          );
+          sp_i = (sp_i + usize(1));
+        });
+        sp_out
+      }
+    ),
+    _ => Option(String).None
+  )
+);
+/// What `bounds` declare for `t`, for a message: "`T` declares no bound" or
+/// "the bounds of `T`: `Eq(T)`, `Hash`".
+_gbc_bounds_phrase :: (fn(bounds : &ArrayList(TypeValue), t : &String) -> String)({
+  mut(parts) := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < bounds.len(), {
+    match(
+      bounds.get_cloned(i),
+      .Some(b) => {
+        text := match(
+          _gbc_spell_trait(&b, t),
+          .Some(sp) => sp,
+          .None => _gbc_trait_text(&b)
+        );
+        if(!parts.contains(&text), {
+          parts.push(text);
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  cond(
+    (parts.len() == usize(0)) => `\`${t.*}\` declares no bound`,
+    true => `the bounds of \`${t.*}\`: \`${parts.join("`, `")}\``
+  )
+});
+/// Raise E0634 at `tok` for the type variable `some`: `message`, with `help`
+/// or, without one, a help naming `bound` (when known) or `duck(...)`; and
+/// record the site for `yo fix --generic-bounds`.
+_gbc_warn :: (
+  fn(
+    tok : &Token,
+    some : &TypeValue,
+    message : String,
+    bound : Option(String),
+    help : Option(String),
+    duck : bool,
+    rewrite : String,
+    rewrite_byte : u32
+  ) -> unit
+)({
+  t := _gbc_some_name(some);
+  shown_help := match(
+    help,
+    .Some(h) => h,
+    .None => match(
+      &bound,
+      .Some(b) => `add \`${t} <: ${b.*}\` to the \`where(...)\` of the signature that declares \`${t}\`, or list \`${t}\` in its \`duck(...)\` clause to check this use at each instantiation instead`,
+      .None => `bound \`${t}\` by a trait that provides it, or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to check this use at each instantiation instead`
+    )
+  );
+  mut(d) := warning_diagnostic_of_token(tok, &message, &Option(String).Some(shown_help));
+  d.code = Option(String).Some(String.from(E_GENERIC_BOUND_MISSING));
+  emit_warning(&d);
+  if(g_gbc_fix, {
+    binder := _gbc_binder_of(some);
+    decl_path := match(&binder, .Some(b) => b.decl.*.module_path.*.clone(), .None => String.new());
+    decl_byte := match(&binder, .Some(b) => b.decl.*.byte_offset, .None => u32(0));
+    fix := GenericBoundFix(
+      site_path : tok.*.module_path.*.clone(),
+      site_row : tok.*.row,
+      site_col : tok.*.column,
+      decl_path : decl_path,
+      decl_byte : decl_byte,
+      binder : t.clone(),
+      bound : match(bound, .Some(b) => b, .None => String.new()),
+      duck : duck,
+      rewrite : rewrite,
+      rewrite_byte : rewrite_byte,
+      message : message
+    );
+    g_gbc_fixes.with_mut({ fix }(xs) => xs.push(fix));
+  });
+  ()
+});
+/// E0634 for a `missing` operator, method, field or `T.member` site on the
+/// type variable `some`.
+_gbc_warn_member :: (
+  fn(kind : &(str, static), member : &String, some : &TypeValue, bounds : &ArrayList(TypeValue), tok : &Token, env : &Environment, unary : bool) -> unit
+)({
+  t := _gbc_some_name(some);
+  if(t.is_empty(), {
+    return(());
+  });
+  k := String.from(kind);
+  declared := _gbc_bounds_phrase(bounds, &t);
+  shown := cond(
+    (unary && (member.* == "neg")) => String.from("-"),
+    true => member.clone()
+  );
+  message := cond(
+    (k == "field") => `\`${t}\` is a type variable, and no bound provides the field \`${shown}\` (${declared})`,
+    (k == "smember") => `no bound of \`${t}\` provides \`${t}.${shown}\` (${declared})`,
+    unary => `no bound of \`${t}\` provides the prefix \`${shown}\` (${declared})`,
+    true => `no bound of \`${t}\` provides \`${shown}\` (${declared})`
+  );
+  bound := cond(
+    (k == "field") => Option(String).None,
+    true => _gbc_suggest(&k, member, &t, unary, env)
+  );
+  _gbc_warn(tok, some, message, bound, Option(String).None, false, String.new(), u32(0));
+});
 /// Record a use of `member` on a value or type of type `recv` at `tok` when
 /// `recv` names a type variable: `kind` is `op`, `method`, `field` or
 /// `smember`, and `resolved` is how many candidates the evaluator found.
 /// A type variable is judged against its declared bounds; a type built from
-/// one (`direct=0`) by what the evaluator resolved.
+/// one (`direct=0`) by what the evaluator resolved. A method no declared bound
+/// provides that the trial resolved anyway is a member of a blanket impl the
+/// bounds reach (`self.checked_add(rhs)` inside the integer impl that declares
+/// it): a bound use
+/// (issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md).
 gbc_member_site :: (
   fn(
     kind : &(str, static),
@@ -1085,7 +1399,7 @@ gbc_member_site :: (
       verdict = String.from("duck");
     }, {
       via = gbc_bound_providing(&bounds, member);
-      if(via.is_some(), {
+      if(via.is_some() || ((resolved > usize(0)) && (String.from(kind) == "method")), {
         verdict = String.from("bound");
       });
     });
@@ -1095,12 +1409,17 @@ gbc_member_site :: (
     });
   });
   _gbc_print(kind, &verdict, member, recv, &bounds, &via, resolved, cond(direct => usize(1), true => usize(0)), tok);
+  if(direct && (verdict == "missing"), {
+    _gbc_warn_member(kind, member, &cur, &bounds, tok, env, false);
+  });
   ()
 });
 /// Record a use no trait provides — `T(...)` (`ctor`), a numeric conversion of
 /// a type variable's value (`conv`) — when `ty` IS a type variable.
+/// `rewrite_byte` is where `.from_int_literal` turns a `T(<integer literal>)`
+/// into `T.from_int_literal(<literal>)` (0 when the call is not that shape).
 gbc_unprovided_site :: (
-  fn(kind : &(str, static), member : &String, ty : &TypeValue, env : &Environment, tok : &Token, ctx : &EvalContext) -> unit
+  fn(kind : &(str, static), member : &String, ty : &TypeValue, env : &Environment, tok : &Token, ctx : &EvalContext, rewrite_byte : u32) -> unit
 )({
   if(!gbc_recording(ctx) || !is_some_type(ty), {
     return(());
@@ -1113,6 +1432,28 @@ gbc_unprovided_site :: (
   bounds := gbc_declared_bounds(env, ty, ctx);
   none_via := Option(TypeValue).None;
   _gbc_print(kind, &verdict, member, ty, &bounds, &none_via, usize(0), usize(1), tok);
+  if(verdict == "missing", {
+    t := _gbc_some_name(ty);
+    is_ctor := (String.from(kind) == "ctor");
+    literal := (is_ctor && (rewrite_byte > u32(0)));
+    message := cond(
+      is_ctor => `\`${member.*}(...)\` constructs a value of the type variable \`${t}\`, and no trait provides a constructor`,
+      true => `\`${member.*}\` converts a value of the type variable \`${t}\`, and no bound of \`${t}\` provides the conversion`
+    );
+    help := cond(
+      literal => Option(String).Some(`write \`${t}.from_int_literal(...)\` and add \`${t} <: FromIntLiteral\` to the \`where(...)\` of the signature that declares \`${t}\``),
+      true => Option(String).None
+    );
+    bound := cond(
+      literal => Option(String).Some(String.from("FromIntLiteral")),
+      true => Option(String).None
+    );
+    rewrite := cond(
+      literal => String.from(".from_int_literal"),
+      true => String.new()
+    );
+    _gbc_warn(tok, ty, message, bound, help, false, rewrite, rewrite_byte);
+  });
   ()
 });
 /// Record a unary operator on a value of a type variable (`-x`, `!x`, `~x`):
@@ -1159,11 +1500,23 @@ gbc_unary_op_site :: (fn(callee : &AstExpr, ty : &TypeValue, env : &Environment,
   });
   gbc_recv := Rc.clone(ty);
   _gbc_print("op", &verdict, &gbc_op, &gbc_recv, &bounds, &via, usize(0), usize(1), &gbc_tok);
+  // An operand whose type the trial had not resolved (`!woken` for a local)
+  // names no type variable: the census lists it, the warning does not.
+  if((verdict == "missing") && is_some_type(ty), {
+    _gbc_warn_member("op", &gbc_op, ty, &bounds, &gbc_tok, env, true);
+  });
+  ()
 });
 /// Record a call at `tok` that passes `bound_ty` — the type the callee bound
 /// its type parameter `label` to — where the callee requires `trait_ty`: a
 /// `callee` site when `bound_ty` is one of the caller's type variables. The
 /// verdict is whether the caller's declared bounds for it entail `trait_ty`.
+/// A trial frame must be on the stack. The other classes also require `ctx`
+/// not to be specializing a function; a call's evaluation may run under that
+/// state while it is still the CALLER's body being trialled, so a `callee`
+/// site is recorded whenever the type variable it passes is one the frames
+/// recorded (a specialization of another body binds its variables to
+/// concrete types, which are not type variables).
 gbc_callee_site :: (
   fn(
     label : &String,
@@ -1174,14 +1527,17 @@ gbc_callee_site :: (
     ctx : &EvalContext
   ) -> unit
 )({
-  if(!gbc_recording(ctx), {
+  if(g_gbc_trace, {
+    eprintln(`[gbc-callee] label=${label.*} bound=${type_to_string(bound_ty)} some=${is_some_type(bound_ty).to_string()} recorded=${_gbc_binder_of(bound_ty).is_some().to_string()} frames=${g_gbc_frames.with(_gbc_frames_len).to_string()} spec=${ctx.currently_specializing_function.is_some().to_string()} site=${_gbc_pos(tok)}`);
+  });
+  if(!generic_bounds_check_on() || (g_gbc_frames.with(_gbc_frames_len) == usize(0)), {
     return(());
   });
   if(!is_some_type(bound_ty), {
     // A type built from a type variable (`Option(T)` where the callee wants
     // `where(U <: Clone)`): a blanket impl's where-clause decides, which the
     // census does not read. The site is listed and not judged.
-    if(get_all_some_types(bound_ty).len() > usize(0), {
+    if(gbc_recording(ctx) && (get_all_some_types(bound_ty).len() > usize(0)), {
       gbc_indirect := String.from("indirect");
       gbc_member := `${label} <: ${_gbc_trait_text(trait_ty)}`;
       gbc_none := ArrayList(TypeValue).new();
@@ -1193,14 +1549,18 @@ gbc_callee_site :: (
   // The callee's parameter is a SomeT of its own signature until the call
   // binds it: a binder no trial recorded stands for the caller's argument.
   (target : TypeValue) = Rc.clone(bound_ty);
-  (target_id : String) = _gbc_some_id(&target);
-  if(g_gbc_binders.with({ target_id : target_id.clone() }(xs) => _gbc_binder_traits(xs, &target_id)).is_none(), {
+  (recorded : bool) = _gbc_binder_of(&target).is_some();
+  if(!recorded, {
     resolved := get_value_of_some_type_from_env(callee_env, &target);
     if(is_some_type(&resolved), {
       target = resolved;
-      target_id = _gbc_some_id(&target);
+      recorded = _gbc_binder_of(&target).is_some();
     });
   });
+  if(!gbc_recording(ctx) && !recorded, {
+    return(());
+  });
+  target_id := _gbc_some_id(&target);
   bounds := gbc_declared_bounds(callee_env, &target, ctx);
   (verdict : String) = String.from("missing");
   via := Option(TypeValue).None;
@@ -1214,9 +1574,34 @@ gbc_callee_site :: (
   });
   member := `${label} <: ${_gbc_trait_text(trait_ty)}`;
   _gbc_print("callee", &verdict, &member, &target, &bounds, &via, usize(0), usize(1), tok);
+  if((verdict == "missing") && recorded, {
+    t := _gbc_some_name(&target);
+    spelled := _gbc_spell_trait(trait_ty, &t);
+    wanted := match(&spelled, .Some(sp) => sp.clone(), .None => _gbc_trait_text(trait_ty));
+    message := `this call needs \`${t} <: ${wanted}\` (the callee's \`${label.*} <: ${wanted}\`), and no bound of \`${t}\` entails it (${_gbc_bounds_phrase(&bounds, &t)})`;
+    _gbc_warn(tok, &target, message, spelled, Option(String).None, false, String.new(), u32(0));
+  });
   ()
 });
-export(generic_bounds_census_on, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
+/// A call at `tok` that binds the callee's `duck(...)` binder `label` to
+/// `bound_ty`: when that is one of the caller's checked type variables (a
+/// trial recorded it, and the caller's own signature does not list it in
+/// `duck(...)`), E0634. `duck` is contagious: the callee's body is checked at
+/// each instantiation, so a caller whose body is checked once cannot hand it
+/// a type variable.
+gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx : &EvalContext) -> unit)({
+  if(!generic_bounds_check_on() || (g_gbc_frames.with(_gbc_frames_len) == usize(0)) || !is_some_type(bound_ty), {
+    return(());
+  });
+  if(_gbc_binder_of(bound_ty).is_none() || _gbc_is_duck(bound_ty), {
+    return(());
+  });
+  t := _gbc_some_name(bound_ty);
+  message := `\`${t}\` is checked against its bounds, and this call passes it to the callee's \`duck(${label.*})\` binder, whose uses are checked only at each instantiation`;
+  help := `list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\`: \`duck\` is contagious`;
+  _gbc_warn(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
+});
+export(generic_bounds_check_on, set_generic_bounds_check, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
 // ---------------------------------------------------------------------------
 // check_duck_clause
 // ---------------------------------------------------------------------------
