@@ -1,0 +1,30 @@
+// issues/2026-12-07-after-e-4d-a-comptime-trial-no-longer-observes-an-error-raised-in-a-function-bodys-definition-time-evaluation.md
+//
+// `r` borrows `t.a` read-only through the `Index` impl, so `r.* = i32(1)` is E0908. A compiler
+// built from E-4d's tree answers `yo check` rc 0 ("evaluator OK"): the check is not generated.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+
+Trio :: struct(a : i32, b : i32, c : i32);
+impl(
+  Trio,
+  Index(usize)(
+    Output : i32,
+    index : (fn(self : &Self, idx : usize) -> &Self.Output)(
+      cond(
+        (idx == usize(0)) => &self.a,
+        (idx == usize(1)) => &self.b,
+        true => &self.c
+      )
+    )
+  )
+);
+bad :: (fn() -> unit)({
+  t := Trio(a : i32(5), b : i32(6), c : i32(7));
+  r := t.index(usize(0));
+  r.* = i32(1);
+});
+main :: (fn() -> unit)({
+  println(String.from("ok"));
+});
+export(main);
