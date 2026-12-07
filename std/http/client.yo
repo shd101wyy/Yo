@@ -1018,24 +1018,30 @@ impl(
   ///
   /// The future borrows the client (the exchange reaches its pool): await it
   /// where it is made.
-  fetch : (fn(self : &Self, url_str : &str, io : Io) -> Impl(Future(Result(HttpResponse, AnyError))))(
-    io.async({ self : &self.*, url_str : &url_str.* }(e : Io) => {
+  fetch : (fn(self : &Self, url_str : &str, io : Io) -> Impl(Future(Result(HttpResponse, AnyError))))({
+    // The body holds its own copy: an `io.async` that captures a `&str`
+    // parameter emits invalid C
+    // (issues/2026-12-07-an-io-async-body-that-captures-a-str-reference-emits-invalid-c.md).
+    url_owned := url_str.to_owned();
+    io.async({ self : &self.*, url_owned }(e : Io) => {
       resp := try(
         e.await(
-          _fetch_deadline(url_str, FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e)
+          _fetch_deadline(url_owned.as_str(), FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e)
         )
       );
       return(.Ok(resp));
     })
-  ),
+  }),
   /// `fetch_with`'s options, over this client's connection pool.
   fetch_with : (
     fn(self : &Self, url_str : &str, opts : &FetchOptions, io : Io) ->
       Impl(Future(Result(HttpResponse, AnyError)))
-  )(
-    io.async({ self : &self.*, url_str : &url_str.*, opts : &opts.* }(e : Io) => {
-      resp := try(e.await(_fetch_deadline(url_str, opts, Option(*_HttpClientState).Some(self._pool()), e)));
+  )({
+    // Owned for the body, as in `fetch`.
+    url_owned := url_str.to_owned();
+    io.async({ self : &self.*, url_owned, opts : &opts.* }(e : Io) => {
+      resp := try(e.await(_fetch_deadline(url_owned.as_str(), opts, Option(*_HttpClientState).Some(self._pool()), e)));
       return(.Ok(resp));
     })
-  )
+  })
 );
