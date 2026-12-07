@@ -445,11 +445,10 @@ export(main);
 
 ## Capabilities, async, threads
 
-- A function uses only what it is handed: I/O as `io : Io`, allocation as an
-  allocator argument, failure as a `Result` result (`yo effects` lists them).
-  It leaves only through its own `return` (`try` is one), so a handler is a
-  trait value passed as a parameter, and it cannot end its caller; an
-  operation that can fail returns a `Result`. `ctl`/`unwind` do not exist.
+- A function uses only what it is handed: `io : Io`, an allocator argument, a
+  `Result` for failure (`yo effects` lists them). It leaves only through its
+  own `return` (`try` is one). A handler is a trait value passed as a
+  parameter; it cannot end its caller. No `ctl`/`unwind`.
 
 ```yo
 { assert } :: import("std/assert");
@@ -458,22 +457,23 @@ Emit :: trait(
   emit : (fn(self : &mut Self, v : i32) -> unit)
 );
 Sum :: struct(total : i32);
-impl(Sum, Emit(emit : (fn(self : &mut Self, v : i32) -> unit)({
-  self.total = (self.total + v);
-})));
-
-evens :: (fn(generic(H : Type), n : i32, out : &mut H, where(H <: Emit)) -> unit)({
-  mut(i) := i32(0);
-  while(i < n, {
-    out.emit(i);
-    i = (i + i32(2));
-  });
+impl(
+  Sum,
+  Emit(
+    emit : (fn(self : &mut Self, v : i32) -> unit)({
+      self.total = (self.total + v);
+    })
+  )
+);
+twice :: (fn(generic(H : Type), out : &mut H, where(H <: Emit)) -> unit)({
+  out.emit(i32(1));
+  out.emit(i32(2));
 });
 
 main :: (fn() -> unit)({
   mut(s) := Sum(total : i32(0));
-  evens(i32(10), &mut s);
-  assert(s.total == i32(20), "0 + 2 + 4 + 6 + 8");
+  twice(&mut s);
+  assert(s.total == i32(3), "1 + 2");
 });
 export(main);
 ```

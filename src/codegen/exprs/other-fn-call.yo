@@ -1543,6 +1543,18 @@ _projection_result_unsized :: (fn(t : &TypeValue) -> bool)(
     _ => !type_is_sized(t)
   )
 );
+/// The C type of an unsized projection result's fat pair (decision 49), for
+/// the temp that holds it: a pointer to its pointee (`__yo_slice_t`,
+/// `__yo_str`, a `Dyn`'s fat struct). `t` is the reference or its pointee;
+/// the pointee's own type string is no C type for `[T]` or `str`
+/// (issues/fixed/2026-11-19-an-unsized-projection-call-that-may-unwind-spills-into-an-undeclared-temp.md).
+_projection_result_unsized_c_type :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext) -> String)(
+  match(
+    t_refine_inner(t),
+    Rc(.Reference(prc, _, _)) => pointer_c_type_string(&prc, &mut context.base),
+    _ => pointer_c_type_string(t, &mut context.base)
+  )
+);
 /// Index of `name` in an EnumT's `variant_names` (local copy — comptime_value's
 /// is not exported). `name` must be the clean variant (no leading `.`).
 _enum_variant_index :: (fn(enum_ty : &TypeValue, name : &String) -> Option(usize))(
