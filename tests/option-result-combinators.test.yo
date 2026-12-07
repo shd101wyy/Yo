@@ -354,6 +354,24 @@ test("Option.as_mut writes the payload in place", {
   );
   assert(slot.unwrap() == i32(5), "as_mut lent the payload");
 });
+test("Option(&T).cloned clones the referent; the original stays", {
+  name := Option(String).Some(`lent`);
+  owned := name.as_ref().cloned();
+  assert(owned == Option(String).Some(`lent`), "a clone of the payload");
+  assert(name.unwrap() == `lent`, "the borrowed option keeps its payload");
+  shared := Rc.new(i32(7));
+  held := Option(Rc(i32)).Some(Rc.clone(&shared));
+  copy := held.as_ref().cloned();
+  assert(Rc.strong_count(&shared) == usize(3), "cloned took one more count");
+  assert(copy.is_some(), "Some in, Some out");
+  assert(Option(&String).None.cloned().is_none(), "None in, None out");
+});
+test("Option(&T).copied copies a Copy referent", {
+  n := Option(i32).Some(i32(4));
+  m := n.as_ref().copied();
+  assert(m == Option(i32).Some(i32(4)), "a copy of the payload");
+  assert(Option(&i32).None.copied().is_none(), "None in, None out");
+});
 test("Option.zip pairs two options into a Tuple", {
   pair := Option(String).Some(`k`).zip(Option(i32).Some(i32(3)));
   t := pair.unwrap();
