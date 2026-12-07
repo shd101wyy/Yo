@@ -6,12 +6,11 @@
 { lookup_method_callee_value, ExprInfo, new_expr_info, scope_variables, scope_release_note_hard, lookup_macro_expansion, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_unknown_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
-{ get_func_type, is_control_fn, is_effect_record_member, is_io_async_sm_closure, get_closure_capture_info } :: import("../../function-value.yo");
+{ get_func_type, is_io_async_sm_closure, get_closure_capture_info } :: import("../../function-value.yo");
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots } :: import("../../types/definitions.yo");
-{ t_ptr } :: import("../../types/creators.yo");
 { is_reference_struct_type, is_reference_enum_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type } :: import("../../types/guards.yo");
-{ type_is_control_bound, type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type } :: import("../../types/utils.yo");
+{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name } :: import("../functions/context.yo");
@@ -28,7 +27,7 @@
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
 { _call_generate_expr, call_projection_mode, unsized_lend_pair_code } :: import("./dispatch.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
-{ emit_effect_unwind_check, generate_call_deferred_drops } :: import("./return.yo");
+{ generate_call_deferred_drops } :: import("./return.yo");
 { generate_thread_spawn_call, generate_worker_pool_submit_call, is_worker_pool_submit_name } :: import("./parallelism.yo");
 { get_c_include_for_extern } :: import("../../evaluator/exprs/c-include.yo");
 { assert, panic } :: import("std/assert");
@@ -1544,18 +1543,6 @@ _projection_result_unsized :: (fn(t : &TypeValue) -> bool)(
     _ => !type_is_sized(t)
   )
 );
-/// The C type of an unsized projection result's fat pair (decision 49), for
-/// the unwind temp that holds it: a pointer to its pointee (`__yo_slice_t`,
-/// `__yo_str`, a `Dyn`'s fat struct). `t` is the reference or its pointee;
-/// the pointee's own type string is no C type for `[T]` or `str`
-/// (issues/fixed/2026-11-19-an-unsized-projection-call-that-may-unwind-spills-into-an-undeclared-temp.md).
-_projection_result_unsized_c_type :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext) -> String)(
-  match(
-    t_refine_inner(t),
-    Rc(.Reference(prc, _, _)) => pointer_c_type_string(&prc, &mut context.base),
-    _ => pointer_c_type_string(t, &mut context.base)
-  )
-);
 /// Index of `name` in an EnumT's `variant_names` (local copy — comptime_value's
 /// is not exported). `name` must be the clean variant (no leading `.`).
 _enum_variant_index :: (fn(enum_ty : &TypeValue, name : &String) -> Option(usize))(
@@ -1759,146 +1746,6 @@ _generate_runtime_enum_construct :: (
 });
 /// FuncVal func_id, or empty if not a FuncVal.
 _func_val_id :: (fn(v : &EvalValue) -> String)(match(v, Rc(.FuncVal(__fvd2, _)) => __fvd2.*.*.func_id.clone(), _ => String.new()));
-/// Whether a call to this callee might trigger an effect escape (it directly is
-/// a control/effect-record fn, its resolved type is `ctl(...)`, it has a
-/// fn-typed / ctl-bound param a handler may be threaded through, or it is a
-/// DIRECT call through an atom
-/// whose type is a function type). That atom fallback
-/// (`is_function_type(function_type) && callee_is_atom`) is
-/// LOAD-BEARING: every such call is bracketed
-/// with `__yo_effect_escaped = 0; call; if (escaped) ...`, and
-/// inside a ctl handler's `unwind(<call>)` argument the pre-call reset CLOBBERS
-/// the just-set unwind flag — so the compiler RESUMES past swallowed
-/// throws (`unwind(<literal>)` has no call and really unwinds). The evaluator's
-/// def-time trial-eval swallow-and-continue behavior depends on reproducing
-/// this exactly (issues/fixed/yo-self-stage2-dyn-closure-divergence.md).
-_call_may_unwind :: (fn(func_ei_value : &Option(EvalValue), function_type : &TypeValue, param_types : &ArrayList(TypeValue), callee_is_atom : bool) -> bool)({
-  fid_is_control := match(func_ei_value, .Some(v) => if(is_func_val(&v.*), is_control_fn(_func_val_id(&v.*)), false), .None => false);
-  fid_is_effect_member := match(func_ei_value, .Some(v) => if(is_func_val(&v.*), is_effect_record_member(_func_val_id(&v.*)), false), .None => false);
-  ft_is_control := match(function_type, Rc(.Func({ meta : __fm2 })) => __fm2.*.*.is_control, _ => false);
-  (mut(param_fn_or_ctl) : bool) = false;
-  npt := param_types.len();
-  (mut(pi) : usize) = usize(0);
-  while((pi < npt) && !param_fn_or_ctl, {
-    match(
-      param_types.get_cloned(pi),
-      .Some(t_slot) => if(is_function_type(&t_slot_pointee(&t_slot)) || type_is_control_bound(&t_slot_pointee(&t_slot)), {
-        param_fn_or_ctl = true;
-      }),
-      .None => ()
-    );
-    pi = (pi + usize(1));
-  });
-  fid_is_control || fid_is_effect_member || ft_is_control || param_fn_or_ctl
-  || (is_function_type(function_type) && callee_is_atom)
-});
-/// The name the direct-handler rule of `_call_is_handler_installation` looks
-/// the binding up by: the callee's when the callee is an atom, and the
-/// receiver's when the callee is a member call on an atom (`local_exn.throw(x)`
-/// is the call of the infix `.` of `local_exn` and `throw`). A handler record
-/// bound in a function's own frame and thrown to from that same frame ends
-/// THAT function: read by the callee's shape alone the call site was taken for
-/// a pass-through, the unwound value was never extracted and the unwind
-/// escaped to top level
-/// (issues/fixed/2026-12-07-a-handler-thrown-to-from-the-frame-that-built-it-loses-its-unwind.md).
-/// None for any other callee.
-_handler_root_name :: (fn(func_expr : &AstExpr) -> Option(String))(
-  cond(
-    ast_expr_is_atom(func_expr) => Option(String).Some(ast_expr_text(func_expr).*.clone()),
-    ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))) => match(
-      match(
-        Rc.clone(func_expr),
-        Rc(.FnCall(_, _, Rc(__hn_args), _, _)) => __hn_args.get_cloned(usize(0)),
-        Rc(.Atom(_, _)) => Option(AstExpr).None
-      ),
-      .Some(__hn_recv) => if(ast_expr_is_atom(&__hn_recv), Option(String).Some(ast_expr_text(&__hn_recv).*.clone()), Option(String).None),
-      .None => Option(String).None
-    ),
-    true => Option(String).None
-  )
-);
-/// Whether the call site is the handler-installation point (where the unwound
-/// value is extracted, vs merely propagated): the direct-control-fn
-/// given-binding check plus the Phase-2 explicit-param fallback. There is no
-/// specialized-evidence branch (FuncVal has no specializedType — Gap 2).
-_call_is_handler_installation :: (fn(key : ExprId, func_ei : &ExprInfo, function_type : &TypeValue, param_types : &ArrayList(TypeValue), runtime_args : &ArrayList(AstExpr), context : &FunctionGenerationContext, callee_name : &Option(String)) -> bool)({
-  env := func_ei.env();
-  fdfl := match(env.function_declaration_frame_level(), .Some(l) => l, .None => usize(0));
-  // (1) Direct call to a control/effect-record handler fn bound via a local
-  //     begin-block frame (handler installation) vs a function parameter.
-  //     The registry lookup alone is blind to the BATCH shape (`yo test`
-  //     bodies inlined into __yo_user_main): the callee atom's ExprInfo
-  //     carries NO FuncVal there — only its ctl-marked Func type — so the
-  //     rule fell to propagate and the install frame exited with
-  //     __yo_effect_escaped still set (the Phase 0a belt's four false fires,
-  //     issues/fixed/effect-install-frame-exit-leaves-the-escaped-flag-dirty.md).
-  //     A ctl-marked type (the Func meta's is_control — the same flag
-  //     _call_may_unwind reads) accepts the valueless callee, and the
-  //     binding search then falls back to the callee ATOM's name.
-  _fn_meta_is_ctl := (fn(t : &TypeValue) -> bool)(
-    match(t, Rc(.Func({ meta : __m })) => __m.*.*.is_control, _ => false)
-  );
-  callee_is_ctl := (_fn_meta_is_ctl(function_type) || _fn_meta_is_ctl(&func_ei.ty()));
-  is_direct_handler := match(
-    func_ei.value(),
-    .Some(v) => if(
-      is_func_val(&v),
-      is_control_fn(_func_val_id(&v)) || is_effect_record_member(_func_val_id(&v)) || callee_is_ctl,
-      false
-    ),
-    .None => callee_is_ctl
-  );
-  install1 := if(is_direct_handler, {
-    scope_release_note_hard(String.from("install-direct"), key);
-    callee_fid := match(func_ei.value(), .Some(v) => if(is_func_val(&v), _func_val_id(&v), String.new()), .None => String.new());
-    fid_hit := match(
-      find_innermost_frame_with_given_variable(&env, (v : Variable) => match(v.*.*.value().get(usize(0)), .Some(val) => (is_func_val(&val) && (callee_fid.len() > usize(0)) && (_func_val_id(&val) == callee_fid)), .None => false)),
-      .Some(fidx) => ((fidx > fdfl) && match(env.frame_at(fidx), .Some(fr) => fr.is_begin_block(), .None => false)),
-      .None => false
-    );
-    cond(
-      fid_hit => true,
-      true => match(
-        callee_name,
-        .Some(cn) => match(
-          find_innermost_frame_with_given_variable(&env, (v : Variable) => (v.*.*.name == cn.*)),
-          .Some(fidx) => ((fidx > fdfl) && match(env.frame_at(fidx), .Some(fr) => fr.is_begin_block(), .None => false)),
-          .None => false
-        ),
-        .None => false
-      )
-    )
-  }, false);
-  if(install1, return(true));
-  // (2) Phase-2 fallback: a fn-typed / ctl-bound param whose threaded argument
-  //     variable is locally bound in a begin-block frame of the enclosing fn.
-  npt := param_types.len();
-  _na := runtime_args.len();
-  (mut(result) : bool) = false;
-  (mut(pi) : usize) = usize(0);
-  while((pi < npt) && !result, {
-    is_handler_param := match(param_types.get_cloned(pi), .Some(t_slot) => (is_function_type(&t_slot_pointee(&t_slot)) || type_is_control_bound(&t_slot_pointee(&t_slot))), .None => false);
-    if(is_handler_param, {
-      match(
-        runtime_args.get_cloned(pi),
-        .Some(arg) => if(ast_expr_is_atom(&arg), {
-          scope_release_note_hard(String.from("install-param"), key);
-          arg_var := ast_expr_text(&arg).*.clone();
-          match(
-            find_innermost_frame_with_given_variable(&env, (v : Variable) => (v.*.*.name == arg_var)),
-            .Some(fidx) => if((fidx > fdfl) && match(env.frame_at(fidx), .Some(fr) => fr.is_begin_block(), .None => false), {
-              result = true;
-            }),
-            .None => ()
-          );
-        }),
-        .None => ()
-      );
-    });
-    pi = (pi + usize(1));
-  });
-  result
-});
 /// The C of the call `call` whose result, typed `ty`, initializes a place of
 /// C type `decl`. A future typed by its erased interface (the declared
 /// result of a trait method, read in a trait's default body) is a cell
@@ -1937,8 +1784,7 @@ _dyn_receiver_fat_code :: (fn(recv : &AstExpr, code : &String, context : &Functi
 /// DEFERRED (documented, gated dead for the no-RC/no-async/no-effect corpus):
 /// dyn-method `.data` receiver transform (Gap 9 .trait); closure-captured-arg
 /// inline access (no closures in corpus); state-machine arg routing (Phase 5);
-/// evidence-param call-through +
-/// effect-unwind propagation (Phase 5); the function-pointer (callback) call
+/// evidence-param call-through (Phase 5); the function-pointer (callback) call
 /// path with evidence; specialization uses the call-site Func type directly
 /// (FuncVal has no specializedType — Gap 2); `ref`-arg atom temp skip
 /// (Variable has no is_ref). The cFuncName direct-call path is the live corpus path.
@@ -2411,78 +2257,28 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             cm_call.push_str("(");
             cm_call.push_str(_join_args(&cm_arg_list).as_str());
             cm_call.push_str(")");
-            // Effect-unwind coverage for METHOD calls: a method call goes
-            // through the SAME checked call path as plain calls, so
-            // `Parser.new(...)` / `p.get_program(exn)` get
-            // `__yo_effect_escaped = 0; call; if (escaped) ...` wrap. This
-            // separate method-dispatch emitter had NO check — after a throw
-            // deep inside a method, the caller CONTINUED with a garbage
-            // result (stage-2 prelude-eval SIGSEGV; see
-            // issues/retired/yo-self-stage2-unwind-check-coverage.md).
-            // Method dispatch: the callee is a property access, not an atom,
-            // so the atom fallback in _call_may_unwind is false here.
-            cm_may_unwind := _call_may_unwind(&method_fv, &cm_mft, &cm_ptypes.*.items, false);
-            // The installation test reads its env whole. A type-qualified call
-            // (`Q.make(k, raise)`) records no method callee, so the scope
-            // release keeps the env of the DOT callee (its FuncVal installs),
-            // not the call's: read the callee's env, as the plain-call path
-            // does. A receiver call's dot has no info; its call env is kept.
-            cm_env_key := match(context.base.get_expr_info(&func_expr), .Some(_) => ast_expr_id(&func_expr), .None => ast_expr_id(expr));
-            cm_install_env := match(context.base.get_expr_info(&func_expr), .Some(cfi) => cfi.env(), .None => ei.env());
-            cm_install_ei := new_expr_info(&cm_install_env, &cm_mft);
-            cm_install_ei.set_value(method_fv);
-            cm_is_install := _call_is_handler_installation(cm_env_key, &cm_install_ei, &cm_mft, &cm_ptypes.*.items, &dm_runtime, context, Option(String).None);
             // A projection method (decision 24; a generic impl's, resolved by
             // this dispatch) is the place `(*m(args))`, as on the direct-call
             // path below: never a `T` temp.
             if(call_projection_mode(expr, context).is_some(), {
               // Decision 49: an unsized projection result is the fat pair —
-              // no C deref, the unwind temp is the pair itself.
+              // no C deref.
               if(_projection_result_unsized(&ei.ty()), {
-                if(cm_may_unwind, {
-                  cm_n := g_ref_spill_counter;
-                  g_ref_spill_counter = (cm_n + usize(1));
-                  cm_pt := `__yo_ref_spill_${cm_n.to_string()}`;
-                  context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-                  emit_text4 := `${indent.clone()}${_projection_result_unsized_c_type(&ei.ty(), context)} ${cm_pt.clone()} = ${cm_call};`;
-                  context.base.emitter.emit_string_line(&emit_text4);
-                  generate_call_deferred_drops(expr, indent.clone(), context, true);
-                  emit_effect_unwind_check(indent.clone(), context, cm_is_install, expr);
-                  return(Option(String).Some(cm_pt));
-                });
                 return(Option(String).Some(cm_call));
-              });
-              if(cm_may_unwind, {
-                cm_n := g_ref_spill_counter;
-                g_ref_spill_counter = (cm_n + usize(1));
-                cm_pt := `__yo_ref_spill_${cm_n.to_string()}`;
-                context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-                emit_text4 := `${indent.clone()}${get_type_string(t_ptr(&ei.ty()), &mut context.base)} ${cm_pt.clone()} = ${cm_call};`;
-                context.base.emitter.emit_string_line(&emit_text4);
-                generate_call_deferred_drops(expr, indent.clone(), context, true);
-                emit_effect_unwind_check(indent.clone(), context, cm_is_install, expr);
-                return(Option(String).Some(`(*${cm_pt})`));
               });
               return(Option(String).Some(`(*${cm_call})`));
             });
             if(is_unit_type(&ei.ty()), {
-              if(cm_may_unwind, {
-                context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-              });
               mut(cml) := indent.clone();
               cml.push_str(cm_call.as_str());
               cml.push_str(";");
               context.base.emitter.emit_string_line(&cml);
-              generate_call_deferred_drops(expr, indent.clone(), context, cm_may_unwind);
-              if(cm_may_unwind, emit_effect_unwind_check(indent.clone(), context, cm_is_install, expr));
+              generate_call_deferred_drops(expr, indent.clone(), context);
               return(Option(String).Some(String.from("")));
             });
             match(
               &ei.variable_name(),
               .Some(tv) => {
-                if(cm_may_unwind, {
-                  context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-                });
                 mut(cmd) := indent.clone();
                 cmd.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
                 cmd.push_str(" = ");
@@ -2490,14 +2286,10 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 cmd.push_str(";");
                 context.base.emitter.emit_string_line(&cmd);
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
-                generate_call_deferred_drops(expr, indent.clone(), context, cm_may_unwind);
-                if(cm_may_unwind, emit_effect_unwind_check(indent.clone(), context, cm_is_install, expr));
+                generate_call_deferred_drops(expr, indent.clone(), context);
                 return(Option(String).Some(tv.clone()));
               },
-              // Inline-expression exit (no temp var): cannot emit statements
-              // around the expression here; the may-unwind check requires a
-              // temp var, so this exit stays uncheckable — acceptable only for
-              // non-unwinding calls.
+              // Inline-expression exit (no temp var).
               .None => return(Option(String).Some(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &cm_fid, cm_call, context)))
             );
           },
@@ -2573,28 +2365,17 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             rm_call.push_str("(");
             rm_call.push_str(_join_args(&rm_args).as_str());
             rm_call.push_str(")");
-            rm_may_unwind := _call_may_unwind(Option(EvalValue).Some(Rc.clone(rmv)), &rm_mft, &rm_ptypes.*.items, false);
-            rm_install_ei := new_expr_info(&ei.env(), &rm_mft);
-            rm_install_ei.set_value(Option(EvalValue).Some(rmv));
-            rm_is_install := _call_is_handler_installation(ast_expr_id(expr), &rm_install_ei, &rm_mft, &rm_ptypes.*.items, &rm_runtime, context, Option(String).None);
             if(is_unit_type(&ei.ty()), {
-              if(rm_may_unwind, {
-                context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-              });
               mut(rml) := indent.clone();
               rml.push_str(rm_call.as_str());
               rml.push_str(";");
               context.base.emitter.emit_string_line(&rml);
-              generate_call_deferred_drops(expr, indent.clone(), context, rm_may_unwind);
-              if(rm_may_unwind, emit_effect_unwind_check(indent.clone(), context, rm_is_install, expr));
+              generate_call_deferred_drops(expr, indent.clone(), context);
               return(Option(String).Some(String.from("")));
             });
             match(
               &ei.variable_name(),
               .Some(tv) => {
-                if(rm_may_unwind, {
-                  context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-                });
                 mut(rmd) := indent.clone();
                 rmd.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
                 rmd.push_str(" = ");
@@ -2602,8 +2383,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 rmd.push_str(";");
                 context.base.emitter.emit_string_line(&rmd);
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
-                generate_call_deferred_drops(expr, indent.clone(), context, rm_may_unwind);
-                if(rm_may_unwind, emit_effect_unwind_check(indent.clone(), context, rm_is_install, expr));
+                generate_call_deferred_drops(expr, indent.clone(), context);
                 return(Option(String).Some(tv.clone()));
               },
               .None => return(Option(String).Some(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).Some(rm_fid.clone()), rm_call, context)))
@@ -3198,39 +2978,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // resolved_concrete from expected/enclosing-return). Prefer it: reading the
   // DECLARED result emitted `void*` fn-ptr casts/temps merge-assigned to
   // concrete locals (the IoError.check stage-2 family).
-  // A generic-ResumeType `ctl` (`Exception.throw`) is emitted as ONE
-  // `void*`-returning C function — one handler serves every instantiation, so
-  // it cannot return a ResumeType it does not know. The per-call resolution
-  // below is right for the TEMP's type but WRONG for the fn-pointer CAST: it
-  // made the cast claim the instantiated type while the callee is `void*`, and
-  // on x86_64 SysV an instantiated type over 16 bytes (MEMORY class) then
-  // displaces `err` out of RDI into the hidden sret slot — a handler that reads
-  // `err.vtable` dispatches through the caller's stack.
-  // See issues/fixed/ctl-handler-void-signature-vs-sret-cast.md and its two repros.
-  ctl_generic_ret := (
-    is_some_type(&result_type) &&
-      match(&function_type, Rc(.Func({ meta : __ctlm })) => __ctlm.*.*.is_control, _ => false)
-  );
-  ctl_callee_ret_str := if(
-    ctl_generic_ret,
-    get_type_string(&result_type, &mut context.base),
-    String.new()
-  );
   if(is_some_type(&result_type) && !is_unit_type(&ei.ty()), {
     result_type = Rc.clone(ei.ty());
   });
-  // Effect-unwind detection (_call_may_unwind / _call_is_handler_installation).
-  // When a call may unwind, an
-  // `emit_effect_unwind_check` is emitted after it: at the install frame the
-  // unwound value is extracted + returned; elsewhere the escape propagates.
-  ou_callee_atom := match(expr, Rc(.FnCall(_, __ouf, _, _, _)) => ast_expr_is_atom(&__ouf.*), _ => false);
-  ou_may_unwind := _call_may_unwind(&func_ei.value(), &function_type, &param_types.*.items, ou_callee_atom);
-  ou_callee_name := match(
-    expr,
-    Rc(.FnCall(_, __ouf2, _, _, _)) => _handler_root_name(&__ouf2.*),
-    _ => Option(String).None
-  );
-  ou_is_install := if(ou_may_unwind, _call_is_handler_installation(ast_expr_id(&func_expr), &func_ei, &function_type, &param_types.*.items, &runtime_args, context, &ou_callee_name), false);
   // Registered (named) function call. A cc_early_hit callee (closure value
   // whose type resolved to a registered capture struct) must NOT take this
   // route: its FuncVal's direct C call would omit the closure_context arg —
@@ -3260,35 +3010,12 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // A direct projection call (decision 24) returns its place's
           // address (`T*`), and the call IS the place: `(*f(args))`. It is
           // never materialized into a `T` temp, which would be a copy that a
-          // write through it never reaches. A call that may unwind is
-          // emitted as a statement first, for its unwind check.
+          // write through it never reaches.
           if(call_projection_mode(expr, context).is_some(), {
             proj_call := `${c_func_name}(${casted})`;
             // Decision 49: an unsized projection result is the fat pair.
             if(_projection_result_unsized(&result_type), {
-              if(ou_may_unwind, {
-                proj_n := g_ref_spill_counter;
-                g_ref_spill_counter = (proj_n + usize(1));
-                proj_tmp := `__yo_ref_spill_${proj_n.to_string()}`;
-                context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-                emit_text7 := `${indent.clone()}${_projection_result_unsized_c_type(&result_type, context)} ${proj_tmp.clone()} = ${proj_call};`;
-                context.base.emitter.emit_string_line(&emit_text7);
-                generate_call_deferred_drops(expr, indent.clone(), context, true);
-                emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr);
-                return(Option(String).Some(proj_tmp));
-              });
               return(Option(String).Some(proj_call));
-            });
-            if(ou_may_unwind, {
-              proj_n := g_ref_spill_counter;
-              g_ref_spill_counter = (proj_n + usize(1));
-              proj_tmp := `__yo_ref_spill_${proj_n.to_string()}`;
-              context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-              emit_text7 := `${indent.clone()}${get_type_string(t_ptr(&result_type), &mut context.base)} ${proj_tmp.clone()} = ${proj_call};`;
-              context.base.emitter.emit_string_line(&emit_text7);
-              generate_call_deferred_drops(expr, indent.clone(), context, true);
-              emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr);
-              return(Option(String).Some(`(*${proj_tmp})`));
             });
             return(Option(String).Some(`(*${proj_call})`));
           });
@@ -3301,20 +3028,13 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // Fn/Future trait arms.
           rt_void := if(is_some_type(&result_type), get_type_string(&result_type, &mut context.base) == `void`, is_unit_type(&result_type));
           if(rt_void, {
-            // Clear __yo_effect_escaped before the call so a stale flag from
-            // a previous unwind (already handled by a higher-level handler)
-            // doesn't leak into this call's escape check.
-            if(ou_may_unwind, {
-              context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-            });
             mut(line) := indent.clone();
             line.push_str(c_func_name.as_str());
             line.push_str("(");
             line.push_str(casted.as_str());
             line.push_str(");");
             context.base.emitter.emit_string_line(&line);
-            generate_call_deferred_drops(expr, indent.clone(), context, ou_may_unwind);
-            if(ou_may_unwind, emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr));
+            generate_call_deferred_drops(expr, indent.clone(), context);
             return(Option(String).Some(String.from("")));
           });
           match(
@@ -3357,12 +3077,6 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               already := match(&context.declared_temp_vars, .Some(s) => s.contains(tv.clone()), .None => false);
               if(!already, {
                 record_declared_temp_var(context, tv.clone());
-                // Clear __yo_effect_escaped before the call so a stale flag from
-                // a previous unwind (already handled by a higher-level handler)
-                // doesn't leak into this call's escape check.
-                if(ou_may_unwind, {
-                  context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-                });
                 mut(line) := indent.clone();
                 line.push_str(c_type.as_str());
                 line.push_str(" ");
@@ -3387,8 +3101,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 // in read_dir's loop leaked the Option once per entry).
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
               });
-              generate_call_deferred_drops(expr, indent.clone(), context, ou_may_unwind);
-              if(ou_may_unwind, emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr));
+              generate_call_deferred_drops(expr, indent.clone(), context);
               return(Option(String).Some(tv.clone()));
             },
             // No temp variable was attached. The evaluator skips one where the
@@ -3521,22 +3234,18 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           .None => Option(TypeValue).None
         );
         sig_param_types := match(&sig_fn, .Some(Rc(.Func({ param_types : spt }))) => Rc.clone(spt), _ => Rc.clone(param_types));
-        // The CALLEE's real return type, not this call site's instantiation —
-        // see the ctl_generic_ret comment above. A future result is the
+        // The CALLEE's real return type, not this call site's instantiation.
+        // A future result is the
         // generic Future interface pointer whatever state machine this call's
         // type resolved to: a function value is always erased to it
         // (`fn_value_c_name`), and a mutable local's type names whichever
         // function the evaluator saw assigned last
         // (issues/fixed/2026-10-24-two-async-functions-through-one-function-typed-parameter-are-called-through-an-incompatible-pointer-type.md).
-        ret_str := if(
-          ctl_generic_ret,
-          ctl_callee_ret_str.clone(),
-          match(
-            erased_future_result_type_string(&result_type, &mut context.base),
-            .Some(er) => er,
-            // A projection's result is its place's address (decision 24).
-            .None => if(fn_result_is_ref(&function_type), pointer_c_type_string(&result_type, &mut context.base), get_type_string(&result_type, &mut context.base))
-          )
+        ret_str := match(
+          erased_future_result_type_string(&result_type, &mut context.base),
+          .Some(er) => er,
+          // A projection's result is its place's address (decision 24).
+          .None => if(fn_result_is_ref(&function_type), pointer_c_type_string(&result_type, &mut context.base), get_type_string(&result_type, &mut context.base))
         );
         mut(cast) := String.from("(");
         cast.push_str(ret_str.as_str());
@@ -3567,11 +3276,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             // machine, but the value passed in is `fn_value_c_name`'s
             // erased-signature thunk, so it is called through the erased
             // result like every other function pointer.
-            sig_ret_override := if(
-              ctl_generic_ret,
-              Option(String).None,
-              match(sf, Rc(.Func({ result : sfr })) => erased_future_result_type_string(&t_slot_pointee(&sfr.*), &mut context.base), _ => Option(String).None)
-            );
+            sig_ret_override := match(sf, Rc(.Func({ result : sfr })) => erased_future_result_type_string(&t_slot_pointee(&sfr.*), &mut context.base), _ => Option(String).None);
             cast = `(${generate_function_prototype(&sf.*, String.from("(*)"), &mut context.base, &sig_ret_override, false)})`;
           },
           .None => ()
@@ -3635,68 +3340,32 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   // A projection called through a function value (decision 43 step 2, N1c)
   // is the place `(*f(args))`, as a direct projection call is: never a `T`
-  // temp. A call that may unwind is emitted as a statement first, for its
-  // unwind check.
+  // temp.
   if(call_projection_mode(expr, context).is_some(), {
     // Decision 49: a projection whose pointee is UNSIZED (`&Dyn(T)`,
     // `&mut Dyn(T)`) returns the fat pair itself — there is no C deref of a
     // struct; the callee's result is the place.
     if(_projection_result_unsized(&result_type), {
-      if(ou_may_unwind, {
-        fpj_n := g_ref_spill_counter;
-        g_ref_spill_counter = (fpj_n + usize(1));
-        fpj_tmp := `__yo_ref_spill_${fpj_n.to_string()}`;
-        context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-        emit_text8 := `${indent.clone()}${_projection_result_unsized_c_type(&result_type, context)} ${fpj_tmp.clone()} = ${out.clone()};`;
-        context.base.emitter.emit_string_line(&emit_text8);
-        generate_call_deferred_drops(expr, indent.clone(), context, true);
-        emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr);
-        return(Option(String).Some(fpj_tmp));
-      });
       return(Option(String).Some(out));
-    });
-    if(ou_may_unwind, {
-      fpj_n := g_ref_spill_counter;
-      g_ref_spill_counter = (fpj_n + usize(1));
-      fpj_tmp := `__yo_ref_spill_${fpj_n.to_string()}`;
-      context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-      emit_text8 := `${indent.clone()}${get_type_string(t_ptr(&result_type), &mut context.base)} ${fpj_tmp.clone()} = ${out.clone()};`;
-      context.base.emitter.emit_string_line(&emit_text8);
-      generate_call_deferred_drops(expr, indent.clone(), context, true);
-      emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr);
-      return(Option(String).Some(`(*${fpj_tmp})`));
     });
     return(Option(String).Some(`(*${out})`));
   });
-  // Effect unwind: a fn-pointer call through a `ctl`/handler param may set
-  // __yo_effect_escaped. Unlike the inline-expression default, emit the call to
-  // a temp + post-call check so the escape propagates.
   // `is_unit_type` does not walk the SomeT resolution chain, and the
   // normalization at the top of this function deliberately LEAVES
-  // `result_type` a SomeT whenever the call expression's own type is unit
-  // (the generic-ResumeType `ctl` cast needs the declared spelling). The
-  // registered-callee path above compensates for that by consulting the
-  // SomeT's spelling; this fn-pointer path did not, so a closure call whose
-  // result is a unit-valued generic emitted
+  // `result_type` a SomeT whenever the call expression's own type is unit.
+  // The registered-callee path above compensates for that by consulting the
+  // SomeT's spelling; this fn-pointer path must too, or a closure call whose
+  // result is a unit-valued generic emits
   //     void* tmp = closure_yo_id_N(&body, &self->_value);
   // against a `void`-returning C function — "initializing 'void *' with an
   // expression of incompatible type 'void'". That is exactly
   // `Mutex(T).with_lock((v) => { v = i32(7); })`, the flagship std/sync
-  // form: R binds to unit, the specialization returns void, but the tail
-  // call still declared a `void*` temp. Every shape that reaches here today
-  // emits invalid C (`void`/`void*` temp initialized from a void call), so
-  // widening the test can only turn a C-compile error into working output.
-  //
-  // A generic-ResumeType `ctl` is EXCLUDED: that callee really is emitted as
-  // one `void*`-returning C function (issues/fixed/
-  // ctl-handler-void-signature-vs-sret-cast.md) and its branch below must
-  // still declare the temp the escape-path drops reference.
+  // form: R binds to unit, the specialization returns void.
   ou_result_is_void := cond(
     // The callee's own emitted signature wins over the call site's view of
     // its result whenever this is a static dispatch (see `cc_callee_ret`).
     match(cc_callee_ret, .Some(ccr) => (ccr == `void`), .None => false) => true,
     is_unit_type(&result_type) => true,
-    ctl_generic_ret => false,
     is_some_type(&result_type) => {
       ou_rts := get_type_string(&result_type, &mut context.base);
       (ou_rts == `void`) || ((ou_rts == `void*`) && is_unit_type(&ei.ty()))
@@ -3704,64 +3373,43 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     true => false
   );
   // A unit call through a function pointer is a STATEMENT with its own
-  // post-call flush of the call node's deferred drops — whether or not it may
-  // unwind — exactly as the registered direct-call unit exit above does. The
-  // inline-expression return below leaves those drops to the enclosing
-  // emitter, and a bare unit fn body (`f :: (fn(e : B) -> unit)(e.log(`x`))`)
-  // only flushes its parameter drops after the statement, so the argument
-  // temporaries of such a call were never released.
+  // post-call flush of the call node's deferred drops, exactly as the
+  // registered direct-call unit exit above does. The inline-expression return
+  // below leaves those drops to the enclosing emitter, and a bare unit fn body
+  // (`f :: (fn(e : B) -> unit)(e.log(`x`))`) only flushes its parameter drops
+  // after the statement, so the argument temporaries of such a call were
+  // never released.
   if(ou_result_is_void, {
-    // Clear __yo_effect_escaped before an indirect call that may unwind.
-    if(ou_may_unwind, {
-      context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-    });
     mut(ucall) := indent.clone();
     ucall.push_str(out.as_str());
     ucall.push_str(";");
     context.base.emitter.emit_string_line(&ucall);
-    generate_call_deferred_drops(expr, indent.clone(), context, ou_may_unwind);
-    if(ou_may_unwind, emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr));
+    generate_call_deferred_drops(expr, indent.clone(), context);
     return(Option(String).Some(String.from("")));
   });
-  // A call the evaluator gave a result temp is a STATEMENT whether or not it
-  // may unwind, exactly as the registered direct call above is: an argument
-  // or operand runs where it is generated, so a call left inline here ran
-  // after every later sibling's statement. A call through a closure- or
-  // fn-valued FIELD (`h.cb(x)`, `h.f(x)`) is not may-unwind (its callee is no
-  // atom), and `h.cb(i32(1)) == eat(h)` called the closure after `eat(h)`
+  // A call the evaluator gave a result temp is a STATEMENT, exactly as the
+  // registered direct call above is: an argument or operand runs where it is
+  // generated, so a call left inline here ran after every later sibling's
+  // statement. `h.cb(i32(1)) == eat(h)` called the closure after `eat(h)`
   // had freed it
   // (issues/fixed/2026-10-24-a-dyn-closure-field-call-operand-runs-after-a-later-hoisted-argument.md).
-  // Only a may-unwind call clears and checks `__yo_effect_escaped`.
-  if(ou_may_unwind || ei.variable_name().is_some(), {
-    fp_tv := match(&ei.variable_name(), .Some(tv) => tv.clone(), .None => `_eu_${ast_expr_id(expr).to_string()}`);
-    already := match(&context.declared_temp_vars, .Some(s) => s.contains(fp_tv.clone()), .None => false);
-    if(!already, {
-      record_declared_temp_var(context, fp_tv.clone());
-      fpc := get_type_string(&result_type, &mut context.base);
-      // Clear __yo_effect_escaped before an indirect call that may unwind.
-      if(ou_may_unwind, {
-        context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
-      });
-      if(ctl_generic_ret, {
-        // Declare the temp BEFORE the call — escape-path drops reference it —
-        // and call as a STATEMENT. A generic-ResumeType handler cannot resume
-        // with a value, so the zero-init IS the result. Assigning a
-        // differently-typed call's result to it would reintroduce the very
-        // mismatch this guards against.
-        context.base.emitter.emit_string_line(`${indent.clone()}${fpc.clone()} ${fp_tv.clone()} = (${fpc.clone()}){0};`);
-        context.base.emitter.emit_string_line(`${indent.clone()}${out.clone()};`);
-      }, {
+  match(
+    &ei.variable_name(),
+    .Some(fp_tv) => {
+      already := match(&context.declared_temp_vars, .Some(s) => s.contains(fp_tv.clone()), .None => false);
+      if(!already, {
+        record_declared_temp_var(context, fp_tv.clone());
+        fpc := get_type_string(&result_type, &mut context.base);
         fline := indent.clone();
         fline.push_str(fpc.as_str());
         fline.push_str(" ");
         fline.push_str(fp_tv.as_str());
         fline.push_str(" = ");
-        // Future-typed result under the unwind-check path: cast to the
-        // DECLARED type. The concrete state machine's struct begins with the
-        // future interface's prefix (the design's own conversion), but C
-        // needs it spelled — clang 16+ C hard-errors on the bare
-        // incompatible-pointer initializer (the windows-arm cross-emit leg;
-        // a warning everywhere else).
+        // Future-typed result: cast to the DECLARED type. The concrete state
+        // machine's struct begins with the future interface's prefix (the
+        // design's own conversion), but C needs it spelled — clang 16+ C
+        // hard-errors on the bare incompatible-pointer initializer (the
+        // windows-arm cross-emit leg; a warning everywhere else).
         if(type_implements_future(&result_type) && fpc.ends_with("*"), {
           fline.push_str("(");
           fline.push_str(fpc.as_str());
@@ -3770,13 +3418,13 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         fline.push_str(out.as_str());
         fline.push_str(";");
         context.base.emitter.emit_string_line(&fline);
+        _store_temp_var_to_state_machine_if_needed(fp_tv.clone(), indent.clone(), context);
       });
-      _store_temp_var_to_state_machine_if_needed(fp_tv.clone(), indent.clone(), context);
-    });
-    generate_call_deferred_drops(expr, indent.clone(), context, ou_may_unwind);
-    if(ou_may_unwind, emit_effect_unwind_check(indent.clone(), context, ou_is_install, expr));
-    return(Option(String).Some(fp_tv));
-  });
+      generate_call_deferred_drops(expr, indent.clone(), context);
+      return(Option(String).Some(fp_tv.clone()));
+    },
+    .None => ()
+  );
   Option(String).Some(out)
 });
 export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _resolve_var_name_in_context, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, operand_hold_type, operand_hold_field);
