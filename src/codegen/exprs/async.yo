@@ -28,7 +28,7 @@
 { stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { TokenKind } :: import("../../token.yo");
-{ await_fusion_candidate, expr_contains_await, unwind_catches_of_body } :: import("../../expr-traversal.yo");
+{ await_fusion_candidate, expr_contains_await } :: import("../../expr-traversal.yo");
 { TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 {
   is_function_type,
@@ -57,7 +57,7 @@
   get_closure_await_analysis
 } :: import("../../evaluator/async/await-analysis.yo");
 { get_func_type, mark_io_async_sm_closure, register_io_async_closure_fid, lookup_io_async_closure_fid, is_fnonce_capture_struct } :: import("../../function-value.yo");
-{ ExprInfo, CaptureFieldInit, expr_info_capture_field_inits, expr_info_consumed_variable_drop_expressions, expr_info_table_set, lookup_macro_expansion, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
+{ ExprInfo, CaptureFieldInit, expr_info_capture_field_inits, expr_info_table_set, lookup_macro_expansion, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
 {
   extract_future_trait_from_type,
   type_implements_future
@@ -120,7 +120,6 @@
 { _c_string_literal } :: import("./comptime-value.yo");
 { codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error } :: import("../constants.yo");
 { yo_error_from_diagnostics } :: import("../../error.yo");
-{ SmUnwindCatch, unwind_catch_condition } :: import("./async-completion.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
 /// One injectable effect-field mapping: the effect label (possibly dotted for
@@ -966,7 +965,7 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
   // The frame's own fields, then its embedded children: one union member per
   // await that starts a child in place, the child's result beside its frame.
   mut(fields) := ArrayList(String).new();
-  fields.push(String.from("  int __yo_fs;  // the frame's state: 0 not started, k suspended at await k, -1 completed, -2 escaped"));
+  fields.push(String.from("  int __yo_fs;  // the frame's state: 0 not started, k suspended at await k, -1 completed, -2 aborted"));
   fields.push(String.from("  int __yo_walk;  // locals the abort walk has dropped"));
   fields.extend(text.frame_lines.clone());
   // One field per `io.spawn_scoped` site: the child's whole cell, after the
@@ -1111,19 +1110,13 @@ _emit_sync_frame :: (
     .None => ()
   );
   context.base.emitter.emit_declaration_line("}");
-  // Run it: the closure, then the escape check of the cell's resume.
+  // Run it: the closure.
   context.base.emitter.emit_declaration_string_line(`static inline int ${struct_name.*}_step(${frame_t.clone()}* sm, ${result_c.clone()}* __yo_res, __yo_future_header_t* __yo_task) {`);
   context.base.emitter.emit_declaration_line("  (void)__yo_task; (void)__yo_res;");
   if(!is_unit_type(result_type), {
     context.base.emitter.emit_declaration_string_line(`  *__yo_res = ${cfn.*}(&sm->__capture${closure_param_args.*});`);
   }, {
     context.base.emitter.emit_declaration_string_line(`  ${cfn.*}(&sm->__capture${closure_param_args.*});`);
-  });
-  if(closure_param_args.len() > usize(0), {
-    context.base.emitter.emit_declaration_line("  if (__yo_effect_escaped) {");
-    context.base.emitter.emit_declaration_line("    __yo_effect_escaped = 0;");
-    context.base.emitter.emit_declaration_line("    return __YO_STEP_ABORTED;");
-    context.base.emitter.emit_declaration_line("  }");
   });
   context.base.emitter.emit_declaration_line("  return __YO_STEP_READY;");
   context.base.emitter.emit_declaration_line("}");
@@ -1662,8 +1655,8 @@ _emit_lent_param_installs :: (fn(capture_type : &TypeValue, sm_ptr : &String, fr
 });
 /// Generate the state-machine dispose function for an async block: drops the
 /// capture struct, the result field (on normal completion, state == -1), and
-/// cross-boundary locals (on unwind/abort, state == -2) that the abort walk has
-/// not dropped yet. Called by `__yo_decr_rc` at refcount 0 — does NOT free
+/// cross-boundary locals (on abort, state == -2) that the abort walk has not
+/// dropped yet. Called by `__yo_decr_rc` at refcount 0 — does NOT free
 /// memory. `local_var_drops` is retained for signature fidelity (unused).
 ///
 /// The locals' drops are `<id>_state_dispose_locals`, the abort walk
@@ -1681,7 +1674,7 @@ generate_async_block_state_dispose_function :: (
   frame_t := frame_c_type(struct_name);
   // What a finished frame still owns (plans/backlog/ALLOCATION_FREE_ASYNC.md
   // §3, AFA-3): its captures, its fused sites' fields, and, when it was
-  // aborted or escaped, the locals the abort walk has not dropped. The cell's
+  // aborted, the locals the abort walk has not dropped. The cell's
   // dispose calls it on the root frame; a parent calls it on a child frame
   // it embeds once the child has finished.
   context.base.emitter.emit_string_line(`// Release of a finished frame of async block ${async_block_id.clone()}`);
@@ -1702,7 +1695,7 @@ generate_async_block_state_dispose_function :: (
     _emit_frame_capture_drops(capture_type, context);
   });
   context.base.emitter.emit_line("");
-  // Drop cross-boundary locals when unwind aborted the SM (state == -2). Normal
+  // Drop cross-boundary locals when the SM was aborted (state == -2). Normal
   // completion drops locals inline in the final state. Newest first: the
   // captured variables are in declaration order, read backwards, and a shared
   // RC slot is dropped where its newest member is.
@@ -1767,7 +1760,7 @@ generate_async_block_state_dispose_function :: (
   });
   children := match(context.base.frame_children.get_cloned(struct_name.clone()), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
   if((local_drop_lines.len() > usize(0)) || (children.len() > usize(0)) || caps_hold_handle, {
-    context.base.emitter.emit_line("  // The locals the abort walk has not dropped (an escape does not walk)");
+    context.base.emitter.emit_line("  // The locals the abort walk has not dropped");
     context.base.emitter.emit_line("  if (aborted) {");
     context.base.emitter.emit_string_line(`    __yo_sm_drop_locals((void*)sm, ${struct_name.clone()}_frame_walk);`);
     context.base.emitter.emit_line("  }");
@@ -1799,9 +1792,6 @@ generate_async_block_state_dispose_function :: (
   context.base.emitter.emit_string_line(`void ${dispose_function_name.clone()}(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)sm_ptr;`);
   context.base.emitter.emit_string_line(`  ASYNC_DEBUG("${dispose_function_name.clone()}: Disposing state machine\\n");`);
-  // Its last reference is gone: an effect-unwind abort nobody observed is
-  // reported now (gc-runtime.yo, emit_task_abort_registry).
-  context.base.emitter.emit_line("  __yo_task_abort_released(sm_ptr);");
   context.base.emitter.emit_string_line(`  ${struct_name.clone()}_frame_release(&sm->__yo_root, sm->state == -2);`);
   // Drop the result field if it contains GC-managed data (state == -1 = completed).
   if(!is_unit_type(result_type) && type_contains_rc_cell_or_move_only(result_type), {
@@ -1827,9 +1817,7 @@ generate_async_block_state_dispose_function :: (
   context.base.emitter.emit_line("}");
   // The abort walk: the await slot once it has retired, the embedded child
   // frame of the current state (its locals, then its captures), then this
-  // frame's locals, newest first. It also drops the locals of a block that
-  // catches one of its own handlers' unwinds before completing
-  // (`emit_sm_unwind_catch`).
+  // frame's locals, newest first.
   context.base.emitter.emit_string_line(`bool ${struct_name.clone()}_frame_walk(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${frame_t.clone()}* sm = (${frame_t.clone()}*)sm_ptr;`);
   context.base.emitter.emit_line("  if (sm->__yo_await_slot != NULL) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }");
@@ -2781,8 +2769,7 @@ _CallerScope :: struct(
   bindings : Option(HashMap(String, ArrayList(ShadowBinding))),
   slots : Option(HashMap(String, String)),
   places : Option(HashSet(String)),
-  pending : Option(ArrayList(AstExpr)),
-  consumed : Option(ArrayList(AstExpr))
+  pending : Option(ArrayList(AstExpr))
 );
 /// Leave the caller's scope for the wrapper's: the wrapper and its block are
 /// emitted inside the caller but are not in its scope.
@@ -2792,13 +2779,10 @@ _CallerScope :: struct(
 /// the wrapper shares with an arm binding read the caller's value
 /// (issues/fixed/2026-11-07-a-fused-await-reads-the-callers-match-binding-of-the-wrappers-name.md).
 ///
-/// The caller's two escape-drop lists go with it. An escape inside the site is
-/// what the awaited future's abort is at an ordinary await, where the caller's
-/// resume function releases nothing and the state machine's dispose releases
-/// what the caller owns. Left in force here they were emitted through the
-/// wrapper's names, so a caller's temp rendered as its C local: that value was
-/// released twice, or released already at its own statement's end, or, after a
-/// suspension, a stale local
+/// The caller's pending-drop list goes with it: left in force it was emitted
+/// through the wrapper's names, so a caller's temp rendered as its C local:
+/// that value was released twice, or released already at its own statement's
+/// end, or, after a suspension, a stale local
 /// (issues/fixed/2026-11-07-a-fused-block-that-throws-drops-its-by-value-capture-twice.md).
 _enter_wrapper_scope :: (fn(context : &mut FunctionGenerationContext) -> _CallerScope)(
   _CallerScope(
@@ -2806,19 +2790,17 @@ _enter_wrapper_scope :: (fn(context : &mut FunctionGenerationContext) -> _Caller
     bindings : context.shadow_bindings.take(),
     slots : context.shadow_slots.take(),
     places : context.place_bindings.take(),
-    pending : context.pending_deferred_drops.take(),
-    consumed : context.consumed_var_pending_drops.take()
+    pending : context.pending_deferred_drops.take()
   )
 );
 /// Back in the caller's scope, as `_enter_wrapper_scope` found it.
 _back_to_caller_scope :: (fn(sink(scope) : _CallerScope, context : &mut FunctionGenerationContext) -> unit)(
-  match(scope, { shadowed : sh, bindings : bi, slots : sl, places : pl, pending : pe, consumed : co } => {
+  match(scope, { shadowed : sh, bindings : bi, slots : sl, places : pl, pending : pe } => {
     context.local_shadowed_variables = sh;
     context.shadow_bindings = bi;
     context.shadow_slots = sl;
     context.place_bindings = pl;
     context.pending_deferred_drops = pe;
-    context.consumed_var_pending_drops = co;
   })
 );
 /// Lower `await_expr` as a fused site, or return `.None` to leave it to the
@@ -2898,13 +2880,12 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   mut(inner) := indent.clone();
   inner.push_str("  ");
   wrapper_scope := _enter_wrapper_scope(context);
-  // A prologue escape leaves the wrapper, as at a call: its block's own lists
-  // release its parameters, which the block body has not taken yet.
+  // A prologue exit leaves the wrapper, as at a call: its block's own list
+  // releases its parameters, which the block body has not taken yet.
   match(
     context.base.get_expr_info(&site.wrapper_body),
     .Some(wei) => {
       context.pending_deferred_drops = wei.deferred_drop_expressions();
-      context.consumed_var_pending_drops = expr_info_consumed_variable_drop_expressions(&wei);
     },
     .None => ()
   );
@@ -3532,7 +3513,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
     .Some(fv) => {
       io_slot := match(&closure_param_slots_opt, .Some(cps) => if(cps.len() == usize(1), cps.get_cloned(usize(0)), Option(ClosureParamSlot).None), .None => Option(ClosureParamSlot).None);
       io_is_prelude := match(&io_slot, .Some(sl) => is_prelude_io_struct(&sl.param_type), .None => false);
-      embeddable := (io_is_prelude && frame_row_is_io(&future_trait_type) && (unwind_catches_of_body(&body_expr).len() == usize(0)));
+      embeddable := (io_is_prelude && frame_row_is_io(&future_trait_type));
       context.base.frame_infos.insert(
         fv.c_name.clone(),
         FrameInfo(
@@ -3649,18 +3630,6 @@ _copy_string_map :: (fn(src : &HashMap(String, String)) -> HashMap(String, Strin
 /// Build the filtered captured-variable list + SM-var map + merged field aliases
 /// for one deferred block, registers closure-param slots as SM variables, and emits
 /// the resume + set_effect + dispose + constructor for that block.
-/// How the block catches the unwinds of handlers written in its own body, or
-/// `.None` when it has none: such an unwind resolves the block's future. Its
-/// value has the block's result type: the evaluator checks every `unwind`
-/// against the frame its handler exits
-/// (issues/fixed/unwind-from-a-handler-installed-inside-io-async-exits-main-with-rc-0.md).
-_sm_unwind_catch_for :: (fn(block : &DeferredAsyncBlock, context : &FunctionGenerationContext) -> Option(SmUnwindCatch))(
-  match(
-    unwind_catch_condition(unwind_catches_of_body(&block.*.*.body_expr)),
-    .Some(c) => Option(SmUnwindCatch).Some(SmUnwindCatch(condition : c, drop_locals_fn : `${block.*.*.struct_name.clone()}_frame_walk`, result_is_unit : is_unit_type(&block.*.*.result_type), label : block.*.*.async_block_id.clone())),
-    .None => Option(SmUnwindCatch).None
-  )
-);
 /// The block's cross-boundary analysis. A closure parameter lives in its
 /// `__yo_param_<i>` slot, which is what its reads render, so its own local
 /// gets no field: that would be a second, never-used copy (the bundle
@@ -3890,8 +3859,6 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
   context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
   saved_binding_ids := replace(&mut context.state_machine_binding_ids, Option(HashSet(String)).Some(HashSet(String).new()));
-  block_unwind_catch := _sm_unwind_catch_for(block, context);
-  saved_sm_unwind_catch := replace(&mut context.sm_unwind_catch, block_unwind_catch);
   // [`#line` directives] The resume function's prologue and the dispatch
   // switch around the body are compiler-generated; the body's statements set
   // their own `.yo` positions inside. Restore honest C numbering before and
@@ -3935,7 +3902,6 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   // Dispose function.
   generate_async_block_state_dispose_function(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.dispose_function_name.clone(), &block.*.*.result_type, &block.*.*.capture_type, &filtered_analysis, &local_var_drops, &cbr.cross_boundary_ids, &await_future_temp_var_aliases, &overlapping_slot_aliases, &osr.slots, context);
   context.state_machine_binding_ids = saved_binding_ids;
-  context.sm_unwind_catch = saved_sm_unwind_catch;
   context.base.emitter.emit_string_line(String.from(""));
   // Abort hook — cancels the I/O operation the task is suspended in.
   cancel_pending_function_name := generate_async_block_cancel_pending_function_inline(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), context);
@@ -4503,23 +4469,6 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   }, {
     context.base.emitter.emit_declaration_string_line(`  ${cfn.clone()}(&sm->__capture${closure_param_args.clone()});`);
   });
-  // An effect handler calling unwind() returns the closure early → state -2 (aborted).
-  if(closure_param_args.len() > usize(0), {
-    context.base.emitter.emit_declaration_line("  if (__yo_effect_escaped) {");
-    context.base.emitter.emit_declaration_line("    __yo_effect_escaped = 0;");
-    context.base.emitter.emit_declaration_line("    sm->state = -2;");
-    // Register the abort (gc-runtime.yo, emit_task_abort_registry): a
-    // fire-and-forget spawn (the handle discarded) or a handle never awaited
-    // prints the unhandled-unwind line when the task is released or the
-    // program body returns, while `JoinHandle.await`'s `.None` observes it
-    // silently. Cancellation via `JoinHandle.abort()` (race/timeout) does NOT
-    // come through here — it writes -2 in `__yo_task_abort` without an
-    // unwind — so only genuine effect escapes are registered.
-    context.base.emitter.emit_declaration_line("    __yo_task_abort_register(ptr);");
-    context.base.emitter.emit_declaration_line("    __yo_decr_rc(ptr);");
-    context.base.emitter.emit_declaration_line("    return;");
-    context.base.emitter.emit_declaration_line("  }");
-  });
   context.base.emitter.emit_declaration_line("  sm->state = -1;");
   context.base.emitter.emit_declaration_line("  void (*continuation)(void*) = sm->continuation_fn;");
   context.base.emitter.emit_declaration_line("  if (continuation) {");
@@ -4586,9 +4535,6 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   );
   has_capture_inline := (capture_inline_lines.len() > usize(0));
   context.base.emitter.emit_declaration_string_line(`void ${dispose_function_name.clone()}(void* ptr) {`);
-  // Its last reference is gone: an effect-unwind abort nobody observed is
-  // reported now (gc-runtime.yo, emit_task_abort_registry).
-  context.base.emitter.emit_declaration_line("  __yo_task_abort_released(ptr);");
   has_drop := (has_result_inline || has_capture_inline);
   if(has_drop, {
     context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);

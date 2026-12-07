@@ -6,7 +6,6 @@
 //!   - generate_return (return with/without arg in a state machine)
 //!   - async/state-machine (normal final-state completion)
 { String } :: import("std/string");
-{ ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../emitter.yo");
 /// Emits the C code to complete an async block's frame, in its step function
 /// (`<block>_step(sm, __yo_res, __yo_task)`, plans/backlog/ALLOCATION_FREE_ASYNC.md §3):
@@ -38,91 +37,4 @@ emit_async_future_completion :: (
   emitter.emit_string_line(`${indent}sm->__yo_fs = -1;  // -1 = completed`);
   emitter.emit_string_line(`${indent}return __YO_STEP_READY;`);
 });
-/// Emits the C code to mark an async block's frame as ABORTED (-2), in its
-/// step function:
-///   1. Optionally store the result value
-///   2. Set the frame's state to UNWOUND (-2)
-///   3. Return aborted: the task's resume marks the task -2, registers the
-///      abort and wakes every waiter so each can observe the escape; a parent
-///      that embeds this frame drops it and aborts too
-///      (plans/backlog/ALLOCATION_FREE_ASYNC.md §3)
-///
-/// Called when `unwind` is used inside an async state machine's effect handler.
-/// Any task that `io.await`s this Future will panic.
-emit_async_future_escape :: (
-  fn(
-    emitter : &mut Emitter,
-    indent : &String,
-    result_code : &Option(String),
-    debug_label : &Option(String)
-  ) -> unit
-)({
-  match(
-    result_code,
-    .Some(code) => emitter.emit_string_line(`${indent}*__yo_res = ${code};`),
-    .None => ()
-  );
-  match(
-    debug_label,
-    .Some(dl) => emitter.emit_string_line(`${indent}ASYNC_DEBUG("${dl}: Setting state to UNWOUND (effect handler escape)\\n");`),
-    .None => ()
-  );
-  emitter.emit_string_line(`${indent}sm->__yo_fs = -2;  // -2 = escaped`);
-  emitter.emit_string_line(`${indent}return __YO_STEP_ABORTED;`);
-});
-/// `(__yo_unwind_target == id1 || ...)` for `catches`, or `.None` when empty.
-unwind_catch_condition :: (fn(catches : &ArrayList(String)) -> Option(String))({
-  if(catches.len() == usize(0), {
-    return(Option(String).None);
-  });
-  c := String.from("(");
-  (i : usize) = usize(0);
-  while(i < catches.len(), {
-    match(
-      catches.get_cloned(i),
-      .Some(id) => {
-        if(i > usize(0), {
-          c.push_str(" || ");
-        });
-        c.push_str(`__yo_unwind_target == ${id}`.as_str());
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  c.push_str(")");
-  Option(String).Some(c)
-});
-/// How the state machine being generated catches an unwind of a handler
-/// installed in its own body: resolve its future with the unwound value.
-SmUnwindCatch :: struct(
-  /// `unwind_catch_condition` of the block's handlers.
-  condition : String,
-  /// The block's `<id>_state_drop_locals`: its locals are released here, as
-  /// the abort dispose would have released them.
-  drop_locals_fn : String,
-  result_is_unit : bool,
-  label : String
-);
-/// At an abort point of a state machine (an awaited child aborted, or a call
-/// escaped): if the in-flight unwind is one of this block's own handlers',
-/// the block completes with the unwound value instead of aborting.
-emit_sm_unwind_catch :: (fn(emitter : &mut Emitter, indent : &String, catch : &Option(SmUnwindCatch)) -> unit)(
-  match(
-    catch,
-    .Some(c) => {
-      emitter.emit_string_line(`${indent}if ${c.condition} {`);
-      emitter.emit_string_line(`${indent}  // One of this block's handlers unwound: the value resolves the future.`);
-      emitter.emit_string_line(`${indent}  __yo_unwind_target = 0;`);
-      emitter.emit_string_line(`${indent}  __yo_effect_escaped = 0;`);
-      if(!c.result_is_unit, {
-        emitter.emit_string_line(`${indent}  memcpy(__yo_res, __yo_unwind_value, sizeof(*__yo_res));`);
-      });
-      emitter.emit_string_line(`${indent}  ${c.drop_locals_fn}((void*)sm);`);
-      emit_async_future_completion(emitter, `${indent}  `, Option(String).None, Option(String).Some(c.label.clone()));
-      emitter.emit_string_line(`${indent}}`);
-    },
-    .None => ()
-  )
-);
-export(emit_async_future_completion, emit_async_future_escape, unwind_catch_condition, SmUnwindCatch, emit_sm_unwind_catch);
+export(emit_async_future_completion);

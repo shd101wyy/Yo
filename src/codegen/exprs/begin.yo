@@ -12,7 +12,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
-{ ExprInfo, has_any_control_flow, expr_info_consumed_variable_drop_expressions, emitted_block_statements, is_lent_temp_token, lent_temp_token_key } :: import("../../expr-info.yo");
+{ ExprInfo, has_any_control_flow, emitted_block_statements, is_lent_temp_token, lent_temp_token_key } :: import("../../expr-info.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -313,8 +313,6 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       context.base.emitter.emit_string_line(&hdr);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
       context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&ei.deferred_drop_expressions(), &prev_pending));
-      prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
-      context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(expr_info_consumed_variable_drop_expressions(&ei), &prev_consumed));
       n := args.len();
       (idx : usize) = usize(0);
       (stop : bool) = false;
@@ -384,7 +382,6 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         context.base.emitter.mark_declared_in_scope(&temp_var.*);
       });
       context.pending_deferred_drops = prev_pending;
-      context.consumed_var_pending_drops = prev_consumed;
       if(is_unit || has_cf, String.from(""), temp_var.clone())
     },
     .None => {
@@ -394,8 +391,6 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       context.base.emitter.emit_string_line(&hdr);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
       context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&ei.deferred_drop_expressions(), &prev_pending));
-      prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
-      context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(expr_info_consumed_variable_drop_expressions(&ei), &prev_consumed));
       n := args.len();
       (idx : usize) = usize(0);
       while(idx < n, {
@@ -433,7 +428,6 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       ftr.push_str("} // end begin block");
       context.base.emitter.emit_string_line(&ftr);
       context.pending_deferred_drops = prev_pending;
-      context.consumed_var_pending_drops = prev_consumed;
       String.from("")
     }
   )

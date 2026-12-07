@@ -23,7 +23,6 @@
   expr_info_case_executed,
   expr_info_is_primitive_match,
   expr_info_primitive_pattern_values,
-  expr_info_consumed_variable_drop_expressions,
   scope_variables
 } :: import("../../expr-info.yo");
 { is_unit_type, is_never_type, is_pointer_type, is_reference_struct_type, is_reference_enum_type, is_enum_type, is_float_type, is_unique_box_type, is_box_type, is_newtype_type, cell_handle_view } :: import("../../types/guards.yo");
@@ -406,11 +405,8 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     begin_args := _args(body_expr);
     vei_opt := context.base.get_expr_info(body_expr);
     cur_drops := match(&vei_opt, .Some(vei) => vei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-    cur_consumed := match(vei_opt, .Some(vei) => expr_info_consumed_variable_drop_expressions(&vei), .None => Option(ArrayList(AstExpr)).None);
     prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-    prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
     context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_drops, &prev_pending));
-    context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_consumed, &prev_consumed));
     n := begin_args.len();
     // All statements except the last.
     if(n > usize(0), {
@@ -501,7 +497,6 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       generate_deferred_drop_expressions(body_expr, indent.clone(), context);
     });
     context.pending_deferred_drops = prev_pending;
-    context.consumed_var_pending_drops = prev_consumed;
     final_code
   }, {
     // Non-begin. The arm's scope-end drops ride the body node's list (the
@@ -516,11 +511,8 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     // (issues/fixed/short-circuit-rhs-temp-in-bare-arm-body-drops-out-of-scope.md).
     vei_opt := context.base.get_expr_info(body_expr);
     cur_drops := match(&vei_opt, .Some(vei) => vei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-    cur_consumed := match(vei_opt, .Some(vei) => expr_info_consumed_variable_drop_expressions(&vei), .None => Option(ArrayList(AstExpr)).None);
     prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-    prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
     context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_drops, &prev_pending));
-    context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_consumed, &prev_consumed));
     note_line_position(&mut context.base.emitter, body_expr);
     code := chain_leaf_pointer_code(body_expr, _call_generate_expr(body_expr, indent.clone(), context), context);
     // A call nested under an operator in the arm value (`p => (f(tmp) > 0)`)
@@ -555,7 +547,6 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       code
     });
     context.pending_deferred_drops = prev_pending;
-    context.consumed_var_pending_drops = prev_consumed;
     out
   })
 );

@@ -47,7 +47,7 @@
 { Emitter } :: import("../../emitter.yo");
 { awaited_future_c_type_override } :: import("../functions/declarations.yo");
 { _call_emit_fused_await } :: import("./fsm.yo");
-{ emit_async_future_completion, emit_async_future_escape, emit_sm_unwind_catch } :: import("../exprs/async-completion.yo");
+{ emit_async_future_completion } :: import("../exprs/async-completion.yo");
 { generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("../exprs/begin.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -1672,9 +1672,9 @@ _report_await_fusion :: (fn(await_expr : &AstExpr, future_arg : &AstExpr) -> uni
 emit_inline_await :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   // The lowering's read-only facts, taken once; its state is written in
   // place through the context (sm_lowering_* in functions/context.yo).
-  (low_analysis, low_struct, low_block_id) := match(
+  (low_analysis, low_struct) := match(
     &context.sm_inline_lowering,
-    .Some(l) => (l.analysis.clone(), l.struct_name.clone(), l.async_block_id.clone()),
+    .Some(l) => (l.analysis.clone(), l.struct_name.clone()),
     .None => {
       codegen_fatal(String.from("emit_inline_await outside the single-pass lowering"));
       return(String.from(""));
@@ -1781,15 +1781,6 @@ emit_inline_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   context.base.emitter.emit_string_line(`${indent}}`);
   context.base.emitter.emit_string_line(`${indent}${label}: ;`);
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : true, is_io : is_io));
-  // The awaited future was aborted: this task takes over its unwind, and
-  // catches it (its own handler) or escapes too.
-  context.base.emitter.emit_string_line(`${indent}if (${acc}->state == -2) {`);
-  context.base.emitter.emit_string_line(`${inner}__yo_task_abort_take_unwind((void*)${acc});`);
-  context.base.emitter.emit_string_line(`${inner}__yo_decr_rc(sm->__yo_await_slot);`);
-  context.base.emitter.emit_string_line(`${inner}sm->__yo_await_slot = NULL;`);
-  emit_sm_unwind_catch(&mut context.base.emitter, inner.clone(), &context.sm_unwind_catch);
-  emit_async_future_escape(&mut context.base.emitter, inner.clone(), Option(String).None, Option(String).Some(low_block_id.clone()));
-  context.base.emitter.emit_string_line(`${indent}}`);
   out := _emit_inline_await_result(expr, &acc, true, &rfield, &low_analysis, indent, context);
   context.base.emitter.emit_string_line(`${indent}__yo_decr_rc(sm->__yo_await_slot);`);
   context.base.emitter.emit_string_line(`${indent}sm->__yo_await_slot = NULL;`);
@@ -1846,7 +1837,7 @@ _async_embed_enabled :: (fn() -> bool)(
 /// The frame of the awaited future, when the await may start it in place
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3): an `io.async`
 /// instance's value (`future_c_type` names a frame), a body with the row
-/// `Io` and no unwinding handler (`FrameInfo.embeddable`), an `Io` bundle
+/// `Io` (`FrameInfo.embeddable`), an `Io` bundle
 /// to write into its slot, and no cycle: a frame that would contain itself
 /// (recursion, or two instances awaiting each other) keeps the cell.
 _embeddable_child :: (fn(future_c_type : &String, bundle_arg : Option(AstExpr), parent : &String, context : &mut FunctionGenerationContext) -> Option(FrameInfo))({
@@ -1981,16 +1972,6 @@ _emit_embedded_child_start :: (fn(child : &FrameInfo, k : usize, label : &String
   context.base.emitter.emit_string_line(`${indent.*}{`);
   context.base.emitter.emit_string_line(`${inner}int __yo_step = ${child.prefix}_step(&sm->${member}.f, &sm->${member}.result, __yo_task);`);
   context.base.emitter.emit_string_line(`${inner}if (__yo_step == __YO_STEP_PENDING) return __YO_STEP_PENDING;`);
-  context.base.emitter.emit_string_line(`${inner}if (__yo_step == __YO_STEP_ABORTED) {`);
-  // The child escaped: its frame is dropped now, and this frame escapes too
-  // (no unwind is carried into embedded frames beyond that; ERRORS_AS_VALUES
-  // amendment 4).
-  inner2 := `${inner}  `;
-  context.base.emitter.emit_string_line(`${inner2}${child.prefix}_frame_release(&sm->${member}.f, 1);`);
-  context.base.emitter.emit_string_line(`${inner2}sm->__yo_child_live = 0;`);
-  context.base.emitter.emit_string_line(`${inner2}__YO_FRAME_POISON(&sm->${member}, sizeof(sm->${member}));`);
-  _emit_child_abort_exit(&inner2, context);
-  context.base.emitter.emit_string_line(`${inner}}`);
   context.base.emitter.emit_string_line(`${indent.*}}`);
   `sm->${member}.result`
 });
@@ -2000,22 +1981,16 @@ _emit_embedded_child_start :: (fn(child : &FrameInfo, k : usize, label : &String
 _emit_sync_child_start :: (fn(child : &FrameInfo, future_code : &String, bundle_code : &String, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   fr := fresh_local_name(String.from("__yo_child_frame"), context.base.current_function_name.clone());
   res := fresh_local_name(String.from("__yo_child_result"), context.base.current_function_name.clone());
-  st := fresh_local_name(String.from("__yo_child_step"), context.base.current_function_name.clone());
   declare_c_var_name(&context.base, fr.clone());
   declare_c_var_name(&context.base, res.clone());
-  declare_c_var_name(&context.base, st.clone());
   context.base.emitter.emit_string_line(`${indent.*}// await (a future with no await of its own runs in place)`);
   context.base.emitter.emit_string_line(`${indent.*}${child.prefix}_frame ${fr.clone()};`);
   context.base.emitter.emit_string_line(`${indent.*}${child.prefix}_frame_init(&${fr.clone()}, ${future_code.*});`);
   _emit_child_io_store(child, fr.clone(), bundle_code, indent, context);
   context.base.emitter.emit_string_line(`${indent.*}__YO_ASYNC_STAT(__YO_AS_EMBEDDED_STARTS);`);
   context.base.emitter.emit_string_line(`${indent.*}${child.result_c_type} ${res.clone()};`);
-  context.base.emitter.emit_string_line(`${indent.*}int ${st.clone()} = ${child.prefix}_step(&${fr.clone()}, &${res.clone()}, __yo_task);`);
-  context.base.emitter.emit_string_line(`${indent.*}${child.prefix}_frame_release(&${fr.clone()}, ${st.clone()} != __YO_STEP_READY);`);
-  context.base.emitter.emit_string_line(`${indent.*}if (${st} != __YO_STEP_READY) {`);
-  exit_indent := `${indent.*}  `;
-  _emit_child_abort_exit(&exit_indent, context);
-  context.base.emitter.emit_string_line(`${indent.*}}`);
+  context.base.emitter.emit_string_line(`${indent.*}(void)${child.prefix}_step(&${fr.clone()}, &${res.clone()}, __yo_task);`);
+  context.base.emitter.emit_string_line(`${indent.*}${child.prefix}_frame_release(&${fr.clone()}, 0);`);
   res
 });
 /// The child's `Io` (E-6 ruling): one typed assignment from the await's
@@ -2027,13 +2002,6 @@ _emit_child_io_store :: (fn(child : &FrameInfo, frame : String, bundle_code : &S
     .None => ()
   )
 );
-/// A child frame escaped: this frame catches the unwind (its own handler)
-/// or escapes too.
-_emit_child_abort_exit :: (fn(indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  low_block_id := match(&context.sm_inline_lowering, .Some(l) => l.async_block_id.clone(), .None => String.new());
-  emit_sm_unwind_catch(&mut context.base.emitter, indent.clone(), &context.sm_unwind_catch);
-  emit_async_future_escape(&mut context.base.emitter, indent.clone(), Option(String).None, Option(String).Some(low_block_id));
-});
 /// Where the await's owned result lives for its consumers, given the code
 /// `out` it was stored to. A result kept in a C local (`out_is_c_local`) whose
 /// owning temp the evaluator minted is declared under the temp's own name,
@@ -2140,19 +2108,6 @@ generate_async_block_resume_function_inline :: (
   context.base.emitter.emit_string_line(`    case __YO_STEP_READY:`);
   context.base.emitter.emit_string_line(`      sm->state = -1;  // -1 = completed`);
   // Every waiter (one inline, or the dispatcher's list) is scheduled.
-  context.base.emitter.emit_string_line(`      __yo_future_wake_waiters(sm_ptr);`);
-  context.base.emitter.emit_string_line(`      __yo_decr_rc(sm_ptr);`);
-  context.base.emitter.emit_string_line(`      return;`);
-  context.base.emitter.emit_string_line(`    default:`);
-  context.base.emitter.emit_string_line(`      sm->state = -2;  // -2 = escaped`);
-  // Loud when nobody observes it: this transition is the effect-unwind abort
-  // of a whole task, so register it (gc-runtime.yo, emit_task_abort_registry).
-  // An awaiter, `JoinHandle.await` (`.None`) or a state read observes it
-  // silently; a task released or still alive at exit unobserved prints
-  // "unhandled effect unwind aborted an async task that was never awaited".
-  // Cancellation (`JoinHandle.abort()` from race/timeout) reaches -2 through
-  // `__yo_task_abort` instead and is never registered.
-  context.base.emitter.emit_string_line(`      __yo_task_abort_register(sm_ptr);`);
   context.base.emitter.emit_string_line(`      __yo_future_wake_waiters(sm_ptr);`);
   context.base.emitter.emit_string_line(`      __yo_decr_rc(sm_ptr);`);
   context.base.emitter.emit_string_line(`      return;`);

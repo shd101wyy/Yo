@@ -16,7 +16,7 @@
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_is_fn_call_of, ast_expr_token, BK_BEGIN, BK_RETURN } :: import("../../expr.yo");
-{ has_any_control_flow, expr_info_consumed_variable_drop_expressions } :: import("../../expr-info.yo");
+{ has_any_control_flow } :: import("../../expr-info.yo");
 { EvalValue } :: import("../../value.yo");
 { is_unit_type, is_pointer_type } :: import("../../types/guards.yo");
 { fn_result_is_ref } :: import("../../types/definitions.yo");
@@ -232,11 +232,8 @@ _emit_value_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   // (issues/fixed/short-circuit-rhs-temp-in-bare-arm-body-drops-out-of-scope.md).
   vei_pending := context.base.get_expr_info(value);
   cur_drops := match(&vei_pending, .Some(vei) => vei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-  cur_consumed := match(vei_pending, .Some(vei) => expr_info_consumed_variable_drop_expressions(&vei), .None => Option(ArrayList(AstExpr)).None);
   prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_drops, &prev_pending));
-  context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_consumed, &prev_consumed));
   note_line_position(&mut context.base.emitter, value);
   _emit_value_arm_body(value, value_indent.clone(), temp_var_opt, is_unit, cond_outer_is_ptr, context);
   // A call nested under an operator in the arm value (`c => (f(tmp) > 0)`)
@@ -248,7 +245,6 @@ _emit_value_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
     generate_deferred_drop_expressions(value, value_indent, context);
   });
   context.pending_deferred_drops = prev_pending;
-  context.consumed_var_pending_drops = prev_consumed;
 });
 /// Whether the cond's result temp is a C variable declared in a C block that
 /// is still open (`scope_stack_contains`). The function-wide
@@ -291,11 +287,8 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   begin_args := _arg_args(value);
   vei_opt := context.base.get_expr_info(value);
   cur_drops := match(&vei_opt, .Some(vei) => vei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
-  cur_consumed := match(vei_opt, .Some(vei) => expr_info_consumed_variable_drop_expressions(&vei), .None => Option(ArrayList(AstExpr)).None);
   prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_drops, &prev_pending));
-  context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_consumed, &prev_consumed));
   n := begin_args.len();
   if(n > usize(0), {
     // All statements except the last.
@@ -374,7 +367,6 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   // control-flow tail is unreachable dead code.)
   generate_deferred_drop_expressions(value, value_indent.clone(), context);
   context.pending_deferred_drops = prev_pending;
-  context.consumed_var_pending_drops = prev_consumed;
 });
 /// Emit `if (<condition>) {` for a cond arm. A call nested INSIDE the
 /// condition (`!f(tmp)`, `f(tmp) == false`) records its argument temps' drops
