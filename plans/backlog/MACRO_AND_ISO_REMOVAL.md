@@ -728,7 +728,7 @@ Part C deletes the macros.
     `tests/closure_capture_rc_leak.test.yo:26`) hold direct runtime
     `String`s, so they migrate to `from(Array(...)(...))` as written. The
     nested-field S2
-    (`issues/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md`)
+    (`issues/fixed/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md`)
     does not apply to them; a site whose element is a struct with a runtime
     field uses pushes until it is fixed.
   - **Migrate every caller**: the eight `src/parser.yo` sites (they are

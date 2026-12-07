@@ -2,7 +2,8 @@
 
 **Severity:** S2 — a valid program fails to compile: an array or tuple literal whose element is a struct or enum literal with a runtime field (`[P(x : mk(i32(1)), y : i32(2)), …]`, `[.Some(mk(i32(1))), .None]`, `(P(x : mk(i32(1)), y : i32(2)), i32(5))`) emits `/* skip generating value */` inside the C initializer.
 
-**Status:** OPEN. Found 2026-10-20 by the review of `fix/fixed-array-literal-runtime-strings`
+**Status:** FIXED (2026-12-08) by lane v86-bugs (branch `v0286/fix-literal-nested-runtime-field`):
+both literals ask whether an element CONTAINS a runtime hole (`## Fix` below). Found 2026-10-20 by the review of `fix/fixed-array-literal-runtime-strings`
 (`issues/fixed/2026-10-17-a-fixed-array-literal-of-runtime-strings-emits-invalid-c.md`), which fixed
 the same hole one level up: an element that is ITSELF a runtime value. Pre-existing: every shape
 below fails identically with the v0.2.66 seed and with that branch's tree binary.
@@ -72,3 +73,24 @@ fix the batch fails in the C compiler with `expected expression`.
 V5 part B (2026-11-05) met the tuple shape once `ref` constructors became calls:
 `tests/rc.test.yo`'s "a ref with Drop nested 40 struct and tuple levels deep is dropped once" binds
 its `Rc.new(...)` cell to a local before the literal. The fix writes it inline again.
+
+## Fix
+
+As the fix direction says, minus the move: `value_contains_unknown` already lives in `src/value.yo`
+and recurses through `EnumVal`, `StructVal`, `TupleVal` and `ArrayVal`. `evaluate_array_value`
+(`src/evaluator/values/array.yo`) and the tuple literal (`src/evaluator/values/tuple.yo`) call it
+instead of `is_unknown_val`, so a literal with a hole at any depth carries no compile-time value and
+goes through the runtime construction path, which emits the element literal as it does on its own.
+
+The `ref(enum)` variant shape is gone with `ref` (V5): a `Node` is an `Rc` of an enum, built by
+`Rc.new(...)`, a call.
+
+Tests: `tests/array.test.yo` "An array literal whose element holds a runtime field builds it at run
+time" (a struct element, an enum payload, a `String` field, a struct field's array literal and a
+module-level global), `tests/basic.test.yo` "a tuple literal whose element holds a runtime field
+builds it at run time", and `tests/rc.test.yo`'s 40-level case writes its `Rc.new(...)` inline
+again, as this doc asked.
+
+## Verification
+
+VERIFICATION_PLACEHOLDER
