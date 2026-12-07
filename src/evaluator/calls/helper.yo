@@ -138,7 +138,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type_for_codegen_param,
   is_escapable_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, await_graph_enter_async, await_graph_leave_async } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, await_graph_enter_async, await_graph_leave_async, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -2036,9 +2036,14 @@ check_if_function_parameter_matches_argument :: (
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)),
       .Some(us_info) => match(
         us_info.value(),
-        .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t), {
-          exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg)))));
-        }),
+        .Some(Rc(.TypeVal(us_t))) => {
+          if(!type_is_sized(&us_t), {
+            exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg)))));
+          });
+          // A type argument `fn(...) -> Impl(Future(...))` (rejection 4,
+          // E0632).
+          reject_fn_pointer_future_result(&us_t, &`the type parameter \`${param_label}\``, ast_expr_token(&actual_arg), exn);
+        },
         _ => ()
       ),
       .None => ()
