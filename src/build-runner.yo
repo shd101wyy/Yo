@@ -1860,7 +1860,7 @@ compile_artifact :: (
     nl := String.from("\n");
     imports_text := if(import_lines.len() > usize(0), `${import_lines.join(nl.as_str())}\n`, String.new());
     e.await(_write_stamp(imports_path.clone(), imports_text.clone(), e));
-    mut(cmd) := Command.new(_self_exe());
+    mut(cmd) := Command.new(_self_exe().as_str());
     cmd = cmd.arg("compile");
     if(import_lines.len() > usize(0), {
       cmd = cmd.arg("--imports");
@@ -1941,14 +1941,14 @@ compile_artifact :: (
       // too — so skip and keep the default child argv unchanged.
       if(ctx.*.c_compiler != "clang", {
         cmd = cmd.arg("--cc");
-        cmd = cmd.arg(&ctx.*.c_compiler);
+        cmd = cmd.arg(ctx.*.c_compiler.as_str());
       });
     });
     match(
       &ctx.*.sysroot,
       .Some(s) => {
         cmd = cmd.arg("--sysroot");
-        cmd = cmd.arg(&s.*);
+        cmd = cmd.arg(s.as_str());
       },
       .None => ()
     );
@@ -1956,7 +1956,7 @@ compile_artifact :: (
     n := artifact.c_sources.len();
     while(i < n, {
       cmd = cmd.arg("--extern");
-      cmd = cmd.arg(&artifact.c_sources(i));
+      cmd = cmd.arg(artifact.c_sources(i).as_str());
       i = (i + usize(1));
     });
     // Static libraries this artifact links (`Step.link`), built earlier in the
@@ -1972,7 +1972,7 @@ compile_artifact :: (
     n = linked_libs.len();
     while(i < n, {
       cmd = cmd.arg("--extern");
-      cmd = cmd.arg(&linked_libs(i));
+      cmd = cmd.arg(linked_libs(i).as_str());
       i = (i + usize(1));
     });
     // Shared libraries are linked by name out of their directory, and that
@@ -1995,9 +1995,9 @@ compile_artifact :: (
     i = usize(0);
     while(i < shared_dirs.len(), {
       cmd = cmd.arg("-L");
-      cmd = cmd.arg(shared_dirs(i).clone());
+      cmd = cmd.arg(shared_dirs(i).as_str());
       cmd = cmd.arg("-l");
-      cmd = cmd.arg(shared_names(i).clone());
+      cmd = cmd.arg(shared_names(i).as_str());
       if(!is_target_windows(&eff_ti_lib), {
         // ABSOLUTE: the loader resolves an rpath at run time, from whatever
         // directory the program is started in, so a `./yo-out/...` rpath would
@@ -2015,7 +2015,7 @@ compile_artifact :: (
     n = artifact.include_paths.len();
     while(i < n, {
       cmd = cmd.arg("-I");
-      cmd = cmd.arg(&artifact.include_paths(i));
+      cmd = cmd.arg(artifact.include_paths(i).as_str());
       i = (i + usize(1));
     });
     // Forward the artifact's compile options — the §9 debt in
@@ -2084,21 +2084,21 @@ compile_artifact :: (
     n = artifact.defines.len();
     while(i < n, {
       cmd = cmd.arg("-D");
-      cmd = cmd.arg(&artifact.defines(i));
+      cmd = cmd.arg(artifact.defines(i).as_str());
       i = (i + usize(1));
     });
     i = usize(0);
     n = artifact.library_paths.len();
     while(i < n, {
       cmd = cmd.arg("-L");
-      cmd = cmd.arg(&artifact.library_paths(i));
+      cmd = cmd.arg(artifact.library_paths(i).as_str());
       i = (i + usize(1));
     });
     i = usize(0);
     n = artifact.link_libraries.len();
     while(i < n, {
       cmd = cmd.arg("-l");
-      cmd = cmd.arg(&artifact.link_libraries(i));
+      cmd = cmd.arg(artifact.link_libraries(i).as_str());
       i = (i + usize(1));
     });
     if(artifact.strip, {
@@ -2119,7 +2119,7 @@ compile_artifact :: (
     // --error-format (P3 threading, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md).
     if(!(error_format() == "human"), {
       cmd = cmd.arg("--error-format");
-      cmd = cmd.arg(error_format());
+      cmd = cmd.arg(error_format().as_str());
     });
     // The artifact's own cflags plus the rpaths its shared libraries need —
     // `--cflags` is the only channel to the C driver's link line.
@@ -2397,7 +2397,7 @@ run_executable :: (
     i := usize(0);
     n := owned_args.len();
     while(i < n, {
-      cmd = cmd.arg(&owned_args(i));
+      cmd = cmd.arg(owned_args(i).as_str());
       i = (i + usize(1));
     });
     // Streamed, not captured: the program the user asked to run must write
@@ -2426,7 +2426,7 @@ run_verify_step :: (
 )(
   io.async((e : Io) => {
     target := Path.new(&ctx.*.project_dir).join(Path.new(&cfg.root));
-    mut(cmd) := Command.new(_self_exe());
+    mut(cmd) := Command.new(_self_exe().as_str());
     cmd = cmd.arg("verify");
     // `--std-path` is a global flag the child strips before dispatch (the
     // compile_artifact forwarding above has the rationale).
@@ -2464,12 +2464,12 @@ run_test_suite :: (
 )(
   io.async((e : Io) => {
     test_path := Path.new(&ctx.*.project_dir).join(Path.new(&suite.root));
-    mut(cmd) := Command.new(_self_exe());
+    mut(cmd) := Command.new(_self_exe().as_str());
     cmd = cmd.arg("test");
     // Forward the build's C compiler (explicit or probed via
     // `_resolve_c_compiler`) to the child test run.
     cmd = cmd.arg("--c-compiler");
-    cmd = cmd.arg(ctx.*.c_compiler.clone());
+    cmd = cmd.arg(ctx.*.c_compiler.as_str());
     // Forward the parent's `--std-path` override to the child test run (same
     // rationale as the compile_artifact forwarding above).
     match(

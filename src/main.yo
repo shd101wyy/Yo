@@ -3350,7 +3350,7 @@ export(windows_path_with_dir_first);
 /// `windows_path_with_dir_first`); children inherit it.
 _put_asan_dll_dir_on_path :: (fn(dll_dir : &String) -> unit)({
   cur_path := match(proc_env.var("PATH"), .Ok(pv) => pv, .Err(_) => String.from(""));
-  _sv_path := proc_env.set_var("PATH", windows_path_with_dir_first(&cur_path, dll_dir));
+  _sv_path := proc_env.set_var("PATH", windows_path_with_dir_first(&cur_path, dll_dir).as_str());
 });
 /// Windows: the directory holding clang's ASan runtime DLL, to prepend to
 /// PATH before running ASan-instrumented test binaries (the DLL lives at
@@ -3640,7 +3640,7 @@ _asan_runtime_is_usable :: (fn(base : &String, cc : &String, io : Io) -> bool)({
     // `"$0"` is a command word, so a slash-free path is looked up in PATH: a
     // bare `-o name` made the probe "command not found" and silently dropped
     // the sanitizer (issues/fixed/sanitize-address-is-silently-dropped-for-a-bare-output-name.md).
-    run_cmd = run_cmd.arg(if(probe_bin.contains("/"), probe_bin.clone(), `./${probe_bin}`));
+    run_cmd = run_cmd.arg(if(probe_bin.contains("/"), probe_bin.clone(), `./${probe_bin}`).as_str());
     run_st := match(
       io.await(run_cmd.status(io)),
       .Ok(v) => v,
@@ -6322,7 +6322,7 @@ run_compile :: (
         match(
           chunk_c_files.get_cloned(cci),
           .Some(cf) => {
-            _arg_c := cmd.arg(_chunk_obj_path(&cf));
+            _arg_c := cmd.arg(_chunk_obj_path(&cf).as_str());
           },
           .None => ()
         );
@@ -8223,7 +8223,7 @@ run_test :: (
         });
         (lsan_supp_file : String) = String.from("");
         if(use_asan, {
-          _sv_asan := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
+          _sv_asan := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, "detect_leaks=1", "detect_leaks=0"));
           // Every test child runs with the nested-event-loop guard ARMED: a blocking
           // await inside a task (C37) is a deterministic panic under `yo test`, while
           // ordinary programs stay relaxed until the compiler's own build scheduler is
@@ -8309,7 +8309,7 @@ run_test :: (
             combined.push_str(String.from_bytes(tout2.stderr.clone()).as_str());
             t_status = tout2.status.raw;
             t_exit = tout2.status.code();
-            _sv_asan3 := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
+            _sv_asan3 := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, "detect_leaks=1", "detect_leaks=0"));
           });
           // A leak is a FAILURE even at exit 0 —
           // unless staged off via YO_TEST_LEAK_VERDICT=0 (hoisted above,
@@ -11994,7 +11994,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
         mut(dcmd) := Command.new(bin_path.as_str());
         (dai : usize) = usize(1);
         while(dai < argv.len(), {
-          dcmd = dcmd.arg(&argv(dai));
+          dcmd = dcmd.arg(argv(dai).as_str());
           dai = (dai + usize(1));
         });
         dst := match(
