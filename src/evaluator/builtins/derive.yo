@@ -928,14 +928,14 @@ _derive_std_names :: (fn(which : _DeriveTrait) -> ArrayList(String))({
 /// The prelude's environment: the cached one, or `env` itself while the
 /// std prelude is being evaluated (it imports nothing, so nothing else runs
 /// before it is cached).
-_derive_prelude_env :: (fn(env : &Environment, ctx : &EvalContext) -> Option(Environment))(
+_derive_prelude_env :: (fn(env : &Environment, std_path : &String) -> Option(Environment))(
   match(
     flip_prelude_env(),
     .Some(pe) => Option(Environment).Some(pe),
     .None => {
       mp := env.module_path().*.clone();
       cond(
-        (is_std_module_path(&mp, &ctx.std_path) && canonical_module_path(&mp).ends_with(String.from("/prelude.yo"))) => Option(Environment).Some(Rc.clone(env)),
+        (is_std_module_path(&mp, std_path) && canonical_module_path(&mp).ends_with(String.from("/prelude.yo"))) => Option(Environment).Some(Rc.clone(env)),
         true => Option(Environment).None
       )
     }
@@ -947,14 +947,14 @@ _derive_bound_value :: (fn(env : &Environment, name : &String) -> Option(EvalVal
 );
 /// Bind every std name `trait`'s body uses under its hidden name in `env`,
 /// valued from the prelude's own binding.
-_derive_bind_std_names :: (fn(which : _DeriveTrait, env : &Environment, ctx : &EvalContext, tok : &Token) -> Result(unit, AnyError))({
+_derive_bind_std_names :: (fn(which : _DeriveTrait, env : &Environment, std_path : &String, tok : &Token) -> Result(unit, AnyError))({
   names := _derive_std_names(which);
   (mut(i) : usize) = usize(0);
   while(i < names.len(), {
     hidden := `__yo_derive_${names(i)}`;
     if(get_variables_from_env(env, &hidden).is_empty(), {
       prelude_var := match(
-        _derive_prelude_env(env, ctx),
+        _derive_prelude_env(env, std_path),
         .Some(pe) => get_variables_from_env(&pe, &names(i)).last_cloned(),
         .None => Option(Variable).None
       );
@@ -976,7 +976,10 @@ _derive_bind_std_names :: (fn(which : _DeriveTrait, env : &Environment, ctx : &E
 _derive_is_prelude_trait :: (fn(prelude_env : &Option(Environment), name : &String, trait_id : &String) -> bool)(
   match(
     prelude_env,
-    .Some(pe) => match(_derive_bound_value(pe, name), .Some(Rc(.TypeVal(Rc(.TraitT({ id : ref_id }))))) => (ref_id.* == trait_id.*), _ => false),
+    .Some(pe) => {
+      bound := _derive_bound_value(pe, name);
+      match(&bound, .Some(Rc(.TypeVal(Rc(.TraitT({ id : ref_id }))))) => (ref_id.* == trait_id.*), _ => false)
+    },
     .None => false
   )
 );
@@ -985,7 +988,10 @@ _derive_is_prelude_trait :: (fn(prelude_env : &Option(Environment), name : &Stri
 _derive_is_prelude_ctor :: (fn(prelude_env : &Option(Environment), name : &String, fid : &String) -> bool)(
   match(
     prelude_env,
-    .Some(pe) => match(_derive_bound_value(pe, name), .Some(Rc(.FuncVal(ref_fvd, _))) => (ref_fvd.*.*.func_id == fid.*), _ => false),
+    .Some(pe) => {
+      bound := _derive_bound_value(pe, name);
+      match(&bound, .Some(Rc(.FuncVal(ref_fvd, _))) => (ref_fvd.*.*.func_id == fid.*), _ => false)
+    },
     .None => false
   )
 );
@@ -1003,7 +1009,7 @@ _derive_trait_of :: (fn(key : &String, env : &Environment, ctx : &mut EvalContex
     ),
     .Err(_) => Option(EvalValue).None
   );
-  prelude_env := _derive_prelude_env(env, ctx);
+  prelude_env := _derive_prelude_env(env, &ctx.std_path);
   match(
     &head_value,
     .Some(Rc(.TypeVal(Rc(.TraitT({ name : trait_name, id : trait_id }))))) => cond(
@@ -1095,7 +1101,7 @@ _derive_builtin :: (
     .Ok(m) => m,
     .Err(why) => return(.Err(dyn(Box.new(format_error_message(&tok, `derive on "${type_to_string(target_type)}": ${why}`)))))
   );
-  try(_derive_bind_std_names(which, env, ctx, &tok));
+  try(_derive_bind_std_names(which, env, &ctx.std_path, &tok));
   mut(holes) := ArrayList(String).new();
   mut(fills) := ArrayList(AstExpr).new();
   holes.push(String.from("__yo_derive_target"));
@@ -1233,7 +1239,7 @@ process_trait_arg :: (
       },
       // A trait of the user's own spelled like one of the seven is not
       // std's (D8), and std's rule for that spelling must not run on it.
-      .None => if(_derive_is_builtin_spelling(&key) && !get_variables_from_env(env, &key).is_empty() && _derive_prelude_env(env, ctx).is_some(), {
+      .None => if(_derive_is_builtin_spelling(&key) && !get_variables_from_env(env, &key).is_empty() && _derive_prelude_env(env, &ctx.std_path).is_some(), {
         return(
           .Err(
             dyn(
