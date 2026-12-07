@@ -144,3 +144,25 @@ test("consume under a unit expected type accepts a non-unit argument", {
   clear_tail(addr_of(n));
   assert(n == i32(0), "the tail's call ran");
 });
+
+// The same for an enum constructor's unit payload: a call that is the whole argument of
+// `.Ok(...)` or `Some(...)` was not generated at all
+// (issues/fixed/2026-12-07-a-unit-typed-enum-constructor-argument-is-not-generated.md).
+touch :: (fn(p : *i32) -> unit)({
+  unsafe(consume(p.* = (p.* + i32(1))));
+});
+unit_ok :: (fn(p : *i32) -> Result(unit, i32))(.Ok(touch(p)));
+unit_some :: (fn(p : *i32) -> Option(unit))(Option(unit).Some(touch(p)));
+
+test("A call that is the unit payload of `.Ok(...)` still runs", {
+  mut(n) := i32(0);
+  r := unit_ok(addr_of(n));
+  assert(r.is_ok(), "the result");
+  assert(n == i32(1), "the `.Ok(...)` argument ran");
+});
+
+test("A call that is the unit payload of `Some(...)` still runs", {
+  mut(n) := i32(0);
+  match(unit_some(addr_of(n)), .Some(u) => (), .None => ());
+  assert(n == i32(1), "the `Some(...)` argument ran");
+});
