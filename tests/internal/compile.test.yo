@@ -144,7 +144,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx-out.exe`);
   _sv := env.set_var(String.from("YO_FAKE_CC_MODE"), String.from("1"));
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   log := String.from_bytes(match(read_file_sync(log_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
   assert(
     log == String.from("asan\nplain\n"),
@@ -210,7 +210,7 @@ test("a value enum's drop and dup are one function each, not a switch per site",
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   lines := c_text.split("\n");
   (mut(hold_cases) : usize) = usize(0);
@@ -268,7 +268,7 @@ test("a specialization reached through a call gets the hashed C name, not its ra
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   // The longest run of identifier characters that starts a `yo_id_` name.
   n := c_text.len();
@@ -309,14 +309,12 @@ test("a specialization reached through a call gets the hashed C name, not its ra
 /// The message `_check_code_spill` throws, "" when the spill checks out (a
 /// handler is capture-free, so the text travels as the fn's value).
 _spill_check_error :: (fn(path : &String, expected : usize, io : Io) -> String)({
-  exn := Exception(throw : (err -> unwind(err.*.to_string())));
-  _check_code_spill(path, expected, io, exn);
+  match(_check_code_spill(path, expected, io), .Ok(v) => v, .Err(err) => return(err.*.to_string()));
   String.new()
 });
 /// The message `_copy_code_spill_into` throws, "" when it copied `expected` bytes.
 _spill_copy_error :: (fn(path : &String, expected : usize, dst : &File, io : Io) -> String)({
-  exn := Exception(throw : (err -> unwind(err.*.to_string())));
-  _copy_code_spill_into(path, expected, dst, io, exn);
+  match(_copy_code_spill_into(path, expected, dst, io), .Ok(v) => v, .Err(err) => return(err.*.to_string()));
   String.new()
 });
 test("a code spill that is gone or holds other bytes fails the compile", {
@@ -379,7 +377,7 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   compile_argv.push(String.from("--skip-c-compiler"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
-  run_compile(&compile_argv, io, exn);
+  match(run_compile(&compile_argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   assert(!c_text.contains("a spill this compile never wrote"), "no planted spill is spliced into the C");
   assert(file_exists_sync(own.clone()) && (String.from_bytes(match(read_file_sync(own.clone()), .Ok(v) => v, .Err(err) => exn.throw(err))) == planted), "the file at this live process's spill path is left alone");

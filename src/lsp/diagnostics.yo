@@ -443,19 +443,18 @@ _ensure_prelude :: (fn(std_path : &String, io : Io) -> unit)({
   if(mm_has_prelude_env(), {
     return(());
   });
-  pre_exn := Exception(
-    throw : (
-      err -> {
-        _stash_parse_error(err.*.to_string());
-        unwind(())
-      }
-    )
-  );
+
   // The return value is deliberately ignored HERE and only here: a language
   // server must degrade, not die, when the prelude is broken — the stashed
   // parse error is surfaced as a diagnostic instead. Every other caller exits
   // (issues/fixed/failed-prelude-load-prints-twice-and-continues.md).
-  mm_preload_prelude(std_path.clone(), false, io, pre_exn);
+  match(
+    mm_preload_prelude(std_path.clone(), false, io),
+    .Ok(_) => (),
+    .Err(err) => {
+      _stash_parse_error(err.*.to_string());
+    }
+  );
 });
 
 /// The retained result of one document analysis: the parsed program and
@@ -514,17 +513,15 @@ _failed_eval :: (fn() -> EvalOutcome)(
 _analyze_eval :: (
   fn(entry_abs : &String, exprs : &ArrayList(AstExpr), std_path : &String, io : Io) -> EvalOutcome
 )({
-  local_exn := Exception(
-    throw : (
-      err -> {
-        _stash_parse_error(err.*.to_string());
-        stash_error_diagnostics(&err);
-        unwind(_failed_eval())
-      }
-    )
-  );
-  outcome := mm_eval_entry_exprs(entry_abs.clone(), std_path.clone(), exprs, local_exn);
-  EvalOutcome(ok : outcome.ok, info_table : outcome.ctx.expr_info_table.clone())
+  match(
+    mm_eval_entry_exprs(entry_abs.clone(), std_path.clone(), exprs),
+    .Ok(outcome) => EvalOutcome(ok : outcome.ok, info_table : outcome.ctx.expr_info_table.clone()),
+    .Err(err) => {
+      _stash_parse_error(err.*.to_string());
+      stash_error_diagnostics(&err);
+      _failed_eval()
+    }
+  )
 });
 
 /// Map STRUCTURED diagnostics (the P3 typed channel) to LSP diagnostics —
