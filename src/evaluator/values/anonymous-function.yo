@@ -76,7 +76,8 @@ pragma(Pragma.AllowUnsafe);
   copy_func_return_type_expr,
   copy_func_variadic_param,
   copy_func_where_constraints,
-  copy_func_contract_exprs
+  copy_func_contract_exprs,
+  register_func_contracts_bundle
 } :: import("../types/function.yo");
 { analyze_await_points_in_table, register_closure_await_analysis } :: import("../async/await-analysis.yo");
 { AwaitAnalysisResult } :: import("../async/await-analysis-types.yo");
@@ -150,7 +151,16 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generic_bounds_census_on, gbc_push_frame, gbc_pop_frame_if_on } :: import("../utils.yo");
 { evaluate_begin_expression, audit_judge_arm_copies } :: import("../exprs/begin.yo");
-{ create_function_body_evaluation_context, hard_swallow_diagnostic, hard_swallow_diagnostic_in_generic_trial, forcing_depths, truncate_forcing_depths, publish_pending_member_phase_a, closure_literal_is_borrowed } :: import("../context.yo");
+{ create_function_body_evaluation_context, hard_swallow_diagnostic, hard_swallow_diagnostic_in_generic_trial, forcing_depths, truncate_forcing_depths, publish_pending_member_phase_a, closure_literal_is_borrowed, in_ghost_context } :: import("../context.yo");
+{
+  inherited_contract_of,
+  inherited_contract_clauses,
+  InheritedClauses,
+  wrap_function_body_with_contracts,
+  reject_ensures_on_unwinding_installer,
+  requires_is_runtime_checkable,
+  ensures_is_runtime_checkable
+} :: import("../builtins/contracts.yo");
 { evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
 { get_all_some_types, type_is_control_bound, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, future_view_error, set_expr_as_consumed } :: import("../utils.yo");
@@ -2249,7 +2259,48 @@ evaluate_anonymous_function_implementation :: (
   // operation `-> &T`; decision 43 step 2, N1c) is a projection (decision
   // 24): its body yields a place written with the result's sigil, rewritten
   // to the marked `addr_of(place)` as a named projection's is.
-  proj_body := if(fn_result_is_ref(&function_type), _closure_projection_body(&body_expr, fn_result_is_mut_ref(&function_type), exn), body_expr.clone());
+  proj_body_raw := if(fn_result_is_ref(&function_type), _closure_projection_body(&body_expr, fn_result_is_mut_ref(&function_type), exn), body_expr.clone());
+  // A literal implementing a trait member (an `impl` member, a trait's `?=`
+  // default) owes the member's contract: its body asserts the clauses as a
+  // `fn(...)` literal's does. No verify task proves a closure's body, so its
+  // `ensures` asserts stay in every mode.
+  (inherited_clauses : Option(InheritedClauses)) = match(
+    inherited_contract_of(&ctx.inherited_contract, expr),
+    .Some(ic) => Option(InheritedClauses).Some(inherited_contract_clauses(&ic, &actual_param_labels, &Option(String).None)),
+    .None => Option(InheritedClauses).None
+  );
+  proj_body := match(
+    &inherited_clauses,
+    .Some(inh) => {
+      ih_req_ok := ArrayList(bool).new();
+      (ihr : usize) = usize(0);
+      while(ihr < inh.requires.len(), {
+        ih_req_ok.push(requires_is_runtime_checkable(&inh.requires(ihr), &ctx.expr_info_table));
+        ihr = (ihr + usize(1));
+      });
+      ih_ens_ok := ArrayList(bool).new();
+      (ihe : usize) = usize(0);
+      while(ihe < inh.ensures.len(), {
+        ih_ens_ok.push(ensures_is_runtime_checkable(&inh.ensures(ihe), &ctx.expr_info_table));
+        ihe = (ihe + usize(1));
+      });
+      reject_ensures_on_unwinding_installer(&proj_body_raw, &inh.ensures, exn);
+      wrap_function_body_with_contracts(
+        &proj_body_raw,
+        &inh.requires,
+        &inh.ensures,
+        &inh.return_label,
+        &Option(AstExpr).None,
+        false,
+        match(&function_type, Rc(.Func({ result : ih_res })) => is_unit_type(&t_slot_pointee(&ih_res.*)), _ => false),
+        in_ghost_context(ctx),
+        &ih_req_ok,
+        &ih_ens_ok,
+        false
+      )
+    },
+    .None => proj_body_raw
+  );
   body_for_def_eval := proj_body.clone();
   func_val := Rc.new(
     EvalValueNode.FuncVal(
@@ -2317,6 +2368,13 @@ evaluate_anonymous_function_implementation :: (
       copy_func_where_constraints(_oid.clone(), func_id.clone());
       copy_func_contract_exprs(_oid.clone(), func_id.clone());
     },
+    .None => ()
+  );
+  // The inherited contract in this literal's spelling replaces the copy of
+  // the trait's own clauses.
+  match(
+    &inherited_clauses,
+    .Some(inh) => register_func_contracts_bundle(func_id.clone(), &inh.requires, &inh.ensures, &inh.return_label),
     .None => ()
   );
   register_func_type(func_id.clone(), &corrected_func_type);

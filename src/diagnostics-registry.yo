@@ -71,6 +71,7 @@ json :: import("std/encoding/json");
   E_TWO_FUTURES_ONE_SLOT,
   E_IMPL_FUTURE_FIELD,
   E_ERASED_FUTURE_RESULT,
+  E_TRAIT_MEMBER_WITHOUT_CONTRACT,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -1562,6 +1563,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "run :: (fn(mk : (fn(io : Io) -> BoxFuture(i32)), io : Io) -> i32)(io.await(mk(io)));\n",
       "Every function behind the pointer returns one type, `BoxFuture(i32)`, whatever future it boxed.",
       "指针背后的每个函数都返回同一个类型 `BoxFuture(i32)`，无论它装箱的是哪个 future。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRAIT_MEMBER_WITHOUT_CONTRACT,
+      "a contracted trait member is implemented by a function that declares no contract",
+      "带契约的 trait 成员由未声明契约的函数实现",
+      "A trait member declares a `requires` or an `ensures`, and the `impl` binds it to a function that declares neither.",
+      "trait 成员声明了 `requires` 或 `ensures`，而 `impl` 把它绑定到一个二者都未声明的函数上。",
+      "A function literal written in the `impl` entry inherits the trait member's contract when it declares none of its own: its entry and every `return` assert the clauses, and its own verify task proves its body against them. A named function does not. It is defined on its own and shares one body with its direct callers, so bound to a contracted member it would leave the member's contract with nothing that checks it. Write the member as a literal in the `impl`, or declare the contract on the named function; the variance obligations then check that contract against the trait's. A named function that declares the contract is accepted. This holds in every mode: the contract of a `runtime`-mode module is an assert, and it is the assert that would be missing.",
+      "`impl` 条目中写成的函数字面量在没有声明自己的契约时继承 trait 成员的契约：入口处与每个 `return` 处断言这些子句，它自己的验证任务用函数体证明它们。具名函数则不然：它单独定义，与直接调用它的调用方共用同一个函数体，把它绑定到带契约的成员上，会让该成员的契约没有任何东西检查。请把该成员在 `impl` 中写成字面量，或者在具名函数上声明契约；可变性义务随后会对照 trait 的契约检查它。声明了契约的具名函数是被接受的。该规则在任何模式下都成立：`runtime` 模式模块的契约是一条断言，缺的正是这条断言。",
+      "Clock :: trait(\n  now : (fn(self : Self, floor : i64, ensures(t >= floor)) -> (t : i64))\n);\nnow_impl :: (fn(self : i32, floor : i64) -> i64)(floor);\nimpl(i32, Clock(now : now_impl));\n",
+      "Clock :: trait(\n  now : (fn(self : Self, floor : i64, ensures(t >= floor)) -> (t : i64))\n);\nnow_impl :: (fn(self : i32, floor : i64, ensures(t >= floor)) -> (t : i64))(floor);\nimpl(i32, Clock(now : now_impl));\n",
+      "The trait's `ensures` is owed by whatever implements `now`. A literal inherits it; `now_impl` must declare it, so the assert on its `return` exists for a call through the trait and for a direct call alike.",
+      "trait 的 `ensures` 由实现 `now` 的东西承担。字面量会继承它；`now_impl` 则必须自己声明，这样无论经由 trait 调用还是直接调用，其 `return` 处的断言都存在。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────
