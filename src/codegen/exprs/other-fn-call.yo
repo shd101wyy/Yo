@@ -1624,7 +1624,8 @@ _cell_alloc_scope :: (fn(alloc_arg : &AstExpr, call : &AstExpr, indent : &String
 /// generate_comptime_value can't fill — `/* skip generating value */`).
 /// Follows the comptime enum emission shape in comptime-value.yo, but generates each
 /// field VALUE from the recorded runtime arg exprs. The runtime args are aligned
-/// by index with the variant's declared fields (unit fields are skipped).
+/// by index with the variant's declared fields (a unit field has no C field, so
+/// its argument is not passed — but it is still GENERATED, as a statement).
 _generate_runtime_enum_construct :: (
   fn(enum_ty : &TypeValue, variant_raw : &String, rt_args : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String
 )({
@@ -1661,6 +1662,29 @@ _generate_runtime_enum_construct :: (
             (mut(i) : usize) = usize(0);
             while(i < n, {
               fty := match(vftys.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+              // A `unit` field is zero-sized: the C union has no member for
+              // it, so its argument is not passed. The argument expression is
+              // still GENERATED — a call that returns unit has side effects,
+              // and a `try` in it returns the error — and any code it hands
+              // back is emitted as a statement (the struct constructor's rule).
+              // It is not sequenced into a local: a unit value is never copied
+              // (`operand_hold_type`)
+              // (issues/fixed/2026-12-07-a-unit-typed-enum-constructor-argument-is-not-generated.md).
+              if(is_unit_type(&fty), {
+                match(
+                  rt_args.get_cloned(i),
+                  .Some(ua) => {
+                    ucode := _call_generate_expr(&ua, indent.clone(), context);
+                    if(ucode.len() > usize(0), {
+                      mut(ustmt) := indent.clone();
+                      ustmt.push_str(ucode.as_str());
+                      ustmt.push_str(";");
+                      context.base.emitter.emit_string_line(&ustmt);
+                    });
+                  },
+                  .None => ()
+                );
+              });
               if(!is_unit_type(&fty), {
                 // A reference payload (decision 43 step 3) takes a lend: the
                 // argument is the place, the C field its address, which a
