@@ -157,7 +157,6 @@ pragma(Pragma.AllowUnsafe);
   inherited_contract_clauses,
   InheritedClauses,
   wrap_function_body_with_contracts,
-  reject_ensures_on_unwinding_installer,
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable
 } :: import("../builtins/contracts.yo");
@@ -907,17 +906,6 @@ outcome after the guarded call instead (e.g. a result the handler unwinds past).
                             )
                           );
                         });
-                        if(!v.*.is_compile_time_only() && type_is_control_bound(&variable_value_type(&v)), {
-                          try(
-                            _raise_capture_rejection(
-                              ctx,
-                              &ci.token,
-                              `Closures cannot capture a value of control-bound type. The captured value \`${k}\` has type \`${type_to_string(&variable_value_type(&v))}\` which transitively contains a \`ctl(...) -> ret\` function. Closures can escape their enclosing frame, taking the captured control function with them — which would unwind to a dead install frame.
-
-Pass \`${k}\` as a regular function parameter instead of capturing it in a closure.`
-                            )
-                          );
-                        });
                       }),
                       .None => ()
                     );
@@ -1571,7 +1559,7 @@ evaluate_anonymous_function_implementation :: (
   // checking one against the other emitted C that calls a struct
   // (issues/fixed/bare-fn-type-param-accepts-a-closure-then-emits-invalid-c.md).
   // The closure-carrying slot types are `Impl(Fn(...))` and `Dyn(Fn(...))`.
-  if(is_creating_closure && match(&expected_ty, Rc(.Func({ meta : bf_m })) => !(bf_m.*.*.is_control), _ => false), {
+  if(is_creating_closure && match(&expected_ty, Rc(.Func(_)) => true, _ => false), {
     return(
       .Err(
         dyn(
@@ -2298,7 +2286,6 @@ evaluate_anonymous_function_implementation :: (
         ih_ens_ok.push(ensures_is_runtime_checkable(&inh.ensures(ihe), &ctx.expr_info_table));
         ihe = (ihe + usize(1));
       });
-      try(reject_ensures_on_unwinding_installer(&proj_body_raw, &inh.ensures));
       wrap_function_body_with_contracts(
         &proj_body_raw,
         &inh.requires,
@@ -2563,64 +2550,6 @@ evaluate_anonymous_function_implementation :: (
   if(mark_closure_for_codegen, {
     should_defer_body = false;
   });
-  // CTL handlers (`throw : (ctl(generic(ResumeType), ...) -> ResumeType)`)
-  // must also FORCE body evaluation: nothing else ever evaluates the body
-  // (the def-eval is deferred by the SomeT param; the ctl inline eval only
-  // runs when the handler VALUE reaches a call, which a def-eval'd callee
-  // taking the record as a PARAM never does), so codegen had no ExprInfos
-  // and emitted `// Failed to transpile return(resume_val);` — the handler
-  // then returned garbage at runtime (algebraic_effects generic
-  // struct-record family, issues/fixed/yo-self-algebraic-effects-two-roots.md).
-  // Params bind at their (erased) declared types — exactly the void*
-  // convention the emitted C uses; the def-eval-wall swallow keeps a
-  // failing body harmless.
-  ctl_force := match(
-    &function_type,
-    Rc(.Func({ meta : __fmc9 })) => __fmc9.*.*.is_control,
-    _ => false
-  );
-  // §4 escape boundary 1 (rule 8): a fn's RESULT type must not be
-  // control-bound. `unwind` exits the frame the handler record is installed
-  // in at the THROW site; a handler that leaves its defining fn as (part of)
-  // the return value outlives that frame, and invoking it later would unwind
-  // to a dead frame. Passing handler records DOWNWARD (parameters — every
-  // `{ io, exn }` bundle) stays legal; only the upward direction dangles.
-  // Checked on the DECLARED result type, OUTSIDE the def-eval trial swallow:
-  // the trial's own failure on these shapes (its `unwind` types against the
-  // defining fn's return) was swallowed, which shipped handlers whose emitted
-  // bodies were silently missing their `unwind`
-  // (issues/fixed/ctl-handler-escaping-its-defining-fn-is-untypeable.md).
-  // A ctl handler itself is exempt: its result is the resume type, delivered
-  // DOWN into the still-live throw frame. SomeT results are conservatively
-  // not control-bound, so generic/async (`Impl(Future(...))`) results pass.
-  if(!ctl_force, {
-    decl_result_ty := match(&function_type, Rc(.Func({ result : __rr })) => t_slot_pointee(&__rr.*), _ => t_unit());
-    if(!in_derive_impl() && type_is_control_bound(&decl_result_ty), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &tok,
-                `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
-
-Result type: ${type_to_string(&decl_result_ty)}`
-              )
-            )
-          )
-        )
-      );
-    });
-  });
-  // NOT inside a comptime_expect_error clone eval (propagate mode): the
-  // force exists to stamp body ExprInfos for EMISSION, which rejected
-  // cee code never reaches — and forcing there made the capture-check
-  // throw propagate past the cee catch and abandon the enclosing begin
-  // (the cee_regular_fn_capture_reject corpus DIFF: trailing println
-  // dropped).
-  if(ctl_force && !propagate_def_time_errors(), {
-    should_defer_body = false;
-  });
   // The def-time evaluated body, kept for rule D1's reachability walk below.
   (anon_d1_body : Option(AstExpr)) = Option(AstExpr).None;
   if(!should_defer_body, {
@@ -2794,31 +2723,9 @@ Result type: ${type_to_string(&decl_result_ty)}`
         )
       );
     });
-    // §4 typing rule 1: `unwind` is only
-    // valid in a `ctl(...) -> ret` body. A `fn(...) -> ret` body containing
-    // `unwind` is a type error. Closures are exempt.
-    fn_type_is_control := match(
-      &function_type,
-      Rc(.Func({ meta : __fm5 })) => __fm5.*.*.is_control,
-      _ => false
-    );
     match(
       anon_body_out.get_cloned(usize(0)),
       .Some(anon_eb) => {
-        if(evaluated_body_contains_unwind(&anon_eb) && (!fn_type_is_control && !is_creating_closure), {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &tok,
-                    String.from("`unwind` is only valid inside a control-function body. This function is declared with `fn(...) -> ret`; change the declared type to `ctl(...) -> ret` if the body needs to unwind.")
-                  )
-                )
-              )
-            )
-          );
-        });
         // The closure's result type against its body (E0604), the check the
         // named-fn path makes in calls/function-type.yo. A closure checked
         // against an expected `Fn(...) -> R` ADOPTS that signature as its
@@ -2891,75 +2798,6 @@ Result type: ${type_to_string(&decl_result_ty)}`
           },
           .None => ()
         );
-        // A `ctl` handler bound to a `ctl(generic(ResumeType), …) ->
-        // ResumeType` (`Exception.throw`) inherits that type variable as its
-        // result: each throw site picks it, and one erased handler body
-        // serves them all, so no value it holds has that type (VERDICTS-89).
-        // The operation does not resume: a `return(...)`, `return(())`
-        // included, is E0627, and so is a tail of a concrete type (the
-        // lowering erases the result; the throw site read the zero-initialized
-        // temp). The body unwinds or diverges; a tail of `()` still falls
-        // through until VERDICTS-89 PR B makes it an error
-        // (issues/fixed/a-plain-exception-handler-that-returns-a-value-resumes-with-zero.md).
-        rv_ret := match(&function_type, Rc(.Func({ result : rv_r })) => t_slot_pointee(&rv_r.*), _ => t_unit());
-        rv_generic := match(
-          &rv_ret,
-          Rc(.SomeT({ name : rv_name })) => {
-            (rv_found : bool) = false;
-            (rv_i : usize) = usize(0);
-            while(rv_i < forall_labels.len(), {
-              if(match(forall_labels.get_cloned(rv_i), .Some(l) => (l == rv_name.*), .None => false), {
-                rv_found = true;
-              });
-              rv_i = (rv_i + usize(1));
-            });
-            rv_found
-          },
-          _ => false
-        );
-        if(ctl_force && !is_creating_closure && rv_generic, {
-          rv_values := ArrayList(AstExpr).new();
-          _collect_resume_args(&anon_eb, &mut rv_values);
-          // Every `return(...)` resumes, `return(())` included (VERDICTS-89
-          // R2): the operation does not resume.
-          rv_returns := rv_values.len();
-          // The tail resumes too, unless it unwinds; a tail of `()` falls
-          // through.
-          rv_tail := match(
-            Rc.clone(anon_eb),
-            Rc(.FnCall(_, _, Rc(rv_targs), _, _)) => if(ast_expr_is_fn_call_of(&anon_eb, BK_BEGIN, .None), match(rv_targs.last_cloned(), .Some(t) => t, .None => Rc.clone(anon_eb)), Rc.clone(anon_eb)),
-            Rc(.Atom(_, _)) => Rc.clone(anon_eb)
-          );
-          if(!evaluated_body_contains_unwind(&rv_tail) && !ast_expr_is_fn_call_of(&rv_tail, BK_RETURN, .None), {
-            rv_values.push(rv_tail);
-          });
-          (rv_k : usize) = usize(0);
-          while(rv_k < rv_values.len(), {
-            rv_e := match(rv_values.get_cloned(rv_k), .Some(x) => x, .None => make_err_expr());
-            rv_vty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rv_e)), .Some(rv_info) => Option(TypeValue).Some(rv_info.ty()), .None => Option(TypeValue).None);
-            rv_concrete := match(&rv_vty, .Some(t) => _is_concrete_resume_type(t), .None => false);
-            if((rv_k < rv_returns) || rv_concrete, {
-              rv_with := match(&rv_vty, .Some(t) => if(rv_concrete, ` with a value of type \`${type_to_string(t)}\``, String.new()), .None => String.new());
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      with_code(
-                        format_error_message_with_help(
-                          ast_expr_token(&rv_e),
-                          `This handler resumes the throw${rv_with}, but its resume type \`${type_to_string(&rv_ret)}\` is chosen by each throw site, so the operation does not resume.`,
-                          Option(String).Some(String.from("end the handler with `unwind(value)`, or with `panic(msg)` when a throw is a bug. To resume with a value, fix the resume type when the handler is built (for `Exception`: install a `ResumableException(T)`)."))
-                        ),
-                        E_CTL_GENERIC_RESUME
-                      )
-                    )
-                  )
-                )
-              );
-            });
-            rv_k = (rv_k + usize(1));
-          });
-        });
         // When the declared return type CONTAINS SomeTypes but is not itself
         // one (`Option(B)`) and the body evaluated to a fully concrete type,
         // synthesize the declared return against the body type so every
@@ -2989,17 +2827,11 @@ Result type: ${type_to_string(&decl_result_ty)}`
             // leaves the blanket impl's `B` forall abstract
             // (iterator_combinators arm 0 / repro9). io.async closures are
             // excluded: their declared `T` result must stay unresolved for
-            // the sync-future registration (the wrapper-adoption hazard).
-            // `->` EFFECT HANDLERS (ctl types) are excluded too: their declared
-            // result is the per-call-site `ResumeType` SomeT, which other
-            // machinery freshens — eagerly binding it here broke the
-            // effect-handler corpus (dyn_error_throw_ioerror /
-            // effect_handler_unwind_emit: handler `err` params emitted as
-            // undeclared identifiers). A plain `fn` `->` literal is NOT a
-            // handler and binds like a `=>` closure: excluding every `->`
+            // the sync-future registration (the wrapper-adoption hazard). A
+            // `->` literal binds like a `=>` closure: excluding every `->`
             // literal left `o.map((x) -> ...)`'s `R` unresolved
             // (issues/fixed/arrow-fn-literal-result-type-not-inferred.md, C55).
-            nrs_ret_bare := (is_some_type(&nrs_ret_ty) && (is_creating_closure || !ctl_force) && !ctx.is_inside_io_async_call);
+            nrs_ret_bare := (is_some_type(&nrs_ret_ty) && !ctx.is_inside_io_async_call);
             // "Concrete" the way codegen means it: a type variable carrying a
             // closure's `Fn` or an `io.async` body's `Future` lowers to its
             // capture struct / state machine, so a closure RETURNING one binds
@@ -3333,7 +3165,6 @@ Result type: ${type_to_string(&decl_result_ty)}`
           .Some(dgc_body) => match(
             expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&dgc_body)),
             .Some(dgc_info) => {
-              dgc_skip_cf := (has_control_flow(dgc_info.control_flow(), .Unwind) && !has_control_flow(dgc_info.control_flow(), .Return));
               dgc_is_ref := fn_result_is_ref(&function_type);
 
               dgc_expected := cond(
@@ -3366,7 +3197,7 @@ Result type: ${type_to_string(&decl_result_ty)}`
               // `(value -> return(i32(0)))` against `fn(generic(T), value : T)
               // -> T` used to slip through.
               dgc_expected_is_some := is_some_type(&dgc_expected);
-              if(!dgc_skip_cf && !dgc_own_forall_skip && !dgc_trial_abstract && !dgc_trial_degenerate && (dgc_expected_is_some || !are_types_compatible_invariant(&dgc_trial_ty, &dgc_expected)), {
+              if(!dgc_own_forall_skip && !dgc_trial_abstract && !dgc_trial_degenerate && (dgc_expected_is_some || !are_types_compatible_invariant(&dgc_trial_ty, &dgc_expected)), {
                 dgc_exp_str := type_to_string(&dgc_expected);
                 dgc_got_str := type_to_string(&dgc_trial_ty);
                 // A deliberate user-facing rejection: outside a dry-run, flag

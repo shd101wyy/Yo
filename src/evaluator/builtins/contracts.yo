@@ -40,7 +40,6 @@
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
-  BK_CTL,
   BK_UNSAFE_FN,
   BK_FN_TRAIT,
   BK_FN_ONCE_TRAIT,
@@ -56,7 +55,6 @@
   BK_COLON,
   BK_MATCH,
   BK_QUOTE,
-  BF_UNWIND,
   ast_expr_is_atom_of,
   is_function_boundary_arrow,
   BF_ADDRESS_OF,
@@ -92,7 +90,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_ENSURES_ON_UNWINDING_INSTALLER, E_TRAIT_MEMBER_WITHOUT_CONTRACT } :: import("../../diagnostics.yo");
+{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -3714,7 +3712,7 @@ _is_function_literal :: (fn(e : &AstExpr) -> bool)(
           lit_fa.get_cloned(usize(0)),
           .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
             hv := lit_ht.*.value.*.clone();
-            (hv == BK_FN) || (hv == BK_CTL) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
+            (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
           },
           _ => false
         ),
@@ -4009,114 +4007,14 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
     )
   )
 );
-/// The first `unwind(...)` in `e` that may leave the function whose body is
-/// at function-literal depth 0, with `depth` the literal depth of `e`.
-/// `unwind` exits the function enclosing the innermost closure or function
-/// literal around it (`UNWIND_WITHOUT_ENCLOSING_FN`): one literal deep it
-/// leaves this function, which is what a handler installed here does. Depth 0
-/// counts too, an over-approximation: the walk is lexical and every miss is a
-/// skipped `ensures`. A `cond`/`match` arm is not a literal, and a
-/// `quote(...)` is data. Each call it passes at depth 0 or 1 is recorded
-/// (`_record_contracted_site`) for a `try` expanded there.
-_unwind_leaving_body :: (fn(e : &AstExpr, depth : usize, by_id : bool) -> Option(AstExpr))(
-  match(
-    e,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
-    Rc(.FnCall(_, uw_f, Rc(uw_args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BF_UNWIND, Option(usize).None), {
-        return(Option(AstExpr).Some(Rc.clone(e.*)));
-      });
-      if(ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None), {
-        return(Option(AstExpr).None);
-      });
-      // A literal: its body is one level deeper. Past depth 1 an `unwind`
-      // leaves an inner literal, never this function.
-      is_literal := _is_function_literal(e);
-      inner := if(is_literal, depth + usize(1), depth);
-      if(inner > usize(1), {
-        return(Option(AstExpr).None);
-      });
-      if(!is_literal, {
-        _record_contracted_site(e, by_id, depth, Option(_ReturnEnsures).None);
-        // The callee of `(fn(...) -> T)(body)` is the literal's signature.
-        match(
-          recur(&uw_f.*, depth, by_id),
-          .Some(found) => return(Option(AstExpr).Some(found)),
-          .None => ()
-        );
-      });
-      in_branch := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
-      (k : usize) = usize(0);
-      while(k < uw_args.len(), {
-        a := Rc.clone(uw_args(k));
-        found_in := if(in_branch && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
-          arm_items := match(&a, Rc(.FnCall(_, _, Rc(aa), _, _)) => aa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-          (arm_found : Option(AstExpr)) = Option(AstExpr).None;
-          (j : usize) = usize(0);
-          while((j < arm_items.len()) && arm_found.is_none(), {
-            arm_item := Rc.clone(arm_items(j));
-            arm_found = recur(&arm_item, depth, by_id);
-            j = (j + usize(1));
-          });
-          arm_found
-        }, recur(&a, inner, by_id));
-        if(found_in.is_some(), {
-          return(found_in);
-        });
-        k = (k + usize(1));
-      });
-      Option(AstExpr).None
-    }
-  )
-);
-_throw_ensures_on_unwinding_installer :: (fn(at : &Token) -> Result(unit, AnyError))({
-  return(
-    .Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              at,
-              `This function has an \`ensures(...)\` and installs a handler that unwinds out of it: \`unwind(...)\` makes its argument the function's result without checking the postcondition. Move the handler and the calls that use it into a helper function without an \`ensures\`, and call the helper from this one: the \`ensures\` is then checked on the value the helper returns.`
-            ),
-            E_ENSURES_ON_UNWINDING_INSTALLER
-          )
-        )
-      )
-    )
-  );
-});
-/// ERRORS_AS_VALUES E-0b: a function with an `ensures(...)` may not install
-/// a handler that unwinds out of it (E0932). `unwind(v)` makes `v` the
-/// function's result without the postcondition's check, at run time and in
-/// the verifier alike, so the contract would be a claim nothing upholds.
-/// Any `ensures`, in every mode.
-reject_ensures_on_unwinding_installer :: (fn(body : &AstExpr, ensures_exprs : &ArrayList(AstExpr)) -> Result(unit, AnyError))({
-  if(ensures_exprs.len() == usize(0), {
-    return(.Ok(()));
-  });
-  match(
-    _unwind_leaving_body(body, usize(0), false),
-    .Some(uw) => {
-      try(_throw_ensures_on_unwinding_installer(ast_expr_token(&uw)));
-    },
-    .None => ()
-  );
-  .Ok(())
-});
 /// An expansion put at a call in the body of a function with an `ensures` is
-/// held to the body's rules (E-0b): an `unwind` the expansion puts one
-/// literal deep is E0932 at the call, and each `return(...)` of the expansion
-/// that leaves the function checks the `ensures`. `expansion` is returned
-/// rewritten.
+/// held to the body's rules: each `return(...)` of the expansion that leaves
+/// the function checks the `ensures`. `expansion` is returned rewritten.
 check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr) -> Result(AstExpr, AnyError))(
   match(
     _contracted_site_of(call),
     .None => .Ok(expansion),
     .Some(site) => {
-      if(_unwind_leaving_body(&expansion, site.depth, true).is_some(), {
-        try(_throw_ensures_on_unwinding_installer(ast_expr_token(call)));
-      });
       match(
         &site.returns,
         .Some(spec) => if(site.depth == usize(0), match(_check_returns_in(&expansion, spec.clone(), true), .Some(checked) => .Ok(checked), .None => .Ok(expansion)), .Ok(expansion)),
@@ -4708,7 +4606,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
 export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses);
-export(wrap_function_body_with_contracts, reject_ensures_on_unwinding_installer, check_contracted_macro_expansion, inherit_contracted_site, _is_contract_assert_call);
+export(wrap_function_body_with_contracts, check_contracted_macro_expansion, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
   set_verify_mode_override,
