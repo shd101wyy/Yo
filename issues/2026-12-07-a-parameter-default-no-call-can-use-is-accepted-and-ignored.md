@@ -79,6 +79,7 @@ these positions.
 
 ## Next step
 
-A coded error at the `?=` in each of the three positions (the direction the question doc's
-probes propose; the decision is the maintainer's), with registry text in both languages, `yo explain`, and a cli-case; a census shows no
+A coded error at the `?=` in each of the three positions (rule 5 of the question doc's
+`## Ruling`, step D-1, v0.2.86; the trait requirement case is an error by the maintainer's answer
+to Q2), with registry text in both languages, `yo explain`, and a cli-case; a census shows no
 `?=` in `std/`, `src/` or `tests/` sits in one of them.

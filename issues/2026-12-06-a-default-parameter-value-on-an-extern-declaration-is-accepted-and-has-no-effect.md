@@ -53,7 +53,7 @@ and nothing at the declaration rejects a `?=` it will not honor.
 
 ## Next step
 
-Either honor the default at an `extern` call, or make `?=` on an `extern`
-parameter a coded error at the declaration. Which one is the open decision of
-the question doc above. A fix needs a test that fails before it and passes
+Decided by the maintainer 2026-12-07 (the question doc's `## Ruling`): the
+default is honored at an `extern` call, `"C"` and `"Yo"` alike, by step D-1 in
+v0.2.86, after the verifier fix D-0. No interim error is added in v0.2.85. A fix needs a test that fails before it and passes
 after; none is added with this filing, because nothing is fixed yet.

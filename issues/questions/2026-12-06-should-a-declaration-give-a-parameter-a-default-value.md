@@ -6,6 +6,13 @@ AFA-6 row). For v0.2.85 the coordinator decided that `alloc` stays the lowered
 builtin's named argument, documented as it is; whether the declaration may
 spell it is the maintainer's decision.
 
+**Status:** DECIDED by the maintainer 2026-12-07: option 2, with dates (see
+`## Ruling`). The verifier fix (D-0) and the compiler side (D-1) land in
+v0.2.86; the prelude's `alloc` on `__yo_io_spawn` and `__yo_box_future_new`
+(D-2) in v0.2.87, once `SEED_VERSION` is v0.2.86. The doc stays here until D-2
+lands. Q3 (label-only defaulted arguments) stays open:
+`issues/questions/2026-12-07-should-an-argument-for-a-defaulted-parameter-be-passed-by-label-only.md`.
+
 ## The question
 
 A parameter default, `(p : T) ?= v`, exists for a function defined in Yo
@@ -115,3 +122,67 @@ as the direction, in its own plan and release; not option 3.
 - **Now.** A `?=` on an `extern` parameter should be a coded error, not
   silence. Under option 1 it promises what the call check ignores; under
   option 2 the error goes away with the feature.
+
+## Ruling
+
+Decided by the maintainer 2026-12-07, adopting a Fable ruling as recommended.
+**Option 2: an `extern` declaration's `?=` is honored exactly as a function
+definition's is**, for `extern("C", …)` and `extern("Yo", …)` alike. The
+recommendation above is overruled on one point: no interim error for `?=` on an
+`extern` in v0.2.85, because it would be deleted one release later (Q4).
+
+- **AFA-6 closes in v0.2.85 as built.** `alloc` stays the builtins' named argument
+  until the prelude can declare it. "The prelude's `spawn` takes `alloc`" leaves
+  AFA-6 and becomes step D-2 below.
+- **Nothing new in the language.** `(p : T) ?= v` already exists for definitions,
+  with a compile-time-known value; `extern` stops being a place where the same text
+  is silently ignored. No default that runs code, no lifting of `T` into
+  `Option(T)` (not option 3).
+- **Why.** The signature is what `yo doc`, LSP hover and the `yo context` index
+  read, so a declared `alloc` is visible where prose is not; the hardcoded
+  `"alloc"` label match and its side table (`_io_call_without_alloc`,
+  `g_io_call_allocs`, `src/evaluator/calls/function.yo`) go;
+  `plans/reference/ALLOCATOR_PLACEMENT.md` rule 2 then has no exception. A default
+  adds no overload candidate, and the C ABI does not change: an omitted argument is
+  emitted as an ordinary C argument, as for a definition today.
+
+### Rules
+
+1. `?=` on a parameter is legal in the signature of a function definition (today)
+   and of an `extern` declaration (new), `"C"` and `"Yo"`.
+2. The value rule is `docs/en-US/FUNCTIONS.md`'s: compile-time known (E1105
+   otherwise), checked against the parameter's type at the declaration, names
+   resolved in the declaring module.
+3. An omitted argument is the call with the default written: the evaluator binds
+   it, codegen emits it, and the verifier substitutes it into `requires` /
+   `ensures` and into a spec-transparent body.
+4. A default belongs to the declared name, not to the `fn` type: a call through a
+   function value, a field or a function-typed parameter passes every argument
+   (today's behavior).
+5. A parameter `?=` that no call can honor is a coded error at the `?=`: in the
+   `fn` type of a parameter or a struct field, on a parameter of a trait method
+   requirement, and in a variadic signature. All three are silently accepted today
+   (`issues/2026-12-07-a-parameter-default-no-call-can-use-is-accepted-and-ignored.md`).
+   The trait member default (`(m : (fn(…) -> T)) ?= body`) is not touched.
+6. The builtins keep their own checks: the AFA-4c ruling's D1 fires on a written
+   `alloc` only; `io.spawn_scoped` declares no `alloc`, so passing one stays E0603.
+
+### Steps
+
+| Step | Release | Content |
+| --- | --- | --- |
+| **D-0** | v0.2.86, first | The verifier binds a call's arguments as the call does: `issues/2026-12-07-a-requires-naming-a-defaulted-or-labelled-parameter-is-a-false-e0601-under-verify.md` (S2) and `issues/2026-12-07-a-call-that-omits-a-default-of-an-uncontracted-callee-is-outside-subset.md` (S3), each reproducer a test in `tests/spec/` |
+| **D-1** | v0.2.86 (Generation A), after D-0 | Rules 1–6 in the compiler; the `io.spawn` and `__yo_box_future_new` lowerings read `alloc` from the bound arguments when the declaration has it and keep the label match otherwise; rule 5's error coded, in the registry in both languages and in `yo explain`; `yo explain E0603` corrected; `docs/*/FUNCTIONS.md` and `pack/context.md`. Closes `issues/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md` |
+| **D-2** | v0.2.87 (Generation B, once `SEED_VERSION` is v0.2.86) | The prelude declares `(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and `__yo_box_future_new`; the label match and its side table are deleted; ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declaration does not list it" sentences; this doc moves out of `questions/`. AFA-6's numbers must not move |
+
+### The maintainer's answers
+
+- **Q1. `extern("C")` too, or only `extern("Yo")`?** Both: one rule, no file gate.
+- **Q2. A parameter default on a trait method requirement: an error, or honored?**
+  An error now (rule 5); reopen when a trait needs one.
+- **Q3. Should an argument for a defaulted parameter be label-only, language-wide?**
+  Not decided here: its own question,
+  `issues/questions/2026-12-07-should-an-argument-for-a-defaulted-parameter-be-passed-by-label-only.md`.
+- **Q4. An interim coded error for `?=` on an `extern` in v0.2.85?** No; add one
+  only if D-1 slips past v0.2.86.
+- **Q5. Does D-0 gate D-1?** Yes: rule 3 is what makes a default safe to read past.

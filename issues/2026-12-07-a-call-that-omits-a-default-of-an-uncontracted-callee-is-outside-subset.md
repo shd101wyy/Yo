@@ -38,4 +38,5 @@ arguments than parameters.
 
 The spec-transparent walk fills omitted defaults (and binds labelled arguments by label)
 before it compares the counts; the reproducer becomes a test in
-`tests/spec/` whose caller is verified, not `outside-subset`.
+`tests/spec/` whose caller is verified, not `outside-subset`. This is step D-0 of the question
+doc's `## Ruling` (v0.2.86).

@@ -71,4 +71,5 @@ an omitted default's declared value filled in.
 
 Bind the call-site contract instance through the call's own argument binding (labels and
 defaults), with both reproducers as tests in `tests/spec/` that fail before and pass after. It
-comes before any change that adds places to write a default (the question doc above).
+is step D-0 of the question doc's `## Ruling` (v0.2.86), and it gates D-1, which adds places to
+write a default (`extern` declarations).
