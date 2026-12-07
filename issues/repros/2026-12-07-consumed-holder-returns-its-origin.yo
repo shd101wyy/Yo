@@ -1,0 +1,23 @@
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+Ent :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(_map : &mut(HashMap(K, V), p), _key : K)
+);
+impl(
+  generic(K : Type, V : Type, p : Origin),
+  where(K <: (Hash, Eq(K), Clone)),
+  Ent(K, V, p),
+  or_insert : (fn(sink(self) : Self, default : V) -> &mut(V, p))(
+    &mut self._map.*.get_or_insert(&self._key, default).*
+  )
+);
+entry2 :: (fn(generic(K : Type, V : Type), m : &mut HashMap(K, V), key : K) -> Ent(K, V, m))(
+  Ent(K, V, m)(_map : m, _key : key)
+);
+main :: (fn() -> unit)({
+  mut(m) := HashMap(String, i32).new();
+  e := entry2(&mut m, `a`);
+  r := e.or_insert(i32(1));
+  r.* = (r.* + i32(5));
+});
+export(main);
