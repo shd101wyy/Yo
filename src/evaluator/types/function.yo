@@ -90,7 +90,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ generic_bounds_census_on, gbc_note_duck_clause, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
+{ generic_bounds_census_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { AnyError } :: import("std/error");
@@ -2404,6 +2404,15 @@ evaluate_function_parameter :: (
       )
     );
   });
+  // Rule 5 of the default-parameter ruling: a `fn` type in this
+  // parameter's type declares no name, so a default in it is never used.
+  match(
+    match(&type_expr, .Some(te) => param_default_in_type_expr(te), .None => Option(AstExpr).None),
+    .Some(ud) => {
+      return(.Err(dyn(Box.new(unusable_param_default_error(&ud, "in the `fn` type of a parameter, which names no function: a call through the parameter passes every argument")))));
+    },
+    .None => ()
+  );
   // Process label expression modifiers: comptime, own
   match(
     lhs_expr,
@@ -5718,6 +5727,17 @@ evaluate_function_type :: (
     forall_labels.push(fp.label.clone());
     forall_types.push(Rc.clone(fp.ty));
     fpi = (fpi + usize(1));
+  });
+  // Rule 5 of the default-parameter ruling: a variadic call is not
+  // counted, so an omitted argument cannot be told from a variadic one.
+  if(params_result.has_variadic, {
+    match(
+      first_param_default(&arg_list),
+      .Some(vd) => {
+        return(.Err(dyn(Box.new(unusable_param_default_error(&vd, "in a variadic signature: a call cannot tell an omitted argument from a variadic one")))));
+      },
+      .None => ()
+    );
   });
   (ppi : usize) = usize(0);
   param_defaults := ArrayList(Option(EvalValue)).new();

@@ -8101,21 +8101,29 @@ try_to_call_function_with_arguments :: (
       // ----------------------------------------------------------------
       n_params := pl.len();
       n_args := adjusted_args.len();
-      call_param_defaults := match(
+      // Where the callee's parameter defaults are keyed: a Yo function's
+      // FuncVal id, or the `fn(...)` type expression of an `extern`
+      // declaration called by its declared name (rule 1 of the
+      // default-parameter ruling,
+      // issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md).
+      // A default belongs to the declared name, not to the `fn` type (rule
+      // 4): a call through a function value, a field or a parameter has a
+      // runtime callee and passes every argument.
+      defaults_key := match(
         func_val,
-        .Some(Rc(.FuncVal(__fvd11, _))) => get_func_param_defaults(__fvd11.*.*.func_id.clone()),
-        .Some(_) => ArrayList(Option(EvalValue)).new(),
-        .None => ArrayList(Option(EvalValue)).new()
+        .Some(Rc(.FuncVal(__fvd11, _))) => Option(String).Some(__fvd11.*.*.func_id.clone()),
+        .Some(Rc(.UnknownVal(_, __uv_rt))) => cond(
+          (callee_is_extern && !__uv_rt.*) => __fm8.*.*.origin_id.clone(),
+          true => Option(String).None
+        ),
+        .Some(_) => Option(String).None,
+        .None => Option(String).None
       );
+      call_param_defaults := match(&defaults_key, .Some(dk) => get_func_param_defaults(dk.clone()), .None => ArrayList(Option(EvalValue)).new());
       // Parallel to call_param_defaults: the omitted-parameter default-value
       // EXPRESSIONS, so the omitted branch (Step 7) can emit the default as a
       // C argument (codegen renders `runtime_arg_exprs_in_order`).
-      call_param_default_exprs := match(
-        func_val,
-        .Some(Rc(.FuncVal(__fvd12, _))) => get_func_param_default_exprs(__fvd12.*.*.func_id.clone()),
-        .Some(_) => ArrayList(Option(AstExpr)).new(),
-        .None => ArrayList(Option(AstExpr)).new()
-      );
+      call_param_default_exprs := match(&defaults_key, .Some(dk) => get_func_param_default_exprs(dk.clone()), .None => ArrayList(Option(AstExpr)).new());
       // Parallel to call_param_defaults: per-param `is_compile_time_only` flags,
       // so the comptime→runtime argument-type conversion (Step 4) can gate on
       // the parameter's comptime modifier.
@@ -9242,7 +9250,7 @@ try_to_call_function_with_arguments :: (
               // generic and earlier-parameter bindings layered on top — never
               // in the caller's scope.
               de_env := default_param_eval_env(
-                match(func_val, .Some(Rc(.FuncVal(__fvd15, _))) => __fvd15.*.*.func_id.clone(), _ => String.new()),
+                match(&defaults_key, .Some(dk) => dk.clone(), .None => String.new()),
                 Option(Environment).Some(Rc.clone(callee_env_m)),
                 &callee_env_m
               );
