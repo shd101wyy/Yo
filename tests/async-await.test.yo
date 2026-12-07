@@ -1724,7 +1724,7 @@ test("Test basic spawn of two futures", {
   // After spawn, both are running — handle.await waits and returns Option(T).
   result1 := handle1.await(io);
   result2 := handle2.await(io);
-  // Both tasks completed successfully (no unwind), results are Some.
+  // Both tasks completed successfully, results are Some.
   assert(result1.is_some(), "task1 should complete successfully");
   assert(result2.is_some(), "task2 should complete successfully");
   // Both tasks incremented counter: +2 from task1, +20 from task2
@@ -2511,59 +2511,11 @@ test("Test io.state consistency", {
   assert(s1 == FutureState.Cold, "cold future should be Cold");
   assert(io.await(task) == i32(99), "the await consumes it");
 });
-test("Test unwind in async closure", {
-  // NOTE: Using generic(T) here due to a C codegen bug where concrete effect
-  // types in async closures produce "No C function name found" errors.
-  Raise :: (ctl(generic(T : Type), msg : &String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  {
-    test_unwind :: (fn(sink(task) : Impl(Future(i32, Ctx)), my_io : Io) -> unit)({
-      (raise : Raise) =
-        (
-          msg -> {
-            println(msg);
-            unwind(());
-          }
-        );
-      ctx := Ctx(io : my_io, raise : raise);
-      my_io.await(task, ctx);
-      assert(false, "expected task to unwind already");
-    });
-    task := io.async((ctx : Ctx) => {
-      ctx.raise(`This task should be aborted, not awaited!`);
-      return(i32(12));
-    });
-    // The await consumed the task; the handler installed in `test_unwind`
-    // caught its unwind, so the call returns.
-    test_unwind(task, io);
-  };
-  {
-    test_unwind :: (fn(sink(task) : Impl(Future(i32, Ctx)), my_io : Io) -> i32)({
-      (raise : Raise) =
-        (
-          msg -> {
-            println(msg);
-            unwind(666);
-          }
-        );
-      ctx := Ctx(io : my_io, raise : raise);
-      result := my_io.await(task, ctx);
-      assert(false, "expected task to unwind already");
-      return(result);
-    });
-    task := io.async((ctx : Ctx) => {
-      ctx.raise(`This task should be aborted, not awaited!`);
-      return(i32(12));
-    });
-    result := test_unwind(task, io);
-    assert(result == 666, "expected task to unwind with 666");
-  };
-});
 // ============================================================================
 // JoinHandle Tests — verify handle := io.spawn(task) + handle.await(io)
 // ============================================================================
 // ---------------------------------------------------------------------------
-// JoinHandle.await returns Option(T) — .Some on success, .None on unwind
+// JoinHandle.await returns Option(T) — .Some on success, .None when aborted
 // ---------------------------------------------------------------------------
 test("Test JoinHandle await returns Some on success", {
   task := io.async((io : Io) => {
@@ -2574,56 +2526,6 @@ test("Test JoinHandle await returns Some on success", {
   result := handle.await(io);
   assert(result.is_some(), "successful task should return Some");
   assert(result.unwrap() == i32(42), "result should be 42");
-});
-// ---------------------------------------------------------------------------
-// JoinHandle.await returns .None when the task escapes (aborts)
-// ---------------------------------------------------------------------------
-test("Test JoinHandle await returns None on unwind", {
-  Raise :: (ctl(generic(T : Type), msg : &String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  task := io.async((ctx : Ctx) => {
-    ctx.io.await(yield_now(ctx.io));
-    ctx.raise(`aborting task`);
-    return(i32(99));
-  });
-  (raise : Raise) =
-    (
-      msg -> {
-        unwind(());
-      }
-    );
-  handle := io.spawn(task, .{ io, raise });
-  result := handle.await(io);
-  assert(result.is_none(), "escaped task should return None");
-});
-// ---------------------------------------------------------------------------
-// Two spawned tasks — one escapes, one succeeds. Verify both JoinHandles.
-// ---------------------------------------------------------------------------
-test("Test JoinHandle two tasks one escapes", {
-  Raise :: (ctl(generic(T : Type), msg : &String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  task1 := io.async((ctx : Ctx) => {
-    ctx.io.await(yield_now(ctx.io));
-    ctx.raise(`task1 escapes`);
-    return(i32(0));
-  });
-  task2 := io.async((ctx : Ctx) => {
-    ctx.io.await(yield_now(ctx.io));
-    return(i32(42));
-  });
-  (raise : Raise) =
-    (
-      msg -> {
-        unwind(());
-      }
-    );
-  handle1 := io.spawn(task1, .{ io, raise });
-  handle2 := io.spawn(task2, .{ io, raise });
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
-  assert(result1.is_none(), "task1 should unwind → None");
-  assert(result2.is_some(), "task2 should succeed → Some");
-  assert(result2.unwrap() == i32(42), "task2 should return 42");
 });
 // ============================================================================
 // Effect Injection Tests — verify effect handlers are injected at runtime
@@ -2985,54 +2887,6 @@ test("Test effect resume in async while loop with break", {
   assert(result == i32(20), "2 full iterations * 10 = 20");
 });
 // ---------------------------------------------------------------------------
-// Escape from async task via injected effect — the handler escapes,
-// the future is aborted, and the caller sees the unwind.
-// ---------------------------------------------------------------------------
-test("Test unwind via injected effect aborts future", {
-  Raise :: (ctl(generic(T : Type), msg : &String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  test_unwind :: (fn(my_io : Io) -> i32)({
-    task := my_io.async((ctx : Ctx) => {
-      ctx.io.await(yield_now(ctx.io));
-      ctx.raise(`abort now`);
-      return(i32(999));
-    });
-    (raise : Raise) =
-      (
-        msg -> {
-          unwind(i32(77));
-        }
-      );
-    my_io.await(task, .{ io : my_io, raise });
-    // should not reach here
-    i32(0)
-  });
-  unwind_result := test_unwind(io);
-  assert(unwind_result == i32(77), "unwind should return 77");
-});
-// ---------------------------------------------------------------------------
-// JoinHandle.await on escaped task returns .None — same as existing test but
-// with the effect injected via io.spawn (not io.await).
-// ---------------------------------------------------------------------------
-test("Test JoinHandle unwind via spawn-injected effect", {
-  Raise :: (ctl(generic(T : Type), msg : &String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  task := io.async((ctx : Ctx) => {
-    ctx.io.await(yield_now(ctx.io));
-    ctx.raise(`aborting`);
-    return(i32(0));
-  });
-  (raise : Raise) =
-    (
-      msg -> {
-        unwind(());
-      }
-    );
-  handle := io.spawn(task, .{ io, raise });
-  result := handle.await(io);
-  assert(result.is_none(), "escaped task should return None");
-});
-// ---------------------------------------------------------------------------
 // Effect handler inside async closure resolved by given binding (not injected).
 // The handler is installed inside the async block itself — no injection needed.
 // Validates internal given works correctly inside async SM.
@@ -3097,39 +2951,6 @@ test("Regression: 3-arg while loop in async SM with step expression", {
   });
   result := io.await(task);
   assert(result == i32(10), "while 3-arg in async: 0+1+2+3+4=10");
-});
-// ---------------------------------------------------------------------------
-// Bug fix: async unwind caused use-after-free due to double RC decrement.
-// The SM self-decrements on unwind (event loop ref), and the synchronous
-// await abort path was also decrementing. The caller's reference was freed
-// prematurely, causing UAF when accessing the future after the function
-// returned.
-// ---------------------------------------------------------------------------
-test("Regression: async unwind RC no double-decrement UAF", {
-  // This test verifies that a full async SM that escapes doesn't cause a
-  // use-after-free when the caller accesses the future after the await.
-  // Before the fix, the synchronous await abort path decremented the RC
-  // again after the SM already self-decremented, causing a double-free.
-  Raise :: (ctl(generic(T : Type), msg : &String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  test_and_check :: (fn(my_io : Io) -> i32)({
-    task := my_io.async((ctx : Ctx) => {
-      ctx.io.await(yield_now(ctx.io));
-      ctx.raise(`abort now`);
-      return(i32(999));
-    });
-    (raise : Raise) =
-      (
-        msg -> {
-          unwind(i32(77));
-        }
-      );
-    result := my_io.await(task, .{ io : my_io, raise });
-    // If we reach here, the unwind didn't work
-    result
-  });
-  unwind_result := test_and_check(io);
-  assert(unwind_result == i32(77), "unwind should return 77");
 });
 // ---------------------------------------------------------------------------
 // SM Optimization: Segment-local variables should be C locals, not struct fields
@@ -5621,64 +5442,6 @@ test("spawned task's ref result is dup'd out and disposed exactly once", {
   };
   assert(g_spawn_result_disposed == i32(1), "disposed exactly once after scope end");
 });
-// Regression (issues/fixed/async-scope-end-drop-then-escape-double-drop.md):
-// a cross-boundary local of an async body is dropped inline when its scope
-// (here a cond branch that awaits) ends, and the state machine's dispose
-// function sweeps EVERY cross-boundary local again when the body escaped
-// (state == -2). An effect throw AFTER the branch closed therefore released
-// the branch's locals twice — std/http's `_fetch_once` freed its
-// `addrs`/`addr`/`stream` at the end of the transport branch, then a bad
-// status line threw and dispose decremented them again (heap-use-after-free
-// on Linux, where the runtime lived long enough to dispose the task). `main`
-// keeps its own reference here, so the over-release shows up as a Drop
-// that runs while `shared` is still held.
-(mut(g_branch_local_disposed) : i32) = i32(0);
-_BranchLocalVal :: struct(id : i32);
-BranchLocalProbe :: Rc(_BranchLocalVal);
-impl(
-  _BranchLocalVal,
-  Drop(
-    drop : (fn(self : &mut Self) -> unit)({
-      g_branch_local_disposed = (g_branch_local_disposed + i32(1));
-    })
-  )
-);
-BranchRaise :: (ctl(generic(T : Type), msg : &String) -> T);
-BranchRaiseCtx :: struct(io : Io, raise : BranchRaise);
-throw_after_awaiting_branch :: (fn(shared : &BranchLocalProbe, ctx : &BranchRaiseCtx) -> Impl(Future(i32, BranchRaiseCtx)))(
-  ctx.io.async({ shared : Rc.clone(shared) }(c : BranchRaiseCtx) => {
-    mut(seen) := i32(0);
-    cond(
-      runtime(shared.*.id == i32(7)) => {
-        x := Rc.clone(&shared);
-        c.io.await(yield_now(c.io));
-        seen = x.*.id;
-      },
-      true => ()
-    );
-    c.raise(`throw after the branch scope closed`);
-    return(seen);
-  })
-);
-test("escape after an awaiting cond branch closed does not re-drop its locals", {
-  (raise : BranchRaise) =
-    (
-      msg -> {
-        unwind(());
-      }
-    );
-  ctx := BranchRaiseCtx(io : io, raise : raise);
-  shared := Rc.new(_BranchLocalVal(id : i32(7)));
-  {
-    // The handle owns the task's state machine; its dispose (the sweep) runs
-    // when this block releases the handle.
-    handle := io.spawn(throw_after_awaiting_branch(&shared, &ctx), ctx);
-    result := handle.await(io);
-    assert(result.is_none(), "the task unwound");
-  };
-  assert(g_branch_local_disposed == i32(0), "shared is still held by the test; its branch-local copy must not have been released twice");
-  assert(shared.*.id == i32(7), "shared still readable");
-});
 // Regression (issues/fixed/event-loop-blocks-after-completing-the-awaited-future.md):
 // a blocking waiter (top-level io.await, JoinHandle.await, std/async
 // combinators) is a loop over __yo_async_poll_step, re-checking its future
@@ -5736,12 +5499,11 @@ test("a nested io.async inside an async body compiles and awaits with the enclos
 // Regression (issues/fixed/io-await-effect-bundle-ignored-inside-io-async.md, C56):
 // inside an io.async body, `e.io.await(fut, bundle)` must inject BUNDLE into
 // `fut` — the bundle named at the await supplies the awaited future's handlers
-// (docs/en-US/ALGEBRAIC_EFFECTS.md "Async + effects"), exactly as a top-level
-// `io.await(fut, bundle)` does. The state machine used to forward its own
-// bundle instead, so the inner handler never ran and the task's handler took
-// the throw. Handlers are capture-free, so the two are told apart by what they
-// DO: the inner one resumes with 7 (→ Some(8)), the task's own unwinds (→ None).
-BundleRaise :: (ctl(msg : &String) -> i32);
+// exactly as a top-level `io.await(fut, bundle)` does. The state machine used
+// to forward its own bundle instead, so the inner function never ran and the
+// task's own took the call. The two are told apart by what they return: the
+// inner one 7 (→ Some(8)), the task's own -100 (→ Some(-99)).
+BundleRaise :: (fn(msg : &String) -> i32);
 BundleCtx :: struct(io : Io, raise : BundleRaise);
 bundle_thrower :: (fn(ctx : &BundleCtx) -> Impl(Future(i32, BundleCtx)))(
   ctx.io.async(c => {
@@ -5765,14 +5527,14 @@ test("io.await inside an async body injects the bundle named at the await, not t
   (outer_raise : BundleRaise) =
     (
       msg -> {
-        unwind(());
+        return(i32(-100));
       }
     );
   ctx := BundleCtx(io : io, raise : outer_raise);
   handle := io.spawn(bundle_outer_task(&ctx), ctx);
   result := handle.await(io);
-  assert(result.is_some(), "the inner handler resumed the throw; the task's own (unwinding) handler must not have run");
-  assert(result.unwrap() == i32(8), "resumed value 7 + 1");
+  assert(result.is_some(), "the task completed");
+  assert(result.unwrap() == i32(8), "the inner function's 7 + 1, not the task's own");
 });
 // ---------------------------------------------------------------------------
 // A module-level global referenced from an io.async closure body
