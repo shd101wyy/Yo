@@ -21,7 +21,7 @@ Exn :: struct(throw : (ctl(err : i32) -> i32));
 
 // The installer calls its own handler from its own frame.
 run :: (fn() -> i32)({
-  local_exn := Exn(throw : (err -> unwind((err + i32(1)))));
+  local_exn := Exn(throw : (err -> unwind(err + i32(1))));
   local_exn.throw(i32(5))
 });
 
