@@ -186,3 +186,95 @@ test("The try written out by hand, bound by a statement, an explicit return, and
   assert(_arm_is_ok(_arm_unmoved(i32(2)), i32(0)), "no arm moves tok: the last arm");
   assert(g_arm_drops == i32(1), "no arm moves tok: the scope end drops it once");
 });
+
+// A `return` nested in the FINAL arm's value. The branch's join marks `tok`
+// moved at the branch's last token, and in the final arm that token is inside
+// (or before) the arm's own `return`: before the fix that exit released
+// nothing and `tok` leaked
+// (issues/fixed/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md).
+
+/// The `try` is the final `true` arm's value.
+_arm_final_try :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    true => .Ok(try(_arm_fail(kind)))
+  )
+});
+/// The `try`'s operand reads the local.
+_arm_final_try_reads :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    true => .Ok(try(_arm_fail(tok.kind)))
+  )
+});
+/// The `return` written by hand in the final arm.
+_arm_final_by_hand :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    true => .Ok({
+      s := _arm_fail(kind);
+      match(s, .Ok(v) => v, .Err(e) => return(.Err(e)))
+    })
+  )
+});
+/// The final `_` arm of a `match`.
+_arm_final_match :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  match(
+    kind,
+    0 => .Ok(_arm_take(tok)),
+    _ => .Ok(try(_arm_fail(kind)))
+  )
+});
+/// The final arm is a block whose statement binds the `try`.
+_arm_final_bound :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    true => {
+      v := try(_arm_fail(kind));
+      .Ok(v)
+    }
+  )
+});
+/// The final arm is the exit itself.
+_arm_final_exit :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    true => return(.Err(String.from("boom")))
+  )
+});
+test("A return nested in a cond's final arm drops once the local a sibling arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_final_try(i32(1)).is_err(), "the final arm's try: the Err");
+  assert(g_arm_drops == i32(1), "the final arm's try: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_final_try_reads(i32(1)).is_err(), "the try reads tok: the Err");
+  assert(g_arm_drops == i32(1), "the try reads tok: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_final_by_hand(i32(1)).is_err(), "written out by hand: the Err");
+  assert(g_arm_drops == i32(1), "written out by hand: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_final_try(i32(0)), i32(0)), "the arm that moves tok");
+  assert(g_arm_drops == i32(1), "its callee drops what it was given, once");
+});
+test("A return nested in a match's final arm drops once the local a sibling arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_final_match(i32(1)).is_err(), "the final arm's try: the Err");
+  assert(g_arm_drops == i32(1), "the final arm's try: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_final_match(i32(0)), i32(0)), "the arm that moves tok");
+  assert(g_arm_drops == i32(1), "its callee drops what it was given, once");
+});
+test("A final block arm binding the try, and a final arm that is the exit, drop the local once", {
+  g_arm_drops = i32(0);
+  assert(_arm_final_bound(i32(1)).is_err(), "bound by a statement: the Err");
+  assert(g_arm_drops == i32(1), "bound by a statement: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_final_exit(i32(1)).is_err(), "the final arm is the exit: the Err");
+  assert(g_arm_drops == i32(1), "the final arm is the exit: dropped once");
+});

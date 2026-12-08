@@ -3400,6 +3400,18 @@ mark_fnonce_capture_drop :: (fn(id : usize) -> unit)({
   _m := g_fnonce_capture_drop_ids.with_mut(s => s.insert(id));
 });
 is_fnonce_capture_drop :: (fn(id : usize) -> bool)(g_fnonce_capture_drop_ids.with(s => s.contains(&id)));
+/// The `__yo_drop(name)` nodes `_drop_in_arms_that_keep` adds to a branch arm
+/// that keeps a value a sibling arm moves. The join marks the value moved
+/// where the branch ends, a token that can lie inside a `return` of the
+/// branch's last arm (or before a `try`'s, which sits past its operand); the
+/// arm owns the value until this drop, so at an exit inside the arm (the drop
+/// is on codegen's pending list only while the arm is generated) that move is
+/// not on the path.
+(g_arm_keep_drop_ids : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
+mark_arm_keep_drop :: (fn(id : usize) -> unit)({
+  _m := g_arm_keep_drop_ids.with_mut(s => s.insert(id));
+});
+is_arm_keep_drop :: (fn(id : usize) -> bool)(g_arm_keep_drop_ids.with(s => s.contains(&id)));
 /// The `__yo_drop(<callee>)` nodes released right after an `FnOnce(...)` call
 /// whose callee does not own its captures (an `Fn` closure in an `FnOnce`
 /// slot; `_record_fnonce_callee_release`, calls/function.yo). They are neither
@@ -3531,7 +3543,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
 });
 export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, mark_reference_self_place, is_reference_self_place);
-export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release);
+export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
 export(record_macro_expansion, lookup_macro_expansion);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);
 export(trial_body_site, record_generic_trial_error, clear_generic_trial_error, lookup_generic_trial_error);

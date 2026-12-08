@@ -10,9 +10,9 @@
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BF_DROP, BK_RETURN } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
-{ Variable, Environment, variable_moved_at_cleanup_point, get_variables_from_env } :: import("../../env.yo");
+{ Variable, Environment, variable_moved_at_cleanup_point, variable_consumed_at_branch_end, get_variables_from_env } :: import("../../env.yo");
 { is_unit_type, is_some_type } :: import("../../types/guards.yo");
-{ expr_info_early_return_only_deferred_drop_expressions, some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, arg_move_region_holds } :: import("../../expr-info.yo");
+{ expr_info_early_return_only_deferred_drop_expressions, some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_arm_keep_drop, arg_move_region_holds } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, fn_result_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
 { FunctionGenerationContext, FusedSiteExit, resolve_var_name_in_context, sm_owns_fnonce_captures } :: import("../functions/context.yo");
@@ -132,8 +132,18 @@ _variable_was_consumed_before_cleanup_point :: (fn(consumed_at_token : &Token, c
 /// value (`arg_move_region_holds`) comes before the move: the call runs after
 /// every argument
 /// (issues/fixed/2026-11-11-a-temporary-argument-leaks-when-a-later-argument-returns-continues-or-unwinds.md).
-_variable_moved_before_cleanup_point :: (fn(v : &Variable, cleanup_expr : &AstExpr) -> bool)({
-  if(match(v.*.*.consumed_at_token(), .Some(ct) => (_variable_was_consumed_before_cleanup_point(&ct, cleanup_expr) && !arg_move_region_holds(v.*.*.id(), cleanup_expr)), .None => false), {
+///
+/// `arm_keep_drop`: the drop asked about is the own drop of a branch arm that
+/// keeps `v` (`is_arm_keep_drop`), pending while that arm is generated, so the
+/// cleanup point is inside the arm. A move the branch's join recorded at its
+/// end (`variable_consumed_at_branch_end`) is not on that path, though its
+/// token can be at or before the exit's: the join's token is the branch's last
+/// token, inside a `return` in its last arm, and a `try`'s `return` sits past
+/// its operand
+/// (issues/fixed/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md).
+_variable_moved_before_cleanup_point :: (fn(v : &Variable, cleanup_expr : &AstExpr, (arm_keep_drop : bool) ?= false) -> bool)({
+  join_move_off_path := (arm_keep_drop && variable_consumed_at_branch_end(v));
+  if(!join_move_off_path && match(v.*.*.consumed_at_token(), .Some(ct) => (_variable_was_consumed_before_cleanup_point(&ct, cleanup_expr) && !arg_move_region_holds(v.*.*.id(), cleanup_expr)), .None => false), {
     return(true);
   });
   variable_moved_at_cleanup_point(v, _get_last_comparable_token_in_expr(cleanup_expr, ast_expr_token(cleanup_expr)))
@@ -274,7 +284,7 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
     match(
       _get_deferred_drop_target_variable(drop_expr, context),
       .Some(tv) => {
-        consumed_esc := _variable_moved_before_cleanup_point(&tv, expr);
+        consumed_esc := _variable_moved_before_cleanup_point(&tv, expr, is_arm_keep_drop(ast_expr_id(drop_expr)));
         if(consumed_esc, {
           return(false);
         });
@@ -305,7 +315,7 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
     return(false);
   });
   latest_var := match(_resolve_drop_target_in_scope(drop_expr, &variables, ast_expr_token(expr), context), .Some(v) => v, .None => return(false));
-  consumed_before := _variable_moved_before_cleanup_point(&latest_var, expr);
+  consumed_before := _variable_moved_before_cleanup_point(&latest_var, expr, is_arm_keep_drop(ast_expr_id(drop_expr)));
   if(consumed_before, {
     return(false);
   });

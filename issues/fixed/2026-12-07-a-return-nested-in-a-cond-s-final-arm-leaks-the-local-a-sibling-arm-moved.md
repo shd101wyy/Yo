@@ -5,9 +5,12 @@
 When one arm of a `cond`/`match` moves a local of the enclosing function and the FINAL arm's value holds a
 `return` (a `try(...)` is one), that exit drops nothing: the local and what it owns are never released.
 
+**Status: FIXED (2026-12-08)** by lane v86-bugs (branch `v0286/fix-final-arm-return-leak`): the
+keeping arm's own drop reaches every `return` inside the arm, final or not (`## Fix` below).
+
 - Filed: 2026-12-07 by lane v85-tryarm. Found with the v0.2.84 seed while fixing
   `issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md`, which is the
-  opposite defect (two drops instead of none) in the other arms of the same `cond`. Status: open. The root cause
+  opposite defect (two drops instead of none) in the other arms of the same `cond`. Status at filing: open. The root cause
   is not isolated (see "What is not known"); no fix is claimed.
 
 ## Reproducer (`issues/repros/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.yo`)
@@ -140,3 +143,69 @@ Until it is fixed, a `try` (or any nested `return`) in a final `true`/`_` arm be
 is not safe to write: in another arm it freed the local twice
 (`issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md`), in the
 final one it leaks it.
+
+## Root cause
+
+Both questions above have one answer: the scope channel's pending list does carry the arm's own drop
+to the nested `return` (`cond.yo`'s `_emit_value_arm` feeds it for the final arm as for any other),
+and codegen's pending flush threw it away. `_keep_pending_drop` (`src/codegen/exprs/return.yo`) asks
+`_variable_moved_before_cleanup_point` whether `tok` is moved at the exit, and that reads `tok`'s
+`consumed_at_token`. The join that elaborates the arms' drops (`_drop_in_arms_that_keep`, and the
+"Case 3" join in `src/evaluator/utils.yo`) marks `tok` moved "where the branch ends": the branch's
+LAST token, `_last_token_of(cond)`, which is the last atom in the `cond`, not its closing parenthesis.
+In a final arm whose value holds the `return`, that atom is inside the `return` (`e` in
+`return(.Err(e))`), or before it (a `try` places its expansion's `return` just past its operand's
+last token, `kind` + 4). The exit's last token is then at or after the "move", the drop was judged
+already released, and the exit released nothing. In a non-final arm the branch's last token is in a
+later arm, after the exit: that is why only the final arm leaked, and why `.Ok(try(g(kind)) + i32(0))`
+(an atom after the `try`) did not.
+
+## Fix
+
+The drops `_drop_in_arms_that_keep` adds to a keeping arm are marked (`mark_arm_keep_drop` /
+`is_arm_keep_drop`, `src/expr-info.yo`, beside the `FnOnce` capture-drop marker). Such a drop is on
+the pending list only while its arm is generated, so the exit asking about it is inside the arm, where
+the value is still owned. For a marked drop, `_variable_moved_before_cleanup_point` does not count a
+move recorded at the branch's end (`variable_consumed_at_branch_end`, `src/env.yo`: the
+`consumed_at_token` is the join's `arm_move_end`); a move the flow log kept inside the arm
+(`variable_moved_at_cleanup_point`) still counts. Nothing else changes: the early-return-only drop
+already yields to a drop this channel releases (#2330), so the exit releases `tok` once.
+
+The parser clones of E-4d (`parse_primary`, `parse_primary_end`) can go once a seed carries this fix
+and #2330's.
+
+## Verification
+
+Branch `v0286/fix-final-arm-return-leak`, rebased on develop `e02b4b9b1` (fix commit `cb6da4fd2` before the
+rebase). Stage 1 of the rebased head built by the v0.2.85 seed (`nix develop … yo build --std-path ./std
+--cc clang`, rc 0). Logs under `~/Workspace/Yo-wt/v86-bugs-logs/r-fix1/` (the same gate on `81e9bd694` with
+the v0.2.84 seed, all green, under `fix1/`).
+
+- The reproducer, compiled by the stage 1 (`--optimize 2 --sanitize address --allocator system`,
+  LeakSanitizer on): prints `err`, rc 0, no report; plain `--optimize 2`: rc 0. The v0.2.84 seed: 33 bytes
+  leaked in 2 allocations.
+- `tests/try-in-a-cond-arm-drop.test.yo` with the stage 1: 9 passed. With the v0.2.84 seed: the two new
+  final-arm tests fail (`the final arm's try: dropped once`: the drop counter reads 0), beside the three
+  #2330 tests that seed predates; the new controls (a block arm binding the `try`, a final arm that is the
+  exit) pass.
+- Stage 1 `yo check ./src --std-path ./std`: 270/270; `yo check ./std --std-path ./std`: 197/197;
+  `yo compile src/main.yo --std-path ./std --skip-c-compiler`: rc 0 (three pre-existing unused-variable
+  warnings, none in a changed file). Seed (v0.2.85) `yo check ./src --std-path ./std`: 270/270.
+- Language files with the stage 1, one `yo test` call each, all rc 0: `try`, `errors-as-values-styles`,
+  `contracts-every-return`, `error`, `error-ergonomics`, `nested-fn-early-return-drop`,
+  `shadowed-binding-early-return-drop`, `loop-body-return-drops`, `short-circuit-drops`,
+  `return-call-clone-arg-drop`, `move-only` (99), `match-guards`, `deferred-dup-return-single-eval`,
+  `closure-capture-cond-arm`, `closure-capture-conditional-move`, `destructuring-consumes`, `rc` (168),
+  `async-await` (301).
+- `tests/internal/expr-info.test.yo` 23 passed, `tests/internal/binding.test.yo` 7 passed (stage 1).
+- `yo fmt --check` with the stage 1 on every changed `.yo` and `.md` file: rc 0;
+  `scripts/check-issue-refs.sh`: rc 0; `scripts/check-embedded-yo.sh <stage 1>`: sites=12 failures=0.
+
+Rebased again on develop `0635d07a0` (after E-5b deleted the `unwind` paths in `return.yo`; the
+pending-drop flush this fix changes, `_keep_pending_drop`, is still what `generate_return` runs), with a
+stage 1 of this branch merged with `v0286/fix-lambda-member-ensures` and
+`v0286/fix-literal-nested-runtime-field` (a local merge, clean): `yo check ./src` 269/269, `./std`
+197/197, `yo compile src/main.yo --skip-c-compiler` rc 0, seed `yo check ./src` 269/269;
+`try-in-a-cond-arm-drop` 9 passed and the 18 files above all rc 0 (`async-await` 294 after E-5b);
+`tests/internal/expr-info.test.yo` 23, `binding.test.yo` 7 passed; the reproducer and its `+ i32(0)`
+variant clean under ASan; fmt, issue refs and embedded programs (12 sites, 0 failures) clean.
