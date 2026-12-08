@@ -16,7 +16,7 @@
 #   kind    neg (rejected once the rules land) | pos (a control)
 #   expect  the verdict once the rules land, as the reference checker returns it:
 #           ACCEPT, an existing code (E0601 E0602 E0610 E0612 E0613 E0901 E0909
-#           E0911 E0912 E0916 E0923 E0939 E0940), or a rule the plans name but G-1
+#           E0911 E0912 E0916 E0923 E0934 E0935), or a rule the plans name but G-1
 #           and C-1 number: YIELD_PLACEMENT, LIVE_ACROSS_YIELD, BODY_FORM,
 #           FRAME_CYCLE, AWAIT_IN_BODY, TRY_ITEM, IMPL_POSITION
 #   anchor  where the row comes from: G§9.1, C§8, or `model` (an interaction the

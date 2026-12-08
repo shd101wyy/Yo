@@ -300,7 +300,7 @@ export(main);
 - 返回 `Impl(Future(T))` 的 `Dyn(Fn(...))` 或 `Dyn` 方法，以及为参数、返回值、绑定、字段或类型实参
   写出的函数指针类型 `fn(...) -> Impl(Future(T))`（E0632）。`Impl(Fn(...) -> Impl(Future(T)))`
   参数是在每次调用处特化的一个闭包或函数，可以接受；
-- 按值 await 自身的 `io.async` future，无论直接还是经由其他 future（E0936）：它的帧会包含它自己的帧。
+- 按值 await 自身、或用 `io.spawn_scoped` 启动自身的 `io.async` future，无论直接还是经由其他 future（E0936）：它的帧会包含它自己的帧。
 
 `BoxFuture(T)` 可以持有任何输出为 `T` 的 future：它是指向一个按任务布局的块的单个拥有指针，这个块
 自带函数表，因此它不是 `Dyn`（对应 Rust 的 `Pin<Box<dyn Future<Output = T>>>`）。`BoxFuture.new(f)`
@@ -864,7 +864,7 @@ while(i < rest.len(), i = (i + usize(1)), {
 `io.spawn_scoped(f)` 把 `f` 作为调用者任务的子任务启动，并返回 `ScopedJoinHandle(T)`。子任务运行在
 启动它的帧中，所以 `f` 可以借用该帧的局部变量，而它的句柄绑定在这个帧上：
 
-- 它直接写在行为 `Io` 的 `io.async` 体中（其他地方报 E0939；在行不是 `Io` 的体中报 E0940）；
+- 它直接写在 `io.async` 体中（其他地方报 E0939）；
 - 持有句柄的值（句柄本身、`h.join(io)` 返回的 future、捕获了 `h` 的块）可以用 `:=` 绑定、借出、
   join、await、被 `io.async` 体捕获或传给组合子的 future 槽位，但不能被返回、存储、装箱、赋给已有的
   位置或按值传到其他地方（E0909）；
@@ -1240,17 +1240,15 @@ future 再次调用则复用其中一份。
 
 5. **sync_fut_t 优化**：当异步块**没有 await 点**（纯同步）时，生成轻量级的 `sync_fut_t` 结构体而非完整的状态机。它具有相同的头部布局但没有状态分派——resume 函数仅调用闭包并将状态设为 -1（已完成）。
 
-6. **被 await 的子 future 运行在父状态机的帧里**：当一个状态机 await 一个 `io.async` future，且该
-   future 的类型在 await 处已知（是该块自己的值，而不是被擦除的槽位）、其函数体除 `io : Io` 之外没有别的参数、
-   并且它不会再次到达正在 await 的块（没有经由该 await 的递归）时，子 future 不分配单元。它的帧（捕获、
-   `Io`、跨 await 的局部变量）直接建在父状态机的 await 槽中——这是父状态机所有 await 共用的一个
-   union——父状态机的 step 直接调用子 future 的 step。没有 await 的子 future 在父 step 的 C 局部变量中
-   运行。中止父任务时，子帧的局部变量与父任务的一起被 drop。函数体声明了别的类型参数的 future
-   仍拥有自己的单元，装箱的 future（`BoxFuture`，每个递归都是）拥有自己的块。编译时设置
-   `YO_ASYNC_EMBED=0` 可关闭这种内嵌。`yo compile --max-frame-size N` 在任一帧（单元的帧或内嵌的帧）
-   大于 `N` 字节时让 C 编译失败，并指出该块的源码行。
+6. **被 await 的子 future 运行在父状态机的帧里**：当一个状态机 await 一个 `io.async` future（该块自己的
+   值，无论其函数体的参数是什么）时，子 future 不分配单元。它的帧（捕获、`Io` 或能力包、跨 await 的局部
+   变量）直接建在父状态机的 await 槽中——这是父状态机所有 await 共用的一个 union——父状态机的 step
+   直接调用子 future 的 step。没有 await 的子 future 在父 step 的 C 局部变量中运行。中止父任务时，子帧的
+   局部变量与父任务的一起被 drop。帧从不包含它自己：递归需要装箱（`BoxFuture`，E0936），装箱的
+   future 保留自己的块。`yo compile --max-frame-size N` 在任一帧（单元的帧或内嵌的帧）大于 `N` 字节时
+   让 C 编译失败，并指出该块的源码行。
 
-**为什么不用栈分配？** 已启动任务的单元比启动它的栈帧存活更久：它会挂起，之后由事件循环恢复。启动前的 future 值就是它的捕获，可以像任何值一样移动，所以在函数 `f()` 中创建的 Future 可以在 `f()` 返回后才在函数 `g()` 中被 await。唯一的例外是在 `io.async` 之外（`main` 或普通函数中）对函数体只接收 `io : Io` 的 `io.async` future 执行的 `io.await`：该 await 要等任务结束才返回，因此单元直接放在发起 await 的函数的 C 栈帧中，并在 await 结束时被 dispose。
+**为什么不用栈分配？** 已启动任务的单元比启动它的栈帧存活更久：它会挂起，之后由事件循环恢复。启动前的 future 值就是它的捕获，可以像任何值一样移动，所以在函数 `f()` 中创建的 Future 可以在 `f()` 返回后才在函数 `g()` 中被 await。唯一的例外是在 `io.async` 之外（`main` 或普通函数中）对 `io.async` future 执行的 `io.await`：该 await 要等任务结束才返回，因此单元直接放在发起 await 的函数的 C 栈帧中，并在 await 结束时被 dispose。
 
 ### 状态机内存
 

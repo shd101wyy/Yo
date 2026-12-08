@@ -1,0 +1,17 @@
+//! Rejection 1 of the allocation-free async plan for a scoped child: a
+//! scoped child's task block is a field of the frame that starts it (AFA-6),
+//! so a future that starts itself with `io.spawn_scoped` is boxed.
+import("std/async");
+countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n <= i32(0)) => i32(0),
+    true => {
+      h := io.spawn_scoped(countdown(n - i32(1), io));
+      match(io.await(h.join(io)), .Some(v) => (v + i32(1)), .None => i32(0))
+    }
+  ))
+);
+main :: (fn(io : Io) -> unit)({
+  _r := io.await(countdown(i32(3), io));
+});
+export(main);
