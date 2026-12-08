@@ -27,7 +27,7 @@ The mutual form (`pong` binds `g := ping(n, io)` and awaits `g`; `ping` awaits `
 
 ## Error
 
-On a stage 1 of E-5b (`yo-e5b-2`), and on develop, `yo check` reports nothing, and:
+On the v0.2.85 release and on a stage 1 of E-5b (`yo-e5b-2`), `yo check` reports nothing, and:
 
 ```
 p4.c:10303:36: error: assigning to '__yo_t_8262228112350054471 *' (aka 'struct __yo_t_8262228112350054471_struct *') from incompatible type '_file____home_temp_102029732789375630480_fut_t' (aka 'struct _file____home_temp_102029732789375630480_fut_t_struct')
