@@ -347,16 +347,16 @@ test("compute_content_hash: a symbolic link in a tree is an error", {
 /// Run `git -C <dir> <a> [<b> [<c>]]`, failing the test on a non-zero exit.
 _fm_git :: (fn(dir : &String, io : Io, e : IoExn, (a : &(str, static)) ?= "", (b : &(str, static)) ?= "", (c : &(str, static)) ?= "") -> unit)({
   mut(cmd) := git_command();
-  cmd = cmd.arg(String.from("-C"));
-  cmd = cmd.arg(dir.clone());
+  cmd = cmd.arg("-C");
+  cmd = cmd.arg(dir.as_str());
   if(a.len() > usize(0), {
-    cmd = cmd.arg(String.from(a));
+    cmd = cmd.arg(a);
   });
   if(b.len() > usize(0), {
-    cmd = cmd.arg(String.from(b));
+    cmd = cmd.arg(b);
   });
   if(c.len() > usize(0), {
-    cmd = cmd.arg(String.from(c));
+    cmd = cmd.arg(c);
   });
   status := match(e.io.await(cmd.status(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   if(!status.success(), {
@@ -380,10 +380,10 @@ _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
   _fm_git(&repo, io, ioexn, "add", "lib.yo");
   _fm_git(&repo, io, ioexn, "commit", "--quiet", "-m one");
   mut(rp) := git_command();
-  rp = rp.arg(String.from("-C"));
-  rp = rp.arg(repo.clone());
-  rp = rp.arg(String.from("rev-parse"));
-  rp = rp.arg(String.from("HEAD"));
+  rp = rp.arg("-C");
+  rp = rp.arg(repo.as_str());
+  rp = rp.arg("rev-parse");
+  rp = rp.arg("HEAD");
   out := match(ioexn.io.await(rp.output(io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   sha := String.from_bytes(out.stdout.clone()).trim();
   assert(sha.len() == usize(40), "rev-parse HEAD returned a commit");
@@ -525,11 +525,11 @@ test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
   assert(fetched.commit == fx.sha, "the asked-for commit");
   assert(!io.await(exists(Path.new(`${fetched.dir}/two.yo`), io)), "the later commit's file is not in the tree");
   mut(cnt) := git_command();
-  cnt = cnt.arg(String.from("--git-dir"));
-  cnt = cnt.arg(`${fx.cache}/git/${url_key(&fx.repo)}.git`);
-  cnt = cnt.arg(String.from("rev-list"));
-  cnt = cnt.arg(String.from("--count"));
-  cnt = cnt.arg(String.from("--all"));
+  cnt = cnt.arg("--git-dir");
+  cnt = cnt.arg(`${fx.cache}/git/${url_key(&fx.repo)}.git`.as_str());
+  cnt = cnt.arg("rev-list");
+  cnt = cnt.arg("--count");
+  cnt = cnt.arg("--all");
   out := match(ioexn.io.await(cnt.output(io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   assert(String.from_bytes(out.stdout.clone()).trim() == "1", `the mirror holds one commit: ${String.from_bytes(out.stdout.clone())}`);
   // An abbreviated rev: not fetchable by its id, so the branches and tags
