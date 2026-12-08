@@ -302,10 +302,9 @@ decision moves from v0.2.88 to v0.2.86, right after AFA-7 and E-5: the
 condition "no program asks for generators"
 ([`GENERATORS`](GENERATORS.md) §9, "The decision") is answered by the
 maintainer's request, and the model, benchmark and eval conditions stay hard
-gates. `gen` was adopted at v0.2.86 behind two gates on G-1's merge; if a
-gate fails, or G-1 is not merged by the v0.2.88 cut, v0.3.0 ships errors as
-values and allocation-free async and `gen` and `coro` move to v0.3.x; if G-1 merges
-after the v0.2.87 cut, `coro` alone moves.
+gates. `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08); a gate miss
+means more repair rounds, and a slip moves the freeze and v0.3.0, not the
+features.
 
 | Release | Main path | Std / allocators | Verification / docs |
 | --- | --- | --- | --- |

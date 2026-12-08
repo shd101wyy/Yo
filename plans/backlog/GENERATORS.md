@@ -1,6 +1,6 @@
 # Generators: a `gen` block that `yield`s, a movable value that implements `Iterator`
 
-**Status: ADOPTED 2026-12-08 (VERDICTS-100), not built; G-1 (v0.2.87) merges behind two gates on its own build, §9.2's table and §9.3's gate run (§9, "The decision").** Design ready (VERDICTS-97, 2026-11-28); the question is [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md). Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built. The decision was taken at v0.2.86 on conditions 1, 4 and 5; conditions 2 and 3 are G-1's merge gates. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
+**Status: ADOPTED 2026-12-08 (VERDICTS-100), not built; G-1 (v0.2.87) merges behind two gates on its own build, §9.2's table and §9.3's gate run (§9, "The decision"); `gen` and `coro` ship in 0.3 whatever the gates read, so a miss is another repair round (maintainer, 2026-12-08).** Design ready (VERDICTS-97, 2026-11-28); the question is [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md). Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built. The decision was taken at v0.2.86 on conditions 1, 4 and 5; conditions 2 and 3 are G-1's merge gates. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
 
 The fact base is `origin/develop` `bab404f2e` and the released v0.2.80. The reasoning, the measurements and the ranked alternatives are in the coordinator's `VERDICTS-97.md`; its probes, C model, census scripts and eval harness are the `v97-probes/` directory beside it. *Judgment* marks an assessment.
 
@@ -469,7 +469,7 @@ Positive controls (18): a capture by value; a `&` capture used across a `yield`;
 | `sizeof` the frame | W1, W3, W4 ≤ hand + 8 bytes; W6 ≤ hand + 16 (one drop flag) | | +8 each |
 | Boxed recursion, leaf-direct | recorded (with G-2) | | 17–30, 2.5–2.7 |
 
-**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured once more, every cell. A gated cell that still misses fails condition 2; there is no third table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. The round ends at the v0.2.88 cut whatever its state.
+**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured again, every cell. A gated cell that still misses starts another round the same way, until every gated cell passes in one complete table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. Since 2026-12-08 (maintainer) a miss no longer drops `gen`; a round still running at the v0.2.87 cut moves the freeze and v0.3.0 (§9, "The decision").
 
 ### 9.3 The authorship eval
 
@@ -489,7 +489,7 @@ Positive controls (18): a capture by value; a `&` capture used across a `yield`;
 | **E2**, correctness no worse | K's pooled first-attempt pass rate ≥ H's − 5 points, and K's pass rate within three rounds ≥ H's − 2 points | At 180 an arm and rates near 95% the standard error of the difference is 2.3 points |
 | **E3**, the gain | Passing K solutions average ≤ 0.80 of H's lines | E-a: 0.63 |
 
-E2 and E3 share one repair round: the diagnostics' wording and help, `yo explain` and guide K may change (rules, tasks, grader and guide H are frozen), then both arms run again with fresh samples. E1 has none: its definition already contains the repair. K ≥ H + 10 points is recorded as "a correctness gain" and gates nothing.
+E2 and E3 share their repair rounds: the diagnostics' wording and help, `yo explain` and guide K may change (rules, tasks, grader and guide H are frozen), then both arms run again with fresh samples; a miss starts another round, with the thresholds unchanged. E1 has none: its definition already contains the repair. K ≥ H + 10 points is recorded as "a correctness gain" and gates nothing.
 
 **The scope run** (not a gate), on the v0.2.88 release: all eight tasks (`in_order` needs G-2's `Box(I) <: Iterator` for G12's repair, the tokenizer G-3's `try`) and a ninth, `flatten` yielding `&String` (Q8, restated). Its diagnostics-by-code table shapes G-4, as COROUTINES §9's rows 2 and 3 shape C-4.
 
@@ -570,21 +570,21 @@ Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidat
 
 **Taken 2026-12-08 (VERDICTS-100): `gen` is adopted.** G-1 is a draft stacked on E-6c-2 and merges in v0.2.87 when M1 and M2 pass on its branch build. Each gate is a number, so no further verdict is needed.
 
-| | Would have stopped it | State |
+| | Condition | State |
 | --- | --- | --- |
 | 1 | The model finds a negative row the rules cannot reject | Did not fire: 120 of 120 rows on `84f9882de` |
-| 2 | The compiler's output misses §9.2 after one repair round, or a non-recursive generator allocates | **Merge gate M1** |
-| 3 | No authorship gain, or G6 failing | **Merge gate M2**: §9.3's E1, E2 and E3. The eight-task run on v0.2.88 shapes G-4 and gates nothing |
+| 2 | The compiler's output meets §9.2 (repair rounds until it does), and a non-recursive generator does not allocate | **Merge gate M1** |
+| 3 | An authorship gain, and G6 holding | **Merge gate M2**: §9.3's E1, E2 and E3. The eight-task run on v0.2.88 shapes G-4 and gates nothing |
 | 4 | AFA lands in a shape the lowering cannot share | Did not fire. G-1 reuses the suspension walk, the liveness, the single-pass step, the drop flags, the early-exit drops and the await graph. It does not inherit the task wrapper, the abort walk, the captures-only value or a move flag on every local |
 | 5 | No program asks for generators | Answered by the maintainer's request of 2026-12-01 |
 
-- **If M1 or M2 fails after its repair round,** G-1 stays a draft and nothing is reverted. G-1…G-4, C-1…C-4 and LH-4 move to v0.3.x; v0.3.0 ships errors as values and allocation-free async. A failure of E1 reopens Q6.
-- **Slip.** G-1 merged after the v0.2.87 cut: `coro` (C-1…C-4, LH-4) moves to v0.3.x. Not merged by the v0.2.88 cut: `gen` moves too.
+- **A gate miss is more repair rounds.** M1 and M2 stay quality bars on G-1's merge, with VERDICTS-100's thresholds exactly (including the provisional reading of M2: correctness no worse, at most 0.80 of the lines). A miss does not drop the feature: the lowering (M1), or the guides, the diagnostics and `yo explain` (M2), are repaired round by round until the bar is met, and G-1 stays a draft meanwhile. A failure of E1 reopens Q6.
+- **Slip.** `gen` (G-1…G-4) and `coro` (C-1…C-4) ship in 0.3, before v0.3.0 (maintainer, 2026-12-08). If G-1 or C-1 misses its planned release, the 0.3 feature freeze (v0.2.90) and v0.3.0 move with it; nothing moves to v0.3.x. VERDICTS-100's two fall-backs and its slip rule are void (its "Amended 2026-12-08" section). LH-4 is not covered by this: it keeps [`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md)'s own rule.
 - **§6, "The general body", item 6:** a `return` inside a loop after an await already lowers (v0.2.85); G-1 covers the shape `std/http/wire.yo:643` names. **G9:** the set is kept by a flag per drop-bearing slot, AFA's `__yo_mv_` flags, not by a per-state table.
 
 ## 10. The PRs
 
-Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** If G-1's merge gates fail, v0.3.0 ships errors as values and allocation-free async, and `gen` and `coro` move to v0.3.x (§9, "The decision" has the slip rows).
+Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08): a gate miss is more repair rounds, and a slip of G-1 or C-1 moves the freeze and v0.3.0, not the features (§9, "The decision").
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
