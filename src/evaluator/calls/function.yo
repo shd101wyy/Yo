@@ -11017,6 +11017,35 @@ AccessorCallInfo :: struct(
   has_with : bool,
   (element_lacks_clone : bool) ?= false
 );
+/// The receiver of an accessor call as the user wrote it: a method call
+/// reads `xs.get(i)`, where `ast_expr_to_string` gives `(xs.get)(i)` (the
+/// receiver of `.copied()` is the lending getter's call).
+_accessor_recv_text :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.FnCall(_, func_box, Rc(args), is_infix, _)) => cond(
+      (!is_infix.* && ast_expr_is_fn_call_of(&func_box.*, BF_DOT, Option(usize).Some(usize(2)))) => match(
+        &func_box.*,
+        Rc(.FnCall(_, _, Rc(dot_args), _, _)) => {
+          out := `${_accessor_recv_text(&dot_args(usize(0)))}.${ast_expr_to_string(&dot_args(usize(1)))}(`;
+          (mut(i) : usize) = usize(0);
+          while(i < args.len(), {
+            if(i > usize(0), {
+              out.push_str(", ");
+            });
+            out.push_str(ast_expr_to_string(&args(i)).as_str());
+            i = (i + usize(1));
+          });
+          out.push_str(")");
+          out
+        },
+        Rc(.Atom(_, _)) => ast_expr_to_string(e)
+      ),
+      true => ast_expr_to_string(e)
+    ),
+    Rc(.Atom(_, _)) => ast_expr_to_string(e)
+  )
+);
 /// `call` is a method call `r.m(args)` whose receiver type has an `m_cloned`
 /// sibling in the impl registry (B6-b; plans/archive/VALUES_BY_DEFAULT.md decision
 /// 20): the sibling's name, whether the receiver also reads an element in
@@ -11104,7 +11133,7 @@ _copying_accessor_info :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCo
     AccessorCallInfo(
       method : ca_method,
       cloned : if(ca_has_cloned, ca_cloned, String.new()),
-      recv_text : ast_expr_to_string(&ca_recv),
+      recv_text : _accessor_recv_text(&ca_recv),
       recv_ty_text : type_to_string(&ca_recv_ty),
       has_index : (get_type_trait_methods_by_name_from_env(env, String.from("index"), &ca_recv_ty).len() > usize(0)),
       has_with : (get_type_trait_methods_by_name_from_env(env, String.from("with"), &ca_recv_ty).len() > usize(0)),
