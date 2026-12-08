@@ -110,8 +110,8 @@ K-9's issues:
 | `issues/retired/2026-11-05-the-ctl-in-a-shared-cell-diagnostic-names-field-star-and-suggests-a-value-struct-for-an-rc-payload.md` | S3 |
 
 The two bundle issues wait for K-7 and the row question of §5:
-`issues/retired/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md`
-(S2) and `issues/retired/an-io-await-with-the-wrong-effect-bundle-passes-check.md` (S3).
+`issues/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md`
+(S2) and `issues/an-io-await-with-the-wrong-effect-bundle-passes-check.md` (S3).
 
 **Order and ownership.** K-1, K-2, K-3 and K-10 go first in v0.2.82, before
 AFA-2 starts on the same codegen files; K-4 and K-6 as lanes allow. The core is

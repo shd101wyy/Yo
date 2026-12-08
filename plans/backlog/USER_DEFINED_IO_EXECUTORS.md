@@ -530,8 +530,7 @@ against.
 
 **EX-0: three requests to the lanes in flight.**
 
-1. **E-6c and AFA-4 keep `io_offset`** (done: AFA-4b added it, E-6c left it
-   the table's only effect entry). The E-6 ruling removes `set_effect`
+1. **E-6c and AFA-4 keep `io_offset`.** The E-6 ruling removes `set_effect`
    and `bundle_size` and leaves a per-type `io_offset` as "AFA-4's choice".
    Choose yes, for every task-header type, not only `BoxFuture`'s. AFA-4
    needs it to start an erased block; D12 needs it to find a task's

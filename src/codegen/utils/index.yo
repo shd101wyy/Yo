@@ -264,14 +264,16 @@ impl(
 /// (`<prefix>_frame`, `<prefix>_step`, `<prefix>_frame_init`,
 /// `<prefix>_frame_release`, `<prefix>_frame_abort`, `<prefix>_frame_walk`).
 /// A frame with no await (`is_sync`) runs to its end in one step, so a parent
-/// keeps it in a C local of its step. Every instance is embedded (AFA-7).
-/// `io_field` is the frame's slot of the `Io` its body takes, written by one
-/// typed assignment from the await's `Io` when the child starts.
+/// keeps it in a C local of its step. Every instance is embedded, whatever
+/// its row (AFA-7). `io_field` is the frame's slot of the bundle its body
+/// takes (the `Io`, or until E-6c a bundle struct), written by one typed
+/// assignment from the await's bundle when the child starts.
 FrameInfo :: struct(
   prefix : String,
   result_c_type : String,
   is_sync : bool,
-  io_field : Option(String)
+  io_field : Option(String),
+  io_c_type : String
 );
 derive(FrameInfo, Clone);
 /// A child frame a parent's await embeds: in the parent's frame union
@@ -1618,7 +1620,7 @@ _lookup_named_c_type :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> St
 /// issues/retired/codegen-port-type-model-gaps.md).
 /// Local Future check for the SomeT `get_type_string` fallback: true iff the
 /// SomeT's required traits contain a `FutureTraitT` (the SomeT shape of
-/// `Impl(Future(T))`). Kept local so this foundational module does not
+/// `Impl(Future(T, E))`). Kept local so this foundational module does not
 /// import the evaluator's trait_checking.
 _some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
   match(
@@ -1631,7 +1633,7 @@ _some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
       while((i < n) && !found, {
         match(
           rtts.get_cloned(i),
-          .Some(Rc(.FutureTraitT(_, _, _))) => {
+          .Some(Rc(.FutureTraitT(_, _, _, _, _))) => {
             found = true;
           },
           .Some(_) => (),
@@ -1646,7 +1648,7 @@ _some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
 );
 
 /// The `FutureTraitT` among a SomeT's required traits, if any (the trait
-/// carried by `Impl(Future(T))`). Companion to `_some_t_requires_future`;
+/// carried by `Impl(Future(T, E))`). Companion to `_some_t_requires_future`;
 /// local structural extraction so this foundational module does not import
 /// the evaluator's trait_checking.
 _extract_future_trait_of_some_t :: (fn(t : &TypeValue) -> Option(TypeValue))(
@@ -1662,7 +1664,7 @@ _extract_future_trait_of_some_t :: (fn(t : &TypeValue) -> Option(TypeValue))(
           eft_rtts.get_cloned(eft_i),
           .Some(eft_rt) => match(
             &eft_rt,
-            Rc(.FutureTraitT(_, _, _)) => {
+            Rc(.FutureTraitT(_, _, _, _, _)) => {
               eft_found = Option(TypeValue).Some(Rc.clone(eft_rt));
             },
             _ => ()
@@ -1697,9 +1699,9 @@ _future_interface_pointer :: (fn(ftt : &TypeValue, context : &mut CodeGenContext
     }
   )
 );
-/// The ERASED C spelling of a function result `t` of type `Impl(Future(T))`:
+/// The ERASED C spelling of a function result `t` of type `Impl(Future(T, E))`:
 /// the generic Future interface pointer, whatever state machine `t` resolved
-/// to. A function-typed slot (`fn(..) -> Impl(Future(T))`) spells its
+/// to. A function-typed slot (`fn(..) -> Impl(Future(T, E))`) spells its
 /// result this way, while a function's own prototype returns its concrete
 /// `<block>_sync_fut_t*` / `<block>_state_t*`, so every function-pointer value
 /// and every call through one uses this spelling
@@ -1992,7 +1994,7 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
       .None => __yo_panic("No C type name found for dynamic dispatch type")
     ),
     Rc(.FnTraitT(_, _, _, _, _, _)) => __yo_panic("get_type_string: Fn-trait lowering is Phase 3/5 — not yet ported"),
-    Rc(.FutureTraitT(_, _, _)) => __yo_panic("get_type_string: Future-trait lowering is Phase 5 — not yet ported"),
+    Rc(.FutureTraitT(_, _, _, _, _)) => __yo_panic("get_type_string: Future-trait lowering is Phase 5 — not yet ported"),
     // A `&T` / `&mut T` REFERENCE IN VALUE STRUCTURE (decision 43 step 3,
     // N2b: a reference field of an inline composite, a reference element of
     // a tuple or array) lowers as the design's C row: `const T*` shared,

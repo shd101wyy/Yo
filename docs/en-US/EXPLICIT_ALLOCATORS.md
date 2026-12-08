@@ -115,7 +115,7 @@ Everything a program creates without such an argument is global:
 - interpolated strings (build a placed one with
   `StringBuilder.new(alloc : .Some(a))`),
 - closure environments,
-- the state machines of `io.async` tasks (`io.spawn(f, alloc : .Some(a))`
+- the state machines of `io.async` tasks (`io.spawn(f, io, alloc : .Some(a))`
   places a spawned task's block),
 - the runtime's own bookkeeping (event-loop structures, thread pools).
 
@@ -473,7 +473,7 @@ export(main);
 ```
 
 **A task is global unless its spawn places it.** The state machine of an
-`io.async` task lives on the global allocator; `io.spawn(f, alloc : .Some(a))`
+`io.async` task lives on the global allocator; `io.spawn(f, io, alloc : .Some(a))`
 takes a cold future's block from `a` instead and gives it back when the task
 is released. What the task creates is placed by its own creation sites, as
 anywhere else.

@@ -362,7 +362,7 @@ test("Option.take moves a handle out of an optional slot", {
 });
 
 // ---------------------------------------------------------------------------
-// `io.spawn(f, alloc : a)` places the task block (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// `io.spawn(f, e, alloc : a)` places the task block (plans/backlog/ALLOCATION_FREE_ASYNC.md
 // §2, AFA-4): the block comes from `a` and goes back to it on release.
 // ---------------------------------------------------------------------------
 _Placed :: struct(allocs : usize, frees : usize);
@@ -392,7 +392,7 @@ test("A spawn's alloc places the task block and takes it back", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
   heap := Allocator.from_raw(addr_of(counts));
   {
-    h1 := io.spawn(_placed_one(io), alloc : .Some(heap));
+    h1 := io.spawn(_placed_one(io), io, alloc : .Some(heap));
     h2 := io.spawn(_placed_slow(io), alloc : .Some(heap));
     assert(counts.allocs == usize(2), "both blocks from the allocator");
     assert(match(h1.await(io), .Some(v) => v, .None => i32(0)) == i32(1), "a body with no await");
@@ -402,7 +402,7 @@ test("A spawn's alloc places the task block and takes it back", {
 });
 test("A spawn's alloc : .None is the global allocator", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
-  h := io.spawn(_placed_one(io), alloc : .None);
+  h := io.spawn(_placed_one(io), io, alloc : .None);
   assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(1), "the result");
   assert(counts.allocs == usize(0), "nothing placed");
 });
@@ -410,18 +410,18 @@ test("A placed task spawned inside a task, and an aborted one", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
   heap := Allocator.from_raw(addr_of(counts));
   {
-    outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), alloc : .Some(heap)).await(io), .Some(v) => v, .None => i32(0)));
+    outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), io, alloc : .Some(heap)).await(io), .Some(v) => v, .None => i32(0)));
     assert(io.await(outer) == i32(2), "spawned and joined in a task");
-    h := io.spawn(_placed_slow(io), alloc : .Some(heap));
+    h := io.spawn(_placed_slow(io), io, alloc : .Some(heap));
     h.abort();
     assert(h.await(io).is_none(), "the aborted placed task reads .None");
   };
   assert((counts.allocs == usize(2)) && (counts.frees == usize(2)), "each placed block went back once");
 });
 test("A spawn's alloc is checked", {
-  comptime_expect_error(io.spawn(_placed_one(io), alloc : i32(1)), "is an `Option(Allocator)`");
+  comptime_expect_error(io.spawn(_placed_one(io), io, alloc : i32(1)), "is an `Option(Allocator)`");
   // The AFA-4c ruling's D1: a box is a block already.
-  comptime_expect_error(io.spawn(BoxFuture.new(_placed_one(io)), alloc : .None), "cannot place this task");
+  comptime_expect_error(io.spawn(BoxFuture.new(_placed_one(io)), io, alloc : .None), "cannot place this task");
   assert(true, "rejected at check time");
 });
 _spawn_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(

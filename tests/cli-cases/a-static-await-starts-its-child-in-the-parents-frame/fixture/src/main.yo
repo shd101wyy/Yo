@@ -1,7 +1,7 @@
 //! A static await starts its child in place (plans/backlog/ALLOCATION_FREE_ASYNC.md
 //! §3, AFA-3): a state machine's frame in its parent's await slot, a future
-//! with no await of its own in a local of its parent's step, whatever it
-//! captures (AFA-7: `captured` carries `n`). A root awaited from `main`
+//! with no await of its own in a local of its parent's step, whatever its row
+//! (AFA-7: `bundled`'s row is the bundle `Ctx`). A root awaited from `main`
 //! lives in its C frame; a recursion is boxed, one block per inner level.
 { println } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
@@ -21,14 +21,15 @@ mid :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
     a + b
   })
 );
-captured :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
-  io.async({ n }(io : Io) => {
-    io.await(yield_now(io));
-    io.await(yield_now(io));
-    n
+Ctx :: struct(io : Io, n : i32);
+bundled :: (fn(io : Io) -> Impl(Future(i32, Ctx)))(
+  io.async((ctx : Ctx) => {
+    ctx.io.await(yield_now(ctx.io));
+    ctx.io.await(yield_now(ctx.io));
+    ctx.n
   })
 );
-outer :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (io.await(mid(i32(1), io)) + io.await(captured(i32(0), io)))));
+outer :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (io.await(mid(i32(1), io)) + io.await(bundled(io), Ctx(io : io, n : i32(0))))));
 count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(io : Io) => cond(
     (n == i32(0)) => i32(0),

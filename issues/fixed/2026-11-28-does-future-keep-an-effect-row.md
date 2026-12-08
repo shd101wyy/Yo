@@ -12,7 +12,7 @@ After E-3 (v0.2.84) std has no `exn` parameter and `IoExn` is deleted, so every 
 
 - **Bucket B of VERDICTS-94 §3**: about 2,100 lines (`Future(T, E)` parsing and compatibility, `io.async` binder pre-binding, the bundle layout check, injection at await and spawn, the effect setters in state machines). It is deletable only if the row goes.
 - **ALLOCATION_FREE_ASYNC.** AFA-3 stores the bundle in each embedded frame (`Io bundle;` in §3's C sketch), and AFA-5 declares `BoxFuture(T, E)` in the prelude, so the answer fixes BoxFuture's arity.
-- **Two open bundle issues**: `issues/retired/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md` and `issues/retired/an-io-await-with-the-wrong-effect-bundle-passes-check.md`. Both disappear with the row.
+- **Two open bundle issues**: `issues/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md` and `issues/an-io-await-with-the-wrong-effect-bundle-passes-check.md`. Both disappear with the row.
 - **User capabilities.** A user record of closures (a logger, a clock) can ride in the row today. Without the row it is a capture of the `io.async` body or an ordinary parameter.
 
 ## Options

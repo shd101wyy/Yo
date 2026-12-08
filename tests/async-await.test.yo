@@ -1846,7 +1846,7 @@ test("Test Future no effects backward compat", {
   assert(result == i32(42), "Future(i32) should work without effects");
 });
 // ---------------------------------------------------------------------------
-// 60. A struct of handlers passed through a generic call inside an async body
+// 60. Future(T, E : Type.Struct) — single row spread (backward compat)
 // ---------------------------------------------------------------------------
 test("Test Future with single effect row spread", {
   Raise :: (fn(msg : &String) -> i32);
@@ -2003,6 +2003,32 @@ test("Test Future with mixed individual effect and spread", {
   });
   result := io.await(task);
   assert(result == i32(33), "Future with mixed individual effect and spread should work");
+});
+// ---------------------------------------------------------------------------
+// 65. Future(T, BundleStruct) — explicit bundle-struct effect annotation
+// ---------------------------------------------------------------------------
+test("Test explicit Future annotation with bundle effect struct", {
+  Raise :: (fn(msg : &String) -> i32);
+  Log :: (fn(msg : &String) -> unit);
+  Ctx :: struct(io : Io, raise : Raise, log : Log);
+  (raise : Raise) = (
+    msg -> {
+      return(i32(100));
+    }
+  );
+  (log : Log) = (
+    msg -> {
+      println(msg);
+    }
+  );
+  ctx := Ctx(io : io, raise : raise, log : log);
+  (task : Impl(Future(i32, Ctx))) = io.async((ctx : Ctx) => {
+    ctx.log(`bundle struct test`);
+    ctx.io.await(yield_now(ctx.io));
+    i32(100)
+  });
+  result := io.await(task, ctx);
+  assert(result == i32(100), "Future(i32, Ctx) with bundle struct should work");
 });
 // ---------------------------------------------------------------------------
 // 68. A Future is move-only (plans/archive/VALUES_BY_DEFAULT.md decision 13, §3.13
@@ -2502,14 +2528,18 @@ test("Test JoinHandle await returns Some on success", {
   assert(result.unwrap() == i32(42), "result should be 42");
 });
 // ============================================================================
-// Captured function values called by a task: a body takes what it needs
-// besides its `Io` through its capture list.
+// Effect Injection Tests — verify effect handlers are injected at runtime
+// via io.spawn/io.await into the future's capture struct.
 // ============================================================================
 // ---------------------------------------------------------------------------
-// A sync future (no await inside the closure)
+// Effect injection via io.await (sync future, no await inside closure)
 // ---------------------------------------------------------------------------
-test("Test a captured function value called by a sync future", {
+test("Test effect injection via io.await on sync future", {
   Log :: (fn(msg : &String) -> unit);
+  Ctx :: struct(io : Io, log : Log);
+  task := io.async((ctx : Ctx) => {
+    ctx.log(`effect injected`);
+  });
   (log1 : Log) =
     (
       msg -> {
@@ -2517,17 +2547,47 @@ test("Test a captured function value called by a sync future", {
         println(msg);
       }
     );
-  task := io.async({ log : log1 }(io : Io) => {
-    log(`called`);
-  });
-  io.await(task);
-  unsafe(printf("captured function via await OK\n"));
+  io.await(task, .{ io, log : log1 });
+  unsafe(printf("effect injection via await OK\n"));
 });
 // ---------------------------------------------------------------------------
-// A state-machine future (an await inside the closure)
+// Effect injection via io.spawn, then io.await (set-once semantics)
+// The first spawn sets the effect handlers; the later await is ignored.
 // ---------------------------------------------------------------------------
-test("Test a captured function value called across a yield", {
+test("Test effect injection set-once via io.spawn then io.await", {
   Log :: (fn(msg : &String) -> unit);
+  Ctx :: struct(io : Io, log : Log);
+  task := io.async((ctx : Ctx) => {
+    ctx.log(`spawn first`);
+  });
+  (log1 : Log) =
+    (
+      msg -> {
+        print("SpawnLog: ");
+        println(msg);
+      }
+    );
+  (log2 : Log) =
+    (
+      msg -> {
+        assert(false, "log2 should not be called (set-once semantics)");
+      }
+    );
+  handle := io.spawn(task, .{ io, log : log1 });
+  handle.await(io);
+  unsafe(printf("set-once via spawn OK\n"));
+});
+// ---------------------------------------------------------------------------
+// Effect injection via io.await on async future (SM path, with await inside)
+// ---------------------------------------------------------------------------
+test("Test effect injection via io.await on SM future", {
+  Log :: (fn(msg : &String) -> unit);
+  Ctx :: struct(io : Io, log : Log);
+  task := io.async((ctx : Ctx) => {
+    ctx.log(`before yield`);
+    ctx.io.await(yield_now(ctx.io));
+    ctx.log(`after yield`);
+  });
   (log1 : Log) =
     (
       msg -> {
@@ -2535,13 +2595,8 @@ test("Test a captured function value called across a yield", {
         println(msg);
       }
     );
-  task := io.async({ log : log1 }(io : Io) => {
-    log(`before yield`);
-    io.await(yield_now(io));
-    log(`after yield`);
-  });
-  io.await(task);
-  unsafe(printf("captured function SM path OK\n"));
+  io.await(task, .{ io, log : log1 });
+  unsafe(printf("effect injection SM path OK\n"));
 });
 // ---------------------------------------------------------------------------
 // Break in tagged union (Option) match arm inside async while loop
@@ -2645,68 +2700,79 @@ test("Test mixed break and continue in Option match in async while loop", {
   assert(sum.*.with(cur => cur.*) == i32(19), "sum should be 1+2+4+5+7 = 19");
 });
 // ===========================================================================
-// Captured function values across await points — corner cases
+// Async + Algebraic Effects — additional corner-case tests
 // ===========================================================================
 // ---------------------------------------------------------------------------
-// A captured function called before and after an await.
+// Resume handler (return) inside async closure — handler resumes, execution
+// continues past the effect call site inside the async block.
 // ---------------------------------------------------------------------------
-test("Test a captured function called around an await", {
+test("Test effect resume inside async closure", {
   Raise :: (fn(msg : &String) -> i32);
+  Ctx :: struct(io : Io, raise : Raise);
+  task := io.async((ctx : Ctx) => {
+    a := ctx.raise(`first`);
+    ctx.io.await(yield_now(ctx.io));
+    b := ctx.raise(`second`);
+    r := (a + b);
+    r
+  });
   (raise : Raise) = (
     msg -> {
       return(i32(10));
     }
   );
-  task := io.async({ raise }(io : Io) => {
-    a := raise(`first`);
-    io.await(yield_now(io));
-    b := raise(`second`);
-    r := (a + b);
-    r
-  });
-  result := io.await(task);
-  assert(result == i32(20), "the function returns 10 twice: 10+10=20");
+  result := io.await(task, .{ io, raise });
+  assert(result == i32(20), "resume handler should return 10 twice: 10+10=20");
 });
 // ---------------------------------------------------------------------------
-// A captured function across several await points: the capture is kept in
-// the state machine across its yields.
+// Effect resume across multiple await points — evidence is preserved in the
+// capture struct across state machine yields.
 // ---------------------------------------------------------------------------
-test("Test a captured function across multiple yields", {
+test("Test effect resume across multiple yields", {
   Raise :: (fn(msg : &String) -> i32);
-  (raise : Raise) = (
-    msg -> {
-      return(i32(5));
-    }
-  );
+  Ctx :: struct(io : Io, raise : Raise);
   counter := Rc.new(RefCell(i32).new(0));
-  task := io.async({ counter : Rc.clone(counter), raise }(io : Io) => {
-    a := raise(`before yield 1`);
+  task := io.async({ counter : Rc.clone(counter) }(ctx : Ctx) => {
+    a := ctx.raise(`before yield 1`);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + a);
     });
-    io.await(yield_now(io));
-    b := raise(`between yields`);
+    ctx.io.await(yield_now(ctx.io));
+    b := ctx.raise(`between yields`);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + b);
     });
-    io.await(yield_now(io));
-    c := raise(`after yield 2`);
+    ctx.io.await(yield_now(ctx.io));
+    c := ctx.raise(`after yield 2`);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + c);
     });
     r := counter.*.with(cur => cur.*);
     r
   });
-  result := io.await(task);
-  assert(result == i32(15), "3 calls of 5 each: 15");
+  (raise : Raise) = (
+    msg -> {
+      return(i32(5));
+    }
+  );
+  result := io.await(task, .{ io, raise });
+  assert(result == i32(15), "3 resumes of 5 each: 15");
   assert(counter.*.with(cur => cur.*) == i32(15), "counter should track 5+5+5=15");
 });
 // ---------------------------------------------------------------------------
-// Two captured functions, awaited.
+// Two different effect types injected simultaneously via io.await.
+// Both the Raise and Log handlers are provided via using().
 // ---------------------------------------------------------------------------
-test("Test two captured functions, awaited", {
+test("Test two effects injected via io.await", {
   Raise :: (fn(msg : &String) -> i32);
   Log :: (fn(msg : &String) -> unit);
+  Ctx :: struct(io : Io, raise : Raise, log : Log);
+  task := io.async((ctx : Ctx) => {
+    ctx.log(`hello`);
+    result := ctx.raise(`fail`);
+    ctx.log(`resumed`);
+    result
+  });
   (raise : Raise) = (
     msg -> {
       return(i32(42));
@@ -2718,21 +2784,23 @@ test("Test two captured functions, awaited", {
       println(msg);
     }
   );
-  task := io.async({ raise, log }(io : Io) => {
-    log(`hello`);
-    result := raise(`fail`);
-    log(`resumed`);
-    result
-  });
-  result := io.await(task);
-  assert(result == i32(42), "raise should return 42");
+  result := io.await(task, .{ io, raise, log });
+  assert(result == i32(42), "raise should resume with 42");
 });
 // ---------------------------------------------------------------------------
-// Two captured functions, spawned and joined.
+// Two different effects injected via io.spawn + JoinHandle.await.
 // ---------------------------------------------------------------------------
-test("Test two captured functions, spawned", {
+test("Test two effects injected via io.spawn", {
   Raise :: (fn(msg : &String) -> i32);
   Log :: (fn(msg : &String) -> unit);
+  Ctx :: struct(io : Io, raise : Raise, log : Log);
+  task := io.async((ctx : Ctx) => {
+    ctx.log(`spawned`);
+    ctx.io.await(yield_now(ctx.io));
+    result := ctx.raise(`check`);
+    ctx.log(`resumed`);
+    result
+  });
   (raise : Raise) = (
     msg -> {
       return(i32(7));
@@ -2744,66 +2812,58 @@ test("Test two captured functions, spawned", {
       println(msg);
     }
   );
-  task := io.async({ raise, log }(io : Io) => {
-    log(`spawned`);
-    io.await(yield_now(io));
-    result := raise(`check`);
-    log(`resumed`);
-    result
-  });
-  handle := io.spawn(task);
+  handle := io.spawn(task, .{ io, raise, log });
   result := handle.await(io);
   assert(result.is_some(), "task should succeed");
-  assert(result.unwrap() == i32(7), "raise should return 7");
+  assert(result.unwrap() == i32(7), "raise should resume with 7");
 });
 // ---------------------------------------------------------------------------
-// A captured function called in each iteration of an async while loop.
+// Effect resume in async while loop — effect is called each iteration,
+// handler resumes each time. Validates evidence survives loop iterations.
 // ---------------------------------------------------------------------------
-test("Test a captured function in an async while loop", {
+test("Test effect resume in async while loop", {
   GetValue :: (fn() -> i32);
-  (get_value : GetValue) = (
-    () -> {
-      return(i32(3));
-    }
-  );
+  Ctx :: struct(io : Io, get_value : GetValue);
   sum := Rc.new(RefCell(i32).new(0));
   counter := Rc.new(RefCell(i32).new(0));
-  task := io.async({ sum : Rc.clone(sum), counter : Rc.clone(counter), get_value }(io : Io) => {
+  task := io.async((ctx : Ctx) => {
     while(counter.*.with(cur => cur.*) < i32(4), {
-      v := get_value();
+      v := ctx.get_value();
       sum.*.with_mut(cur => {
         cur.* = (cur.* + v);
       });
       counter.*.with_mut(cur => {
         cur.* = (cur.* + i32(1));
       });
-      io.await(yield_now(io));
+      ctx.io.await(yield_now(ctx.io));
     });
     r := sum.*.with(cur => cur.*);
     r
   });
-  result := io.await(task);
+  (get_value : GetValue) = (
+    () -> {
+      return(i32(3));
+    }
+  );
+  result := io.await(task, .{ io, get_value });
   assert(result == i32(12), "4 iterations * 3 = 12");
 });
 // ---------------------------------------------------------------------------
-// A captured function in an async while loop that a later condition breaks.
+// Effect resume in async while loop with break — handler resumes, then
+// a subsequent condition triggers break.
 // ---------------------------------------------------------------------------
-test("Test a captured function in an async while loop with break", {
+test("Test effect resume in async while loop with break", {
   GetValue :: (fn() -> i32);
-  (get_value : GetValue) = (
-    () -> {
-      return(i32(10));
-    }
-  );
+  Ctx :: struct(io : Io, get_value : GetValue);
   sum := Rc.new(RefCell(i32).new(0));
   counter := Rc.new(RefCell(i32).new(0));
-  task := io.async({ sum : Rc.clone(sum), counter : Rc.clone(counter), get_value }(io : Io) => {
+  task := io.async((ctx : Ctx) => {
     while(true, {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + i32(1));
       });
-      v := get_value();
-      io.await(yield_now(io));
+      v := ctx.get_value();
+      ctx.io.await(yield_now(ctx.io));
       cond(
         (counter.*.with(cur => cur.*) >= i32(3)) => {
           break;
@@ -2817,7 +2877,12 @@ test("Test a captured function in an async while loop with break", {
     r := sum.*.with(cur => cur.*);
     r
   });
-  result := io.await(task);
+  (get_value : GetValue) = (
+    () -> {
+      return(i32(10));
+    }
+  );
+  result := io.await(task, .{ io, get_value });
   // Iterations: 1→get(10)→yield→sum+=10, 2→get(10)→yield→sum+=10, 3→get(10)→yield→break
   assert(result == i32(20), "2 full iterations * 10 = 20");
 });
@@ -5413,9 +5478,11 @@ test("a top-level await returns as soon as its future completes, despite unrelat
   assert(elapsed_ms < i64(60), `await returned ${elapsed_ms} ms after starting; it must not wait for the unrelated 2 s timer (or kqueue's 100 ms wait timeout)`);
   parked.abort();
 });
-// A nested `io.async(...)` inside an async body, awaited by the enclosing
-// body with its own `io`.
-test("a nested io.async inside an async body compiles and awaits under the enclosing io", {
+// A nested `io.async(...)` inside an async body: the inner block takes its row
+// from the receiver (`io`), and the enclosing `io.await(inner)` awaits it with
+// the same bundle. (C60 settled the typing with a richer bundle whose `io`
+// field was the base; `BundleCtx` below still spells that shape.)
+test("a nested io.async inside an async body compiles and awaits with the enclosing bundle", {
   nested_with_bundle :: (fn(io : Io) -> Impl(Future(i32)))(
     io.async((io : Io) => {
       inner := io.async((io : Io) => {
@@ -5427,7 +5494,47 @@ test("a nested io.async inside an async body compiles and awaits under the enclo
     })
   );
   got := io.await(nested_with_bundle(io));
-  assert(got == i32(42), "nested chain result");
+  assert(got == i32(42), "nested bundle chain result");
+});
+// Regression (issues/fixed/io-await-effect-bundle-ignored-inside-io-async.md, C56):
+// inside an io.async body, `e.io.await(fut, bundle)` must inject BUNDLE into
+// `fut` — the bundle named at the await supplies the awaited future's handlers
+// exactly as a top-level `io.await(fut, bundle)` does. The state machine used
+// to forward its own bundle instead, so the inner function never ran and the
+// task's own took the call. The two are told apart by what they return: the
+// inner one 7 (→ Some(8)), the task's own -100 (→ Some(-99)).
+BundleRaise :: (fn(msg : &String) -> i32);
+BundleCtx :: struct(io : Io, raise : BundleRaise);
+bundle_thrower :: (fn(ctx : &BundleCtx) -> Impl(Future(i32, BundleCtx)))(
+  ctx.io.async(c => {
+    return(c.raise(`bang`));
+  })
+);
+bundle_outer_task :: (fn(ctx : &BundleCtx) -> Impl(Future(i32, BundleCtx)))(
+  ctx.io.async(c => {
+    (inner_raise : BundleRaise) =
+      (
+        msg -> {
+          return(i32(7));
+        }
+      );
+    inner := BundleCtx(io : c.io, raise : inner_raise);
+    r := c.io.await(bundle_thrower(&inner), inner);
+    return(r + i32(1));
+  })
+);
+test("io.await inside an async body injects the bundle named at the await, not the task's own", {
+  (outer_raise : BundleRaise) =
+    (
+      msg -> {
+        return(i32(-100));
+      }
+    );
+  ctx := BundleCtx(io : io, raise : outer_raise);
+  handle := io.spawn(bundle_outer_task(&ctx), ctx);
+  result := handle.await(io);
+  assert(result.is_some(), "the task completed");
+  assert(result.unwrap() == i32(8), "the inner function's 7 + 1, not the task's own");
 });
 // ---------------------------------------------------------------------------
 // A module-level global referenced from an io.async closure body
@@ -7058,6 +7165,36 @@ test("a unit parameter captured by an io.async body", {
   assert(io.await(_unit_param_captured((), i32(4), io)) == i32(5), "the capture struct is built without the unit field");
 });
 // ---------------------------------------------------------------------------
+// A non-ASCII field of an effect bundle, injected through a nested await.
+//
+// The effect setter wrote the raw field name as the C member (`sm->….é`),
+// while the struct declares its sanitized C name: clang rejected the program
+// (issues/fixed/async-effect-setter-emits-a-raw-non-ascii-identifier-as-a-c-member-name.md).
+// ---------------------------------------------------------------------------
+_NaHandler :: (fn(msg : &String) -> i32);
+_NaEff :: struct(io : Io, é : _NaHandler);
+_na_inner :: (fn(io : Io) -> Impl(Future(i32, _NaEff)))(
+  io.async(e => {
+    v := e.é(String.from("hi"));
+    return(v);
+  })
+);
+_na_work :: (fn(io : Io) -> Impl(Future(i32, _NaEff)))(
+  io.async(e => {
+    r := e.io.await(_na_inner(io), e);
+    return(r);
+  })
+);
+test("a non-ASCII effect bundle field reaches a nested await", {
+  (h : _NaHandler) = (
+    m -> {
+      return(i32(7));
+    }
+  );
+  eff := _NaEff(io : io, é : h);
+  assert(io.await(_na_work(io), eff) == i32(7), "the handler ran");
+});
+// ---------------------------------------------------------------------------
 // A `=>` closure passed to a generic callback inside an io.async body keeps
 // the future's result type (`h.await(io)` used to find no matching call).
 // issues/fixed/closure-argument-inside-an-io-async-body-loses-the-future-result-type.md
@@ -7378,7 +7515,7 @@ _a2_items_later :: (fn(items : &ArrayList(i32), io : Io) -> Impl(Future(usize)))
 // fire through the `Rc` itself.
 _A2Node :: struct(n : i32);
 _A2WithNode :: struct(node : _A2Node);
-// `Future(T, p)` spells the places a future borrows (decision 43 step 4,
+// `Future(T, E, p)` spells the places a future borrows (decision 43 step 4,
 // N3-1): the trailing origin is recognized by kind, here the `&mut`
 // parameter's place, and the spelled result is accepted where the elided one
 // is.
@@ -7408,11 +7545,11 @@ test("a function forwards a future made over its & and &mut parameters (decision
   assert(c.n == i32(9), "bound, then awaited");
   assert(io.await(_n3_forward_tenfold(&c, io)) == i32(90), "a & parameter forwarded alone");
 });
-test("a future's result type spells its origin: Future(T, p) (decision 43 N3-1)", {
+test("a future's result type spells its origin: Future(T, E, p) (decision 43 N3-1)", {
   mut(c) := _A2Counter(n : i32(0));
   io.await(_n3_bump_spelled(&mut c, io));
   assert(c.n == i32(1), "the spelled-origin future writes through the lent &mut");
-  comptime_expect_error(Future(unit, i32), "The second argument of `Future(T, p)` is an origin");
+  comptime_expect_error(Future(unit, Io, i32), "The third argument of `Future(T, E, p)` is an origin");
 });
 test("a borrowing future: a function returns a future over its & or &mut parameter (§3.13 A2)", {
   mut(c) := _A2Counter(n : i32(0));
@@ -7672,26 +7809,26 @@ test("a future made through a function value is assumed to borrow what the call 
   io.await(fp(&mut c, io));
   assert(c.n == i32(1), "awaited in place, the call through the function value runs");
 });
-// io.await evaluates its `Io` (the receiver) after the future is made
+// io.await evaluates its bundle after the future is made
 // (issues/fixed/an-await-bundle-can-overwrite-the-place-its-future-borrows.md).
-test("a borrowing future's io.await has a receiver that is a place (§3.13 A2)", {
+test("a borrowing future's io.await takes a bundle that is a place (§3.13 A2)", {
   mut(s) := ArrayList(i32).new();
   s.push(i32(7));
   comptime_expect_error(
-    ({
+    io.await(_a2_count(&s, io), {
       s = ArrayList(i32).new();
       io
-    }).await(_a2_count(&s, io)),
-    "the receiver must be a place"
+    }),
+    "the bundle must be a place"
   );
   comptime_expect_error(
-    ({
+    io.await(_a2_count(&s, io), {
       io.await(_a2_push(&mut s, io));
       io
-    }).await(_a2_count(&s, io)),
-    "the receiver must be a place"
+    }),
+    "the bundle must be a place"
   );
-  assert(io.await(_a2_count(&s, io)) == usize(1), "a place receiver is accepted");
+  assert(io.await(_a2_count(&s, io)) == usize(1), "a place bundle is accepted");
 });
 // A pattern binding is a binding
 // (issues/fixed/a-match-arm-binds-a-borrowing-future.md).

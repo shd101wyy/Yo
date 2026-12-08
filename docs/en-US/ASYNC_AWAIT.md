@@ -1387,8 +1387,8 @@ copies, and calling it again with the same future reuses one.
 5. **sync_fut_t optimization**: When an async block has **no await points** (purely synchronous), a lightweight `sync_fut_t` struct is generated instead of a full state machine. It has the same header layout but no state dispatch — the resume function simply calls the closure and sets state to -1 (completed).
 
 6. **An awaited child runs in its parent's frame**: when a state machine awaits an `io.async`
-   future (the block's own value, whatever it captures), the child gets no cell. Its
-   frame (its captures, its `Io`, its locals across awaits) is built in the parent's
+   future (the block's own value, whatever its body's parameter), the child gets no cell. Its
+   frame (its captures, its `Io` or bundle, its locals across awaits) is built in the parent's
    await slot, a union shared by every await of the parent, and the parent's step runs the
    child's step directly. A child with no await runs in C locals of the parent's step. An abort
    of the parent drops the child's locals with its own. A frame never contains itself: a

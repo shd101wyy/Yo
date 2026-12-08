@@ -22,6 +22,7 @@ pragma(Pragma.AllowUnsafe);
   clone_expr_fresh_ids,
   ast_rewritten_node,
   note_rewritten_node,
+  ast_has_rewrite,
   note_io_call_alloc,
   ast_call_args_unmarked,
   next_global_expr_id,
@@ -54,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new, FutureIoRowSite, future_io_row_recording, record_future_io_row_site } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -84,7 +85,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -123,7 +124,7 @@ pragma(Pragma.AllowUnsafe);
   note_rprobe_call,
   rprobe_stats_on
 } :: import("../context.yo");
-{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type, is_prelude_io_struct } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle } :: import("../../types/utils.yo");
@@ -224,11 +225,6 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 /// records the callee as `x.m` and the receiver's mode here, and the probe
 /// starts from `&C` / `&mut C`.
 (g_explicit_ref_receivers : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
-/// The receiver arguments `io.await(f)` / `io.spawn(f)` /
-/// `io.spawn_scoped(f)` were given (the receiver read again as the call's last
-/// argument), by the argument's node id: the dispatched call is not given its
-/// receiver twice.
-(g_injected_io_receivers : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
 /// E0623 for a method call whose receiver's own type lacks the method and
 /// whose `.*` place chain has it (VERDICTS-73), by the method name's node
 /// id (shared by every receiver retry of one call): the miss raises it in
@@ -1213,13 +1209,15 @@ _synth_name_atom :: (fn(name : &(str, static), at : &Token) -> AstExpr)(
 /// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
 /// own instantiation, evaluated in `env` from names synthesized at `at`. Both
 /// names are prelude exports, which no module can shadow.
-/// `io.spawn(f, alloc : a)` and `__yo_box_future_new(f, alloc : a)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// `io.spawn(f, e, alloc : a)`, `io.spawn(f, alloc : a)` and
+/// `__yo_box_future_new(f, alloc : a)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
 /// §2, AFA-4; the AFA-4c ruling, Q-A): the allocator places the task block,
 /// as `Box.new`'s does (plans/reference/ALLOCATOR_PLACEMENT.md). `a` is
 /// checked as an `Option(Allocator)` and recorded under the call's id
 /// (`note_io_call_alloc`); the result is the call without it, which the
 /// caller dispatches. `.None` when the last argument is not `alloc : a`.
-/// The argument goes by label, as on `Box.new`.
+/// The argument goes by label, as on `Box.new`: a positional third argument
+/// of `io.spawn` would be ambiguous while `io.spawn(f, e)` is accepted.
 _io_call_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError))({
   if(args.len() < usize(2), {
     return(.Ok(Option(AstExpr).None));
@@ -4333,15 +4331,15 @@ _try_rewrite_range_index_to_slice_copy :: (
   // node — same node identity.
   Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(ast_expr_id(expr), method_access, Rc.new(new_args), false, tok)))
 });
-/// The SomeType id of a Future type's OUTPUT, unwrapping an `Impl(Future(T))`
-/// constraint. `io.async`'s return type is `Impl(Future(T))`, represented as a
+/// The SomeType id of a Future type's OUTPUT, unwrapping an `Impl(Future(T,E))`
+/// constraint. `io.async`'s return type is `Impl(Future(T, E))`, represented as a
 /// `SomeT` whose `required_trait_types` holds the `FutureTraitT` (not a bare
 /// `FutureTraitT`), so the output must be reached through that constraint. Returns
 /// the output's SomeType id (when the output is itself an unresolved SomeType), or
 /// `None`. Used to bridge the async closure's concrete result to the matching
 /// `io.await` site without touching the future type — see
 /// issues/fixed/yo-self-async-await-struct-result-eval.md.
-/// `wrapper` (an io.async result, `Impl(Future(T))`) with its future
+/// `wrapper` (an io.async result, `Impl(Future(T, E))`) with its future
 /// OUTPUT `T` carrying `concrete` as its resolution. The output is fresh per
 /// call (`_freshen_io_builtin_callee`), so the resolution travels with this
 /// call's future type to its `io.await` and to codegen, and no global entry
@@ -4362,9 +4360,9 @@ _with_future_output_resolution :: (fn(wrapper : &TypeValue, concrete : &TypeValu
           .Some(rt) => new_rtt.push(
             match(
               &rt,
-              Rc(.FutureTraitT(fb, fo, fog)) => match(
+              Rc(.FutureTraitT(fb, fo, fel, fet, fog)) => match(
                 fo,
-                Rc(.SomeT({ id : _ })) => Rc.new(TypeValueNode.FutureTraitT(fb.clone(), t_with_resolution(&fo.*, concrete), Rc.clone(fog))),
+                Rc(.SomeT({ id : _ })) => Rc.new(TypeValueNode.FutureTraitT(fb.clone(), t_with_resolution(&fo.*, concrete), Rc.clone(fel), Rc.clone(fet), Rc.clone(fog))),
                 _ => Rc.clone(rt)
               ),
               _ => Rc.clone(rt)
@@ -4411,7 +4409,7 @@ _future_output_some_id :: (fn(t : &TypeValue) -> Option(String))(
   )
 );
 /// Freshen an io.async call's result type PER CALL SITE: rebuild the wrapper
-/// `Impl(Future(T))` SomeT with a fresh id and no resolution, so per-call
+/// `Impl(Future(T, E))` SomeT with a fresh id and no resolution, so per-call
 /// resolutions stay per-call-isolated. The OUTPUT `T` inside it is already
 /// fresh per call: `_freshen_io_builtin_callee` substitutes new binders
 /// through the whole callee before the call. Previously the output id was
@@ -4597,7 +4595,7 @@ _names_list_contains :: (fn(names : &ArrayList(String), n : &String) -> bool)({
   false
 });
 
-/// `Future(T, p)` (decision 43 step 4, N3-1): the io.async result `t`
+/// `Future(T, E, p)` (decision 43 step 4, N3-1): the io.async result `t`
 /// (its per-call wrapper SomeT) with its `FutureTraitT`'s origin set to the
 /// places `names`; the wrapper keeps its id, so the registry still finds it.
 /// The places the future's origin ALREADY names STAY (`future_origin_names`,
@@ -4645,7 +4643,7 @@ _stamp_future_origin :: (fn(t : &TypeValue, names : &ArrayList(String)) -> TypeV
           .Some(rt) => new_rtt.push(
             match(
               &rt,
-              Rc(.FutureTraitT(base_name : fb, output : fo)) => Rc.new(TypeValueNode.FutureTraitT(base_name : fb.clone(), output : Rc.clone(fo), origin : t_origin_named(&shared_list(merged.clone())))),
+              Rc(.FutureTraitT(base_name : fb, output : fo, effect_labels : fel, effect_types : fet)) => Rc.new(TypeValueNode.FutureTraitT(base_name : fb.clone(), output : Rc.clone(fo), effect_labels : Rc.clone(fel), effect_types : Rc.clone(fet), origin : t_origin_named(&shared_list(merged.clone())))),
               _ => Rc.clone(rt)
             )
           ),
@@ -4658,11 +4656,16 @@ _stamp_future_origin :: (fn(t : &TypeValue, names : &ArrayList(String)) -> TypeV
   )
 });
 /// §3.13 at an io builtin call: `io.async` registers its body's borrows on
-/// the future it returns (A2, `_register_borrowing_future`), and `io.await`
+/// the future it returns (A2, `_register_borrowing_future`), `io.await`
 /// checks that the future it is given was checked where it was made and that
-/// its `Io` cannot touch what that future borrows (A2,
-/// `_check_awaited_future`).
+/// its bundle cannot touch what that future borrows (A2,
+/// `_check_awaited_future`), and `io.await`/`io.spawn` check the bundle they
+/// copy into the future (A6, `_check_bundle_fields_copy`).
 _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(ArrayList(String), AnyError))({
+  try(_check_bundle_fields_copy(expr, args, ctx));
+  if(future_io_row_recording(), {
+    _record_io_row_bundle(expr, args, ctx);
+  });
   _note_await_graph(expr, ret_ty, args, ctx);
   if(!capture_borrows_exist(), {
     return(.Ok(ArrayList(String).new()));
@@ -4675,6 +4678,37 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     },
     true => .Ok(ArrayList(String).new())
   )
+});
+/// `yo fix --future-io-row` (the E-6 ruling, step E-6a): a written
+/// `a.await(f, b)` / `a.spawn(f, b)` whose bundle `b` is the prelude's `Io`
+/// is `b.await(f)`. A call whose bundle is another type vetoes its site (one
+/// specialization of a generic body reads another bundle). A one-argument
+/// call (`ast_has_rewrite`) spells no bundle.
+_record_io_row_bundle :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), ctx : &EvalContext) -> unit)({
+  if((!(is_io_await_call(expr) || is_io_task_start_call(expr))) || (args.len() != usize(2)) || ast_has_rewrite(expr), {
+    return(());
+  });
+  (recv : Option(AstExpr)) = .None;
+  (method : Option(AstExpr)) = .None;
+  match(
+    expr,
+    Rc(.FnCall(_, rb_callee, _, _, _)) => match(
+      &rb_callee.*,
+      Rc(.FnCall(_, _, Rc(rb_dargs), true, _)) => if(rb_dargs.len() == usize(2), {
+        recv = rb_dargs.get_cloned(usize(0));
+        method = rb_dargs.get_cloned(usize(1));
+      }),
+      _ => ()
+    ),
+    _ => ()
+  );
+  if(recv.is_none(), {
+    return(());
+  });
+  keep := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return(()));
+  cut := match(args.get_cloned(usize(1)), .Some(a) => _unlabeled_argument(&a), .None => return(()));
+  is_io := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&cut)), .Some(ci) => is_prelude_io_struct(&resolve_cell_chain(&ci.ty())), .None => false);
+  record_future_io_row_site(expr, if(is_io, Option(FutureIoRowSite).Some(FutureIoRowSite(keep : keep, cut : cut, method : method, receiver : recv)), Option(FutureIoRowSite).None));
 });
 /// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1): an
 /// `io.async` call is an instance, an `io.await` (or an `io.spawn_scoped`, whose
@@ -4769,6 +4803,48 @@ _await_local_call :: (fn(fut : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))
     .None => Option(AstExpr).None
   )
 );
+/// §3.13 A6: `io.spawn` and a cold `io.await` copy the effect bundle into the
+/// future bitwise, since one bundle starts many futures. A field that is not
+/// implicitly copyable (move-only, or plain data without `Copy`) would be
+/// copied by that, so it is an error at the site. A counted handle is one
+/// since decision 17 (V2c): a bundle holds no owned value, and shared state
+/// reaches a task through its capture list (`{ st : Rc.clone(st) }`) or a
+/// handler as an argument of the effect call (plans/reference/VALUES_AND_OWNERSHIP.md,
+/// "A6, the bundle").
+_check_bundle_fields_copy :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), ctx : &EvalContext) -> Result(unit, AnyError))({
+  if(!(is_io_await_call(expr) || is_io_task_start_call(expr)), {
+    return(.Ok(()));
+  });
+  bundle := match(args.get_cloned(usize(1)), .Some(a) => _unlabeled_argument(&a), .None => return(.Ok(())));
+  bundle_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&bundle)), .Some(bi) => Rc.clone(bi.ty()), .None => return(.Ok(())));
+  match(
+    bundle_ty,
+    Rc(.Struct({ field_labels : labels, field_types : types })) => {
+      (fi : usize) = usize(0);
+      while(fi < types.len(), fi = (fi + usize(1)), {
+        fty := match(types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        if(type_requires_explicit_copy(&fty), {
+          label := match(labels.get_cloned(fi), .Some(l) => l, .None => String.new());
+          try(
+            raise_flow_violation(
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(&bundle),
+                  `The effect bundle's field \`${label}\` (\`${type_to_string(&fty)}\`) is not implicitly copyable, and \`${cond(is_io_spawn_call(expr) => "io.spawn", is_io_spawn_scoped_call(expr) => "io.spawn_scoped", true => "io.await")}\` copies the bundle into the future it starts (one bundle starts many futures).`,
+                  Option(String).Some(`a bundle holds no owned value: pass shared state to the task through its capture list (\`io.async({ st : Rc.clone(st) }(e : Io) => ...)\`), or to a handler as an argument of the effect call`)
+                ),
+                E_USE_OF_MOVED_VALUE
+              ),
+              ctx
+            )
+          );
+        });
+      });
+    },
+    _ => ()
+  );
+  .Ok(())
+});
 /// The expressions whose value is the value of `e`: `e` itself, or the arm
 /// values of a `cond`/`match` (an `if` reads through its expansion) and the
 /// tail of a block, recursively.
@@ -4807,12 +4883,11 @@ _future_value_leaves :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr)) -> unit
     true => out.push(Rc.clone(e.*))
   );
 });
-/// §3.13 A2 at `io.await`: the `Io` the future runs under (the receiver,
-/// passed as the call's last argument), evaluated after the future is made,
-/// must be a place when the future borrows anything. An expression that runs
-/// code could move, overwrite or lend `&mut` a place the future borrows, and
-/// the future's lent `&T` copy relies on that place staying frozen until the
-/// await completes. Where the future came from no longer
+/// §3.13 A2 at `io.await`: the bundle argument, evaluated after the future
+/// is made, must be a place when the future borrows anything. An expression
+/// that runs code could move, overwrite or lend `&mut` a place the future
+/// borrows, and the future's lent `&T` copy relies on that place staying
+/// frozen until the await completes. Where the future came from no longer
 /// matters (decision 43 step 4): a bound future froze its places from its
 /// binding on (`bind`).
 _check_awaited_future :: (fn(args : &ArrayList(AstExpr), ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -4822,16 +4897,16 @@ _check_awaited_future :: (fn(args : &ArrayList(AstExpr), ctx : &EvalContext) -> 
   if(bs.len() == usize(0), {
     return(.Ok(()));
   });
-  io_arg := match(args.get_cloned(usize(1)), .Some(a) => _unlabeled_argument(&a), .None => return(.Ok(())));
-  if(!_is_plain_place_expr(&io_arg), {
+  bundle := match(args.get_cloned(usize(1)), .Some(a) => _unlabeled_argument(&a), .None => return(.Ok(())));
+  if(!_is_plain_place_expr(&bundle), {
     b0 := match(bs.get_cloned(usize(0)), .Some(x) => x, .None => return(.Ok(())));
     try(
       raise_flow_violation(
         with_code(
           format_error_message_with_help(
-            ast_expr_token(&io_arg),
-            `The \`Io\` this \`io.await\` runs its future under (the receiver) is evaluated after the future is made, and the future borrows \`${capture_borrow_place_string(&b0)}\` until the await completes: an \`Io\` expression that runs code could move, overwrite or lend \`&mut\` that place first. With a borrowing future the receiver must be a place (\`io\`, \`self.io\`).`,
-            Option(String).Some(String.from("compute the `Io` before the statement (`b := ...; b.await(f(&x, io))`)"))
+            ast_expr_token(&bundle),
+            `The effect bundle of this \`io.await\` is evaluated after its future is made, and the future borrows \`${capture_borrow_place_string(&b0)}\` until the await completes: a bundle that runs code could move, overwrite or lend \`&mut\` that place first. With a borrowing future the bundle must be a place (\`io\`, \`self.io\`).`,
+            Option(String).Some(String.from("compute the bundle before the statement (`b := ...; io.await(f(&x, io), b)`)"))
           ),
           E_BORROW_CONFLICT
         ),
@@ -5296,8 +5371,8 @@ _future_call_receiver_offset :: (fn(op_callee : &AstExpr, op_args : &ArrayList(A
 /// the receiver first, then the arguments in order. A later argument that
 /// moves, overwrites or lends `&mut` one of those places would leave the
 /// future holding a moved, replaced or aliased place (decision 28's argument
-/// exclusivity, extended over the future's life, as the receiver rule extends
-/// it over `io.await`'s).
+/// exclusivity, extended over the future's life, as the bundle rule extends it
+/// over `io.await`'s).
 _check_future_call_argument_conflicts :: (fn(op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), ctx : &EvalContext) -> Result(unit, AnyError))({
   labels := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(op_callee)),
@@ -7273,7 +7348,7 @@ _adopt_deep_resolution :: (fn(original : &TypeValue, resolved : &TypeValue) -> b
 /// AND return types. This closes the per-call lineage end-to-end: the action
 /// param's `T` the closure registers IS the future output's `T` the await
 /// reads, and a sibling call — e.g. command.yo's declared
-/// `Impl(Future(Output))` during std eval — can no longer poison the
+/// `Impl(Future(Output, IoExn))` during std eval — can no longer poison the
 /// shared declaration ids (the `Output*`-prototype class,
 /// issues/retired/yo-self-async-emission-cluster.md item 7 layer 2).
 _freshen_io_builtin_callee :: (fn(ft : &TypeValue) -> TypeValue)(
@@ -7452,8 +7527,13 @@ _gc_collect_binder_sites :: (
               gi = (gi + usize(1));
             });
           },
-          Rc(.FutureTraitT(_, fo, _)) => {
+          Rc(.FutureTraitT(_, fo, _, fet, _)) => {
             work.push(Rc.clone(fo));
+            (ei : usize) = usize(0);
+            while(ei < fet.len(), {
+              match(fet.get(ei), .Some(et) => work.push(et), .None => ());
+              ei = (ei + usize(1));
+            });
           },
           _ => ()
         ),
@@ -7485,7 +7565,7 @@ _gc_freshen_all_sites :: (
   // natural binder name there is. `substitute` keys on (name, frame_level), so
   // mapping every level of a name to ONE replacement COLLAPSES distinct type
   // variables that merely share a name: the callee's `T` and the prelude
-  // `Future(T)`'s `T`, which rides along inside a re-evaluated
+  // `Future(T, E)`'s `T`, which rides along inside a re-evaluated
   // `Impl(Future(i32) Io)`, become the same variable. Measured 2026-09-13:
   // with per-NAME minting, `std/thread.yo`'s `spawn_blocking` — `generic(T)` —
   // still miscompiled at a second `T`, and renaming its binder to `RB`,
@@ -7601,7 +7681,7 @@ _freshen_generic_closure_callee :: (
       });
       // The result must be a FUTURE-implementing existential. That is not a
       // convenience narrowing — it IS the id-keyed channel this whole fix is
-      // about: the concrete behind an `Impl(Future(R))` is published under
+      // about: the concrete behind an `Impl(Future(R, ...))` is published under
       // the binder's id by the io.async stamp and read back by `io.await`
       // through the same id, which is what a shared binder cannot serve.
       //
@@ -7673,7 +7753,7 @@ _freshen_generic_closure_callee :: (
 });
 /// True if this function type has a regular parameter that is a SomeType
 /// wrapping an Fn trait (a closure param, e.g. `cb : Impl(Fn(...), Send)`) or
-/// the Future trait (a future param, `f : Impl(Future(T))`).
+/// the Future trait (a future param, `f : Impl(Future(T, E))`).
 /// Used to NARROW the non-generic specialization trigger: only closure-param
 /// and future-param soft-generic functions (Thread.spawn / io.async-style) are
 /// specialized for codegen so the param lowers to its concrete capture struct
@@ -9228,7 +9308,7 @@ _partial_application_binders :: (
 /// Reading them from the return rather than from `Func.forall_types` is what
 /// makes them the SAME objects the re-evaluated type would have to carry, and
 /// the name filter is applied ONCE, here, where the names are unambiguously
-/// this callee's — not against the prelude's `Future(T)` binders, which ride
+/// this callee's — not against the prelude's `Future(T, E)` binders, which ride
 /// along inside the re-evaluated type and share those names.
 _rre_binder_ids :: (
   fn(ret : &TypeValue, forall_names : &ArrayList(String)) -> ArrayList(String)
@@ -9283,8 +9363,13 @@ _rre_binder_ids :: (
               gi = (gi + usize(1));
             });
           },
-          Rc(.FutureTraitT(_, fo, _)) => {
+          Rc(.FutureTraitT(_, fo, _, fet, _)) => {
             work.push(Rc.clone(fo));
+            (ei : usize) = usize(0);
+            while(ei < fet.len(), {
+              match(fet.get(ei), .Some(et) => work.push(et), .None => ());
+              ei = (ei + usize(1));
+            });
           },
           _ => ()
         ),
@@ -9304,7 +9389,7 @@ _rre_binder_ids :: (
 /// level further: into an `Impl`'s traits, and through the `Fn` / `Future`
 /// trait members that carry the binder.
 ///
-/// By SomeT **id**, never by name. The prelude's own `Future(T)` declaration
+/// By SomeT **id**, never by name. The prelude's own `Future(T, E)` declaration
 /// carries binders named `T` and `E`, and those names ride along inside the
 /// re-evaluated `Impl(Future(i32) Io)` — so a name comparison reports "still
 /// mentions T" for a callee whose forall merely happens to be called `T`, which
@@ -9369,8 +9454,13 @@ _rre_mentions_binder :: (fn(t : &TypeValue, ids : &ArrayList(String)) -> bool)({
               gi = (gi + usize(1));
             });
           },
-          Rc(.FutureTraitT(_, fo, _)) => {
+          Rc(.FutureTraitT(_, fo, _, fet, _)) => {
             work.push(Rc.clone(fo));
+            (ei : usize) = usize(0);
+            while(ei < fet.len(), {
+              match(fet.get(ei), .Some(et) => work.push(et), .None => ());
+              ei = (ei + usize(1));
+            });
           },
           _ => ()
         ),
@@ -13543,7 +13633,7 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
-    // `io.spawn(f, alloc : a)` and `__yo_box_future_new(f, alloc : a)`
+    // `io.spawn(f, e, alloc : a)` and `__yo_box_future_new(f, alloc : a)`
     // place the task block in `a`: the call is dispatched without the
     // allocator, which is recorded for codegen (`_io_call_without_alloc`).
     if((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new"), {
@@ -13558,19 +13648,14 @@ _evaluate_function_call_unanchored :: (
         .None => ()
       );
     });
-    // `io.await(f)`, `io.spawn(f)` and `io.spawn_scoped(f)` give the task
-    // their receiver: the builtin's last parameter is that `Io`
-    // (`__yo_io_await(fut, io)`), and the call is dispatched as
-    // `__yo_io_await(f, io)` (the E-6 ruling). The call is recorded as
-    // rewritten under its own id (`note_rewritten_node`), so every reader of
-    // its arguments sees the `Io` (`io_call_args`). The receiver is read
-    // again as the argument. A call written with more arguments
-    // (`io.await(f, e)`) gets the ordinary argument-count error, counting the
-    // receiver as a method call does. The dispatched call, whose last
-    // argument is the receiver given here (`g_injected_io_receivers`), is
-    // not given it again.
-    ri_given := match(args.last_cloned(), .Some(ri_last) => g_injected_io_receivers.with({ ri_id : ast_expr_id(&ri_last) }(m) => m.contains(&ri_id)), .None => false);
-    if(((iob_marker == "__yo_io_await") || (iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_io_spawn_scoped")) && !ri_given, {
+    // `io.await(f)` and `io.spawn(f)` take the receiver as the bundle: the
+    // call is `io.await(f, io)` (the E-6 ruling, step E-6a; a bundle-less
+    // `Future(T)` means the row `Io`). The call is recorded as rewritten
+    // under its own id (`note_rewritten_node`), so every reader of its
+    // arguments sees the bundle (`io_call_args`), and is dispatched as that
+    // call. The receiver is read again as the argument, as `io.await(f, io)`
+    // writes it.
+    if(((iob_marker == "__yo_io_await") || (iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_io_spawn_scoped")) && (args.len() == usize(1)), {
       match(
         Rc.clone(func_expr),
         Rc(.FnCall(_, _, Rc(ra_dargs), true, _)) => if(ra_dargs.len() == usize(2), {
@@ -13578,11 +13663,7 @@ _evaluate_function_call_unanchored :: (
             ra_dargs.get_cloned(usize(0)),
             .Some(ra_recv) => {
               ra_args := args.clone();
-              ra_io := clone_expr_fresh_ids(&ra_recv);
-              g_injected_io_receivers.with_mut({ ra_io_id : ast_expr_id(&ra_io) }(m) => {
-                _new := m.insert(ra_io_id);
-              });
-              ra_args.push(ra_io);
+              ra_args.push(clone_expr_fresh_ids(&ra_recv));
               match(
                 expr,
                 Rc(.FnCall(ra_id, ra_fb, _, ra_infix, ra_tok)) => {
@@ -16794,7 +16875,7 @@ Fix: wrap the call:
         // `T` at synthesis regresses ALL async — the pipeline keeps the future
         // output as an unresolved SomeType through eval; see
         // issues/fixed/yo-self-async-await-struct-result-eval.md). Instead: at io.async,
-        // the future OUTPUT (the result is `Impl(Future(T))`, a SomeT whose
+        // the future OUTPUT (the result is `Impl(Future(T,E))`, a SomeT whose
         // required-trait FutureTraitT carries the output) takes the closure's
         // CONCRETE result (read from the func_id side-table) as its resolution
         // (`_with_future_output_resolution`); at io.await, refine ONLY this

@@ -611,20 +611,21 @@ _scoped_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
 test("a recursive scoped child is boxed", {
   assert(io.await(_scoped_countdown(i32(5), io)) == i32(5), "every level completed");
 });
-/// A body with captures is a frame like any other (AFA-7), so it starts a
-/// scoped child in its frame.
+/// A body whose row is a bundle is a frame like any other (AFA-7), so it
+/// starts a scoped child in its frame.
+_ScopedCtx :: struct(io : Io, k : i32);
 _yields_seven :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     e.await(yield_now(e));
     i32(7)
   })
 );
-_scoped_with_capture :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(
-  io.async({ k }(io : Io) => {
-    h := io.spawn_scoped(_yields_seven(io));
-    match(io.await(h.join(io)), .Some(v) => (v + k), .None => i32(-1000))
+_scoped_in_bundle :: (fn(io : Io) -> Impl(Future(i32, _ScopedCtx)))(
+  io.async((ctx : _ScopedCtx) => {
+    h := ctx.io.spawn_scoped(_yields_seven(ctx.io));
+    match(ctx.io.await(h.join(ctx.io)), .Some(v) => (v + ctx.k), .None => i32(-1000))
   })
 );
-test("a body with captures starts a scoped child", {
-  assert(io.await(_scoped_with_capture(i32(35), io)) == i32(42), "the child's result reached the capturing body");
+test("a body whose row is a bundle starts a scoped child", {
+  assert(io.await(_scoped_in_bundle(io), _ScopedCtx(io : io, k : i32(35))) == i32(42), "the child's result reached the bundle body");
 });
