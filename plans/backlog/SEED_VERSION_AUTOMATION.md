@@ -102,6 +102,17 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-08): the future's effect row is deleted (ERRORS_AS_VALUES E-6c-2)
+
+**Generation A (E-6c-1, v0.2.86):** codegen reads a future type's vtable `io_offset` from the body's parameter
+slot, not from the future's row, and the flowability check pairs an io builtin's arguments in dispatch order. The
+v0.2.85 seed reads `io_offset` from the row: built by it against a row-less prelude, every `io.async` block's
+`io_offset` is `(size_t)-1` and a spawned or awaited task runs with a zeroed `Io`.
+
+**Generation B (E-6c-2, once `SEED_VERSION` is v0.2.86):** rebase the parked deletion (commit `ee72cd9e6`, in
+`v0286/e6c`'s history) on develop and gate it: the row leaves `FutureTraitT` and the prelude, `io.await(f, e)` is an
+argument-count error, and `yo fix --future-io-row` goes.
+
 ## Seed-gated follow-up (2026-12-07): `env.var`'s name becomes `&str` (STD_RUST_ALIGNMENT P-2, process/env)
 
 **Generation A (v0.2.86):** `yo test` writes `env.var("YO_TEST_INDEX")` into each batch (`src/main.yo`, the batch
