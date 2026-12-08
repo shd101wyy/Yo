@@ -8509,7 +8509,13 @@ _fv_restore_order_exprs :: (fn(list : &ArrayList(AstExpr), idx : &ArrayList(usiz
     match(
       best_q,
       .Some(bq) => {
-        match(list.get(bq).cloned(), .Some(v) => out.push(v), .None => ());
+        // An in-place read, not `list.get(bq).cloned()`: that spelling makes
+        // the caller's `runtime_arg_exprs = _fv_restore_order_exprs(&runtime_arg_exprs, …)`
+        // skip the drop of the old list
+        // (issues/2026-12-08-a-reassignment-from-a-call-that-clones-through-a-lent-list-skips-the-old-values-drop.md).
+        if(bq < list.len(), {
+          out.push(list(bq).clone());
+        });
         bound = (best_ix + usize(1));
       },
       .None => {

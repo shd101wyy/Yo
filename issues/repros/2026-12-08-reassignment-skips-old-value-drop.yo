@@ -1,0 +1,78 @@
+// Run from the repo root with the P-1 tree (before the fix) under ASan:
+//   yo compile issues/repros/2026-12-08-reassignment-skips-old-value-drop.yo --std-path ./std --sanitize address -o r && ./r
+// LeakSanitizer reports 3 x 32 bytes allocated by `runtime_arg_exprs.push` (src/evaluator/calls/function.yo).
+// The runtime-mode case of tests/internal/verifier-list-len.test.yo as a program.
+{ String, StringBuilder } :: import("std/string");
+{ Exception } :: import("std/error");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{
+  mm_load_file,
+  mm_preload_prelude,
+  mm_resolve_entry_abs,
+  mm_reset,
+  mm_set_shared_expr_info_table,
+  resolve_std_path,
+  _take_load_error
+} :: import("../../src/module-manager.yo");
+{ expr_info_table_new } :: import("../../src/expr-info.yo");
+{ clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
+{
+  set_verify_mode_override,
+  set_verify_target_paths,
+  take_verify_tasks
+} :: import("../../src/evaluator/builtins/contracts.yo");
+{
+  default_verify_run_config,
+  resolve_solver_sync,
+  verify_and_strip_tasks,
+  VerifyFnReport,
+  summarize_verify_reports
+} :: import("../../src/verifier/driver.yo");
+
+_load_reports :: (
+  fn(rel_path : &String, io : Io, expect_ok : bool) -> ArrayList(VerifyFnReport)
+)({
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, `verifier_list_len: unexpected throw: ${err.*}`);
+      }
+    )
+  );
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  targets.push(rel_path.clone());
+  targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
+  _ := take_verify_tasks();
+  set_verify_mode_override(Option(String).None);
+  set_verify_target_paths(&targets);
+  clear_module_cache();
+  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  match(
+    _take_load_error(),
+    .Some(rendered) => {
+      assert(
+        outcome.ok == expect_ok,
+        `fixture ${rel_path} load ok=${outcome.ok.to_string()} (expected ${expect_ok.to_string()}): ${rendered}`
+      );
+    },
+    .None => {
+      assert(outcome.ok == expect_ok, `fixture ${rel_path} load ok=${outcome.ok.to_string()}`);
+    }
+  );
+  cfg := default_verify_run_config();
+  binary := match(
+    resolve_solver_sync(&cfg),
+    .Resolved(p) => p,
+    _ => String.new()
+  );
+  verify_and_strip_tasks(&cfg, &binary, take_verify_tasks())
+});
+main :: (fn(io : Io) -> unit)({
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/dml-list-get-runtime.yo"), io, true);
+  assert(reports.len() == usize(0), "no tasks");
+});
+export(main);
