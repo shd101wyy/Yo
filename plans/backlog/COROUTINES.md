@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.86 does not adopt `gen`, that body is still built, as C-1's base. Audited 2026-12-01 ([#2215](https://github.com/shd101wyy/Yo/issues/2215)); the rulings are folded into §1–§11, and each finding's status is in "Audit #2215" at the end.
+**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. `gen` was adopted on 2026-12-08 behind two gates on G-1's merge (GENERATORS §9). C-1 builds on G-1's general body; if G-1 does not merge, C-1…C-4 move to v0.3.x with it, and if it merges after the v0.2.87 cut they move alone. Audited 2026-12-01 ([#2215](https://github.com/shd101wyy/Yo/issues/2215)); the rulings are folded into §1–§11, and each finding's status is in "Audit #2215" at the end.
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
@@ -564,20 +564,20 @@ Built with GENERATORS G-0c on the branch `v0283/gen0` (v0.2.83). The model, the 
 
 **The costs.** One more reserved word; a second consumer protocol beside `Iterator` that no adapter covers; one new soundness rule in the checker and the model; docs in two languages and a pack entry; CV-1 close behind; a feature name whose prior, for a model, is mostly async (VERDICTS-98 §10 found no study of models writing two-way coroutines, and no pilot was possible without a build).
 
-**The gates and the evidence**, produced by C-0b, E-b and G-1. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
+**The gates and the evidence**, produced by C-0b, G-1b's eval gate run (GENERATORS §9.3, M2) and G-1. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
 
 | | Evidence | Kind | Reads as |
 | --- | --- | --- | --- |
 | 1 | The executable model accepts §8's positive rows and rejects its negative rows, and the ablation of C16 turns each negative row into a dangling read | **Gate** | The rules are right; without this, no C-1. If C16 alone fails, v1 ships with owned resume arguments only and the borrowed form waits for a sound rule |
 | 2 | A census of hand-written resumable machines (a state tag plus a step method) in `std` and the example repositories | Scope | Demand: which machines C-4 converts and which the docs show |
 | 3 | An eval arm: the same push tasks (a framed decoder, a handshake, a tick-driven controller) written as a state struct and as a `coro`, on a C-1 build, graded on first-attempt compile and on behaviour, with the consumer loop graded separately | Scope | Where models go wrong, so the diagnostics, the `yo explain` pages and the pack target it. The consumer side is where errors are expected |
-| 4 | E-b at the v0.2.86 decision adopts `gen`, and G-1 is merged with the corpus green in `target` mode | **Gate** | Whether the shared body, its diagnostics and its repairs work for models at all (G-4, in C-1's release, is too late to gate it) |
+| 4 | G-1 is merged behind its gates M1 and M2 (GENERATORS §9), with the corpus green in `target` mode | **Gate** | Whether the shared body, its diagnostics and its repairs work for models at all (G-4, in C-1's release, is too late to gate it) |
 
 Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry no threshold.
 
 ## 10. The PRs
 
-The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
+The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates; taken 2026-12-08, VERDICTS-100: `gen` adopted, the benchmark and eval conditions are G-1's merge gates M1 and M2), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Generators: a `gen` block that `yield`s, a movable value that implements `Iterator`
 
-**Status: BACKLOG, design ready (VERDICTS-97, 2026-11-28); adoption gated by [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md) at v0.2.86, after AFA-7/E-5.** Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built and nothing is adopted. The decision stays where the question puts it: after AFA-7 and E-5, now at v0.2.86 (moved from v0.2.88 on 2026-12-01, below), on the entry condition of §9. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
+**Status: ADOPTED 2026-12-08 (VERDICTS-100), not built; G-1 (v0.2.87) merges behind two gates on its own build, §9.2's table and §9.3's gate run (§9, "The decision").** Design ready (VERDICTS-97, 2026-11-28); the question is [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md). Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built. The decision was taken at v0.2.86 on conditions 1, 4 and 5; conditions 2 and 3 are G-1's merge gates. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
 
 The fact base is `origin/develop` `bab404f2e` and the released v0.2.80. The reasoning, the measurements and the ranked alternatives are in the coordinator's `VERDICTS-97.md`; its probes, C model, census scripts and eval harness are the `v97-probes/` directory beside it. *Judgment* marks an assessment.
 
@@ -67,7 +67,7 @@ That is O5 applied to a struct the compiler writes: no `Pin`, no immovable type,
 | **G6, no self-reference** | A borrow whose origin is the body's own local, or a by-value capture, may not be live across a `yield`. A borrow whose origin is outside the generator may. A borrow of a module-level place may not be live across a `yield` (decision 18 rule 3, as for a call) |
 | **G7, origins** | `G` carries the origins of its borrowing captures by the rules of a borrowing **future** (O4, O8, "As built"), not a closure's: for a `{ xs }` capture of a reference parameter the two differ today, and §1's `flatten` is that shape (§11, the 2026-11-28 audit). A binding freezes those places until the generator's last use, returning one whose origin names a local is E0912, a reference parameter's origin forwards by substitution. `G` is `Escapable` iff it has no origin. `G` is `Send` iff its captures and the locals that live across a `yield` are, **and its body reaches no non-`Send` global, judged as a closure's is (D1: `function_reaches_non_send_global` over the body)**. `G` is a struct the compiler writes, and judged by its fields alone it is `Send` whatever its body does between two yields; that was `issues/fixed/function-values-bypass-the-d1-reach-walk.md` for closures. `G` is `Sync` iff its captures and the locals live across a `yield` are, by the same judgment as `Send` with the marker swapped, D1 walk included; `R`, `Y`, `T` do not enter (COROUTINES audit #2215, ruling 7) |
 | **G8, value** | `G` is move-only with drop glue. It may be moved before its first `next`, between two `next` calls and after it has finished. It is not `Clone` |
-| **G9, drop** | A capture is a frame slot initialised at state 0. Dropping a generator suspended at state k drops exactly the slots — captures and crossing locals alike — that are initialised and not moved out at k, in reverse order of initialisation; that set is static per state (where a conditional move needs a drop flag, the flag is a frame field). An unstarted generator drops its captures. Every exit (the body's end, `return`, a failed `try`) drops what is still owned before it sets the finished state; a finished generator drops nothing (COROUTINES audit #2215, ruling 3) |
+| **G9, drop** | A capture is a frame slot initialised at state 0. Dropping a generator suspended at state k drops exactly the slots — captures and crossing locals alike — that are initialised and not moved out at k, in reverse order of initialisation; that set is kept by a flag per drop-bearing slot, AFA's `__yo_mv_` flags set at init, cleared at a store and set at a move or a scope-end drop (VERDICTS-100), not by a per-state table. An unstarted generator drops its captures. Every exit (the body's end, `return`, a failed `try`) drops what is still owned before it sets the finished state; a finished generator drops nothing (COROUTINES audit #2215, ruling 3) |
 | **G10, fused** | After the body ends, `next` returns `.None` every time |
 | **G11, one type per slot** | `Impl(Iterator(Item := T))` is static dispatch: two generators at one slot is an error whose help names `Box(Dyn(Iterator(Item := T)))`, a struct field cannot be typed `Impl(Iterator(...))`, and, as for a future (ALLOCATION_FREE_ASYNC §2's fourth rejection), a `Dyn` trait method, a bare `fn` type or a function-pointer type cannot have the result `Impl(Iterator(...))`: a caller has no concrete type behind it. An `Impl(Fn(...) -> Impl(Iterator(...)))` parameter stays generic |
 | **G12, no cycle** | A generator whose frame would contain itself, directly or through other generators, is an error at the use that closes the cycle. The repair is a box (§4) |
@@ -314,7 +314,7 @@ Adopted 2026-11-29 ([`COROUTINES`](COROUTINES.md) option (b)). G-1 writes the su
 3. **G6 is written over a set of origins that end at a suspension.** For `gen` the set is the frame; `coro` adds the per-resume origin.
 4. **The step emitter takes** an argument list (empty for `gen`), the arm after completion, and the completion constructor. The list is empty only for `gen`: a by-value `unit` parameter lowers to a `uint8_t` C parameter, so a `coro` at `Coroutine(unit)` has a one-argument `resume` (its `Dyn` vtable entry too) where `gen`'s `next` has none. Key the parameter's emission on the body being a `coro`, not on `is_unit(resume_type)` (COROUTINES audit #2215, finding 7.3).
 5. **G-0c's executable model and corpus take the resume argument from the start**, so COROUTINES.md §8's rows run in `today` mode against the hand-written twins before any compiler work.
-6. **Early exits from anywhere.** A `return` (and a failed `try`) from inside nested blocks, loops and `match`es lowers to G9's drops of the live locals and unmoved captures, then the finished state. Today's async state-machine lowering does not lower a mid-loop `return` (`std/http/wire.yo:643` avoids one for that reason); G-1's shared lowering and AFA-3 cover it, since COROUTINES §1's `handshake` relies on it.
+6. **Early exits from anywhere.** A `return` (and a failed `try`) from inside nested blocks, loops and `match`es lowers to G9's drops of the live locals and unmoved captures, then the finished state. A `return` in an `if` in a `while` after an await already lowers (v0.2.85, measured under ASan by VERDICTS-100); `std/http/wire.yo:643` still avoids one, and G-1 covers the shape it names, since COROUTINES §1's `handshake` relies on it.
 
 No `coro` syntax, trait or diagnostic is part of G-1.
 
@@ -456,15 +456,20 @@ Positive controls (18): a capture by value; a `&` capture used across a `yield`;
 ### 9.2 The benchmarks
 
 - **Before the compiler:** `m2_gen.c` moves to `scripts/bench/models/`, extended with the drops a compiler would emit.
-- **With G-1:** `scripts/bench/generators.yo` and `scripts/bench-generators.sh`: each workload of §6 as a hand-written `Iterator` and as a `gen` block. Measured as AFA-0 measures (`perf stat -e instructions:u` at N and at 0, the difference over N), plus allocations, `sizeof` of each frame and `nm --size-sort` on `next`; clang and gcc at `-O2`.
+- **With G-1b** (moved from G-2 by VERDICTS-100): `scripts/bench/generators.yo` and `scripts/bench-generators.sh`: each workload of §6 as a hand-written `Iterator` and as a `gen` block. Measured as AFA-0 measures (`perf stat -e instructions:u` at N and at 0, the difference over N), plus allocations, `sizeof` of each frame and `nm --size-sort` on `next`; clang and gcc at `-O2`.
 
-| Row | Gate |
-| --- | --- |
-| W1, W3, W4, W5 (stack as a local), W6: instructions per item | ≤ 1.25 of the hand-written iterator, both compilers |
-| W2, W7 | ≤ 1.5 under clang; recorded under gcc, and W2 investigated if it stays above 2 |
-| Allocations per item, every row but boxed recursion | 0 |
-| Frame size, W1, W3, W4 | ≤ the hand-written struct plus one word |
-| Boxed recursion | recorded, not gated |
+**§9.2 (M1).** Both arms are Yo source compiled by the G-1 branch build at `--optimize 2`; user-space instructions per item, generator ÷ hand-written `Iterator`; gcc 14 and clang 21. "Natural" leaves the C compiler free to inline `next`. "Out of line" consumes both arms through `Box(Dyn(Iterator(Item := T)))`. Ratios are not gated out of line: on a 4-instruction loop a ratio measures the loop (W1/clang 1.50 is +9 instructions).
+
+| Row | Natural | Out of line | Model today (gcc, clang) |
+| --- | --- | --- | --- |
+| W1, W3, W4, W5 (stack as a local) | ≤ 1.25, both compilers | generator − hand ≤ 24 instructions per item, both compilers | natural ≤ 1.18; out of line +5/+9, +2/−1, +3/+4, +11/+6 |
+| W6 (owned buffer, drop glue) | ≤ 1.25, both compilers; the emitter owns an inlining policy for the step | ≤ 24 | natural 0.92, 5.47 (1.00 inlined); out of line +19/+12 |
+| W2, W7 | ≤ 1.5 under clang; recorded under gcc; W2 investigated above 2.0 | recorded | 1.56/0.62, 1.26/0.24 |
+| Allocations per item, every row but boxed recursion | 0 beyond the hand-written arm's | | 0 |
+| `sizeof` the frame | W1, W3, W4 ≤ hand + 8 bytes; W6 ≤ hand + 16 (one drop flag) | | +8 each |
+| Boxed recursion, leaf-direct | recorded (with G-2) | | 17–30, 2.5–2.7 |
+
+**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured once more, every cell. A gated cell that still misses fails condition 2; there is no third table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. The round ends at the v0.2.88 cut whatever its state.
 
 ### 9.3 The authorship eval
 
@@ -474,15 +479,21 @@ Positive controls (18): a capture by value; a `&` capture used across a `yield`;
 - **Protocol.** One attempt from the guide and `yo context`; then up to three repair rounds, each given the compiler's diagnostics.
 - **Measures.** First-attempt pass (parse, check, the task's tests); rounds to pass; solution lines; diagnostics by code.
 - **Stage E-a, on a released compiler.** Arm K runs through a text prepass and an eager shim (`v97-probes/eval/prepass.py`, `gen_shim.yo`; both reference solutions produce the same output on v0.2.80). It covers `flatten`, `runs`, `in_order`, `chunks` and, once `try` has shipped, the tokenizer. It cannot check G6, the box rule or laziness.
-- **Stage E-b, on the G-1 branch build.** All eight tasks with the real rules. This stage decides.
+- **Stage E-b, on the G-1 branch build, in two runs.** The gate run (M2, below: six tasks, with the real rules) decides G-1's merge. The scope run (all eight tasks and a ninth) is on v0.2.88 and gates nothing.
 
-| Result of E-b | Reading |
-| --- | --- |
-| K's pooled first-attempt pass rate is at least 10 points above H's, and its repair rounds are no higher | the authorship gain is real |
-| Owned source: more than 25% of first attempts fail on G6, and fewer than 80% of those are repaired in one round | the value form is wrong; the place form of §11 or no generators |
-| K is within 10 points of H | no authorship case; the decision rests on §9.2 and on demand |
+**§9.3 (M2), the gate run.** On the G-1 branch build: arms H and K, guides of equal length (within 10% in words; E-a's were 183 and 303) with the same worked example, three model tiers, ten samples per model, arm and task, one attempt and up to three repair rounds. Six tasks, the ones a G-1 build supports in full: `flatten`, `runs`, `chunks`, **owned source**, **merge**, the **unbounded sequence** through `take`. That is 180 runs an arm.
 
-The thresholds are VERDICTS-97's *Judgment*. The maintainer sets them before the eval runs (§11, Q1).
+| Gate | Passes when | Why this number |
+| --- | --- | --- |
+| **E1**, the value form | Owned source, arm K (30 runs): not both of "more than 25% of first attempts fail on G6" and "fewer than 80% of those pass after one repair round" | VERDICTS-97's row, unchanged. If only the first half holds, E1 passes and Q11 is priced for v0.3.x |
+| **E2**, correctness no worse | K's pooled first-attempt pass rate ≥ H's − 5 points, and K's pass rate within three rounds ≥ H's − 2 points | At 180 an arm and rates near 95% the standard error of the difference is 2.3 points |
+| **E3**, the gain | Passing K solutions average ≤ 0.80 of H's lines | E-a: 0.63 |
+
+E2 and E3 share one repair round: the diagnostics' wording and help, `yo explain` and guide K may change (rules, tasks, grader and guide H are frozen), then both arms run again with fresh samples. E1 has none: its definition already contains the repair. K ≥ H + 10 points is recorded as "a correctness gain" and gates nothing.
+
+**The scope run** (not a gate), on the v0.2.88 release: all eight tasks (`in_order` needs G-2's `Box(I) <: Iterator` for G12's repair, the tokenizer G-3's `try`) and a ninth, `flatten` yielding `&String` (Q8, restated). Its diagnostics-by-code table shapes G-4, as COROUTINES §9's rows 2 and 3 shape C-4.
+
+The thresholds are VERDICTS-100's *Judgment*, set before any G-1 table exists (§11, Q1).
 
 A six-program pilot ran for VERDICTS-97 (Haiku, Sonnet and Opus; one sample per cell; `flatten`, `runs`, `in_order`): K passed 3 of 3 and H 2 of 3 (one parse error, E0003), and the K solutions were 0.6 of the H ones in lines. It proves the harness and is not a rate.
 
@@ -557,17 +568,23 @@ Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidat
 
 ### The decision
 
-Adopt when the model is sound, the benchmarks pass their gate, and E-b shows the gain. VERDICTS-97 §10 lists what would make it recommend against:
+**Taken 2026-12-08 (VERDICTS-100): `gen` is adopted.** G-1 is a draft stacked on E-6c-2 and merges in v0.2.87 when M1 and M2 pass on its branch build. Each gate is a number, so no further verdict is needed.
 
-1. the model finds a negative row the rules cannot reject;
-2. the compiler's output misses the benchmark gate after one repair round, or a non-recursive generator allocates;
-3. E-b shows no authorship gain, or G6 failing as the table above describes;
-4. AFA lands in a shape the lowering cannot share;
-5. at v0.2.86 no program asks for generators: std has 9 candidates and the compiler none. The maintainer's request for `gen` in 0.3 (2026-12-01) answers this one, so it no longer stops the decision; the other four stay hard gates.
+| | Would have stopped it | State |
+| --- | --- | --- |
+| 1 | The model finds a negative row the rules cannot reject | Did not fire: 120 of 120 rows on `84f9882de` |
+| 2 | The compiler's output misses §9.2 after one repair round, or a non-recursive generator allocates | **Merge gate M1** |
+| 3 | No authorship gain, or G6 failing | **Merge gate M2**: §9.3's E1, E2 and E3. The eight-task run on v0.2.88 shapes G-4 and gates nothing |
+| 4 | AFA lands in a shape the lowering cannot share | Did not fire. G-1 reuses the suspension walk, the liveness, the single-pass step, the drop flags, the early-exit drops and the await graph. It does not inherit the task wrapper, the abort walk, the captures-only value or a move flag on every local |
+| 5 | No program asks for generators | Answered by the maintainer's request of 2026-12-01 |
+
+- **If M1 or M2 fails after its repair round,** G-1 stays a draft and nothing is reverted. G-1…G-4, C-1…C-4 and LH-4 move to v0.3.x; v0.3.0 ships errors as values and allocation-free async. A failure of E1 reopens Q6.
+- **Slip.** G-1 merged after the v0.2.87 cut: `coro` (C-1…C-4, LH-4) moves to v0.3.x. Not merged by the v0.2.88 cut: `gen` moves too.
+- **§6, "The general body", item 6:** a `return` inside a loop after an await already lowers (v0.2.85); G-1 covers the shape `std/http/wire.yo:643` names. **G9:** the set is kept by a flag per drop-bearing slot, AFA's `__yo_mv_` flags, not by a per-state table.
 
 ## 10. The PRs
 
-Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01:** the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5, and the model, benchmark and eval conditions stay hard gates. If the decision says no, v0.3.0 ships errors as values and allocation-free async, and `gen` and `coro` move to v0.3.x.
+Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01** (the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5) **and was taken on 2026-12-08 (VERDICTS-100): adopted.** If G-1's merge gates fail, v0.3.0 ships errors as values and allocation-free async, and `gen` and `coro` move to v0.3.x (§9, "The decision" has the slip rows).
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
@@ -575,9 +592,10 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | **G-0b** | any time (landed in v0.2.83) | no | Delete `std/async`'s `yield` (it duplicates `yield_now`); sweep `tests/` (569 lines), `docs/` (54) and the pack (1) | S, mechanical | develop's battery; cli-diff |
 | **G-0c** | v0.2.83, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script. Built on `v0283/gen0`; results in §9.5 | M | the corpus in `today` mode |
 | **G-0d** | v0.2.85 | no | **Landed 2026-12-05** (one cause: a bound's `Item := T` never typed a trait member read through it). Fix the two blockers below. A third, `Item := &T` read as a local borrow (COROUTINES audit #2215, finding 4), landed in v0.2.83 ahead of this slot | S–M each | their probes as tests |
-| **The decision** | v0.2.86 | — | The maintainer, on §9. E-b needs a build of G-1, so G-1 is written as a draft PR before the decision and merged after it | — | — |
-| **G-1** | v0.2.87 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo`. Reserving `yield` also renames every place that still spells it after G-0b: the `IoVTable` executor entry (the prelude's `yield :` field, used by `std/sys/future.yo`), the effect operation `yield : Yield` in `tests/algebraic-effects.test.yo` and in `tests/internal/formatter_fixtures/` 13 and 14, and the native I/O entry label `yield` in `tests/internal/io-native-runtime.test.yo` (below) | L | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
-| **G-2** | v0.2.88 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the benchmarks. Beside it, the generic-impl matcher fix for `Box(C) <: Coroutine(R)` (COROUTINES §10, audit #2215 finding 5) | M | §9.2's table |
+| **The decision** | v0.2.86 | — | Taken 2026-12-08: adopted; §9 | — | — |
+| **G-1a** | v0.2.87 | A | The suspension-kind parameter of the shared lowering (VERDICTS-100: the walk, the liveness and the step take the kind), no language change | M | the empty emit-diff of `src/main.yo` |
+| **G-1b** | v0.2.87 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo`. Reserving `yield` also renames every place that still spells it after G-0b: the `IoVTable` executor entry (the prelude's `yield :` field, used by `std/sys/future.yo`), the effect operation `yield : Yield` in `tests/algebraic-effects.test.yo` and in `tests/internal/formatter_fixtures/` 13 and 14, and the native I/O entry label `yield` in `tests/internal/io-native-runtime.test.yo` (below) | L | `target` mode; ASan; M1 (§9.2) and M2 (§9.3); written as a draft from the v0.2.86 cut, stacked on E-6c-2 |
+| **G-2** | v0.2.88 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the boxed-recursion row of §9.2 (the benchmarks themselves moved to G-1b). Beside it, the generic-impl matcher fix for `Box(C) <: Coroutine(R)` (COROUTINES §10, audit #2215 finding 5) | M | §9.2's boxed-recursion row |
 | **G-3** | v0.2.88 | A | G14 (`try`); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
 | **G-4** | v0.2.89 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
 | **G-5** | on demand | A, B | Stage 2 contracts: `seq_of`, `yielded`, `produced` | M–L | — |
@@ -623,12 +641,12 @@ Open questions:
 
 | | Question | Position |
 | --- | --- | --- |
-| **Q1** | §9.2's and §9.3's thresholds | The maintainer sets them before G-0c runs the eval |
+| **Q1** | §9.2's and §9.3's thresholds | Set 2026-12-08 (VERDICTS-100), before any G-1 table: §9.2's table with its repair-round rule, and §9.3's gates E1–E3. "More reliably" is read as correctness no worse (within 5 points on first attempt) at no more than 0.80 of the lines, because E-a's 119/120 in both arms leaves no room for a 10-point margin |
 | **Q2** | `Clone` for a generator whose state is `Clone` | Not on day one. A copy of a suspended generator is a fork of the iteration; wait for a use |
 | **Q3** | Naming an `Impl` result type, so that an `IntoIterator` impl can name a generator as its `IntoIter` | One question with ALLOCATION_FREE_ASYNC's Q7 (naming an async function's future type). Not answered here; it bounds §8 |
 | **Q4** | The spelling of a borrowing generator's origin in a signature | Whatever a borrowing future's result spells; elided means every reference parameter, as for a projection |
 | **Q5** | `try` in a `gen` body: yield the error and end (G14), or an error | G14 as written (VERDICTS-97: 70%). The strict reading changes one rule and nothing else |
-| **Q6** | A generator that borrows its own locals across a `yield` | The place form; only if E-b's owned-source task says so |
+| **Q6** | A generator that borrows its own locals across a `yield` | The place form; only if M2's E1 (the owned-source task) fails |
 | **Q7** | A `gen` expression at compile time | An error on day one: the evaluator has no suspension |
 | **Q8** | Yielding a `for(&xs, x => …)` item | Needs the item to be a first-class `&(T, xs)`; today `return(x)` is E0912. Until then the cursor types stay hand-written |
 | **Q9** | Async generators (`Stream`) | Deferred. Needs AFA-8, `Stream.next` reshaped for it, and a rule for a `next` future dropped while the body is at an `await`. G13 keeps the form free |
