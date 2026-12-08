@@ -1,8 +1,8 @@
 # A `try` inside a `return` skips the drop of a local its call lends
 
-**Severity:** S2. The compiler leaks its argument list on every call whose funcval runtime evaluation fails. A def-time trial is such a failure: its error is swallowed and evaluation goes on. Under ASan the internal tests fail.
+**Severity:** S2. The compiler leaks its argument list on every call whose funcval runtime evaluation fails. A def-time trial is such a failure: its error is swallowed and evaluation goes on. Under ASan the internal tests' leak verdict fails; CI runs them with `YO_TEST_LEAK_VERDICT=0`, so it does not see this.
 
-Found 2026-12-08 by lane v86-p1p4 while gating STD_RUST_ALIGNMENT P-1. Develop's C shows the defect too: P-1 only made the failing path run in a test. Status: open.
+Found 2026-12-08 by lane v86-p1p4 while gating STD_RUST_ALIGNMENT P-1. It is develop's: the reproducer leaks the same 3 × 32 bytes on develop `bfadf49ba`. Status: open.
 
 ## The defect
 
@@ -23,21 +23,26 @@ Binding the call first (`fv_rt_call := _evaluate_funcval_runtime_call(…); retu
 
 ## How it showed
 
-Reproducer: `issues/repros/2026-12-08-try-in-return-skips-lent-local-drop.yo`, the runtime-mode case of the test as a program.
-`tests/internal/verifier-list-len.test.yo` fails its runtime-mode case: LeakSanitizer reports 3 × 32 bytes from `runtime_arg_exprs.push(...)`. Compiling `tests/internal/compile.test.yo`'s fixtures leaked the same way (3 of 6 tests).
+Reproducer: `issues/repros/2026-12-08-try-in-return-skips-lent-local-drop.yo`, the runtime-mode case of `tests/internal/verifier-list-len.test.yo` as a program. Run locally, that case fails on its leak verdict: LeakSanitizer reports 3 × 32 bytes from `runtime_arg_exprs.push(...)`.
 
-The failing call was a def-time trial of P-1's first `ArrayList.get`/`Deque.get` body, `.Some(&self(index))`. It raised E0914 ("`&self(index)` lends a temporary"), which the trial swallowed:
+Built with `-g` and run, the reproducer leaks the same 3 × 32 bytes from the same `push` on two trees:
+
+| Tree | Leak |
+| --- | --- |
+| develop `bfadf49ba` | 3 × 32 B (plus 1 B from a module-init literal) |
+| P-1 (`0c26c4798`) | 3 × 32 B |
+
+The C was instrumented to print the exit `_evaluate_function_call_unanchored` takes while `runtime_arg_exprs` is live. All three leaks leave through the `try`'s error exit above. With `YO_DEBUG_SWALLOW=1`, each exit is followed by the swallowed error of a def-time trial of an `ArrayList` function. All three are the same E0601, in `ensure_total_capacity`'s `self._ptr = .Some(typed_ptr)` (`std/collections/array-list.yo:351` on develop). Develop's `yo check` swallows the same three:
 
 ```text
-[swallow] error[E0914]: `&self(index)` lends a temporary, and parameter "value" would hold that reference by value: …
+[swallow] error[E0601]: Incompatible types for field "value":
+- Expected: *(T)
+- Given  : *(T)
+These are two different declarations with the same name.
 ```
 
-`YO_DEBUG_SWALLOW=1 yo check` lists that error on the P-1 tree, for the runtime fixture `tests/spec/fixtures/valid/dml-list-get-runtime.yo` and for a program that calls every getter. It does not list it on develop.
-
-## Mitigation in the P-1 PR
-
-`get` reads through the buffer pointer, `.Some(&_ptr.add(index).*)`, as develop's by-value `get` did. With that, the swallowed-error profile of both programs matches develop's, and the internal test passes.
+The other two give `*(Item)` and `*(unit)`. An earlier P-1 `ArrayList.get`, `.Some(&self(index))`, also failed a def-time trial, with E0914 ("`&self(index)` lends a temporary"). The P-1 PR reads through the buffer pointer instead, `.Some(&_ptr.add(index).*)`, as develop's by-value `get` did. That only keeps a further failing trial away; it is not a fix for this leak.
 
 ## Fix direction
 
-Make the `try` error exit drop every live local that it does not move, lent ones included. The test is to restore `.Some(&self(index))` in `ArrayList.get` and run `tests/internal/verifier-list-len.test.yo`: it fails under its default ASan run today and passes after.
+Make the `try` error exit drop every live local that it does not move, lent ones included. The test is `tests/internal/verifier-list-len.test.yo` run locally without `YO_TEST_LEAK_VERDICT=0`: its runtime-mode case fails on the leak verdict today and passes after. The three E0601 trials are a separate question: why a def-time trial of these `ArrayList` functions sees two `T`s.
