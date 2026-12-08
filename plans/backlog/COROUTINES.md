@@ -564,7 +564,7 @@ Built with GENERATORS G-0c on the branch `v0283/gen0` (v0.2.83). The model, the 
 
 **The costs.** One more reserved word; a second consumer protocol beside `Iterator` that no adapter covers; one new soundness rule in the checker and the model; docs in two languages and a pack entry; CV-1 close behind; a feature name whose prior, for a model, is mostly async (VERDICTS-98 §10 found no study of models writing two-way coroutines, and no pilot was possible without a build).
 
-**The gates and the evidence**, produced by C-0b, E-b and G-1. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
+**The gates and the evidence**, produced by C-0b, G-1b's eval gate run (GENERATORS §9.3, M2) and G-1. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
 
 | | Evidence | Kind | Reads as |
 | --- | --- | --- | --- |
@@ -577,7 +577,7 @@ Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry
 
 ## 10. The PRs
 
-The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
+The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates; taken 2026-12-08, VERDICTS-100: `gen` adopted, the benchmark and eval conditions are G-1's merge gates M1 and M2), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
