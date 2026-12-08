@@ -165,4 +165,19 @@ statement block, the E-4b `match` arm and an `io.async` body after an await.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Rebased on develop `e02b4b9b1`; stage 1 of the head built by the v0.2.85 seed (`--cc clang`, rc 0).
+
+- `tests/dead-statement-after-exit.test.yo`: 4 passed (stage 1); the v0.2.85 seed fails all 4 (the
+  batch does not compile).
+- The `while`, `match` arm and `io.async` reproducers under `--sanitize address --allocator system`:
+  correct output, no report.
+- Stage 1 `yo check ./src --std-path ./std` 270/270, `yo check ./std --std-path ./std` 197/197,
+  `yo compile src/main.yo --skip-c-compiler` rc 0; seed `yo check ./src --std-path ./std` 270/270.
+- 22 language files on loop bodies, blocks, match arms and async bodies, one call each, all rc 0
+  (`basic` 60, `match-nested` 29, `try-in-a-cond-arm-drop` 6, `move-only` 99, `async/fusion` 25,
+  `async/sm-shapes-1..4` 33/33/33/34, `async-await` 301, …).
+- `tests/internal/match-binding-shadow.test.yo` 3, `codegen-param-slots.test.yo` 4,
+  `state-machine-naming.test.yo` 4 passed; `compile.test.yo` exceeded the 40-minute compile limit
+  on the loaded box (not run).
+- Tree `yo fmt --check`, `scripts/check-issue-refs.sh`, `scripts/check-embedded-yo.sh` (12 sites,
+  0 failures).
