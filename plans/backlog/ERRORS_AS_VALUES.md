@@ -355,7 +355,8 @@ carried to wherever that lane works.
 | v0.2.83 | E-1; E-2 | AFA-1, AFA-2 | E-1v; `logic` and `lemma` |
 | v0.2.84 | E-3; E-4a, E-4b; E-6a | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
 | v0.2.85 | E-4c, E-4c-2, E-4d; E-6b | AFA-5, AFA-6: std's async files change once more, after E-3 | — |
-| v0.2.86 | E-5; E-6c; the generators decision (moved from v0.2.88 on 2026-12-01) | AFA-7, after E-5 | — |
+| v0.2.86 | E-5; E-6c-1; the generators decision (moved from v0.2.88 on 2026-12-01; taken 2026-12-08, VERDICTS-100: gen adopted) | AFA-7, after E-5 | — |
+| v0.2.87 | E-6c-2 (needs the v0.2.86 seed, which carries E-6c-1) | — | — |
 
 - **v0.2.81 does not slip:** E-0a is documents, and PR A is ready.
 - **Against AFA.** If E-5 slips past AFA-7, AFA-7 waits for it. If the AFA
@@ -379,7 +380,7 @@ carried to wherever that lane works.
 | F8 | Fixed in v0.2.82 as a contract fix (E-0b) |
 | F9 | Fixed by E-1v (v0.2.83) |
 | F10 | Fixed by E-0b, which rewrites the same wrapper |
-| The other open mechanism issues | Documented only; retired with E-5: the Windows heap corruption (S2), the unwinding closure's temp (S2), the unwound task's locals (S2), the conditional-unwind leak (S3), the shared-cell diagnostic (S3). The two bundle issues retire with E-6c. E-3 removes the throwing `fs` path the Windows issue needs |
+| The other open mechanism issues | Documented only; retired with E-5: the Windows heap corruption (S2), the unwinding closure's temp (S2), the unwound task's locals (S2), the conditional-unwind leak (S3), the shared-cell diagnostic (S3). The two bundle issues retire with E-6c-2. E-3 removes the throwing `fs` path the Windows issue needs |
 | `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` (S1) | Not a mechanism issue: "effect" there is the mutation summary. Fixed by lane A |
 | VERDICTS-89 findings 2 and 3 (`-> never`) | General bugs, fixed on their own as filler: finding 2 reproduces with a plain `fn(code : i32) -> never` value in statement position (VERDICTS-96 `v08`). Their docs arrive with PR A; the doc of finding 2 records that it is not `ctl`-only |
 | The parked question "a non-resuming operation is `ctl` returning `never`" | Answered "not adopted: the operation is deleted". It arrives with PR A and moves to `issues/retired/` once PR A has merged |
