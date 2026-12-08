@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token } :: import("../../token.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
-{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked } :: import("../../expr.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_macro_expansion, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
@@ -780,9 +780,10 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
 /// `io.spawn_scoped` is an edge too (`scoped`): its child's task block is a
 /// field of the frame that starts it (AFA-6), so a frame containing itself
 /// through it is the same cycle. The report's await counts leave it out.
-/// `name` is what the operand names in a cycle's chain: the called function
-/// or method, or the operand itself.
-AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool, name : String);
+/// When the operand is a local bound from a call, `operand_expr` is that call
+/// and `local` the local's name (`""` otherwise): an await of the local is an
+/// edge to the call's future, reported and boxed where the local is bound.
+AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool, local : String);
 derive(AwaitGraphSite, Clone);
 /// One `io.async` instance: the position of its `io.async` call and every
 /// await evaluated in its body, one entry per evaluation (a body evaluated
@@ -856,9 +857,10 @@ await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
 });
 /// Record one evaluated `io.await` (or, `scoped`, one `io.spawn_scoped`) at
 /// `site` starting a future of type `operand`, the result of a call of
-/// `callee` (`""` when it is not a call).
-await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr, scoped : bool, name : &String) -> unit)({
-  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation(), scoped : scoped, name : name.clone());
+/// `callee` (`""` when it is not a call), through the local `local` (`""`
+/// when the operand is not one).
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr, scoped : bool, local : &String) -> unit)({
+  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation(), scoped : scoped, local : local.clone());
   frame_entry := entry.clone();
   // Only the report reads the list of every await.
   if(!scoped && debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
@@ -1250,9 +1252,19 @@ await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
 /// An unboxed cycle of the await graph, for rejection 1
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2): the await that closes it,
 /// its operand, the callees around the cycle (`fib -> fib`,
-/// `pong -> ping -> pong`), and whether the closing edge is an
-/// `io.spawn_scoped` (`scoped`).
-AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayList(String), scoped : bool);
+/// `pong -> ping -> pong`), whether the closing edge is an
+/// `io.spawn_scoped` (`scoped`), and the local it goes through (`local`,
+/// `""` for none): then `operand_expr` is the call the local is bound from.
+AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayList(String), scoped : bool, local : String);
+/// What an await's operand names in a cycle's chain: the called function or
+/// method, or the operand itself.
+_ag_operand_name :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(callee),
+    _ => ast_expr_to_string(e)
+  )
+);
 /// Whether await `a` is written before await `b`: by module path, then row,
 /// then column.
 _ag_site_before :: (fn(a : &AwaitGraphSite, b : &AwaitGraphSite) -> bool)(
@@ -1334,7 +1346,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
         if(current && !earlier, {
           // Walk the cycle from the closing await back to its body.
           names := ArrayList(String).new();
-          names.push(e.name.clone());
+          names.push(_ag_operand_name(&e.operand_expr));
           (cur : Option(String)) = _ag_site_instance(&e);
           (steps : usize) = usize(0);
           while((steps < scc.len()) && match(&cur, .Some(c) => (c.* != from), .None => false), steps = (steps + usize(1)), {
@@ -1342,7 +1354,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
             match(
               next,
               .Some(ne) => {
-                names.push(ne.name.clone());
+                names.push(_ag_operand_name(&ne.operand_expr));
                 cur = _ag_site_instance(&ne);
               },
               .None => {
@@ -1354,7 +1366,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
           chain.push(names(names.len() - usize(1)).clone());
           chain.extend(names);
           found_first = Option(AwaitGraphSite).Some(e.clone());
-          found = Option(AwaitGraphCycle).Some(AwaitGraphCycle(token : Rc.clone(e.token), operand_expr : Rc.clone(e.operand_expr), chain : chain, scoped : e.scoped));
+          found = Option(AwaitGraphCycle).Some(AwaitGraphCycle(token : Rc.clone(e.token), operand_expr : Rc.clone(e.operand_expr), chain : chain, scoped : e.scoped, local : e.local.clone()));
         });
       },
       .None => ()

@@ -4732,9 +4732,15 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
       args.get_cloned(usize(0)),
       .Some(fut_arg) => {
         fut := _unlabeled_argument(&fut_arg);
+        // A local bound from a call stands for that call (AFA-7): its
+        // callee names the edge, and a cycle through it is reported, and
+        // boxed, where the local is bound.
+        bound := match(&fut, Rc(.Atom(_, _)) => _await_local_call(&fut, ctx), Rc(.FnCall(_, _, _, _, _)) => Option(AstExpr).None);
+        local := if(bound.is_some(), ast_expr_to_string(&fut), String.new());
+        op := match(bound, .Some(b) => b, .None => Rc.clone(&fut));
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fut)),
-          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&fut, ctx), &tok, &fut, is_io_spawn_scoped_call(expr), &_await_operand_name(&fut, ctx)),
+          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&op, ctx), &tok, &op, is_io_spawn_scoped_call(expr), &local),
           .None => ()
         );
       },
@@ -4769,8 +4775,7 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
   );
 });
 /// The function a future operand is the result of: a method call's resolved
-/// method, a direct call's callee, or the callee of the call a local was
-/// initialized from (`_await_local_call`); `""` otherwise.
+/// method, or a direct call's callee; `""` when the operand is not a call.
 _await_operand_callee :: (fn(fut : &AstExpr, ctx : &EvalContext) -> String)(
   match(
     fut,
@@ -4786,7 +4791,7 @@ _await_operand_callee :: (fn(fut : &AstExpr, ctx : &EvalContext) -> String)(
         )
       }
     ),
-    Rc(.Atom(_, _)) => match(_await_local_call(fut, ctx), .Some(rhs) => _await_operand_callee(&rhs, ctx), .None => String.new())
+    _ => String.new()
   )
 );
 /// The call the local `fut` names was initialized from
@@ -4798,17 +4803,6 @@ _await_local_call :: (fn(fut : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))
     .None => Option(AstExpr).None
   )
 );
-/// What a future operand names in a cycle's chain: the called function or
-/// method (of the call a local was initialized from, for a local), or the
-/// operand itself.
-_await_operand_name :: (fn(fut : &AstExpr, ctx : &EvalContext) -> String)({
-  named := match(fut, Rc(.Atom(_, _)) => match(_await_local_call(fut, ctx), .Some(rhs) => rhs, .None => Rc.clone(fut.*)), Rc(.FnCall(_, _, _, _, _)) => Rc.clone(fut.*));
-  match(
-    &named,
-    Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(callee),
-    Rc(.Atom(_, _)) => ast_expr_to_string(&named)
-  )
-});
 /// §3.13 A6: `io.spawn` and a cold `io.await` copy the effect bundle into the
 /// future bitwise, since one bundle starts many futures. A field that is not
 /// implicitly copyable (move-only, or plain data without `Copy`) would be
