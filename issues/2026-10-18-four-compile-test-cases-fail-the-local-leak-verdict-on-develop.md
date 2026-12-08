@@ -192,3 +192,15 @@ agent logs (`~/Workspace/Yo-wt/vbd-logs/leakfix-v66/compile-diag.log`,
 agent-box-local), and the kept batch binary
 (`tests/internal/.yo_selftest_batch_572265_1_0.*`) maps every `yo_id_…`
 frame to its source function.
+
+## 2026-12-08: three cases on develop `bfadf49ba`
+
+Lane v86-e5 ran this file with P-2's final stage 1 (develop's `src/` at `bfadf49ba`) on E-5a's tree. Its `compile.test.yo` only drops the `Exception` handler.
+
+Three cases fail on the leak verdict and nothing else:
+
+- "a value enum's drop and dup are one function each, not a switch per site"
+- "a specialization reached through a call gets the hashed C name, not its raw signature"
+- "a compile splices only its own spill, by its byte count, and removes dead compiles' spills"
+
+The two ASan-probe cases now pass. Log: `~/Workspace/Yo-wt/v86-e5-logs/e5a-r3/tests_internal_compile.test.yo.log` (agent-box-local).
