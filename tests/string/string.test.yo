@@ -2069,6 +2069,31 @@ test("String literals carry NUL and control characters through codegen", {
   assert(ctl.byte_at(usize(2)) == u8(8), "backspace byte");
   assert(ctl.byte_at(usize(3)) == u8(12), "formfeed byte");
 });
+// The C compiler runs under `-std=c11`, which replaces the nine trigraphs
+// inside a string literal: `"??="` was `"#"`, and the length taken from the Yo
+// literal overran the shorter C literal. `??/` before the closing quote
+// escaped it and the C did not compile. Every `?` is emitted as `\?`.
+// See issues/fixed/2026-10-23-a-string-literal-containing-a-trigraph-is-rewritten-by-the-c-compiler.md.
+test("String literals carry every trigraph through codegen", {
+  s := String.from("??= ??/ ??' ??( ??) ??! ??< ??> ??-");
+  assert(s.len() == usize(35), "nine trigraphs and eight spaces, byte for byte");
+  thirds := String.from("=/'()!<>-");
+  (mut(i) : usize) = usize(0);
+  while(i < usize(9), {
+    assert(s.byte_at(i * usize(4)) == u8(63), "the first ? of each trigraph");
+    assert(s.byte_at((i * usize(4)) + usize(1)) == u8(63), "the second ? of each trigraph");
+    assert(s.byte_at((i * usize(4)) + usize(2)) == thirds.byte_at(i), "the third byte of each trigraph");
+    i = (i + usize(1));
+  });
+  // `??/` right before the closing quote.
+  tail := String.from("a??/");
+  assert(tail.len() == usize(4), "a ??/ at the end of a literal");
+  assert(tail.byte_at(usize(3)) == u8(47), "it ends in /");
+  // A template string's literal parts are C string literals too.
+  t := `${tail}??!`;
+  assert(t.len() == usize(7), "a trigraph in a template string");
+  assert(t.byte_at(usize(6)) == u8(33), "it ends in !");
+});
 // ===== Unicode case conversion (std/string/unicode tables) =====
 // to_lowercase/to_uppercase used to map ASCII only; they now carry the full
 // Unicode 15.1 mapping. The ASCII arms above pin that ASCII behavior is
