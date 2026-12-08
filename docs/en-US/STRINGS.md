@@ -225,6 +225,13 @@ variable names and values.
 A literal fits as it is (`items.join(", ")`, `Regex.new("[a-z]+")`) and a
 `String` lends its text (`s.push_str(t.as_str())`, `re.find(line.as_str())`).
 
+A map or set keyed by `String` is looked up with a `&str`: `map.get("name")`,
+`set.contains(s.as_str())`, `tree.remove("k")`. `HashMap`'s, `HashSet`'s and
+`BTreeMap`'s lookups take any key type `Q` that is `Equivalent(K)`
+(`Comparable(K)` for `BTreeMap`), where Rust's take a `Q` that `K` borrows as;
+every type is equivalent to itself, and `str` to `String`. Inserting still
+takes the owned key (``map.insert(`name`, v)``).
+
 The view borrows the string. While it is live the string is frozen: a write
 such as `push_str`, a move or a `drop` is E0911. A function returns it as a
 `&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a

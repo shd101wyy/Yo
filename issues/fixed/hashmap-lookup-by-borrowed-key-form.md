@@ -48,3 +48,25 @@ feature (a trait bound on a generic parameter), and the identity impl keeps
 every existing call site. Until then option 1 stands and the catalog says
 so. Not a VBD phase: a std PR with its own benchmark (`check ./src` symbol
 lookups before and after).
+
+## Resolution (2026-12-07, STD_RUST_ALIGNMENT P-2, branch `v0286/p2-borrow`)
+
+Decided and built as the recommendation, option 3. STD_RUST_ALIGNMENT §3.3 had named option 2 (`Borrow(Q)`), and the
+build found it cannot be written yet: `K.borrow(…)` in a lookup body has to pick the `Borrow(Q)` impl among a
+`String`'s two (`Borrow(String)`, the identity, and `Borrow(str)`), Yo dispatches on argument types, the two differ
+only in the result, and the `Into`-style selector argument does not reach a blanket impl
+(`issues/2026-12-07-a-comptime-selector-parameter-does-not-pick-a-blanket-impl.md`). `Equivalent(K)` dispatches on
+its argument `&K`, so it needs nothing new.
+
+- The prelude declares `Equivalent(K)` (`equivalent(self, key : &K) -> bool`) and, for the ordered collections,
+  `Comparable(K)` (`compare(self, key : &K) -> Ordering`), the `equivalent` crate's pair (the traits `hashbrown` and
+  `indexmap` probe with), each with the identity impl for every type.
+- `std/string`: `str` hashes as `String` does, and `impl(str, Equivalent(String))`, `impl(str, Comparable(String))`.
+- `HashMap.get`/`get_mut`/`get_key_value`/`contains_key`/`remove`/`remove_entry`, `HashSet.contains`/`remove` take
+  `key : &Q, where(Q <: (Hash, Equivalent(K)))`; `BTreeMap.get`/`get_mut`/`contains_key`/`remove` take
+  `k : &Q, where(Q <: Comparable(K))`. The identity keeps every existing call; `map.get("name")` on a
+  `HashMap(String, V)` allocates nothing.
+- The identity impls state no `where(T <: Eq(T))` / `where(T <: Ord(T))`:
+  `issues/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md`.
+- Tests: `tests/collections/hash-map.test.yo`, `hash-set.test.yo`, `btree-map.test.yo` (the `Equivalent` and
+  `Comparable` tests).

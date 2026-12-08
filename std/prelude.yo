@@ -1018,6 +1018,43 @@ impl(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(T.hash(self.*, hasher))
   )
 );
+/// Equivalent trait — `self` looks up a key of type `K` (the `equivalent`
+/// crate's trait, which `hashbrown` and `indexmap` probe with; Rust's std
+/// spells the same promise `K: Borrow<Q>`). The hashed and ordered
+/// collections take their lookup key as any `Q` with `Q <: Equivalent(K)`, so
+/// a `HashMap(String, V)` is probed with a `"..."` literal or `s.as_str()` and
+/// allocates no `String` for it.
+///
+/// An impl promises that `equivalent` agrees with `K`'s `Eq`, and that `Self`
+/// hashes (`Hash`) as the `K` it is equivalent to. Every type is equivalent to
+/// itself; `str` is equivalent to `String` (`std/string`).
+Equivalent :: (fn(comptime(K) : ?Sized) -> comptime(Trait))(
+  trait(
+    /// Whether `self` names the same key as `key`.
+    equivalent :
+      (fn(self : &Self, key : &K) -> bool)
+  )
+);
+export(Equivalent);
+// The identity. It states no `where(T <: Eq(T))`: a blanket whose bound names a
+// parameterized trait of its own binder is never met
+// (issues/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md);
+// the body is evaluated only for the `K` of a collection, which is `Eq(K)`.
+impl(generic(T : Type), T, Equivalent(T)(equivalent : ((self, key) -> T.(==)(self, key))));
+/// Comparable trait — `Equivalent` for the ordered collections: `self`
+/// compared with a key of type `K`, in `K`'s `Ord` order (the `equivalent`
+/// crate's `Comparable`). `BTreeMap(K, V)` takes its lookup key as any `Q`
+/// with `Q <: Comparable(K)`.
+Comparable :: (fn(comptime(K) : ?Sized) -> comptime(Trait))(
+  trait(
+    /// How `self` orders against `key`.
+    compare :
+      (fn(self : &Self, key : &K) -> Ordering)
+  )
+);
+export(Comparable);
+// The identity, unbounded for the same reason as `Equivalent`'s.
+impl(generic(T : Type), T, Comparable(T)(compare : ((self, key) -> T.cmp(self, key))));
 /// Clone trait — deep-copy a value.
 Clone :: trait(
   /// Create an independent clone of `self`.

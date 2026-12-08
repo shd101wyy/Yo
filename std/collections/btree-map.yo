@@ -63,7 +63,7 @@ impl(
   ),
   // Binary search: returns the index of the entry with key `k`,
   // or the insertion point if not found.
-  _find : (fn(self : &Self, k : &K, where(K <: Ord(K))) -> _FindResult)({
+  _find : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> _FindResult)({
     mut(lo) := usize(0);
     mut(hi) := self._entries.len();
     while(lo < hi, {
@@ -71,12 +71,13 @@ impl(
       // Compared in place: a copy of the key would be E0901 for a move-only
       // `K`. Ordered by `cmp`, the key's total order: under the operators a
       // float NaN is neither below nor above any key and would alias it.
+      // `k` against the entry, so the arms read the other way round.
       match(
-        K.cmp(&self._entries(mid).0, k),
-        .Less => {
+        k.compare(&self._entries(mid).0),
+        .Greater => {
           lo = (mid + usize(1));
         },
-        .Greater => {
+        .Less => {
           hi = mid;
         },
         .Equal => {
@@ -89,7 +90,7 @@ impl(
   /// Copy of the value stored under `k`, or `.None` — O(log n) binary
   /// search. `self(k)` (the `Index` impl) asserts the key is present
   /// instead.
-  get : (fn(self : &Self, k : &K, where(K <: Ord(K))) -> Option(V))({
+  get : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(V))({
     r := self._find(k);
     cond(
       r.found => .Some(self._entries(r.idx).1),
@@ -98,7 +99,7 @@ impl(
   }),
   /// The value stored under `k` as a `&mut` place into the map, or `.None` —
   /// Rust's `get_mut`.
-  get_mut : (fn(self : &mut Self, k : &K, where(K <: Ord(K))) -> Option(&mut V))({
+  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(&mut V))({
     r := self._find(k);
     cond(
       r.found => .Some(&mut self._entries(r.idx).1),
@@ -146,7 +147,7 @@ impl(
   }),
   /// Remove the entry for `k` and return its value, or `.None` — O(log n)
   /// to find it, O(n) to close the gap, and the key order is preserved.
-  remove : (fn(self : &mut Self, k : &K, where(K <: Ord(K))) -> Option(V))({
+  remove : (fn(generic(Q : ?Sized), self : &mut Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> Option(V))({
     r := self._find(k);
     cond(
       // The entry moves out of the list, and the match moves its value out
@@ -157,7 +158,7 @@ impl(
   }),
   /// Whether `k` is present — Rust's `contains_key`. O(log n), and it does
   /// not touch the value.
-  contains_key : (fn(self : &Self, k : &K, where(K <: Ord(K))) -> bool)(
+  contains_key : (fn(generic(Q : ?Sized), self : &Self, k : &Q, where(K <: Ord(K), Q <: Comparable(K))) -> bool)(
     self._find(k).found
   ),
   /// Remove and return the lowest entry — Rust's `pop_first`.
