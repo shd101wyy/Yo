@@ -383,8 +383,9 @@ get_injectable_future_effect_field_mappings :: (
 });
 /// The synthetic closure-param slot for a SYNC future: io.await/io.spawn passes
 /// the effect bundle via `__yo_future_set_bundle(fut, &value)`, copied into this
-/// dedicated `__yo_param_<i>` field.
-SyncParamSlot :: struct(field_name : String, c_type : String);
+/// dedicated `__yo_param_<i>` field. `param_type` is the parameter's type,
+/// which says where the task's `Io` is (`_slot_io_offset`).
+SyncParamSlot :: struct(field_name : String, c_type : String, param_type : TypeValue);
 derive(SyncParamSlot, Clone);
 /// The first struct-typed effect type on a `FutureTraitT` (the bundle effect), or
 /// `.None`.
@@ -450,6 +451,31 @@ _bundle_io_field :: (fn(bundle : &TypeValue) -> Option(String))(
     _ => Option(String).None
   )
 );
+/// Where the task's `Io` is in a body's parameter slot `field` of type
+/// `param_ty`: the slot itself when it is an `Io`, its `Io` field when it is a
+/// struct, else `(size_t)-1`. Read from the slot's type, not from the
+/// future's row, so a type whose row is gone (ERRORS_AS_VALUES E-6c-2) still
+/// gets its `Io` where its body reads it.
+_slot_io_offset :: (fn(struct_name : &String, field : &String, param_ty : &TypeValue, context : &mut FunctionGenerationContext) -> String)(
+  cond(
+    is_prelude_io_struct(param_ty) => `offsetof(${struct_name.*}, ${field.*})`,
+    is_struct_type(param_ty) => match(
+      _bundle_io_field(param_ty),
+      .Some(lbl) => `offsetof(${struct_name.*}, ${field.*}) + offsetof(${get_type_string(param_ty, &mut context.base)}, ${c_field_name(param_ty, &lbl)})`,
+      .None => String.from("(size_t)-1")
+    ),
+    true => String.from("(size_t)-1")
+  )
+);
+/// A state machine's parameter slot type for `_slot_io_offset`: a parameter
+/// still typed by the io.async builtin's generic (a bare `e =>`) is the
+/// future's row.
+_resolved_slot_type :: (fn(param_ty : &TypeValue, future_trait_type : &TypeValue) -> TypeValue)(
+  cond(
+    is_some_type(param_ty) => match(_first_struct_effect_type(future_trait_type), .Some(et) => et, .None => Rc.clone(param_ty)),
+    true => Rc.clone(param_ty)
+  )
+);
 /// Emit the future's `set_effect` callback: a `strcmp(field, …)` chain that copies
 /// each injected effect handler into the SM struct (each label→access-path
 /// mapping with name aliases). A whole bundle goes through the type's vtable
@@ -458,7 +484,9 @@ _bundle_io_field :: (fn(bundle : &TypeValue) -> Option(String))(
 /// the bundle field, else `0, 0` (the type takes no bundle); `io_offset` is
 /// where the task's `Io` is, the bundle itself when it is an `Io`, its `Io`
 /// field when it is a struct, else `(size_t)-1`
-/// (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §10, EX-0 request 1).
+/// (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §10, EX-0 request 1): read from
+/// the parameter slot's type when the body has one (`_slot_io_offset`), from
+/// the row otherwise.
 generate_future_effect_setter :: (
   fn(
     struct_name : &String,
@@ -482,6 +510,9 @@ generate_future_effect_setter :: (
     .None => if(has_bundle_case && _first_struct_effect_type(future_trait_type).is_some(), bundle_field, Option(String).None)
   );
   io_offset := match(
+    sync_param_slot,
+    .Some(slot) => _slot_io_offset(struct_name, &slot.field_name, &slot.param_type, context),
+    .None => match(
     &bundle_slot,
     .Some(f) => match(
       _first_struct_effect_type(future_trait_type),
@@ -496,6 +527,7 @@ generate_future_effect_setter :: (
       .None => String.from("(size_t)-1")
     ),
     .None => String.from("(size_t)-1")
+  )
   );
   vt_bundle := match(bundle_slot, .Some(f) => `offsetof(${struct_name}, ${f}), sizeof(((${struct_name}*)0)->${f}), ${io_offset}`, .None => `0, 0, ${io_offset}`);
   context.base.emitter.emit_declaration_string_line(`void ${set_effect_function_name}(void* ptr, const char* field, void* value) {`);
@@ -3871,7 +3903,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
     &block.*.*.closure_param_slots,
     .Some(cps) => match(
       cps.get_cloned(usize(0)),
-      .Some(slot) => Option(SyncParamSlot).Some(SyncParamSlot(field_name : slot.field_name.clone(), c_type : slot.c_type.clone())),
+      .Some(slot) => Option(SyncParamSlot).Some(SyncParamSlot(field_name : slot.field_name.clone(), c_type : slot.c_type.clone(), param_type : _resolved_slot_type(&slot.param_type, &block.*.*.future_trait_type))),
       .None => Option(SyncParamSlot).None
     ),
     .None => Option(SyncParamSlot).None
@@ -4399,7 +4431,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
           pt
         );
         ctype := get_type_string(&pt_slot, &mut context.base);
-        sync_param_slots.push(SyncParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype));
+        sync_param_slots.push(SyncParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype, param_type : pt_slot));
         i = (i + usize(1));
       });
     },

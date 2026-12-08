@@ -201,3 +201,15 @@ test("a bundle-rowed child runs in its awaiter's frame", {
   });
   assert(io.await(outer) == i32(38), "both frames read their bundle, the sync child called its handler");
 });
+// A spawned task is given its `Io` at its type's `io_offset`, which is read
+// from the body's parameter slot (an `Io`, or a struct's `Io` field), not from
+// the future's row (ERRORS_AS_VALUES E-6c-1: the next compiler, built by this
+// one, has no row).
+test("a spawned task finds its Io in its parameter slot (io_offset, E-6c-1)", {
+  h1 := io.spawn(io_sleeps(io));
+  assert(match(h1.await(io), .Some(v) => v, .None => i32(0)) == i32(5), "an Io body that sleeps");
+  h2 := io.spawn(io_only(io));
+  assert(match(h2.await(io), .Some(v) => v, .None => i32(0)) == i32(4), "an Io body with no await");
+  h3 := io.spawn(_sleeper(io), _SleepCtx(io : io, n : i32(7)));
+  assert(match(h3.await(io), .Some(v) => v, .None => i32(0)) == i32(7), "a struct-bundled body that sleeps through ctx.io");
+});

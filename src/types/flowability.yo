@@ -35,7 +35,8 @@
   BF_PANIC,
   BF_UNSAFE,
   make_err_expr,
-  ast_expr_to_string
+  ast_expr_to_string,
+  io_call_args
 } :: import("../expr.yo");
 { ExprInfo, expr_info_table_get, has_any_control_flow, lookup_method_callee_type, expr_info_closure_function_value }
 :: import("../expr-info.yo");
@@ -604,8 +605,20 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
   param_types := match(&callee_ty, Rc(.Func({ param_types : pts })) => Rc.clone(pts), _ => no_types());
   param_is_ref := match(&callee_ty, Rc(.Func({ result : _ })) => fn_param_mut_ref_flags(&callee_ty), _ => no_flags());
   // Build the effective argument list (receiver as implicit arg 0 for methods).
+  // `io.await`, `io.spawn` and `io.spawn_scoped` take the task's `Io` LAST
+  // (`__yo_io_spawn(fut, e)`; a one-argument call is given its receiver
+  // there, the E-6 ruling): their arguments are the dispatched call's
+  // (`io_call_args`), not the receiver first.
+  is_io_builtin := match(
+    &callee_ty,
+    Rc(.Func({ meta : ib_m })) => match(&ib_m.*.*.extern_name, .Some(ib_en) => ((ib_en.* == "__yo_io_await") || (ib_en.* == "__yo_io_spawn") || (ib_en.* == "__yo_io_spawn_scoped")), .None => false),
+    _ => false
+  );
   eff_args := ArrayList(AstExpr).new();
-  if(is_method_call, {
+  if(is_io_builtin, {
+    eff_args = io_call_args(&expr);
+  });
+  if(is_method_call && !is_io_builtin, {
     cf_args := match(call_func, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
     match(
       cf_args.get_cloned(usize(0)),
@@ -616,7 +629,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
     );
   });
   (ai : usize) = usize(0);
-  while(ai < call_args.len(), {
+  while((ai < call_args.len()) && !is_io_builtin, {
     match(
       call_args.get_cloned(ai),
       .Some(a) => {
