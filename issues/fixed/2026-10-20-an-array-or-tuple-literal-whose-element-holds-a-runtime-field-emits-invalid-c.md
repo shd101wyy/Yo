@@ -106,3 +106,11 @@ Rebased on develop `e02b4b9b1`; stage 1 of the head built by the v0.2.85 seed (`
 - `tests/internal/compile.test.yo` 6 passed (stage 1).
 - Tree `yo fmt --check`, `scripts/check-issue-refs.sh`, `scripts/check-embedded-yo.sh` (12 sites,
   0 failures).
+- `scripts/cli-diff-test.sh` (stage 1): PASS 554, GOLDEN-DIFF 0, SKIP 1 (network).
+
+Rebased again on develop `0635d07a0` (after E-5b), with a stage 1 of this branch merged with
+`v0286/fix-final-arm-return-leak` and `v0286/fix-lambda-member-ensures` (a local merge, clean):
+`yo check ./src` 269/269, `./std` 197/197, `yo compile src/main.yo --skip-c-compiler` rc 0, seed
+`yo check ./src` 269/269; `array` 29, `basic` 61, `rc` 168, `match-tuples` 9, `tuple-field-copy-dup` 5,
+`global-lend` 11, `enum-literal-inout-receiver` 1, `comptime` 48, `move-only` 99 passed; both reproducers
+clean under ASan; fmt, issue refs and embedded programs (12 sites, 0 failures) clean.
