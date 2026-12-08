@@ -107,7 +107,7 @@ Under B and C no source line changes (`REMOVE_MACROS` D10).
 | Form | `yo check` cost per impl | Label |
 | --- | --- | --- |
 | A written impl | About 0.4 ms | measured (`EXTENSIBLE_DERIVE` `t_*300`) |
-| Today's `derive_rule` | About 24 ms for a struct; `issues/derive-clone-costs-17-ms-per-type.md` | measured there |
+| Today's `derive_rule` | About 24 ms for a struct; `issues/fixed/derive-clone-costs-17-ms-per-type.md` | measured there |
 | RM-2's builtin `derive` | At most twice the written impl (its gate), so under 1 ms | read; not built |
 | An impl whose body is a shape form (RF-1) | About 1.6 ms | measured there, hand-lowered |
 | RF-2's `derive(T, MyTrait)` | About 2 ms | estimated (`RF2_USER_DERIVE` §2.3) |

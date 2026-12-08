@@ -66,3 +66,12 @@ test("a prelude-declared private method is not callable from another directory",
   m := MaybeUninit(i64).new();
   comptime_expect_error(m._probe(), "is private");
 });
+test("a derive of a type with a private field is E0405 outside its directory", {
+  // REMOVE_MACROS D15: a derived impl reads (and `Clone` builds) every field,
+  // so the derive is refused at the `derive`, naming the field
+  // (issues/fixed/2026-12-06-derive-reads-and-builds-a-type-s-private-fields-from-another-module.md).
+  // `counter.yo` derives `Cell(T)` itself, in its own module.
+  comptime_expect_error(derive(Counter, Clone), "field \"_count\" of Counter is private to its declaring module");
+  comptime_expect_error(derive(Cell(i32), Clone), "field \"_inner\"");
+  assert(Cell(i32).wrap(i32(3)).clone().get() == i32(3), "the derive inside the declaring module stands");
+});

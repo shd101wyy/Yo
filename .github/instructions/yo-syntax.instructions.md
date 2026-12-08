@@ -1058,10 +1058,13 @@ result :: add1(i32(2)); // 3
 
 ### Derives
 
-- The prelude registers derive rules for `Eq`, `Hash`, `Clone`, `Ord`, `Default` only. `derive(X, Debug)`
-  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/display.yo`), `derive(X, Error(...))`
-  `std/error`; otherwise "derive: trait 'Debug' does not have a derive rule". `Display` has no derive rule:
-  write `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
+- `derive` is a compiler builtin over seven traits: `Copy`, `Clone`, `Eq(T)`, `Hash`, `Ord(T)`, `Default`
+  (prelude) and `Debug` (`std/fmt`: `{ Debug } :: import("std/fmt");` first, or E0401). It goes by what
+  the argument names (`MyClone :: Clone; derive(P, MyClone)` works; a module's own trait named `Debug` is
+  rejected). `Error(...)` (`std/error`), `ToJson`/`FromJson` still derive through std rules until RM-3;
+  any other trait: write the `impl`. `Display` is never derived: write
+  `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
+- A `derive` of a type with a `_`-private field outside its module's directory is E0405 at the `derive`.
 - A top-level `derive(T, …)` is order-independent like `impl(T, …)`.
 
 ## Modules

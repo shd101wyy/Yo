@@ -1139,3 +1139,42 @@ test("derive Clone and Hash over a Box field whose payload derives them later", 
   assert(match(&f, .Held(fb) => (fb.*.*.n == i32(7)), .Bare => false), "the variant's payload is cloned");
   assert(hash_one(&e) == hash_one(&f), "a cloned variant hashes like its source");
 });
+// ============================================================================
+// REMOVE_MACROS RM-2: `derive` is a compiler builtin over seven traits, which
+// it identifies by what the argument names, not by its spelling (D8).
+// ============================================================================
+_RmAliasClone :: Clone;
+_RmAliasEq :: Eq;
+_RmAliasPt :: struct(x : i32, y : i32);
+derive(_RmAliasPt, _RmAliasClone, _RmAliasEq(_RmAliasPt));
+test("a derive through a trait alias generates that trait's impl", {
+  a := _RmAliasPt(x : i32(1), y : i32(2));
+  b := a.clone();
+  assert(a == b, "the aliased Eq compares and the aliased Clone copies");
+  assert(a != _RmAliasPt(x : i32(1), y : i32(3)), "a field differs");
+});
+// A field or payload named after a builtin type derives through all seven
+// (REMOVE_MACROS §5.6): the generated bindings are `__v_unit`, never `unit`.
+_RmUnitS :: struct(unit : i32, str : i32);
+derive(_RmUnitS, Copy, Clone, Eq(_RmUnitS), Hash, Ord(_RmUnitS), Debug, Default);
+_RmUnitE :: enum(A(unit : i32, bool : u8), B);
+derive(_RmUnitE, Clone, Eq(_RmUnitE), Hash, Ord(_RmUnitE), Debug);
+test("a field named after a builtin type derives every builtin trait", {
+  s := _RmUnitS(unit : i32(1), str : i32(2));
+  t := s.clone();
+  assert(s == t, "Eq and Clone");
+  assert(s < _RmUnitS(unit : i32(1), str : i32(3)), "Ord orders by the later field");
+  assert(hash_one(&s) == hash_one(&t), "Hash agrees with Eq");
+  assert(s.debug_string() == `_RmUnitS(1, 2)`, "Debug");
+  d := _RmUnitS.default();
+  assert((d.unit == i32(0)) && (d.str == i32(0)), "Default");
+  e := _RmUnitE.A(unit : i32(4), bool : u8(1));
+  assert(e.clone() == e, "enum Eq and Clone");
+  assert(e < _RmUnitE.B, "variants order by declaration");
+  assert(e.debug_string() == `_RmUnitE.A(4, 1)`, "enum Debug");
+  assert(hash_one(&e) != hash_one(_RmUnitE.B), "enum Hash separates variants");
+});
+_RmEnumNoDefault :: enum(A, B);
+test("Default derives for a struct only", {
+  comptime_expect_error(derive(_RmEnumNoDefault, Default), "an enum has no canonical default variant");
+});

@@ -52,11 +52,24 @@ error[E0405]: Field "_count" of Counter is private to its declaring module
 
 ## Cause
 
-Not traced to a line yet. Observed: `derive` checks nothing about the target's
-fields, and the impl a derive rule generates is not subject to E0405, although
-the same field access written in the deriving file is.
+`derive` checked nothing about the target's fields, and the impl it
+generates is not subject to E0405: the field accesses in it carry generated
+tokens (`auto-generated://`), and `private_member_blocked` (`src/utils.yo`)
+never blocks a compiler-generated access.
 
-## Fix direction
+## Fix
+
+**Fixed 2026-12-07 by REMOVE_MACROS RM-2** (branch `v0286/rm2`). `derive`
+checks the target before any rule or builtin derivation runs
+(`_check_derive_field_privacy`, `src/evaluator/builtins/derive.yo`): a struct
+field for which `private_member_blocked` holds at the `derive`'s module is
+E0405 at the target, naming the field. Tests:
+`tests/member-visibility.test.yo` ("a derive of a type with a private field is
+E0405 outside its directory") and the cli-case
+`a-derive-of-a-type-with-a-private-field-from-another-directory-is-e0405`
+(the reproducer, with a sibling module that derives beside the type).
+
+## Fix direction (as filed)
 
 Per M-h: at the `derive` statement, if the target has a private field and the
 statement is outside the type's declaring module (and its same-directory
