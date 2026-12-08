@@ -181,3 +181,13 @@ Rebased on develop `e02b4b9b1`; stage 1 of the head built by the v0.2.85 seed (`
   on the loaded box (not run).
 - Tree `yo fmt --check`, `scripts/check-issue-refs.sh`, `scripts/check-embedded-yo.sh` (12 sites,
   0 failures).
+
+Rebased again on develop `e0cb42dac` (after E-5b and AFA-7; one conflict, the statement form of
+`begin.yo`, where E-5b deleted the `consumed_var_pending_drops` save: its side kept, plus the
+`live_block_statements` cut; AFA-7 adds no block emitter that walks statements). Stage 1 of the
+rebased head: `yo check ./src` 269/269, `./std` 197/197, `yo compile src/main.yo --skip-c-compiler`
+rc 0, seed `yo check ./src` 269/269; the 22 language files above all rc 0 (`dead-statement-after-exit`
+4, `async/sm-shapes-1..4`, `async-await` 294); `tests/internal/match-binding-shadow` 3,
+`codegen-param-slots` 4, `state-machine-naming` 4 and `compile` 6 passed; the `while`, `match` arm and
+`io.async` reproducers clean under ASan; fmt, issue refs and embedded programs (12 sites, 0 failures)
+clean.
