@@ -95,6 +95,25 @@ allocates cycle-collected objects (`__yo_gc_collect`, 9%). Folding a
 primitive operator on two concrete values without the frame is the next
 step.
 
+## Fixed by REMOVE_MACROS RM-2 (2026-12-08)
+
+`derive` generates the seven listed traits itself (`src/evaluator/builtins/derive.yo`); no rule runs.
+Measured on the branch's stage-1 compiler (`v0286/rm2`), the tree's `std`, `yo check`, user CPU time
+(the shared box ran at load 23, so wall time is not used). `YO_DERIVE_RULES=1` routes the same binary
+through std's rules, the before:
+
+| Program | Rules | Builtin |
+| --- | --- | --- |
+| 60 three-variant enums, no impls | 6.44 s | 3.18 s |
+| the same with 60 hand-written `Clone` impls | 6.26 s | 3.18 s |
+| the same with 60 `derive(E, Clone)` | 14.62 s | 3.27 s |
+
+Three more builtin runs: 3.81 / 2.90 / 3.10 s (no impls), 3.84 / 3.46 / 3.46 s (hand-written),
+3.38 / 3.62 / 3.42 s (derived): a builtin derivation costs what the written impl does, within the
+noise, against about 140 ms per type through the rule. The empty program's 3 s gap is the prelude's
+own derives. The gate (at most twice the hand-written impl) holds; it was measured on stage 1, not
+stage 2.
+
 ## Root cause
 
 A compile-time call is interpreted, not specialized: every call clones its
