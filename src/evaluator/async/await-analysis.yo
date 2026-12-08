@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token } :: import("../../token.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
-{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_macro_expansion, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
@@ -780,7 +780,9 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
 /// `io.spawn_scoped` is an edge too (`scoped`): its child's task block is a
 /// field of the frame that starts it (AFA-6), so a frame containing itself
 /// through it is the same cycle. The report's await counts leave it out.
-AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool);
+/// `name` is what the operand names in a cycle's chain: the called function
+/// or method, or the operand itself.
+AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool, name : String);
 derive(AwaitGraphSite, Clone);
 /// One `io.async` instance: the position of its `io.async` call and every
 /// await evaluated in its body, one entry per evaluation (a body evaluated
@@ -804,6 +806,11 @@ derive(AwaitGraphNode, Clone);
 /// the callee's body is still being evaluated (a recursion) has no resolved
 /// type of its own; its callee names the instance.
 (g_ag_fn_body : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// The call each local future binding was initialized from, by the
+/// binding's variable id: an await of the local names that call's callee, so
+/// a recursion through a local (`f := fib(n - i32(1), io); io.await(f)`)
+/// closes its cycle as a direct one does (AFA-7).
+(g_ag_binding_rhs : RefCell(HashMap(usize, AstExpr))) = RefCell(HashMap(usize, AstExpr)).new(HashMap(usize, AstExpr).new());
 /// Every evaluated `io.await`, inside a task's body or not, recorded while
 /// `YO_DEBUG_AWAIT_GRAPH` is set.
 (g_ag_awaits : RefCell(ArrayList(AwaitGraphSite))) = RefCell(ArrayList(AwaitGraphSite)).new(ArrayList(AwaitGraphSite).new());
@@ -850,8 +857,8 @@ await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
 /// Record one evaluated `io.await` (or, `scoped`, one `io.spawn_scoped`) at
 /// `site` starting a future of type `operand`, the result of a call of
 /// `callee` (`""` when it is not a call).
-await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr, scoped : bool) -> unit)({
-  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation(), scoped : scoped);
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr, scoped : bool, name : &String) -> unit)({
+  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation(), scoped : scoped, name : name.clone());
   frame_entry := entry.clone();
   // Only the report reads the list of every await.
   if(!scoped && debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
@@ -1072,6 +1079,15 @@ await_graph_note_function :: (fn(func_id : &String, body_ty : &TypeValue) -> uni
   bt := Rc.clone(body_ty);
   g_ag_fn_body.with_mut({ fid, bt }(m) => m.insert(fid, bt));
 });
+/// The local future binding `var_id` was initialized from the call `rhs`.
+await_graph_note_binding :: (fn(var_id : usize, rhs : &AstExpr) -> unit)({
+  r := Rc.clone(rhs);
+  g_ag_binding_rhs.with_mut({ var_id, r }(m) => m.insert(var_id, r));
+});
+/// The call the local future binding `var_id` was initialized from.
+await_graph_binding_rhs :: (fn(var_id : usize) -> Option(AstExpr))(
+  g_ag_binding_rhs.with({ &var_id }(m) => m.get_cloned(var_id))
+);
 /// The instance an await awaits: its operand's, or else its callee's.
 _ag_site_instance :: (fn(a : &AwaitGraphSite) -> Option(String))(
   match(
@@ -1237,15 +1253,6 @@ await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
 /// `pong -> ping -> pong`), and whether the closing edge is an
 /// `io.spawn_scoped` (`scoped`).
 AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayList(String), scoped : bool);
-/// What an await's operand names in a cycle's chain: the called function or
-/// method, or the operand itself.
-_ag_operand_name :: (fn(e : &AstExpr) -> String)(
-  match(
-    e,
-    Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(callee),
-    _ => ast_expr_to_string(e)
-  )
-);
 /// Whether await `a` is written before await `b`: by module path, then row,
 /// then column.
 _ag_site_before :: (fn(a : &AwaitGraphSite, b : &AwaitGraphSite) -> bool)(
@@ -1327,7 +1334,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
         if(current && !earlier, {
           // Walk the cycle from the closing await back to its body.
           names := ArrayList(String).new();
-          names.push(_ag_operand_name(&e.operand_expr));
+          names.push(e.name.clone());
           (cur : Option(String)) = _ag_site_instance(&e);
           (steps : usize) = usize(0);
           while((steps < scc.len()) && match(&cur, .Some(c) => (c.* != from), .None => false), steps = (steps + usize(1)), {
@@ -1335,7 +1342,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
             match(
               next,
               .Some(ne) => {
-                names.push(_ag_operand_name(&ne.operand_expr));
+                names.push(ne.name.clone());
                 cur = _ag_site_instance(&ne);
               },
               .None => {
@@ -1466,6 +1473,8 @@ export(
   await_graph_note_await,
   await_graph_note_instance,
   await_graph_note_function,
+  await_graph_note_binding,
+  await_graph_binding_rhs,
   await_graph_instance_of,
   future_slot_identity,
   futures_differ,
