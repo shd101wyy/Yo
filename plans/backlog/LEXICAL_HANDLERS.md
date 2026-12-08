@@ -440,7 +440,7 @@ work :: (fn(generic(L : Type), log : &mut L, io : Io, where(L <: Log)) -> Impl(F
 | **Closures** | `Fn`, `FnMut` and `FnOnce` are the one-operation interfaces, and a closure literal is the one-clause handler literal. HL1–HL9 reuse the capture list, the record, and the receiver-kind rules | The literal generalises them; nothing is replaced |
 | **Trait contracts** | The interface's contract (variance and inheritance, V6 task 1) | The run-time gap of §7.5 is fixed; observers are added (§7.4) |
 | **The generic contract model** | Makes "one trait member for every `H`" true, which is what lets a performer be proved once (GCM ruling 5) | LH-1 is a slice of GCM-4 |
-| **`yo effects`** | Reads capability parameters from signatures | Lists trait-typed handler parameters too (LH-5) |
+| **`yo effects`** | Reads capability parameters from signatures | Lists trait-typed handler parameters too (LH-5a, v0.2.87) |
 | **Effect rows, `IoExn`, bundles** | Deleted by E-6c | Not replaced (§3.3) |
 
 **What can be deleted or unified as a result: nothing in the compiler, and that is the point.** The plan's saving is what it keeps from being built: a `ctl` type former, a `handle` expression, a continuation type, evidence parameters, a status return on every capability-taking function, and the verifier's exception lever. The one unification is conceptual and shows up in the docs: closures, `Io`, allocators, iterators' consumers and coroutine drivers are one idea with one set of rules.
@@ -626,7 +626,8 @@ Sizes: S up to two days, M up to a week, L one to two weeks. Lanes are POST_VBD_
 | **LH-E** | The authorship eval for the literal, on G-0c's harness (`scripts/eval/generators/`): four tasks (a sink that sums, a logger with two operations and a count, a decorator that forwards, a test double for a clock), each as a named type with an `impl` and as a literal; three models of different sizes, ten samples per cell; first-attempt pass, repair rounds, lines | S, D | a draft build of LH-3 | — | decides LH-3's release (§10) |
 | **LH-3** | The handler literal: HL1–HL9, the anonymous type and its impl registration, the clause typing, the diagnostics, the lowering on the closure record, `yo fmt`, the LSP's hover and `yo doc` | M, A | the closure capture machinery as built; nothing in std | A only: `impl` is already reserved and no prelude text changes; std may use it one release later | `tests/handlers.test.yo`; the corpus in `target` mode (negative rows: a missing clause, an unlisted capture, a write in a `&Self` clause, a clause with a contract, a borrowing literal returned, boxed, spawned, live across a `yield`); ASan; an emit-diff of `src/main.yo` with no change |
 | **LH-4** | The resuming tier's evidence: corpus rows for the driver patterns (answer in a loop; finish early, the body's owned locals dropped; store in an `Option(C)` and resume later; a driver in an `io.async` body awaiting between resumes); the `t01` shape as a `coro` with CV-1 clauses; a std `drive` helper only if a use exists | S–M, A and E | C-1, C-3 | no | the rows run under ASan; the `t01` fixture is refuted under `verify` and asserts under `runtime` |
-| **LH-5** | Docs in both languages: `CAPABILITIES.md` gains "Handlers" (tier 1 as it exists at E-5; the literal and the resuming tier when they land); `TRAITS.md`, `CLOSURES.md`, `FORMAL_VERIFICATION.md` (the call rule, observers); the pack; `yo-design.instructions.md` (the "Handlers (`ctl`, `unwind`)" section is replaced); `yo explain` for the new codes; `yo effects` lists trait-typed handler parameters | S–M, D | each part follows its piece | no | `scripts/check-docs.py`; cli-diff for `yo effects` |
+| **LH-5a** | `yo effects` complete (VERDICTS-101): a full type walk; the kind `handler` for an abstract trait-typed parameter or field, naming its traits; `lazy` and `suspends` for a result; methods and trait members listed; a generic function reported once | S–M, D | E-6c-2 | no | three cli-cases; `CAPABILITIES.md` in both languages |
+| **LH-5b** | Docs in both languages: `CAPABILITIES.md` gains "Handlers" (tier 1 as it exists at E-5; the literal and the resuming tier when they land); `TRAITS.md`, `CLOSURES.md`, `FORMAL_VERIFICATION.md` (the call rule, observers); the pack; `yo-design.instructions.md` (the "Handlers (`ctl`, `unwind`)" section is replaced); `yo explain` for the new codes | S–M, D | each part follows its piece | no | `scripts/check-docs.py` |
 | **LH-6** | On demand, each on a program that asks: the one-step protocol contract or a derived protocol (§4.4); delegation sugar (COROUTINES Q6); `logic` members of a trait; installer-side facts through a borrowed capture; std interfaces for ambient authority (a clock, randomness, the environment) | M–L each | — | — | — |
 
 *Judgment on size:* LH-0b 100–200 lines; LH-1 300–500 and LH-2 300–400 in the verifier; LH-3 600–900 across the evaluator and codegen, most of it shared with closures. Not measured.
@@ -659,11 +660,11 @@ Against the roadmap of 2026-12-04. A row is a target, not a gate.
 | Release | Lexical handlers | Beside |
 | --- | --- | --- |
 | v0.2.85 | LH-0a; LH-0b | GCM-1; G-0d |
-| v0.2.86 | LH-5's first part, inside E-5's `CAPABILITIES.md`: tier 1 as it exists | E-5, E-6c-1; the generators decision (taken: adopted) |
-| v0.2.87 | LH-3 written as a draft PR; LH-E runs on it | GCM-3; G-1 |
+| v0.2.86 | LH-5b's first part, inside E-5's `CAPABILITIES.md`: tier 1 as it exists | E-5, E-6c-1; the generators decision (taken: adopted) |
+| v0.2.87 | LH-3 written as a draft PR; LH-E runs on it; LH-5a (after E-6c-2) | GCM-3; G-1 |
 | v0.2.88 | LH-1 (inside GCM-4); LH-2 | GCM-4; G-2, G-3 |
 | v0.2.89 | LH-3 merges if LH-E shows a gain and lane A has room; otherwise v0.3.1 | C-1, C-3 |
-| v0.2.90 | LH-4; LH-5's rest, with C-4's docs | the 0.3 freeze |
+| v0.2.90 | LH-4; LH-5b, with C-4's docs | the 0.3 freeze |
 | v0.3.x | LH-6 on demand; LH-3 if it slipped | — |
 
 - **Earliest release with a true claim.** v0.2.88: "a handler is a trait value passed by argument, and a function that uses one is proved against the interface's contract". The literal is v0.2.89 at the earliest. The resuming tier is as early as `coro` (v0.2.89–90).

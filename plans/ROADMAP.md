@@ -25,10 +25,10 @@ not a gate.
 | Release | Content |
 | --- | --- |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted; built: E-5a tests and std, E-5b the feature, `CAPABILITIES.md`), E-6c (the row deleted); AFA-7; the generators decision (taken 2026-12-08: gen adopted; G-1 merges on its benchmark table and its eval gate run); P-1 and P-4; P-2 continues (regex and process/env built, `env.var` after the seed; `Borrow` built as `Equivalent`; http/url and net built); GCM-2: std and src clean (std started: map views, `Rc`/`Arc` impls, `from_int_literal`, `UnsignedCounterpart` conversions; std's zero waits on the census's false positives); the missing-bound warning on by default; `duck` enforced and contagious; `yo fix --generic-bounds`; REMOVE_MACROS RM-2 (landed: `derive` a compiler builtin over seven traits, by trait identity, Generation A: the rules stay for the seed; a `derive` outside the module of a type with a private field is E0405); [default parameter values](../issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md) D-0 (the verifier binds labelled and omitted defaulted arguments) and D-1 (an `extern` declaration's `?=` is honored) |
-| v0.2.87 | AFA-8; G-1 (the general suspendable body: G-1a the suspension-kind parameter, G-1b gen behind the benchmark and eval gates of GENERATORS §9; after E-6c-2); P-2 (fs/path and `AsPath`) and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A; GCM-3 (Generation B): an operation no bound provides is an error at the definition; docs state the contract model; REMOVE_MACROS RM-3 (Generation B: `quote`, `Expr`, `derive_rule` deleted; "No macros" enters PHILOSOPHY), RM-4 (the channel rename); [default parameter values](../issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md) D-2 (the prelude's `spawn` and `BoxFuture.new` declare `alloc`) |
+| v0.2.87 | AFA-8; G-1 (the general suspendable body: G-1a the suspension-kind parameter, G-1b gen behind the benchmark and eval gates of GENERATORS §9; after E-6c-2); G-1a meets ASYNC_GENERATORS §5 (the kind is per suspension point); LH-5a (`yo effects` complete: handler parameters, lazy and suspending results, methods); P-2 (fs/path and `AsPath`) and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A; GCM-3 (Generation B): an operation no bound provides is an error at the definition; docs state the contract model; REMOVE_MACROS RM-3 (Generation B: `quote`, `Expr`, `derive_rule` deleted; "No macros" enters PHILOSOPHY), RM-4 (the channel rename); [default parameter values](../issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md) D-2 (the prelude's `spawn` and `BoxFuture.new` declare `alloc`) |
 | v0.2.88 | AFA-9 if adopted; G-2, G-3, G-1's Generation B (the IoVTable entry yield renamed), the eval's eight-task scope run, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset; DEFAULT_ON_VERIFICATION S2b (a trivial `ensures` is flagged, D11); GCM-4: abstract verification of a generic body covers its bounds' members; LH-1 (a handler is a trait value, and a performer is proved against the interface's contract, inside GCM-4), LH-2 (observers; yields to G-3, CV-1 and S4); [`EXTENSIBLE_DERIVE`](backlog/EXTENSIBLE_DERIVE.md) RF-1a (shape forms: `Type.fold_fields`, variant index and name) |
-| v0.2.89 | AFA-9 ends; G-4 (shaped by the scope run); [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed; LH-3 (the handler literal `impl(closure)`) if its authorship eval LH-E shows a gain, else v0.3.1; EXTENSIBLE_DERIVE RF-1b (`fold_fields2`, `map_fields`, `build`) |
-| v0.2.90 | C-2, C-4; LH-4 (the resuming tier on `coro`), LH-5 (docs); the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default; D11's exported-spec count) if G3/G5/G6 hold |
+| v0.2.89 | AFA-9 ends; G-4 (shaped by the scope run); ASYNC_GENERATORS AG-0b as filler (the model and corpus); [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed; LH-3 (the handler literal `impl(closure)`) if its authorship eval LH-E shows a gain, else v0.3.1; EXTENSIBLE_DERIVE RF-1b (`fold_fields2`, `map_fields`, `build`) |
+| v0.2.90 | C-2, C-4; LH-4 (the resuming tier on `coro`), LH-5b (docs); the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default; D11's exported-spec count) if G3/G5/G6 hold |
 | v0.3.0 | A label release after the freeze (~early January 2027): whole-series notes and a docs pass. The soundness claim (S) only if the open S1s are closed, and that is not a gate |
 
 **v0.3.0 is the final 0.3 surface:** values and origins, errors as values with
@@ -40,6 +40,8 @@ rounds, and a slip moves the freeze and v0.3.0, not the features. **Out of 0.3:*
 [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), DEFAULT_ON_VERIFICATION
 S6b, ZIG_STYLE_ALLOCATORS A5, and AFA-9 if its numbers do not justify it;
 v0.4.0's theme is no libc and erase by default.
+
+**First after v0.3.0:** async generators ([`ASYNC_GENERATORS`](backlog/ASYNC_GENERATORS.md)): `gen({ … }(io : Io) => …)` is a `Stream`; AG-1 in v0.3.1 behind its abort, benchmark and eval gates, AG-2 and AG-3 in v0.3.2. Async coroutines are not planned (COROUTINES Q7).
 
 ## Lanes after VBD
 
@@ -59,7 +61,8 @@ Six lanes, at most four at once
   merges on the compiler benchmarks and the eval's gate run, repaired until
   both are met. Coroutines
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
-  gated on the typing model and on `gen` working. Lexical handlers
+  gated on the typing model and on `gen` working. Async generators
+  ([`ASYNC_GENERATORS`](backlog/ASYNC_GENERATORS.md)): designed 2026-12-08, first after v0.3.0; G-1a carries their constraints. Lexical handlers
   ([`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md)): adopted 2026-12-05; a handler is a trait
   value passed by argument and proved against its interface's contract
   (v0.2.88, with GCM-4), a resuming one is a `coro` and its driver, the
