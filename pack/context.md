@@ -20,9 +20,9 @@ repairs.
 
 ```bash
 yo check main.yo           # type-check; run after EVERY edit
-yo fix main.yo             # apply the repairs the diagnostics carry
+yo fix main.yo             # apply diagnostics' repairs
 yo explain E0901           # a diagnostic's full explanation, offline
-yo compile main.yo -o app  # full pipeline: emit C, run the C compiler
+yo compile main.yo -o app  # emit C, run the C compiler
 yo test ./tests            # run *.test.yo files
 yo fmt file.yo             # format; --check verifies
 yo build                   # a project: build.yo + yo.toml (yo init creates both)
@@ -144,14 +144,8 @@ export(main);
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
-  `Tr.m(c)` is E0628 (use `(C <: Tr).m`).
-  A `T` literal: `T.from_int_literal(0)`.
-- A generic body uses `T` only as its bounds declare: `x + y` needs
-  `where(T <: Add(T)(Output := T))`, `x.clone()` `Clone`, `x == y` `Eq(T)`,
-  `x < y` `Ord(T)`, `T.default()` `Default`. Otherwise warning E0634 (an error
-  from v0.2.87); `yo fix --generic-bounds` writes the bounds. `duck(T)` in the
-  signature checks `T` per instantiation instead, and a caller passing its own
-  `T` to a `duck` binder lists it in `duck(...)` too.
+  `Tr.m(c)` is E0628 (use `(C <: Tr).m`). Use `T` only via its bounds
+  (E0634); a `T` literal: `T.from_int_literal(0)`.
 - A generic type is a compile-time function, used as `Pair(i32)`:
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
