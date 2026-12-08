@@ -93,4 +93,16 @@ again, as this doc asked.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Rebased on develop `e02b4b9b1`; stage 1 of the head built by the v0.2.85 seed (`--cc clang`, rc 0).
+
+- The reproducers (the doc's struct, enum-payload, tuple and `String`-field shapes) under
+  `--sanitize address --allocator system`: correct output, no report. The v0.2.85 seed still fails
+  in the C compiler (`expected expression` at `.__yo_v_value = /* skip generating value */`).
+- Stage 1, one call each: `tests/array.test.yo` 29, `basic` 61, `rc` 168, `match-tuples` 9,
+  `tuple-field-copy-dup` 5, `global-lend` 11, `enum-literal-inout-receiver` 1, `comptime` 48,
+  `move-only` 99 passed.
+- Stage 1 `yo check ./src --std-path ./std` 270/270, `yo check ./std --std-path ./std` 197/197,
+  `yo compile src/main.yo --skip-c-compiler` rc 0; seed `yo check ./src --std-path ./std` 270/270.
+- `tests/internal/compile.test.yo` 6 passed (stage 1).
+- Tree `yo fmt --check`, `scripts/check-issue-refs.sh`, `scripts/check-embedded-yo.sh` (12 sites,
+  0 failures).
