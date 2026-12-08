@@ -659,7 +659,7 @@ Against the roadmap of 2026-12-04. A row is a target, not a gate.
 | Release | Lexical handlers | Beside |
 | --- | --- | --- |
 | v0.2.85 | LH-0a; LH-0b | GCM-1; G-0d |
-| v0.2.86 | LH-5's first part, inside E-5's `CAPABILITIES.md`: tier 1 as it exists | E-5, E-6c; the generators decision |
+| v0.2.86 | LH-5's first part, inside E-5's `CAPABILITIES.md`: tier 1 as it exists | E-5, E-6c-1; the generators decision (taken: adopted) |
 | v0.2.87 | LH-3 written as a draft PR; LH-E runs on it | GCM-3; G-1 |
 | v0.2.88 | LH-1 (inside GCM-4); LH-2 | GCM-4; G-2, G-3 |
 | v0.2.89 | LH-3 merges if LH-E shows a gain and lane A has room; otherwise v0.3.1 | C-1, C-3 |
@@ -667,7 +667,7 @@ Against the roadmap of 2026-12-04. A row is a target, not a gate.
 | v0.3.x | LH-6 on demand; LH-3 if it slipped | — |
 
 - **Earliest release with a true claim.** v0.2.88: "a handler is a trait value passed by argument, and a function that uses one is proved against the interface's contract". The literal is v0.2.89 at the earliest. The resuming tier is as early as `coro` (v0.2.89–90).
-- **If the generators decision at v0.2.86 says no**, tier 1 is unaffected, G-1's general body is still built (COROUTINES, status line), and LH-4 moves to v0.3.x with `coro`.
+- **`gen` was adopted on 2026-12-08** behind two gates on G-1's merge. If G-1 does not merge in v0.2.87, tier 1 is unaffected and LH-4 moves to v0.3.x with `coro`.
 - **Lane E is the constraint.** v0.2.88–89 already hold GCM-4, G-3, CV-1 and S4. LH-1 is not extra work: it is the part of GCM-4 that makes a contracted bound member usable, specified here. LH-2 is extra, and slips to v0.3.1 before anything else of lane E's does.
 - **The 0.3 surface.** If LH-3 lands by v0.2.89, "the handler literal `impl(closure)`" joins the list under "v0.3.0 is the final 0.3 surface". If not, 0.3's sentence is the v0.2.88 claim, which adds no syntax.
 

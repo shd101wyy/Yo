@@ -302,8 +302,10 @@ decision moves from v0.2.88 to v0.2.86, right after AFA-7 and E-5: the
 condition "no program asks for generators"
 ([`GENERATORS`](GENERATORS.md) §9, "The decision") is answered by the
 maintainer's request, and the model, benchmark and eval conditions stay hard
-gates. If the decision says no, v0.3.0 ships errors as values and
-allocation-free async, and `gen` and `coro` move to v0.3.x.
+gates. `gen` was adopted at v0.2.86 behind two gates on G-1's merge; if a
+gate fails, or G-1 is not merged by the v0.2.88 cut, v0.3.0 ships errors as
+values and allocation-free async and `gen` and `coro` move to v0.3.x; if G-1 merges
+after the v0.2.87 cut, `coro` alone moves.
 
 | Release | Main path | Std / allocators | Verification / docs |
 | --- | --- | --- | --- |
@@ -311,8 +313,8 @@ allocation-free async, and `gen` and `coro` move to v0.3.x.
 | v0.2.84 | E-3, E-4a/b, E-6a; AFA-3, AFA-4 | S-5; S-0 `as_str` repair | SPEC PR 4 (SPEC done); E-1v ends; DOV SD starts |
 | v0.2.85 | E-4c/d; AFA-5, AFA-6 | P-2 starts; ZSA A1 and A6 | SD; S4 starts; G-0d |
 | v0.2.86 | E-5 (errors as values done); AFA-7; the generators decision | P-1 (after the E-4 sweeps); P-4 (after E-3 and AFA-6) | S4 |
-| v0.2.87 | AFA-8; G-1 | P-2 and P-1 end; ZSA C0 Generation A | S4 |
-| v0.2.88 | AFA-9 if adopted; G-2, G-3; the `Box(C) <: Coroutine(R)` matcher fix beside G-2 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
+| v0.2.87 | E-6c-2; G-1a; AFA-8; G-1b (merge gates: GENERATORS §9) | P-2 and P-1 end; ZSA C0 Generation A | S4 |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3; G-1's Generation B; the eval's scope run; the `Box(C) <: Coroutine(R)` matcher fix beside G-2 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
 | v0.2.89 | AFA-9 ends; G-4; C-1 (gated on the coroutine benchmarks), C-3 | A4 if N2 landed | — |
 | v0.2.90 | C-2 (forwarding impl, `Dyn`), C-4 (the C-1/C-3 surface); the 0.3 feature freeze | — | DOV S6a (report by default) if G3, G5 and G6 hold |
 | v0.3.0 | a label release: whole-series notes, a docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |

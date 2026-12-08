@@ -24,3 +24,7 @@ VERDICTS-95's H-0 restricted to generators: an executable model of the typing ru
 ## Recommendation
 
 Do not decide now. Reopen after AFA-7 and E-5 have landed (v0.2.86, moved from v0.2.88 on 2026-12-01 when the maintainer asked for `gen` in 0.3; the model, benchmark and eval conditions stay hard gates) and run the entry condition above. Adopt generators if the model is sound, a generator costs no more than its hand-written `Iterator` in time and allocations, and the eval shows models write it more reliably. Until then std keeps hand-written iterators.
+
+## Verdict
+
+**Adopted 2026-12-08 (VERDICTS-100): Yo adds generators, lowered on the frame code of ALLOCATION_FREE_ASYNC.** Of the entry condition, the model is sound (120 of 120 corpus rows) and AFA's frame code is shareable. The other two are gates on G-1's merge, measured on its own build: the compiler benchmarks ([`GENERATORS`](../../plans/backlog/GENERATORS.md) §9.2) and the authorship eval's gate run (§9.3: G6 on an owned source, correctness no worse than a hand-written `Iterator`, at most 0.80 of its lines). If a gate fails after its one repair round, G-1 does not merge, v0.3.0 ships errors as values and allocation-free async, `gen` and `coro` move to v0.3.x, and this question stays open with the numbers.
