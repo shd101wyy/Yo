@@ -95,9 +95,10 @@ decided after the splice.
 
 ## Verification
 
-Branch `v0286/fix-lambda-member-ensures` on develop `81e9bd694`; stage 1 built from `baf3609bd` (`src/` is
-byte-identical at the branch tip) by the v0.2.84 seed (`--cc clang`, rc 0). Z3 5.1.0. Logs under
-`~/Workspace/Yo-wt/v86-bugs-logs/fix2/`.
+Branch `v0286/fix-lambda-member-ensures`, rebased on develop `e02b4b9b1`. Stage 1 of the rebased head built
+by the v0.2.85 seed (`nix develop … yo build --std-path ./std --cc clang`, rc 0). Z3 5.1.0. Logs under
+`~/Workspace/Yo-wt/v86-bugs-logs/r-fix2/` (the same checks on `81e9bd694` with the v0.2.84 seed, all green,
+under `fix2/`).
 
 - The reproducer, `yo verify` with the stage 1: `refuted  fn@tmp/lam.yo:9:26`, `ensures#0: REFUTED (folded)`,
   rc 1 (develop: "no functions to verify", rc 0). The lambda on `i32`: refuted (`fn@…:9:28`). The
@@ -110,9 +111,11 @@ byte-identical at the branch tip) by the v0.2.84 seed (`--cc clang`, rc 0). Z3 5
   trait-inherit-lambda.yo --only trait-inherit.yo`: 0 diverging (verify = verify+ = 3 proved).
 - `yo verify ./std/spec` and `./std/collections` with the stage 1 and with develop: identical summaries (0;
   1 ok, 9 assumed, 3 outside-subset): no std member is an inheriting arrow function in a verified module.
+- `tests/internal/verifier-trait-variance.test.yo` (`YO_TEST_Z3=1`, stage 1): 8 passed, the two new tests
+  among them; `tests/internal/verifier-contract-splice.test.yo`: 2 passed.
 - Stage 1 `yo check ./src --std-path ./std` 270/270; `yo check ./std --std-path ./std` 197/197;
   `yo compile src/main.yo --std-path ./std --skip-c-compiler` rc 0 (three pre-existing unused-variable
-  warnings, none in a changed file).
+  warnings, none in a changed file). Seed (v0.2.85) `yo check ./src --std-path ./std`: 270/270.
 - Language files with the stage 1 (`YO_TEST_Z3=1`), one call each: `contracts-inherited` 6 passed,
   `contracts-every-return` 13, `spec/contracts-phase0` 44, `spec/pragma-verify` 1.
 - `yo fmt --check` (stage 1) on every changed file, `scripts/check-issue-refs.sh`,
