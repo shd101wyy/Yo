@@ -776,8 +776,11 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
 /// awaits and, when that future is the result of a call, the called
 /// function's id (`""` otherwise); the call's token and the operand
 /// expression, for the diagnostic of a cycle (rejection 1); the entry
-/// evaluation that recorded it (`await_graph_begin_entry`).
-AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize);
+/// evaluation that recorded it (`await_graph_begin_entry`). An
+/// `io.spawn_scoped` is an edge too (`scoped`): its child's task block is a
+/// field of the frame that starts it (AFA-6), so a frame containing itself
+/// through it is the same cycle. The report's await counts leave it out.
+AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool);
 derive(AwaitGraphSite, Clone);
 /// One `io.async` instance: the position of its `io.async` call and every
 /// await evaluated in its body, one entry per evaluation (a body evaluated
@@ -844,13 +847,14 @@ await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
     });
   });
 });
-/// Record one evaluated `io.await` at `site` awaiting a future of type
-/// `operand`, the result of a call of `callee` (`""` when it is not a call).
-await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr) -> unit)({
-  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation());
+/// Record one evaluated `io.await` (or, `scoped`, one `io.spawn_scoped`) at
+/// `site` starting a future of type `operand`, the result of a call of
+/// `callee` (`""` when it is not a call).
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr, scoped : bool) -> unit)({
+  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation(), scoped : scoped);
   frame_entry := entry.clone();
   // Only the report reads the list of every await.
-  if(debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
+  if(!scoped && debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
     g_ag_awaits.with_mut({ entry }(xs) => xs.push(entry));
   });
   g_ag_frames.with_mut({ frame_entry }(fs) => match(
@@ -1114,7 +1118,7 @@ _ag_site_kinds :: (fn(sites : &ArrayList(AwaitGraphSite), kinds : &mut HashMap(S
     a := sites(i).clone();
     k := _ag_operand_kind(&a);
     prev := kinds.get_cloned(a.site.clone());
-    better := match(prev, .Some(p) => (k < p), .None => true);
+    better := (!a.scoped && match(prev, .Some(p) => (k < p), .None => true));
     if(better, {
       kinds.insert(a.site.clone(), k);
       operands.insert(a.site.clone(), Rc.clone(a.operand));
@@ -1229,9 +1233,10 @@ await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
 });
 /// An unboxed cycle of the await graph, for rejection 1
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2): the await that closes it,
-/// its operand, and the callees around the cycle (`fib -> fib`,
-/// `pong -> ping -> pong`).
-AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayList(String));
+/// its operand, the callees around the cycle (`fib -> fib`,
+/// `pong -> ping -> pong`), and whether the closing edge is an
+/// `io.spawn_scoped` (`scoped`).
+AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayList(String), scoped : bool);
 /// What an await's operand names in a cycle's chain: the called function or
 /// method, or the operand itself.
 _ag_operand_name :: (fn(e : &AstExpr) -> String)(
@@ -1342,7 +1347,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
           chain.push(names(names.len() - usize(1)).clone());
           chain.extend(names);
           found_first = Option(AwaitGraphSite).Some(e.clone());
-          found = Option(AwaitGraphCycle).Some(AwaitGraphCycle(token : Rc.clone(e.token), operand_expr : Rc.clone(e.operand_expr), chain : chain));
+          found = Option(AwaitGraphCycle).Some(AwaitGraphCycle(token : Rc.clone(e.token), operand_expr : Rc.clone(e.operand_expr), chain : chain, scoped : e.scoped));
         });
       },
       .None => ()
