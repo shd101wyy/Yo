@@ -16,7 +16,7 @@
 { is_unit_type } :: import("../../types/guards.yo");
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
+{ take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures, live_block_statements } :: import("../functions/context.yo");
 { _get_deferred_drop_target_variable } :: import("./return.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { _looks_like_minted_temp } :: import("./drop-dup.yo");
@@ -391,11 +391,14 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       context.base.emitter.emit_string_line(&hdr);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
       context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&ei.deferred_drop_expressions(), &prev_pending));
-      n := args.len();
+      // Nothing after a statement that always exits runs, and the evaluator
+      // left it untyped (the expression form above stops there too).
+      stmts := live_block_statements(args.clone(), context);
+      n := stmts.len();
       (idx : usize) = usize(0);
       while(idx < n, {
         match(
-          args.get_cloned(idx),
+          stmts.get_cloned(idx),
           .Some(arg) => {
             note_line_position(&mut context.base.emitter, &arg);
             arg_code := _call_generate_expr(&arg, indent2.clone(), context);
@@ -412,7 +415,7 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
               match(
                 context.base.get_expr_info(&arg),
                 .Some(fei) => {
-                  nxt := args.get_cloned(idx + usize(1));
+                  nxt := stmts.get_cloned(idx + usize(1));
                   _flush_stmt_lent_temp_drops(&arg, &nxt, &ei.deferred_drop_expressions(), &fei, &indent2, context);
                 },
                 .None => ()

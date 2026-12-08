@@ -69,5 +69,5 @@ block. The `fix-errors-as-values` cli-case's fixture has such an arm
 Not covered: a statement that only diverges as a whole, like an `if` whose
 two branches both throw, followed by a dead value. The rewrite checks there
 (each `return` ends its own branch), and the dead value then breaks the C
-build: `issues/2026-10-23-a-statement-after-an-always-exiting-statement-in-a-loop-body-leaves-the-function-untranspiled.md`
+build: `issues/fixed/2026-10-23-a-statement-after-an-always-exiting-statement-in-a-loop-body-leaves-the-function-untranspiled.md`
 (E-4b hit it in `src/resolver.yo`).

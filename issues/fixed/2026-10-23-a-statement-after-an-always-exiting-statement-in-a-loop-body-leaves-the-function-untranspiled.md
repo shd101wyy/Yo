@@ -10,6 +10,9 @@ statements. The same dead statement in an `io.async` body fails the C build,
 and a borrowed-element `for(&mut xs, x => { …; return(v); })` aborts even with
 the `return` last (both below).
 
+**Status:** FIXED (2026-12-08) by lane v86-bugs (branch `v0286/fix-dead-statement-after-exit`):
+codegen generates a block's statements up to the first one that always exits (`## Fix` below).
+
 **Found:** 2026-10-23, in the adversarial review of
 `issues/fixed/2026-10-22-a-cond-with-a-compile-time-condition-returns-a-borrowed-handle-without-a-dup.md`.
 The v0.2.68 seed and develop `265faa941` both have it. `yo check` reports
@@ -137,3 +140,54 @@ export(main);
 
 E-4b binds the error once and returns it (`src/resolver.yo`); the compiler
 defect stays open here.
+
+## Fix
+
+The analysis held: the evaluator's `begin` loop stops at a statement whose `control_flow` is set
+and leaves the rest untyped, and codegen generated them. On develop `81e9bd694` four emitters did:
+a `while` body (`generate_loop_body`, `src/codegen/exprs/while-loop.yo`), a statement-form block
+(`generate_begin`, `src/codegen/exprs/begin.yo`), a `match` arm block (`generate_case_body`,
+`src/codegen/exprs/match.yo`: its statement loop stopped, but the arm's final expression was
+generated anyway, which is the E-4b shape) and an `io.async` body
+(`src/codegen/async/state-machine.yo`: `*__yo_res = // Failed to transpile i32(0);`). The
+borrowed-element `for(&mut xs, …)` shape no longer reproduces: RM-1 made `for` a builtin form (a
+`return` last in its body compiles and returns), so it needs nothing here. The function body, the
+expression-form block and the `cond` arm already stopped.
+
+`live_block_statements` (`src/codegen/functions/context.yo`) cuts a block's statements after the
+first one whose ExprInfo carries control flow. The four emitters, and the fused-wrapper statement
+emitters in `src/codegen/exprs/async.yo`, generate only those: the C is that of the block with the
+dead statements deleted, the workaround this doc names.
+
+The test is `tests/dead-statement-after-exit.test.yo`: a `while` body (a runtime `cond` whose arms
+both break, a compile-time `cond(true => break)`, an `if` whose branches both `continue`), a
+statement block, the E-4b `match` arm and an `io.async` body after an await.
+
+## Verification
+
+Rebased on develop `e02b4b9b1`; stage 1 of the head built by the v0.2.85 seed (`--cc clang`, rc 0).
+
+- `tests/dead-statement-after-exit.test.yo`: 4 passed (stage 1); the v0.2.85 seed fails all 4 (the
+  batch does not compile).
+- The `while`, `match` arm and `io.async` reproducers under `--sanitize address --allocator system`:
+  correct output, no report.
+- Stage 1 `yo check ./src --std-path ./std` 270/270, `yo check ./std --std-path ./std` 197/197,
+  `yo compile src/main.yo --skip-c-compiler` rc 0; seed `yo check ./src --std-path ./std` 270/270.
+- 22 language files on loop bodies, blocks, match arms and async bodies, one call each, all rc 0
+  (`basic` 60, `match-nested` 29, `try-in-a-cond-arm-drop` 6, `move-only` 99, `async/fusion` 25,
+  `async/sm-shapes-1..4` 33/33/33/34, `async-await` 301, …).
+- `tests/internal/match-binding-shadow.test.yo` 3, `codegen-param-slots.test.yo` 4,
+  `state-machine-naming.test.yo` 4 passed; `compile.test.yo` exceeded the 40-minute compile limit
+  on the loaded box (not run).
+- Tree `yo fmt --check`, `scripts/check-issue-refs.sh`, `scripts/check-embedded-yo.sh` (12 sites,
+  0 failures).
+
+Rebased again on develop `e0cb42dac` (after E-5b and AFA-7; one conflict, the statement form of
+`begin.yo`, where E-5b deleted the `consumed_var_pending_drops` save: its side kept, plus the
+`live_block_statements` cut; AFA-7 adds no block emitter that walks statements). Stage 1 of the
+rebased head: `yo check ./src` 269/269, `./std` 197/197, `yo compile src/main.yo --skip-c-compiler`
+rc 0, seed `yo check ./src` 269/269; the 22 language files above all rc 0 (`dead-statement-after-exit`
+4, `async/sm-shapes-1..4`, `async-await` 294); `tests/internal/match-binding-shadow` 3,
+`codegen-param-slots` 4, `state-machine-naming` 4 and `compile` 6 passed; the `while`, `match` arm and
+`io.async` reproducers clean under ASan; fmt, issue refs and embedded programs (12 sites, 0 failures)
+clean.

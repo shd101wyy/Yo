@@ -13,6 +13,7 @@
 { CapturedVariable, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
 { CodeGenContext, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
 { Token } :: import("../../token.yo");
+{ has_any_control_flow } :: import("../../expr-info.yo");
 { get_state_machine_field_name } :: import("../async/state-machine-naming.yo");
 /// One closure parameter slot — a bundle value supplied at io.await/io.spawn time
 /// via `__yo_future_set_bundle(fut, &value)`, stored in a dedicated `__yo_param_<i>`
@@ -583,7 +584,31 @@ sm_lowering_restore_scope :: (fn(context : &mut FunctionGenerationContext, sink(
 sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(AwaitAnalysisResult))(
   match(&context.sm_inline_lowering, .Some(low) => Option(AwaitAnalysisResult).Some(low.analysis.clone()), .None => Option(AwaitAnalysisResult).None)
 );
+/// The statements of a block that can run: `stmts` up to and including the
+/// first one that always leaves the block (its ExprInfo carries control
+/// flow: every path through it returns, breaks, continues or unwinds). The
+/// evaluator's `begin` loop stops at that statement and leaves the ones after
+/// it unevaluated, so they have no ExprInfo; generating one emitted a
+/// "Failed to transpile" marker and hollowed the whole function
+/// (issues/fixed/2026-10-23-a-statement-after-an-always-exiting-statement-in-a-loop-body-leaves-the-function-untranspiled.md).
+/// The C is that of the same block with the dead statements deleted.
+live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
+  (i : usize) = usize(0);
+  while(i < stmts.len(), i = (i + usize(1)), {
+    exits := match(stmts.get_cloned(i), .Some(st) => match(context.base.get_expr_info(&st), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false), .None => false);
+    if(exits && ((i + usize(1)) < stmts.len()), {
+      live := ArrayList(AstExpr).new();
+      (j : usize) = usize(0);
+      while(j <= i, j = (j + usize(1)), {
+        match(stmts.get_cloned(j), .Some(st) => live.push(st), .None => ());
+      });
+      return(live);
+    });
+  });
+  stmts
+});
 export(
+  live_block_statements,
   record_declared_temp_var,
   note_short_circuit_handled,
   take_short_circuit_handled,

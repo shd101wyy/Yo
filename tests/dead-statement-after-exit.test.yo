@@ -1,0 +1,124 @@
+//! Regression tests: a statement after one that always exits (every path
+//! through it returns, breaks or continues) never runs, and the evaluator
+//! leaves it untyped. Codegen generated it anyway: a "Failed to transpile"
+//! marker hollowed the enclosing function (a C build error, or an abort when
+//! it was called), in a `while` body, a statement block, a `match` arm and an
+//! `io.async` body. Each emits the block with the dead statements deleted
+//! (issues/fixed/2026-10-23-a-statement-after-an-always-exiting-statement-in-a-loop-body-leaves-the-function-untranspiled.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ yield } :: import("std/sys/future");
+
+/// Both arms break, then a dead increment.
+_dse_while_break :: (fn(k : bool) -> i32)({
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    cond(
+      k => break,
+      true => break
+    );
+    i = (i + i32(1));
+  });
+  i
+});
+/// A compile-time `cond` that always breaks, then a dead increment.
+_dse_while_ct_break :: (fn() -> i32)({
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    cond(true => break);
+    i = (i + i32(1));
+  });
+  i
+});
+/// A `continue` on every path, then a dead statement.
+_dse_while_continue :: (fn(n : i32) -> i32)({
+  mut(i) := i32(0);
+  mut(seen) := i32(0);
+  while(i < n, {
+    i = (i + i32(1));
+    seen = (seen + i32(1));
+    if(i > i32(1), {
+      continue;
+    }, {
+      continue;
+    });
+    seen = (seen + i32(100));
+  });
+  seen
+});
+test("A dead statement after an always-exiting one in a while body is not emitted", {
+  assert(_dse_while_break(true) == i32(0), "a runtime cond whose arms both break");
+  assert(_dse_while_break(false) == i32(0), "the other arm breaks too");
+  assert(_dse_while_ct_break() == i32(0), "a compile-time cond that breaks");
+  assert(_dse_while_continue(i32(4)) == i32(4), "every path continues");
+});
+
+/// A statement block that returns on both paths, then a dead statement.
+_dse_block :: (fn(x : i32) -> i32)({
+  mut(r) := i32(0);
+  {
+    if(x > i32(0), {
+      return(i32(1));
+    }, {
+      return(i32(2));
+    });
+    r = i32(3);
+  };
+  r
+});
+test("A dead statement after an always-exiting one in a statement block is not emitted", {
+  assert(_dse_block(i32(5)) == i32(1), "the then-branch returns");
+  assert(_dse_block(i32(-5)) == i32(2), "the else-branch returns");
+});
+
+_DsePick :: enum(A, B(n : i32));
+/// A `match` arm block that returns on both paths, then a dead tail value.
+_dse_match_arm :: (fn(x : i32) -> Result(_DsePick, String))({
+  p := match(
+    if(x > i32(5), Option(i32).Some(x), Option(i32).None),
+    .Some(n) => _DsePick.B(n : n),
+    .None => {
+      if(x > i32(0), {
+        return(.Err(String.from("positive")));
+      }, {
+        return(.Err(String.from("not positive")));
+      });
+      _DsePick.A
+    }
+  );
+  .Ok(p)
+});
+test("A dead tail after an always-exiting statement in a match arm is not emitted", {
+  match(
+    _dse_match_arm(i32(1)),
+    .Ok(_) => assert(false, "the arm returns its Err"),
+    .Err(m) => assert(m == String.from("positive"), "the positive Err")
+  );
+  match(
+    _dse_match_arm(i32(-1)),
+    .Ok(_) => assert(false, "the arm returns its Err"),
+    .Err(m) => assert(m == String.from("not positive"), "the other Err")
+  );
+  match(
+    _dse_match_arm(i32(9)),
+    .Ok(p) => assert(match(p, .B(n) => (n == i32(9)), .A => false), "the other arm's value"),
+    .Err(_) => assert(false, "no Err")
+  );
+});
+
+/// An `io.async` body: after an await, a `cond` whose arms both return, then a
+/// dead tail value.
+_dse_async :: (fn(k : bool, q : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async((io : Io) => {
+    io.await(yield(io), io);
+    cond(
+      k => return(q),
+      true => return(q + i32(1))
+    );
+    i32(0)
+  })
+);
+test("A dead tail after an always-exiting statement in an io.async body is not emitted", {
+  assert(io.await(_dse_async(true, i32(5), io), io) == i32(5), "the first arm returns");
+  assert(io.await(_dse_async(false, i32(5), io), io) == i32(6), "the second arm returns");
+});
