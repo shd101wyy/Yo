@@ -1567,9 +1567,10 @@ test("an aborted task that owns a Box(Dyn) drops it once", {
   assert(g_ar_drops == i32(1), "its Box(Dyn) local dropped once");
 });
 // `timeout(...)` is specialized per future (AFA-1), and its result is the
-// specialization's future value (AFA-2). A call after it that may unwind
-// drops the pending result on the unwind path: as the value it is, not as a
-// cell (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
+// specialization's future value (AFA-2). The pending result is dropped as
+// the value it is, not as a cell (the regression was on the unwind path that
+// E-5 deleted;
+// issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
 _FvThing :: struct(n : i32);
 _fv_slow :: (fn(t : &_FvThing, io : Io) -> Impl(Future(bool)))(
   io.async({ t : &t.* }(e : Io) => {
@@ -1583,6 +1584,6 @@ _fv_select_timeout :: (fn(io : Io) -> i32)({
   r := io.await(select(timeout(_fv_slow(&t, io), Duration.from_millis(i64(1000)), io), _fv_seven(io), io));
   match(r, .Some(.Second(v)) => v, _ => i32(0))
 });
-test("A timeout result pending across a call that may unwind is dropped as a value", {
+test("A timeout result pending across a call is dropped as a value", {
   assert(_fv_select_timeout(io) == i32(7), "the ready operand wins");
 });
