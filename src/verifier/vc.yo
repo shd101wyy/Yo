@@ -61,6 +61,7 @@ pragma(Pragma.AllowUnsafe);
   erased_fn_def_of,
   refine_pred_chain_of,
   callsite_contracts_for,
+  call_default_arg,
   specialized_base_of,
   VerifyTask,
   resolve_verify_mode,
@@ -3712,6 +3713,9 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
     eff.push(cargs.get_cloned(ci).unwrap());
     ci = (ci + usize(1));
   });
+  // Without their labels: `f(x : &mut v)` writes `v` as `f(&mut v)` does. An
+  // omitted default is a constant, never a place.
+  eff = _call_bound_args(e, &eff, usize(0));
   (reqs : ArrayList(AstExpr)) = if(fid.len() > usize(0), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
   (enss : ArrayList(AstExpr)) = if(fid.len() > usize(0), get_func_ensures_exprs(fid.clone()), ArrayList(AstExpr).new());
   // A generic callee's contract instance stashed at this call site is the
@@ -6922,8 +6926,9 @@ _logic_fn_app_term :: (
     _fail_subset(ctx, String.from("recursive logic function without a resolvable body"), at);
     return(Option(VcTerm).None);
   });
-  if(args.len() != params.len(), {
-    _fail_subset(ctx, `logic function call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
+  bargs := _call_bound_args(at, args, params.len());
+  if(bargs.len() != params.len(), {
+    _fail_subset(ctx, `logic function call arity mismatch (${bargs.len().to_string()} args, ${params.len().to_string()} params)`, at);
     return(Option(VcTerm).None);
   });
   // A `comptime` parameter is no argument of the definition: the call
@@ -6947,7 +6952,7 @@ _logic_fn_app_term :: (
   rt_args := ArrayList(AstExpr).new();
   (cti : usize) = usize(0);
   while(cti < params.len(), cti = (cti + usize(1)), {
-    ct_arg := args.get_cloned(cti).unwrap();
+    ct_arg := bargs.get_cloned(cti).unwrap();
     is_ct := (
       match(ct_flags.get_cloned(cti), .Some(c) => c, .None => false) || match(
         expr_info_table_get(&ctx.table, ast_expr_id(&ct_arg)),
@@ -6957,7 +6962,7 @@ _logic_fn_app_term :: (
     );
     if(!is_ct, {
       rt_params.push(params.get_cloned(cti).unwrap());
-      rt_args.push(args.get_cloned(cti).unwrap());
+      rt_args.push(bargs.get_cloned(cti).unwrap());
     });
   });
   // The actuals, and each one's sort (from its type, else its term).
@@ -7136,8 +7141,9 @@ _logic_fn_inline_term :: (
     _fail_subset(ctx, String.from("logic function callee without a resolvable body"), at);
     return(Option(VcTerm).None);
   });
-  if(args.len() != params.len(), {
-    _fail_subset(ctx, `logic function call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
+  bargs := _call_bound_args(at, args, params.len());
+  if(bargs.len() != params.len(), {
+    _fail_subset(ctx, `logic function call arity mismatch (${bargs.len().to_string()} args, ${params.len().to_string()} params)`, at);
     return(Option(VcTerm).None);
   });
   // Walk every actual, THEN bind the spec params (binding one before the
@@ -7148,9 +7154,9 @@ _logic_fn_inline_term :: (
   saved_vals := ArrayList(Option(VcTerm)).new();
   inl_terms := ArrayList(VcTerm).new();
   (i : usize) = usize(0);
-  while(i < args.len(), {
+  while(i < bargs.len(), {
     match(
-      args.get_cloned(i),
+      bargs.get_cloned(i),
       .Some(a) => {
         match(
           _expr_term(ctx, &a),
@@ -7431,7 +7437,7 @@ _callee_call_term :: (
   // A METHOD call (`xs.push(v)`) parses with the receiver inside the
   // dot-callee, not among the args; the callee's first param is `self`.
   // Align: the effective argument list is [receiver] ++ args (R1 slice 2).
-  eff_args := _method_effective_args(ctx, e, args, &callee_params);
+  eff_args := _call_bound_args(e, &_method_effective_args(ctx, e, args, &callee_params), callee_params.len());
   // The call-site FRAME (`_callee_frame_open`): a callee whose frame is
   // not checked may change any list the caller holds, reached through
   // state its contract cannot name.
@@ -7866,6 +7872,39 @@ _method_effective_args :: (
   while(ai < args.len(), {
     match(args.get_cloned(ai), .Some(a) => out.push(a), .None => ());
     ai = (ai + usize(1));
+  });
+  out
+});
+/// The arguments the call `e` binds to the callee's `n_params` parameters,
+/// as the call binds them (rule 3 of the default-parameter ruling,
+/// issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
+/// `eff` is the written arguments in parameter order (`[receiver] ++ args`
+/// for a method), each taken without its label (labels never reorder a call),
+/// followed by the default the call bound to each omitted parameter. A
+/// parameter with no recorded default leaves the list short, which the
+/// caller reports.
+_call_bound_args :: (fn(e : &AstExpr, eff : &ArrayList(AstExpr), n_params : usize) -> ArrayList(AstExpr))({
+  out := ArrayList(AstExpr).new();
+  (i : usize) = usize(0);
+  while(i < eff.len(), {
+    a := eff.get_cloned(i).unwrap();
+    out.push(
+      cond(
+        ast_expr_is_fn_call_of(&a, ":", Option(usize).Some(usize(2))) => _fn_call_args(&a).get_cloned(usize(1)).unwrap(),
+        true => a
+      )
+    );
+    i = (i + usize(1));
+  });
+  (go : bool) = true;
+  while(go && (out.len() < n_params), {
+    match(
+      call_default_arg(ast_expr_id(e), out.len()),
+      .Some(d) => out.push(d),
+      .None => {
+        go = false;
+      }
+    );
   });
   out
 });

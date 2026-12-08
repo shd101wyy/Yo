@@ -217,7 +217,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible,
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
-{ register_specialized_base } :: import("../builtins/contracts.yo");
+{ register_specialized_base, record_call_default_arg } :: import("../builtins/contracts.yo");
 {
   evaluate_function_parameter_type_again,
   evaluate_function_return_type_again,
@@ -9271,6 +9271,17 @@ try_to_call_function_with_arguments :: (
                 )
               );
               callee_env_m = Rc.clone(dpr.callee_env);
+              // Rule 3 of the default-parameter ruling: a contract's call-site
+              // instance and the verifier bind the parameter to this
+              // argument, the node codegen emits.
+              record_call_default_arg(
+                ast_expr_id(expr),
+                pi,
+                &cond(
+                  (rt_args.len() == (s7_rt_before + usize(1))) => match(rt_args.get_cloned(s7_rt_before), .Some(d_rt) => d_rt, .None => Rc.clone(cloned_de)),
+                  true => Rc.clone(cloned_de)
+                )
+              );
               arg_vals.push(
                 ArgEntry(
                   value : dpr.arg_value.clone(),

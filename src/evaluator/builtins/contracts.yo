@@ -2694,6 +2694,26 @@ register_callsite_contracts :: (
 callsite_contracts_for :: (fn(call_id : &String) -> Option(CallsiteContracts))(
   g_callsite_contracts.with({ call_id : &call_id.* }(m) => m.get_cloned(call_id))
 );
+/// Rule 3 of the default-parameter ruling
+/// (issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
+/// an omitted argument is the call with the default written. Step 7 of
+/// `try_to_call_function_with_arguments` evaluates an omitted parameter's
+/// default at the call (the node codegen emits) and records it here, keyed by
+/// the call node and the parameter's index, so a contract's call-site
+/// instance and the verifier bind the argument the call binds.
+(g_call_default_args : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+_call_default_arg_key :: (fn(call_id : ExprId, param_index : usize) -> String)(`${call_id.to_string()}#${param_index.to_string()}`);
+record_call_default_arg :: (fn(call_id : ExprId, param_index : usize, arg : &AstExpr) -> unit)({
+  key := _call_default_arg_key(call_id, param_index);
+  arg_owned := Rc.clone(arg.*);
+  _ := g_call_default_args.with_mut({ key, arg_owned }(m) => m.insert(key, arg_owned));
+});
+/// The default the call `call_id` bound to its omitted parameter
+/// `param_index`, or `.None` when the call passed that argument.
+call_default_arg :: (fn(call_id : ExprId, param_index : usize) -> Option(AstExpr))({
+  key := _call_default_arg_key(call_id, param_index);
+  g_call_default_args.with({ key : &key }(m) => m.get_cloned(key))
+});
 /// V6 task 4: specialized FuncVal id → the base (unspecialized) id it
 /// was minted from. Written at the specialization mint (calls/helper.yo)
 /// so the verifier's mutual-recursion cliques can be spelled in BASE fids
@@ -2779,36 +2799,55 @@ _prepare_callsite_contracts :: (
   );
   .Ok(())
 });
-/// The declared type of a call's `i`-th argument from its ExprInfo. A
-/// call-site marker (`&x`, `&mut x`, decision 33) lends the place `x`: the
-/// parameter is bound at the PLACE's type, not the marker node's.
-_callsite_arg_type :: (
-  fn(ctx : &EvalContext, e : &AstExpr, i : usize) -> Option(TypeValue)
-)(
+/// The argument a call binds to its parameter `param_index`, whose written
+/// argument would be the call's `i`-th: that argument without its label
+/// (labels document a call and never reorder it), else the default the call
+/// bound to the omitted parameter (`call_default_arg`).
+callsite_bound_arg :: (fn(e : &AstExpr, i : usize, param_index : usize) -> Option(AstExpr))(
   match(
     e,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(
       args.get_cloned(i),
-      .Some(a) => match(
-        expr_info_table_get(
-          &ctx.expr_info_table,
-          ast_expr_id(
-            &cond(
-              (ast_expr_is_fn_call_of(&a, BF_ADDRESS_OF, .Some(usize(1))) || ast_expr_is_fn_call_of(&a, BK_BORROW_MUT, .Some(usize(1)))) => match(
-                Rc.clone(a),
-                Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get_cloned(usize(0)), .Some(place) => place, .None => a.clone()),
-                Rc(.Atom(_, _)) => a.clone()
-              ),
-              true => a.clone()
-            )
-          )
+      .Some(a) => cond(
+        ast_expr_is_fn_call_of(&a, BK_COLON, .Some(usize(2))) => match(
+          Rc.clone(a),
+          Rc(.FnCall(_, _, Rc(l_args), _, _)) => l_args.get_cloned(usize(1)),
+          Rc(.Atom(_, _)) => Option(AstExpr).Some(a.clone())
         ),
-        .Some(ai) => Option(TypeValue).Some(ai.ty()),
-        .None => Option(TypeValue).None
+        true => Option(AstExpr).Some(a.clone())
       ),
+      .None => call_default_arg(ast_expr_id(e), param_index)
+    ),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+);
+/// The declared type of the argument bound to a call's parameter
+/// `param_index` (`callsite_bound_arg`) from its ExprInfo. A call-site
+/// marker (`&x`, `&mut x`, decision 33) lends the place `x`: the parameter is
+/// bound at the PLACE's type, not the marker node's.
+_callsite_arg_type :: (
+  fn(ctx : &EvalContext, e : &AstExpr, i : usize, param_index : usize) -> Option(TypeValue)
+)(
+  match(
+    callsite_bound_arg(e, i, param_index),
+    .Some(a) => match(
+      expr_info_table_get(
+        &ctx.expr_info_table,
+        ast_expr_id(
+          &cond(
+            (ast_expr_is_fn_call_of(&a, BF_ADDRESS_OF, .Some(usize(1))) || ast_expr_is_fn_call_of(&a, BK_BORROW_MUT, .Some(usize(1)))) => match(
+              Rc.clone(a),
+              Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get_cloned(usize(0)), .Some(place) => place, .None => a.clone()),
+              Rc(.Atom(_, _)) => a.clone()
+            ),
+            true => a.clone()
+          )
+        )
+      ),
+      .Some(ai) => Option(TypeValue).Some(ai.ty()),
       .None => Option(TypeValue).None
     ),
-    Rc(.Atom(_, _)) => Option(TypeValue).None
+    .None => Option(TypeValue).None
   )
 );
 /// A method call's RECEIVER expression when the callee is the dot-call
@@ -2857,9 +2896,9 @@ _callsite_param_type :: (
         .Some(ri) => Option(TypeValue).Some(ri.ty()),
         .None => Option(TypeValue).None
       ),
-      true => _callsite_arg_type(ctx, e, i - usize(1))
+      true => _callsite_arg_type(ctx, e, i - usize(1), i)
     ),
-    .None => _callsite_arg_type(ctx, e, i)
+    .None => _callsite_arg_type(ctx, e, i, i)
   )
 );
 /// For one call site: read the callee FuncVal's contracts (through the
@@ -4716,6 +4755,8 @@ export(
   reject_clauseless_member_function,
   prepare_callsite_contracts,
   callsite_contracts_for,
+  record_call_default_arg,
+  call_default_arg,
   register_specialized_base,
   specialized_base_of,
   record_assumed_fn_site,
