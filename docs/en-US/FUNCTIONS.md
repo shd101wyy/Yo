@@ -182,6 +182,27 @@ greet("Ada", greeting : .Some(String.from("Hi"))); // "Hi, Ada"
 The caller writes `.Some(...)` explicitly: a `T` is not wrapped into
 `Option(T)` automatically.
 
+A default belongs to a declared name: a function definition, or an `extern`
+declaration (`"C"` and `"Yo"` alike). A call of that name may leave the
+argument out, and the compiler passes the default as an ordinary argument, so
+a C function receives it like any other:
+
+```yo ignore
+pragma(Pragma.AllowUnsafe);
+extern("C", open_file : (fn(path : *u8, (flags : i32) ?= i32(0)) -> i32));
+
+a := unsafe(open_file(p));                 // C: open_file(p, 0)
+b := unsafe(open_file(p, flags : i32(2))); // C: open_file(p, 2)
+```
+
+A call through a function value, a field or a function-typed parameter passes
+every argument. A default written where no call can use it is error E1107: in
+the `fn` type of a parameter or a field, on a parameter of a trait method
+requirement, and in a variadic signature (a variadic call cannot tell an
+omitted argument from a variadic one). Under `pragma(Pragma.Verify)` an omitted
+argument is the default too: a callee's `requires` and `ensures` see its
+value.
+
 ## Generic function
 
 You can use `generic` to define generic functions:

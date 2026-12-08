@@ -112,6 +112,24 @@ batch against the std it is pointed at, so `env.var` keeps `generic(K : ?Sized),
 **Generation B (once `SEED_VERSION` writes the literal, v0.2.86 or later):** `env.var :: (fn(name : &str) -> …)`, the
 body's `name.to_string()` becomes `name.to_owned()`, and the doc line naming this section goes.
 
+## Seed-gated follow-up (2026-12-07): the prelude declares `alloc` on `spawn` and `BoxFuture.new` (D-2)
+
+**Generation A (the default-parameter ruling's D-1, v0.2.86):** an `extern` declaration's `?=` is honored
+(`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`), and the
+`io.spawn` / `__yo_box_future_new` lowerings bind a DECLARED `alloc` parameter as any other
+(`calls/function.yo`, `g_io_alloc_dispatching`); the tree's prelude still declares neither, so the label
+match `_io_call_without_alloc` stays for it. The seed (v0.2.85) honors no `extern` default.
+
+**Generation B (v0.2.87, once `SEED_VERSION` is v0.2.86):** `std/prelude.yo` declares
+`(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and `__yo_box_future_new`; `_io_call_without_alloc`,
+`note_io_call_alloc`, `io_call_alloc_arg` and `g_io_call_allocs` go, codegen reads the bound argument;
+ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declaration does not list it"
+sentences; the question doc moves to `issues/fixed/`. AFA-6's numbers must not move. A mistyped `alloc`
+(`alloc : i32(1)`) then fails as any argument does (`Cannot unify incompatible types: "Option(Allocator)" and
+"i32"`), so `tests/async/join-handle.test.yo`'s `comptime_expect_error` expecting "is an `Option(Allocator)`"
+changes its text, and its `io.spawn(_placed_slow(io), alloc : .Some(heap))` passes the bundle first (`io,
+alloc : ...`: a label does not skip a parameter). D-1 ran this generation against a copy of the prelude: join-handle and box-future pass.
+
 ## Seed-gated follow-up (2026-12-04): the repository's `yo.lock` moves to format 3 and the v2 reading goes
 
 **Generation A (PACKAGE_SOURCES_AND_MIRRORS stage 1 item 1, v0.2.85):** the tree writes `yo.lock` format 3

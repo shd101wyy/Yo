@@ -1,5 +1,7 @@
 # A default parameter value on an `extern` declaration is accepted and has no effect
 
+**Status:** FIXED 2026-12-07 (v0.2.86, `v0286/defaults-d1`).
+
 **Severity:** S3 — a `?=` default written on an `extern` parameter produces no diagnostic, and the call that leaves the parameter out fails with E0603, which names no default.
 
 **Found by:** ALLOCATION_FREE_ASYNC AFA-6 (lane v85-afa6), while probing the
@@ -57,3 +59,29 @@ Decided by the maintainer 2026-12-07 (the question doc's `## Ruling`): the
 default is honored at an `extern` call, `"C"` and `"Yo"` alike, by step D-1 in
 v0.2.86, after the verifier fix D-0. No interim error is added in v0.2.85. A fix needs a test that fails before it and passes
 after; none is added with this filing, because nothing is fixed yet.
+
+## Fix
+
+Step D-1 of the ruling in
+`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+(option 2, rule 1: an `extern` declaration's `?=` is honored as a definition's, `"C"` and `"Yo"`).
+
+- `evaluate_extern` (`src/evaluator/exprs/extern.yo`) keeps `FuncMeta.origin_id`, the id of the
+  `fn(...)` type expression the declaration wrote, under which the evaluator registers its
+  parameter defaults and their expressions.
+- Step 3 of `try_to_call_function_with_arguments` (`src/evaluator/calls/helper.yo`) reads the
+  defaults under `defaults_key`: a Yo function's FuncVal id, or the `origin_id` of an `extern`
+  called by its declared name (a compile-time callee value). A call through a function value, a
+  field or a parameter has a runtime callee and passes every argument (rule 4). Step 7 binds an
+  omitted argument to the default, and codegen emits it as an ordinary C argument.
+- The value rule is unchanged (rule 2): an `extern` parameter goes through
+  `evaluate_function_parameter`, so a default that needs a call or a global's address is E1105 at
+  the declaration.
+
+## Verification
+
+- `tests/extern-default-parameter.test.yo`: `strtol` declared with `(endptr : ?*?*char) ?= .None`
+  and `(base : int) ?= int(10)`; the omitted, labelled and positional forms run, and a call
+  through a function value is E0603.
+- `tests/cli-cases/an-extern-parameter-default-is-compile-time-known`: `?= seven()` and
+  `?= Allocator.global()` on an `extern` are E1105; `.None` and a literal are accepted.

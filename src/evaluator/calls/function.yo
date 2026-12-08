@@ -15,6 +15,7 @@ pragma(Pragma.AllowUnsafe);
 {
   AstExpr,
   AstExprNode,
+  ExprId,
   ast_expr_token,
   ast_expr_id,
   ast_expr_to_string,
@@ -1262,6 +1263,10 @@ _io_call_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env :
 /// instance (`await_graph_instance_of`), and its block cannot be placed
 /// again. Judged after the call (`call`, without the `alloc`) is dispatched,
 /// on its future operand's type; reported at the written `alloc` argument.
+/// The io builtin calls being dispatched with a declared `alloc`
+/// (`_evaluate_function_call_unanchored`): the dispatch evaluates the same
+/// call, which must take the ordinary path.
+(g_io_alloc_dispatching : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
 _reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   w_args := ast_call_args_unmarked(written);
   at := match(w_args.last_cloned(), .Some(a) => a, .None => return(.Ok(())));
@@ -10731,6 +10736,17 @@ _probe_operand_type :: (
 _is_lowered_async_builtin :: (fn(name : &String) -> bool)(
   (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_state") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
 );
+/// Does a call with no function value reach an `extern` declaration by its
+/// declared name, so the declaration's parameter defaults apply (rule 1 of the
+/// default-parameter ruling,
+/// issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md)?
+/// The declaration's own value is a compile-time placeholder; a runtime
+/// function value (`f := ext`) passes every argument (rule 4). The lowered io
+/// builtins are the prelude's methods (`io.spawn` is `Io`'s `spawn :
+/// __yo_io_spawn`), typed as their declaration on a runtime receiver.
+_callee_is_declared_extern :: (fn(callee_value : &Option(EvalValue), callee_ty : &TypeValue) -> bool)(
+  match(callee_value, .Some(Rc(.UnknownVal(_, cv_rt))) => !cv_rt.*, _ => false) || _is_lowered_async_builtin_type(callee_ty)
+);
 /// Is `ty` the type of a builtin codegen lowers at its call?
 _is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
   match(
@@ -13618,6 +13634,9 @@ _evaluate_function_call_unanchored :: (
   // same way, so codegen lowers it as the box's start.
   {
     (iob_marker : String) = String.new();
+    // The index of a declared `alloc` parameter of the builtin, when its
+    // declaration has one.
+    (iob_alloc_idx : Option(usize)) = Option(usize).None;
     match(
       &callee_info_opt,
       .Some(iob_ci) => match(
@@ -13626,6 +13645,12 @@ _evaluate_function_call_unanchored :: (
           &iob_m.*.*.extern_name,
           .Some(iob_en) => if(_is_lowered_async_builtin(&iob_en.*), {
             iob_marker = iob_en.clone();
+            (iob_li : usize) = usize(0);
+            while(iob_li < iob_m.*.*.param_labels.*.items.len(), iob_li = (iob_li + usize(1)), {
+              if(iob_m.*.*.param_labels.*.items(iob_li) == "alloc", {
+                iob_alloc_idx = .Some(iob_li);
+              });
+            });
           }),
           .None => ()
         ),
@@ -13633,10 +13658,39 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
-    // `io.spawn(f, e, alloc : a)` and `__yo_box_future_new(f, alloc : a)`
-    // place the task block in `a`: the call is dispatched without the
+    // `io.spawn(f, alloc : a)` and `__yo_box_future_new(f, alloc : a)` place
+    // the task block in `a`. A declaration that lists `(alloc :
+    // Option(Allocator)) ?= .None` binds it as any parameter (the
+    // default-parameter ruling's D-1): the call is dispatched as written, and
+    // a WRITTEN `alloc` is checked (the AFA-4c ruling's D1) and recorded for
+    // codegen from the bound arguments; an omitted one is the global
+    // allocator, as before. A declaration without it (Generation A's
+    // prelude) keeps the label match: the call is dispatched without the
     // allocator, which is recorded for codegen (`_io_call_without_alloc`).
-    if((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new"), {
+    if(((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new")) && iob_alloc_idx.is_some(), {
+      ia_idx := iob_alloc_idx.unwrap();
+      if((args.len() > ia_idx) && !g_io_alloc_dispatching.with({ ia_id : ast_expr_id(expr) }(xs) => xs.contains(&ia_id)), {
+        _ := g_io_alloc_dispatching.with_mut({ ia_id : ast_expr_id(expr) }(xs) => xs.insert(ia_id));
+        ia_res := _evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx);
+        _ := g_io_alloc_dispatching.with_mut({ ia_id : ast_expr_id(expr) }(xs) => xs.remove(&ia_id));
+        ia_out := try(ia_res);
+        ia_bound := match(
+          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ia_out)),
+          .Some(ia_info) => match(ia_info.runtime_arg_exprs_in_order(), .Some(ia_rt) => ia_rt.get_cloned(ia_idx), .None => Option(AstExpr).None),
+          .None => Option(AstExpr).None
+        );
+        match(
+          ia_bound,
+          .Some(ia_a) => {
+            try(_reject_alloc_of_a_block(expr, expr, &iob_marker, ctx));
+            note_io_call_alloc(expr, &ia_a);
+          },
+          .None => ()
+        );
+        return(.Ok(ia_out));
+      });
+    });
+    if(((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new")) && iob_alloc_idx.is_none(), {
       match(
         try(_io_call_without_alloc(expr, &args, env, ctx)),
         .Some(sa_call) => {
@@ -16868,7 +16922,8 @@ Fix: wrap the call:
             ctx,
             false,
             false,
-            false
+            false,
+            _callee_is_declared_extern(&callee_value, &callee_ty_call_rt)
           )
         );
         (ret_type_rt : TypeValue) = Rc.clone(call_result_rt.return_type);
@@ -17668,7 +17723,8 @@ Fix: wrap the call:
               ctx,
               false,
               false,
-              false
+              false,
+              _callee_is_declared_extern(&Option(EvalValue).None, &callee_ty_call_none)
             )
           );
           (ret_type_none : TypeValue) = Rc.clone(call_result_none.return_type);
