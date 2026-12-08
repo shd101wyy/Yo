@@ -200,3 +200,12 @@ the v0.2.84 seed, all green, under `fix1/`).
 - `tests/internal/expr-info.test.yo` 23 passed, `tests/internal/binding.test.yo` 7 passed (stage 1).
 - `yo fmt --check` with the stage 1 on every changed `.yo` and `.md` file: rc 0;
   `scripts/check-issue-refs.sh`: rc 0; `scripts/check-embedded-yo.sh <stage 1>`: sites=12 failures=0.
+
+Rebased again on develop `0635d07a0` (after E-5b deleted the `unwind` paths in `return.yo`; the
+pending-drop flush this fix changes, `_keep_pending_drop`, is still what `generate_return` runs), with a
+stage 1 of this branch merged with `v0286/fix-lambda-member-ensures` and
+`v0286/fix-literal-nested-runtime-field` (a local merge, clean): `yo check ./src` 269/269, `./std`
+197/197, `yo compile src/main.yo --skip-c-compiler` rc 0, seed `yo check ./src` 269/269;
+`try-in-a-cond-arm-drop` 9 passed and the 18 files above all rc 0 (`async-await` 294 after E-5b);
+`tests/internal/expr-info.test.yo` 23, `binding.test.yo` 7 passed; the reproducer and its `+ i32(0)`
+variant clean under ASan; fmt, issue refs and embedded programs (12 sites, 0 failures) clean.
