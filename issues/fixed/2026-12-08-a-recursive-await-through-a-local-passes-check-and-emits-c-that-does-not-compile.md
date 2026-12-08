@@ -42,9 +42,9 @@ yo: error: compile: C compiler failed (exit 1) on p4.c
 
 ## Fix
 
-A local bound from a call to a future-typed value records that call (`await_graph_note_binding`, from `initialization-assignment.yo`). An await of an atom names the callee of the call its local was bound from (`_await_local_call`, `src/evaluator/calls/function.yo`), for the edge and for the cycle's chain. E0936 then reports the cycle, and its repair boxes the local where it is awaited (`io.await(BoxFuture.new(f))`).
+A local bound from a call to a future-typed value records that call (`await_graph_note_binding`, from `initialization-assignment.yo`). An await of the local stands for that call (`_await_local_call`, `src/evaluator/calls/function.yo`): its callee names the edge, so E0936 reports the cycle, at the call the local is bound from, with the repair there: `f := BoxFuture.new(fib(n - i32(1), io))`. Boxing the local where it is awaited instead (`io.await(BoxFuture.new(f))`) still fails in C: `issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`.
 
 Tests:
 
-- `tests/cli-cases/check-an-unboxed-await-cycle-through-a-local-is-rejected` (E0936 for the mutual form).
-- `tests/async/box-future.test.yo`: "a boxed recursion, field, function pointer and Dyn method" runs `_fib_local`, the recursion through locals, boxed where it is awaited.
+- `tests/cli-cases/check-an-unboxed-await-cycle-through-a-local-is-rejected` (E0936 for the mutual form, and its help).
+- `tests/async/box-future.test.yo`: "a boxed recursion, field, function pointer and Dyn method" runs `_fib_local`, the recursion through locals, boxed where each local is bound.

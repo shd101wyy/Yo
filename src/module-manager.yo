@@ -2700,7 +2700,8 @@ mm_load_prelude_file :: (
 /// of the await graph, an `io.async` future that awaits itself by value or
 /// starts itself as a scoped child (whose task block is a field of the frame
 /// that starts it, AFA-6). Its frame would contain its own frame, so the
-/// recursive call is boxed; the repair wraps the closing edge's operand in
+/// recursive call is boxed; the repair wraps the closing edge's operand (the
+/// call a local is bound from, for an edge through a local) in
 /// `BoxFuture.new(...)` when it is written on one line.
 _reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
   match(
@@ -2715,7 +2716,11 @@ _reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
       src_text := match(source_expr_end_byte(&tok.*.input.*, start), .Some(end) => Option(String).Some(tok.*.input.*.substring(start, end)), .None => Option(String).None);
       shown := match(&src_text, .Some(t) => t.clone(), .None => operand_text);
       starter := if(c.scoped, String.from("io.spawn_scoped"), String.from("io.await"));
-      help := `box the recursive call: \`${starter}(BoxFuture.new(${shown}))\` (\`yo fix\` writes this)`;
+      help := if(
+        c.local.len() > usize(0),
+        `box the recursive call where \`${c.local}\` is bound: \`${c.local} := BoxFuture.new(${shown})\` (\`yo fix\` writes this)`,
+        `box the recursive call: \`${starter}(BoxFuture.new(${shown}))\` (\`yo fix\` writes this)`
+      );
       span := match(&src_text, .Some(t) => source_span_from_anchor(&tok, start, start + t.len()), .None => Option(Span).None);
       return(
         .Err(

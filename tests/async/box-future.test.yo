@@ -133,16 +133,15 @@ _fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
     true => (io.await(BoxFuture.new(_fib(n - i32(1), io))) + io.await(BoxFuture.new(_fib(n - i32(2), io))))
   ))
 );
-/// The recursion through a local, boxed where it is awaited: the local holds
-/// the cold value, and the box breaks the frame's nesting (E0936 finds the
-/// cycle through the local, AFA-7).
+/// The recursion through a local, boxed where the local is bound, as E0936's
+/// repair writes it (the cycle is found through the local, AFA-7).
 _fib_local :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(io : Io) => cond(
     (n < i32(2)) => n,
     true => {
-      a := _fib_local(n - i32(1), io);
-      b := _fib_local(n - i32(2), io);
-      io.await(BoxFuture.new(a)) + io.await(BoxFuture.new(b))
+      a := BoxFuture.new(_fib_local(n - i32(1), io));
+      b := BoxFuture.new(_fib_local(n - i32(2), io));
+      io.await(a) + io.await(b)
     }
   ))
 );
