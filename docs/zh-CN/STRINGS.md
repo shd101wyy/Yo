@@ -196,7 +196,8 @@ std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、
 `join` 的分隔符、`StringBuilder.write_str` 与 `write_line`、`std/fmt` 的填充函数、
 `std/cli` 中 `ArgParser` 的名称与描述、`std/log` 的 target 与消息、`std/encoding`
 各解码器与解析器的输入、`std/regex` 的模式、标志、输入与替换文本、`Command` 的程序、
-参数、环境变量与工作目录，以及 `std/env` 的变量名与值。
+参数、环境变量与工作目录、`std/env` 的变量名与值，以及 `std/http` 与 `std/url` 的
+头部名称与值、请求体、路径和 URL。
 字面量原样传入（`items.join(", ")`、`Regex.new("[a-z]+")`），`String` 借出它的文本
 （`s.push_str(t.as_str())`、`re.find(line.as_str())`）。
 

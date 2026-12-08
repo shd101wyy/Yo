@@ -8,7 +8,7 @@
 //! ```yo
 //! { HttpServer, HttpResponse } :: import("std/http");
 //! server := io.await(HttpServer.bind(SocketAddr.loopback(u16(8080)), io));
-//! io.await(server.serve(req -> HttpResponse.with_status(StatusCode.OK()).with_body(`hi ${req.path}`), io));
+//! io.await(server.serve(req -> HttpResponse.with_status(StatusCode.OK()).with_body(`hi ${req.path}`.as_str()), io));
 //! ```
 //!
 //! `serve` runs until `stop()` is called (checked after each connection) —
@@ -49,8 +49,8 @@ _respond :: (fn(stream : &TcpStream, resp : HttpResponse, io : Io) -> Impl(Futur
   io.async({ stream : &stream.*, resp }(e : Io) => {
     mut(r) := resp;
     cond(
-      r.get_header(`Connection`).is_none() => {
-        r.headers.insert(`Connection`, `close`);
+      r.get_header("Connection").is_none() => {
+        r.headers.insert("Connection", "close");
       },
       true => ()
     );
@@ -116,15 +116,15 @@ impl(
       parsed := match(
         framed,
         .Ok(raw) => match(
-          parse_request(&raw),
+          parse_request(raw.as_str()),
           .Ok(req) => Result(HttpRequest, HttpResponse).Ok(req),
-          .Err(perr) => Result(HttpRequest, HttpResponse).Err(HttpResponse.with_status(StatusCode.BAD_REQUEST()).with_body(perr.to_string()))
+          .Err(perr) => Result(HttpRequest, HttpResponse).Err(HttpResponse.with_status(StatusCode.BAD_REQUEST()).with_body(perr.to_string().as_str()))
         ),
         .Err(ferr) => Result(HttpRequest, HttpResponse).Err(
           match(
             &ferr,
-            .ResponseTooLarge => HttpResponse.with_status(StatusCode.CONTENT_TOO_LARGE()).with_body(`request larger than ${max_request_bytes} bytes`),
-            _ => HttpResponse.with_status(StatusCode.BAD_REQUEST()).with_body(ferr.to_string())
+            .ResponseTooLarge => HttpResponse.with_status(StatusCode.CONTENT_TOO_LARGE()).with_body(`request larger than ${max_request_bytes} bytes`.as_str()),
+            _ => HttpResponse.with_status(StatusCode.BAD_REQUEST()).with_body(ferr.to_string().as_str())
           )
         )
       );

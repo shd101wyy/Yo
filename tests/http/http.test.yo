@@ -47,41 +47,41 @@ _is_dns_failure :: (fn(err : &AnyError) -> bool)(
 );
 pragma(Pragma.AllowUnsafe);
 test("HttpRequest build GET request", {
-  mut(req) := HttpRequest.new(HttpMethod.GET, `/index.html`);
-  req.set_host(`example.com`);
+  mut(req) := HttpRequest.new(HttpMethod.GET, "/index.html");
+  req.set_host("example.com");
   s := req.to_string();
   assert(s.contains(`GET /index.html HTTP/1.1`), "should contain request line");
   assert(s.contains(`Host: example.com`), "should contain host header");
 });
 test("HttpRequest build POST with body", {
-  mut(req) := HttpRequest.new(HttpMethod.POST, `/api/data`);
-  req.set_host(`api.example.com`);
-  req.set_body(`body_data`);
+  mut(req) := HttpRequest.new(HttpMethod.POST, "/api/data");
+  req.set_host("api.example.com");
+  req.set_body("body_data");
   s := req.to_string();
   assert(s.contains(`POST /api/data HTTP/1.1`), "should contain POST request line");
   assert(s.contains(`Host: api.example.com`), "should contain host");
   assert(s.contains(`body_data`), "should contain body");
 });
 test("HttpRequest set multiple headers", {
-  mut(req) := HttpRequest.new(HttpMethod.GET, `/`);
-  req.set_header(`Accept`, `text/html`);
-  req.set_header(`User-Agent`, `YoHTTP/1.0`);
-  req.set_header(`Connection`, `close`);
+  mut(req) := HttpRequest.new(HttpMethod.GET, "/");
+  req.set_header("Accept", "text/html");
+  req.set_header("User-Agent", "YoHTTP/1.0");
+  req.set_header("Connection", "close");
   s := req.to_string();
   assert(s.contains(`Accept: text/html`), "should contain Accept header");
   assert(s.contains(`User-Agent: YoHTTP/1.0`), "should contain User-Agent header");
   assert(s.contains(`Connection: close`), "should contain Connection header");
 });
 test("HttpRequest to_string format", {
-  mut(req) := HttpRequest.new(HttpMethod.GET, `/path`);
-  req.set_host(`host.com`);
+  mut(req) := HttpRequest.new(HttpMethod.GET, "/path");
+  req.set_host("host.com");
   s := req.to_string();
   assert(s.starts_with(`GET /path HTTP/1.1`), "should start with request line");
   assert(s.contains(`Host: host.com`), "should contain host header");
 });
 test("Parse simple HTTP response", {
   raw := `HTTP/1.1 200 OK\r\n\r\n`;
-  result := parse_response(&raw);
+  result := parse_response(raw.as_str());
   assert(result.is_ok(), "should parse successfully");
   resp := result.unwrap();
   assert(resp.status == StatusCode.OK(), "status code should be 200");
@@ -89,7 +89,7 @@ test("Parse simple HTTP response", {
 });
 test("Parse response with headers", {
   raw := `HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nX-Custom: hello\r\n\r\n`;
-  result := parse_response(&raw);
+  result := parse_response(raw.as_str());
   assert(result.is_ok(), "should parse successfully");
   resp := result.unwrap();
   assert(resp.status == StatusCode.NOT_FOUND(), "status code should be 404");
@@ -98,7 +98,7 @@ test("Parse response with headers", {
 });
 test("Parse response with body", {
   raw := `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nHello World`;
-  result := parse_response(&raw);
+  result := parse_response(raw.as_str());
   assert(result.is_ok(), "should parse successfully");
   resp := result.unwrap();
   assert(resp.status == StatusCode.OK(), "status code should be 200");
@@ -106,19 +106,19 @@ test("Parse response with body", {
 });
 test("HttpResponse get_header case-insensitive", {
   raw := `HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Request-Id: abc123\r\n\r\n`;
-  result := parse_response(&raw);
+  result := parse_response(raw.as_str());
   assert(result.is_ok(), "should parse successfully");
   resp := result.unwrap();
-  ct := resp.get_header(`content-type`);
+  ct := resp.get_header("content-type");
   assert(ct.is_some(), "should find content-type lowercase");
   assert(ct.unwrap() == `text/html`, "content-type value should match");
-  ct2 := resp.get_header(`CONTENT-TYPE`);
+  ct2 := resp.get_header("CONTENT-TYPE");
   assert(ct2.is_some(), "should find CONTENT-TYPE uppercase");
   assert(ct2.unwrap() == `text/html`, "content-type value should match uppercase");
-  xr := resp.get_header(`x-request-id`);
+  xr := resp.get_header("x-request-id");
   assert(xr.is_some(), "should find x-request-id");
   assert(xr.unwrap() == `abc123`, "x-request-id value should match");
-  missing := resp.get_header(`Authorization`);
+  missing := resp.get_header("Authorization");
   assert(missing.is_none(), "missing header should be None");
 });
 test("HttpMethod enum values", {
@@ -142,7 +142,7 @@ test("fetch still refuses an unsupported scheme", {
   // the scheme check.
 
   _r := match(
-    io.await(fetch(`ftp://127.0.0.1:1/`, io)),
+    io.await(fetch("ftp://127.0.0.1:1/", io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -179,7 +179,7 @@ test("fetch over https returns a real response (mandatory under CI)", {
       }
     )
   );
-  resp := match(io.await(fetch(`https://example.com`.to_string(), io)), .Ok(v) => v, .Err(err) => exn.throw(err));
+  resp := match(io.await(fetch("https://example.com", io)), .Ok(v) => v, .Err(err) => exn.throw(err));
   reached.*.with_mut(cur => {
     cur.* = true;
   });
@@ -300,7 +300,7 @@ test("fetch follows redirects, resolving relative and absolute-path Locations", 
   responses.push(_ok_body(`done`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
-  resp := io.await(fetch_with(`http://127.0.0.1:19960/dir/start`, FetchOptions.new(), io)).expect("unexpected error");
+  resp := io.await(fetch_with("http://127.0.0.1:19960/dir/start", FetchOptions.new(), io)).expect("unexpected error");
   assert(resp.status == StatusCode.OK(), `final status should be 200, got ${resp.status}`);
   assert(resp.body == "done", `final body should be the last hop's, got "${resp.body}"`);
   assert(seen.*.with(xs => xs.len()) == usize(3), `three requests should have been made, saw ${seen.*.with(xs => xs.len())}`);
@@ -330,7 +330,7 @@ test("fetch is a TooManyRedirects Err past max_redirects", {
   // max_redirects 2: hop 0 → hop 1 → hop 2 is the third 3xx, one too many.
   opts := FetchOptions.new().with_max_redirects(usize(2));
   _r := match(
-    io.await(fetch_with(`http://127.0.0.1:19961/start`, &opts, io)),
+    io.await(fetch_with("http://127.0.0.1:19961/start", &opts, io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -356,9 +356,9 @@ test("fetch with max_redirects 0 returns the 3xx verbatim", {
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   opts := FetchOptions.new().with_max_redirects(usize(0));
-  resp := io.await(fetch_with(`http://127.0.0.1:19962/start`, &opts, io)).expect("unexpected error");
+  resp := io.await(fetch_with("http://127.0.0.1:19962/start", &opts, io)).expect("unexpected error");
   assert(resp.status == StatusCode.FOUND(), `the 3xx itself should come back, got ${resp.status}`);
-  assert(match(resp.get_header(`Location`), .Some(l) => (l == "/elsewhere"), .None => false), "Location header should be preserved");
+  assert(match(resp.get_header("Location"), .Some(l) => (l == "/elsewhere"), .None => false), "Location header should be preserved");
   assert(seen.*.with(xs => xs.len()) == usize(1), "exactly one request");
   server.await(io);
 });
@@ -386,7 +386,7 @@ test("fetch is a ResponseTooLarge Err past max_response_bytes", {
   server := io.spawn(_serve_scripted(listener, responses, seen, io));
   opts := FetchOptions.new().with_max_response_bytes(usize(100));
   _r := match(
-    io.await(fetch_with(`http://127.0.0.1:19963/big`, &opts, io)),
+    io.await(fetch_with("http://127.0.0.1:19963/big", &opts, io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -435,7 +435,7 @@ test("fetch is a Timeout Err when the server never answers", {
   server := io.spawn(_serve_silent(listener, Duration.from_millis(i64(400)), io));
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(100)));
   _r := match(
-    io.await(fetch_with(`http://127.0.0.1:19964/hang`, &opts, io)),
+    io.await(fetch_with("http://127.0.0.1:19964/hang", &opts, io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -496,11 +496,11 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7;ext=1\r\nhello, \r\nA\r\nchunked!!!\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, seen, io));
-  r1 := io.await(fetch_with(`http://127.0.0.1:19965/one`, FetchOptions.new(), io)).expect("unexpected error");
+  r1 := io.await(fetch_with("http://127.0.0.1:19965/one", FetchOptions.new(), io)).expect("unexpected error");
   assert(r1.status == StatusCode.OK(), `status ${r1.status}`);
   assert(r1.body == "hello, chunked world — 16+ bytes so a size needs two hex digits", `decoded body, got "${r1.body}"`);
-  assert(r1.get_header(`Transfer-Encoding`).is_some(), `the header itself is kept`);
-  r2 := io.await(fetch_with(`http://127.0.0.1:19965/two`, FetchOptions.new(), io)).expect("unexpected error");
+  assert(r1.get_header("Transfer-Encoding").is_some(), `the header itself is kept`);
+  r2 := io.await(fetch_with("http://127.0.0.1:19965/two", FetchOptions.new(), io)).expect("unexpected error");
   assert(r2.body == "hello, chunked!!!", `chunk extension + upper-case size, got "${r2.body}"`);
   server.await(io);
 });
@@ -526,7 +526,7 @@ test("a malformed chunk size is a typed HttpError, not a garbage body", {
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\nhello\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
-  client := io.spawn(fetch_with(`http://127.0.0.1:19966/bad`, FetchOptions.new(), io));
+  client := io.spawn(fetch_with("http://127.0.0.1:19966/bad", FetchOptions.new(), io));
   outcome := client.await(io);
   server.await(io);
   assert(match(outcome, .Some(.Err(_)) => true, _ => false), `a non-hex chunk size must be an .Err`);
@@ -557,7 +557,7 @@ test("fetch is an Other Err on a garbage status line, and the aborted task dispo
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   (mut(outcome) : Option(Result(HttpResponse, AnyError))) = Option(Result(HttpResponse, AnyError)).None;
   {
-    client := io.spawn(fetch_with(`http://127.0.0.1:19967/garbage`, FetchOptions.new(), io));
+    client := io.spawn(fetch_with("http://127.0.0.1:19967/garbage", FetchOptions.new(), io));
     outcome = client.await(io);
   };
   server.await(io);
@@ -594,7 +594,7 @@ test("fetch round-trips a binary body byte-for-byte", {
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, seen, io));
-  r := io.await(fetch_with(`http://127.0.0.1:19968/bin`, FetchOptions.new(), io)).expect("unexpected error");
+  r := io.await(fetch_with("http://127.0.0.1:19968/bin", FetchOptions.new(), io)).expect("unexpected error");
   server.await(io);
   assert(r.status == StatusCode.OK(), "200");
   got := r.body.clone();
@@ -670,7 +670,7 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
     )
   );
   client := io.spawn(
-    fetch_with(`http://127.0.0.1:19969/nows`, FetchOptions.new(), io)
+    fetch_with("http://127.0.0.1:19969/nows", FetchOptions.new(), io)
   );
   outcome := client.await(io);
   server.await(io);
@@ -693,7 +693,7 @@ test("only a real Content-Length field line frames a kept-alive response", {
     )
   );
   client := io.spawn(
-    fetch_with(`http://127.0.0.1:19975/hijack`, FetchOptions.new(), io)
+    fetch_with("http://127.0.0.1:19975/hijack", FetchOptions.new(), io)
   );
   outcome := client.await(io);
   server.await(io);
@@ -711,7 +711,7 @@ test("bytes after a Content-Length body are not part of the body", {
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
   server := io.spawn(_serve_one_write(listener, `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad`, io));
   client := io.spawn(
-    fetch_with(`http://127.0.0.1:19982/smuggle`, FetchOptions.new(), io)
+    fetch_with("http://127.0.0.1:19982/smuggle", FetchOptions.new(), io)
   );
   outcome := client.await(io);
   server.await(io);
@@ -742,9 +742,9 @@ test("an unreadable Content-Length is a typed HttpError, not a silent absence", 
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhello`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
-  r1 := io.await(fetch_with(`http://127.0.0.1:19976/garbage`, FetchOptions.new(), io));
-  r2 := io.await(fetch_with(`http://127.0.0.1:19976/negative`, FetchOptions.new(), io));
-  r3 := io.await(fetch_with(`http://127.0.0.1:19976/conflict`, FetchOptions.new(), io));
+  r1 := io.await(fetch_with("http://127.0.0.1:19976/garbage", FetchOptions.new(), io));
+  r2 := io.await(fetch_with("http://127.0.0.1:19976/negative", FetchOptions.new(), io));
+  r3 := io.await(fetch_with("http://127.0.0.1:19976/conflict", FetchOptions.new(), io));
   server.await(io);
   assert(_is_malformed_content_length(r1), `"abc" is not a length: a MalformedContentLength Err`);
   assert(_is_malformed_content_length(r2), `a negative Content-Length is a MalformedContentLength Err`);
@@ -800,50 +800,50 @@ test("StatusCode reason, to_string, Eq and Ord", {
 // ============================================================================
 test("HeaderMap lookup is case-insensitive but storage is verbatim", {
   mut(h) := HeaderMap.new();
-  h.append(`Content-Type`, `text/plain`);
-  assert(h.get(`content-type`).unwrap() == `text/plain`, "lower-case lookup finds it");
-  assert(h.get(`CONTENT-TYPE`).unwrap() == `text/plain`, "upper-case too");
-  assert(h.contains_key(`Content-TYPE`), "contains_key folds case as well");
-  assert(h.get(`Content-Length`).is_none(), "an absent field is .None");
+  h.append("Content-Type", "text/plain");
+  assert(h.get("content-type").unwrap() == `text/plain`, "lower-case lookup finds it");
+  assert(h.get("CONTENT-TYPE").unwrap() == `text/plain`, "upper-case too");
+  assert(h.contains_key("Content-TYPE"), "contains_key folds case as well");
+  assert(h.get("Content-Length").is_none(), "an absent field is .None");
   // The name goes on the wire exactly as it was written.
   assert(h.to_string() == `Content-Type: text/plain\r\n`, "the stored spelling is preserved");
 });
 test("HeaderMap append keeps repeats, insert replaces them", {
   mut(h) := HeaderMap.new();
-  h.append(`Set-Cookie`, `a=1`);
-  h.append(`Set-Cookie`, `b=2`);
-  h.append(`set-cookie`, `c=3`);
+  h.append("Set-Cookie", "a=1");
+  h.append("Set-Cookie", "b=2");
+  h.append("set-cookie", "c=3");
   assert(h.len() == usize(3), "three field lines");
-  all := h.get_all(`Set-Cookie`);
+  all := h.get_all("Set-Cookie");
   assert(all.len() == usize(3), "get_all sees every value, whatever the case");
   assert(all(usize(0)) == `a=1`, "in insertion order");
   assert(all(usize(2)) == `c=3`, "including the differently-cased one");
-  assert(h.get(`Set-Cookie`).unwrap() == `a=1`, "get is the FIRST value");
+  assert(h.get("Set-Cookie").unwrap() == `a=1`, "get is the FIRST value");
   // insert replaces the whole field and reports what was there.
-  prev := h.insert(`Set-Cookie`, `only=1`);
+  prev := h.insert("Set-Cookie", "only=1");
   assert(prev.unwrap() == `a=1`, "insert returns the first previous value");
   assert(h.len() == usize(1), "and drops every other value");
-  assert(h.get_all(`Set-Cookie`).len() == usize(1), "one value remains");
-  assert(h.insert(`X-New`, `v`).is_none(), "inserting a fresh name reports nothing previous");
+  assert(h.get_all("Set-Cookie").len() == usize(1), "one value remains");
+  assert(h.insert("X-New", "v").is_none(), "inserting a fresh name reports nothing previous");
 });
 test("HeaderMap remove reports how many lines went", {
   mut(h) := HeaderMap.new();
-  h.append(`Accept`, `a`);
-  h.append(`X-Keep`, `k`);
-  h.append(`accept`, `b`);
-  assert(h.remove(`ACCEPT`) == usize(2), "both Accept lines removed");
+  h.append("Accept", "a");
+  h.append("X-Keep", "k");
+  h.append("accept", "b");
+  assert(h.remove("ACCEPT") == usize(2), "both Accept lines removed");
   assert(h.len() == usize(1), "the unrelated field stayed");
-  assert(h.get(`X-Keep`).unwrap() == `k`, "and kept its value");
-  assert(h.remove(`Accept`) == usize(0), "removing an absent field removes nothing");
+  assert(h.get("X-Keep").unwrap() == `k`, "and kept its value");
+  assert(h.remove("Accept") == usize(0), "removing an absent field removes nothing");
   assert(h.is_empty() == false, "is_empty tracks the remaining line");
-  h.remove(`X-Keep`);
+  h.remove("X-Keep");
   assert(h.is_empty(), "and reports empty once drained");
 });
 test("HeaderMap entries borrows the map's own list", {
   // D26: a value HeaderMap with a BORROW getter — the pre-B11 snapshot
   // (a detached copy every call) is now spelled entries().clone().
   mut(h) := HeaderMap.new();
-  h.append(`A`, `1`);
+  h.append("A", "1");
   e := h.entries();
   assert(e.len() == usize(1), "one entry, read through the borrow");
   assert(e(usize(0)).name == `A`, "the field line is readable in order");
@@ -851,33 +851,33 @@ test("HeaderMap entries borrows the map's own list", {
 });
 test("HeaderMap entries().clone() is the detached snapshot", {
   mut(h) := HeaderMap.new();
-  h.append(`A`, `1`);
+  h.append("A", "1");
   mut(e) := h.entries().clone();
-  e.push(HttpHeader.new(`B`, `2`));
+  e.push(HttpHeader.new("B", "2"));
   assert(e.len() == usize(2), "two entries in the copy");
   assert(h.len() == usize(1), "pushing to the detached copy does not change the map");
-  assert(h.get(`B`).is_none(), "B never entered the map");
+  assert(h.get("B").is_none(), "B never entered the map");
 });
 test("set_header replaces while header() appends", {
   // The distinction is why Host stopped appearing twice: set_host used to push.
-  mut(req) := HttpRequest.new(HttpMethod.GET, `/`);
-  req.set_host(`a.example`);
-  req.set_host(`b.example`);
-  assert(req.headers.get_all(`Host`).len() == usize(1), "exactly one Host survives");
-  assert(req.get_header(`Host`).unwrap() == `b.example`, "the last one wins");
-  req.set_header(`Accept`, `x`);
-  req.set_header(`accept`, `y`);
-  assert(req.headers.get_all(`Accept`).len() == usize(1), "set_header replaces, folding case");
-  chained := HttpRequest.new(HttpMethod.GET, `/`).header(`X-Tag`, `1`).header(`X-Tag`, `2`);
-  assert(chained.headers.get_all(`X-Tag`).len() == usize(2), "the builder appends");
+  mut(req) := HttpRequest.new(HttpMethod.GET, "/");
+  req.set_host("a.example");
+  req.set_host("b.example");
+  assert(req.headers.get_all("Host").len() == usize(1), "exactly one Host survives");
+  assert(req.get_header("Host").unwrap() == `b.example`, "the last one wins");
+  req.set_header("Accept", "x");
+  req.set_header("accept", "y");
+  assert(req.headers.get_all("Accept").len() == usize(1), "set_header replaces, folding case");
+  chained := HttpRequest.new(HttpMethod.GET, "/").header("X-Tag", "1").header("X-Tag", "2");
+  assert(chained.headers.get_all("X-Tag").len() == usize(2), "the builder appends");
 });
 test("parse_response keeps a repeated header and an absent reason phrase", {
   raw := `HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\nbody`;
   match(
-    parse_response(&raw),
+    parse_response(raw.as_str()),
     .Ok(r) => {
       assert(r.status == StatusCode.OK(), "status parsed");
-      assert(r.headers.get_all(`Set-Cookie`).len() == usize(2), "both cookies survived the parse");
+      assert(r.headers.get_all("Set-Cookie").len() == usize(2), "both cookies survived the parse");
       assert(r.body == `body`, "body intact");
     },
     .Err(e) => {
@@ -888,7 +888,7 @@ test("parse_response keeps a repeated header and an absent reason phrase", {
   // RFC 9112 4.1 makes the reason phrase optional; this used to be rejected
   // for want of a second space on the status line.
   match(
-    parse_response(`HTTP/1.1 204\r\n\r\n`),
+    parse_response("HTTP/1.1 204\r\n\r\n"),
     .Ok(r) => {
       assert(r.status == StatusCode.NO_CONTENT(), "204 with no phrase");
       assert(r.status_text.is_empty(), "and an empty phrase");
@@ -902,7 +902,7 @@ test("parse_response keeps a repeated header and an absent reason phrase", {
   // A code outside the range is not a status. It used to be accepted, giving a
   // response whose every class predicate answered false.
   match(
-    parse_response(`HTTP/1.1 999 Nope\r\n\r\n`),
+    parse_response("HTTP/1.1 999 Nope\r\n\r\n"),
     .Ok(_) => assert(false, "999 must be rejected"),
     .Err(e) =>
       match(e, .InvalidStatusCode(text) => assert(text == `999`, "the error names the code"), _ => assert(false, "wrong variant"))
@@ -921,7 +921,7 @@ test("parse_response slices a binary body as bytes", {
   body := String.from_bytes(bytes);
   raw := `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n${body}`;
   match(
-    parse_response(&raw),
+    parse_response(raw.as_str()),
     .Ok(r) => {
       got := r.body.clone();
       assert(got.len() == usize(5), `body kept all 5 bytes, got ${got.len()}`);
@@ -1147,13 +1147,13 @@ test("HttpClient: a second request runs on the pooled connection, with no reconn
   listener := io.await(_ka_bind(u16(19840), io));
   task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19840/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19840/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), `the connection went back to the pool, idle=${client.idle_count()}`);
   // The server accepted its ONE connection and closed the listener, so a
   // second connect would be refused. Reaching a second response at all is
   // the proof of reuse; the accept count states it directly.
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19840/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19840/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept for two requests, got ${stats.*.with(st => st.accepts)}`);
   assert(stats.*.with(st => st.requests) == usize(2), `the server framed two requests, got ${stats.*.with(st => st.requests)}`);
@@ -1176,12 +1176,12 @@ test("HttpClient: the free fetch stays one-shot — it announces Connection: clo
   stats := _ka_stats();
   listener := io.await(_ka_bind(u16(19841), io));
   task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
-  a := match(e.io.await(fetch(`http://127.0.0.1:19841/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(fetch("http://127.0.0.1:19841/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(stats.*.with(st => st.saw_close), "the one-shot fetch sent Connection: close");
   // A second one-shot fetch opens its own connection — there is no hidden
   // global pool behind `fetch`.
-  b := match(e.io.await(fetch_with(`http://127.0.0.1:19841/two`, FetchOptions.new(), io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(fetch_with("http://127.0.0.1:19841/two", FetchOptions.new(), io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `two one-shot fetches, two accepts, got ${stats.*.with(st => st.accepts)}`);
   task.await(io);
@@ -1200,10 +1200,10 @@ test("HttpClient: Connection: close retires the connection", {
   listener := io.await(_ka_bind(u16(19842), io));
   task := io.spawn(_ka_serve(listener, usize(2), _KA_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19842/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19842/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `response: ${a.body}`);
   assert(client.idle_count() == usize(0), `Connection: close is not pooled, idle=${client.idle_count()}`);
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19842/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19842/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `each request got its own connection, accepts=${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1223,7 +1223,7 @@ test("HttpClient: an HTTP/1.0 response without Connection: keep-alive retires th
   listener := io.await(_ka_bind(u16(19843), io));
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19843/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19843/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.version == `HTTP/1.0`, `the version is kept as received: ${a.version}`);
   assert(a.body == `n=1`, `response: ${a.body}`);
   assert(client.idle_count() == usize(0), `HTTP/1.0 is close-by-default, idle=${client.idle_count()}`);
@@ -1243,10 +1243,10 @@ test("HttpClient: an HTTP/1.0 response WITH Connection: keep-alive is reused", {
   listener := io.await(_ka_bind(u16(19844), io));
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19844/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19844/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.version == `HTTP/1.0`, `version: ${a.version}`);
   assert(client.idle_count() == usize(1), `an explicit keep-alive opts in, idle=${client.idle_count()}`);
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19844/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19844/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept, got ${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1266,9 +1266,9 @@ test("HttpClient: a response of unknown length is close-delimited and retires th
   listener := io.await(_ka_bind(u16(19845), io));
   task := io.spawn(_ka_serve(listener, usize(1), _KA_UNSIZED, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19845/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19845/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `the body arrived with the close: ${a.body}`);
-  assert(a.get_header(`Content-Length`).is_none(), "there was no Content-Length");
+  assert(a.get_header("Content-Length").is_none(), "there was no Content-Length");
   // The close IS the end of the body, so there is no next message here no
   // matter what `Connection` says.
   assert(client.idle_count() == usize(0), `a close-delimited response is not pooled, idle=${client.idle_count()}`);
@@ -1288,13 +1288,13 @@ test("HttpClient: a connection the server closed while idle is retried once on a
   listener := io.await(_ka_bind(u16(19846), io));
   task := io.spawn(_ka_serve(listener, usize(2), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19846/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19846/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   // The response looked reusable, so it IS pooled — and the server has
   // already stopped listening on it. This is the single most important
   // behaviour of a keep-alive client: the next request must not fail.
   assert(client.idle_count() == usize(1), `pooled, idle=${client.idle_count()}`);
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19846/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19846/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `the retried request succeeded: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `the retry opened a fresh connection, accepts=${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1317,10 +1317,10 @@ test("HttpClient: the idle cap is respected", {
   // client behaves like the one-shot `fetch` while still speaking keep-alive
   // on the wire.
   client := HttpClient.new().with_max_idle(usize(0));
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19847/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19847/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(0), `nothing pooled at cap 0, idle=${client.idle_count()}`);
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19847/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19847/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `each request connected, accepts=${stats.*.with(st => st.accepts)}`);
   assert(client.idle_count() == usize(0), "still nothing pooled");
@@ -1342,11 +1342,11 @@ test("HttpClient: the idle age limit closes a connection instead of reusing it",
   // A 1 ms age limit expires between two requests without a sleep long
   // enough to slow the suite down.
   client := HttpClient.new().with_idle_timeout(Duration.from_millis(i64(1)));
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19848/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19848/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), "pooled");
   io.await(sleep(Duration.from_millis(i64(20)), io));
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19848/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19848/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `the expired connection was not reused, accepts=${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1387,8 +1387,8 @@ test("HttpClient: dispose closes every idle connection", {
   t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19849/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19855/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19849/one", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19855/two", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(client.idle_count() == usize(2), `two connections are idle, got ${client.idle_count()}`);
@@ -1427,16 +1427,16 @@ test("HttpClient: the pool never crosses ports", {
   t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19850/a`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19850/a", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first server: ${a.body}`);
   // Same scheme, same host, different port: the pooled connection must not
   // be handed over — it is wired to another peer.
-  b := match(e.io.await(client.fetch(`http://127.0.0.1:19851/b`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch("http://127.0.0.1:19851/b", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `second server: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `each port got its own connection, accepts=${stats.*.with(st => st.accepts)}`);
   assert(client.idle_count() == usize(2), `both are pooled, idle=${client.idle_count()}`);
   // And the first target's connection is still the one reused for it.
-  c := match(e.io.await(client.fetch(`http://127.0.0.1:19850/c`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  c := match(e.io.await(client.fetch("http://127.0.0.1:19850/c", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(c.body == `n=3`, `back to the first server: ${c.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `still two accepts, got ${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1479,7 +1479,7 @@ test("HttpClient: the pool never crosses hosts", {
   // keep the event loop alive and stop the process from exiting.
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := match(e.io.await(client.fetch(`http://127.0.0.1:19852/a`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch("http://127.0.0.1:19852/a", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), "pooled");
   task.await(io);
@@ -1488,7 +1488,7 @@ test("HttpClient: the pool never crosses hosts", {
   // request can only be ANSWERED by being sent over the pooled 127.0.0.1
   // connection — a request delivered to the wrong peer.
   g_iso_phase = i32(1);
-  resp := match(e.io.await(client.fetch(`http://pool-isolation.invalid:19852/b`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  resp := match(e.io.await(client.fetch("http://pool-isolation.invalid:19852/b", io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(false, `a request for another host was answered: ${resp.body}`);
 });
 // RFC 9112 §6.3 rule 1 on a keep-alive connection is not a nicety, it is the
@@ -1513,14 +1513,14 @@ test("HttpClient: a 204 ends at its headers, whatever its Content-Length says", 
   task := io.spawn(_ka_serve(listener, usize(1), _KA_204, Rc.clone(&stats), io));
   client := HttpClient.new();
   opts := FetchOptions.new().with_timeout(Duration.from_secs(i64(10)));
-  a := match(e.io.await(client.fetch_with(`http://127.0.0.1:19853/one`, &opts, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch_with("http://127.0.0.1:19853/one", &opts, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.status.as_u16() == u16(204), `status ${a.status.as_u16()}`);
   assert(a.body.is_empty(), `a 204 has no body, got [${a.body}]`);
-  assert(a.get_header(`Content-Length`).unwrap() == `7`, "the header is kept as received");
+  assert(a.get_header("Content-Length").unwrap() == `7`, "the header is kept as received");
   // Framed at the headers means the connection is at a message boundary, so
   // it is reusable — and the next response proves the boundary was right.
   assert(client.idle_count() == usize(1), `pooled, idle=${client.idle_count()}`);
-  b := match(e.io.await(client.fetch_with(`http://127.0.0.1:19853/two`, &opts, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch_with("http://127.0.0.1:19853/two", &opts, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.status.as_u16() == u16(204), `second status ${b.status.as_u16()}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept, got ${stats.*.with(st => st.accepts)}`);
   assert(stats.*.with(st => st.requests) == usize(2), `two requests framed, got ${stats.*.with(st => st.requests)}`);
@@ -1542,14 +1542,14 @@ test("HttpClient: a HEAD response ends at its headers and the connection is reus
   task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   head := FetchOptions.new().with_method(.HEAD).with_timeout(Duration.from_secs(i64(10)));
-  a := match(e.io.await(client.fetch_with(`http://127.0.0.1:19854/one`, &head, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  a := match(e.io.await(client.fetch_with("http://127.0.0.1:19854/one", &head, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.status.as_u16() == u16(200), `status ${a.status.as_u16()}`);
   assert(a.body.is_empty(), `a HEAD response has no body, got [${a.body}]`);
-  assert(a.get_header(`Content-Length`).unwrap() == `3`, "the length of the body a GET would have returned");
+  assert(a.get_header("Content-Length").unwrap() == `3`, "the length of the body a GET would have returned");
   assert(client.idle_count() == usize(1), `pooled, idle=${client.idle_count()}`);
   // And the connection really is at a boundary: a GET follows on it.
   get := FetchOptions.new().with_timeout(Duration.from_secs(i64(10)));
-  b := match(e.io.await(client.fetch_with(`http://127.0.0.1:19854/two`, &get, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  b := match(e.io.await(client.fetch_with("http://127.0.0.1:19854/two", &get, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(b.body == `n=2`, `the GET after a HEAD is framed correctly: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept, got ${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1634,7 +1634,7 @@ test("wire: a 204 followed by another response in one read carries the tail", {
   );
   assert(raw2 == String.from(_PNEXT), `the second message is framed from the carry, got ${raw2.len()} bytes`);
   assert(r.state.with(st => st.reads) == reads_before, "a message already carried costs no read");
-  assert(parse_response(&raw2).unwrap().body == `ok`, "and it parses");
+  assert(parse_response(raw2.as_str()).unwrap().body == `ok`, "and it parses");
 });
 test("wire: a HEAD response ignores its Content-Length and carries the tail", {
   exn := Exception(
@@ -1730,7 +1730,7 @@ test("an aborted HttpClient fetch takes its exchange down with it", {
         io.async({ &client, &url, &opts }(io : Io) => {
           wexn := Exception(throw : (err -> unwind(false)));
           wb := IoExn(io : io, exn : wexn);
-          _r := match(wb.io.await(client.fetch_with(&url.*, &opts.*, io)), .Ok(v) => v, .Err(err) => wb.exn.throw(err));
+          _r := match(wb.io.await(client.fetch_with(url.as_str(), &opts.*, io)), .Ok(v) => v, .Err(err) => wb.exn.throw(err));
           true
         }),
         Duration.from_millis(i64(100)),
@@ -1744,17 +1744,17 @@ test("an aborted HttpClient fetch takes its exchange down with it", {
 });
 test("a HeaderMap clone is independent (B11)", {
   mut(h) := HeaderMap.new();
-  h.append(`A`, `1`);
+  h.append("A", "1");
   mut(c) := h.clone();
-  c.append(`B`, `2`);
-  assert(h.get(`B`).is_none(), "writes to the clone never reach the map");
-  assert(c.get(`A`).unwrap() == `1`, "the clone carries the original's field lines");
+  c.append("B", "2");
+  assert(h.get("B").is_none(), "writes to the clone never reach the map");
+  assert(c.get("A").unwrap() == `1`, "the clone carries the original's field lines");
   assert(h.len() == usize(1), "the original keeps its one line");
 });
 test("writing through the entries() borrow is a compile-time error (D26)", {
   comptime_expect_error({
     mut(h) := HeaderMap.new();
     e := h.entries();
-    e.push(HttpHeader.new(`B`, `2`))
+    e.push(HttpHeader.new("B", "2"))
   }, "a `&` borrow, which is read-only");
 });

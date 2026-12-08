@@ -163,7 +163,7 @@ _is_uri_byte :: (fn(b : u8) -> bool)(
 // ============================================================================
 // Helper: parse port number from bytes
 // ============================================================================
-_parse_port :: (fn(s : &String, start : usize, end : usize) -> Result(u16, UrlError))({
+_parse_port :: (fn(s : &str, start : usize, end : usize) -> Result(u16, UrlError))({
   cond(
     (start >= end) => {
       return(.Err(UrlError.InvalidPort));
@@ -173,7 +173,7 @@ _parse_port :: (fn(s : &String, start : usize, end : usize) -> Result(u16, UrlEr
   mut(val) := u32(0);
   mut(i) := start;
   while(i < end, {
-    ch := s.byte_at(i);
+    ch := s.as_bytes()(i);
     cond(
       ((ch >= _ZERO) && (ch <= _NINE)) => {
         val = ((val * u32(10)) + u32(ch - _ZERO));
@@ -209,7 +209,7 @@ impl(
   ///
   /// Supports `scheme://[userinfo@]host[:port]/path[?query][#fragment]` and
   /// opaque `scheme:path` URIs like `mailto:user@example.com`.
-  parse : (fn(s : &String) -> Result(Url, UrlError))({
+  parse : (fn(s : &str) -> Result(Url, UrlError))({
     cond(
       (s.len() == usize(0)) => {
         return(.Err(UrlError.EmptyInput));
@@ -226,7 +226,7 @@ impl(
     (mut(vi) : usize) = usize(0);
     while(vi < src_len, {
       cond(
-        _is_uri_byte(s.byte_at(vi)) => (),
+        _is_uri_byte(s.as_bytes()(vi)) => (),
         true => {
           return(.Err(UrlError.InvalidCharacter(pos : vi)));
         }
@@ -243,7 +243,7 @@ impl(
       true => ()
     );
     // First char must be a letter
-    first := s.byte_at(usize(0));
+    first := s.as_bytes()(usize(0));
     cond(
       (((first >= _LOWER_A) && (first <= _LOWER_Z)) || ((first >= _UPPER_A) && (first <= _UPPER_Z))) => (),
       true => {
@@ -253,7 +253,7 @@ impl(
     mut(i) := usize(1);
     mut(found_colon) := false;
     while(i < src_len, {
-      ch := s.byte_at(i);
+      ch := s.as_bytes()(i);
       cond(
         (ch == _COLON) => {
           scheme_end = i;
@@ -276,7 +276,7 @@ impl(
     mut(scheme_bytes) := ArrayList(u8).new();
     mut(j) := usize(0);
     while(j < scheme_end, {
-      b := s.byte_at(j);
+      b := s.as_bytes()(j);
       // Normalize to lowercase
       cond(
         ((b >= _UPPER_A) && (b <= _UPPER_Z)) => scheme_bytes.push(b + u8(32)),
@@ -289,7 +289,7 @@ impl(
     // --- Check for authority (// prefix) ---
     mut(has_authority) := false;
     cond(
-      (((pos + usize(1)) < src_len) && (s.byte_at(pos) == _SLASH) && (s.byte_at(pos + usize(1)) == _SLASH)) => {
+      (((pos + usize(1)) < src_len) && (s.as_bytes()(pos) == _SLASH) && (s.as_bytes()(pos + usize(1)) == _SLASH)) => {
         has_authority = true;
         pos = (pos + usize(2)); // skip '//'
       },
@@ -307,7 +307,7 @@ impl(
         mut(auth_end) := src_len;
         mut(k) := pos;
         while(k < src_len, {
-          ch := s.byte_at(k);
+          ch := s.as_bytes()(k);
           cond(
             ((ch == _SLASH) || (ch == _QUESTION) || (ch == _HASH)) => {
               auth_end = k;
@@ -322,12 +322,12 @@ impl(
         mut(m) := auth_start;
         while(m < auth_end, {
           cond(
-            (s.byte_at(m) == _AT) => {
+            (s.as_bytes()(m) == _AT) => {
               // Everything before '@' is userinfo
               mut(ui_bytes) := ArrayList(u8).new();
               mut(n) := auth_start;
               while(n < m, {
-                ui_bytes.push(s.byte_at(n));
+                ui_bytes.push(s.as_bytes()(n));
                 n = (n + usize(1));
               });
               userinfo = .Some(String.from_bytes(ui_bytes));
@@ -341,10 +341,10 @@ impl(
         // Parse host[:port]
         // Check for IPv6 literal [...]
         cond(
-          ((host_start < auth_end) && (s.byte_at(host_start) == _LBRACKET)) => {
+          ((host_start < auth_end) && (s.as_bytes()(host_start) == _LBRACKET)) => {
             // IPv6: find closing ']'
             mut(bracket_end) := (host_start + usize(1));
-            while((bracket_end < auth_end) && (s.byte_at(bracket_end) != _RBRACKET), {
+            while((bracket_end < auth_end) && (s.as_bytes()(bracket_end) != _RBRACKET), {
               bracket_end = (bracket_end + usize(1));
             });
             mut(host_bytes) := ArrayList(u8).new();
@@ -352,7 +352,7 @@ impl(
             while(hh <= bracket_end, {
               cond(
                 (hh < auth_end) => {
-                  host_bytes.push(s.byte_at(hh));
+                  host_bytes.push(s.as_bytes()(hh));
                 },
                 true => ()
               );
@@ -362,7 +362,7 @@ impl(
             // Check for port after ']:'
             after_bracket := (bracket_end + usize(1));
             cond(
-              ((after_bracket < auth_end) && (s.byte_at(after_bracket) == _COLON)) => {
+              ((after_bracket < auth_end) && (s.as_bytes()(after_bracket) == _COLON)) => {
                 port = .Some(
                   match(
                     _parse_port(s, after_bracket + usize(1), auth_end),
@@ -382,7 +382,7 @@ impl(
             mut(cp) := host_start;
             while(cp < auth_end, {
               cond(
-                (s.byte_at(cp) == _COLON) => {
+                (s.as_bytes()(cp) == _COLON) => {
                   colon_pos = .Some(cp);
                   break;
                 },
@@ -397,7 +397,7 @@ impl(
                 mut(host_b) := ArrayList(u8).new();
                 mut(hh2) := host_start;
                 while(hh2 < cp_val, {
-                  host_b.push(s.byte_at(hh2));
+                  host_b.push(s.as_bytes()(hh2));
                   hh2 = (hh2 + usize(1));
                 });
                 host = .Some(String.from_bytes(host_b));
@@ -416,7 +416,7 @@ impl(
                 mut(host_b) := ArrayList(u8).new();
                 mut(hh3) := host_start;
                 while(hh3 < auth_end, {
-                  host_b.push(s.byte_at(hh3));
+                  host_b.push(s.as_bytes()(hh3));
                   hh3 = (hh3 + usize(1));
                 });
                 h := String.from_bytes(host_b);
@@ -439,7 +439,7 @@ impl(
     mut(path_end) := src_len;
     mut(pp) := pos;
     while(pp < src_len, {
-      ch := s.byte_at(pp);
+      ch := s.as_bytes()(pp);
       cond(
         ((ch == _QUESTION) || (ch == _HASH)) => {
           path_end = pp;
@@ -454,7 +454,7 @@ impl(
         mut(path_bytes) := ArrayList(u8).new();
         mut(pb) := path_start;
         while(pb < path_end, {
-          path_bytes.push(s.byte_at(pb));
+          path_bytes.push(s.as_bytes()(pb));
           pb = (pb + usize(1));
         });
         path_str = String.from_bytes(path_bytes);
@@ -465,14 +465,14 @@ impl(
     // --- Parse query ---
     (mut(query) : Option(String)) = .None;
     cond(
-      ((pos < src_len) && (s.byte_at(pos) == _QUESTION)) => {
+      ((pos < src_len) && (s.as_bytes()(pos) == _QUESTION)) => {
         pos = (pos + usize(1)); // skip '?'
         q_start := pos;
         mut(q_end) := src_len;
         mut(qq) := pos;
         while(qq < src_len, {
           cond(
-            (s.byte_at(qq) == _HASH) => {
+            (s.as_bytes()(qq) == _HASH) => {
               q_end = qq;
               break;
             },
@@ -483,7 +483,7 @@ impl(
         mut(q_bytes) := ArrayList(u8).new();
         mut(qb) := q_start;
         while(qb < q_end, {
-          q_bytes.push(s.byte_at(qb));
+          q_bytes.push(s.as_bytes()(qb));
           qb = (qb + usize(1));
         });
         query = .Some(String.from_bytes(q_bytes));
@@ -494,12 +494,12 @@ impl(
     // --- Parse fragment ---
     (mut(fragment) : Option(String)) = .None;
     cond(
-      ((pos < src_len) && (s.byte_at(pos) == _HASH)) => {
+      ((pos < src_len) && (s.as_bytes()(pos) == _HASH)) => {
         pos = (pos + usize(1)); // skip '#'
         mut(f_bytes) := ArrayList(u8).new();
         mut(fb) := pos;
         while(fb < src_len, {
-          f_bytes.push(s.byte_at(fb));
+          f_bytes.push(s.as_bytes()(fb));
           fb = (fb + usize(1));
         });
         fragment = .Some(String.from_bytes(f_bytes));
@@ -609,11 +609,11 @@ impl(
   // Each also rejects the delimiters that would relocate the component: a `?`
   // written into a path silently becomes a query on the next parse.
   /// Replace the scheme. Must be `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
-  set_scheme : (fn(self : &mut Self, scheme : &String) -> Result(unit, UrlError))(
+  set_scheme : (fn(self : &mut Self, scheme : &str) -> Result(unit, UrlError))(
     cond(
       !_is_scheme(scheme) => .Err(UrlError.Other(`invalid scheme: ${scheme}`)),
       true => {
-        self._scheme = scheme.clone();
+        self._scheme = scheme.to_owned();
         .Ok(())
       }
     )
@@ -636,7 +636,7 @@ impl(
       },
       .Some(h) =>
         match(
-          _validate_component(&h.*, `host`, `/?#@`),
+          _validate_component(h.as_str(), "host", "/?#@"),
           .Err(e) => .Err(e),
           .Ok(_) =>
             cond(
@@ -664,9 +664,9 @@ impl(
   /// a path of `x` would render `http://hostx`. With NO host the path must not
   /// start with `//`, which would render `scheme://...` and re-parse as an
   /// authority: a different URL than the one built.
-  set_path : (fn(self : &mut Self, path : &String) -> Result(unit, UrlError))(
+  set_path : (fn(self : &mut Self, path : &str) -> Result(unit, UrlError))(
     match(
-      _validate_component(path, `path`, `?#`),
+      _validate_component(path, "path", "?#"),
       .Err(e) => .Err(e),
       .Ok(_) =>
         cond(
@@ -675,7 +675,7 @@ impl(
           (self._host.is_none() && path.starts_with(`//`)) =>
             .Err(UrlError.Other(`a path may not start with '//' when there is no host`)),
           true => {
-            self._path = path.clone();
+            self._path = path.to_owned();
             .Ok(())
           }
         )
@@ -691,7 +691,7 @@ impl(
       },
       .Some(q) =>
         match(
-          _validate_component(&q.*, `query`, `#`),
+          _validate_component(q.as_str(), "query", "#"),
           .Err(e) => .Err(e),
           .Ok(_) => {
             self._query = Option(String).Some(q.clone());
@@ -713,7 +713,7 @@ impl(
       },
       .Some(f) =>
         match(
-          _validate_component(&f.*, `fragment`, ``),
+          _validate_component(f.as_str(), "fragment", ""),
           .Err(e) => .Err(e),
           .Ok(_) => {
             self._fragment = Option(String).Some(f.clone());
@@ -738,7 +738,7 @@ impl(
       },
       .Some(u) =>
         match(
-          _validate_component(&u.*, `userinfo`, `/?#@`),
+          _validate_component(u.as_str(), "userinfo", "/?#@"),
           .Err(e) => .Err(e),
           .Ok(_) => {
             self._userinfo = Option(String).Some(u.clone());
@@ -798,14 +798,14 @@ impl(
 /// value must not turn the whole accessor into an error, and Rust's
 /// equivalents are lossy for the same reason. The raw text is the honest
 /// fallback — it is what the URL actually contains.
-_decode_lossy :: (fn(s : &String) -> String)(
-  match(percent.decode(s.as_str()), .Ok(v) => v, .Err(_) => s.clone())
+_decode_lossy :: (fn(s : &str) -> String)(
+  match(percent.decode(s), .Ok(v) => v, .Err(_) => s.to_owned())
 );
 /// `application/x-www-form-urlencoded` decoding: `+` is a SPACE, then the
 /// percent escapes. The order matters — decoding `%2B` first would turn an
 /// encoded plus into a space.
-_form_decode :: (fn(s : &String) -> String)(
-  _decode_lossy(s.replace(`+`, " "))
+_form_decode :: (fn(s : &str) -> String)(
+  _decode_lossy(s.replace("+", " ").as_str())
 );
 // ============================================================================
 // Reference resolution (RFC 3986 §5) — `join`
@@ -844,12 +844,12 @@ _UrlRef :: struct(
 /// rejects rather than escapes: escaping would change what the caller asked
 /// for, without saying so.
 _validate_component :: (
-  fn(s : &String, what : &String, forbidden : &String) -> Result(unit, UrlError)
+  fn(s : &str, what : &str, forbidden : &str) -> Result(unit, UrlError)
 )({
-  forbidden_b := &forbidden.*;
+  forbidden_b := forbidden.as_bytes();
   (mut(i) : usize) = usize(0);
   while(i < s.len(), {
-    b := s.byte_at(i);
+    b := s.as_bytes()(i);
     cond(
       !_is_uri_byte(b) => {
         return(Result(unit, UrlError).Err(UrlError.InvalidCharacter(pos : i)));
@@ -859,7 +859,7 @@ _validate_component :: (
     (mut(j) : usize) = usize(0);
     while(j < forbidden_b.len(), {
       cond(
-        (forbidden_b.byte_at(j) == b) => {
+        (forbidden_b(j) == b) => {
           return(
             Result(unit, UrlError).Err(
               UrlError.Other(`byte ${b} at offset ${i} ends a ${what} in the RFC 3986 grammar — percent-encode it`)
@@ -878,19 +878,19 @@ _validate_component :: (
 /// Needed because `foo:bar` is an absolute URI while `foo bar:baz` and
 /// `1a:b` are not, and a relative path may legally contain a colon after the
 /// first segment (`a/b:c`), which is why the split below stops at `/`.
-_is_scheme :: (fn(s : &String) -> bool)({
-  b := &s.*;
+_is_scheme :: (fn(s : &str) -> bool)({
+  b := s.as_bytes();
   if(b.len() == usize(0), {
     return(false);
   });
-  c0 := b.byte_at(usize(0));
+  c0 := b(usize(0));
   is_alpha0 := (((c0 >= u8(65)) && (c0 <= u8(90))) || ((c0 >= u8(97)) && (c0 <= u8(122))));
   if(!is_alpha0, {
     return(false);
   });
   mut(i) := usize(1);
   while(i < b.len(), i = (i + usize(1)), {
-    c := b.byte_at(i);
+    c := b(i);
     ok := (
       ((c >= u8(65)) && (c <= u8(90))) || ((c >= u8(97)) && (c <= u8(122))) || ((c >= u8(48)) && (c <= u8(57))) ||
         (c == u8(43)) || (c == u8(45)) || (c == u8(46))
@@ -904,8 +904,8 @@ _is_scheme :: (fn(s : &String) -> bool)({
 /// Split a URI reference into its five components — RFC 3986 Appendix B's
 /// regex, hand-rolled. Never fails: every string is SOME reference, and it is
 /// §5.3 plus the final `parse` that decide whether the result is a usable URL.
-_split_ref :: (fn(s : &String) -> _UrlRef)({
-  mut(rest) := s.clone();
+_split_ref :: (fn(s : &str) -> _UrlRef)({
+  mut(rest) := s.to_owned();
   // 4. fragment — everything after the FIRST '#'.
   frag := match(
     rest.find(`#`),
@@ -934,7 +934,7 @@ _split_ref :: (fn(s : &String) -> _UrlRef)({
       candidate := rest.substring(usize(0), i);
       slash_first := match(rest.find(`/`), .Some(j) => (j < i), .None => false);
       cond(
-        (!slash_first && _is_scheme(&candidate)) => {
+        (!slash_first && _is_scheme(candidate.as_str())) => {
           rest = rest.substring(i + usize(1), rest.len());
           Option(String).Some(candidate)
         },
@@ -965,7 +965,7 @@ _split_ref :: (fn(s : &String) -> _UrlRef)({
 /// requires — an empty segment is a segment). A trailing `.` or `..` leaves a
 /// trailing `/`, which is what makes `join("..")` against `/a/b/c` produce
 /// `/a/` rather than `/a`.
-_remove_dot_segments :: (fn(path : &String) -> String)({
+_remove_dot_segments :: (fn(path : &str) -> String)({
   absolute := path.starts_with(`/`);
   segs := path.split(`/`);
   mut(out) := ArrayList(String).new();
@@ -1018,13 +1018,13 @@ _remove_dot_segments :: (fn(path : &String) -> String)({
 /// DIRECTORY. `/a/b` + `c` is `/a/c`, not `/a/b/c`: the last segment of the
 /// base is a document, not a directory. A base with an authority and an empty
 /// path counts as `/`.
-_merge_paths :: (fn(base : &Url, ref_path : &String) -> String)(
+_merge_paths :: (fn(base : &Url, ref_path : &str) -> String)(
   cond(
     (base._host.is_some() && (base._path.len() == usize(0))) => `/${ref_path}`,
     true => match(
       base._path.rfind(`/`),
-      .Some(i) => base._path.substring(usize(0), i + usize(1)).concat(ref_path.as_str()),
-      .None => ref_path.clone()
+      .Some(i) => base._path.substring(usize(0), i + usize(1)).concat(ref_path),
+      .None => ref_path.to_owned()
     )
   )
 );
@@ -1059,7 +1059,7 @@ impl(
   /// base.join("../c").unwrap().to_string(); // https://example.com/c
   /// base.join("https://x/y").unwrap().to_string(); // https://x/y
   /// ```
-  join : (fn(self : &Self, reference : &String) -> Result(Url, UrlError))({
+  join : (fn(self : &Self, reference : &str) -> Result(Url, UrlError))({
     r := _split_ref(reference);
     // §5.3 recomposition, built as a string and handed to `parse` so the
     // authority is validated by the one parser rather than a second copy.
@@ -1075,7 +1075,7 @@ impl(
           },
           .None => ()
         );
-        out.write_str(_remove_dot_segments(&r.path).as_str());
+        out.write_str(_remove_dot_segments(r.path.as_str()).as_str());
       },
       .None => {
         out.write_str(`${self._scheme}:`.as_str());
@@ -1083,7 +1083,7 @@ impl(
           &r.authority,
           .Some(a) => {
             out.write_str(`//${a}`.as_str());
-            out.write_str(_remove_dot_segments(&r.path).as_str());
+            out.write_str(_remove_dot_segments(r.path.as_str()).as_str());
           },
           .None => {
             match(
@@ -1098,10 +1098,10 @@ impl(
                 out.write_str(self._path.as_str());
               },
               r.path.starts_with(`/`) => {
-                out.write_str(_remove_dot_segments(&r.path).as_str());
+                out.write_str(_remove_dot_segments(r.path.as_str()).as_str());
               },
               true => {
-                out.write_str(_remove_dot_segments(_merge_paths(self, &r.path)).as_str());
+                out.write_str(_remove_dot_segments(_merge_paths(self, r.path.as_str()).as_str()).as_str());
               }
             );
           }
@@ -1135,7 +1135,7 @@ impl(
       },
       .None => ()
     );
-    Url.parse(out.to_string())
+    Url.parse(out.to_string().as_str())
   }),
   /// The path split on `/`, percent-DECODED, or `.None` for a URL that cannot
   /// be a base — Rust's `Url::path_segments`.
@@ -1161,7 +1161,7 @@ impl(
             parts := body.split(`/`);
             mut(i) := usize(0);
             while(i < parts.len(), i = (i + usize(1)), {
-              out.push(_decode_lossy(&parts(i)));
+              out.push(_decode_lossy(parts(i).as_str()));
             });
             Option(ArrayList(String)).Some(out)
           }
@@ -1192,12 +1192,12 @@ impl(
         match(
           parts(i).find(`=`),
           .Some(j) => {
-            k := _form_decode(parts(i).substring(usize(0), j));
-            v := _form_decode(parts(i).substring(j + usize(1), parts(i).len()));
+            k := _form_decode(parts(i).substring(usize(0), j).as_str());
+            v := _form_decode(parts(i).substring(j + usize(1), parts(i).len()).as_str());
             out.push((k, v));
           },
           .None => {
-            out.push((_form_decode(&parts(i)), String.new()));
+            out.push((_form_decode(parts(i).as_str()), String.new()));
           }
         );
       });
