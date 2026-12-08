@@ -732,6 +732,9 @@ roadmap that says Yo code is verified by default.
     box), and `yo cache gc` and `yo cache clean` do not know it *(grep:
     `verify-cache` appears only in `src/verifier/`)*. *Judgment:* an S-sized
     item for S4.
+    Decided and filed 2026-12-08 (maintainer): the cache moves into the
+    project's `yo-out/verify-cache/`, with a global fallback outside a project:
+    `issues/2026-12-08-the-verify-cache-is-global-and-never-collected.md`.
 11. **Decided 2026-11-15: D10.** Which command proves which module. `yo compile <entry>` arms only the
     entry file (`set_verify_target_paths` in `src/main.yo`); a module it
     imports is proved only when `yo check`, `yo verify` or a `build.verify`
@@ -757,6 +760,8 @@ roadmap that says Yo code is verified by default.
     no new mechanism is needed beyond `YO_CACHE_DIR`. Shipping std's verdicts
     in a release was considered and is not useful under item 11's judgment: a
     consumer never proves std's bodies.
+    Not wired yet, filed 2026-12-08:
+    `issues/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md`.
 
 ## 6. What does not change
 
