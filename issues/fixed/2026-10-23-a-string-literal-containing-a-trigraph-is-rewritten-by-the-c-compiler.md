@@ -53,4 +53,16 @@ the nine trigraphs, `??/` before a closing quote, and a trigraph in a template s
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Rebased on develop `e02b4b9b1`; stage 1 of the head built by the v0.2.85 seed (`--cc clang`, rc 0).
+
+- The reproducer under `--sanitize address --allocator system`: prints `what??/ is ??= this??!`, no
+  report. The v0.2.85 seed prints `what is # this|`.
+- `tests/string/string.test.yo` (stage 1): 303 passed; the v0.2.85 seed fails the new trigraph
+  test. `cond-return-in-string-literal` 2, `string-multibyte-literal` 2,
+  `short-circuit-str-literal-arg` 1, `fmt` 18 passed.
+- Stage 1 `yo check ./src --std-path ./std` 270/270, `yo check ./std --std-path ./std` 197/197,
+  `yo compile src/main.yo --skip-c-compiler` rc 0; seed `yo check ./src --std-path ./std` 270/270.
+- `tests/internal/compile.test.yo` 6 passed (stage 1).
+- `scripts/cli-diff-test.sh` (stage 1): PASS 554, GOLDEN-DIFF 0, SKIP 1 (network).
+- Tree `yo fmt --check`, `scripts/check-issue-refs.sh`, `scripts/check-embedded-yo.sh` (12 sites,
+  0 failures).
