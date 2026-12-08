@@ -109,8 +109,8 @@ slot, not from the future's row, and the flowability check pairs an io builtin's
 v0.2.85 seed reads `io_offset` from the row: built by it against a row-less prelude, every `io.async` block's
 `io_offset` is `(size_t)-1` and a spawned or awaited task runs with a zeroed `Io`.
 
-**Generation B (E-6c-2, once `SEED_VERSION` is v0.2.86):** rebase the parked deletion (commit `ee72cd9e6`, in
-`v0286/e6c`'s history) on develop and gate it: the row leaves `FutureTraitT` and the prelude, `io.await(f, e)` is an
+**Generation B (E-6c-2, once `SEED_VERSION` is v0.2.86):** rebase the parked deletion (branch `v0286/e6c-full`,
+commit `ee72cd9e6`) on develop and gate it: the row leaves `FutureTraitT` and the prelude, `io.await(f, e)` is an
 argument-count error, and `yo fix --future-io-row` goes.
 
 ## Seed-gated follow-up (2026-12-07): `env.var`'s name becomes `&str` (STD_RUST_ALIGNMENT P-2, process/env)
