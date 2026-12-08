@@ -25,6 +25,30 @@ export(main);
 
 `f := BoxFuture.new(fib(n - i32(1), io))` (the box where the local is bound, E0936's repair) compiles and runs.
 
+E0936's repair does not always land on the local. In a cycle of two functions, the edge it boxes is the first await by site, so `yo fix` on
+
+```yo
+{ println } :: import("std/fmt");
+ping :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(1)) => n,
+    true => (io.await(pong(n - i32(1), io)) + i32(1))
+  ))
+);
+pong :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => {
+    g := ping(n, io);
+    io.await(g)
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  println(io.await(ping(i32(5), io)));
+});
+export(main);
+```
+
+boxes `pong(n - i32(1), io)` in `ping`. That breaks the cycle and `check` passes, but `g` is still bound to a call of `ping` while `ping`'s body is evaluated. The C fails with the same error (`sm->var_g_… = …_fut_t`). Before AFA-7, `check` passed on this program unrepaired and the C failed the same way.
+
 ## Error
 
 On AFA-7's stage 1 (and the v0.2.85 release, where the unboxed form fails the same way):
