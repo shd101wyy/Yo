@@ -1686,7 +1686,7 @@ instead.
       `std/http/client.yo` keeps a private handle race for its `IoExn`
       exchange: an effect-generic `timeout` is blocked because an effect binder
       `E` bound only through the future parameter resolves to `Io`
-      (`issues/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md`).
+      (`issues/retired/2026-10-20-an-effect-binder-bound-only-through-a-future-parameter-resolves-to-io.md`).
 - **A5. Wakers, parks, channels, mutexes and streams.**
   - **`Waker`** is move-only with `Clone`. A clone registers one more token
     (the runtime counts live tokens, `std/async/waker.yo`), and its cell

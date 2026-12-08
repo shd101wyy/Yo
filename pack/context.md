@@ -483,7 +483,7 @@ export(main);
   builds a lazy future that `io.await(f)` runs once or `io.spawn(f)`
   starts. `io.await` suspends only when written in the `io.async` body
   itself; in a function the task calls, it blocks. A future's type is
-  `Impl(Future(T))`, the row `Io`, for an `(io : Io) =>` body; a fallible one is
+  `Impl(Future(T))` (it runs under the receiver's `Io`); a fallible one is
   `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
   E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
 - `Impl(Future(T))` is one concrete future: different or recursive futures

@@ -129,20 +129,6 @@ and a second run renames nothing. Strings the compiler cannot see as a module
 path (a path in a comment, a shell script or a test's string literal) are
 not rewritten.
 
-`yo fix <path>... --future-io-row` drops the spelled `Io` row (`Future(T)`
-means the row `Io`): `Future(T, Io)` becomes `Future(T)`, and
-`a.await(f, b)` or `a.spawn(f, b)` whose bundle `b` is an `Io` becomes
-`b.await(f)` or `b.spawn(f)`. The evaluator finds the sites, so every file
-must check first. A call in a generic body keeps its bundle when one
-instantiation passes something other than an `Io`, and a struct bundle
-(`Future(T, Ctx)`) is left alone. A site the rewrite cannot place is
-reported with its line, and the run then exits non-zero. So is a site no
-evaluation reached: an await or spawn in a `cond` arm that a compile-time
-condition does not select, or one written after the first error of a
-`test(...)` body's trial evaluation. The report names the test and that
-error; what follows is left as it is. Rewritten files are formatted;
-`--dry-run` prints the summary and writes nothing.
-
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or

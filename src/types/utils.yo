@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 /// Set once some future type carries a non-elided origin (decision 43 step 4,
 /// N3-1: an `io.async` that captures a borrow, or a spelled
-/// `Future(T, E, p)`). Until then no future borrows anything and the borrow
+/// `Future(T, p)`). Until then no future borrows anything and the borrow
 /// walks answer without one. Never cleared: it only gates a fast path.
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
@@ -737,7 +737,7 @@ future_unreturnable_borrow :: (fn(ty : &TypeValue) -> Option(CaptureBorrow))({
   Option(CaptureBorrow).None
 });
 /// The places a future type's origin names (decision 43 step 4, N3-1,
-/// `Future(T, E, p)`; VERDICTS-18 §B: an origin is a set of places and
+/// `Future(T, p)`; VERDICTS-18 §B: an origin is a set of places and
 /// carries no mode). `ty` is a `FutureTraitT`, or a value type variable
 /// (`Impl(Future(...))`) whose bound or resolution is one. `.None` when the
 /// origin is elided or names nothing: the future borrows nothing.
@@ -780,7 +780,7 @@ _collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(Capt
   // future is a counted state machine, so this precedes the reference-type
   // stop below.
   // A borrowing future (decision 43 step 4, N3-1): its type's origin names
-  // the places it borrows (`Future(T, E, p)`), one entry per place. The
+  // the places it borrows (`Future(T, p)`), one entry per place. The
   // entry has no mode (VERDICTS-18 §B: an origin carries none); a reader that
   // needs one takes it from the reference that lent the place.
   if(is_future_value_type(&ty), {
@@ -1370,7 +1370,7 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     Rc(.Array(element : elem)) => _carries_origin_inner(&elem.*, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _carries_origin_inner(&inner.*, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : fields })) => _any_carries_origin(&fields.*, seen, depth),
-    // A borrowing future (decision 43 step 4, N3-1): `Future(T, E, p)`.
+    // A borrowing future (decision 43 step 4, N3-1): `Future(T, p)`.
     Rc(.FutureTraitT(base_name : _)) => future_origin_names(ty).is_some(),
     Rc(.SomeT({ resolution : res })) => cond(
       is_future_value_type(ty) => future_origin_names(ty).is_some(),
@@ -2210,7 +2210,7 @@ _dyn_move_only_fn_trait :: (fn(ty : &TypeValue) -> String)(
     _ => String.new()
   )
 );
-/// A future: an `Impl(Future(T, E))` (an `io.async` result, an async
+/// A future: an `Impl(Future(T))` (an `io.async` result, an async
 /// function's result, `IoFuture`). It is a reference-counted state machine,
 /// yet move-only (plans/archive/VALUES_BY_DEFAULT.md decision 13, §3.13 A1): `io.await`
 /// and `io.spawn` consume it, so one future is awaited or spawned once.
@@ -3630,11 +3630,8 @@ type_somes_all_resolve_concrete :: (fn(ty : &TypeValue) -> bool)({
 /// Follow a SomeT's `resolution` chain (resolution → resolution,
 /// cycle-guarded) to its terminal.
 /// Returns the input unchanged when the chain doesn't terminate concrete.
-/// Used by the Future-effect comparison + the wrapper-carrier concreteness
-/// gate: io.async's returned `Impl(Future(i32, E))` carries the effect slot
-/// as the `E` SomeT whose RESOLUTION is the concrete bundle — comparing
-/// or gating on the raw SomeT rejected `Impl(Future(i32, Ctx))` annotations
-/// (the async_await arm-65 family).
+/// Used by the wrapper-carrier concreteness gate (drop-dup's closure
+/// identity).
 resolve_cell_chain :: (fn(t_in : &TypeValue) -> TypeValue)({
   cur := resolution_chain_end(t_in);
   if(is_some_type(&cur), Rc.clone(t_in), cur)

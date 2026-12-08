@@ -78,8 +78,8 @@ allocators when it removed `with_allocator`.
    mediates.** No `Io` implementation could intercept a blocking call without
    owning the thread.
 3. **An `Io` value is valid only on the thread whose loop it names.** It is
-   `!Send` and `!Sync`. A task body's `io` is the one its awaiter passed in
-   the effect bundle.
+   `!Send` and `!Sync`. A task body's `io` is its awaiter's receiver
+   (`io.await(f)`, `io.spawn(f)`).
 4. **A Yo-written `Io` is a decorator or a complete table.** It builds its
    futures from `IoFuture.completed(r)` and from `park` plus a `Waker`. It
    never builds them from the state-machine ABI (§3).
@@ -175,9 +175,9 @@ impl(
 The stackless transform stays compiler-owned and untouched:
 - the `io.async` body becomes a state machine;
 - `io.await` reads the future's state, registers a continuation and returns;
-- the future prefix and per-type vtable (`resume`, `set_effect`,
-  `cancel_pending`, bundle);
-- effect-bundle injection, the abort registry and dispose.
+- the future prefix and per-type vtable (`resume`, `cancel_pending`,
+  `io_offset`);
+- `Io` injection, the abort registry and dispose.
 
 These are the language, and none of them needs `io.vtable`. The compiler
 touches the vtable in exactly two lowerings:
@@ -209,9 +209,9 @@ above `__YO_FUTURE_PREFIX`.
 | Piece | Today's definition (`src/codegen/types/generation.yo`, `runtime_core.yo`) |
 | --- | --- |
 | Future prefix | `__YO_FUTURE_PREFIX` = `{__yo_ref_header_t header; int state; const __yo_future_vtable_t* vt; void (*continuation_fn)(void*); void* continuation_sm;}`; `_Static_assert`s pin the four offsets |
-| Per-type future vtable | `__yo_future_vtable_t` = `{resume, set_effect, cancel_pending, bundle_offset, bundle_size}` |
+| Per-type future vtable | `__yo_future_vtable_t` = `{resume, cancel_pending, io_offset}` (ERRORS_AS_VALUES E-6c removed `set_effect`, `bundle_offset` and `bundle_size`) |
 | Continuation protocol | An awaiter reads `state`, cold-starts a `0`, and writes itself into the single continuation slot. Completion sets `-1`, schedules the continuation on its thread's queue and releases one reference. `-2` is aborted, with `cancel_pending(pre_state)`, which answers whether the future retired; `-4` is aborting: an operation the abort could not take back is in flight, and its completion resumes the future, whose guard marks it `-2`, wakes its waiters and releases it (issues/fixed/2026-11-25-an-aborted-tasks-frame-is-released-while-io-uring-can-still-write-into-it.md) |
-| Bundle injection | `__yo_future_set_bundle` at `io.await(f, e)` / `io.spawn(f, e)` |
+| `Io` injection | `__yo_future_set_io(f, &io, sizeof io)` writes the receiver at `io_offset` when `io.await(f)` / `io.spawn(f)` starts a block; an embedded child gets it by one typed assignment |
 | Waker token | `__yo_waker_token_t` and its ownership counter (the cross-thread inbox of `__yo_loop_t`) |
 | `IoFuture` | `__yo_io_future_t` = the prefix plus `int32_t result`, `cancel_fn` and `backend_link` |
 | Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park` (§2) |
