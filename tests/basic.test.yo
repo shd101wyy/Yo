@@ -2883,3 +2883,15 @@ test("a 3-argument while with a block step that declares a local", {
   assert(_while_block_step(i32(0)) == i32(0), "no iteration");
   assert(_while_block_step(i32(3)) == i32(3012), "0, 1, 2 then i = 3");
 });
+
+// issues/fixed/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md:
+// a tuple element that is a struct literal with a runtime field is a shell
+// whose leaf is `UnknownVal`; the literal compiled as a comptime TupleVal and
+// rendered the leaf as `/* skip generating value */` (invalid C).
+_TupleNestedP :: struct(x : i32, y : i32);
+_tuple_nested_mk :: (fn(k : i32) -> i32)(k + i32(1));
+test("a tuple literal whose element holds a runtime field builds it at run time", {
+  t := (_TupleNestedP(x : _tuple_nested_mk(i32(1)), y : i32(2)), i32(5));
+  assert(t.0.x == i32(2), "the runtime field");
+  assert((t.0.y == i32(2)) && (t.1 == i32(5)), "the known fields");
+});

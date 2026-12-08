@@ -528,6 +528,29 @@ test("A fixed-array literal of runtime Strings builds its elements at run time",
   assert(q.ss(usize(1)).len() == usize(2), "a struct field's array literal too");
   assert(ARRAY_LITERAL_STRING_GLOBAL(usize(1)) == String.from("g1"), "a module-level array literal too");
 });
+// issues/fixed/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md:
+// an element that is a struct or enum literal with a runtime field is a shell
+// whose leaf is `UnknownVal`. The literal counted only a top-level unknown as
+// runtime, compiled as a comptime ArrayVal, and rendered the leaf as
+// `/* skip generating value */` (invalid C).
+ArrayLiteralNestedP :: struct(x : i32, y : i32);
+ArrayLiteralNestedH :: struct(s : String, n : i32);
+ArrayLiteralNestedHolder :: struct(ps : [ArrayLiteralNestedP ; 2]);
+_array_literal_nested_mk :: (fn(k : i32) -> i32)(k + i32(1));
+(ARRAY_LITERAL_NESTED_GLOBAL : [ArrayLiteralNestedP ; 2]) = [ArrayLiteralNestedP(x : _array_literal_nested_mk(i32(10)), y : i32(2)), ArrayLiteralNestedP(x : i32(3), y : i32(4))];
+test("An array literal whose element holds a runtime field builds it at run time", {
+  (ps : [ArrayLiteralNestedP ; 2]) = [ArrayLiteralNestedP(x : _array_literal_nested_mk(i32(1)), y : i32(2)), ArrayLiteralNestedP(x : i32(3), y : i32(4))];
+  assert(ps(usize(0)).x == i32(2), "the runtime field");
+  assert((ps(usize(0)).y == i32(2)) && (ps(usize(1)).x == i32(3)), "the known fields");
+  (os : [Option(i32) ; 2]) = [.Some(_array_literal_nested_mk(i32(1))), .None];
+  assert(match(os(usize(0)), .Some(v) => (v == i32(2)), .None => false), "an enum payload");
+  assert(os(usize(1)).is_none(), "the known variant");
+  (hs : [ArrayLiteralNestedH ; 2]) = [ArrayLiteralNestedH(s : String.from("a"), n : i32(1)), ArrayLiteralNestedH(s : String.from("bc"), n : i32(2))];
+  assert((hs(usize(1)).s == String.from("bc")) && (hs(usize(0)).n == i32(1)), "a String field");
+  q := ArrayLiteralNestedHolder(ps : [ArrayLiteralNestedP(x : _array_literal_nested_mk(i32(5)), y : i32(0)), ArrayLiteralNestedP(x : i32(0), y : i32(0))]);
+  assert(q.ps(usize(0)).x == i32(6), "a struct field's array literal too");
+  assert(ARRAY_LITERAL_NESTED_GLOBAL(usize(0)).x == i32(11), "a module-level array literal too");
+});
 // `return(w.a)` of an array whose elements are refcounted: the returned
 // field read carries an element-wise dup whose result temp is the last
 // ELEMENT, and the return path adopted it as the value (invalid C:

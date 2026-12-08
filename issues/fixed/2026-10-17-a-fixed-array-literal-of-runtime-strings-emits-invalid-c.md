@@ -59,7 +59,7 @@ field inside (`[P(x : mk(i32(1)), y : i32(2)), …]`, `[.Some(mk(i32(1))), .None
 is a `StructVal` / `EnumVal` shell with an `UnknownVal` hole one level down and
 still emits `/* skip generating value */`, in array and tuple literals alike.
 That is pre-existing and filed separately:
-`issues/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md`.
+`issues/fixed/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md`.
 
 Regression test: `tests/array.test.yo`, "A fixed-array literal of runtime
 Strings builds its elements at run time" (a local binding, a struct field and
