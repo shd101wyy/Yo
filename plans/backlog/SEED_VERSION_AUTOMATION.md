@@ -124,7 +124,10 @@ match `_io_call_without_alloc` stays for it. The seed (v0.2.85) honors no `exter
 `(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and `__yo_box_future_new`; `_io_call_without_alloc`,
 `note_io_call_alloc`, `io_call_alloc_arg` and `g_io_call_allocs` go, codegen reads the bound argument;
 ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declaration does not list it"
-sentences; the question doc moves to `issues/fixed/`. AFA-6's numbers must not move.
+sentences; the question doc moves to `issues/fixed/`. AFA-6's numbers must not move. A mistyped `alloc`
+(`alloc : i32(1)`) then fails as any argument does (`Cannot unify incompatible types: "Option(Allocator)" and
+"i32"`), so `tests/async/join-handle.test.yo`'s `comptime_expect_error` expecting "is an `Option(Allocator)`"
+changes its text. D-1 ran this generation against a copy of the prelude: join-handle and box-future pass.
 
 ## Seed-gated follow-up (2026-12-04): the repository's `yo.lock` moves to format 3 and the v2 reading goes
 
