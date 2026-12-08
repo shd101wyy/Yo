@@ -37,7 +37,11 @@ on scoped children and makes `std/http`'s request deadline a call to
 `timeout` costs only the two executor operations AFA-8 owns (§5, "AFA-6,
 measured"). The prelude's `spawn` declares `alloc` in v0.2.87, after the
 compiler honors a default on an `extern` declaration in v0.2.86 (decided by
-the maintainer 2026-12-07).** The fact base is `origin/develop`
+the maintainer 2026-12-07). AFA-7 lands in v0.2.86, after E-5: every
+`io.async` instance starts in place whatever its row, a bundle row included,
+so the cell fallback, `YO_ASYNC_EMBED`, the erased-parameter lowering,
+`_future_field_upcast` and E0940 are gone, and a scoped child that starts its
+own instance is E0936 like a recursive await (§5, "AFA-7, measured").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -167,8 +171,8 @@ operations cold like every other future.
   `Io` it runs under, because the awaiter's receiver can be a decorated `Io`
   that differs from the parent's: one typed assignment from the receiver
   writes the slot when the child starts, and resume passes nothing. AFA-3
-  embeds only bodies whose row is exactly `Io`; any other row takes the cell
-  path until AFA-7. `vt.bundle_offset` and `set_effect` go with E-6c; whether
+  embeds only bodies whose row is exactly `Io`; any other row took the cell
+  path until AFA-7, which writes a bundle into the same slot. `vt.bundle_offset` and `set_effect` go with E-6c; whether
   an erased `BoxFuture` start keeps a per-type `io_offset` is AFA-4's choice.
 - **Abort and `unwind`.** A child's resume returns pending, ready or aborted,
   and the parent propagates statically. `JoinHandle.abort()` marks the header
@@ -178,7 +182,7 @@ operations cold like every other future.
   `unwind` are deleted at E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (VERDICTS-96 §6, amendment 4). An
   `io.async` body that names a handler type, in its row or in a handler
   literal, keeps today's cell lowering, the fallback AFA-3 already keeps for
-  cycles, and AFA-7 deletes that fallback after E-5.
+  cycles, and AFA-7 deletes that fallback after E-5 (done in v0.2.86).
 - **Drop.** Dropping a cold future drops its captures; there is no cell. A
   started child is dropped only through its task.
 - **Threads.** A cold future is a plain value, so it is `Send` when its
@@ -267,8 +271,10 @@ hs.push(io.spawn(one(io)));
   `timeout` stay std functions built on it (Q3). The rules (the AFA-4c
   ruling of 2026-12-03; "holds a handle" means the handle itself, or a value
   reaching one through a field, a capture or a future's captures):
-  1. **Where.** It is written directly in an `io.async` body whose row is
-     exactly `Io` and that catches no unwind (an unwound frame is not walked).
+  1. **Where.** It is written directly in an `io.async` body (D4). Until
+     AFA-7 the body's row also had to be exactly `Io`, and it could catch no
+     unwind (D5, E0940); E-5 deleted `unwind`, and AFA-7 made every body a
+     frame and deleted D5.
   2. **Confined.** A value that holds a handle is second-class whatever `f`
      borrows: it is bound with `:=`, lent, moved into `join`'s receiver,
      `io.await`, `io.spawn_scoped`, an `io.async` capture list or a
@@ -437,7 +443,7 @@ argument, `IoOp`) lands as a compiler builtin one release before std uses it.
 | **AFA-4** | with AFA-3 | A | `BoxFuture` in the compiler (one type parameter, `BoxFuture(T)`): the builtins, await in the box, `io.spawn` of a box reuses its block; `io.spawn_scoped` and the `alloc` argument of `io.spawn`. It carries E-6a ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)): `io.await(f)` and `io.spawn(f)` inject the receiver, both spellings accepted. The abort walk aborts each live `io.spawn_scoped` child of the frame, and the block lingers until every one it could not take back retires (VERDICTS-83) | Tests call the `__yo_*` builtins directly; a cli-case. VERDICTS-83's abort reproducers on `io.spawn_scoped` children, io_uring and epoll: `p1` (safe `select(timeout(read_line), ready)`, then the buffer is freed), `p4` (the holder is aborted while `select` joins its aborted loser), `p5` (`timeout(read)`), `q6h` (`select(read)`), each 0 bytes written after the abort is observed |
 | **AFA-5** | v0.2.85 (AFA-5a, AFA-5b; E-6b lands above it) | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/` and `src/` hold no cycle to box, the tests' cycles are boxed, and `yo fix` writes the repair for E0936. The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo`. Codes, registry entries (both languages) and `yo explain` text for the AFA-4c ruling's D1, D3, D4 and D5, raised uncoded in AFA-4c/4d; the public spelling of `io.spawn_scoped` and `ScopedJoinHandle` in both doc languages and the pack (with AFA-6) | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
 | **AFA-6** | with AFA-5 | A, B | Compiler (A): `io.spawn_scoped` places the child's whole task block (header, result, root frame) in a field of the calling frame, one field per site. Rules 2–4 of the AFA-4c ruling make one live child per site structural. The field is not in the await slot's union, because the child runs while the parent awaits other futures. The block's last release hands its bytes back to the frame. An embedded child aborted with a resume still owed reads Aborting until that resume releases it. std (B): `select` and `timeout` on scoped children; `_Scoped` and the three `unsafe(io.spawn(...))` go; `std/http/client`'s deadline is a call to `timeout`; a completed child is joined without a wait. `both` is not a std function, so the combinators are `select` and `timeout` (decided 2026-12-06). Placement stays the call site's named argument (§2), which is the mechanism. Both parts landed in v0.2.85. Not in AFA-6: the prelude's `spawn` declaring `alloc`, step D-2 (v0.2.87) of the decided `issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md` | Restated at the start (2026-12-05): no cell of the combinator's own. The operand and deadline tasks, the join futures, the combinator's future and the `Rc` go. What remains are executor operations that AFA-8 makes in place: a join wait while an operand is still running, and `timeout`'s timer. Measured: 0 cells per `select` of two no-await operands; 2 per `timeout` (the timer and the aborted deadline's join wait). Instructions per iteration, before → after on the v0.2.85 integration base: `select` 1,545 → 910, `timeout` 3,440 → 1,871 |
-| **AFA-7** | next, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (E-5 deleted `unwind`, so no body catches one; what is left of D5 is E0940, `io.spawn_scoped` in a body whose row is not `Io`) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED`, and the AFA-4c ruling's D5 (E0940: `io.spawn_scoped` in a body whose row is not `Io`) | `check ./src`; the same files |
+| **AFA-7** | v0.2.86, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (E-5 deleted `unwind`, so no body catches one; what is left of D5 is E0940, `io.spawn_scoped` in a body whose row is not `Io`) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED`, and the AFA-4c ruling's D5 (E0940: `io.spawn_scoped` in a body whose row is not `Io`) | `check ./src`; the same files |
 | **AFA-8** | after AFA-7 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0 |
 | **AFA-9** | gated on AFA-8's numbers | A, B, C | The ~90 backend entries on four backends, ordered against NO_LIBC P4 | Mallocs per std I/O call 1 → 0; `bench-vs-libuv.sh`; `LINUX_ASYNC_IO_PERFORMANCE.md` §4 |
 
@@ -623,10 +629,32 @@ One rule is new for an embedded child. Its abort hook answers "not retired" (sta
 
 Two operands start as their own block:
 
-- **A recursive instance.** Its frame would contain itself (`_frame_reaches` follows await children and scoped slots alike).
+- **A recursive instance.** Its frame would contain itself (`_frame_reaches` follows await children and scoped slots alike). Since AFA-7 this is E0936: the await graph records an `io.spawn_scoped` as an edge, and the recursion is boxed.
 - **An operand that is already a block.** An erased future or an `IoFuture`.
 
-`YO_ASYNC_EMBED=0` turns the embedding off along with AFA-3's.
+`YO_ASYNC_EMBED=0` turned the embedding off along with AFA-3's until AFA-7 deleted the switch.
+
+### AFA-7, measured
+
+AFA-7 was measured on 2026-12-08 (x86_64 WSL2, clang, `perf stat -e instructions:u`). The base column is the stage 1 of `v0286/e5b` (`36eedeca1`) on its own tree; the AFA-7 column is the stage 1 of `v0286/afa7` on its own tree.
+
+The probe is a body whose parameter is the bundle `TellCtx :: struct(io : Io, k : i32)`. It is awaited twice in an `Io` body and once from `main`, and each await yields twice. The probe runs with `YO_ASYNC_STATS`.
+
+| Measure | Base | AFA-7 |
+| --- | --- | --- |
+| state-machine cells | 3 (each bundle-rowed await) | **0** |
+| embedded starts | 0 | **2** (both awaits in the `Io` body start the child in the parent's frame) |
+| cell starts | 4 | **2** (the two awaits of `main`, on its C stack) |
+| cells per task | 4.50 | **3.00** (the 6 I/O cells are the yields) |
+| `check ./src` instructions:u | 6,472,242,594,932 | **6,446,958,242,473** (−0.39%) |
+| `check ./src` max RSS | 2,693,828 KB | **2,678,752 KB** |
+| `async-chain` instructions per iteration (chain / select / timeout / spawn / pingpong) | 220 / 816 / 1,818 / 197 / 2,931 | 220 / 816 / 1,818 / 197 / 2,931 |
+
+The bench's bodies all take `Io`, which AFA-3 already embedded, so its numbers do not move. The cost AFA-7 removes is that of every other row. Since E-5, a bundle is plain copyable data (A6). The frame's parameter slot takes it in one store: a typed assignment when the await's bundle has the slot's C type, and a `memcpy` of the slot's size when the bundle is an anonymous record literal of the same layout. With every instance embedded, `FrameInfo.embeddable`, `frame_row_is_io`, `YO_ASYNC_EMBED`, the erased parameter's start-at-the-call lowering and `_future_field_upcast` have no case left, and they are deleted.
+
+A recursion that the codegen's `_frame_reaches` used to catch is now caught at check time: E0936 rejects it. The await graph records an `io.spawn_scoped` as an edge, so a scoped child that starts itself is boxed (`io.spawn_scoped(BoxFuture.new(...))`), and E0940 is retired. It also follows a local bound from a call (`f := fib(n - i32(1), io); io.await(f)`), which used to pass `check` and fail in the C compiler (`issues/fixed/2026-12-08-a-recursive-await-through-a-local-passes-check-and-emits-c-that-does-not-compile.md`).
+
+The codegen keeps `_frame_reaches` and turns a hit into a `codegen_fatal`. One case stays open: a local bound to a call of a function whose body is still being evaluated has the erased C type (`issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`, S2, open). It fails on v0.2.85 the same way.
 
 ## 6. Rejected
 

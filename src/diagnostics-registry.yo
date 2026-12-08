@@ -102,7 +102,6 @@ json :: import("std/encoding/json");
   E_ALLOC_OF_A_BLOCK,
   E_SCOPED_TASK_NOT_JOINED,
   E_SPAWN_SCOPED_OUTSIDE_TASK,
-  E_SPAWN_SCOPED_IN_BUNDLE_BODY,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -998,10 +997,10 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_UNBOXED_AWAIT_CYCLE,
       "unboxed recursive await",
       "未装箱的递归 await",
-      "An `io.async` future awaits itself by value, directly or through other futures, so its frame would contain its own frame.",
-      "`io.async` future 按值 await 自身（直接或经由其他 future），因此它的帧会包含它自己的帧。",
-      "An awaited `io.async` future runs in its awaiter's frame: the child's frame (its captures and the locals it keeps across an await) is built in the parent's await slot. A future that awaits itself, `fib` awaiting `fib`, or `ping` awaiting `pong` awaiting `ping`, would need a frame that contains its own frame, which has no finite size. The diagnostic names the cycle (`fib -> fib`) and is reported at the await that closes it. Box the recursive call: `io.await(BoxFuture.new(fib(n - i32(1), io)))` allocates the inner future's block on its own, one block per level, and `yo fix` writes that repair. A deep or data-dependent recursion is often better written as a loop over a worklist, one future in total.",
-      "被 await 的 `io.async` future 运行在 await 它的帧中：子任务的帧（它的捕获以及跨 await 保留的局部变量）建在父任务的 await 槽里。await 自身的 future（`fib` await `fib`，或 `ping` await `pong` 再 await `ping`）需要一个包含自身的帧，这样的帧没有有限的大小。诊断会写出这个环（`fib -> fib`），并在闭合它的 await 处报告。请把递归调用装箱：`io.await(BoxFuture.new(fib(n - i32(1), io)))` 为内层 future 单独分配一个块，每层一个块，`yo fix` 会写出这个修复。较深或依赖数据的递归通常更适合写成遍历工作列表的循环，总共只需一个 future。",
+      "An `io.async` future awaits itself by value or starts itself as a scoped child, directly or through other futures, so its frame would contain its own frame.",
+      "`io.async` future 按值 await 自身或把自身作为作用域子任务启动（直接或经由其他 future），因此它的帧会包含它自己的帧。",
+      "An awaited `io.async` future runs in its awaiter's frame: the child's frame (its captures and the locals it keeps across an await) is built in the parent's await slot. A future that awaits itself, `fib` awaiting `fib`, or `ping` awaiting `pong` awaiting `ping`, would need a frame that contains its own frame, which has no finite size. The diagnostic names the cycle (`fib -> fib`) and is reported at the await that closes it. Box the recursive call: `io.await(BoxFuture.new(fib(n - i32(1), io)))` allocates the inner future's block on its own, one block per level, and `yo fix` writes that repair. A scoped child's task block is a field of the frame that starts it, so a future that starts itself with `io.spawn_scoped` is the same cycle, boxed the same way: `io.spawn_scoped(BoxFuture.new(...))`. A deep or data-dependent recursion is often better written as a loop over a worklist, one future in total.",
+      "被 await 的 `io.async` future 运行在 await 它的帧中：子任务的帧（它的捕获以及跨 await 保留的局部变量）建在父任务的 await 槽里。await 自身的 future（`fib` await `fib`，或 `ping` await `pong` 再 await `ping`）需要一个包含自身的帧，这样的帧没有有限的大小。诊断会写出这个环（`fib -> fib`），并在闭合它的 await 处报告。请把递归调用装箱：`io.await(BoxFuture.new(fib(n - i32(1), io)))` 为内层 future 单独分配一个块，每层一个块，`yo fix` 会写出这个修复。作用域子任务的任务块是启动它的帧的一个字段，因此用 `io.spawn_scoped` 启动自身的 future 是同样的环，也同样装箱：`io.spawn_scoped(BoxFuture.new(...))`。较深或依赖数据的递归通常更适合写成遍历工作列表的循环，总共只需一个 future。",
       "count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(\n  io.async({ n }(io : Io) => cond(\n    (n == i32(0)) => i32(0),\n    true => (io.await(count(n - i32(1), io)) + i32(1))\n  ))\n);\nmain :: (fn(io : Io) -> unit)({\n  _r := io.await(count(i32(3), io));\n});\nexport(main);\n",
       "count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(\n  io.async({ n }(io : Io) => cond(\n    (n == i32(0)) => i32(0),\n    true => (io.await(BoxFuture.new(count(n - i32(1), io))) + i32(1))\n  ))\n);\nmain :: (fn(io : Io) -> unit)({\n  _r := io.await(count(i32(3), io));\n});\nexport(main);\n",
       "The boxed call allocates each inner level's block on its own, so no frame contains itself.",
@@ -1051,21 +1050,6 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(one(io));\n  _r := h.await(io);\n});\nexport(main);\n",
       "`io.spawn` starts a task with a `JoinHandle`, which a plain function may hold.",
       "`io.spawn` 启动一个带有 `JoinHandle` 的任务，普通函数可以持有它。"
-    )
-  );
-  out.push(
-    _mk_explain(
-      E_SPAWN_SCOPED_IN_BUNDLE_BODY,
-      "`io.spawn_scoped` in a body whose row is not `Io`",
-      "`io.spawn_scoped` 位于行不是 `Io` 的体中",
-      "`io.spawn_scoped` is called in an `io.async` body whose row is not exactly `Io` (it takes a bundle of capabilities).",
-      "在行不恰好是 `Io`（接收能力包）的 `io.async` 体中调用了 `io.spawn_scoped`。",
-      "A scoped child is placed in the frame of the body that starts it, and only a body whose row is exactly `Io` is lowered to such a frame; any other row is still a heap cell. Start the child from a body whose row is `Io`, and call that body from the one that needs the bundle.",
-      "作用域子任务放在启动它的体的帧中，而只有行恰好为 `Io` 的体会被降低为这样的帧；其他行仍是堆单元。请从行为 `Io` 的体中启动子任务，再由需要能力包的体去调用它。",
-      "Tell :: (fn(x : i32) -> i32);\nTellCtx :: struct(io : Io, tell : Tell);\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\ntells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(\n  io.async((ctx : TellCtx) => {\n    h := ctx.io.spawn_scoped(one(ctx.io));\n    match(ctx.io.await(h.join(ctx.io)), .Some(v) => ctx.tell(v), .None => i32(0))\n  })\n);\n",
-      "import(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nscoped :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    match(io.await(h.join(io)), .Some(v) => v, .None => i32(0))\n  })\n);\n",
-      "The body's row is `Io`, so the child is placed in its frame.",
-      "该体的行是 `Io`，因此子任务放在它的帧中。"
     )
   );
   out.push(

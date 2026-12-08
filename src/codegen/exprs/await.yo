@@ -23,9 +23,7 @@
   is_module_type,
   is_some_type,
   is_struct_type,
-  is_unit_type,
-  is_prelude_io_struct,
-  frame_row_is_io
+  is_unit_type
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -41,8 +39,7 @@
   is_io_future_type,
   uses_generic_future_interface,
   emit_future_effect_injection_line,
-  emit_view_io_injection,
-  _async_embed_enabled
+  emit_view_io_injection
 } :: import("../async/state-machine.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 {
@@ -55,8 +52,6 @@
   c_variant_member_name,
   io_vtable_struct_of,
   io_vtable_future_call,
-  future_start_code_of_c_type,
-  future_cell_c_type_of_c_type,
   future_value_info
 } :: import("../utils/index.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
@@ -340,10 +335,6 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     return(codegen_fatal_expr(String.from("await argument must be a Future type")));
   });
   future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(t) => t, .None => return(codegen_fatal_expr(String.from("could not extract Future trait from type"))));
-  // Whether the future's row is `Io` (the stack cell below): a `Future(T)`
-  // names no bundle and means the row `Io` (the E-6 ruling), a `Future(T, Io)`
-  // names it.
-  row_is_io := frame_row_is_io(&future_trait_type);
   // Inside a state machine the task suspends right here, wherever the await
   // sits (the single-pass lowering).
   if(context.sm_inline_lowering.is_some(), {
@@ -432,21 +423,14 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   sync_future_var := if(name_suffix.len() > usize(0), `__sync_future_${name_suffix.clone()}`, String.from("__sync_future"));
   pre_await_state_var := if(name_suffix.len() > usize(0), `__pre_await_state_${name_suffix.clone()}`, String.from("__pre_await_state"));
   context.base.emitter.emit_string_line(`${indent.clone()}// Synchronous await (io.await outside state machine)`);
-  // An `io.async` future's value starts here: its constructor makes the
-  // cell `run_until` drives (AFA-2). One whose body has the row `Io`, awaited
-  // with a prelude `Io`, needs no allocation: its cell lives in this C frame,
-  // `run_until` drives it, and the await disposes it in place
-  // (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3; the rows the E-6
-  // ruling embeds). All of it is known from the future's type, whichever of
-  // this function and the block is emitted first.
-  bundle_is_io := match(
-    args.get_cloned(usize(1)),
-    .Some(ba) => match(context.base.get_expr_info(&ba), .Some(bei) => is_prelude_io_struct(&bei.ty()), .None => false),
-    .None => false
-  );
+  // An `io.async` future's value needs no allocation: its cell lives in
+  // this C frame, `run_until` drives it, and the await disposes it in place
+  // (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3; every row since
+  // AFA-7). Known from the future's type, whichever of this function and the
+  // block is emitted first. Any other future is a cell already.
   stack_cell := match(
     future_value_info(&future_type, &mut context.base),
-    .Some(sfv) => if(_async_embed_enabled() && row_is_io && bundle_is_io, Option(String).Some(sfv.cell_struct.clone()), Option(String).None),
+    .Some(sfv) => Option(String).Some(sfv.cell_struct.clone()),
     .None => Option(String).None
   );
   release_code := match(
@@ -459,9 +443,7 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       `__yo_sm_stack_release((void*)${sync_future_var.clone()}, ${sc.clone()}_dispose_in_place, sizeof(${sc.clone()}));`
     },
     .None => {
-      started_code := future_start_code_of_c_type(&future_type_name, &future_code, &context.base);
-      cell_type_name := future_cell_c_type_of_c_type(&future_type_name, &context.base);
-      context.base.emitter.emit_string_line(`${indent.clone()}${cell_type_name} ${sync_future_var.clone()} = ${started_code};`);
+      context.base.emitter.emit_string_line(`${indent.clone()}${future_type_name.clone()} ${sync_future_var.clone()} = ${future_code.clone()};`);
       `__yo_decr_rc((void*)${sync_future_var.clone()});`
     }
   );
