@@ -127,7 +127,8 @@ ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declara
 sentences; the question doc moves to `issues/fixed/`. AFA-6's numbers must not move. A mistyped `alloc`
 (`alloc : i32(1)`) then fails as any argument does (`Cannot unify incompatible types: "Option(Allocator)" and
 "i32"`), so `tests/async/join-handle.test.yo`'s `comptime_expect_error` expecting "is an `Option(Allocator)`"
-changes its text. D-1 ran this generation against a copy of the prelude: join-handle and box-future pass.
+changes its text, and its `io.spawn(_placed_slow(io), alloc : .Some(heap))` passes the bundle first (`io,
+alloc : ...`: a label does not skip a parameter). D-1 ran this generation against a copy of the prelude: join-handle and box-future pass.
 
 ## Seed-gated follow-up (2026-12-04): the repository's `yo.lock` moves to format 3 and the v2 reading goes
 
