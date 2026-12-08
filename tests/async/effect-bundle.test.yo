@@ -176,3 +176,28 @@ test("a move-only bundle field is rejected where the bundle is copied (§3.13 A6
   comptime_expect_error(io.spawn(_a6_work(io), _A6Ctx(io : io, tok : _A6Tok(n : i32(1)))), "is not implicitly copyable");
   assert(true, "both rejected");
 });
+// ---------------------------------------------------------------------------
+// AFA-7 (plans/backlog/ALLOCATION_FREE_ASYNC.md): a body whose row is a
+// bundle is a frame like any other. Awaited in a task it starts in the
+// awaiter's frame, its bundle written into its slot from a named bundle or
+// from a record literal of the bundle's layout; with no await of its own it
+// runs in the awaiter's step.
+// ---------------------------------------------------------------------------
+/// Two awaits: its frame lives in the awaiter's await slot.
+_ctx_twice :: (fn(io : Io) -> Impl(Future(i32, _SleepCtx)))(
+  io.async((ctx : _SleepCtx) => {
+    ctx.io.await(sleep(Duration.from_millis(i64(1)), ctx.io));
+    ctx.io.await(sleep(Duration.from_millis(i64(1)), ctx.io));
+    ctx.n + i32(1)
+  })
+);
+_double :: (fn(x : i32) -> i32)(x * i32(2));
+test("a bundle-rowed child runs in its awaiter's frame", {
+  outer := io.async((io : Io) => {
+    a := io.await(_ctx_twice(io), _SleepCtx(io : io, n : i32(10)));
+    b := io.await(_ctx_twice(io), .{ io, n : i32(20) });
+    c := io.await(tells(io), TellCtx(io : io, tell : _double));
+    a + b + c
+  });
+  assert(io.await(outer) == i32(38), "both frames read their bundle, the sync child called its handler");
+});

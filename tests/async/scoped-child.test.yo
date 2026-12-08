@@ -597,17 +597,35 @@ test("an aborted parent's walk waits until the scoped child it aborts is release
   assert(h.await(io).is_none(), "the holder was aborted");
 });
 /// A scoped child whose future is its parent's own instance cannot be a
-/// field of the parent's frame (that frame would contain itself): it starts
-/// as its own block.
+/// field of the parent's frame (that frame would contain itself, E0936):
+/// the recursion is boxed, one block per inner level (AFA-7).
 _scoped_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => cond(
     (n <= i32(0)) => i32(0),
     true => {
-      h := e.spawn_scoped(_scoped_countdown(n - i32(1), e));
+      h := e.spawn_scoped(BoxFuture.new(_scoped_countdown(n - i32(1), e)));
       match(e.await(h.join(e)), .Some(v) => (v + i32(1)), .None => i32(-1000))
     }
   ))
 );
-test("a recursive scoped child starts as its own block", {
+test("a recursive scoped child is boxed", {
   assert(io.await(_scoped_countdown(i32(5), io)) == i32(5), "every level completed");
+});
+/// A body whose row is a bundle is a frame like any other (AFA-7), so it
+/// starts a scoped child in its frame.
+_ScopedCtx :: struct(io : Io, k : i32);
+_yields_seven :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    i32(7)
+  })
+);
+_scoped_in_bundle :: (fn(io : Io) -> Impl(Future(i32, _ScopedCtx)))(
+  io.async((ctx : _ScopedCtx) => {
+    h := ctx.io.spawn_scoped(_yields_seven(ctx.io));
+    match(ctx.io.await(h.join(ctx.io)), .Some(v) => (v + ctx.k), .None => i32(-1000))
+  })
+);
+test("a body whose row is a bundle starts a scoped child", {
+  assert(io.await(_scoped_in_bundle(io), _ScopedCtx(io : io, k : i32(35))) == i32(42), "the child's result reached the bundle body");
 });

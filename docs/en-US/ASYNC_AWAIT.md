@@ -312,8 +312,8 @@ different blocks is an error, with the erased future as its repair:
   type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a
   type argument (E0632). An `Impl(Fn(...) -> Impl(Future(T)))` parameter is one closure or
   function, specialized at each call, and is accepted;
-- an `io.async` future that awaits itself by value, directly or through other futures
-  (E0936): its frame would contain its own frame.
+- an `io.async` future that awaits itself by value, or starts itself with `io.spawn_scoped`,
+  directly or through other futures (E0936): its frame would contain its own frame.
 
 `BoxFuture(T)` holds any future whose output is `T`: one owning pointer to a block laid out
 like a task, which carries its own table, so it is not a `Dyn` (Rust's
@@ -986,8 +986,7 @@ add several tasks to one wait.
 `ScopedJoinHandle(T)`. The child runs in the frame that started it, so `f`
 may borrow that frame's locals, and its handle is bound to the frame:
 
-- it is written directly in an `io.async` body whose row is `Io` (elsewhere
-  E0939; in a body whose row is not `Io`, E0940);
+- it is written directly in an `io.async` body (elsewhere E0939);
 - a value that holds the handle (the handle, the future `h.join(io)`
   returns, a block that captured `h`) is bound with `:=`, lent, joined,
   awaited, captured by an `io.async` body or passed to a combinator's future
@@ -1388,18 +1387,16 @@ copies, and calling it again with the same future reuses one.
 5. **sync_fut_t optimization**: When an async block has **no await points** (purely synchronous), a lightweight `sync_fut_t` struct is generated instead of a full state machine. It has the same header layout but no state dispatch — the resume function simply calls the closure and sets state to -1 (completed).
 
 6. **An awaited child runs in its parent's frame**: when a state machine awaits an `io.async`
-   future whose type is known at the await (the block's own value, not an erased slot), whose
-   body takes no parameter but `io : Io`, and which cannot reach the awaiting
-   block again (no recursion through the await), the child gets no cell. Its frame (its captures, its
-   `Io`, its locals across awaits) is built in the parent's await slot, a union shared by every
-   await of the parent, and the parent's step runs the child's step directly. A child with no
-   await runs in C locals of the parent's step. An abort of the parent drops the child's locals
-   with its own. A future whose body declares a parameter of another type keeps its own cell,
-   and a boxed one (`BoxFuture`, which every recursion is) its block. `YO_ASYNC_EMBED=0` at compile
-   time turns the embedding off. `yo compile --max-frame-size N` fails the C compile when any
-   frame (a cell's or an embedded one) is larger than `N` bytes, naming the block's source line.
+   future (the block's own value, whatever its body's parameter), the child gets no cell. Its
+   frame (its captures, its `Io` or bundle, its locals across awaits) is built in the parent's
+   await slot, a union shared by every await of the parent, and the parent's step runs the
+   child's step directly. A child with no await runs in C locals of the parent's step. An abort
+   of the parent drops the child's locals with its own. A frame never contains itself: a
+   recursion is boxed (`BoxFuture`, E0936), and a boxed future keeps its block.
+   `yo compile --max-frame-size N` fails the C compile when any frame (a cell's or an embedded
+   one) is larger than `N` bytes, naming the block's source line.
 
-**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned. The one exception is an `io.await` outside `io.async` (in `main` or a plain function) of an `io.async` future whose body takes no parameter but `io : Io`: that await does not return until the task has ended, so the cell lives in the awaiting function's C frame and is disposed when the await ends.
+**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned. The one exception is an `io.await` outside `io.async` (in `main` or a plain function) of an `io.async` future: that await does not return until the task has ended, so the cell lives in the awaiting function's C frame and is disposed when the await ends.
 
 ### State Machine Memory
 
