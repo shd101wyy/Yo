@@ -199,8 +199,8 @@ constructors declare the `K <: (Eq(K), Hash)` their map field's constructor requ
 `T(<literal>)` code sites are `T.from_int_literal(<literal>)`; the batteries convert through
 `UnsignedCounterpart` (question 1). `Integer` declares its ten `X(Self)` supertraits (`+ - * / %`,
 `& | ^`, `Eq(Self)`, `Ord(Self)`) and `SignedInteger` declares `Neg(Output := Self)` (question 3, on
-the v0.2.85 seed): std's `op` missing sites go from 61 to 0 (all missing sites 243 to 182, signatures
-192 to 151). The 61 sites are now `bound`, 60 of them with `resolved=0`: the trial still cannot resolve an
+the v0.2.85 seed): std's `op` missing sites go from 61 to 0 (all missing sites 242 to 181, signatures
+193 to 152). The 61 sites are now `bound`, 60 of them with `resolved=0`: the trial still cannot resolve an
 operator through `Integer`'s supertraits (66 such `op` sites in std), the trial fix GCM-2 owes.
 
 Not reachable by bounds: eight shapes the census prints `missing` for bounded code
