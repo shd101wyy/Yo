@@ -66,8 +66,6 @@ export(main);
   then the body. `::` binds at compile time, `:=` at run time; module-level
   `::`, `impl` and `derive` are order-independent. Only `export`ed names leave
   a module; `main` returns `unit` and is exported.
-- A parameter default, `(k : i32) ?= i32(3)`, may be omitted only in a call of
-  the declared function or `extern` name; elsewhere it is E1107.
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
