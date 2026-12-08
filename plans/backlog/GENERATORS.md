@@ -71,7 +71,7 @@ That is O5 applied to a struct the compiler writes: no `Pin`, no immovable type,
 | **G10, fused** | After the body ends, `next` returns `.None` every time |
 | **G11, one type per slot** | `Impl(Iterator(Item := T))` is static dispatch: two generators at one slot is an error whose help names `Box(Dyn(Iterator(Item := T)))`, a struct field cannot be typed `Impl(Iterator(...))`, and, as for a future (ALLOCATION_FREE_ASYNC §2's fourth rejection), a `Dyn` trait method, a bare `fn` type or a function-pointer type cannot have the result `Impl(Iterator(...))`: a caller has no concrete type behind it. An `Impl(Fn(...) -> Impl(Iterator(...)))` parameter stays generic |
 | **G12, no cycle** | A generator whose frame would contain itself, directly or through other generators, is an error at the use that closes the cycle. The repair is a box (§4) |
-| **G13, no await** | `io.await` lexically inside a `gen` body is an error; the form is reserved for async generators (§11, Q9) |
+| **G13, no await** | `io.await` lexically inside a no-parameter `gen` body is an error. A body that awaits is the one-parameter form of [`ASYNC_GENERATORS`](ASYNC_GENERATORS.md), which G-1b rejects under G1 until AG-1 |
 | **G14, `try`** | `try(e)` in a `gen` body is legal iff `T` is `Result(U, E)` and the error converts through `From`. On `.Err(x)` it yields `.Err(From.from(x))` and ends the generator (§5) |
 | **G15, contract** | `yields(g, v => P)` in the `ensures` of the function that returns `g` (§7) |
 
@@ -593,13 +593,13 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | **G-0c** | v0.2.83, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script. Built on `v0283/gen0`; results in §9.5 | M | the corpus in `today` mode |
 | **G-0d** | v0.2.85 | no | **Landed 2026-12-05** (one cause: a bound's `Item := T` never typed a trait member read through it). Fix the two blockers below. A third, `Item := &T` read as a local borrow (COROUTINES audit #2215, finding 4), landed in v0.2.83 ahead of this slot | S–M each | their probes as tests |
 | **The decision** | v0.2.86 | — | Taken 2026-12-08: adopted; §9 | — | — |
-| **G-1a** | v0.2.87 | A | The suspension-kind parameter of the shared lowering (VERDICTS-100: the walk, the liveness and the step take the kind), no language change | M | the empty emit-diff of `src/main.yo` |
+| **G-1a** | v0.2.87 | A | The suspension-kind parameter of the shared lowering, no language change. The kind is a field of each suspension point, one walk returns both kinds under one numbering, liveness answers per kind, body facts are independent fields, and the checker keeps one stack of suspendable bodies (ASYNC_GENERATORS §5, K1–K3 and K8; K4–K7 not foreclosed) | M | the empty emit-diff of `src/main.yo`; an internal test with a two-kind detector |
 | **G-1b** | v0.2.87 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo`. Reserving `yield` also renames every place that still spells it after G-0b: the `IoVTable` executor entry (the prelude's `yield :` field, used by `std/sys/future.yo`), the effect operation `yield : Yield` in `tests/algebraic-effects.test.yo` and in `tests/internal/formatter_fixtures/` 13 and 14, and the native I/O entry label `yield` in `tests/internal/io-native-runtime.test.yo` (below) | L | `target` mode; ASan; M1 (§9.2) and M2 (§9.3); written as a draft from the v0.2.86 cut, stacked on E-6c-2 |
 | **G-2** | v0.2.88 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the boxed-recursion row of §9.2 (the benchmarks themselves moved to G-1b). Beside it, the generic-impl matcher fix for `Box(C) <: Coroutine(R)` (COROUTINES §10, audit #2215 finding 5) | M | §9.2's boxed-recursion row |
 | **G-3** | v0.2.88 | A | G14 (`try`); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
 | **G-4** | v0.2.89 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
 | **G-5** | on demand | A, B | Stage 2 contracts: `seq_of`, `yielded`, `produced` | M–L | — |
-| **G-6** | on demand | A, B | Async generators; leaf-direct recursion; overlapped frame fields | L each | — |
+| **G-6** | on demand | A, B | Leaf-direct recursion; overlapped frame fields. Async generators left this row on 2026-12-08: ASYNC_GENERATORS AG-0b…AG-3 | L each | — |
 
 - **Seed gating.** G-1 adds two builtin names and no prelude text. std writes `gen` one release after the compiler has it (G-4). G-0b needs no seed: `yield_now` is in v0.2.80's std.
 - **Order.** G-0b must land before G-1 reserves `yield`.
@@ -617,14 +617,14 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 No file in `std/`, `src/`, `tests/` or `docs/` spells `Impl(Iterator(` or `Dyn(Iterator(` today, which is why the first two went unseen.
 
-**Documentation that changes at G-4** (the user docs describe only the current language): a new `docs/en-US/GENERATORS.md` with its `zh-CN` twin; `ASYNC_AWAIT.md` (`yield_now`, at G-0b); `TRAITS.md`'s iterator section; `FORMAL_VERIFICATION.md` (`yields`); `ERROR_HANDLING.md` (`try` in a `gen` body); `pack/context.md`; `.github/instructions/yo-syntax.instructions.md` (the reserved names, the `gen` form).
+**Documentation that changes at G-4** (the user docs describe only the current language): a new `docs/en-US/GENERATORS.md` with its `zh-CN` twin, which says when to push with a handler and when to pull with `gen`; `ASYNC_AWAIT.md` (`yield_now`, at G-0b); `TRAITS.md`'s iterator section; `FORMAL_VERIFICATION.md` (`yields`); `ERROR_HANDLING.md` (`try` in a `gen` body); `pack/context.md`; `.github/instructions/yo-syntax.instructions.md` (the reserved names, the `gen` form).
 
 ## 11. Rejected, and open
 
 | Alternative | Reason |
 | --- | --- |
-| A generator function marked by an `out : Yield(T)` parameter, with `generator(f, args)` | A new kind of function with rules for `Yield(T)` in every position a type can stand; delegation by a plain call is the unboxed cycle, and a call has no value to box |
-| A `gen` block with a capability parameter, `(out : Yield(T)) =>` | The same semantics plus a token that cannot be passed |
+| A generator function marked by an `out : Yield(T)` parameter, with `generator(f, args)` | A new kind of function with rules for `Yield(T)` in every position a type can stand; delegation by a plain call is the unboxed cycle, and a call has no value to box. Re-examined 2026-12-08 (VERDICTS-101) with `ctl`/`unwind` gone and LEXICAL_HANDLERS adopted: stands. `Io` itself does not let a callee suspend its caller; the capability form of producing values is the push form, a handler parameter (`out : &mut H`, `where(H <: Emit)`). |
+| A `gen` block with a capability parameter, `(out : Yield(T)) =>` | The same semantics plus a token that cannot be passed. Re-examined 2026-12-08 (VERDICTS-101) with `ctl`/`unwind` gone and LEXICAL_HANDLERS adopted: stands. `Io` itself does not let a callee suspend its caller; the capability form of producing values is the push form, a handler parameter (`out : &mut H`, `where(H <: Emit)`). |
 | The place form: a cold value started in the consumer's frame, borrows across a `yield` legal | A started generator would not be an `Iterator`; every adapter would need a twin. Reconsidered only on §9.3's evidence |
 | A function is a generator because its body contains `yield` (C#, Python, JavaScript) | The body changes the function's kind with nothing in the signature |
 | Push only: the body calls the consumer (Go's range-over-func) | No `next`: no `zip`, no `peekable`, no manual stepping; an early exit is a flag the author must test |
@@ -649,7 +649,7 @@ Open questions:
 | **Q6** | A generator that borrows its own locals across a `yield` | The place form; only if M2's E1 (the owned-source task) fails |
 | **Q7** | A `gen` expression at compile time | An error on day one: the evaluator has no suspension |
 | **Q8** | Yielding a `for(&xs, x => …)` item | Needs the item to be a first-class `&(T, xs)`; today `return(x)` is E0912. Until then the cursor types stay hand-written |
-| **Q9** | Async generators (`Stream`) | Deferred. Needs AFA-8, `Stream.next` reshaped for it, and a rule for a `next` future dropped while the body is at an `await`. G13 keeps the form free |
+| **Q9** | Async generators (`Stream`) | Designed 2026-12-08 (VERDICTS-101): [`ASYNC_GENERATORS`](ASYNC_GENERATORS.md). `gen({ caps }(io : Io) => body)` is a `Stream`; `Stream.next` already has the shape; an aborted `next` ends the generator. AG-1 in v0.3.1 |
 | **Q10** | Recursion at O(1) per item | Leaf-direct resume (C++23 `std::generator`): 3.3–6.8 ns per item in the model against 65–86. It needs an erased generator type with a third resume status. G-6, on demand |
 
 ### Found by the 2026-11-28 audit
@@ -661,7 +661,7 @@ The audit is [#2145](https://github.com/shd101wyy/Yo/issues/2145). Its correctio
 | **Q8, restated** | Yielding a borrowed item | Q8 above is both narrower and larger than its row. Narrower: at function level a `for(xs, x => …)` item over a `&ArrayList(i32)` parameter is returned today, in two forms (seed v0.2.80); E0912 is for a by-value source, which is right, and for the closure body (Q12). Larger: under Q8 the delegation idiom `for(sub, v => yield(v))` works for owned items only, so two borrowing generators cannot compose, and none of the eight E-b tasks yields a reference (§1's `flatten` yields `x.*`, a copy). Either a G-1 prerequisite (the element's origin forwards through `for(&xs, x => …)`) or a ninth task, `flatten : &ArrayList(ArrayList(String)) -> Impl(Iterator(Item := &String))`, with its first-attempt rate in §9.3's table |
 | **Q11** | A repair G6 rejects: box the source | `src := Box.new(text); for(&src.*, …)` is rejected because the borrow's origin names the local `src`, though its target is the heap and the frame may move. It is the general repair for an owned source: it needs neither an owning iterator nor an index walk, the two §2 lists. It costs one origin rule (a borrow behind a `Box` local may cross a `yield`; the handle and the borrow are fields of one frame and drop newest first). Price it before E-b: a rejected row here with its reason, or repair 3 in §2 |
 | **Q12** | The rule a `gen` body's captures follow | G7 says a borrowing future's. A closure's `{ xs }` capture of a reference parameter copies the reference, and the body could lend a shared copy `&mut` (S1, fixed: [`issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md`](../../issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md)); a shared copy is read-only in the body now, as G7 assumes. G-1's gate carries §1's `flatten` as a positive control on a real build |
-| **Q13** | The async half | Q9 stands, and §0's "generators add no colour of their own" is true of the sync half: an async generator is a `Stream`. G-6 needs a decision point of its own. Until it lands, an I/O-bound lazy sequence is a blocking reader in a sync `gen` body, its failures `Result` items under G14 |
+| **Q13** | The async half | Answered: an async generator is a `Stream`, an existing colour, so §0's sentence holds for both halves. Until AG-1, an I/O-bound lazy sequence is a hand-written `Stream`, or a blocking reader in a sync `gen` body |
 | **§8's exception** | The five stable-module iterators | Converting them needs the maintainer to grant an exception to the additive-only rule, by name. Until then §8 counts four |
 
 ## 12. Measuring the cost of colouring

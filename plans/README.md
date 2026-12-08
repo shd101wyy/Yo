@@ -13,7 +13,7 @@ doc.
 | `reference/` | **Landed designs and decisions**: shipped, still true, authoritative.                         |
 | `backlog/`   | **Backlog**: written but not started, or explicitly parked.                                   |
 | `archive/`   | **Closed**: finished campaigns, rejected proposals, superseded handovers, each with a banner. |
-| `verdicts/`  | **Rulings**: the binding design verdicts `VERDICTS-1`…`VERDICTS-100`, published as written; each file's H1 is its index. The fact-base paths they cite under `~/Workspace/Yo-wt/` are not in the repo. |
+| `verdicts/`  | **Rulings**: the binding design verdicts `VERDICTS-1`…`VERDICTS-101`, published as written; each file's H1 is its index. The fact-base paths they cite under `~/Workspace/Yo-wt/` are not in the repo. |
 
 ## Active
 
@@ -53,7 +53,7 @@ the backlog:
 
 | Lane | Docs |
 | --- | --- |
-| A. Soundness and language | [`TYPE_SYSTEM_SOUNDNESS`](backlog/TYPE_SYSTEM_SOUNDNESS.md), [`GENERIC_CONTRACT_MODEL`](backlog/GENERIC_CONTRACT_MODEL.md), [`COMPTIME_METAPROGRAMMING_AUDIT`](backlog/COMPTIME_METAPROGRAMMING_AUDIT.md), [`BORROW_CHECKER_COMPLETENESS`](backlog/BORROW_CHECKER_COMPLETENESS.md), [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md), [`OWNERSHIP_BORROWING_ORIGINS_AUDIT`](backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md), [`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md), [`GENERATORS`](backlog/GENERATORS.md), [`COROUTINES`](backlog/COROUTINES.md), [`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md), [`REMOVE_MACROS`](backlog/REMOVE_MACROS.md) |
+| A. Soundness and language | [`TYPE_SYSTEM_SOUNDNESS`](backlog/TYPE_SYSTEM_SOUNDNESS.md), [`GENERIC_CONTRACT_MODEL`](backlog/GENERIC_CONTRACT_MODEL.md), [`COMPTIME_METAPROGRAMMING_AUDIT`](backlog/COMPTIME_METAPROGRAMMING_AUDIT.md), [`BORROW_CHECKER_COMPLETENESS`](backlog/BORROW_CHECKER_COMPLETENESS.md), [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md), [`OWNERSHIP_BORROWING_ORIGINS_AUDIT`](backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md), [`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md), [`GENERATORS`](backlog/GENERATORS.md), [`COROUTINES`](backlog/COROUTINES.md), [`ASYNC_GENERATORS`](backlog/ASYNC_GENERATORS.md), [`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md), [`REMOVE_MACROS`](backlog/REMOVE_MACROS.md) |
 | B. Runtime and platform | [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md), [`USER_DEFINED_IO_EXECUTORS`](backlog/USER_DEFINED_IO_EXECUTORS.md), [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md), [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md) |
 | C. Performance | [`EVALUATOR_MEMORY_REDUCTION`](backlog/EVALUATOR_MEMORY_REDUCTION.md), [`CODEGEN_MEMORY_REDUCTION`](backlog/CODEGEN_MEMORY_REDUCTION.md), [`PARALLEL_COMPILATION`](backlog/PARALLEL_COMPILATION.md), [`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md) |
 | D. Docs and the agent loop | [`RUST_REFERENCE_PATTERNS`](backlog/RUST_REFERENCE_PATTERNS.md), [`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) |
