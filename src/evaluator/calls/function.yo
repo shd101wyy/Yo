@@ -8478,8 +8478,9 @@ _fv_restore_order_infos :: (fn(list : &ArrayList(ExprInfo), idx : &ArrayList(usi
   while(t < list.len(), {
     (q : usize) = usize(0);
     while(q < idx.len(), {
-      if(match(idx.get(q).cloned(), .Some(ix) => (ix == t), .None => false), {
-        match(list.get(q).cloned(), .Some(v) => out.push(v), .None => ());
+      // In-place reads (`idx(q)`, `list(q)`): see `_fv_restore_order_exprs`.
+      if((q < list.len()) && (idx(q) == t), {
+        out.push(list(q).clone());
       });
       q = (q + usize(1));
     });
@@ -8499,7 +8500,7 @@ _fv_restore_order_exprs :: (fn(list : &ArrayList(AstExpr), idx : &ArrayList(usiz
     (best_ix : usize) = usize(0);
     (q : usize) = usize(0);
     while(q < idx.len(), {
-      ix := match(idx.get(q).copied(), .Some(v) => v, .None => usize(0));
+      ix := idx(q);
       if((ix >= bound) && (best_q.is_none() || (ix < best_ix)), {
         best_q = Option(usize).Some(q);
         best_ix = ix;
@@ -8509,9 +8510,10 @@ _fv_restore_order_exprs :: (fn(list : &ArrayList(AstExpr), idx : &ArrayList(usiz
     match(
       best_q,
       .Some(bq) => {
-        // An in-place read, not `list.get(bq).cloned()`: that spelling makes
-        // the caller's `runtime_arg_exprs = _fv_restore_order_exprs(&runtime_arg_exprs, …)`
-        // skip the drop of the old list
+        // In-place reads, not `list.get(bq).cloned()`/`idx.get(q).copied()`:
+        // with a lending getter's result consumed here, the caller's
+        // `runtime_arg_exprs = _fv_restore_order_exprs(&runtime_arg_exprs, …)`
+        // skips the drop of the old list
         // (issues/2026-12-08-a-reassignment-from-a-call-that-clones-through-a-lent-list-skips-the-old-values-drop.md).
         if(bq < list.len(), {
           out.push(list(bq).clone());

@@ -431,7 +431,16 @@ impl(
   get : (fn(self : &Self, index : usize) -> Option(&T))(
     cond(
       (index >= self._length) => .None,
-      true => .Some(&self(index))
+      // Through the buffer pointer, not `&self(index)`: that spelling fails
+      // a definition-time trial (E0914), and the failed call's `try` exit
+      // leaks the caller's argument list
+      // (issues/2026-12-08-a-try-inside-a-return-skips-the-drop-of-a-local-its-call-lends.md).
+      true =>
+        match(
+          self._ptr,
+          .None => .None,
+          .Some(_ptr) => .Some(&_ptr.add(index).*)
+        )
     )
   ),
   /// Give the unused tail of the buffer back to the allocator so that
