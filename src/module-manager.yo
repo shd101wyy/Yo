@@ -2697,22 +2697,25 @@ mm_load_prelude_file :: (
   .Ok(true)
 });
 /// Rejection 1 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0936): a cycle
-/// of the await graph, an `io.async` future that awaits itself by value.
-/// Its frame would contain its own frame, so the recursive call is boxed;
-/// the repair wraps the closing await's operand in `BoxFuture.new(...)` when
-/// it is written on one line.
+/// of the await graph, an `io.async` future that awaits itself by value or
+/// starts itself as a scoped child (whose task block is a field of the frame
+/// that starts it, AFA-6). Its frame would contain its own frame, so the
+/// recursive call is boxed; the repair wraps the closing edge's operand in
+/// `BoxFuture.new(...)` when it is written on one line.
 _reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
   match(
     await_graph_next_cycle(),
     .Some(c) => {
       head := c.chain(usize(0)).clone();
-      msg := `The future of \`${head}\` awaits itself by value (${c.chain.join(" -> ")}): its frame would contain its own frame`;
+      what := if(c.scoped, String.from("starts itself as a scoped child"), String.from("awaits itself by value"));
+      msg := `The future of \`${head}\` ${what} (${c.chain.join(" -> ")}): its frame would contain its own frame`;
       operand_text := ast_expr_to_string(&c.operand_expr);
       tok := ast_expr_first_token(&c.operand_expr);
       start := usize(tok.*.byte_offset);
       src_text := match(source_expr_end_byte(&tok.*.input.*, start), .Some(end) => Option(String).Some(tok.*.input.*.substring(start, end)), .None => Option(String).None);
       shown := match(&src_text, .Some(t) => t.clone(), .None => operand_text);
-      help := `box the recursive call: \`io.await(BoxFuture.new(${shown}))\` (\`yo fix\` writes this)`;
+      starter := if(c.scoped, String.from("io.spawn_scoped"), String.from("io.await"));
+      help := `box the recursive call: \`${starter}(BoxFuture.new(${shown}))\` (\`yo fix\` writes this)`;
       span := match(&src_text, .Some(t) => source_span_from_anchor(&tok, start, start + t.len()), .None => Option(Span).None);
       return(
         .Err(
