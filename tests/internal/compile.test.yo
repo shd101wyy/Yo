@@ -29,7 +29,7 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { HashSet } :: import("std/collections/hash-set");
 { args, env, current_dir } :: import("std/env");
 { exit } :: import("std/libc/stdlib");
-{ platform, Platform, id : process_id } :: import("std/process");
+{ platform, Platform, id : process_id, exit : process_exit } :: import("std/process");
 { File, write_string, copy } :: import("std/fs/file");
 { create_dir_all, remove_file } :: import("std/fs/dir");
 { Path } :: import("std/path");
@@ -59,7 +59,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
       log_path := String.from("tmp-asan-probe-it/fake-cc.log");
       prev := if(
         file_exists_sync(log_path.clone()),
-        String.from_bytes(match(read_file_sync(log_path.clone()), .Ok(v) => v, .Err(_) => unsafe(exit(int(1))))),
+        String.from_bytes(match(read_file_sync(log_path.clone()), .Ok(v) => v, .Err(_) => process_exit(usize(1)))),
         String.new()
       );
       marker := if(saw_asan_flag, String.from("asan"), String.from("plain"));
@@ -68,7 +68,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
           write_string(Path.new(log_path.clone()), `${prev}${marker}\n`, io)
         ),
         .Ok(v) => v,
-        .Err(_) => unsafe(exit(int(1)))
+        .Err(_) => process_exit(usize(1))
       );
       unsafe(exit(int(0)));
     },
