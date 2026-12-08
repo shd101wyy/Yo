@@ -2,7 +2,7 @@
 
 **Severity:** S3 — `YO_DEBUG_GENERIC_BOUNDS=census` (a developer instrument, GCM-1c) prints `verdict=missing` for eight shapes of correctly bounded code, so std's census cannot reach zero by adding bounds; GCM-2's on-by-default warning would print the same false diagnostics.
 
-**Found:** 2026-12-07, lane v86-gcm2 (GCM-2's std sweep), with the stage 1 of develop `d52db8f1b`. **Status:** OPEN.
+**Found:** 2026-12-07, lane v86-gcm2 (GCM-2's std sweep), with the stage 1 of develop `d52db8f1b`. **Status:** FIXED (GCM-2, `v0286/gcm2-compiler`): warning E0634 fires for none of the eight shapes; the census still lists six of them, split off as `issues/2026-12-08-the-generic-bounds-census-lists-copies-and-type-variables-of-built-receivers-in-bounded-code-as-missing.md`.
 
 ## Reproducer
 
@@ -41,7 +41,7 @@ Each line below is a site whose bound is declared (positions are the file's):
 | (f) | `K.cmp(&a, &b)` with `K` mentioned only in `key : Impl(Fn() -> K)` and `where(K <: Ord(K))` | `smember cmp recv=K bounds=-` | The trial drops the where-bounds of a binder that only an `Impl(Fn ...)` parameter mentions (the plan's fidelity table notes the same for a binder no parameter mentions). |
 
 The repro's (g) (a method of a blanket impl the declared bound entails, `x.twice()` under `where(T <: _Tr)`) also prints `missing`; whether that is a bound use is a design question, filed as
-`issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`.
+`issues/fixed/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`.
 
 ## Weight in std
 
@@ -50,3 +50,22 @@ At GCM-2's first std pieces (`v0286/gcm2-std`, `v0286/gcm2-numeric`) std's censu
 ## Where the fix goes
 
 `src/evaluator/utils.yo`, "The generic-bounds census": (a)–(c) and (h) in `audit_record_copy_trait`'s census arm (`gbc_source_is_a_copy`: a lent operand, a borrowing parameter, a reassigned local and a closure body's read of its own capture are not copies); (d) in `gbc_bounds_entail` (compare an applied trait by its constructor and arguments, not by `_gbc_trait_id`); (e) in `gbc_declared_bounds` (map a struct constructor's binder to the trial's binder of the same position); (f) in the trial frame's binder collection (`_trial_eval_fn_body`). A test asserting each line's absence goes in `tests/internal/generic-bounds-census.test.yo`, whose fixture holds the census probes.
+
+## Resolution (2026-12-08, GCM-2)
+
+- **(d)** `gbc_bounds_entail` accepts an anonymous (applied) trait whose labels equal a declared
+  bound's: the declared `Eq(K)` entails the callee's `Eq(K)`.
+- **(f)** The cause was the per-function where table: `evaluate_function_type` collected a forall
+  binder's entries from its annotation (`Type`), not from its SomeT, so no `generic(T : Type)`
+  binder's bounds were ever in it, and the deferred trial minted the unmentioned `K` with no bounds.
+  The table now reads the frame's binding of the label (`src/evaluator/types/function.yo`); the
+  trial's `K` carries `Ord(K)` and `K.cmp` prints `bound`.
+- **(g)** Adopted as a bound use (`issues/fixed/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`):
+  `verdict=bound via=impl@<site>`.
+- **(a), (b), (c), (h)** are the `copy` class, which the census counts and the warning does not
+  (the plan's "The warning", "The `copy` class waits"); **(e)** and **(i)** are receivers the census
+  marks `direct=0`, which GCM-2 does not judge. All six stay listed by the census: the open
+  `issues/2026-12-08-the-generic-bounds-census-lists-copies-and-type-variables-of-built-receivers-in-bounded-code-as-missing.md`.
+
+The regression test is `tests/internal/generic-bounds-census.test.yo` (the callee, blanket and
+warning assertions; its fixture's `blanket_*` definitions are (g)'s cases).

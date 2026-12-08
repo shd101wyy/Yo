@@ -6499,6 +6499,28 @@ evaluate_module_value :: (
         if(generic_bounds_check_on(), gbc_note_duck_impl(&w_expr, &forall_names, &forall_some_types));
       });
     });
+    // The generic-bounds check: a member body may call a sibling on the
+    // receiver (`x.checked_add(y)` inside an `Integer` battery). The impl
+    // provides its own direct members under its own `where`, so it is noted
+    // as a blanket provider before the field loop runs their bodies; its
+    // registration below replaces the note (one entry per site and trait).
+    if(generic_bounds_check_on(), {
+      c2_direct := ArrayList(String).new();
+      (c2_di : usize) = usize(0);
+      while(c2_di < c2_fields.len(), {
+        match(
+          c2_fields.get_cloned(c2_di),
+          .Some(c2_df) => if(!c2_df.is_inner, {
+            c2_direct.push(c2_df.label.clone());
+          }),
+          .None => ()
+        );
+        c2_di = (c2_di + usize(1));
+      });
+      if(c2_direct.len() > usize(0), {
+        gbc_note_blanket_impl(&receiver_type_pattern, &t_unit(), &c2_direct, &impl_where_some_types, &impl_where_traits, &_impl_site_string(ast_expr_token(expr)), &registration_owner());
+      });
+    });
     (fj : usize) = (receiver_arg_idx + usize(1));
     while(fj < n_args, {
       mf_expr := match(args.get_cloned(fj), .None => make_err_expr(), .Some(e) => e);

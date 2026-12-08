@@ -2,7 +2,7 @@
 
 **Severity:** S3 — `YO_DEBUG_GENERIC_BOUNDS=census` (a developer instrument, GCM-1c) under-reports its `callee` class: a generic body's plain call of a function whose `where` requires a bound of the passed type variable prints nothing, so the count GCM-2 sizes its sweep with is a lower bound for that class.
 
-**Found:** 2026-12-06, lane v85-gcm1c, with the stage 1 of `a57aff7f8` (seed v0.2.84). **Status:** OPEN.
+**Found:** 2026-12-06, lane v85-gcm1c, with the stage 1 of `a57aff7f8` (seed v0.2.84). **Status:** FIXED (GCM-2, `v0286/gcm2-compiler`).
 
 ## Reproducer
 
@@ -51,7 +51,7 @@ Step 8b with the caller's context, where the first hook prints.
 
 ## Prepared patch (unbuilt)
 
-`issues/patches/gcm1c-census-callee-class-wip.patch` covers the three causes:
+The patch (`gcm1c-census-callee-class-wip.patch` under `issues/patches/`, deleted when it landed) covered the three causes:
 
 - `gbc_callee_site` keeps its own recording rule: a `callee` site is recorded whenever the type variable
   it passes is one the trial frames recorded (`g_gbc_binders`), whatever `ctx.currently_specializing_function`
@@ -68,3 +68,21 @@ To land it: build, run the reproducer (the four `callee` lines), then assert the
 `callee_bound` (the test asserts today's output: no `callee` line), and re-run the census over std, src
 and the tests: the plan's `callee` row (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, "The census") is a
 lower bound until then.
+
+## Resolution (2026-12-08, GCM-2)
+
+Cause 1. The per-function where table (`get_func_where_constraints`) never held a
+`generic(T : Type)` binder's bounds: `evaluate_function_type` collected each forall parameter's
+entries from `forall_params[].ty`, which is the binder's annotation (`Type`), not its SomeT, so
+every generic function's entry was empty and both `callee` hooks found nothing to check. The
+collection now reads the frame's binding of the label, as it already did for `comptime(T) : Type`
+parameters (`src/evaluator/types/function.yo`). The runtime-call hook reads the callee's where-traits
+off that table and its `duck` binders off the SomeTs of its registered function type, and
+`gbc_callee_site` records a site whose type variable the trial recorded whatever
+`ctx.currently_specializing_function` says (the patch's other two points).
+
+With the stage 1 of the fix the reproducer prints its four `callee` lines, and
+`tests/internal/generic-bounds-census.test.yo` asserts `callee_missing` (missing), `callee_bound`
+(bound) and `blanket_chain` (bound through a blanket trait impl). The same table feeds
+`validate_where_constraints_for_call`'s marker check, the overload selector's where-trait ids, and
+the deferred trial's stamped binders, which were empty for the same reason.

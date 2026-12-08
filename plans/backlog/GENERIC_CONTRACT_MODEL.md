@@ -143,7 +143,7 @@ sites are `method`).
 | `ctor` | `T(0)` under `Integer` | Exact by rule. Under-reports reach (below). |
 | `conv` | `u64(x)`, with and without `Integer` | Exact by rule (question 1); reach as `ctor`. |
 | `copy` | `y := x`, `x` read again after: with no bound / under `Copy` | Exact by the copy audit's judgment (under `Integer` too: it declares `Copy`). Not counted: a move, and a copy whose source is a field of a type built from a type variable (`s.v`). |
-| `callee` | `needs_clone(x)` with no bound / under `Clone` | UNDER-REPORTS: a plain call of a `where`-bounded function inside a trial prints nothing; only a call resolved through the method path prints (`Self.from_raw(cell)`). The `callee` row is a lower bound: issues/2026-12-06-the-generic-bounds-census-prints-no-callee-line-for-a-plain-call-of-a-where-bounded-generic-function.md carries the reproducer and the prepared patch. |
+| `callee` | `needs_clone(x)` with no bound / under `Clone` | Exact since GCM-2. Before it, a plain call of a `where`-bounded function printed nothing (the per-function where table held no `generic(T : Type)` binder's bounds), so the counts below are a lower bound for this row: issues/fixed/2026-12-06-the-generic-bounds-census-prints-no-callee-line-for-a-plain-call-of-a-where-bounded-generic-function.md. |
 | pattern | — | Not instrumented: not in the brief's class list. |
 
 **Reach.** A trial abandons an expression at its first failure, so a site behind it is not seen: `x > T(0)`
@@ -204,12 +204,15 @@ the v0.2.85 seed): std's `op` missing sites go from 61 to 0 (all missing sites 2
 operator through `Integer`'s supertraits (66 such `op` sites in std), the trial fix GCM-2 owes.
 
 Not reachable by bounds: eight shapes the census prints `missing` for bounded code
-(`issues/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md`: a lent operand,
+(`issues/fixed/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md`: a lent operand,
 a `.*` operand of a borrowing operator, a moved-and-reassigned accumulator, an applied trait such as
 `Eq(K)` at a callee, a type variable reached through the receiver's own field type, a binder only an
 `Impl(Fn ...)` parameter mentions, a future captured by an `io.async` closure and awaited once, an associated-type binding read as a type variable), and the calls between the integer batteries' blanket impls
-(`issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`).
-std's zero waits on those census fixes, which are src's.
+(`issues/fixed/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`).
+std's zero waited on those census fixes, which are src's: the warning's PR fixed the applied trait,
+the `Impl(Fn ...)`-only binder and the blanket impls, and the other shapes are copies or `direct=0`
+receivers, which the census lists and E0634 does not warn
+(`issues/2026-12-08-the-generic-bounds-census-lists-copies-and-type-variables-of-built-receivers-in-bounded-code-as-missing.md`).
 
 ## The warning (GCM-2, v0.2.86)
 
@@ -243,7 +246,7 @@ constructor's `V` reached through a field's type, an associated type a `where` b
   counted by the census and not warned; making it a warning (and in GCM-3 an error) needs that
   judgment fixed first.
 - **Blanket impls** (the 2026-12-08 verdict on
-  `issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`):
+  `issues/fixed/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`):
   a member of a blanket impl over a bare type variable, every `where` bound of which the declared
   bounds entail, is a bound use (`verdict=bound via=impl@<site>`), and such a trait impl entails its
   trait (recursively, depth 8). Visibility is registration order: the impl counts once its module has
