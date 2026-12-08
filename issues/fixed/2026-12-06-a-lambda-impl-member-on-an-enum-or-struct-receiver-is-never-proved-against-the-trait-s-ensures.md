@@ -120,3 +120,13 @@ under `fix2/`).
   `contracts-every-return` 13, `spec/contracts-phase0` 44, `spec/pragma-verify` 1.
 - `yo fmt --check` (stage 1) on every changed file, `scripts/check-issue-refs.sh`,
   `scripts/check-embedded-yo.sh <stage 1>` (12 sites, 0 failures): rc 0.
+
+Rebased again on develop `93580bdb9` (after E-5b and RM-2; one conflict, a cross-reference line in
+`plans/backlog/RF2_USER_DERIVE.md` §9, kept both edits), and gated with a stage 1 of the `0635d07a0`
+rebase merged with `v0286/fix-final-arm-return-leak` and `v0286/fix-literal-nested-runtime-field` (a
+local merge, clean): `yo check ./src` 269/269, `./std` 197/197, `yo compile src/main.yo
+--skip-c-compiler` rc 0, seed `yo check ./src` 269/269; the negative fixture 2 refuted + 1 subset-error
+(rc 1), the valid fixture 2 ok (rc 0); `tests/internal/verifier-trait-variance.test.yo` 8 and
+`verifier-contract-splice.test.yo` 2 passed (`YO_TEST_Z3=1`); `contracts-inherited` 6,
+`contracts-every-return` 8, `spec/contracts-phase0` 44, `spec/pragma-verify` 1 passed; fmt, issue refs and
+embedded programs (12 sites, 0 failures) clean.
