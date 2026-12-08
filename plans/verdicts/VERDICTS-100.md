@@ -138,3 +138,21 @@ In §10: G-1's row becomes G-1a (the kind parameter; gate: the empty emit-diff) 
 - COROUTINES.md, status line: `C-1 builds on G-1's general body; if the generators decision at v0.2.86 does not adopt gen, that body is still built, as C-1's base.` → `gen was adopted on 2026-12-08 behind two gates on G-1's merge (GENERATORS §9). C-1 builds on G-1's general body; if G-1 does not merge, C-1…C-4 move to v0.3.x with it, and if it merges after the v0.2.87 cut they move alone.` §9, row 4, evidence: `G-1 is merged behind its gates M1 and M2 (GENERATORS §9), with the corpus green in target mode`.
 - LEXICAL_HANDLERS.md, §10: the v0.2.86 row's last cell `E-5, E-6c; the generators decision` → `E-5, E-6c-1; the generators decision (taken: adopted)`; the bullet "If the generators decision at v0.2.86 says no…" → `gen was adopted on 2026-12-08 behind two gates on G-1's merge. If G-1 does not merge in v0.2.87, tier 1 is unaffected and LH-4 moves to v0.3.x with coro.`
 - POST_VBD_PLAN.md, §4: the paragraph's last sentence → the ROADMAP sentence above; the map's v0.2.87 row `AFA-8; G-1` → `E-6c-2; G-1a; AFA-8; G-1b (merge gates: GENERATORS §9)`; v0.2.88 `G-2, G-3;` → `G-2, G-3; G-1's Generation B; the eval's scope run;`.
+
+## Amended 2026-12-08 (maintainer)
+
+The maintainer directed, on 2026-12-08, after this verdict was merged (#2356):
+
+> "I want generators and coroutines to be shipped before v0.3.0."
+
+**Void.** The two fall-backs in the table above (and the matching bullet in the pasted text of GENERATORS §9): that a gate failing after one repair round leaves G-1 a draft and moves `gen` and `coro` to v0.3.x; and the slip rule: G-1 merging after the v0.2.87 cut moves `coro` to v0.3.x, and G-1 not merged by the v0.2.88 cut moves `gen` too. The question doc's last sentence about what 0.3 ships if a gate fails is void as well.
+
+**In their place.**
+
+- `gen` (G-1…G-4) and `coro` (C-1…C-4) ship in 0.3, before v0.3.0.
+- M1 and M2 stay quality bars on G-1's merge, with the thresholds exactly as set above, including the provisional reading of M2 ("correctness no worse, at most 0.80 of the lines"). A miss no longer drops the feature: it means more repair rounds, on the lowering for M1 and on the guides and diagnostics for M2, until the bar is met.
+- If G-1 or C-1 slips past its planned release, the 0.3 feature freeze (v0.2.90) and v0.3.0 move with it. Nothing moves to v0.3.x.
+- The release map otherwise stays: G-1 in v0.2.87, G-2 and G-3 in v0.2.88, G-4, C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90.
+- LH-4 (the resuming handler tier on `coro`) is not part of the directive and keeps its plan's own rule.
+
+The verdict body above is left as delivered. The plan edits of "Text to paste" were later changed to match this section: GENERATORS §9, §10, COROUTINES, LEXICAL_HANDLERS §10, POST_VBD_PLAN §4, ROADMAP and the question doc's `## Verdict`.

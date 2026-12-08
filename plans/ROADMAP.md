@@ -34,11 +34,9 @@ not a gate.
 **v0.3.0 is the final 0.3 surface:** values and origins, errors as values with
 `try` and no `ctl`/`unwind`, `Io` as a value, a static `Impl(Future)` plus
 `BoxFuture`, `gen`, `coro`, `global_allocator`, `logic`/`lemma`, and
-generics checked against their `where` bounds (`duck(T)` opts out). `gen` was
-adopted at v0.2.86 behind two gates on G-1's merge; if a gate fails, or G-1
-is not merged by the v0.2.88 cut, v0.3.0 ships errors as values and
-allocation-free async and `gen` and `coro` move to v0.3.x; if G-1 merges
-after the v0.2.87 cut, `coro` alone moves. **Out of 0.3:**
+generics checked against their `where` bounds (`duck(T)` opts out). `gen` and
+`coro` ship in 0.3 (maintainer, 2026-12-08); a gate miss means more repair
+rounds, and a slip moves the freeze and v0.3.0, not the features. **Out of 0.3:**
 [`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), DEFAULT_ON_VERIFICATION
 S6b, ZIG_STYLE_ALLOCATORS A5, and AFA-9 if its numbers do not justify it;
 v0.4.0's theme is no libc and erase by default.
@@ -58,7 +56,8 @@ Six lanes, at most four at once
   Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; G-0c's
   evidence built in v0.2.83 (§9.5); adopted 2026-12-08 (the model sound, AFA's
   frame code shareable); G-1 (v0.2.87) builds the general suspendable body and
-  merges on the compiler benchmarks and the eval's gate run. Coroutines
+  merges on the compiler benchmarks and the eval's gate run, repaired until
+  both are met. Coroutines
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
   gated on the typing model and on `gen` working. Lexical handlers
   ([`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md)): adopted 2026-12-05; a handler is a trait
