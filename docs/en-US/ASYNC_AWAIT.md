@@ -372,11 +372,9 @@ one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 two :: (fn(io : Io) -> i32)(io.await(one(io))); // the task runs under the caller's `io`
 ```
 
-A capability a task needs besides `io` (a logger, a clock, a record of
-closures) is a capture of the `io.async` body or a parameter of a function
-the body calls. A handler is different: it is bound to the frame that
-installs it and a closure cannot capture it, so a task installs it inside
-its own body (`ALGEBRAIC_EFFECTS.md`).
+A capability a task needs besides `io` (a logger, a clock, a handler value,
+a record of closures) is a capture of the `io.async` body or a parameter of
+a function the body calls (`CAPABILITIES.md`).
 
 ```yo
 { yield_now } :: import("std/async/waker");
@@ -988,9 +986,8 @@ add several tasks to one wait.
 `ScopedJoinHandle(T)`. The child runs in the frame that started it, so `f`
 may borrow that frame's locals, and its handle is bound to the frame:
 
-- it is written directly in an `io.async` body whose row is `Io` and that
-  catches no unwind (elsewhere E0939; in a body that takes a handler bundle,
-  E0940);
+- it is written directly in an `io.async` body whose row is `Io` (elsewhere
+  E0939; in a body whose row is not `Io`, E0940);
 - a value that holds the handle (the handle, the future `h.join(io)`
   returns, a block that captured `h`) is bound with `:=`, lent, joined,
   awaited, captured by an `io.async` body or passed to a combinator's future
@@ -1214,7 +1211,6 @@ What works on WASM:
 - `io.await()` — await futures
 - `io.spawn()` / `JoinHandle.await()` — spawn and join tasks
 - `yield_now()` — cooperative yielding between tasks
-- Handlers (`ctl`, `unwind`) with async
 - `sleep()` (from `std/sys/timer`) — timer-based delays via sorted timer queue
 - File I/O (`File.open`, `read`, `write` from `std/fs/file` and `std/sys/file`) — via NODERAWFS (Node.js) or Emscripten FS
 

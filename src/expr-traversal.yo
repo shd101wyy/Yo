@@ -1,15 +1,13 @@
 //! Expression-tree traversal helpers.
 //!
 //! Pure AST-shape predicates that walk an `AstExpr` tree looking for
-//! control-flow keywords (`return`, `unwind`, `break`). They respect
+//! control-flow keywords (`return`, `break`). They respect
 //! function/closure boundaries (`=>` arrows) so a `return` inside a
 //! nested closure does not register as a return for the outer scope.
 //!
 //! Helpers:
-//!   * `evaluated_body_contains_unwind` — true if `unwind` appears outside
-//!     a function boundary.
-//!   * `expr_tree_contains_return` — same shape but also matches `return`.
-//!     The macro-expansion case is omitted because `ExprInfo.macro_expansion`
+//!   * `expr_tree_contains_return` — true if `return` appears outside a
+//!     function boundary. The macro-expansion case is omitted because `ExprInfo.macro_expansion`
 //!     lives in a side table not reachable from a raw `AstExpr`.
 //!   * `expr_contains_loop_terminator` — also matches `break`.
 //!   * `expr_contains_await` — also matches `io.await` calls.
@@ -31,7 +29,6 @@ pragma(Pragma.AllowUnsafe);
   ast_call_args_unmarked,
   is_function_boundary_arrow,
   make_err_expr,
-  BF_UNWIND,
   BK_BREAK,
   BK_RETURN,
   BK_COND,
@@ -40,82 +37,11 @@ pragma(Pragma.AllowUnsafe);
   BK_WHILE
 } :: import("./expr.yo");
 { lookup_macro_expansion, record_future_io_row_unreached } :: import("./expr-info.yo");
-{ codegen_tables_enabled, fnv1a64, canonical_module_path } :: import("./utils.yo");
+{ codegen_tables_enabled, canonical_module_path } :: import("./utils.yo");
 { is_io_await_call, is_io_async_call } :: import("./evaluator/async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
-/// Traverse an evaluated expression tree checking for an `unwind` usage.
-/// Skips new function/closure boundaries; recurses into cond/match branches.
-///
-/// The cond/match branch traversal is inlined here rather than delegated to a
-/// separate visitor function (historical: it predates order-independent
-/// definitions).
-evaluated_body_contains_unwind :: (fn(e : &AstExpr) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_UNWIND),
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      is_cond := ast_expr_is_fn_call_of(e, BK_COND, .None);
-      is_match := ast_expr_is_fn_call_of(e, BK_MATCH, .None);
-      if(is_cond || is_match, {
-        // Inline traverseCondMatchBranches: recurse into each arg.
-        // Branch arrows `condition => body` are NOT function boundaries:
-        // recurse into both the condition and the body parts.
-        if(recur(&func_box.*), {
-          return(true);
-        });
-        na := args.len();
-        (ia : usize) = usize(0);
-        (found_a : bool) = false;
-        while((ia < na) && !found_a, {
-          arg_a := match(args.get_cloned(ia), .Some(a) => a, .None => make_err_expr());
-          is_branch_arrow := ast_expr_is_fn_call_of(&arg_a, "=>", .None);
-          if(is_branch_arrow, {
-            inner_args := match(
-              arg_a,
-              Rc(.FnCall(_, _, Rc(ia_inner), _, _)) => ia_inner.clone(),
-              Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
-            );
-            ni := inner_args.len();
-            (ji : usize) = usize(0);
-            while((ji < ni) && !found_a, {
-              bp := match(inner_args.get_cloned(ji), .Some(a) => a, .None => make_err_expr());
-              if(recur(&bp), {
-                found_a = true;
-              });
-              ji = (ji + usize(1));
-            });
-          }, {
-            if(recur(&arg_a), {
-              found_a = true;
-            });
-          });
-          ia = (ia + usize(1));
-        });
-        return(found_a);
-      });
-      if(is_function_boundary_arrow(e), {
-        return(false);
-      });
-      if(recur(&func_box.*), {
-        return(true);
-      });
-      n := args.len();
-      (i : usize) = usize(0);
-      (found : bool) = false;
-      while((i < n) && !found, {
-        arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-        if(recur(&arg), {
-          found = true;
-        });
-        i = (i + usize(1));
-      });
-      found
-    }
-  )
-);
-/// Traverse an evaluated expression tree checking for a `return` or `unwind`
-/// usage. Like `evaluated_body_contains_unwind` but additionally matches
-/// `return`. Skips new function/closure boundaries; recurses into cond/match
+/// Traverse an evaluated expression tree checking for a `return` usage.
+/// Skips new function/closure boundaries; recurses into cond/match
 /// branches.
 ///
 /// The macro-expansion case is omitted — `ExprInfo.macro_expansion` lives in
@@ -126,13 +52,10 @@ expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
     e,
     Rc(.Atom(_, tok)) => {
       v := tok.*.*.value.*.clone();
-      (v == BK_RETURN) || (v == BF_UNWIND)
+      (v == BK_RETURN)
     },
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BK_RETURN, .None), {
-        return(true);
-      });
-      if(ast_expr_is_fn_call_of(e, BF_UNWIND, .None), {
         return(true);
       });
       is_cond := ast_expr_is_fn_call_of(e, BK_COND, .None);
@@ -191,7 +114,7 @@ expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
     }
   )
 );
-/// Walk `expr` looking for any loop-terminator atom or call (break, return, unwind).
+/// Walk `expr` looking for any loop-terminator atom or call (break, return).
 /// Stops at function/closure boundaries (`=>` arrows) but recurses directly
 /// into the condition and body parts of `cond`/`match` branch arms, bypassing
 /// the `=>` boundary check for those specific arguments.
@@ -202,14 +125,11 @@ expr_contains_loop_terminator :: (fn(expr : &AstExpr) -> bool)(
     expr,
     Rc(.Atom(_, tok)) => {
       s := tok.*.*.value.*.clone();
-      (s == BK_BREAK) || (s == BK_RETURN) || (s == BF_UNWIND)
+      (s == BK_BREAK) || (s == BK_RETURN)
     },
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => {
-      // return / unwind as a direct function call
+      // return as a direct function call
       if(ast_expr_is_fn_call_of(expr, BK_RETURN, .None), {
-        return(true);
-      });
-      if(ast_expr_is_fn_call_of(expr, BF_UNWIND, .None), {
         return(true);
       });
       // => is a function boundary: do not recurse into it
@@ -451,97 +371,6 @@ expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
     }
   )
 );
-/// TRUE when EVERY control path through the evaluated body terminates in
-/// `unwind(...)` (or a diverging builtin: `__yo_panic` / `abort` /
-/// `unreachable`) — i.e. the caller can never receive a normal return value.
-///
-/// Used by exprs/assignment.yo to relax the "Runtime variables with generic
-/// function types are not allowed" check for ctl handlers whose body always
-/// unwinds: the generic-quantified return is never delivered through the C
-/// function pointer, so the ABI mismatch the rule guards against is moot.
-///
-/// Conservative (false when unprovable); honors function/closure boundaries
-/// like `evaluated_body_contains_unwind`. `return(...)` counts as a NORMAL
-/// delivery (false).
-all_paths_unwind :: (fn(e : &AstExpr) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, _)) => false,
-    Rc(.FnCall(_, apw_func, Rc(apw_args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BF_UNWIND, .None), {
-        return(true);
-      });
-      if(ast_expr_is_fn_call_of(e, BK_RETURN, .None), {
-        return(false);
-      });
-      match(
-        apw_func,
-        Rc(.Atom(_, apw_ftok)) => {
-          if((apw_ftok.*.*.value.* == "__yo_panic") || (apw_ftok.*.*.value.* == "abort") || (apw_ftok.*.*.value.* == "unreachable"), {
-            return(true);
-          });
-        },
-        _ => ()
-      );
-      if(is_function_boundary_arrow(e), {
-        return(false);
-      });
-      if(ast_expr_is_fn_call_of(e, BK_BEGIN, .None), {
-        (apw_i : usize) = usize(0);
-        while(apw_i < apw_args.len(), {
-          match(
-            apw_args.get_cloned(apw_i),
-            .Some(apw_a) => if(recur(&apw_a), {
-              return(true);
-            }),
-            .None => ()
-          );
-          apw_i = (apw_i + usize(1));
-        });
-        return(false);
-      });
-      apw_is_match := ast_expr_is_fn_call_of(e, BK_MATCH, .None);
-      if(ast_expr_is_fn_call_of(e, BK_COND, .None) || apw_is_match, {
-        (apw_has_default : bool) = false;
-        (apw_all_unwind : bool) = true;
-        (apw_has_arm : bool) = false;
-        (apw_j : usize) = if(apw_is_match, usize(1), usize(0));
-        while(apw_j < apw_args.len(), {
-          apw_arm := match(apw_args.get_cloned(apw_j), .Some(a) => a, .None => make_err_expr());
-          if(ast_expr_is_fn_call_of(&apw_arm, "=>", .None), {
-            apw_arm_args := match(apw_arm, Rc(.FnCall(_, _, Rc(aa), _, _)) => aa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-            if(apw_arm_args.len() >= usize(2), {
-              apw_has_arm = true;
-              match(
-                apw_arm_args.get_cloned(usize(0)),
-                .Some(Rc(.Atom(_, apw_ctok))) => if((apw_ctok.*.value.* == "true") || (apw_ctok.*.value.* == "_"), {
-                  apw_has_default = true;
-                }),
-                .Some(_) => (),
-                .None => ()
-              );
-              match(
-                apw_arm_args.get_cloned(usize(1)),
-                .Some(apw_b) => if(!recur(&apw_b), {
-                  apw_all_unwind = false;
-                }),
-                .None => ()
-              );
-            });
-          });
-          apw_j = (apw_j + usize(1));
-        });
-        return(apw_has_arm && apw_has_default && apw_all_unwind);
-      });
-      if(ast_expr_is_fn_call_of(e, "if", .None) && (apw_args.len() >= usize(3)), {
-        apw_then := match(apw_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
-        apw_else := match(apw_args.get_cloned(usize(2)), .Some(a) => a, .None => make_err_expr());
-        return(recur(&apw_then) && recur(&apw_else));
-      });
-      false
-    }
-  )
-);
 // ---- Await-site fusion, F1 (plans/reference/ASYNC_AWAIT_SITE_FUSION.md) ----------
 // An immediately awaited call whose callee is a single-await `io.async`
 // wrapper (`TcpStream.read`, `File.write`, ...) can run in its caller's frame
@@ -673,7 +502,7 @@ async_wrapper_fusion_verdict :: (fn(body : &AstExpr) -> Option(String))({
     // A prologue `return` leaves the wrapper before its future exists; fused,
     // it would leave the caller.
     if(match(stmts.get_cloned(i), .Some(st) => expr_tree_contains_return(&st), .None => false), {
-      return(Option(String).Some(String.from("the prologue returns or unwinds")));
+      return(Option(String).Some(String.from("the prologue returns")));
     });
     i = (i + usize(1));
   });
@@ -720,11 +549,7 @@ async_wrapper_fusion_verdict :: (fn(body : &AstExpr) -> Option(String))({
     return(Option(String).Some(String.from("the await is not a top-level statement of the block")));
   });
   // A `return` in the block (and the one `try` expands to) leaves the
-  // wrapper's block: fused, it jumps to the site's exit (§3.1 rule 6). An
-  // `unwind` leaves the enclosing function, which fused is the CALLER.
-  if(evaluated_body_contains_unwind(&block), {
-    return(Option(String).Some(String.from("the block unwinds")));
-  });
+  // wrapper's block: fused, it jumps to the site's exit (§3.1 rule 6).
   if(param_name.len() == usize(0), {
     return(Option(String).Some(String.from("the io.async closure's parameter is not a plain name")));
   });
@@ -776,106 +601,6 @@ await_fusion_candidate :: (fn(call : &AstExpr) -> Option(FusionCandidate))(
     .None => Option(FusionCandidate).None
   )
 );
-// ---------------------------------------------------------------------------
-// The handlers whose `unwind` a frame catches. Shared by the evaluator (the
-// AFA-4c ruling's D5: `io.spawn_scoped` is not written in a body that catches
-// an unwind) and codegen (an unwind's identity, a frame's catch list, and
-// AFA-3's embedding test), so check and lowering cannot disagree.
-// ---------------------------------------------------------------------------
-/// The identity of an `unwind`'s handler: the C constant `__yo_unwind_target`
-/// holds while that unwind is in flight. `body` is the handler literal's body,
-/// and the id is its source position, so the literal found in its installer's
-/// AST and the function generated from it agree however the two were reached.
-unwind_origin_id :: (fn(body : &AstExpr) -> String)({
-  tok := ast_expr_token(body);
-  h := fnv1a64(`${canonical_module_path(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`);
-  if(h == u64(0), {
-    h = u64(1);
-  });
-  `${h.to_string()}ULL`
-});
-/// The body of a function-boundary node (`is_function_boundary_arrow`):
-/// the last argument of `params -> body` / `=>`, the only one of
-/// `(fn(...) -> T)(body)`.
-function_boundary_body :: (fn(e : &AstExpr) -> Option(AstExpr))(
-  match(
-    e,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => match(
-      func_box,
-      Rc(.Atom(_, _)) => if(args.len() > usize(0), args.last_cloned(), Option(AstExpr).None),
-      Rc(.FnCall(_, _, _, _, _)) => args.get_cloned(usize(0))
-    ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
-  )
-);
-/// Visit the sub-expressions of `e` that belong to the same function: every
-/// argument, and for `cond`/`match` both halves of each branch arrow (which is
-/// not a function boundary).
-_same_frame_children :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
-  out := ArrayList(AstExpr).new();
-  match(
-    e,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      out.push(Rc.clone(func_box.*));
-      is_branching := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        match(
-          args.get_cloned(i),
-          .Some(a) => if(is_branching && ast_expr_is_fn_call_of(&a, "=>", .None), {
-            match(
-              a,
-              Rc(.FnCall(_, _, Rc(parts), _, _)) => {
-                (j : usize) = usize(0);
-                while(j < parts.len(), {
-                  match(parts.get_cloned(j), .Some(pa) => out.push(pa), .None => ());
-                  j = (j + usize(1));
-                });
-              },
-              Rc(.Atom(_, _)) => ()
-            );
-          }, out.push(a)),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    Rc(.Atom(_, _)) => ()
-  );
-  out
-});
-_collect_unwind_catches :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)({
-  if(is_function_boundary_arrow(e) && !(ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None)), {
-    match(
-      function_boundary_body(e),
-      .Some(body) => {
-        if(evaluated_body_contains_unwind(&body), {
-          out.push(unwind_origin_id(&body));
-        });
-      },
-      .None => ()
-    );
-    return(());
-  });
-  kids := _same_frame_children(e);
-  (i : usize) = usize(0);
-  while(i < kids.len(), {
-    match(kids.get_cloned(i), .Some(k) => _collect_unwind_catches(&k, out), .None => ());
-    i = (i + usize(1));
-  });
-});
-/// The handler literals written directly in the function body `body` (not in
-/// a nested closure) whose `unwind` exits that function. An unwind carries its
-/// handler's id at run time; a frame catches exactly the unwinds whose id is
-/// in its own list, so an unwind is caught by the frame that installed its
-/// handler and typed by that frame, never by whichever frame happens to see
-/// the abort first
-/// (issues/fixed/unwind-from-a-handler-installed-inside-io-async-exits-main-with-rc-0.md).
-unwind_catches_of_body :: (fn(body : &AstExpr) -> ArrayList(String))({
-  out := ArrayList(String).new();
-  _collect_unwind_catches(body, &mut out);
-  out
-});
 /// Note every two-argument `a.await(f, b)` / `a.spawn(f, b)` written in `e`,
 /// closures included: `e` is a `cond` arm that no evaluation reaches, so the
 /// evaluator's own recording (`record_future_io_row_site`) never sees them
@@ -912,6 +637,20 @@ note_unreached_io_row_awaits :: (fn(e : &AstExpr) -> unit)({
     }
   )
 });
+/// The body of a function-boundary node (`is_function_boundary_arrow`):
+/// the last argument of `params -> body` / `=>`, the only one of
+/// `(fn(...) -> T)(body)`.
+function_boundary_body :: (fn(e : &AstExpr) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => match(
+      func_box,
+      Rc(.Atom(_, _)) => if(args.len() > usize(0), args.last_cloned(), Option(AstExpr).None),
+      Rc(.FnCall(_, _, _, _, _)) => args.get_cloned(usize(0))
+    ),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+);
 /// The bodies of the `io.async` calls the evaluator has entered, by source
 /// position: the closure literal an `io.async` call is written with. A
 /// body is evaluated more than once (its definition, and a clone for
@@ -947,17 +686,12 @@ is_io_async_body_site :: (fn(body : &AstExpr) -> bool)({
   g_io_async_body_sites.with({ k }(m) => m.contains_key(&k))
 });
 export(
-  evaluated_body_contains_unwind,
   note_io_async_body_site,
   is_io_async_body_site,
-  unwind_origin_id,
-  unwind_catches_of_body,
-  function_boundary_body,
   expr_tree_contains_return,
   expr_contains_loop_terminator,
   expr_contains_await,
   expr_contains_while_with_await,
-  all_paths_unwind,
   // Await-site fusion, F1
   FusionCandidate,
   note_unreached_io_row_awaits,

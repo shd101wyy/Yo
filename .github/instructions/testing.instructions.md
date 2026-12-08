@@ -157,24 +157,23 @@ test("Async test", {
   `panic` returns `unit` and cannot adopt the sibling arm's type.
 - Prefer `opt.is_none()` over `opt == Option(T).None`: the latter needs `Eq` specialized on the payload.
 
-### An `Exception` handler for a function under test
+### A fallible function under test
 
-```yo
+```yo ignore
 test("my test", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
+  value := match(
+    my_fallible_function(),
+    .Ok(v) => v,
+    .Err(_err) => {
+      assert(false, "unexpected error");
+      return(());
+    }
   );
-  result := my_function_that_throws(exn);
   // ...
 });
 ```
 
-The constructor pins the binding's type (pattern from `tests/internal/parser.test.yo`).
+The `.Err` arm returns from the test body (pattern from `tests/internal/lexer.test.yo`).
 
 ### Testing private members: sibling files and in-file tests
 
@@ -229,8 +228,8 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
   - server side: send a body larger than 8 KiB on a raw `TcpStream`; assert its length and last bytes;
   - client side: hold the connection OPEN after the response (no `Connection: close`) and give
     `fetch_with` a `with_timeout`, so a mis-parse is `HttpError.Timeout`, not a hang;
-  - run the throwing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
-    `unwind` of the test body leaves the server task parked and the process never exits (rc=124).
+  - run the failing `fetch` as its own `io.spawn`ed task and inspect the `JoinHandle` result: an
+    early return of the test body leaves the server task parked and the process never exits (rc=124).
 
 ### Partial application (`_`)
 
@@ -286,8 +285,6 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   per-iteration leak grows linearly, a one-off stays flat. Run the payload-free variant as an over-drop
   canary, and re-run the fixed binary under `MallocScribble=1 MallocPreScribble=1`: recycled values in
   the output mean the fix introduced a use-after-free.
-- An `unwind(...)` handler exits the function that INSTALLED it, so each loop iteration must install its
-  handler in its own fn (one installed in `main` ends the run, rc=0, on the first unwind).
 
 ## Sanitizers on macOS
 
@@ -560,8 +557,8 @@ SAME tree (one built before a merge silently drops the other side's changes).
   `fatal: './remote.git' does not appear to be a git repository`. Re-record afterwards and verify from a
   clean worktree.
 - **A LEXER-level error cannot live in a fixture** (`yo fmt` must lex it). Put it in
-  `tests/internal/lexer.test.yo`, which calls `tokenize` with an `Exception` handler that asserts the
-  message and `unwind`s, then `assert(false, "expected a lexer error")`. Write the source as a Yo string
+  `tests/internal/lexer.test.yo`, which matches `tokenize`'s `Result` and asserts the `.Err`'s message
+  (an `.Ok` is `assert(false, "expected a lexer error")`). Write the source as a Yo string
   with the backslash DOUBLED (`String.from("s :: \"\\uZZZZ\";")`), not a backtick template.
 - **A PARSE-level error may live in a fixture only if the fixture is already fmt-canonical**: `yo fmt`
   refuses to rewrite unparseable source and exits 1 when its output would differ

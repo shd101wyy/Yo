@@ -314,17 +314,10 @@ static void __yo_async_free_cont_pool(void) {
   // The rest of the thread's async state, for the same reason: a program that
   // awaits synchronously (a test body, a plain main(io)) never ends an event
   // loop, so __yo_io_cleanup never ran for it and the backend's per-thread
-  // arrays (the timer heap) leaked, as did the effect-unwind abort registry
-  // (issues/fixed/thread-local-async-registries-leak-at-thread-exit.md). Both
-  // are idempotent: the loop drivers call the cleanup themselves too.
+  // arrays (the timer heap) leaked
+  // (issues/fixed/thread-local-async-registries-leak-at-thread-exit.md). It
+  // is idempotent: the loop drivers call the cleanup themselves too.
   __yo_io_cleanup();
-  for (size_t i = 0; i < __yo_task_aborts.len; i++) {
-    if (__yo_task_aborts.items[i].value) __yo_free(__yo_task_aborts.items[i].value);
-  }
-  __yo_free(__yo_task_aborts.items);
-  __yo_task_aborts.items = NULL;
-  __yo_task_aborts.len = 0;
-  __yo_task_aborts.cap = 0;
 }
 
 // Arm the thread-exit hook. Everything that creates per-thread async runtime
@@ -627,7 +620,7 @@ static void __yo_async_run_until_complete(void* future_ptr) {
   __yo_async_free_cont_pool();
   ASYNC_DEBUG("[ASYNC] Event loop finished, future state=%d\\n", future->state);
   if (future->state == -2) {
-    fflush(stdout); fprintf(stderr, "panic: async main Future was aborted by an effect handler\\n");
+    fflush(stdout); fprintf(stderr, "panic: async main Future was aborted\\n");
     __yo_abort();
   }
 }
@@ -1316,8 +1309,6 @@ static int32_t __yo_join_handle_state_raw(void* fut) {
   // __yo_future_abort) reads as Aborted: the abort is decided, only the
   // release waits.
   if (s == -4) s = -2;
-  // Reading Aborted through the handle observes an effect-unwind abort.
-  if (s == -2) __yo_task_abort_observed(fut);
   // -3: completed, and its result was moved out by an await (§3.13 A1).
   if (s == -3) return -1;
   return (s > 0 || (s == 0 && h->vt == NULL)) ? 1 : s;
@@ -1463,8 +1454,7 @@ static bool __yo_future_abort(void* fut) {
 // A pending operation held in a local is in flight like the one in the await
 // slot: the walk aborts it before the local's reference is released, and
 // waits for it when the backend cannot take it back (VERDICTS-83 §3 part 5).
-// Outside a walk (a task released after an effect unwind) the local's
-// reference is only released.
+// Outside a walk the local's reference is only released.
 static void __yo_abort_walk_io_local(void* fut) {
   if (__yo_abort_walk_on && atomic_load(&((__yo_io_future_t*)fut)->state) == 0) {
     (void)__yo_future_abort(fut);
@@ -1502,9 +1492,8 @@ static bool __yo_sm_abort_walk(void* frame, bool (*walk)(void*), void* task, voi
 }
 
 // The locals of a task released by its last reference while it was Aborted
-// (\`<block>_state_dispose\`), or of an embedded child frame that escaped:
-// whatever the walk has not dropped (an effect unwind does not walk) is
-// dropped here, outside any walk, so a drop that aborts something waits for
+// (\`<block>_state_dispose\`): whatever the walk has not dropped is dropped
+// here, outside any walk, so a drop that aborts something waits for
 // nothing and every local is dropped, also when the release happens inside
 // another task's walk. \`sm\` is the frame the walk drops.
 static void __yo_sm_drop_locals(void* sm, bool (*walk)(void*)) {

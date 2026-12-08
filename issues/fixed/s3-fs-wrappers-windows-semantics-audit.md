@@ -127,4 +127,4 @@ SeCreateSymbolicLinkPrivilege, and the walker's junction-following behavior
 is untested. A NEW, separate bug found while reproducing this one — a
 `canonicalize` throw handled by an unwinding handler inside an `io.async`
 fn corrupts the heap on Windows — is filed as
-`issues/canonicalize-throw-inside-io-async-corrupts-the-heap-on-windows.md`.
+`issues/retired/canonicalize-throw-inside-io-async-corrupts-the-heap-on-windows.md`.

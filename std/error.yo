@@ -34,9 +34,7 @@ export(Error);
 ///
 /// It is a `Box` of the unsized trait object (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 49): the box owns its payload uniquely, as Rust's
-/// `Box<dyn Error>` does, and `dyn(Box.new(e))` builds one. `throw` passes the error BY VALUE, so a handler owns what it catches and
-/// keeps it by moving it (`e -> unwind(Option(AnyError).Some(e))`); a thrower
-/// that wants to keep its error clones it before throwing.
+/// `Box<dyn Error>` does, and `dyn(Box.new(e))` builds one.
 ///
 /// The `Clone` bound is an INTERIM, not a decision: only the chain API uses
 /// it (`Error.source` hands back a clone of the cause, `root_cause`,
@@ -244,25 +242,6 @@ impl(
     )
   )
 );
-/// Non-resumable exception handling effect record.
-/// Use `throw` to raise an `AnyError` and abort the current computation. The
-/// error is passed by value: the handler owns it.
-/// `throw` is `ctl(...)` — handler body may contain `unwind`, and the
-/// handler value is frame-bound (see plans/archive/EXPLICIT_EFFECTS.md §4).
-Exception :: struct(
-  throw : (ctl(generic(ResumeType : Type), error : AnyError) -> ResumeType)
-);
-export(Exception);
-/// Creates a resumable exception effect record parameterized by the resume type.
-/// Unlike `Exception`, the handler can return a value to resume the computation.
-/// `throw` is still `ctl(...)` because the handler MAY choose to unwind;
-/// a regular `fn` is also accepted where this `ctl` is expected.
-ResumableException :: (fn(comptime(ResumeType) : Type) -> comptime(Type))(
-  struct(
-    throw : (ctl(error : AnyError) -> ResumeType)
-  )
-);
-export(ResumableException);
 /// The innermost error in a chain — Rust's `anyhow::Error::root_cause`.
 ///
 /// Follows `source()` until an error reports none, and returns that one. An
@@ -351,9 +330,3 @@ impl(
   )
 );
 export(ErrorChain, error_chain);
-/// A bundle of an `Io` and an `Exception`, for futures whose body may throw.
-IoExn :: struct(
-  io : Io,
-  exn : Exception
-);
-export(IoExn);

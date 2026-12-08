@@ -127,4 +127,4 @@ Tests in `tests/sys/pipe.test.yo`, on the default backend and on the epoll fallb
 
 ## Not covered (filed separately)
 
-- An effect `unwind` out of a task still leaves its locals to the last release: `issues/2026-11-26-an-effect-unwound-tasks-locals-are-dropped-when-its-last-handle-is-released.md`.
+- An effect `unwind` out of a task still leaves its locals to the last release: `issues/retired/2026-11-26-an-effect-unwound-tasks-locals-are-dropped-when-its-last-handle-is-released.md`.

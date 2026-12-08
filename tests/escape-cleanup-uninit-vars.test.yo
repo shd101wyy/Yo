@@ -1,11 +1,11 @@
 { assert } :: import("std/assert");
 { String, Pattern } :: import("std/string");
-{ Error, Exception } :: import("std/error");
+{ Error } :: import("std/error");
 { Display } :: import("std/fmt");
 // Regression for issues/fixed/escape-cleanup-references-uninitialized-vars.md
 //
-// 1. (var : T) = match(opt, .None => exn.throw(...), .Some(v) => v)
-//    The .None arm escapes via exn.throw — its cleanup must NOT
+// 1. (var : T) = match(opt, .None => return(.Err(...)), .Some(v) => v)
+//    The .None arm returns early — its cleanup must NOT
 //    try to drop `var` (declared from the match's result and not
 //    yet initialized at that point).
 //
@@ -31,18 +31,18 @@ ParseResult :: struct(label : String, index : usize);
 get_opt_token :: (fn(present : bool) -> Option(Token))(
   cond(present => .Some(Token(name : `tok`)), true => .None)
 );
-// Pattern 1 — unwind inside (var : T) = match(...) initializer.
-parse_one :: (fn(present : bool, exn : Exception) -> ParseResult)({
+// Pattern 1 — an early return inside a (var : T) = match(...) initializer.
+parse_one :: (fn(present : bool) -> Result(ParseResult, ParseError))({
   (tok : Token) = match(
     get_opt_token(present),
-    .None => exn.throw(dyn(Box.new(ParseError(message : `eof`)))),
+    .None => return(.Err(ParseError(message : `eof`))),
     .Some(t) => t
   );
-  ParseResult(label : tok.name.clone(), index : usize(0))
+  .Ok(ParseResult(label : tok.name.clone(), index : usize(0)))
 });
 // Pattern 2 — break inside a match arm in `while(true, …)`,
 // with an RC-typed binding declared after the break.
-collect_one :: (fn(present : bool, exn : Exception) -> ParseResult)({
+collect_one :: (fn(present : bool) -> ParseResult)({
   (mut(final_label) : String) = `default`;
   while(true, {
     match(
@@ -62,32 +62,15 @@ collect_one :: (fn(present : bool, exn : Exception) -> ParseResult)({
   });
   ParseResult(label : final_label, index : usize(0))
 });
-// Helpers (so unwind value type matches enclosing fn return type).
-run_parse_one :: (fn(present : bool) -> ParseResult)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(ParseResult(label : `caught`, index : usize(7)));
-      }
-    )
-  );
-  parse_one(present, exn)
-});
-run_collect_one :: (fn(present : bool) -> ParseResult)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(ParseResult(label : `err`, index : usize(99)));
-      }
-    )
-  );
-  collect_one(present, exn)
-});
-test("Pattern 1: unwind from (var : T) = match initializer compiles and runs", {
+run_parse_one :: (fn(present : bool) -> ParseResult)(
+  match(parse_one(present), .Ok(r) => r, .Err(_) => ParseResult(label : `caught`, index : usize(7)))
+);
+run_collect_one :: (fn(present : bool) -> ParseResult)(collect_one(present));
+test("Pattern 1: an early return from a (var : T) = match initializer compiles and runs", {
   ok_result := run_parse_one(true);
   assert(ok_result.index == usize(0), "ok index");
   err_result := run_parse_one(false);
-  assert(err_result.index == usize(7), "unwind index");
+  assert(err_result.index == usize(7), "early return index");
 });
 test("Pattern 2: break inside match arm before later RC binding compiles and runs", {
   ok_result := run_collect_one(true);

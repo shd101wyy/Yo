@@ -8,7 +8,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BF_DROP, BF_UNWIND, BK_RETURN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BF_DROP, BK_RETURN } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
 { Variable, Environment, variable_moved_at_cleanup_point, get_variables_from_env } :: import("../../env.yo");
 { is_unit_type, is_some_type } :: import("../../types/guards.yo");
@@ -17,7 +17,7 @@
 { type_is_sized } :: import("../../types/utils.yo");
 { FunctionGenerationContext, FusedSiteExit, resolve_var_name_in_context, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
-{ emit_async_future_escape, emit_async_future_completion, emit_sm_unwind_catch } :: import("./async-completion.yo");
+{ emit_async_future_completion } :: import("./async-completion.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_future_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -33,31 +33,6 @@ _drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
     drop_expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
     Rc(.Atom(_, _)) => Option(AstExpr).None
-  )
-);
-/// Whether `drop_expr` targets the C variable named by `escaped_result` — the
-/// result temp of a call that just unwound. The comparison is on the
-/// CODEGEN name, not the
-/// atom name, because that is the identifier the drop actually emits.
-_drop_targets_escaped_result :: (fn(drop_expr : &AstExpr, escaped_result : &Option(String), context : &FunctionGenerationContext) -> bool)(
-  match(
-    escaped_result,
-    .Some(name) => match(
-      _drop_target_atom(drop_expr),
-      .Some(atom) => match(
-        context.base.get_expr_info(&atom),
-        .Some(aei) => (
-          get_variable_name_for_codegen_at(
-            ast_expr_id(&atom),
-            ast_expr_token(&atom).*.value.*,
-            Option(Environment).Some(aei.env())
-          ) == name.*
-        ),
-        .None => false
-      ),
-      .None => false
-    ),
-    .None => false
   )
 );
 /// The Variable a drop expression targets (resolved via the atom's ExprInfo env).
@@ -255,11 +230,10 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
   });
   // The enclosing assignment's save-old-value temp receives ownership only
   // AFTER the assignment completes; while its RHS is being generated an
-  // escape here must NOT drop it — the local variable still owns the value
+  // early exit here must NOT drop it — the local variable still owns the value
   // and its own scope drop covers it (dropping both double-frees the old
-  // value: the round-4 `rhs = evaluate(rhs)` escape UAF in
-  // evaluate_initialization_assignment; the escape list drops only the local,
-  // never the not-yet-defined temp).
+  // value: the round-4 `rhs = evaluate(rhs)` UAF in
+  // evaluate_initialization_assignment).
   if(match(&context.current_assignment_save_temp, .Some(sv) => (sv.* == var_name), .None => false), {
     return(false);
   });
@@ -269,10 +243,9 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
   if(match(additional_skip, .Some(s) => s.contains(var_name.clone()), .None => false), {
     return(false);
   });
-  // C-emission-order guard, applied on ALL paths — including the escape path,
-  // where the caller passes skip_env_check=true and the env-based resolution
-  // below (which also enforces this via declared_c_var_names at the end) is
-  // skipped. A minted codegen temp whose C declaration has NOT been emitted at
+  // C-emission-order guard, applied on ALL paths — including an exit with no
+  // recorded env, where the env-based resolution below (which also enforces
+  // this via declared_c_var_names at the end) is skipped. A minted codegen temp whose C declaration has NOT been emitted at
   // this point holds no C value, so dropping it emits
   // `__yo_decr_rc((void*)(x))` for an undeclared identifier. Some
   // intermediate temps are over-materialized (codegen folds them inline,
@@ -289,15 +262,11 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
     return(false);
   });
   if(!use_env, {
-    // Escape path (skip_env_check=true): the recorded env is END-of-scope,
-    // so the env-based filter below wrongly rejects a still-live local (a
-    // loop-body `h` across a may-unwind call — the per-call callee_env leak) and
-    // wrongly ACCEPTS a local whose C decl follows the escape (`p := if(… raise()
-    // …)`). The only sound signal is the block-scope stack maintained by the
-    // emitter (`_emitter_track_scope`): keep the drop iff its target C variable is
-    // in SOME still-open C block frame — declared BEFORE this escape AND still in
-    // scope. This drops a live loop-body/callee local (its frame is open → the
-    // callee_env leak this closes) while skipping a control-flow-initialized
+    // No recorded env at this exit: the only sound signal is the block-scope
+    // stack maintained by the emitter (`_emitter_track_scope`): keep the drop
+    // iff its target C variable is in SOME still-open C block frame — declared
+    // BEFORE this exit AND still in scope. This drops a live local while
+    // skipping a control-flow-initialized
     // binding whose C decl lands in an enclosing frame only after its arm frames
     // pop (absent here → op_result_val) and a sibling match-arm binding (its frame
     // popped when the arm closed). Consumption still suppresses the drop.
@@ -309,7 +278,7 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
         if(consumed_esc, {
           return(false);
         });
-        // Positional guard, ALSO on the escape path: a drop whose TARGET
+        // Positional guard, ALSO on this path: a drop whose TARGET
         // variable is initialized AFTER this cleanup point must not fire —
         // the scope-stack name signal below cannot tell two SAME-NAMED
         // variables apart (a later `x := …` vs an in-scope match binding
@@ -341,8 +310,7 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
     return(false);
   });
   // Skip a variable whose C declaration appears LATER than this drop site: a
-  // mid-body escape check (`if(__yo_effect_escaped){...}`) after a call drops
-  // the pending list, but that list (accumulated over the whole function body)
+  // mid-body exit drops the pending list, but that list (accumulated over the whole function body)
   // includes locals declared AFTER this point (forward C references) — dropping
   // them emits `__yo_decr_rc((void*)(x))` for an undeclared `x`. The env check
   // above alone does NOT catch this: the recorded env is the END-of-scope env,
@@ -351,7 +319,7 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
   //
   // Authoritative C-emission-order guard. The source-order token heuristic below
   // cannot see that a `x := match(...)` / `cond(...)` binding emits its C
-  // declaration AFTER the RHS's switch — so a `throw` inside the RHS precedes x's
+  // declaration AFTER the RHS's switch — so a `return` inside the RHS precedes x's
   // declaration in C, and dropping x here references an undeclared identifier.
   // The recorded env is the END-of-scope env, not a point-in-time snapshot (a
   // not-yet-completed binding's `initialized_at_token` is already set there),
@@ -381,7 +349,7 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
 /// release (`already`), and whose C was not emitted on this path yet.
 /// `generate_pending_deferred_drops` emits them; `_drops_released_at_return`
 /// asks for them without emitting.
-_pending_drops_to_emit :: (fn(expr : &AstExpr, already : &HashSet(String), additional_skip : &Option(HashSet(String)), use_env : bool, escaped_result : &Option(String), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
+_pending_drops_to_emit :: (fn(expr : &AstExpr, already : &HashSet(String), additional_skip : &Option(HashSet(String)), use_env : bool, context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
   mut(drops_to_emit) := ArrayList(AstExpr).new();
   match(
     &context.pending_deferred_drops,
@@ -398,12 +366,10 @@ _pending_drops_to_emit :: (fn(expr : &AstExpr, already : &HashSet(String), addit
           // an early-exit path frees the value twice. This is reached with a
           // bare (non-block) arm/body whose value node's drops ride the pending
           // list (cond.yo/match.yo/while-loop.yo/generation.yo feed them so a
-          // short-circuit operand drops in its branch): the value's may-unwind
-          // call flushes its own argument temps right after the call, BEFORE
-          // its `if (__yo_effect_escaped)` block, so the escape path must not
-          // release them again (a bare `c => raise(make_arg())` arm — the
-          // "unwind argument built by a may-unwind call" test).
-          .Some(de) => if(_keep_pending_drop(&de, expr, already, additional_skip, use_env, context) && !_drop_targets_escaped_result(&de, escaped_result, context) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&de)), {
+          // short-circuit operand drops in its branch): a call flushes its own
+          // argument temps right after the call, so an exit after it must not
+          // release them again.
+          .Some(de) => if(_keep_pending_drop(&de, expr, already, additional_skip, use_env, context) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&de)), {
             drops_to_emit.push(de);
           }),
           .None => ()
@@ -456,7 +422,7 @@ _drops_released_at_return :: (fn(expr : &AstExpr, additional_skip : &Option(Hash
   // The selection `generate_pending_deferred_drops` makes at this exit: every
   // flush a `return` does reads the return's own drops as `already` and keeps
   // the environment check.
-  selected := _pending_drops_to_emit(expr, &already, additional_skip, context.base.get_expr_info(expr).is_some(), Option(String).None, context);
+  selected := _pending_drops_to_emit(expr, &already, additional_skip, context.base.get_expr_info(expr).is_some(), context);
   ns := selected.len();
   (mut(si) : usize) = usize(0);
   while(si < ns, {
@@ -472,305 +438,44 @@ _drops_released_at_return :: (fn(expr : &AstExpr, additional_skip : &Option(Hash
   Option(ArrayList(AstExpr)).Some(released)
 });
 /// Generate pending deferred drops from enclosing scopes before an early
-/// return (the effect-SM consumed-arg clause is omitted).
-/// `escaped_result` is the C name of the result temp of a call that just
-/// unwound. On that path the callee discarded its continuation instead of
-/// returning, so the temp was never assigned and still holds whatever the ABI
-/// left in the return registers — dropping it dereferences garbage.
-generate_pending_deferred_drops :: (fn(indent : &String, context : &mut FunctionGenerationContext, expr : &AstExpr, is_completion : bool, skip_already_dropped : bool, skip_env_check : bool, additional_skip : &Option(HashSet(String)), escaped_result : &Option(String)) -> unit)(
+/// return.
+generate_pending_deferred_drops :: (fn(indent : &String, context : &mut FunctionGenerationContext, expr : &AstExpr, is_completion : bool, additional_skip : &Option(HashSet(String))) -> unit)(
   match(
     &context.pending_deferred_drops,
     .Some(pending) => if(pending.len() > usize(0), {
       already := HashSet(String).new();
-      if(!skip_already_dropped, {
-        match(
-          context.base.get_expr_info(expr),
-          .Some(ei) => match(
-            &ei.deferred_drop_expressions(),
-            .Some(drops) => {
-              nd := drops.len();
-              (mut(di) : usize) = usize(0);
-              while(di < nd, {
-                match(
-                  drops.get_cloned(di),
-                  .Some(d) => match(
-                    get_deferred_drop_target_atom_name(&d),
-                    .Some(vn) => {
-                      already.insert(vn);
-                    },
-                    .None => ()
-                  ),
+      match(
+        context.base.get_expr_info(expr),
+        .Some(ei) => match(
+          &ei.deferred_drop_expressions(),
+          .Some(drops) => {
+            nd := drops.len();
+            (mut(di) : usize) = usize(0);
+            while(di < nd, {
+              match(
+                drops.get_cloned(di),
+                .Some(d) => match(
+                  get_deferred_drop_target_atom_name(&d),
+                  .Some(vn) => {
+                    already.insert(vn);
+                  },
                   .None => ()
-                );
-                di = (di + usize(1));
-              });
-            },
-            .None => ()
-          ),
+                ),
+                .None => ()
+              );
+              di = (di + usize(1));
+            });
+          },
           .None => ()
-        );
-      });
+        ),
+        .None => ()
+      );
       has_env := match(context.base.get_expr_info(expr), .Some(_) => true, .None => false);
-      drops_to_emit := _pending_drops_to_emit(expr, &already, additional_skip, (has_env && !skip_env_check), escaped_result, context);
+      drops_to_emit := _pending_drops_to_emit(expr, &already, additional_skip, has_env, context);
       if(drops_to_emit.len() > usize(0), {
         mut(msg) := indent.clone();
         msg.push_str(if(is_completion, "// Drop local variables before early completion", "// Drop local variables before early return"));
         context.base.emitter.emit_string_line(&msg);
-        m := drops_to_emit.len();
-        (mut(j) : usize) = usize(0);
-        while(j < m, {
-          match(
-            drops_to_emit.get_cloned(j),
-            .Some(de) => {
-              code := _call_generate_expr(&de, indent.clone(), context);
-              if(code.len() > usize(0), {
-                mut(line) := indent.clone();
-                line.push_str(code.as_str());
-                line.push_str(";");
-                context.base.emitter.emit_string_line(&line);
-              });
-            },
-            .None => ()
-          );
-          j = (j + usize(1));
-        });
-      });
-    }),
-    .None => ()
-  )
-);
-/// Names this escape sequence has already released (or is about to release)
-/// through the OTHER drop channels at `expr`: the scope channel's live list
-/// (`context.pending_deferred_drops`, flushed by `generate_pending_deferred_drops`
-/// right before the consumed channel runs), the escape expr's own
-/// `deferred_drop_expressions`, and its early-return-only drops. A consumed
-/// local can legitimately appear in BOTH channels — an interpolation
-/// statement's string temps are consumed by their concat chain AND carry
-/// recorded drops that reach the scope list through the shared-id tail
-/// concat — so the consumed channel must exclude them or the same
-/// `__yo_decr_rc` is emitted twice in one `if (__yo_effect_escaped)` block
-/// (a double free; measured in tests/error.test.yo's "Exception throwing and
-/// catching with String"). The escape-check and unwind sites share it.
-collect_names_released_by_escape_sequence :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> HashSet(String))({
-  names := HashSet(String).new();
-  // The scope-channel list the pending emitter draws from at this point — a
-  // begin's `deferred_drop_expressions` (scope-end drops CONCATENATED with the
-  // shared-id tail's own recorded drops, which is how an interpolation
-  // statement's temps reach it). Their consume marks are mid-statement, so the
-  // consumed channel's position gate cannot see them; only the name exclusion
-  // keeps each to one release.
-  match(
-    &context.pending_deferred_drops,
-    .Some(pending_drops) => {
-      (mut(k) : usize) = usize(0);
-      while(k < pending_drops.len(), {
-        match(
-          pending_drops.get_cloned(k),
-          .Some(de) => match(
-            get_deferred_drop_target_atom_name(&de),
-            .Some(vn) => {
-              names.insert(vn);
-            },
-            .None => ()
-          ),
-          .None => ()
-        );
-        k = (k + usize(1));
-      });
-    },
-    .None => ()
-  );
-  match(
-    context.base.get_expr_info(expr),
-    .Some(ei) => {
-      match(
-        &ei.deferred_drop_expressions(),
-        .Some(drops) => {
-          (mut(i) : usize) = usize(0);
-          while(i < drops.len(), {
-            match(
-              drops.get_cloned(i),
-              .Some(de) => match(
-                get_deferred_drop_target_atom_name(&de),
-                .Some(vn) => {
-                  names.insert(vn);
-                },
-                .None => ()
-              ),
-              .None => ()
-            );
-            i = (i + usize(1));
-          });
-        },
-        .None => ()
-      );
-      match(
-        expr_info_early_return_only_deferred_drop_expressions(&ei),
-        .Some(early_drops) => {
-          (mut(j) : usize) = usize(0);
-          while(j < early_drops.len(), {
-            match(
-              early_drops.get_cloned(j),
-              .Some(de) => match(
-                get_deferred_drop_target_atom_name(&de),
-                .Some(vn) => {
-                  names.insert(vn);
-                },
-                .None => ()
-              ),
-              .None => ()
-            );
-            j = (j + usize(1));
-          });
-        },
-        .None => ()
-      );
-    },
-    .None => ()
-  );
-  names
-});
-/// Generate drops for consumed variables on unwind/escape paths.
-///
-/// `exclude` names variables already released earlier in this same escape
-/// sequence (the caller's own deferred drops); re-releasing one here would be a
-/// double free. Yo has no optional parameters, so every call site passes it
-/// explicitly (`.None` when nothing is excluded).
-generate_consumed_var_drops_for_escape :: (fn(indent : &String, context : &mut FunctionGenerationContext, expr : &AstExpr, skip_env_check : bool, exclude : &Option(HashSet(String)), escaped_result : &Option(String)) -> unit)(
-  match(
-    &context.consumed_var_pending_drops,
-    .Some(pending) => if(pending.len() > usize(0), {
-      has_env := match(context.base.get_expr_info(expr), .Some(_) => true, .None => false);
-      use_env := (has_env && !skip_env_check);
-      mut(drops_to_emit) := ArrayList(AstExpr).new();
-      n := pending.len();
-      (mut(i) : usize) = usize(0);
-      while(i < n, {
-        match(
-          pending.get_cloned(i),
-          .Some(de) => {
-            // Excluded (already released by the caller's own drops) — skip
-            // before the env/initialization guards below.
-            excluded := if(
-              _drop_targets_escaped_result(&de, escaped_result, context),
-              true,
-              match(
-                exclude,
-                .Some(ex) => match(
-                  get_deferred_drop_target_atom_name(&de),
-                  .Some(vn) => ex.contains(&vn),
-                  .None => false
-                ),
-                .None => false
-              )
-            );
-            keep := if(
-              excluded,
-              false,
-              if(
-                !use_env,
-                true,
-                match(
-                  get_deferred_drop_target_atom_name(&de),
-                  .Some(var_name) => match(
-                    context.base.get_expr_info(expr),
-                    .Some(ei) => {
-                      variables := _cleanup_drop_variables(expr, &ei.env(), &var_name, &de, context);
-                      if(
-                        variables.len() == usize(0),
-                        false,
-                        match(
-                          _resolve_drop_target_in_scope(&de, &variables, ast_expr_token(expr), context),
-                          .Some(lv) => match(
-                            lv.*.initialized_at_token(),
-                            .Some(_) => {
-                              // C-emission-order guard, the same contract as
-                              // `_keep_pending_drop` above: the recorded env is
-                              // the END-of-scope env, so a binding whose C
-                              // declaration comes AFTER this escape point
-                              // (`ys := <may-unwind call>` — the escape check
-                              // precedes `ys`'s declaration, and `ys` is this
-                              // block's tail-consumed local) still resolves here
-                              // and looks initialized; dropping it would emit a
-                              // reference to an undeclared C identifier. The
-                              // emitter-maintained block-scope stack is the
-                              // emission-order ground truth; a state-machine
-                              // field lives in the SM struct, not a C local.
-                              lv_c_name := sanitize_for_c_identifier(&var_name, false);
-                              // Position gate: the drop belongs only at escape
-                              // points BEFORE the consumption — after it the
-                              // count left through the consumer (return value,
-                              // inout field write, own-arg callee), whose own
-                              // release path covers it, and re-dropping here
-                              // would double-free. "Before" must be PROVABLE:
-                              // a consumption whose token is not in the escape
-                              // point's stream (a temp moved into a local by
-                              // macro-expanded code, e.g. the borrowed `for`'s
-                              // guard and iterator temps) cannot be ordered
-                              // against it, and emitting there released a count
-                              // the local's own drop also releases — a double
-                              // free on every unwind out of a borrowed `for`
-                              // body (issues/fixed/an-escape-drop-of-a-temp-moved-by-macro-expanded-code-double-frees.md).
-                              cond(
-                                _variable_moved_before_cleanup_point(&lv, expr) => false,
-                                !_consumption_is_ordered_against_cleanup_point(&lv, expr) => false,
-                                // Positional guard for a NAMED C local, as in
-                                // `_keep_pending_drop`, on the drop's own target
-                                // (its atom's record). The stack below holds C
-                                // names, and `lv` is a by-name lookup that falls
-                                // back to the last same-named variable, so a
-                                // local declared AFTER this escape point passed
-                                // both whenever a same-named local of an inner,
-                                // still-open block was in scope (an inner
-                                // `(k : usize)` before a later `k := <String>`):
-                                // its drop landed on the inner local, and two
-                                // same-named locals' drops both landed on one
-                                // (issues/fixed/2026-11-03-an-unwind-drop-names-a-shadowing-local-of-another-type.md).
-                                // A minted temp and a state-machine field have
-                                // unique C names, so no other variable can stand
-                                // in for them; and a temp's recorded
-                                // initialization token can lie after its C
-                                // declaration (a `cond` result a later
-                                // constructor argument consumes), so the test
-                                // would skip a live temp's release.
-                                (
-                                  !is_any_temp_variable_name(&var_name) && !_drop_target_is_state_machine_field(&lv, var_name.clone(), context) && match(
-                                    _get_deferred_drop_target_variable(&de, context),
-                                    .Some(tv) => match(tv.*.initialized_at_token(), .Some(tv_init) => _variable_initialized_after_cleanup_point(&tv_init, expr), .None => false),
-                                    .None => false
-                                  )
-                                ) => false,
-                                // An `FnOnce` closure's owned capture lives in
-                                // the closure context, never a C local.
-                                true => (
-                                  is_fnonce_capture_drop(ast_expr_id(&de)) || _drop_target_is_state_machine_field(&lv, var_name.clone(), context) || context.base.declared_scopes.*.with({ &lv_c_name }(ds_s) => scope_stack_contains(ds_s, lv_c_name))
-                                )
-                              )
-                            },
-                            .None => false
-                          ),
-                          .None => false
-                        )
-                      )
-                    },
-                    .None => false
-                  ),
-                  .None => false
-                )
-              )
-            );
-            if(keep, {
-              drops_to_emit.push(de);
-            });
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      if(drops_to_emit.len() > usize(0), {
-        mut(hdr) := indent.clone();
-        hdr.push_str("// Drop consumed variables (unwind propagation)");
-        context.base.emitter.emit_string_line(&hdr);
         m := drops_to_emit.len();
         (mut(j) : usize) = usize(0);
         while(j < m, {
@@ -818,7 +523,6 @@ _emit_fused_site_return :: (fn(value : Option(String), indent : &String, context
 generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("return expression missing metadata"))));
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-  // (ctl-handler resume is Phase 5: FGC has no continuation_variables — omitted.)
   match(
     args.get_cloned(usize(0)),
     .Some(arg) => {
@@ -1081,7 +785,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
       generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context, &released);
       // A return in a fused wrapper's block ends the fused site.
       if(context.fused_site_exit.is_some(), {
-        generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
+        generate_pending_deferred_drops(indent.clone(), context, expr, true, Option(HashSet(String)).None);
         _emit_fused_site_return(sm_result_snapshot.clone(), indent, context);
         return(String.from(""));
       });
@@ -1099,7 +803,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
             .None => t_unit()
           );
           is_unit_result := is_unit_type(&child_ty);
-          generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
+          generate_pending_deferred_drops(indent.clone(), context, expr, true, Option(HashSet(String)).None);
           context.base.emitter.emit_string_line(`${indent.clone()}// Final state - complete the result Future`);
           // `return_temp_var` is derived from the SOURCE-level variable name.
           // Inside a state machine a local of that name does not exist as a C
@@ -1129,7 +833,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         },
         .None => ()
       );
-      generate_pending_deferred_drops(indent.clone(), context, expr, false, false, false, &returned_own, Option(String).None);
+      generate_pending_deferred_drops(indent.clone(), context, expr, false, &returned_own);
       if(is_unit, {
         return(String.from("return"));
       });
@@ -1180,7 +884,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
       match(
         context.fused_site_exit.clone(),
         .Some(fx_u) => {
-          generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
+          generate_pending_deferred_drops(indent.clone(), context, expr, true, Option(HashSet(String)).None);
           zero_u := if(is_unit_type(&fx_u.output), Option(String).None, Option(String).Some(`(${get_type_string(&fx_u.output, &mut context.base)}){0}`));
           _emit_fused_site_return(zero_u, indent, context);
           return(String.from(""));
@@ -1198,7 +902,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
             .None => t_unit()
           );
           is_unit_result_u := is_unit_type(&child_ty_u);
-          generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
+          generate_pending_deferred_drops(indent.clone(), context, expr, true, Option(HashSet(String)).None);
           context.base.emitter.emit_string_line(`${indent.clone()}// Final state - complete the result Future (early unit return)`);
           result_code_u := if(
             is_unit_result_u,
@@ -1210,7 +914,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         },
         .None => ()
       );
-      generate_pending_deferred_drops(indent.clone(), context, expr, false, false, false, Option(HashSet(String)).None, Option(String).None);
+      generate_pending_deferred_drops(indent.clone(), context, expr, false, Option(HashSet(String)).None);
       String.from("return")
     }
   )
@@ -1231,29 +935,13 @@ generate_implicit_return_statement :: (fn(expr : &AstExpr, indent : &String, con
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       },
-      Rc(.FnCall(_, _, _, _, _)) => if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_UNWIND, Option(usize).None), {
-        // Control-flow tail (`return(...)` / `unwind(...)`): its generator already emits
-        // the full control-flow statement (the escape flag + a `return` for unwind, or the
-        // return itself), so emit as-is — do NOT wrap in another `return` (that produced
-        // `return return (void*){0};`). Unwind is the same control-flow shape as
-        // the `return` tail.
-        // Own-param drops: a RETURN tail flushes its own node drops inside
-        // generate_return (mode-unfiltered), which covers the shared-id body's
-        // param drops. An UNWIND tail has generate_unwind emit them with its
-        // drop preamble, AFTER its operand is evaluated: flushing them here,
-        // first, released a parameter the operand then read (`e ->
-        // unwind(Option(AnyError).Some(e))`, issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-        prev_unwind_tail := context.unwind_tail_param_drops_id;
-        if(ast_expr_is_fn_call_of(expr, BF_UNWIND, Option(usize).None), {
-          context.unwind_tail_param_drops_id = Option(usize).Some(ast_expr_id(expr));
-        });
+      Rc(.FnCall(_, _, _, _, _)) => if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None), {
+        // Control-flow tail (`return(...)`): its generator already emits the
+        // full return statement, so emit as-is — do NOT wrap in another
+        // `return` (that produced `return return (void*){0};`). A RETURN tail
+        // flushes its own node drops inside generate_return
+        // (mode-unfiltered), which covers the shared-id body's param drops.
         code := _call_generate_expr(expr, indent.clone(), context);
-        // A lowering that did not reach generate_unwind still owes the drops.
-        if(match(context.unwind_tail_param_drops_id, .Some(owed) => (owed == ast_expr_id(expr)), .None => false), {
-          context.unwind_tail_param_drops_id = Option(usize).None;
-          generate_deferred_drop_expressions(expr, indent.clone(), context, false, true);
-        });
-        context.unwind_tail_param_drops_id = prev_unwind_tail;
         mut(line) := indent.clone();
         line.push_str(code.as_str());
         line.push_str(";");
@@ -1308,26 +996,6 @@ generate_implicit_return_statement :: (fn(expr : &AstExpr, indent : &String, con
     )
   )
 );
-/// Emit the effect-handler parameter drops (if any) before an escape return.
-_emit_effect_handler_param_drops :: (fn(context : &mut FunctionGenerationContext, indent : &String) -> unit)(
-  match(
-    &context.effect_handler_param_drops,
-    .Some(drops) => {
-      (di : usize) = usize(0);
-      while(di < drops.len(), {
-        d := match(drops.get_cloned(di), .Some(s) => s, .None => String.from(""));
-        context.base.emitter.emit_string_line(`${indent.clone()}${d};`);
-        di = (di + usize(1));
-      });
-    },
-    .None => ()
-  )
-);
-/// Emit the dummy `return` statement for an escaping control function: `return;` for a
-/// unit/void result, else `return (RetT){0};` (the caller ignores it once it
-/// observes `__yo_effect_escaped`).
-/// Returns "" (emits directly to avoid `return return` double-return from callers
-/// that also insert a `return` prefix).
 /// The current function's declared result returns a borrow (a projection,
 /// decision 24): its C result is `T*`, not `T`.
 _current_result_is_ref :: (fn(context : &FunctionGenerationContext) -> bool)(
@@ -1345,267 +1013,8 @@ _current_c_result_type :: (fn(rt : &TypeValue, context : &mut FunctionGeneration
     }
   )
 );
-/// Where the code section ends now. The buffer spills to disk only between
-/// functions, so two readings inside one function measure what was emitted
-/// between them.
-_code_position :: (fn(context : &FunctionGenerationContext) -> usize)(
-  (
-    context.base.emitter.code_spilled_bytes + context.base.emitter.code.len()
-  )
+/// Emit the deferred drops a call releases right after it returns.
+generate_call_deferred_drops :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)(
+  generate_deferred_drop_expressions(expr, indent.clone(), context, true)
 );
-/// An escape sequence's drops run destructors, and a destructor is ordinary
-/// code: each may-unwind call in it clears `__yo_effect_escaped` first (the
-/// caller-side protocol `__yo_effect_escaped = 0; <call>; if (...)`). Run on
-/// the escape path, that cleared the escape in flight: the frame returned its
-/// dummy result with the flag down, and its caller took the dummy for a real
-/// value (a `Box` local dropped while an unwind passed through: `Box.drop`
-/// reads its flags word). So the flag is raised again after the drops when
-/// any were emitted (issues/fixed/an-unwind-through-a-frame-whose-destructor-calls-a-function-is-lost.md).
-_reraise_escape_after_drops :: (fn(indent : &String, context : &mut FunctionGenerationContext, before : usize) -> unit)(
-  if(_code_position(context) > before, {
-    context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 1;`);
-  })
-);
-_unwind_dummy_return :: (fn(indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  rt := match(
-    &context.current_function_type,
-    .Some(ft) => fn_result_pointee(&ft.*),
-    .None => t_unit()
-  );
-  if(is_unit_type(&rt) && !_current_result_is_ref(context), context.base.emitter.emit_string_line(`${indent.clone()}return;`), {
-    rts := _current_c_result_type(&rt, context);
-    if(rts == "void", context.base.emitter.emit_string_line(`${indent.clone()}return;`), {
-      context.base.emitter.emit_string_line(`${indent.clone()}return (${rts}){0};`);
-    })
-  });
-  String.from("")
-});
-/// Emit an unwind check after calling a function that may set
-/// `__yo_effect_escaped`.
-/// At a handler-installation point
-/// (`is_handler_installation = true`) it clears the flag and extracts the
-/// unwound value from `__yo_unwind_value` as the call result; at a transitive
-/// point it returns a dummy to propagate the escape up the stack.
-///
-/// NOTE: the async-state-machine branch's segment-local RC arg-temp drop loop
-/// is DEFERRED — it needs `resolve_var_name_in_context` from
-/// `other-fn-call.yo`, which would close a `return -> other_fn_call` import
-/// cycle. The escape CONTROL FLOW is complete (flag-clear at install + Future
-/// abort via `emit_async_future_escape`); only the leak-prevention drop of
-/// segment-local arg temps is omitted (not exercised by the corpus — no
-/// async+effect-unwind fixture).
-emit_effect_unwind_check :: (fn(indent : &String, context : &mut FunctionGenerationContext, is_handler_installation : bool, expr : &AstExpr) -> unit)({
-  context.base.emitter.emit_string_line(`${indent.clone()}if (__yo_effect_escaped) {`);
-  inner := indent.clone();
-  inner.push_str("  ");
-  // This call's own result temp must never be dropped on the escape path: the
-  // handler unwound instead of returning, so the temp was never assigned and
-  // still holds whatever the ABI left in the return registers. On x86_64 that is
-  // routinely a stack address, so the drop dereferences it and jumps into the
-  // stack. See issues/fixed/escape-path-drops-unwound-call-result-temp.md.
-  escaped_result := match(
-    context.base.get_expr_info(expr),
-    .Some(ei) => ei.variable_name(),
-    .None => Option(String).None
-  );
-  is_async := match(&context.in_async_state_machine, .Some(_) => true, .None => false);
-  // One release per variable per escape sequence: the pending channel (just
-  // above) flushes the escape expr's own deferred drops, so the consumed
-  // channel must not touch those names again (see
-  // collect_names_released_by_escape_sequence).
-  released_here := collect_names_released_by_escape_sequence(expr, context);
-  if(is_async, {
-    // The body's C locals (phase 6: a local not live across any suspension
-    // has no state-machine field) are released here, as in a plain function;
-    // the abort dispose releases only fields. A field's drop zeroes its slot,
-    // so the dispose does not release it twice.
-    drops_from := _code_position(context);
-    generate_pending_deferred_drops(inner.clone(), context, expr, false, true, true, Option(HashSet(String)).None, escaped_result.clone());
-    generate_consumed_var_drops_for_escape(inner.clone(), context, expr, false, Option(HashSet(String)).Some(released_here), escaped_result.clone());
-    if(is_handler_installation, {
-      context.base.emitter.emit_string_line(`${inner.clone()}__yo_effect_escaped = 0;`);
-    }, _reraise_escape_after_drops(inner.clone(), context, drops_from));
-    emit_sm_unwind_catch(&mut context.base.emitter, inner.clone(), &context.sm_unwind_catch);
-    emit_async_future_escape(&mut context.base.emitter, inner.clone(), Option(String).None, Option(String).None);
-  }, {
-    // skip_env_check=true: use the block-scope-stack liveness signal in
-    // _keep_pending_drop's !use_env branch (context.declared_scopes), NOT the
-    // END-of-scope env which leaks live locals here. Closes the per-call
-    // callee_env leak on the __yo_effect_escaped path (stage-2 fixpoint).
-    drops_from := _code_position(context);
-    generate_pending_deferred_drops(inner.clone(), context, expr, false, true, true, Option(HashSet(String)).None, escaped_result.clone());
-    generate_consumed_var_drops_for_escape(inner.clone(), context, expr, false, Option(HashSet(String)).Some(released_here), escaped_result.clone());
-    if(!is_handler_installation, _reraise_escape_after_drops(inner.clone(), context, drops_from));
-    ret_ty := match(&context.current_function_type, .Some(ft) => fn_result_pointee(&ft.*), .None => t_unit());
-    if(is_handler_installation, {
-      context.base.emitter.emit_string_line(`${inner.clone()}__yo_effect_escaped = 0;`);
-      if(is_unit_type(&ret_ty) && !_current_result_is_ref(context), context.base.emitter.emit_string_line(`${inner.clone()}return;`), {
-        cty := _current_c_result_type(&ret_ty, context);
-        if(cty == "void", context.base.emitter.emit_string_line(`${inner.clone()}return;`), {
-          context.base.emitter.emit_string_line(`${inner.clone()}${cty.clone()} _unw_result;`);
-          context.base.emitter.emit_string_line(`${inner.clone()}memcpy(&_unw_result, __yo_unwind_value, sizeof(${cty}));`);
-          context.base.emitter.emit_string_line(`${inner.clone()}return _unw_result;`);
-        });
-      });
-    }, {
-      if(is_unit_type(&ret_ty) && !_current_result_is_ref(context), context.base.emitter.emit_string_line(`${inner.clone()}return;`), {
-        cty := _current_c_result_type(&ret_ty, context);
-        if(
-          cty == "void",
-          context.base.emitter.emit_string_line(`${inner.clone()}return;`),
-          context.base.emitter.emit_string_line(`${inner.clone()}return (${cty}){0};`)
-        );
-      });
-    });
-  });
-  context.base.emitter.emit_string_line(`${indent.clone()}}`);
-});
-/// Emit the deferred drops a call releases right after it returns, which come
-/// BEFORE the call's unwind check (`emit_effect_unwind_check`). The drops run
-/// destructors, and a destructor that calls a function clears
-/// `__yo_effect_escaped` first (the caller-side protocol), so an unwind in
-/// flight through the call was lost: the frame went on with the call's dummy
-/// result (`if(f(&make_noisy(), raise), ...)` with a `Drop` impl that calls a
-/// function, issues/fixed/2026-10-22-an-unwind-is-lost-when-a-temporary-dropped-after-the-call-runs-a-destructor-that-calls-a-function.md).
-/// So when the call may unwind and drops were emitted, the flag is saved
-/// before them and merged back after (`flag | saved`): a destructor whose
-/// inner call cleared the flag cannot cancel the call's unwind, and a
-/// destructor that unwinds itself (its `Drop` calls a stored ctl the handler
-/// unwinds) keeps its own raised flag. The save line is inserted where the
-/// drops begin once they turn out non-empty; the code buffer spills only
-/// between functions, so that position is still in it. The saved flag's name
-/// is a per-function fresh local, so emission is identical across compiles in
-/// one process.
-generate_call_deferred_drops :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, may_unwind : bool) -> unit)({
-  drops_at := context.base.emitter.code.len();
-  generate_deferred_drop_expressions(expr, indent.clone(), context, true);
-  if(may_unwind && (context.base.emitter.code.len() > drops_at), {
-    keep := fresh_local_name(String.from("__yo_escaped_keep_"), &context.base.current_function_name);
-    save_line := `${indent.clone()}int ${keep.clone()} = __yo_effect_escaped;\n`;
-    context.base.emitter.code.insert_str(drops_at, save_line.as_str());
-    context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = (__yo_effect_escaped | ${keep});`);
-  });
-});
-/// Record whose unwind is in flight: the handler being generated. The frame
-/// that installed it (`unwind_catches_of_body`) is the one that catches it.
-_emit_unwind_target :: (fn(indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  origin := match(&context.current_unwind_origin, .Some(o) => o.clone(), .None => String.from("0"));
-  context.base.emitter.emit_string_line(`${indent}__yo_unwind_target = ${origin};`);
-});
-/// `unwind(expr)` — discard the continuation and exit the enclosing control
-/// function. Async-state-machine context routes through
-/// `emit_async_future_escape` (Future aborted). Synchronous effect handlers set
-/// the thread-local `__yo_effect_escaped` flag, drop locals, and — for an
-/// effect-record-member / evidence-passing handler — stash the unwound value into
-/// `__yo_unwind_value` (memcpy) before returning a dummy; otherwise `return <v>`.
-/// The own-parameter drops of an `unwind(...)` that is the bare-expression
-/// body (`unwind_tail_param_drops_id`, set by
-/// generate_implicit_return_statement): emitted with the drop preamble, after
-/// the operand. Once: the field is cleared.
-_emit_unwind_tail_param_drops :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)(
-  match(
-    context.unwind_tail_param_drops_id,
-    .Some(tail_id) => if(tail_id == ast_expr_id(expr), {
-      context.unwind_tail_param_drops_id = Option(usize).None;
-      generate_deferred_drop_expressions(expr, indent.clone(), context, false, true);
-    }),
-    .None => ()
-  )
-);
-generate_unwind :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  arg_opt := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.get_cloned(usize(0)), _ => Option(AstExpr).None);
-  is_async := match(&context.in_async_state_machine, .Some(_) => true, .None => false);
-  // One release per variable per escape sequence (see
-  // collect_names_released_by_escape_sequence): the pending channel just
-  // above flushes the unwind expr's own deferred drops.
-  released_by_unwind := collect_names_released_by_escape_sequence(expr, context);
-  if(is_async, {
-    match(
-      arg_opt,
-      .Some(arg) => {
-        argc := _call_generate_expr(&arg, indent.clone(), context);
-        if((argc.len() > usize(0)) && !(argc == "(void)0"), {
-          context.base.emitter.emit_string_line(`${indent.clone()}(void)${argc};`);
-        });
-      },
-      .None => ()
-    );
-    _emit_effect_handler_param_drops(context, indent.clone());
-    _emit_unwind_tail_param_drops(expr, indent, context);
-    generate_pending_deferred_drops(indent.clone(), context, expr, false, true, true, Option(HashSet(String)).None, Option(String).None);
-    generate_consumed_var_drops_for_escape(indent.clone(), context, expr, true, Option(HashSet(String)).Some(released_by_unwind), Option(String).None);
-    // No handler's unwind: the abort carries no value for anyone to catch.
-    context.base.emitter.emit_string_line(`${indent.clone()}__yo_unwind_target = 0;`);
-    emit_async_future_escape(&mut context.base.emitter, indent.clone(), Option(String).None, Option(String).Some(context.base.current_function_name.clone()));
-    return(String.from(""));
-  });
-  // Synchronous effect handler: set the thread-local escape flag. ORDER
-  // MATTERS for `unwind(<expr>)` with an argument: the flag is raised AFTER
-  // the argument is evaluated — a may-unwind call inside the argument (e.g.
-  // `unwind(make_err_expr())`) emits the caller-side protocol
-  // `__yo_effect_escaped = 0; <call>; if (__yo_effect_escaped) ...`, and with
-  // the flag raised first that pre-call clear CANCELLED the in-progress
-  // unwind: the handler returned its dummy ((T*){0} for ref results) with the
-  // flag DOWN and the raise site treated NULL as the real result. See
-  // issues/fixed/yo-ts-codegen-branch-in-effect-handler-corruption.md.
-  match(
-    arg_opt,
-    .None => {
-      _emit_unwind_target(indent.clone(), context);
-      context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 1;`);
-      drops_from := _code_position(context);
-      _emit_effect_handler_param_drops(context, indent.clone());
-      _emit_unwind_tail_param_drops(expr, indent, context);
-      generate_pending_deferred_drops(indent.clone(), context, expr, false, true, true, Option(HashSet(String)).None, Option(String).None);
-      if(!context.is_effect_record_member_function, {
-        generate_consumed_var_drops_for_escape(indent.clone(), context, expr, true, Option(HashSet(String)).Some(released_by_unwind), Option(String).None);
-      });
-      _reraise_escape_after_drops(indent.clone(), context, drops_from);
-      _unwind_dummy_return(indent.clone(), context)
-    },
-    .Some(arg) => {
-      argc_expr := _call_generate_expr(&arg, indent.clone(), context);
-      // The operand is a C EXPRESSION, not a value: evaluate it into a temp
-      // BEFORE the drop preamble below, or a handler local (or the handler's
-      // own by-value parameter, `e -> unwind(e.to_string())`) it reads is
-      // released first and read freed
-      // (issues/fixed/2026-10-23-an-effect-handler-unwind-releases-a-local-before-its-operand-reads-it.md).
-      // `generate_return` evaluates its operand the same way. Still before the
-      // flag is raised (the ordering note above).
-      arg_ty := match(context.base.get_expr_info(&arg), .Some(ei) => Rc.clone(ei.ty()), .None => t_unit());
-      argc := if(is_unit_type(&arg_ty) || (argc_expr.len() == usize(0)) || (argc_expr == "(void)0"), argc_expr, {
-        unw_tmp := fresh_local_name(String.from("__yo_unw_operand_"), &context.base.current_function_name);
-        emit_text1 := `${indent.clone()}${get_type_string(&arg_ty, &mut context.base)} ${unw_tmp.clone()} = ${argc_expr};`;
-        context.base.emitter.emit_string_line(&emit_text1);
-        unw_tmp
-      });
-      _emit_unwind_target(indent.clone(), context);
-      context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 1;`);
-      drops_from := _code_position(context);
-      _emit_effect_handler_param_drops(context, indent.clone());
-      _emit_unwind_tail_param_drops(expr, indent, context);
-      generate_pending_deferred_drops(indent.clone(), context, expr, false, true, true, Option(HashSet(String)).None, Option(String).None);
-      if(!context.is_effect_record_member_function, {
-        generate_consumed_var_drops_for_escape(indent.clone(), context, expr, true, Option(HashSet(String)).Some(released_by_unwind), Option(String).None);
-      });
-      _reraise_escape_after_drops(indent.clone(), context, drops_from);
-      if(context.is_effect_record_member_function, {
-        match(
-          &context.current_function_type,
-          .Some(_) => {
-            if(!is_unit_type(&arg_ty), {
-              ats := get_type_string(&arg_ty, &mut context.base);
-              context.base.emitter.emit_string_line(`${indent.clone()}{ ${ats.clone()} _unw_val = ${argc.clone()}; memcpy(__yo_unwind_value, &_unw_val, sizeof(${ats})); }`);
-            });
-          },
-          .None => ()
-        );
-        _unwind_dummy_return(indent.clone(), context)
-      }, {
-        context.base.emitter.emit_string_line(`${indent.clone()}return ${argc.clone()};`);
-        String.from("")
-      })
-    }
-  )
-});
-export(generate_return, generate_implicit_return_statement, generate_pending_deferred_drops, generate_consumed_var_drops_for_escape, generate_unwind, emit_effect_unwind_check, generate_call_deferred_drops, _get_deferred_drop_target_variable);
+export(generate_return, generate_implicit_return_statement, generate_pending_deferred_drops, generate_call_deferred_drops, _get_deferred_drop_target_variable);

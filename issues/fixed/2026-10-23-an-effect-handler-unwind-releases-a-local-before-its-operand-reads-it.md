@@ -10,7 +10,7 @@ from freed memory.
 while probing collapsed `cond(true => unwind(...))` arms in handlers. No
 `cond` is involved: the plain `unwind` has it. develop `6dee22187` and the
 review branch both have it. `yo check` reports nothing. Not the same bug as
-`issues/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md`
+`issues/retired/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md`
 (a leak).
 
 ## Reproducer

@@ -206,7 +206,7 @@ export(main);
   FixedBufferAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
   ```
 
-  从拥有分配器的函数中返回一个容器，或者 `unwind` 离开该函数时把块留在调用者的列表里，都会以这种方式结束。
+  从拥有分配器的函数中返回一个容器，会以这种方式结束。
 - **比分配器活得更久的 `Allocator` 值会 panic。** 这个值通过票据而不是地址指向分配器。drop 之后，通过它分配会
   panic（`allocation through a FixedBufferAllocator that was dropped: this Allocator value outlived the
   allocator it came from`），即使之后的分配器复用了同一个槽位；路由到它的 `realloc` 或 `free` 同样会 panic。

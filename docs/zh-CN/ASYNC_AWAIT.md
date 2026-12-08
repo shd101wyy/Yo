@@ -356,9 +356,8 @@ one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 two :: (fn(io : Io) -> i32)(io.await(one(io))); // 任务运行在调用方的 `io` 之下
 ```
 
-任务除了 `io` 之外还需要的能力（日志器、时钟、一个由闭包组成的记录）是 `io.async`
-函数体的捕获，或者是函数体所调用的函数的参数。处理器则不同：它绑定在安装它的栈帧上，
-闭包无法捕获它，所以任务在自己的函数体内安装它（见 `ALGEBRAIC_EFFECTS.md`）。
+任务除了 `io` 之外还需要的能力（日志器、时钟、处理器值、一个由闭包组成的记录）是
+`io.async` 函数体的捕获，或者是函数体所调用的函数的参数（见 `CAPABILITIES.md`）。
 
 ```yo
 { yield_now } :: import("std/async/waker");
@@ -865,8 +864,7 @@ while(i < rest.len(), i = (i + usize(1)), {
 `io.spawn_scoped(f)` 把 `f` 作为调用者任务的子任务启动，并返回 `ScopedJoinHandle(T)`。子任务运行在
 启动它的帧中，所以 `f` 可以借用该帧的局部变量，而它的句柄绑定在这个帧上：
 
-- 它直接写在行为 `Io`、且不捕获 unwind 的 `io.async` 体中（其他地方报 E0939；在接收处理器包的体中
-  报 E0940）；
+- 它直接写在行为 `Io` 的 `io.async` 体中（其他地方报 E0939；在行不是 `Io` 的体中报 E0940）；
 - 持有句柄的值（句柄本身、`h.join(io)` 返回的 future、捕获了 `h` 的块）可以用 `:=` 绑定、借出、
   join、await、被 `io.async` 体捕获或传给组合子的 future 槽位，但不能被返回、存储、装箱、赋给已有的
   位置或按值传到其他地方（E0909）；
@@ -1074,7 +1072,6 @@ WASM 上可用的功能：
 - `io.await()` — 等待 Future
 - `io.spawn()` / `JoinHandle.await()` — 创建并等待任务
 - `yield_now()` — 任务间的协作式让出
-- 异步中的处理器（`ctl`、`unwind`）
 - `sleep()`（来自 `std/sys/timer`）— 通过排序定时器队列实现基于定时器的延迟
 - 文件 I/O（`File.open`、`read`、`write`，来自 `std/fs/file` 和 `std/sys/file`）— 通过 NODERAWFS（Node.js）或 Emscripten FS
 

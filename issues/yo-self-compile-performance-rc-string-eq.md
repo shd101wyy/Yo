@@ -377,7 +377,7 @@ idea" section warns a controlFlow-pruned shortcut would leak — green on the
 unmodified compiler), and two pre-existing defects found while gating:
 `issues/while-with-an-operator-condition-as-tail-of-a-unit-fn-is-rejected.md`
 and
-`issues/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md`.
+`issues/retired/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md`.
 
 The remaining live lever is unchanged: **interning identifiers / fids /
 type keys** (plus the `g_stable_to_key` full-`type_key` rekey), which

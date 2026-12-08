@@ -37,15 +37,11 @@ io.async((io : Io) => { cond(done => .Ok(()), true => .Err(e)) }) // a block yie
 ## Calls: always immediate parentheses
 
 - `func(a, b)`; never `func (a, b)` (space) or `func a, b` (paren-less, E0008).
-- Keywords and control flow too: `cond(...)`, `match(...)`, `return(value)`, `return()`, `unwind(value)`,
-  `unwind()`. `return expr` is invalid; inside a `cond`/`match` arm use a block:
+- Keywords and control flow too: `cond(...)`, `match(...)`, `return(value)`, `return()`. `ctl` and `unwind`
+  do not exist (ordinary unbound names, E0401). `return expr` is invalid; inside a `cond`/`match` arm use a block:
   `.None => { return(x); }`. When the whole body is one `match`/`cond`, use the expression body form and
   skip `return`.
 - Write `cond(condition => result, true => default)`.
-- In an effect handler (`Exception(throw : (err) -> { ... })`) that does not resume normally, end with
-  `unwind(...)` / `unwind()`: a call like `exit(int(1))` returns `unit`, which does not satisfy the
-  handler's `ResumeType`. `unwind` needs the handler typed `ctl(...) -> R`, which it is when bound to a
-  `ctl` field such as `Exception.throw`.
 - Inside `quote(...)`: `unquote(expr)` and `unquote_splicing(exprs)` (words only; `#(expr)` / `...#(exprs)`
   are lex errors naming the word). Dynamic field access groups after the dot: `value.(unquote(field_expr))`.
 - **No macro functions**: a `quote(...)` parameter (also spelled `:(x)`), a variadic `...(quote(name))`
@@ -378,8 +374,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   type; an annotated one spells them (`(v : &mut i32) => …`).
 - `fn` and `Fn` parameters always need labels: `Fn(s : &String) -> usize`, never `Fn(&String)`.
 - `&mut` cannot combine with `sink(...)` or with `generic`/`using` parameters (erased at run time).
-- Effect records (`io : Io`, `exn : Exception`, a bundle struct) and `Copy` scalars are passed by value, never
-  `&`.
+- Capability records (`io : Io`, a bundle struct) and `Copy` scalars are passed by value, never `&`.
 - The storing std APIs take their value by value (`push(value : T)`, `insert(key : K, value : V)`, `send`,
   `Mutex.new`).
 - A value moved in SOME arms of a `cond`/`match` is dropped at the end of the others (E0907 only for loop
@@ -524,9 +519,8 @@ main :: (fn() -> unit)({
   its origin (`OnceLock.get_or_init : (fn(self : &Self, f : &mut Impl(FnMut() -> T)) -> &(T, self))`).
 - `Fn(s : &T) -> &U` is a closure trait returning a reference (origin per call, never spelled; `-> &(U, o)`
   there is an error): filled by a named projection or a closure yielding `&place` from its own parameters
-  (a captured place is E0923). A projection is callable through a `fn(...) -> &T` value, an
-  `Impl`/`Dyn(Fn(...) -> &T)` and a `ctl(...) -> &T` operation, whose handler resumes with
-  `return(&place)`.
+  (a captured place is E0923). A projection is callable through a `fn(...) -> &T` value and an
+  `Impl`/`Dyn(Fn(...) -> &T)`.
 - Outside a parameter slot `&T` / `&(T, o)` is a reference TYPE: a field, a type argument
   (`Option(&(i32, x))`), an alias. A type constructor takes `comptime(p) : Origin` and is applied to an
   origin by name (`View(x)` with `x` a local, parameter or module-level binding; an origin parameter; a
@@ -588,8 +582,7 @@ main :: (fn() -> unit)({
   serves is `Copy`.
 - A raw pointer's `p.clone()` copies the pointer: `p.m(...)` is always the pointer's own member, and a
   pointee member is `p.*.m(...)` (a pointee field read as `p.f` is E0623).
-- Exempt from the explicit-copy rule: compile-time-only types, control-bound records (`Exception`, effect
-  records), unions, C opaque types, refinements of a `Copy` type, types still mentioning a type variable
+- Exempt from the explicit-copy rule: compile-time-only types, unions, C opaque types, refinements of a `Copy` type, types still mentioning a type variable
   (judged per instantiation).
 - Iterator consumers/adapters take `sink(self)`.
 
@@ -743,7 +736,7 @@ area :: (fn(s : Shape) -> i32)(
 - `while(cond, body)` is always a run-time loop and its condition always a run-time expression: never
   `while(runtime(cond), …)`.
 - `while(comptime(cond), body)` opts into compile-time unrolling; `cond` must be compile-time known, and an
-  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`/`unwind`) is an error.
+  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error.
 - A comptime-only (`::`) variable in a bare `while` condition is an error (it could never change).
 
 ### `for(coll, x => body)`

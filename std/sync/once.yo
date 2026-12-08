@@ -29,8 +29,8 @@
 //! `Mutex.with_lock`, concurrently tested in `tests/sync/once.test.yo`),
 //! and the names are Rust's (`Once.call_once`, the thread-safe
 //! `OnceLock(T)`), but `LazyLock`'s counterpart is still missing (`plans/archive/STD_API_STABILIZATION_FINDINGS.md` item 10);
-//! that one is additive. Neither type has poisoning: an initializer that
-//! exits early leaves the `Once` un-done and the next caller retries.
+//! that one is additive. Neither type has poisoning: an initializer leaves
+//! only by returning (a panic ends the process).
 pragma(Pragma.AllowUnsafe);
 
 { Mutex } :: import("./mutex");
@@ -83,12 +83,9 @@ impl(
   /// finished for every caller that this returns to. The already-done case
   /// costs one Acquire load and takes no lock.
   ///
-  /// `_done` is set only after `f` RETURNS, so an `f` that exits early
-  /// leaves the `Once` un-done and the next caller runs it again. That is
-  /// the one divergence from Rust, which poisons a `Once` whose closure
-  /// panicked and then propagates the panic to every later `call_once`: Yo
-  /// has no poisoned state, and marking a half-finished initialization
-  /// "done" would be worse than retrying it.
+  /// `_done` is set after `f` returns. Rust poisons a `Once` whose closure
+  /// panicked and propagates the panic to every later `call_once`; in Yo a
+  /// panic ends the process, so there is no poisoned state.
   ///
   /// `f` returns to this frame, so there is no "the mutex stayed locked"
   /// case to worry about; release is structural through `Mutex.with_lock`.

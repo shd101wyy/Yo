@@ -1,6 +1,6 @@
 //! Reachable-function collection.
 //!
-//! Mutual recursion (find_function_calls_in_expr ↔ collect_effect_record_members
+//! Mutual recursion (find_function_calls_in_expr ↔ collect_record_member_functions
 //! ↔ collect_required_functions) cannot be expressed by ordering alone (Yo has
 //! no forward references), so find_function_calls_in_expr is reached through a
 //! module-global function pointer (set by register_find_function_calls_in_expr),
@@ -22,13 +22,12 @@ pragma(Pragma.AllowUnsafe);
 { EvalValue, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type } :: import("../../types/guards.yo");
-{ is_control_fn, mark_as_effect_record_member, get_func_type, fn_has_specializations } :: import("../../function-value.yo");
+{ get_func_type, fn_has_specializations } :: import("../../function-value.yo");
 { get_all_some_types, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
 { CodeGenContext, DynImplEntry, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
 { canonical_module_path, debug_knob } :: import("../../utils.yo");
 { index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
-{ type_implements_future } :: import("../../evaluator/trait-checking.yo");
 // Dispose synthesis (collect_dispose_methods) drives the evaluator: these are
 // the normal codegen->evaluator direction (the evaluator is codegen-free, so no
 // import cycle).
@@ -177,29 +176,18 @@ expr_contains_unknown_value :: (fn(expr : &AstExpr, info : &ExprInfoTable) -> bo
   );
   false
 });
-/// `func_id` is a plain (non-`ctl`) function whose result is a future.
-_is_non_control_async_fn :: (fn(func_id : &String) -> bool)(
-  !is_control_fn(func_id.clone()) && match(
-    get_func_type(func_id.clone()),
-    Rc(.Func({ result : r, meta : m })) => (!m.*.is_control && type_implements_future(&t_slot_pointee(&r))),
-    _ => false
-  )
-);
-/// Recursively collect function values from a struct namespace (and nested
-/// records), marking them effect-record members so they compile standalone.
+/// Recursively collect function values from a compile-time record value (and
+/// nested records) so they compile standalone: a record's fn field is
+/// emitted as the address of its C function.
 ///
-/// MODULE-NAMESPACE records are excluded from the fn-field marking: module
-/// fns must NEVER be effect-record members, and the `!context.functions[funcId]`
-/// guard cannot enforce that here — re-evaluation mints per-reference FuncVal
-/// GENERATIONS with fresh func_ids, so the id-keyed guard misses and every
-/// module fn referenced through a `mod.member(...)` receiver atom was wrongly
-/// marked (its body then stripped at declaration time → generic
-/// `__yo_io_future_t*` prototype vs concrete SM-struct definition: the fs/*
-/// "conflicting types" class). Skip fn fields of `source_namespace_*` records
-/// (import.yo:230 names every module namespace that way) but STILL recurse
-/// into nested StructVal fields — a module-level effect-handler record
-/// (`h :: Exception(throw : ...)`) must keep getting marked.
-collect_effect_record_members :: (fn(mv : &EvalValue, context : &mut CodeGenContext, info : &ExprInfoTable) -> unit)(
+/// MODULE-NAMESPACE records are excluded from the fn-field collection: a
+/// module member is collected as a regular function where it is called (the
+/// `mod.fn(args)` path below), and re-evaluation mints per-reference FuncVal
+/// GENERATIONS with fresh func_ids, so the id-keyed `has_function` guard
+/// cannot dedupe them here. Skip fn fields of `source_namespace_*` records
+/// (import.yo names every module namespace that way) but STILL recurse into
+/// nested StructVal fields.
+collect_record_member_functions :: (fn(mv : &EvalValue, context : &mut CodeGenContext, info : &ExprInfoTable) -> unit)(
   match(
     mv,
     Rc(.StructVal(cerm_ty_name, _, field_values)) => {
@@ -213,15 +201,6 @@ collect_effect_record_members :: (fn(mv : &EvalValue, context : &mut CodeGenCont
             (is_func_val(&fv) && !is_module_namespace) => {
               func_id := match(Rc.clone(fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => String.from(""));
               if(!context.has_function(func_id.clone()), {
-                // A non-`ctl` function returning a future is an ordinary async
-                // function stored in a field (`Holder(f : _fp_twice)`), never a
-                // handler whose result is stashed for an unwind: as a member its
-                // prototype lost the returned state machine while its body still
-                // returned it, which the C compiler rejects
-                // (issues/fixed/2026-10-24-two-async-functions-through-one-function-typed-parameter-are-called-through-an-incompatible-pointer-type.md).
-                if(!_is_non_control_async_fn(&func_id), {
-                  mark_as_effect_record_member(func_id.clone());
-                });
                 context.register_function(func_id.clone(), &fv, function_c_name(&func_id));
                 body := match(fv, Rc(.FuncVal(__fvd2, _)) => Rc.clone(__fvd2.*.body), _ => make_err_expr());
                 _call_find_function_calls_in_expr(&body, context, info);
@@ -597,13 +576,13 @@ collect_module_level_init_functions :: (fn(context : &mut CodeGenContext, info :
 find_function_calls_in_expr :: (fn(expr : &AstExpr, context : &mut CodeGenContext, info : &ExprInfoTable) -> unit)(_find_function_calls_in_node(&ast_rewritten_view(expr), context, info));
 _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, info : &ExprInfoTable) -> unit)({
   ei_opt := expr_info_table_get(info, ast_expr_id(expr));
-  // Effect-handler functions living inside compile-time struct-namespace values.
+  // Functions living inside compile-time record values.
   match(
     &ei_opt,
     .Some(ei) => match(
       ei.value(),
       .Some(v) => if(is_struct_val(&v), {
-        collect_effect_record_members(&v, context, info);
+        collect_record_member_functions(&v, context, info);
       }),
       .None => ()
     ),
@@ -786,15 +765,11 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           });
         });
         // Module-namespace member call `mod.fn(args)`: the dot-access
-        // callee node has no ExprInfo, so a
-        // module-member callee stays unregistered here — and when the walk
-        // then descends into the RECEIVER atom, collect_effect_record_members
-        // sees the module's StructVal and wrongly marks the member an
-        // effect-record member (its body is then stripped at declaration
-        // time → generic `__yo_io_future_t*` prototype vs concrete SM-struct
-        // definition: the fs/* "conflicting types" class). Resolve the member
+        // callee node has no ExprInfo, so a module-member callee stays
+        // unregistered here, and the receiver walk skips a module's fn
+        // fields (collect_record_member_functions). Resolve the member
         // FuncVal from the receiver's module StructVal by label and register
-        // it as a REGULAR function first, before the receiver walk.
+        // it as a regular function, before the receiver walk.
         if(cmname.len() > usize(0), {
           recv_mod_val := match(cdot_args.get_cloned(usize(0)), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => ri.value(), .None => Option(EvalValue).None), .None => Option(EvalValue).None);
           match(
@@ -811,7 +786,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
                       rm_vals.get(rmi),
                       .Some(rmv2) => if(is_func_val(&rmv2) && !_is_generic_unspecialized_func(&rmv2), {
                         rm_fid := _func_val_id(&rmv2);
-                        if(!context.has_function(rm_fid.clone()) && !is_control_fn(rm_fid.clone()), {
+                        if(!context.has_function(rm_fid.clone()), {
                           context.register_function(rm_fid.clone(), &rmv2, function_c_name(&rm_fid));
                           find_function_calls_in_expr(_func_val_body(&rmv2), context, info);
                         });
@@ -858,10 +833,6 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           match(
             cei.value(),
             .Some(fv) => cond(
-              // ctl handler: inlined at the call site; recurse body, don't collect.
-              (is_func_val(&fv) && is_control_fn(_func_val_id(&fv))) => {
-                find_function_calls_in_expr(_func_val_body(&fv), context, info);
-              },
               is_func_val(&fv) => cond(
                 // Skip CTFE (compile-time-only return) functions.
                 is_comptime_only => (),
@@ -904,25 +875,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
     .Some(ei) => match(
       ei.value(),
       .Some(v) => if(is_func_val(&v) && is_function_type(&ei.ty()), {
-        // A control function (ctl handler) used as a fn-pointer value must be a
-        // standalone C function marked an effect-record member so `unwind(v)`
-        // stashes into __yo_unwind_value. The control-fn side-table can miss
-        // the codegen'd func_id (fresh-id churn across def/codegen evals), so we
-        // also read the ground truth: the func's own registered type and the
-        // use-site type carrying `is_control`.
-        v_is_control := (
-          is_control_fn(_func_val_id(&v)) ||
-            match(get_func_type(_func_val_id(&v)), Rc(.Func({ meta : __fm5 })) => __fm5.*.is_control, _ => false) ||
-              match(&ei.ty(), Rc(.Func({ meta : __fm6 })) => __fm6.*.*.is_control, _ => false)
-        );
         cond(
-          v_is_control => {
-            mark_as_effect_record_member(_func_val_id(&v));
-            if(!context.has_function(_func_val_id(&v)), {
-              context.register_function(_func_val_id(&v), &v, function_c_name(_func_val_id(&v)));
-            });
-            find_function_calls_in_expr(_func_val_body(&v), context, info);
-          },
           _is_generic_unspecialized_func(&v) => (),
           context.has_function(_func_val_id(&v)) => (),
           (expr_contains_unknown_value(_func_val_body(&v), info) && _func_has_some_param(_func_val_id(&v))) => (),
@@ -1610,7 +1563,7 @@ export(
   _is_generic_unspecialized_func,
   _func_has_some_param,
   expr_contains_unknown_value,
-  collect_effect_record_members,
+  collect_record_member_functions,
   collect_required_functions,
   collect_module_level_init_functions,
   find_function_calls_in_expr,

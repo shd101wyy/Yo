@@ -5,11 +5,11 @@
 //! * `Path :: ArrayList(String)`; `PathCollection :: ArrayList(ArrayList(String))`.
 //!   This replaces the `PathCollection :: ArrayList(AstExpr)` stub in `evaluator/context.yo`.
 //!
-//! * `ControlFlowFlags :: struct(return_flag, unwind_flag, break_flag, continue_flag : bool)`
+//! * `ControlFlowFlags :: struct(return_flag, break_flag, continue_flag : bool)`
 //!   — flag fields use plain `bool`, where `false` means absent (not `Option(bool)`).
 //!
-//! * `ControlFlowKind` is an enum over the four flow kinds (return / unwind /
-//!   break / continue) for type-safe function parameterisation.
+//! * `ControlFlowKind` is an enum over the three flow kinds (return / break /
+//!   continue) for type-safe function parameterisation.
 //!
 //! * The `ComptimeRef` enum carries the aggregate's `ValueCell` directly (not
 //!   the full EvalValue wrapper), preserving the type invariant. The cell is an
@@ -33,11 +33,10 @@ pragma(Pragma.AllowUnsafe);
 // `expr_info_paths_for_write` detects the SHARED empty PathCollection before a
 // push with the prelude's pointer-identity builtin `__yo_ptr_eq` (the same
 // direct call as env.yo / std/string/string.yo).
-{ TypeValue, TypeValueNode, no_types, slot_pointee_at } :: import("./types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types } :: import("./types/definitions.yo");
 { type_intern_probe_record, type_intern_probe_report } :: import("./types/intern.yo");
-{ get_all_some_types, type_is_control_bound } :: import("./types/utils.yo");
-{ is_some_type, is_function_type } :: import("./types/guards.yo");
-{ is_control_fn, is_effect_record_member, get_func_type } :: import("./function-value.yo");
+{ get_all_some_types } :: import("./types/utils.yo");
+{ is_some_type } :: import("./types/guards.yo");
 { type_to_string } :: import("./types/string.yo");
 { EvalValue, ValueCell } :: import("./value.yo");
 {
@@ -50,7 +49,6 @@ pragma(Pragma.AllowUnsafe);
   BK_COND,
   BK_MATCH,
   BK_RETURN,
-  BF_UNWIND,
   BK_BREAK
 } :: import("./expr.yo");
 { cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
@@ -192,7 +190,7 @@ path_collection_conflicts_with_path_collection :: (
 // ControlFlowKind
 // ---------------------------------------------------------------------------
 /// Discriminator for control-flow flag operations.
-ControlFlowKind :: enum(Return, Unwind, Break, Continue);
+ControlFlowKind :: enum(Return, Break, Continue);
 derive(ControlFlowKind, Clone, Eq(ControlFlowKind), Debug);
 derive(ControlFlowKind, Copy);
 // ---------------------------------------------------------------------------
@@ -200,12 +198,11 @@ derive(ControlFlowKind, Copy);
 // ---------------------------------------------------------------------------
 /// Whether an expression carries control flow.
 /// Multiple flags can be simultaneously true (e.g., a cond where some branches
-/// return and others unwind).
+/// return and others break).
 ///
 /// All fields use `bool` rather than `Option(bool)`; `false` means absent.
 ControlFlowFlags :: struct(
   return_flag : bool,
-  unwind_flag : bool,
   break_flag : bool,
   continue_flag : bool
 );
@@ -216,16 +213,12 @@ derive(ControlFlowFlags, Clone, Copy, Eq(ControlFlowFlags));
 /// in match arms due to a codegen bug (see issues/fixed/struct-literal-in-match-arm-not-assigned.md).
 control_flow_of :: (fn(kind : ControlFlowKind) -> ControlFlowFlags)({
   r := false;
-  e := false;
   b := false;
   c := false;
   match(
     kind,
     .Return => {
       r = true;
-    },
-    .Unwind => {
-      e = true;
     },
     .Break => {
       b = true;
@@ -234,7 +227,7 @@ control_flow_of :: (fn(kind : ControlFlowKind) -> ControlFlowFlags)({
       c = true;
     }
   );
-  ControlFlowFlags(return_flag : r, unwind_flag : e, break_flag : b, continue_flag : c)
+  ControlFlowFlags(return_flag : r, break_flag : b, continue_flag : c)
 });
 /// True if `cf` has the given flag set.
 ///
@@ -253,7 +246,6 @@ has_control_flow :: (fn(cf : Option(ControlFlowFlags), kind : ControlFlowKind) -
   match(
     kind,
     .Return => f.return_flag,
-    .Unwind => f.unwind_flag,
     .Break => f.break_flag,
     .Continue => f.continue_flag
   )
@@ -269,14 +261,13 @@ has_any_control_flow :: (fn(cf : Option(ControlFlowFlags)) -> bool)({
     },
     .Some(x) => x
   );
-  f.return_flag || f.unwind_flag || f.break_flag || f.continue_flag
+  f.return_flag || f.break_flag || f.continue_flag
 });
 /// Union multiple ControlFlowFlags into one (OR of all flags).
 ///
 ///
 merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowFlags)({
   r := false;
-  e := false;
   b := false;
   c := false;
   n := flows.len();
@@ -285,13 +276,10 @@ merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowF
     cf := match(
       flows.get(i),
       .Some(f) => f,
-      .None => ControlFlowFlags(return_flag : false, unwind_flag : false, break_flag : false, continue_flag : false)
+      .None => ControlFlowFlags(return_flag : false, break_flag : false, continue_flag : false)
     );
     if(cf.return_flag, {
       r = true;
-    });
-    if(cf.unwind_flag, {
-      e = true;
     });
     if(cf.break_flag, {
       b = true;
@@ -301,7 +289,7 @@ merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowF
     });
     i = (i + usize(1));
   });
-  ControlFlowFlags(return_flag : r, unwind_flag : e, break_flag : b, continue_flag : c)
+  ControlFlowFlags(return_flag : r, break_flag : b, continue_flag : c)
 });
 /// Format ControlFlowFlags as a `+`-joined string for error messages.
 ///
@@ -310,9 +298,6 @@ control_flow_to_string :: (fn(cf : ControlFlowFlags) -> String)({
   parts := ArrayList(String).new();
   if(cf.return_flag, {
     parts.push(String.from("return"));
-  });
-  if(cf.unwind_flag, {
-    parts.push(String.from("unwind"));
   });
   if(cf.break_flag, {
     parts.push(String.from("break"));
@@ -376,10 +361,9 @@ derive(RuntimeDestructuring, Clone);
 /// WHY: an `ExprInfo` reserves inline space for EVERY optional field whether or
 /// not it is set, and a self-emit keeps millions of them alive (3.35 M measured).
 /// The twelve fields first hoisted here cost 168 of `sizeof(ExprInfo)`'s
-/// original 624 bytes while being set on almost nothing — four of the eleven
-/// left (`closure_function_value`, `consumed_variable_drop_expressions`,
-/// `await_analysis`, `async_stack_size`) are never written at all in a
-/// self-emit — `async_stack_size` is dead outright.
+/// original 624 bytes while being set on almost nothing — three of the ten
+/// left (`closure_function_value`, `await_analysis`, `async_stack_size`) are
+/// never written at all in a self-emit — `async_stack_size` is dead outright.
 ///
 /// A GROUP ONLY PAYS IF IT IS ALMOST NEVER ALLOCATED — the header alone is 56 B.
 /// Measured setter calls per self-emit for the members are: converted_runtime_type
@@ -450,9 +434,6 @@ ExprInfoRare :: (
     is_primitive_match : Option(bool),
     /// Compile-time pattern values for primitive match (used by codegen C switch).
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))),
-    /// Drop expressions for RC variables consumed by the return value
-    /// (needed when `unwind` propagates through the function).
-    consumed_variable_drop_expressions : Option(ArrayList(AstExpr)),
     /// Optional runtime stack size expression for `async` spawns.
     async_stack_size : Option(AstExpr),
     /// C struct name for the async state machine (used by codegen).
@@ -507,7 +488,7 @@ ExprInfoData :: struct(
   is_accessing_property : Option(bool),
   /// Runtime arguments in call order (used by codegen).
   runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
-  /// Control-flow flags (return, unwind, break, continue).
+  /// Control-flow flags (return, break, continue).
   control_flow : Option(ControlFlowFlags),
   /// `__yo_drop` call expressions for variables needing cleanup at scope exit.
   deferred_drop_expressions : Option(ArrayList(AstExpr)),
@@ -659,7 +640,7 @@ impl(
 /// shared between consecutive ExprInfos (`expr_info_env_snapshot`), so a caller
 /// that goes on to push frames or bind temps in it must not mutate the shared
 /// object — but the pre-sharing semantics were that those mutations DID land in
-/// this ExprInfo's own env (readers such as the mutation mask and the unwind
+/// this ExprInfo's own env (readers such as the mutation mask and the exit
 /// temp path look names up through `info.env` afterwards). So: take a private
 /// shallow copy, point THIS ExprInfo at it, and hand it out. Other sharers
 /// keep the old snapshot. Emission stays byte-identical to the pre-sharing
@@ -1018,7 +999,6 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     case_executed : Option(bool).None,
     is_primitive_match : Option(bool).None,
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))).None,
-    consumed_variable_drop_expressions : Option(ArrayList(AstExpr)).None,
     async_stack_size : Option(AstExpr).None,
     async_state_machine_struct_name : Option(String).None,
     await_analysis : Option(AwaitAnalysisResult).None,
@@ -1163,25 +1143,6 @@ expr_info_set_primitive_pattern_values :: (
 )({
   mut(r) := _expr_info_rare_take(info);
   r.primitive_pattern_values = v.clone();
-  _expr_info_rare_put(info, r);
-});
-_vh_expr_info_consumed_variable_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.consumed_variable_drop_expressions.clone(),
-    .None => Option(ArrayList(AstExpr)).None
-  )
-);
-expr_info_consumed_variable_drop_expressions :: (
-  fn(info : &ExprInfo) -> Option(ArrayList(AstExpr))
-)(
-  info.*.*.with(_vh_expr_info_consumed_variable_drop_expressions)
-);
-expr_info_set_consumed_variable_drop_expressions :: (
-  fn(info : &ExprInfo, v : &Option(ArrayList(AstExpr))) -> unit
-)({
-  mut(r) := _expr_info_rare_take(info);
-  r.consumed_variable_drop_expressions = v.clone();
   _expr_info_rare_put(info, r);
 });
 _vh_expr_info_async_stack_size :: (fn(d : &ExprInfoData) -> Option(AstExpr))(match(&d.rare, .Some(r) => r.*.*.async_stack_size.clone(), .None => Option(AstExpr).None));
@@ -1510,46 +1471,6 @@ _scope_same_ids :: (fn(a : &ArrayList(Variable), b : &ArrayList(Variable)) -> bo
 });
 /// Release the ExprInfos logged since `mark` (an outermost body just ended;
 /// `entry` is the env it was evaluated in).
-/// A call through `t` asks codegen's handler-installation test, which scans
-/// the callee's whole env for the innermost frame binding the handler: a
-/// control fn, or a fn- or control-typed parameter.
-_scope_type_installs :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t,
-    Rc(.Func({ param_types : pts, meta : m })) => {
-      if(m.*.*.is_control, {
-        return(true);
-      });
-      (i : usize) = usize(0);
-      while(i < pts.len(), {
-        pt := slot_pointee_at(&pts.*, i).unwrap();
-        if(is_function_type(&pt) || type_is_control_bound(&pt), {
-          return(true);
-        });
-        i = (i + usize(1));
-      });
-      false
-    },
-    _ => false
-  )
-);
-_scope_value_installs :: (fn(v : &Option(EvalValue)) -> bool)(
-  match(
-    v,
-    .Some(fv) => match(
-      fv,
-      Rc(.FuncVal(d, _)) => (is_control_fn(&d.*.*.func_id) || is_effect_record_member(&d.*.*.func_id) || _scope_type_installs(get_func_type(&d.*.*.func_id))),
-      _ => false
-    ),
-    .None => false
-  )
-);
-/// `id`'s env is read whole by the handler-installation test, so it is kept:
-/// a callee whose type or value installs a handler, or a method call whose
-/// resolved method does.
-_scope_keeps_env :: (fn(id : ExprId, info : &ExprInfo) -> bool)(
-  _scope_type_installs(&info.ty()) || _scope_value_installs(&info.value()) || _scope_value_installs(lookup_method_callee_value(id))
-);
 scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
   husk := make_environment(frames : Rc.new(copy_env_frames(entry)), module_path : Rc.clone(entry.module_path()), function_declaration_frame_level : Option(usize).Some(SCOPE_HUSK_MARK), frozen : true);
   (i : usize) = mark;
@@ -1580,7 +1501,7 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
       // This info object was released by an earlier body (logged again
       // there): its records stand.
       g_scope_rereleased = (g_scope_rereleased + usize(1));
-    }, if(!(info.env().module_path().* == entry.module_path().*) || _scope_keeps_env(id, &info) || !shares_husk, {
+    }, if(!(info.env().module_path().* == entry.module_path().*) || !shares_husk, {
       if(!shares_husk, {
         g_scope_prefix_bad = (g_scope_prefix_bad + usize(1));
       });
@@ -1613,7 +1534,6 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
       sv_name := match(info.source_variable(), .Some(sv) => sv.*.name.clone(), .None => String.new());
       match(&info.variable_name(), .Some(vn) => names.push(vn.clone()), .None => ());
       _scope_target_names(&info.deferred_drop_expressions(), &mut names);
-      _scope_target_names(expr_info_consumed_variable_drop_expressions(&info), &mut names);
       match(g_scope_queried.with_mut(m => m.remove(&id)), .Some(qn) => names.push(qn), .None => ());
       // A closure literal: codegen resolves each capture label through it
       // (the capture struct's initializer, `_enclosing_closure_capture_read`).
@@ -3348,9 +3268,7 @@ export(
   expr_info_set_comptime_unrolled_bodies,
   expr_info_early_return_only_deferred_drop_expressions,
   expr_info_set_early_return_only_deferred_drop_expressions,
-  expr_info_adopt_env,
-  expr_info_consumed_variable_drop_expressions,
-  expr_info_set_consumed_variable_drop_expressions
+  expr_info_adopt_env
 );
 export(expr_info_async_stack_size, expr_info_set_async_stack_size);
 export(
@@ -3701,7 +3619,7 @@ export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_en
 /// struct or tuple literal's earlier field, a by-value receiver): the
 /// variable's `consumed_at_token` is the moving argument's own position, but
 /// the call moves it only once every argument is evaluated, so an exit inside
-/// the span (an effect escape, an `unwind`) still owns it. The evaluator's M3
+/// the span (an early `return`, a failed `try`) still owns it. The evaluator's M3
 /// driver records the span (`exprs/begin.yo`); codegen's exit gate consults
 /// it (`codegen/exprs/return.yo`)
 /// (issues/fixed/2026-11-11-a-temporary-argument-leaks-when-a-later-argument-returns-continues-or-unwinds.md).

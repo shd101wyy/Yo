@@ -1,7 +1,7 @@
-// Regression: `comptime_expect_error`'s EXPECTED error propagates (unwinds)
-// out of the argument eval, skipping every env/ctx restore on the way — the
-// expected-error handler's parameter frame stayed PUSHED on the module env,
-// so a LATER `->` effect handler in the same module resolved its own params
+// Regression: `comptime_expect_error`'s EXPECTED error propagates out of the
+// argument eval, skipping every env/ctx restore on the way — the
+// expected-error literal's parameter frame stayed PUSHED on the module env,
+// so a LATER `->` literal in the same module resolved its own params
 // into the stale frame and was rejected with "A regular function (using ->)
 // cannot capture outer runtime variables" (whole-body FTT → clang "expected
 // expression"). comptime_expect_error must snapshot/restore env frame depth
@@ -10,16 +10,16 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { assert : assert } :: import("std/assert");
-// The param name `msg` deliberately matches the later real handler's param.
-comptime_expect_error((escaped_handler : (ctl(msg : &String) -> i32)) = (msg -> begin(unwind(i32(0)), ())));
+// The param name `msg` deliberately matches the later real literal's param.
+comptime_expect_error((failing_literal : (fn(msg : &String) -> i32)) = (msg -> begin(_no_such_name_here, ())));
 main :: (fn() -> unit)({
-  Raise :: (ctl(msg : &String) -> i32);
+  Raise :: (fn(msg : &String) -> i32);
   safe_divide :: (fn(x : i32, y : i32, raise : Raise) -> i32)(
     cond((y == 0) => raise(`div-by-zero`), true => (x / y))
   );
   raise_const :: (fn() -> i64)(
     begin(
-      (raise : Raise) = (msg -> begin(println(msg), unwind(i64(42)), ())),
+      (raise : Raise) = (msg -> begin(println(msg), return(i32(42)), ())),
       i64(safe_divide(1, 0, raise))
     )
   );

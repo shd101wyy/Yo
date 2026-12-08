@@ -182,22 +182,18 @@ test("the freeze is released on break and on early return", {
   assert(early(&mut h) == i32(3), "early return through a live binding");
   assert(h.n == i32(3), "the root is readable after the return path");
 });
-test("the freeze is released when an effect unwinds through the binding's scope", {
-  Raise :: (ctl() -> unit);
+test("the freeze is released when a failed `try` returns through the binding's scope", {
   mut(h) := Rec(s : String.from("u"), n : i32(0));
-  run_and_unwind :: (fn(target : &mut Rec) -> unit)({
-    (raise : Raise) = (
-      () -> {
-        unwind(());
-      }
-    );
+  fail_now :: (fn() -> Result(unit, i32))(.Err(i32(1)));
+  run_and_fail :: (fn(target : &mut Rec) -> Result(unit, i32))({
     n := &mut target.n;
     n.* = i32(9);
-    raise();
+    try(fail_now());
     n.* = i32(-9); // unreachable
+    .Ok(())
   });
-  run_and_unwind(&mut h);
-  assert(h.n == i32(9), "the write before the unwind landed");
+  assert(run_and_fail(&mut h).is_err(), "the `try` returned the error");
+  assert(h.n == i32(9), "the write before the early return landed");
 });
 
 // --- Interaction with moves (B2 consume gate, B2′ optimizer) --------------

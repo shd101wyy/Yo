@@ -14,7 +14,7 @@
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
 { get_deferred_drop_target_atom_name, sanitize_for_c_identifier, note_line_position, fresh_local_name } :: import("../utils/index.yo");
 { is_temp_variable_name, stable_label_id } :: import("../../utils.yo");
-{ expr_info_consumed_variable_drop_expressions, expr_info_comptime_unrolled_bodies } :: import("../../expr-info.yo");
+{ expr_info_comptime_unrolled_bodies } :: import("../../expr-info.yo");
 { replace } :: import("std/mem");
 /// Emit `<indent><text>` + newline.
 _emit_line :: (fn(em : &mut Emitter, indent : &String, text : &String) -> unit)({
@@ -124,11 +124,8 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     ast_expr_is_fn_call_of(body_expr, BK_BEGIN, .None) => {
       ei_opt := context.base.get_expr_info(body_expr);
       current_drops := match(&ei_opt, .Some(ei) => ei.deferred_drop_expressions(), .None => .None);
-      current_consumed := match(&ei_opt, .Some(ei) => expr_info_consumed_variable_drop_expressions(&ei.*), .None => Option(ArrayList(AstExpr)).None);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-      prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
       context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&current_drops, &prev_pending));
-      context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&current_consumed, &prev_consumed));
       // Scope-marker: C block for begin-local variables (as in begin.yo:137).
       // Required so deferred drops of locals declared here scope-clean.
       mut(hdr) := indent.clone();
@@ -252,7 +249,6 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       ftr.push_str("} // end begin block (loop body)");
       context.base.emitter.emit_string_line(&ftr);
       context.pending_deferred_drops = prev_pending;
-      context.consumed_var_pending_drops = prev_consumed;
     },
     true => {
       // A bare body's scope-end drops ride its node's list; feed them into
@@ -261,15 +257,11 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       // (issues/fixed/short-circuit-rhs-temp-in-bare-arm-body-drops-out-of-scope.md).
       bei_opt := context.base.get_expr_info(body_expr);
       body_drops := match(&bei_opt, .Some(ei) => ei.deferred_drop_expressions(), .None => .None);
-      body_consumed := match(bei_opt, .Some(ei) => expr_info_consumed_variable_drop_expressions(&ei), .None => Option(ArrayList(AstExpr)).None);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-      prev_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
       context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&body_drops, &prev_pending));
-      context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&body_consumed, &prev_consumed));
       note_line_position(&mut context.base.emitter, body_expr);
       code := _call_generate_expr(body_expr, indent.clone(), context);
       context.pending_deferred_drops = prev_pending;
-      context.consumed_var_pending_drops = prev_consumed;
       if(code.len() > usize(0), {
         mut(line) := indent.clone();
         line.push_str(code.as_str());

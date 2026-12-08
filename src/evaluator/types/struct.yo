@@ -41,7 +41,7 @@ import("std/fmt");
 { _type_reaches_root_by_value } :: import("./enum.yo");
 { ArrayList } :: import("std/collections/array-list");
 { auto_derive_traits_for_struct_type, enforce_atomic_object_send } :: import("./utils.yo");
-{ fields_have_incompatible_contexts, type_is_control_bound, control_bound_field_message, type_pointee_second_class, type_contains_some_type, type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
+{ fields_have_incompatible_contexts, type_pointee_second_class, type_contains_some_type, type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
 { register_type_decl_module } :: import("../../types/guards.yo");
 { reject_second_class_escape, is_bare_trait_type, trait_as_value_type_error } :: import("../utils.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -221,14 +221,6 @@ evaluate_struct_type :: (
     // A field typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).
     if(!field.is_comptime, {
       try(reject_fn_pointer_future_result(&field.ty, &`the field \`${field.label}\``, ast_expr_token(&arg)));
-    });
-    // A reference (or atomic) object outlives any one frame, so it cannot
-    // hold a `ctl` handler: the handler unwinds into the frame that installed
-    // it, which is gone by the time a later caller invokes it through the
-    // object (issues/fixed/ctl-handler-stored-in-a-ref-struct-field-escapes-its-frame.md).
-    // A value struct holding one is itself control-bound and cannot escape.
-    if((force_reference_semantics || is_atomic_rc) && !field.is_comptime && type_is_control_bound(&field.ty), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), control_bound_field_message(&field.label, &field.ty))))));
     });
     // Decision 38 A, type positions: a second-class type (a closure holding
     // a capture-list borrow) may not be stored behind a pointer or in a
@@ -557,12 +549,8 @@ evaluate_cell_type :: (
     }
   );
   // The payload rules of a `ref` object's field (evaluate_struct_type): the
-  // cell outlives any one frame, so it holds neither a `ctl` handler nor a
-  // second-class value, and a comptime-only payload has no C layout.
-  payload_label := String.from("*");
-  if(type_is_control_bound(&v), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&payload_expr), control_bound_field_message(&payload_label, &v))))));
-  });
+  // cell outlives any one frame, so it holds no second-class value, and a
+  // comptime-only payload has no C layout.
   try(reject_second_class_escape(&v, String.from("the payload type of a cell (a second-class type may not be a field type, an element type or a type argument)"), ast_expr_token(&payload_expr), ctx));
   // The cell is a run-time object, so its payload must have a run-time
   // representation. A generic payload is decided at its instantiation.
@@ -587,6 +575,7 @@ evaluate_cell_type :: (
   cell_name.push_str("(");
   cell_name.push_str(type_to_string(&v).as_str());
   cell_name.push_str(")");
+  payload_label := String.from("*");
   labels := ArrayList(String).new();
   labels.push(payload_label.clone());
   field_types_s := shared_list(payload_types);

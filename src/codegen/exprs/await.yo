@@ -14,10 +14,9 @@
 //! `Variable.value` is a single `Option(EvalValue)`.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_id, ast_call_args_unmarked, io_call_args } :: import("../../expr.yo");
 { EvalValue, is_func_val, is_struct_val, empty_value_cell } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels } :: import("../../types/definitions.yo");
 {
   is_enum_type,
   is_function_type,
@@ -51,7 +50,6 @@
   get_variable_type_string,
   get_enum_variant_c_name,
   can_optimize_as_nullable_pointer,
-  get_deferred_drop_target_atom_name,
   fresh_local_name,
   sanitize_for_c_identifier,
   c_variant_member_name,
@@ -63,11 +61,8 @@
 } :: import("../utils/index.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { _call_emit_inline_await } :: import("../async/fsm.yo");
-{ generate_pending_deferred_drops } :: import("./return.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { fn_value_c_name } :: import("../functions/declarations.yo");
-{ unwind_catch_condition } :: import("./async-completion.yo");
-{ replace } :: import("std/mem");
 /// One effect on a Future trait (the first — `FutureTraitT` carries effect
 /// arrays).
 _FutureEffect :: struct(label : String, ty : TypeValue);
@@ -101,7 +96,7 @@ resolve_effect_field_from_scope :: (fn(field_label : &String, context : &Functio
   );
   Option(String).None
 });
-/// Resolve an effect record field (e.g. "throw" from Exception) from `given`
+/// Resolve a bundle record's function field from `given`
 /// bindings in the call environment. StructVal carries field names + values
 /// directly.
 resolve_evidence_field_from_given_bindings :: (fn(field_label : &String, context : &mut FunctionGenerationContext, expr : &AstExpr) -> Option(String))({
@@ -157,7 +152,7 @@ resolve_evidence_field_from_given_bindings :: (fn(field_label : &String, context
   });
   Option(String).None
 });
-/// Inject struct-record effect fields (e.g. Exception.throw) into a Future's
+/// Inject a bundle record's function fields into a Future's
 /// capture struct. Resolves each fn field from SM captures or `given` bindings.
 emit_effect_record_injection :: (fn(source_namespace_type : &TypeValue, future_type : &TypeValue, future_var : &String, indent : &String, context : &mut FunctionGenerationContext, expr : &AstExpr) -> unit)({
   field_labels := match(source_namespace_type, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
@@ -483,103 +478,6 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     context.base.emitter.emit_string_line(`${indent.clone()}}`);
   });
   context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&io_expr, &io_code, "run_until", &sync_future_var, context)}`);
-  context.base.emitter.emit_string_line(`${indent.clone()}{`);
-  context.base.emitter.emit_string_line(`${indent.clone()}  int __await_state = ${sync_future_var.clone()}->state;`);
-  context.base.emitter.emit_string_line(`${indent.clone()}  if (__await_state == -2) {`);
-  // Awaiting an unwind-aborted task observes the abort, so it is not
-  // "unhandled", and takes over the unwind that caused it (below: caught here
-  // or propagated).
-  context.base.emitter.emit_string_line(`${indent.clone()}    __yo_task_abort_take_unwind((void*)${sync_future_var.clone()});`);
-  // The await consumed the future (decision 13): release it on this exit too.
-  context.base.emitter.emit_string_line(`${indent.clone()}    ${release_code.clone()}`);
-  // One abort semantics (plans/archive/ASYNC_IO_API_AUDIT.md A2, decision Q1): an
-  // aborted future propagates its abort to this awaiter, whether it was
-  // aborted before the await started or while it waited, and whether or not
-  // its type names a bundle — the state-machine await already behaves so. It
-  // used to be a panic ("attempted to await an aborted Future") for an
-  // already-aborted future, and for every abort of a bundle-less one.
-  {
-    // Drop in-scope locals (excluding the not-yet-declared await result var).
-    saved_drops := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-    match(
-      &saved_drops,
-      .Some(drops) => {
-        result_var_to_skip := expr_ei.variable_name();
-        mut(filtered) := ArrayList(AstExpr).new();
-        (mut(di) : usize) = usize(0);
-        while(di < drops.len(), {
-          match(
-            drops.get_cloned(di),
-            .Some(dexpr) => {
-              target := get_deferred_drop_target_atom_name(&dexpr);
-              skip := match(&result_var_to_skip, .Some(rv) => match(&target, .Some(t) => (t.* == rv.*), .None => false), .None => false);
-              if(!skip, {
-                filtered.push(dexpr);
-              });
-            },
-            .None => ()
-          );
-          di = (di + usize(1));
-        });
-        context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(filtered);
-      },
-      .None => ()
-    );
-    generate_pending_deferred_drops(`${indent.clone()}    `, context, expr, false, false, false, Option(HashSet(String)).None, Option(String).None);
-    context.pending_deferred_drops = saved_drops;
-    return_type := match(&context.current_function_type, .Some(ft) => match(ft, Rc(.Func({ result : r })) => Option(TypeValue).Some(t_slot_pointee(&r.*)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
-
-    // Caught here only when the handler that unwound was installed in THIS
-    // function, so the value has this function's return type. Deciding by the
-    // effect bundle (a bundle built here counted as an installation) let a
-    // frame that merely passed a handler along read another frame's value as
-    // its own result: type confusion, a SIGSEGV or a silent rc 0
-    // (issues/fixed/unwind-from-a-handler-installed-inside-io-async-exits-main-with-rc-0.md).
-    match(
-      match(&context.unwind_catches, .Some(ucs) => unwind_catch_condition(&ucs.*), .None => Option(String).None),
-      .Some(catch_cond) => {
-        context.base.emitter.emit_string_line(`${indent.clone()}    if ${catch_cond} {`);
-        context.base.emitter.emit_string_line(`${indent.clone()}      __yo_unwind_target = 0;`);
-        context.base.emitter.emit_string_line(`${indent.clone()}      __yo_effect_escaped = 0;`);
-        match(
-          &return_type,
-          .Some(rt) => if(!is_unit_type(&rt.*), {
-            caller_c_type := get_type_string(&rt.*, &mut context.base);
-            if(caller_c_type != "void", {
-              context.base.emitter.emit_string_line(`${indent.clone()}      ${caller_c_type.clone()} _unw_result;`);
-              context.base.emitter.emit_string_line(`${indent.clone()}      memcpy(&_unw_result, __yo_unwind_value, sizeof(${caller_c_type}));`);
-              context.base.emitter.emit_string_line(`${indent.clone()}      return _unw_result;`);
-            }, {
-              context.base.emitter.emit_string_line(`${indent.clone()}      return;`);
-            });
-          }, {
-            context.base.emitter.emit_string_line(`${indent.clone()}      return;`);
-          }),
-          .None => context.base.emitter.emit_string_line(`${indent.clone()}      return;`)
-        );
-        context.base.emitter.emit_string_line(`${indent.clone()}    }`);
-      },
-      .None => ()
-    );
-    // Anyone else's unwind (or a cancellation) propagates to this caller.
-    context.base.emitter.emit_string_line(`${indent.clone()}    __yo_effect_escaped = 1;`);
-    match(
-      return_type,
-      .Some(rt) => if(!is_unit_type(&rt), {
-        return_type_str := get_type_string(&rt, &mut context.base);
-        if(return_type_str != "void", {
-          context.base.emitter.emit_string_line(`${indent.clone()}    return (${return_type_str}){0};`);
-        }, {
-          context.base.emitter.emit_string_line(`${indent.clone()}    return;`);
-        });
-      }, {
-        context.base.emitter.emit_string_line(`${indent.clone()}    return;`);
-      }),
-      .None => context.base.emitter.emit_string_line(`${indent.clone()}    return;`)
-    );
-  };
-  context.base.emitter.emit_string_line(`${indent.clone()}  }`);
-  context.base.emitter.emit_string_line(`${indent.clone()}}`);
   // The await consumed the future (plans/reference/VALUES_AND_OWNERSHIP.md decision 13,
   // §3.13 A1): it MOVES the result out, then releases the future. State -3
   // marks the result as taken, so the future's dispose (which drops a
@@ -588,7 +486,6 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   if(!is_result_unit, {
     result_var := match(&expr_ei.variable_name(), .Some(n) => sanitize_for_c_identifier(&n.*, false), .None => `__sync_await_result_${ast_expr_id(expr).to_string()}`);
     var_decl := get_variable_type_string(&result_type, result_var.clone(), &mut context.base);
-    // Every abort returned above, so the future is Completed here.
     context.base.emitter.emit_string_line(`${indent.clone()}${var_decl} = ${sync_future_var.clone()}->result;`);
     if(type_contains_rc_cell_or_move_only(&result_type), {
       context.base.emitter.emit_string_line(`${indent.clone()}${sync_future_var.clone()}->state = -3;`);
@@ -629,8 +526,6 @@ generate_state :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   // runtime-core.yo `__yo_future_abort`) reads as Aborted.
   context.base.emitter.emit_string_line(`${indent.clone()}int ${raw_var.clone()} = ${fut_var.clone()}->state;`);
   context.base.emitter.emit_string_line(`${indent.clone()}if (${raw_var.clone()} == -4) ${raw_var.clone()} = -2;`);
-  // Reading Aborted observes an effect-unwind abort (emit_task_abort_registry).
-  context.base.emitter.emit_string_line(`${indent.clone()}if (${raw_var.clone()} == -2) __yo_task_abort_observed((void*)${fut_var.clone()});`);
   context.base.emitter.emit_string_line(`${indent.clone()}int32_t ${result_var.clone()} = ((${raw_var.clone()} > 0) || ((${raw_var.clone()} == 0) && (((__yo_future_header_t*)(void*)${fut_var.clone()})->vt == NULL))) ? 1 : ${raw_var.clone()};`);
   result_var
 });
@@ -754,9 +649,7 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
     }));
   });
   context.base.emitter.emit_string_line(`${indent.clone()}  } else {`);
-  context.base.emitter.emit_string_line(`${indent.clone()}    __yo_effect_escaped = 0;`);
   // `.None` is the typed observation of the abort: the program handles it.
-  context.base.emitter.emit_string_line(`${indent.clone()}    __yo_task_abort_observed(${fut_var.clone()});`);
   context.base.emitter.emit_string_line(`${indent.clone()}    ${result_var.clone()} = ${none_code};`);
   context.base.emitter.emit_string_line(`${indent.clone()}  }`);
   // A `ref` handle keeps the future referenced (its Drop releases it), so

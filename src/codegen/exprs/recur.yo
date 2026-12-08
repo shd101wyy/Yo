@@ -1,36 +1,21 @@
 //! `recur(...)` self-call emitter.
-//!
-//! KNOWN LIMITATION (none reached by the no-RC/no-effect corpus):
-//! evidence-parameter forwarding for `using()`/effects (Phase 3/5).
 { String } :: import("std/string");
-{ HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_id } :: import("../../expr.yo");
 { record_declared_temp_var, FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_variable_name_for_codegen_at, get_type_string, fresh_local_name } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ generate_deferred_drop_expressions } :: import("./drop-dup.yo");
-{ emit_effect_unwind_check, generate_call_deferred_drops } :: import("./return.yo");
+{ generate_call_deferred_drops } :: import("./return.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _apply_ref_amp } :: import("./other-fn-call.yo");
 { fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { fn_param_slots, no_types } :: import("../../types/definitions.yo");
 { ArrayList } :: import("std/collections/array-list");
-/// Emit a recursive self-call `<currentFunctionName>(<args>)`. If the recur
-/// has a result variable name, emit it into a named temp first (so enclosing
-/// scope drops don't run before the call).
-///
-/// The call is wrapped in the escape protocol every may-unwind direct call
-/// gets (`__yo_effect_escaped = 0; call; if (escaped) { drops; return …; }`).
-/// A recursive callee can throw as readily as any other call — it runs the
-/// same body — but this emitter never had the wrap, so an escape raised
-/// inside the callee was LOST here: the next call's pre-call reset cleared
-/// the flag and the caller CONTINUED with the callee's `{0}` early-return
-/// value as if it were a result. In `compile_pattern`'s `(name := p)` case
-/// that meant a `Pattern.At` with a NULL sub and a SIGSEGV the moment
-/// anything walked it
-/// (issues/fixed/at-pattern-subpattern-error-crashes-check.md).
+/// Emit a recursive self-call `<currentFunctionName>(<args>)` as a statement:
+/// into the recur's result temp (or a fresh one), or bare for a unit result,
+/// so the call node's deferred drops are flushed after the call and
+/// enclosing scope drops don't run before it.
 generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("No arguments for recur call"))));
   match(
@@ -90,7 +75,6 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
           already := match(&context.declared_temp_vars, .Some(s) => s.contains(temp_var_name.clone()), .None => false);
           if(!already, {
             record_declared_temp_var(context, temp_var_name.clone());
-            context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
             line := indent.clone();
             line.push_str(c_type.as_str());
             line.push_str(" ");
@@ -105,11 +89,7 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
             // gmalloc-traced: clone at +5276, freed at +5320, consumed at
             // +5340). Expression-level flush: skip
             // param-targeted drops (drop-dup.yo _drop_target_is_parameter).
-            generate_call_deferred_drops(expr, indent.clone(), context, true);
-            // Escape propagation (see generate_recur's doc comment): drops
-            // and a dummy return, so a throw inside the recursion cannot be
-            // mistaken for a result.
-            emit_effect_unwind_check(indent.clone(), context, false, expr);
+            generate_call_deferred_drops(expr, indent.clone(), context);
           });
           return(temp_var_name);
         }),
@@ -122,21 +102,18 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       // reference per call (`recur(values(i), out)` in std/encoding/json.yo
       // `_stringify_into`; issues/fixed/unit-recur-never-flushes-its-argument-drops.md).
       if(is_unit_type(&ei.ty()), {
-        context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
         uline := indent.clone();
         uline.push_str(call_code.as_str());
         uline.push_str(";");
         context.base.emitter.emit_string_line(&uline);
-        generate_call_deferred_drops(expr, indent.clone(), context, true);
-        emit_effect_unwind_check(indent.clone(), context, false, expr);
+        generate_call_deferred_drops(expr, indent.clone(), context);
         return(String.from(""));
       });
       // No result variable name: materialise the call into a fresh temp so
-      // the escape wrap has a statement to guard (same shape as the
-      // named-temp path above).
+      // its deferred drops flush after it (same shape as the named-temp path
+      // above).
       fresh := fresh_local_name(String.from("__yo_recur"), context.base.current_function_name.clone());
       record_declared_temp_var(context, fresh.clone());
-      context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
       fline := indent.clone();
       fline.push_str(get_type_string(&ei.ty(), &mut context.base).as_str());
       fline.push_str(" ");
@@ -145,8 +122,7 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       fline.push_str(call_code.as_str());
       fline.push_str(";");
       context.base.emitter.emit_string_line(&fline);
-      generate_call_deferred_drops(expr, indent.clone(), context, true);
-      emit_effect_unwind_check(indent.clone(), context, false, expr);
+      generate_call_deferred_drops(expr, indent.clone(), context);
       fresh
     },
     .None => codegen_fatal_expr(String.from("No arguments for recur call"))

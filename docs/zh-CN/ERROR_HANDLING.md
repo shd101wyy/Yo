@@ -148,4 +148,17 @@ export(main);
 `AnyError` 的体中把它传递出去。`root_cause` 与 `error_chain`（`std/error`）沿错误的
 `source()` 链遍历，`Context` 为错误附加一条消息。
 
+## 只有一种退出
+
+函数只通过它自己的 `return` 离开，`try(...)` 也是一种：它的失败分支从写着它的
+函数返回。没有别的东西会把值交给调用者，所以函数的结果类型，以及它带有的
+`ensures`，覆盖了调用者收到的每一个值
+（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#只有一种退出)）。
+
+这就是失败是一个 `Result` 值、而不是跳到另一个栈帧的原因：调用者在类型中看到它，
+决定如何处理它，契约也像描述其他结果一样描述它。这也是作为参数传入的处理器
+（[CAPABILITIES.md](./CAPABILITIES.md#处理器)）不能结束其调用者的原因：它的操作
+会返回，可能失败的操作返回一个 `Result`，由调用者用 `try` 传下去。panic 不是向
+调用者的退出：它结束进程。
+
 更多示例见 `tests/error.test.yo` 与 `tests/try.test.yo`。

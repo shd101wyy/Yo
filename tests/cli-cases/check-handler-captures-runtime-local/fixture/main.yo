@@ -1,24 +1,24 @@
 { assert } :: import("std/assert");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
-boom :: (fn(exn : Exception) -> i32)({
-  exn.throw(dyn(Box.new(`kaboom`)));
+Callbacks :: struct(on_error : (fn(err : AnyError) -> unit));
+boom :: (fn(cb : Callbacks) -> i32)({
+  (cb.on_error)(dyn(Box.new(`kaboom`)));
   i32(0)
 });
 main :: (fn() -> unit)({
   thrown := Rc.new(RefCell(bool).new(false));
-  exn := Exception(
-    throw : (
+  cb := Callbacks(
+    on_error : (
       err -> {
         thrown.*.with_mut(v => {
           v.* = true;
         });
-        unwind(());
       }
     )
   );
-  _r := boom(exn);
-  assert(thrown.with(v => v), "must throw");
+  _r := boom(cb);
+  assert(thrown.with(v => v), "must report");
   ()
 });
 export(main);

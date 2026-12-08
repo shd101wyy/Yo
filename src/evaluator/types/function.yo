@@ -40,7 +40,6 @@ pragma(Pragma.AllowUnsafe);
   BK_COLON,
   BK_FN,
   BK_UNSAFE_FN,
-  BK_CTL,
   BK_TUPLE,
   BF_REQUIRES,
   BF_ENSURES,
@@ -89,7 +88,7 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected
 } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_CTL_GENERIC_RESUME, E_MACRO_SIGNATURE } :: import("../../diagnostics.yo");
+{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
 { generic_bounds_census_on, gbc_note_duck_clause, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -1976,7 +1975,7 @@ _param_default_not_comptime_error :: (fn(label : &Option(String), param_type : &
 // Bounds in a binder's kind slot (VERDICTS-84 §4)
 // ---------------------------------------------------------------------------
 /// What a bound-form repair reads from the signature a parameter sits in:
-/// the head token of its parameter list (`fn`, `ctl`, `unsafe_fn`, `Fn`,
+/// the head token of its parameter list (`fn`, `unsafe_fn`, `Fn`,
 /// ...) and the list's entries.
 SignatureSource :: struct(head : Option(Token), params : ArrayList(AstExpr));
 /// One side of a bound as a comparison key: its text without whitespace and
@@ -4290,37 +4289,6 @@ retry_pending_constraints :: (
 /// True for `...(E)` with one identifier argument: the removed effect-row
 /// spread spelling (the variadic `...(comptime(rest) : T)` has a non-atom
 /// argument and is not matched).
-/// Whether `ty` mentions the type variable `label` anywhere: a SomeT of that
-/// name among its type variables.
-_type_mentions_type_var :: (fn(ty : &TypeValue, label : &String) -> bool)({
-  vars := get_all_some_types(ty);
-  (i : usize) = usize(0);
-  (found : bool) = false;
-  while(!found && (i < vars.len()), {
-    found = match(vars.get_cloned(i), .Some(v) => match(&v, Rc(.SomeT({ name : n })) => (n.* == label.*), _ => false), .None => false);
-    i = (i + usize(1));
-  });
-  found
-});
-/// E0627 at a `ctl` type that uses its type parameter `label` in `site` (VERDICTS-89 R1).
-_throw_ctl_type_param_misuse :: (fn(label : &String, site : String, tok : Token) -> Result(unit, AnyError))(
-  return(
-    .Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message_with_help(
-              &tok,
-              `The type parameter \`${label.*}\` of this \`ctl\` type is used in ${site}. A \`ctl\`'s type parameter may only be its whole result type (\`ctl(generic(${label.*} : Type), ...) -> ${label.*}\`), which declares an operation that does not resume.`,
-              Option(String).Some(`one handler function serves every throw site, so it cannot receive or build a value of a type the throw site picks. Fix the type when the record is built: \`(fn(comptime(${label.*}) : Type) -> comptime(Type))(struct(op : (ctl(..., v : ${label.*}) -> ${label.*})))\`.`)
-            ),
-            E_CTL_GENERIC_RESUME
-          )
-        )
-      )
-    )
-  )
-);
 _is_removed_row_spread :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, "...", .Some(usize(1))) && match(_fn_call_args(e).get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false)
 );
@@ -5294,13 +5262,10 @@ evaluate_function_type :: (
   expr_args := _fn_call_args(expr);
   arg_list_expr := match(expr_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   return_expr := match(expr_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
-  // Expect fn(...), unsafe_fn(...), or ctl(...). `ctl` is the
-  // control-function type constructor — parallel to `fn`, but its body
-  // may contain `unwind` and the value is frame-bound.
+  // Expect fn(...) or unsafe_fn(...).
   if(!(
     ast_expr_is_fn_call_of(&arg_list_expr, BK_FN, Option(usize).None) ||
-      ast_expr_is_fn_call_of(&arg_list_expr, BK_UNSAFE_FN, Option(usize).None) ||
-        ast_expr_is_fn_call_of(&arg_list_expr, BK_CTL, Option(usize).None)
+      ast_expr_is_fn_call_of(&arg_list_expr, BK_UNSAFE_FN, Option(usize).None)
   ), {
     return(
       .Err(
@@ -5308,17 +5273,13 @@ evaluate_function_type :: (
           Box.new(
             format_error_message(
               ast_expr_token(&arg_list_expr),
-              `Expected a "fn", "ctl", or "unsafe_fn" call for parameter list, got:\n${ast_expr_to_string(&arg_list_expr)}`
+              `Expected a "fn" or "unsafe_fn" call for parameter list, got:\n${ast_expr_to_string(&arg_list_expr)}`
             )
           )
         )
       )
     );
   });
-  // Whether the parameter-list head is `ctl(...)` — this is a control-function
-  // type. Captured here (the head expr is only in scope at this point) and
-  // stamped onto the constructed Func as `is_control` below.
-  is_ctl_fn_type := ast_expr_is_fn_call_of(&arg_list_expr, BK_CTL, Option(usize).None);
   arg_list := _fn_call_args(&arg_list_expr);
   // Set is_evaluating_function_type flag on context
   prev_is_eval_fn_type := ctx.is_evaluating_function_type;
@@ -5804,44 +5765,6 @@ evaluate_function_type :: (
     param_assigned_values.push(pp.assigned_value.clone());
     ppi = (ppi + usize(1));
   });
-  // VERDICTS-89 R1: a `ctl` type parameter may appear only as the whole
-  // result type. One handler function serves every throw site, so a type the
-  // throw site picks can reach it neither as an argument nor inside a result
-  // it builds; `ctl(generic(R : Type), ...) -> R` is the operation that does
-  // not resume.
-  if(is_ctl_fn_type, {
-    (cg_i : usize) = usize(0);
-    while(cg_i < params_result.forall_params.len(), {
-      match(
-        params_result.forall_params.get_cloned(cg_i),
-        .Some(cg_fp) => if(is_type_kind(&cg_fp.ty), {
-          (cg_j : usize) = usize(0);
-          while(cg_j < params_result.params.len(), {
-            match(
-              params_result.params.get_cloned(cg_j),
-              .Some(cg_pp) => if(_type_mentions_type_var(&cg_pp.ty, &cg_fp.label), {
-                try(
-                  _throw_ctl_type_param_misuse(
-                    &cg_fp.label,
-                    `the parameter \`${cg_pp.label}\``,
-                    match(cg_pp.ty_expr.clone(), .Some(cg_te) => ast_expr_token(&cg_te), .None => ast_expr_token(expr))
-                  )
-                );
-              }),
-              .None => ()
-            );
-            cg_j = (cg_j + usize(1));
-          });
-          cg_whole := match(&return_type, Rc(.SomeT({ name : cg_rn })) => (cg_rn.* == cg_fp.label), _ => false);
-          if(!cg_whole && _type_mentions_type_var(&return_type, &cg_fp.label), {
-            try(_throw_ctl_type_param_misuse(&cg_fp.label, `the result type \`${type_to_string(&return_type)}\``, ast_expr_token(&return_type_expr)));
-          });
-        }),
-        .None => ()
-      );
-      cg_i = (cg_i + usize(1));
-    });
-  });
   // Register the per-parameter default values keyed by this `fn(...)`
   // type-expression id. `try_to_implement_function_by_function_type`
   // re-keys them under the FuncVal id so call-site arg matching can treat
@@ -6066,8 +5989,6 @@ evaluate_function_type :: (
           // type with `Some(language)`/`Some(label)`.
           is_extern : Option(String).None,
           extern_name : Option(String).None,
-          // is_control — true when the head was `ctl(...)`.
-          is_control : is_ctl_fn_type,
           // variadic_label / variadic_comptime — the variadic parameter's
           // binding name + comptime flag; the
           // TYPE rides in Func.variadic_types below.

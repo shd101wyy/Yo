@@ -2973,7 +2973,7 @@ test("a closure that writes the container a receiver is lent from is rejected", 
   }, "the closure captures it implicitly");
 });
 // An exit taken while a later argument of a call on a receiver reached
-// through an `Rc` is evaluated (`return`, `break`, `continue`, an unwind, a
+// through an `Rc` is evaluated (`return`, `break`, `continue`, a `try`, a
 // task's `return`) leaves the cell's count as it was: the payload is
 // destroyed once, when its last handle goes
 // (issues/fixed/2026-10-24-a-caller-owned-share-leaks-when-a-later-argument-exits-early.md).
@@ -3002,16 +3002,10 @@ _rcv_exit_loops :: (fn(hs : &ArrayList(Rc(_RcvCell))) -> i32)({
   });
   sum
 });
-_RcvExit :: (ctl(k : i32) -> i32);
-_rcv_pick :: (fn(k : i32, raise : _RcvExit) -> i32)(cond((k < i32(0)) => raise(k), true => k));
-_rcv_exit_unwind :: (fn(hs : &ArrayList(Rc(_RcvCell)), k : i32) -> i32)({
-  (raise : _RcvExit) = (
-    x -> {
-      unwind(i32(-7));
-    }
-  );
-  hs(usize(0)).*.peek_k(_rcv_pick(k, raise), () => ())
-});
+_rcv_pick :: (fn(k : i32) -> Result(i32, i32))(cond((k < i32(0)) => .Err(i32(-7)), true => .Ok(k)));
+_rcv_exit_try :: (fn(hs : &ArrayList(Rc(_RcvCell)), k : i32) -> Result(i32, i32))(
+  .Ok(hs(usize(0)).*.peek_k(try(_rcv_pick(k)), () => ()))
+);
 _rcv_exit_task :: (fn(o : Option(i32), io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     mut(hs) := ArrayList(Rc(_RcvCell)).new();
@@ -3029,8 +3023,8 @@ test("an exit from a later argument of a call on a receiver reached through an R
   assert(_rcv_exit_return(&hs, .None) == i32(-1), "return from a later argument");
   assert(_rcv_exit_return(&hs, .Some(i32(2))) == i32(3), "no exit");
   assert(_rcv_exit_loops(&hs) == i32(18), "break and continue from a later argument");
-  assert(_rcv_exit_unwind(&hs, i32(-1)) == i32(-7), "unwind from a later argument");
-  assert(_rcv_exit_unwind(&hs, i32(2)) == i32(3), "no unwind");
+  assert(_rcv_exit_try(&hs, i32(-1)).is_err(), "a failed `try` in a later argument");
+  assert(_rcv_exit_try(&hs, i32(2)).expect("no exit") == i32(3), "a `try` that succeeds");
   hs.clear();
   assert(_rcv_drops == i32(1), "every exit left the count as it was");
   mut(fs) := ArrayList(_RcvField).new();

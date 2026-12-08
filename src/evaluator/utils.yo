@@ -34,7 +34,6 @@ pragma(Pragma.AllowUnsafe);
   BK_WHILE,
   BK_MATCH,
   BK_BREAK,
-  BF_UNWIND,
   BK_COLON,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
@@ -42,7 +41,6 @@ pragma(Pragma.AllowUnsafe);
   BK_MUT,
   BK_IMM,
   BK_FN,
-  BK_CTL,
   BK_UNSAFE_FN,
   BK_FN_TRAIT,
   BK_FN_ONCE_TRAIT,
@@ -5595,7 +5593,7 @@ snapshot_loop_flow :: (fn(lc : &LoopBodyCtx, env : &Environment, site : &Token) 
 /// moved just past the loop's last token, as a branch join marks a move in
 /// its arms at the branch end. Past it, not at it: a `return` that is the
 /// body's last statement ends at the loop's last token. A cleanup point
-/// inside the body (an early `return`, an `unwind`, an effect escape) then
+/// inside the body (an early `return`) then
 /// still owns the value, except after a move on its own path: inside the arm
 /// that made it (the branch joins keep those) or after a move the body's end
 /// still shows (`_keep_body_end_move`). The move a user wrote stays the
@@ -9431,7 +9429,7 @@ _lb_arrow_shadows :: (fn(e : &AstExpr, name : &String, in_cond_arm : bool) -> bo
     )
   )
 );
-/// A named `fn` / `ctl` / `Fn` literal's parameter list (the callee of the
+/// A named `fn` / `Fn` literal's parameter list (the callee of the
 /// applied literal) binds `name`. An applied literal `(fn(cur : T) -> R)(body)`
 /// has the infix `->` as its callee, whose left side is the parameter-list
 /// head `fn(cur : T)`; the head itself is matched when no `->` wraps it.
@@ -9442,7 +9440,7 @@ _lb_fn_literal_binds :: (fn(callee : &AstExpr, name : &String) -> bool)(
       fc,
       Rc(.Atom(_, fct)) => cond(
         ((fct.*.*.value.* == "->") && (fargs.len() == usize(2))) => match(fargs.get_cloned(usize(0)), .Some(head) => _lb_fn_literal_binds(&head, name.clone()), .None => false),
-        true => (((fct.*.*.value.* == BK_FN) || (fct.*.*.value.* == BK_CTL) || ((fct.*.*.value.* == BK_UNSAFE_FN) || (fct.*.*.value.* == BK_FN_TRAIT)) || ((fct.*.*.value.* == BK_FN_ONCE_TRAIT) || (fct.*.*.value.* == BK_FN_MUT_TRAIT))) && _lb_any_binds_name(&fargs.*, name.clone()))
+        true => (((fct.*.*.value.* == BK_FN) || ((fct.*.*.value.* == BK_UNSAFE_FN) || (fct.*.*.value.* == BK_FN_TRAIT)) || ((fct.*.*.value.* == BK_FN_ONCE_TRAIT) || (fct.*.*.value.* == BK_FN_MUT_TRAIT))) && _lb_any_binds_name(&fargs.*, name.clone()))
       ),
       Rc(.FnCall(_, _, _, _, _)) => false
     ),
@@ -9466,7 +9464,7 @@ _lb_mentions :: (fn(e : &AstExpr, name : &String, (in_cond_arm : bool) ?= false)
       if(_lb_arrow_shadows(e, name.clone(), in_cond_arm), {
         return(false);
       });
-      // A named `fn`/`ctl`/`Fn` literal whose parameter list binds `name`: its
+      // A named `fn`/`Fn` literal whose parameter list binds `name`: its
       // parameters and body are the new binding's scope (checked before the
       // callee, which holds the parameter list).
       if(_lb_fn_literal_binds(&callee.*, name.clone()), {
@@ -13565,7 +13563,7 @@ _spell_shared_origin :: (fn(ty : &TypeValue, targets : &ArrayList(String), depth
         // The empty origin the user spelled (`&(str, static)`).
         ((named.len() == usize(0)) && is_static_origin(&sp_o.*)) => `${kw}(${inner}, static)`,
         (named.len() == usize(0)) => cond(
-          (inner.starts_with("fn(") || inner.starts_with("ctl(")) => `${kw}(${inner})`,
+          inner.starts_with("fn(") => `${kw}(${inner})`,
           sp_m.* => `&mut ${inner}`,
           true => `&${inner}`
         ),
@@ -14881,7 +14879,7 @@ local_borrow_joins_clear :: (fn(name : &String, decl : &Token) -> unit)({
 /// (`g_lb_flow_seq`); each region that runs on some paths only (an arm of a
 /// `cond` or `match`, a short-circuit operand, a loop, a function literal's
 /// body) records the sequence at which it began (`g_lb_flow_regions`); each
-/// exit (`break`, `continue`, `return`, `unwind`) bumps `g_lb_flow_exits`.
+/// exit (`break`, `continue`, `return`) bumps `g_lb_flow_exits`.
 _c_len_usizes :: (fn(xs : &ArrayList(usize)) -> usize)(xs.len());
 _c_last_usize :: (fn(xs : &ArrayList(usize)) -> Option(usize))(xs.last_cloned());
 /// Enter a region that runs on some paths only; returns the depth to restore
@@ -14979,13 +14977,13 @@ _lb_is_whole_reassign :: (fn(st : &AstExpr, name : &String) -> bool)(
   )
 );
 /// `e` may leave the block it is a statement of (`break`, `continue`,
-/// `return`, `unwind`). Conservative: it also looks inside closure literals.
+/// `return`). Conservative: it also looks inside closure literals.
 _lb_may_exit :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.Atom(_, t)) => ((t.*.*.value.* == BK_BREAK) || (t.*.*.value.* == "continue") || (t.*.*.value.* == BK_RETURN)),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_UNWIND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(e, "continue", Option(usize).None), {
+      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(e, "continue", Option(usize).None), {
         return(true);
       });
       if(_lb_may_exit(&callee.*), {

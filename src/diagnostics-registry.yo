@@ -65,7 +65,6 @@ json :: import("std/encoding/json");
   E_TRAIT_BOUND_FORM,
   E_TRAIT_AS_VALUE_TYPE,
   E_VARIANT_PATTERN_SHAPE,
-  E_CTL_GENERIC_RESUME,
   E_TRAIT_MEMBER_UNQUALIFIED,
   E_DUCK_NOT_A_TYPE_BINDER,
   E_TWO_FUTURES_ONE_SLOT,
@@ -97,14 +96,13 @@ json :: import("std/encoding/json");
   E_GHOST_STATEMENT_FORM,
   E_LOGIC_LEMMA_FORM,
   E_TEMPLATE_SPEC_INVALID,
-  E_ENSURES_ON_UNWINDING_INSTALLER,
   E_TRY_FORM,
   E_TRY_ERROR_NOT_CONVERTIBLE,
   E_UNBOXED_AWAIT_CYCLE,
   E_ALLOC_OF_A_BLOCK,
   E_SCOPED_TASK_NOT_JOINED,
   E_SPAWN_SCOPED_OUTSIDE_TASK,
-  E_SPAWN_SCOPED_IN_HANDLER_BODY,
+  E_SPAWN_SCOPED_IN_BUNDLE_BODY,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -967,21 +965,6 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
-      E_ENSURES_ON_UNWINDING_INSTALLER,
-      "an `ensures` on a function that installs an unwinding handler",
-      "安装了会 unwind 的处理器的函数带有 `ensures`",
-      "A function with an `ensures(...)` installs a handler whose `unwind(...)` leaves it, and that exit would skip the postcondition.",
-      "带 `ensures(...)` 的函数安装了一个处理器，其 `unwind(...)` 会离开该函数，而这个出口会跳过后置条件。",
-      "An `ensures` is a claim about every value the function returns: the compiler checks it on the body's value and on every `return(...)`, at run time or by proof, and a caller relies on it. A handler's `unwind(v)` ends the function that installed the handler with `v` as its result, delivered from another function at run time, so neither the run-time check nor the verifier sees it, and the caller would read a value the `ensures` does not hold for. The error is reported at an `unwind` inside a handler literal written in the function's body, or directly in the body, and at the call of a macro whose expansion puts one there (an `unwind` in a literal nested deeper leaves that literal's function instead). Move the handler and the calls that use it into a helper function without an `ensures`, and call the helper from the contracted function: the `ensures` is then checked on the value the helper returns.",
-      "`ensures` 是对函数返回的每个值的断言：编译器在函数体的值和每个 `return(...)` 上检查它（在运行时或通过证明），调用者依赖它。处理器的 `unwind(v)` 以 `v` 为结果结束安装该处理器的函数，这个值在运行时从另一个函数送达，因此运行时检查和验证器都看不到它，调用者会读到一个不满足 `ensures` 的值。错误报告在写于函数体中的处理器字面量里的 `unwind` 处、直接写在函数体中的 `unwind` 处，以及其展开会放入这样一个 `unwind` 的宏调用处（嵌套更深的字面量中的 `unwind` 离开的是那个字面量所在的函数）。请把处理器和使用它的调用移到一个不带 `ensures` 的辅助函数中，再从带契约的函数调用该辅助函数：这样 `ensures` 就会在辅助函数返回的值上被检查。",
-      "Raise :: (ctl(code : i32) -> i32);\nleaf :: (fn(x : i32, h : Raise) -> i32)(cond((x > i32(10)) => h(x), true => x));\nclamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({\n  (h : Raise) = (code -> unwind(i32(99)));\n  leaf(x, h)\n});\nmain :: (fn() -> unit)({\n  _c := clamp(i32(50));\n});\nexport(main);\n",
-      "Raise :: (ctl(code : i32) -> i32);\nleaf :: (fn(x : i32, h : Raise) -> i32)(cond((x > i32(10)) => h(x), true => x));\nclamp_raw :: (fn(x : i32) -> i32)({\n  (h : Raise) = (code -> unwind(i32(10)));\n  leaf(x, h)\n});\nclamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))(clamp_raw(x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(50));\n});\nexport(main);\n",
-      "`clamp_raw` installs the handler and carries no contract; `clamp` checks its `ensures` on the value `clamp_raw` returns, whichever way that value was produced.",
-      "`clamp_raw` 安装处理器且不带契约；`clamp` 在 `clamp_raw` 返回的值上检查其 `ensures`，无论该值是如何产生的。"
-    )
-  );
-  out.push(
-    _mk_explain(
       E_TRY_FORM,
       "`try` where it cannot unwrap or cannot return",
       "`try` 无法解包或无法返回",
@@ -1072,17 +1055,17 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
-      E_SPAWN_SCOPED_IN_HANDLER_BODY,
-      "`io.spawn_scoped` in a handler body",
-      "`io.spawn_scoped` 位于处理器体中",
-      "`io.spawn_scoped` is called in an `io.async` body that takes a handler bundle or catches an unwind.",
-      "在接收处理器包或捕获 unwind 的 `io.async` 体中调用了 `io.spawn_scoped`。",
-      "An unwind through a frame leaves it without walking it, so the scoped child's handle would be dropped without the wait that keeps the child from writing into memory the frame borrowed. So a scoped child starts only from an `io.async` body whose row is exactly `Io` and that catches no unwind. Start the child from such a body, and call it from the one that needs the handlers.",
-      "unwind 穿过一个帧时不会遍历它，作用域子任务的句柄会在没有等待的情况下被丢弃，而正是这次等待阻止子任务写入该帧借出的内存。因此作用域子任务只能从行恰好为 `Io`、且不捕获 unwind 的 `io.async` 体中启动。请从这样的体中启动子任务，再由需要处理器的体去调用它。",
+      E_SPAWN_SCOPED_IN_BUNDLE_BODY,
+      "`io.spawn_scoped` in a body whose row is not `Io`",
+      "`io.spawn_scoped` 位于行不是 `Io` 的体中",
+      "`io.spawn_scoped` is called in an `io.async` body whose row is not exactly `Io` (it takes a bundle of capabilities).",
+      "在行不恰好是 `Io`（接收能力包）的 `io.async` 体中调用了 `io.spawn_scoped`。",
+      "A scoped child is placed in the frame of the body that starts it, and only a body whose row is exactly `Io` is lowered to such a frame; any other row is still a heap cell. Start the child from a body whose row is `Io`, and call that body from the one that needs the bundle.",
+      "作用域子任务放在启动它的体的帧中，而只有行恰好为 `Io` 的体会被降低为这样的帧；其他行仍是堆单元。请从行为 `Io` 的体中启动子任务，再由需要能力包的体去调用它。",
       "Tell :: (fn(x : i32) -> i32);\nTellCtx :: struct(io : Io, tell : Tell);\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\ntells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(\n  io.async((ctx : TellCtx) => {\n    h := ctx.io.spawn_scoped(one(ctx.io));\n    match(ctx.io.await(h.join(ctx.io)), .Some(v) => ctx.tell(v), .None => i32(0))\n  })\n);\n",
       "import(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nscoped :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    match(io.await(h.join(io)), .Some(v) => v, .None => i32(0))\n  })\n);\n",
-      "The body's row is `Io` and it catches no unwind, so its frame is walked on every exit.",
-      "该体的行是 `Io` 且不捕获 unwind，因此它的帧在每个出口都会被遍历。"
+      "The body's row is `Io`, so the child is placed in its frame.",
+      "该体的行是 `Io`，因此子任务放在它的帧中。"
     )
   );
   out.push(
@@ -1473,21 +1456,6 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Shape :: enum(Circle(r : i32), Empty);\nkind :: (fn(s : Shape) -> i32)(match(s, .Circle(..) => i32(1), .Empty => i32(0)));\nexport(kind);\n",
       "`Circle` has a field, so its pattern takes parentheses; `.Circle(..)` matches it whatever its payload.",
       "`Circle` 有字段，因此其模式带括号；`.Circle(..)` 匹配它而不论其载荷是什么。"
-    )
-  );
-  out.push(
-    _mk_explain(
-      E_CTL_GENERIC_RESUME,
-      "a generic-resume `ctl` is used as if it resumed",
-      "把泛型恢复类型的 `ctl` 当作可恢复的操作使用",
-      "A `ctl` type uses its own type parameter somewhere other than as its whole result type, or a handler of a `ctl(generic(R : Type), ...) -> R` operation resumes with `return(...)`.",
-      "`ctl` 类型在整个结果类型之外的位置使用了它自己的类型参数，或者 `ctl(generic(R : Type), ...) -> R` 操作的处理器用 `return(...)` 恢复。",
-      "A handler is one function that serves every throw site, chosen at run time. In `ctl(generic(R : Type), ...) -> R` each throw site picks `R`, so the handler cannot receive a value of type `R`, and it cannot build one to resume with. Such an operation does not resume. That is the only shape a `ctl` type parameter may take: the whole result type, as in `Exception.throw`, which reads \"this operation does not return\". Using `R` in a parameter (`v : R`, `v : &R`) or inside the result (`-> Option(R)`) is rejected where the type is written. A handler of such an operation must not `return(...)`, not even `return(())`: it ends with `unwind(value)`, or with `panic(msg)` when a throw is a bug. To resume with a value, fix the resume type when the handler record is built: a type constructor takes it as a `comptime` parameter, as `ResumableException(T)` does, and the handler is then checked at a concrete type.",
-      "处理器是一个在运行时选定、服务所有抛出点的函数。在 `ctl(generic(R : Type), ...) -> R` 中，每个抛出点各自选择 `R`，因此处理器既收不到类型为 `R` 的值，也构造不出一个用来恢复。这样的操作不会恢复。这是 `ctl` 类型参数唯一允许的形式：作为整个结果类型，如 `Exception.throw`，读作“该操作不会返回”。在参数中（`v : R`、`v : &R`）或结果内部（`-> Option(R)`）使用 `R` 会在类型书写处被拒绝。这类操作的处理器不得 `return(...)`，`return(())` 也不行：它以 `unwind(value)` 结束，若抛出属于程序缺陷则以 `panic(msg)` 结束。要带值恢复，请在构造处理器记录时固定恢复类型：让类型构造器以 `comptime` 参数接收它，如 `ResumableException(T)` 那样，这样处理器就在具体类型下检查。",
-      "Exn :: struct(throw : (ctl(generic(R : Type), code : i32) -> R));\nhalf :: (fn(x : i32, exn : Exn) -> i32)(cond((x < i32(0)) => exn.throw(x), true => (x / i32(2))));\nmain :: (fn() -> unit)({\n  exn := Exn(throw : (code -> return(code)));\n  _h := half(i32(-4), exn);\n});\nexport(main);\n",
-      "Recover :: (fn(comptime(R) : Type) -> comptime(Type))(struct(throw : (ctl(code : i32, fallback : R) -> R)));\nhalf :: (fn(x : i32, exn : Recover(i32)) -> i32)(cond((x < i32(0)) => exn.throw(x, i32(0)), true => (x / i32(2))));\nmain :: (fn() -> unit)({\n  exn := Recover(i32)(throw : ((code, fallback) -> return(fallback)));\n  _h := half(i32(-4), exn);\n});\nexport(main);\n",
-      "`Recover(i32)` fixes the resume type when the record is built, so the handler is checked at `i32` and its `return(fallback)` reaches the throw site.",
-      "`Recover(i32)` 在构造记录时固定了恢复类型，因此处理器在 `i32` 下检查，它的 `return(fallback)` 会到达抛出点。"
     )
   );
   out.push(

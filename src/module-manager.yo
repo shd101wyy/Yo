@@ -209,14 +209,6 @@ _failed_outcome :: (fn() -> ModuleLoadOutcome)(
 /// `mm_load_file`'s failure exit for an error it holds as a VALUE: the
 /// rendered error is stashed for the owning edge to print, and the answer is
 /// `_failed_outcome()`.
-///
-/// A callee's `.Err` leaves `mm_load_file` this way and is never thrown to a
-/// handler built in this function's own frame: an unwind that starts in the
-/// frame that built its handler is not extracted there by a compiler built
-/// before v0.2.85 (the seed), it stays in flight past `main`, and the program
-/// aborts — `check` lost the "main must return unit" and the E0936 reports and
-/// `yo fix` its E0936 repair that way
-/// (issues/fixed/2026-12-07-a-handler-thrown-to-from-the-frame-that-built-it-loses-its-unwind.md).
 _failed_load_outcome :: (fn(err : &AnyError) -> ModuleLoadOutcome)({
   _stash_load_error(render_any_error(err));
   stash_error_diagnostics(err);
@@ -2227,10 +2219,7 @@ _eval_module_exprs_capturing_error :: (
   true
 });
 /// Read `fs_path`, failing softly: a read error is
-/// stashed like an evaluation error and `out` stays empty. The loader used to
-/// keep the driver's `Exception` in a module global for this, and a stored
-/// handler could outlive the frame that installed it
-/// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 5.5).
+/// stashed like an evaluation error and `out` stays empty.
 _read_source_capturing_error :: (fn(fs_path : &String, out : &mut ArrayList(ArrayList(u8))) -> bool)(
   match(
     read_file_sync(fs_path),
@@ -2802,9 +2791,8 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError
                 });
                 // The C main wrapper zero-initializes every parameter
                 // (`_main_call_args` emits `(T){0}`), and only the `Io`
-                // record's members are name-dispatched builtins — every other
-                // effect record would carry NULL handler pointers and crash
-                // on first use. Nominal-name match, the same check the
+                // record is one the runtime provides: any other parameter
+                // would be a zero value no caller chose. Nominal-name match, the same check the
                 // io-builtin classification uses (`struct_name == "Io"` in
                 // evaluator/calls/function.yo).
                 match(
@@ -2827,7 +2815,7 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError
                                   Box.new(
                                     format_error_message(
                                       ast_expr_token(&__main_fvd.*.body),
-                                      `"main" accepts at most an \`io : Io\` parameter, but this one takes ${type_to_string(&pt)}. The runtime can only provide the Io record; any other effect record would carry NULL handler pointers and crash on first use. Bind handlers inside main instead (for example: exn := Exception(throw : ((err) -> { unwind(()); }));).`
+                                      `"main" accepts at most an \`io : Io\` parameter, but this one takes ${type_to_string(&pt)}. The runtime can only provide the Io record. Build any other value inside main and pass it on.`
                                     )
                                   )
                                 )
@@ -3090,8 +3078,6 @@ mm_load_file :: (
   if(verbose, {
     emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs`);
   });
-  // The demand loader must use the LOCAL exn: a nested import's failure has to
-  // unwind this file's handler, not the driver's.
   outcome := match(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => return(.Ok(_failed_load_outcome(&err))));
   if(outcome.ok, {
     module_load_end(&entry_abs, entry_touch_mark);

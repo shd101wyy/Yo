@@ -2220,7 +2220,7 @@ evaluate_match :: (
         cf := match(
           body_info.control_flow(),
           .Some(f) => f,
-          .None => ControlFlowFlags(return_flag : false, unwind_flag : false, break_flag : false, continue_flag : false)
+          .None => ControlFlowFlags(return_flag : false, break_flag : false, continue_flag : false)
         );
         control_flows_em.push(cf);
         if(has_control_flow(body_info.control_flow(), .Return), {
@@ -2651,7 +2651,7 @@ evaluate_match :: (
         .Some(bi) => {
           // Only the arms that reach the join: a `break`/`continue` arm leaves
           // for the loop (its move state is snapshotted there, `break`/`continue`
-          // in begin.yo), like a `return`/`unwind` arm leaves the function.
+          // in begin.yo), like a `return` arm leaves the function.
           if(!(has_any_control_flow(bi.control_flow())), {
             non_return_em.push(b_em);
           });
@@ -2909,29 +2909,6 @@ evaluate_match :: (
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_ret_em);
           }
         );
-      },
-      has_control_flow(final_cf_em, .Unwind) => {
-        if(ctx.enclosing_function_return_type.is_none(), {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(expr),
-                    `All cases in match use "unwind", but not inside a function with an enclosing function.`
-                  )
-                )
-              )
-            )
-          )
-        });
-        esc_ty_em := match(&ctx.enclosing_function_return_type, .Some(t) => Rc.clone(t), .None => t_unit());
-        out_esc_em := new_expr_info(&env, &esc_ty_em);
-        out_esc_em.set_control_flow(final_cf_em.clone());
-        if(is_primitive_switch, {
-          expr_info_set_is_primitive_match(&out_esc_em, Option(bool).Some(true));
-        });
-        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_esc_em);
       },
       has_control_flow(final_cf_em, .Break) => {
         if(ctx.is_evaluating_loop_body.is_none(), {

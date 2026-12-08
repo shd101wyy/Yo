@@ -453,8 +453,6 @@ EvalContext :: (
     /// `unsafe(...)` block. Set by `evaluate_unsafe`; permits raw-pointer
     /// operations (deref/arith) within.
     unsafe_context : bool,
-    /// Return type of the enclosing (parent) function; enables `unwind(expr)`.
-    enclosing_function_return_type : Option(TypeValue),
     /// Whether we are inside a where-clause constraint expression.
     is_inside_where_clause : bool,
     /// Whether we are evaluating the LHS of an assignment.
@@ -582,7 +580,6 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     current_module_path : Option(String).Some(module_path.clone()),
     is_unsafe_function_type : false,
     unsafe_context : false,
-    enclosing_function_return_type : Option(TypeValue).None,
     is_inside_where_clause : false,
     is_lhs_of_assignment : false,
     function_return_impl_concrete_type : Option(ArrayList(ImplConcreteTypeInfo)).None,
@@ -2204,7 +2201,6 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
     unsafe_context : ctx.unsafe_context,
-    enclosing_function_return_type : ctx.enclosing_function_return_type.clone(),
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
@@ -4295,23 +4291,6 @@ create_function_body_evaluation_context :: (
     // (`set_fn_def_site`, calls/function-type.yo).
     fn_def_site : match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => fb.fn_def_site.clone(), .None => Option(FnDefSite).None)
   );
-  // Compute enclosing function's return type.
-  // If the parent is a function body, the enclosing return type is its return type.
-  // If the parent is a test/async block, the enclosing return type is unit.
-  enclosing_return_type := match(
-    &ctx.is_evaluating_function_body_or_async_block,
-    .None => Option(TypeValue).None,
-    .Some(block) => match(
-      block.kind,
-      .FunctionBody => match(
-        &block.func_type,
-        .Some(Rc(.Func({ result : ret_box }))) => Option(TypeValue).Some(t_slot_pointee(&ret_box.*)),
-        .Some(_) => Option(TypeValue).None,
-        .None => Option(TypeValue).None
-      ),
-      _ => Option(TypeValue).Some(t_unit())
-    )
-  );
   // Extract the return type from function_type for expected_type.
   // For `-> &mut T` functions the body produces a place expression
   // (`*(T)` at the C ABI) — set the body's expected type to `*(T)` so
@@ -4345,7 +4324,6 @@ create_function_body_evaluation_context :: (
     function_return_impl_concrete_type : Option(ArrayList(ImplConcreteTypeInfo)).Some(
       ArrayList(ImplConcreteTypeInfo).new()
     ),
-    enclosing_function_return_type : enclosing_return_type,
     force_compile_time_bindings : false,
     is_analyzing_ctfe_capability : false,
     // Copied from parent context

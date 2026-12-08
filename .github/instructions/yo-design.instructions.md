@@ -90,7 +90,7 @@ A file without `pragma(Pragma.AllowUnsafe)` gets these guarantees. When you chan
 - **Comptime.** `unwrap` is not comptime-evaluable; use `comptime_unwrap` / `comptime_unwrap_err` (legal everywhere). A `__yo_panic` reached by a LIVE compile-time execution is `compile-time panic: <msg>` (`evaluate_panic`); a body is live when every argument is known and no untaken arm of an enclosing comptime body contains the call (`FuncOrAsyncBlockCtx.ctfe_live`, `EvalContext.ctfe_untaken_arm_depth`). Do not key a comptime diagnostic on `ctx.is_executing && !ctx.is_validating_function_definition` alone: a comptime call inside a runtime body runs in a validating context.
 - **Traps** (rc 134, `file:line:col` in the message, identical at every `-O`; every trap is defined behavior): fixed-`Array` and `str.bytes` index out of bounds, integer `/`/`%` by zero, `MIN / -1`, `+ - *` overflow and `-MIN` on every width, a shift count ≥ the width. Comptime rejects all of these at compile time.
 - **Wrapping and saturation are explicit.** Arithmetic that wraps by design calls `wrapping_add` / `wrapping_sub` / `wrapping_mul`; a hash, PRNG, checksum or atomic helper using plain `+`/`*` traps on its first large input. Float→int casts saturate (NaN → 0); int→int narrowing truncates.
-- **Escaped unwinds are never lost; observed aborts are silent.** An unwind that aborts an async task is registered, not printed. Any read of the Aborted state observes it silently: `JoinHandle.await` → `.None`, an awaiter's `io.await` (propagates; the awaiter is registered in turn), `JoinHandle.state()` / `is_finished()`, `io.state`. An unobserved one prints `unhandled effect unwind aborted an async task that was never awaited` once (when its last reference is released or the program body returns). `JoinHandle.abort()` never registers. An unwind escaping `main` prints `unhandled effect unwind escaped to top level` and aborts; a test-batch `main` clears the flag instead.
+- **Aborts are silent.** A task ends Aborted (state -2) only through its handle: `JoinHandle.abort()`, or a dropped `ScopedJoinHandle`. Reading the Aborted state observes it silently (`JoinHandle.await` → `.None`, `state()`, `is_finished()`); nothing is printed and nothing is registered.
 
 ## Parallelism rules (`plans/reference/PARALLELISM_RULES.md`)
 
@@ -113,7 +113,7 @@ The guarantee is data-race freedom for every program that compiles without `prag
   - No pass writes the tree: a type-directed evaluator rewrite (the reference step of a method receiver, the `dyn(v)` box) records the rewritten node (`note_rewritten_node`); readers go through `ast_rewritten_node` / `ast_rewritten_view`.
   - Writes go through `binding_require_mut` / `place_require_mut` (`src/evaluator/utils.yo`): E0917. Exempt: `src/`, `scripts/`, the root `build.yo`, fetched dependencies (`/store/sha256/`) and `auto-generated://` modules (`is_global_mut_rule_exempt`, `src/evaluator/memory-safety.yo`); `std/` is not. Census: `YO_AUDIT_MUT_BINDINGS`. `yo fix <path>` repairs one write per pass.
 - **D3, no writes through an atomic object.** No `=`, index store, or `&mut` argument whose callee may write (per-parameter mutation mask), rooted in an `Arc` (a `std/sync` value's state is private, behind its `Box`). A read-only `&mut self` method (`Display`, `Hash`) through an `Arc` stays legal.
-- **D8, second-class captures.** A closure may not capture a `&mut` parameter or a control-bound value. A rejection that fires inside a definition-time trial must be flagged with `flag_flow_violation` before it throws, or the trial swallows it; the trial's caller re-raises it with `reraise_flow_violation`, which flags it again, so it survives an enclosing trial (a handler inside an `io.async` body).
+- **D8, second-class captures.** A closure may not capture a `&mut` parameter. A rejection that fires inside a definition-time trial must be flagged with `flag_flow_violation` before it throws, or the trial swallows it; the trial's caller re-raises it with `reraise_flow_violation`, which flags it again, so it survives an enclosing trial (a function literal inside an `io.async` body).
 - **D4 + D9, function values.** A function value holds `Send` iff its captures are `Send` AND its code reaches no non-`Send` global; `Acyclic` is the captures alone. The VALUE decides wherever it is known: `function_value_marker` (`src/evaluator/utils/closure.yo`, via `call_function_value_marker`) runs at every where-clause path, both `Impl` argument paths, `Impl` results and captures. A bare `fn(...)` type with no value (a struct field, a `Channel(fn() -> unit)` payload) is NOT `Send`, so a std type that crosses threads holds `Impl(Fn(...), Send)`, never a bare `fn` field. A new site judging a function-typed value for a marker passes the value as the witness.
 - **D6, runtime externs.** Calling a `__yo_*` runtime extern (any `extern` other than `"c"`) by name or through a module value needs the pragma. Expose a runtime entry point as a Yo wrapper function in a pragma'd module, never a bare alias (`thread_id :: __yo_get_thread_id;` made every caller call the extern).
 - **D5 / D7, runtime.** `std/sync` primitives record their owner and trap on misuse. A thread that touches another thread's event loop registers in the loop's `visitors` count while the loop is provably alive, and loop teardown waits for it (`__yo_async_loop_quiesce`). The loop's live-waker count drops only in the owner's drain.
@@ -193,22 +193,19 @@ register_module :: (fn(comptime(config) : ModuleConfig) -> comptime(unit))({
 });
 ```
 
-## Handlers (`ctl`, `unwind`)
+## Capabilities and handlers
 
-The core rule (`return(expr)` in a handler resumes, `unwind(expr)` discards the continuation) is in AGENTS.md. Design: `docs/en-US/ALGEBRAIC_EFFECTS.md`.
+A function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives (`docs/en-US/CAPABILITIES.md`, "One kind of exit"). `ctl` and `unwind` were deleted (ERRORS_AS_VALUES E-5) and are ordinary unbound names.
 
-- Effect handlers are **explicit parameters**: a function that uses an effect names it in its signature (`safe_divide :: (fn(x : i32, y : i32, raise : Raise) -> i32)`), and callers pass the handler by name (`safe_divide(i32(10), i32(0), raise)`).
-- Install a handler with a local binding: `(raise : Raise) = ((msg) -> { unwind(i32(-1)); });` (a lambda on the RHS of `=` needs outer parens).
-- A handler that may `unwind` has type `ctl(args) -> R`; one that always resumes can be `fn(args) -> R`. A `fn(T) -> R` is accepted where a `ctl(T) -> R` is expected, not the reverse. `unwind` is valid only inside a `ctl` body and exits the install frame (the function that bound the handler).
-- For effect-bundle polymorphism, quantify over a struct: `generic(E : Type.Struct)`, and pass `E` as the Future's single effect argument.
-- Handlers use evidence passing (function-pointer parameters).
-- **Handler functions are standalone, not closures**: compiled as standalone C functions, they cannot reference variables of the enclosing scope. Pass state as explicit arguments.
-- Pointers/references to control-bound types (any type transitively containing a `ctl(...) -> R`) are rejected: handlers live on the stack of the install frame.
+- A capability is an **explicit parameter**: `io : Io`, an `Allocator` argument, a `Result` result for failure. `yo effects` lists them per exported function (`io`, `alloc`, `fallible`).
+- A **handler** is a value of a type that implements a trait, passed as a parameter (`out : &mut H` with `where(H <: Emit)`, `Impl(Emit)` or `Dyn(Emit)`; `plans/backlog/LEXICAL_HANDLERS.md` §3). An operation answers by returning; one that cannot answer returns a `Result` that the caller passes on with `try`.
+- A record of function values (`Callbacks :: struct(report : (fn(code : i32) -> unit))`) is the stateless form. A function literal written with `->` cannot capture runtime locals (E_FN_DEFINITION_CAPTURES); use a closure (`=>`) and an `Impl(Fn(...))` parameter.
+- For bundle polymorphism of a future, quantify over a struct: `generic(E : Type.Struct)`, and pass `E` as the Future's single effect argument (bucket B; E-6c deletes the row).
 
 ## Futures, `io.async` and `io.await`
 
 - `Future(T)` or `Future(T, E)`: `E` is ONE type, typically a struct bundling every effect the async body needs (`Ctx :: struct(io : Io, raise : Raise)`). A function using `io : Io` that runs an async body returns `Impl(Future(T))`, or `Impl(Future(Result(T, E)))` when the body fails; one with a struct bundle names it, `Impl(Future(Result(T, E), Ctx))`. `Future(T)` means the row `Io`: an await or spawn through it injects the call's `Io`; a future whose bundle holds more than an `Io` is never viewed as `Future(T)` (E0605). A raw `IoFuture` flows into any bundle. `io.await(f)` / `io.spawn(f)` take the receiver as the bundle. `sleep`, `yield` and the async `Mutex`/channel methods return `Impl(Future(T))`: a struct-bundled task awaits them with its `Io`, `ctx.io.await(sleep(d, ctx.io))`. `yo fix --future-io-row` drops a spelled `Io` row.
-- `io.async` takes one closure typed `Impl(FnOnce(e : E) -> T)` and returns `Impl(Future(T, E))` (`std/prelude.yo`). The closure takes exactly ONE parameter, the effects struct: `(io : Io) =>` for an `Io`-only future (every std future), `(ctx : Ctx) =>` for a struct bundle, with every operation through `ctx.io` / `ctx.raise`. The body must NOT capture `io` or a handler from the enclosing scope (control-bound values cannot be captured). A fallible body returns a `Result` and reads a fallible future with `try(io.await(f))`.
+- `io.async` takes one closure typed `Impl(FnOnce(e : E) -> T)` and returns `Impl(Future(T, E))` (`std/prelude.yo`). The closure takes exactly ONE parameter, the effects struct: `(io : Io) =>` for an `Io`-only future (every std future), `(ctx : Ctx) =>` for a struct bundle, with every operation through `ctx.io` / `ctx.raise`. The body must NOT capture `io` from the enclosing scope. A fallible body returns a `Result` and reads a fallible future with `try(io.await(f))`.
 - `io.await(future)` awaits a `Future(T)`; a future with a struct bundle is awaited with its bundle: `Future(T, Ctx)` → `ctx.io.await(future, ctx)`. Low-level IO futures (`IO_*`, e.g. `IO_dir.mkdir`) take the `Io` last and are awaited where they are made: `io.await(IO_dir.mkdir(fd, path, mode, io))`.
 - Return `io.async(...)` directly as the last expression, or through a local that a later statement returns (or that is the body tail); both infer the closure's bare-variant tail from the function's result type (`issues/fixed/io-async-variant-inference-passes-check-but-fails-compile.md`):
 
@@ -280,7 +277,7 @@ handle.abort();
   - Also E0909: lending it a place through an `Rc`/`Arc` deref (pass the handle, `h : &Rc(S)`, and read `h.*.f` inside), or a place rooted in a `mut(G)` / `thread_local(mut(x))` binding (another task can reassign it during the await; lend a local copy). Unmarked globals and `::` constants are fine. The `Rc` rule is checked at the call that makes the future, so arms and block tails do not hide it, and it covers index places (`&mut xs(i)`).
   - A `&T` parameter reaches C by value, so the future keeps its own copy of a lent `&` parameter (`__yo_lent_<label>`) and borrows the parameter whole: `{ &p.f }` on a `&` parameter is an error in a capture list, and a returned future reaching a `&T` parameter only through a captured closure is E0909.
   - A call through a function value is assumed to borrow every place it lends; a match-arm binding and `_ := ...` are bindings. With a borrowing future, `io.await`'s bundle must be a place (`io`, `self.io`; E0910), and a later argument of the call that makes it may not move, assign or `&mut`-lend (also as a `&mut self` receiver) a place an earlier argument lends (E0910). `dyn(v)` is E0909 when a vtable method of `v` returns a borrowing future.
-- `handle.await(io)` returns `.Some(result)` on completion, `.None` when the task was aborted (an `unwind`, or `handle.abort()`). **A `JoinHandle` is move-only (§3.13 A3): awaiting or `join` CONSUMES it** (a second is E0901); `state()`, `is_finished()`, `abort()` and `as_ptr()` borrow it.
+- `handle.await(io)` returns `.Some(result)` on completion, `.None` when the task was aborted (`handle.abort()`). **A `JoinHandle` is move-only (§3.13 A3): awaiting or `join` CONSUMES it** (a second is E0901); `state()`, `is_finished()`, `abort()` and `as_ptr()` borrow it.
   - `handle.await(io)` is a BLOCKING poll loop in every context; inside an `io.async` body it nests the event loop (`YO_ASYNC_STRICT=1` panics there). Inside a task use `io.await(handle.join(io))`; a body that joins a captured handle moves it in (`io.async({ h }(io : Io) => io.await(h.join(io)))`).
   - The `std/async` combinators (`join_all`, `race`, `race_first`, `any`, `any_first`, `timeout`) are futures of the same kind and take their handles BY VALUE: `io.await(join_all(handles, io))` in `main` and in a task alike. `join_all`/`race_first`/`any_first` drain the list and `timeout` consumes its handle; `race`/`any` hand the list back (`(w, rest) := io.await(race(handles, io))`) so the losers can still be aborted. Walk a handle list by borrowing in place (`hs(i).abort()`), own one with `pop()`/`remove(i)`; `get(i)` copies and is E0901.
 - Dropping the handle without awaiting DETACHES the task (it keeps running and frees itself), which makes a fire-and-forget `io.spawn(task);` correct. Abort-on-drop is deliberately NOT the semantics.
@@ -442,7 +439,7 @@ When you add or change a fallible std API, pick one of these two; if neither fit
 | a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E)))` |
 | lookups where absence is not an error | **`Option(T)`** |
 
-The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. **No `exn` parameter and no `ctl` type in `std/` or new `src/` code.** `ctl` and `unwind` are being deleted (`plans/backlog/ERRORS_AS_VALUES.md`); `src/`'s own handler-style functions moved to `Result` in E-4a–d.
+The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. `ctl`, `unwind`, `Exception` and `ResumableException` were deleted in ERRORS_AS_VALUES E-5 (`plans/backlog/ERRORS_AS_VALUES.md`).
 
 `try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (`src/evaluator/builtins/try.yo`; E0934, E0935). In an `io.async` body, `try(io.await(f))`.
 
@@ -603,9 +600,8 @@ rewrote non-ASCII files at rc 0). Index with `Token.byte_offset` (`src/token.yo`
 ### An early return skips the restore after the fallible call
 
 A failure leaves the function that met it: `try(e)` returns on a `.Err` (the evaluator's own error path
-since ERRORS_AS_VALUES E-4a–d: no `src/` function takes an `Exception` parameter any more), and a
-swallowing handler's `unwind(...)` exits the function that installed it. Either way a save/restore around
-the fallible call in that same function never restores on the failure path:
+since ERRORS_AS_VALUES E-4a–d). A save/restore around the fallible call in that same function never
+restores on the failure path:
 
 ```yo ignore
 saved := ctx.flag;
@@ -622,7 +618,7 @@ compile stays set for the rest of it when a caller above goes on (a leaked
 ### Fallible compiler functions return a `Result`
 
 Since ERRORS_AS_VALUES E-4a–d the compiler fails through values: a fallible function in `src/` returns
-`Result(T, AnyError)` and takes no `Exception` parameter (the table above: no `exn`, no `ctl`). A new
+`Result(T, AnyError)`. A new
 fallible helper returns an `.Err`, and its callers pass a failure on with `try`
 (`src/evaluator/builtins/try.yo`; the failure path is an ordinary `return(...)`):
 

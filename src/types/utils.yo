@@ -2235,7 +2235,7 @@ is_future_value_type :: (fn(ty : &TypeValue) -> bool)(
 );
 /// The walk state of one top-level type predicate (`type_needs_drop`
 /// and its pre-flip sibling, `type_is_move_only`,
-/// `type_reaches_non_atomic_cell`, `type_is_control_bound`). There is no
+/// `type_reaches_non_atomic_cell`). There is no
 /// depth cap on an answer: a `false` past some depth would say "nothing to
 /// drop" of an ordinary value nested that deep, and its teardown would never
 /// be emitted (issues/fixed/yo-self-rc-depth-cap-skips-deep-teardown.md).
@@ -3023,135 +3023,6 @@ _reaches_non_atomic_cell_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, de
     _ => false
   )
 });
-/// The walk behind `type_is_control_bound`. It goes through pointers and
-/// reference objects too (a `*(Node)` field of `Node`), so self-reference is
-/// common here: `_TypeWalk`'s path ends each cycle where it closes, and its
-/// memo walks a shared sub-graph once.
-_type_is_control_bound_inner :: (fn(ty : &TypeValue, w : &mut _TypeWalk, depth : u32) -> bool)(
-  cond(
-    (depth > _TYPE_WALK_MAX_DEPTH) => {
-      w.cut = true;
-      false
-    },
-    true => match(
-      ty,
-      // Only a `ctl(...) -> ret` function value is itself control-bound. A
-      // regular `fn(...)` is a plain fn pointer — even if its params/return
-      // reference `ctl`, the value does not carry a CF (it merely calls one
-      // the caller provides).
-      Rc(.Func({ meta : __fm1 })) => __fm1.*.*.is_control,
-      // Aggregates — control-bound iff any field is.
-      Rc(.Struct({ field_types : fields })) => match(
-        _type_walk_enter(w, ty, depth),
-        .Some(seen) => seen,
-        .None => {
-          (found : bool) = false;
-          (i : usize) = usize(0);
-          while((i < fields.len()) && !found, {
-            match(
-              fields.get(i),
-              .Some(ft) => {
-                found = recur(&ft, w, depth + u32(1));
-              },
-              .None => ()
-            );
-            i = (i + usize(1));
-          });
-          _type_walk_leave(w, ty, depth, found)
-        }
-      ),
-      Rc(.Tuple(field_labels : _, field_types : fields)) => match(
-        _type_walk_enter(w, ty, depth),
-        .Some(seen) => seen,
-        .None => {
-          (found : bool) = false;
-          (i : usize) = usize(0);
-          while((i < fields.len()) && !found, {
-            match(
-              fields.get(i),
-              .Some(ft) => {
-                found = recur(&ft, w, depth + u32(1));
-              },
-              .None => ()
-            );
-            i = (i + usize(1));
-          });
-          _type_walk_leave(w, ty, depth, found)
-        }
-      ),
-      Rc(.Union(name : _, field_labels : _, field_types : fields)) => match(
-        _type_walk_enter(w, ty, depth),
-        .Some(seen) => seen,
-        .None => {
-          (found : bool) = false;
-          (i : usize) = usize(0);
-          while((i < fields.len()) && !found, {
-            match(
-              fields.get(i),
-              .Some(ft) => {
-                found = recur(&ft, w, depth + u32(1));
-              },
-              .None => ()
-            );
-            i = (i + usize(1));
-          });
-          _type_walk_leave(w, ty, depth, found)
-        }
-      ),
-      Rc(.EnumT({ variant_fields : all_fields })) => match(
-        _type_walk_enter(w, ty, depth),
-        .Some(seen) => seen,
-        .None => {
-          (found : bool) = false;
-          (vi : usize) = usize(0);
-          while((vi < all_fields.len()) && !found, {
-            match(
-              all_fields.get(vi),
-              .Some(v_fields) => {
-                (fi : usize) = usize(0);
-                while((fi < v_fields.len()) && !found, {
-                  match(
-                    v_fields.get(fi),
-                    .Some(ft) => {
-                      found = recur(&ft, w, depth + u32(1));
-                    },
-                    .None => ()
-                  );
-                  fi = (fi + usize(1));
-                });
-              },
-              .None => ()
-            );
-            vi = (vi + usize(1));
-          });
-          _type_walk_leave(w, ty, depth, found)
-        }
-      ),
-      // Element/pointee recursion (rule 11: a pointer to a ctl type is itself
-      // control-bound — `*(Raise)` must be rejected).
-      Rc(.SliceT(elem)) => recur(&elem.*, w, depth + u32(1)),
-      Rc(.Array(element : elem, length : _, length_var : _)) => recur(&elem.*, w, depth + u32(1)),
-      Rc(.Pointer(pointee : p)) => recur(&p.*, w, depth + u32(1)),
-      // SomeT — conservatively false (no resolved concrete type to follow
-      // on this path).
-      _ => false
-    )
-  )
-);
-/// Return `true` if `ty` is control-bound — i.e. it IS, or transitively
-/// contains, a `ctl(...) -> ret` control-function type. Such a value is
-/// frame-bound (its body may `unwind` out of the install frame), so it must
-/// not escape: be bound at module level, captured by a closure, or have a
-/// pointer formed to it (the §4 escape-boundary / ctl rules in the algebraic
-/// effects analysis).
-type_is_control_bound :: (fn(ty : &TypeValue) -> bool)({
-  w := _type_walk_new();
-  _type_is_control_bound_inner(ty, &mut w, u32(0))
-});
-/// The error for a control-bound field of a reference or atomic type.
-control_bound_field_message :: (fn(label : &String, ty : &TypeValue) -> String)(
-  `Field "${label}" of a reference type cannot hold ${type_to_string(ty)}: it is (or contains) a \`ctl\` handler, which unwinds into the frame that installed it. A reference object outlives that frame, so a later call through the object would unwind into a frame that no longer exists. Pass the handler as an argument instead, or keep it in a value struct.`
-);
 /// True iff `id` is already in `visited` (linear scan; visited lists are tiny).
 /// Compared in place: a `get_cloned` per probe deep-copies every visited id,
 /// and this guard runs at every struct or enum node of every type walk.
@@ -4916,7 +4787,6 @@ export(prohibit_void_type);
 export(type_requires_comptime_modifier, type_prohibits_comptime_modifier);
 export(type_implements_runtime_builtin, type_implements_runtime, type_is_comptime_only);
 export(type_needs_drop, type_reaches_non_atomic_cell, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_type_lacks_clone_fn, type_lacks_clone, bump_trait_impl_epoch, trait_impl_epoch, move_only_reason, move_only_declarations_exist, note_move_only_possible, is_value_nominal_type, MoveOnlyNominalFn, set_move_only_nominal_fn, GenericOwnerDropFn, set_generic_owner_drop_fn);
-export(type_is_control_bound);
 export(buffer_element_type, buffer_element_types, value_type_owns_buffer, value_type_owns_buffer_outright);
 export(type_requires_inference);
 export(type_contains_some_type);
@@ -5384,7 +5254,7 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
   });
   `Enum variant "${variant}" not found in enum ${type_to_string(enum_ty)}. Its variants: ${list}.`
 });
-export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message, control_bound_field_message);
+export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
 export(deref_miss_note, unknown_field_through_deref_message);
 /// `err` with its primary diagnostic marked `generic_independent` when
 /// neither `a` nor `b` contains a type variable: a mismatch between two such
@@ -5672,7 +5542,6 @@ fn_trait_call_func_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
               has_variadic : false,
               is_extern : Option(String).None,
               extern_name : Option(String).None,
-              is_control : false,
               variadic_label : Option(String).None,
               variadic_comptime : false
             )

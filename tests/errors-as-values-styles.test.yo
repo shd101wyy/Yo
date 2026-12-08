@@ -1,9 +1,7 @@
 //! The E-2 eval tasks (plans/backlog/ERRORS_AS_VALUES.md §4, "The evals"),
-//! each written twice: with a handler (`exn : Exception`, `exn.throw`, a
-//! catch handler that unwinds) and as values (`Result`, `try`, `match`). The
-//! two must agree on every input; the model-written solutions the eval
-//! measured are summarized in the plan.
-{ Exception, AnyError, Error } :: import("std/error");
+//! written as values (`Result`, `try`, `match`); the model-written solutions
+//! the eval measured are summarized in the plan.
+{ Error } :: import("std/error");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt");
@@ -104,73 +102,7 @@ _show :: (fn(r : Result(i64, AppError), label : &str) -> String)(
   )
 );
 // ---------------------------------------------------------------------------
-// With a handler
-// ---------------------------------------------------------------------------
-parse_port_exn :: (fn(s : &String, exn : Exception) -> i64)({
-  n := match(_digits(s), .Ok(n) => n, .Err(e) => exn.throw(dyn(Box.new(e))));
-  if((n < i64(1)) || (n > i64(65535)), {
-    exn.throw(dyn(Box.new(AppError.OutOfRange(n : n))));
-  });
-  n
-});
-sum_ports_exn :: (fn(xs : &ArrayList(String), exn : Exception) -> i64)({
-  (mut(total) : i64) = i64(0);
-  for(xs, x => {
-    total = (total + parse_port_exn(x, exn));
-  });
-  total
-});
-port_of_exn :: (fn(lines : &ArrayList(String), key : &String, exn : Exception) -> i64)({
-  v := match(_find(lines, key), .Ok(v) => v, .Err(e) => exn.throw(dyn(Box.new(e))));
-  parse_port_exn(&v, exn)
-});
-/// A missing key is the one failure that does not reach the caller.
-port_or_default_exn :: (fn(lines : &ArrayList(String), key : &String, default : i64, exn : Exception) -> i64)(
-  match(
-    _find(lines, key),
-    .Ok(v) => parse_port_exn(&v, exn),
-    .Err(.Missing(_)) => default,
-    .Err(e) => exn.throw(dyn(Box.new(e)))
-  )
-);
-/// Each element gets its own catch: a helper frame per call.
-_is_valid_exn :: (fn(x : &String) -> bool)({
-  invalid := Exception(throw : (_e -> unwind(false)));
-  _ := parse_port_exn(x, invalid);
-  true
-});
-count_valid_exn :: (fn(xs : &ArrayList(String)) -> Counts)({
-  (mut(ok) : usize) = usize(0);
-  (mut(bad) : usize) = usize(0);
-  for(xs, x => {
-    if(_is_valid_exn(x), {
-      ok = (ok + usize(1));
-    }, {
-      bad = (bad + usize(1));
-    });
-  });
-  Counts(valid : ok, invalid : bad)
-});
-/// A caller's catch: the handler's `unwind` ends this frame with the line,
-/// so each call a caller prints gets a frame of its own.
-_show_port_exn :: (fn(s : &String) -> String)({
-  printed := Exception(throw : (e -> unwind(`error: ${e.to_string()}`)));
-  `port ${parse_port_exn(s, printed)}`
-});
-_show_sum_exn :: (fn(xs : &ArrayList(String)) -> String)({
-  printed := Exception(throw : (e -> unwind(`error: ${e.to_string()}`)));
-  `sum ${sum_ports_exn(xs, printed)}`
-});
-_show_port_of_exn :: (fn(lines : &ArrayList(String), key : &String) -> String)({
-  printed := Exception(throw : (e -> unwind(`error: ${e.to_string()}`)));
-  `port ${port_of_exn(lines, key, printed)}`
-});
-_show_or_default_exn :: (fn(lines : &ArrayList(String), key : &String, default : i64) -> String)({
-  printed := Exception(throw : (e -> unwind(`error: ${e.to_string()}`)));
-  `port ${port_or_default_exn(lines, key, default, printed)}`
-});
-// ---------------------------------------------------------------------------
-// Both agree
+// The tasks
 // ---------------------------------------------------------------------------
 _list :: (fn(items : &str) -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
@@ -182,8 +114,7 @@ _list :: (fn(items : &str) -> ArrayList(String))({
 });
 _check_port :: (fn(s : &str, want : &str) -> unit)({
   v := String.from(s);
-  assert(_show(parse_port(&v), "port") == want.*, `values: ${s}`);
-  assert(_show_port_exn(&v) == want.*, `handler: ${s}`);
+  assert(_show(parse_port(&v), "port") == want.*, s);
 });
 test("task 1: parse_port", {
   _check_port("8080", "port 8080");
@@ -195,14 +126,11 @@ test("task 2: sum_ports stops at the first failure", {
   ok := _list("80,443");
   bad := _list("80,x,443");
   assert(_show(sum_ports(&ok), "sum") == "sum 523", "values");
-  assert(_show_sum_exn(&ok) == "sum 523", "handler");
   assert(_show(sum_ports(&bad), "sum") == "error: not a number: x", "values, failure");
-  assert(_show_sum_exn(&bad) == "error: not a number: x", "handler, failure");
 });
 _check_port_of :: (fn(lines : &ArrayList(String), want : &str) -> unit)({
   key := String.from("port");
-  assert(_show(port_of(lines, &key), "port") == want.*, `values: ${want}`);
-  assert(_show_port_of_exn(lines, &key) == want.*, `handler: ${want}`);
+  assert(_show(port_of(lines, &key), "port") == want.*, want);
 });
 test("task 3: port_of propagates either failure", {
   _check_port_of(&_list("host=a,port=9000"), "port 9000");
@@ -214,14 +142,10 @@ test("task 4: a missing key gives the default, other failures pass", {
   missing := _list("host=a");
   zero := _list("port=0");
   assert(_show(port_or_default(&missing, &key, i64(8000)), "port") == "port 8000", "values");
-  assert(_show_or_default_exn(&missing, &key, i64(8000)) == "port 8000", "handler");
   assert(_show(port_or_default(&zero, &key, i64(8000)), "port") == "error: out of range: 0", "values, failure");
-  assert(_show_or_default_exn(&zero, &key, i64(8000)) == "error: out of range: 0", "handler, failure");
 });
 test("task 5: count_valid never stops", {
   xs := _list("1,,2,99999,3");
   c := count_valid(&xs);
-  d := count_valid_exn(&xs);
   assert((c.valid == usize(3)) && (c.invalid == usize(2)), "values");
-  assert((d.valid == usize(3)) && (d.invalid == usize(2)), "handler");
 });

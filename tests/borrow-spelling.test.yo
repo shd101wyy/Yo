@@ -1194,7 +1194,7 @@ test("a Dyn over a trait with an elided-origin projection method", {
 // A projection called through a value (decision 43 step 2, N1c): a
 // `fn(...) -> &T` parameter or field, an `Impl(Fn(...) -> &T)` or
 // `Dyn(Fn(...) -> &T)` holding a named projection or a closure whose body
-// yields `&place`, and an effect operation `ctl(...) -> &T`. The call is the
+// yields `&place`, and a `fn(...) -> &(T, key)` naming its origin. The call is the
 // place, its `&T` arguments are passed by address, and its result origin is
 // O2's per-call default: every reference argument.
 bs_first :: (fn(t : &BsTrio) -> &i32)(&t.a);
@@ -1216,13 +1216,13 @@ bs_via_dyn :: (fn(f : Box(Dyn(Fn(t : &BsTrio) -> &i32)), t : &BsTrio) -> i32)({
   r := f(&t.*);
   bs_ret_read(r)
 });
-BsAsk :: (ctl(key : &i32) -> &(i32, key));
+BsAsk :: (fn(key : &i32) -> &(i32, key));
 bs_ask_use :: (fn(ask : BsAsk) -> i32)({
   k := i32(31);
   r := ask(&k);
   bs_ret_read(r)
 });
-test("a projection is called through a function value, a closure trait and an effect operation", {
+test("a projection is called through a function value and a closure trait", {
   mut(t) := BsTrio(a : i32(1), b : i32(2), c : i32(3));
   assert(bs_via_fn(bs_first, &t) == i32(1), "a `fn(...) -> &T` parameter");
   h := BsProj(get : bs_first, put : bs_third_mut);
@@ -1242,7 +1242,7 @@ test("a projection is called through a function value, a closure trait and an ef
   (ask : BsAsk) = (fn(key : &i32) -> &(i32, key))({
     return(&key.*);
   });
-  assert(bs_ask_use(ask) == i32(31), "a `ctl` handler resumes with a place of its key");
+  assert(bs_ask_use(ask) == i32(31), "a `fn` value returns a place of its key");
 });
 comptime_expect_error(
   bs_fn_value_freezes :: (fn(f : (fn(t : &BsTrio) -> &i32), t : &mut BsTrio) -> i32)({

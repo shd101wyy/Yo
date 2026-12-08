@@ -219,7 +219,7 @@ t.join();
 
 这由编译器在结构上保证，因此锁的窗口不能逃逸闭包作用域。没有用户可见的守卫类型或生命周期需要管理。
 
-解锁是自动的——私有解锁器对象在正常返回和 `unwind(...)` 时都会释放锁，保证结构化解锁配对。
+解锁是自动的——私有解锁器对象在闭包返回时释放锁，保证结构化解锁配对。
 
 **可重入锁定会 panic。** 同一线程在同一个互斥锁的 `with_lock` 内部再次调用 `with_lock`，会在所有平台上以 `Mutex: locked again by the thread that already holds it` panic（规则 D5），而 Rust 的 `std::sync::Mutex` 可能死锁或 panic。Yo 不提供可重入互斥锁。
 

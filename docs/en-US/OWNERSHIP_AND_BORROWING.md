@@ -215,7 +215,7 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 
 - **Scope end.** Owned locals that were not moved are dropped when their
   scope ends.
-- **Early exit.** `return`, `break` and `unwind` drop what the exited scopes
+- **Early exit.** `return`, `try` and `break` drop what the exited scopes
   still own.
 - **Reassignment.** `x = v` drops the old value of `x` right after the store.
   `previous := (x = v)` keeps it instead.
