@@ -55,6 +55,7 @@ becomes how a module leaves it.
 | D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma. *Amended 2026-12-01 (maintainer):* S1 is dropped, so D8 no longer gates anything; S0 stays done and its both-modes sweep still guards the default |
 | D9 | **The solver must run wherever `yo` runs before the default depends on it** (maintainer, 2026-11-15): step SD, gate G6 (§2.3) |
 | D10 | **Which command proves which module** (maintainer, 2026-11-15; §5 item 11). `yo build` proves every module of the package it builds, once each. `yo check <file>` proves that file. A dependency, std included, is not proved by its consumer: its contracts are the consumer's assumptions |
+| D11 | **Written specs are graded, not mandatory** (maintainer, 2026-12-08; §2.4). The default requires no written spec: "no runtime error" is every function's spec, through the automatic obligations. `yo verify` marks an exported `ok` function with no non-trivial `ensures` as `unspecified`, and an `ensures` that holds for any body as `trivial`. Both are counted, `trivial` is a warning, and `--strict` denies both. Neither pragma changes, and D6's table stands |
 
 Both behaviours survive the flip. Only one spelling goes, because its behaviour becomes
 what a module gets with no pragma:
@@ -297,6 +298,31 @@ is the default:
   carries `libz3.a`, `libz3.so` and the Java and .NET bindings, and all of it
   is unpacked.
 
+### 2.4 Written specs (D11)
+
+The question was whether every function must carry a `requires`/`ensures`, since models write most Yo (`issues/fixed/2026-12-08-should-every-function-carry-a-written-spec.md`).
+
+**Verdict (maintainer, 2026-12-08): no. A spec is asked for where it changes an outcome, and the cheap ways around the rule are made visible.**
+
+- **Every function has a spec already:** it raises no runtime error. The automatic obligations state it and no annotation is needed.
+- **A refuted automatic obligation asks for a `requires`.** D6's report for an uncontracted function carries the counter-example and names the precondition to write (S6a).
+- **An exported function owes an `ensures`.** By D10 it is all a consumer may assume. `unspecified` marks an `ok` function that is named in its module's `export(...)` (or is an inherent method of a type named there) and has no non-trivial `ensures`.
+  - Not counted: a function with a `unit` result and no `&mut` parameter, a `logic`, a `lemma`, a `law`, `main`, a test body, and a trait `impl` method (its contract is the trait's).
+  - It is a marker on `ok`, like `vacuous`. A function outside the subset is never `unspecified`, so the rule never asks for a contract that would need `assumed()`.
+- **An `ensures` that claims nothing is `trivial`.** One probe per clause (`ensures-trivial`): the function's `requires` and parameter refinements are assumed, the result and every `&mut` parameter are fresh, and the clause is the goal. Proved means the clause holds for any body.
+  - If the premises themselves are unsatisfiable, the function is `contradictory` instead.
+  - A `lemma` is exempt: an empty proof is a proof. `assumed()` functions are probed.
+  - The probe's cache key holds no body, so only a contract edit re-solves it. It runs at the small budget (§3.2, S4-4) and changes no verdict.
+- **Severity.** Both are counted in every run's summary and JSON. A trivial clause is also a warning in `check`, `compile` and `build`. `--strict` is `--deny assumed,outside-subset,unproven,infeasible,unspecified,trivial`. The strict pragma only counts: an error there would make `assumed()` the cheapest fix.
+- **No opt-out syntax.** A function whose only spec is its effect is outside the subset or exempt by shape, and a gate that does not want the rule spells its own `--deny` list.
+- **Not checked:** an always-true `requires` (by D6 it only makes the function stricter), and whether a non-trivial `ensures` says enough (a law's job).
+
+```text
+verify: 9 ok, … (1 of the ok vacuous; 3 of 12 exported unspecified; 1 trivial ensures) — …
+```
+
+Steps: the probe is **S2b** (v0.2.88; it is the body-dropped conclusion probe of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate). The export plumbing, `unspecified`, the report wording and `yo init`'s template are part of **S6a**.
+
 ## 3. The steps
 
 In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (D8) and is dropped (below).
@@ -307,10 +333,11 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **S1** | **Dropped 2026-12-01 (maintainer):** S6a is about seven releases away, and a pragma scaffolded now would be an unbound name once S6b deletes it, leaving every user project a line to remove. New projects get verification through S6a. *Evidence kept:* with the pragma hand-added to a scaffolded project and no Z3, `check`, `build`, `build run` and `build test` pass with the `no Z3 solver found` hint; the hint is printed once per verified module rather than once per build, which G6 (§4) words as "exactly one line", an SD item, fixed by SD (`issues/fixed/2026-12-01-a-build-without-a-solver-prints-the-no-z3-hint-once-per-module.md`). Original text: `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
+| **S2b** | The `ensures-trivial` probe of D11 (§2.4): one body-dropped conclusion probe per `ensures` clause, the `trivial` marker and its warning, `--deny trivial`, and `--strict` denying it; an unsatisfiable `requires` behind a trivial clause reads `contradictory`. It records its cold cost as S2 did | S | S2; no seed gate (no syntax, no builtin) |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
 | **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, S4-2, the pool, and S4-4, the budgets, are built**; S4-3 is measured and not needed yet (§3.2) | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
-| **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
+| **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma. It also carries D11's export plumbing (each `export(...)` name mapped to its function), the `unspecified` marker and count, `--strict` denying `unspecified`, the D6 report naming the `requires` to write, and `yo init`'s library template stating its `ensures` | M, plus the tree sweep below | S0, S2b, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
 
 ### 3.1 Order with SPEC_AND_PROOF (maintainer, 2026-11-27)
