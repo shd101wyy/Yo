@@ -1,0 +1,51 @@
+$ yo fix main.yo --generic-bounds
+fix: generic-bounds: main.yo:4:9: fn(...) gains where(T <: Add(T)(Output := T))
+fix: generic-bounds: main.yo:5:11: fn(...) gains where(T <: Clone)
+fix: generic-bounds: main.yo:6:11: fn(...) gains where(T <: Default)
+fix: generic-bounds: main.yo:7:10: fn(...) gains where(T <: FromIntLiteral)
+fix: generic-bounds: main.yo:9:10: fn(...) gains where(T <: Clone)
+fix: generic-bounds: main.yo:11:13: fn(...) gains duck(T)
+fix: generic-bounds: main.yo:12:10: fn(...) gains where(A <: Add(A)(Output := A), B <: Clone)
+fix: generic-bounds: made 8 edit(s) in 1 file(s)
+rc=0
+$ yo check main.yo
+check: parsing <REPO>/std/prelude.yo
+check: parsed <PRELUDE_EXPRS> top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs (prelude)
+check: <REPO>/std/prelude.yo — evaluator OK
+check: parsing main.yo
+check: parsed 13 top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs
+check: main.yo — evaluator OK
+rc=0
+$ !cat main.yo
+// GCM-2: `yo fix --generic-bounds` writes the bounds E0634 asks for.
+{ println } :: import("std/fmt");
+
+sum :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T), T <: Add(T)(Output := T))) -> T)(x + y);
+twice :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)(x.clone());
+fresh :: (fn(generic(T : Type), where(T <: Default)) -> T)(T.default());
+zero :: (fn(generic(T : Type), where(T <: FromIntLiteral)) -> T)(T.from_int_literal(0));
+needs_clone :: (fn(generic(U : Type), u : &U, where(U <: Clone)) -> U)(u.clone());
+pass :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)(needs_clone(x));
+show :: (fn(generic(U : Type), u : &U, duck(U)) -> U)(u.clone());
+checked :: (fn(generic(T : Type), x : &T, where(T <: Clone), duck(T)) -> T)(show(x));
+both :: (fn(generic(A : Type, B : Type), a : A, b : &B, where(A <: Add(A)(Output := A), B <: Clone), requires(true)) -> B)({
+  _s := (a + a);
+  b.clone()
+});
+
+main :: (fn() -> unit)({
+  println(sum(i32(1), i32(2)));
+  (z : i32) = zero();
+  println(&z);
+  n := i32(3);
+  println(twice(&n));
+  println(pass(&n));
+  println(checked(&n));
+  println(both(i32(1), &n));
+  (f : i32) = fresh();
+  println(&f);
+});
+export(main);
+rc=0
