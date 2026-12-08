@@ -1,6 +1,6 @@
 # Should every function carry a written spec?
 
-**Kind:** design question: an open decision, not a defect. Filed 2026-12-08 at the maintainer's request, to be settled before DEFAULT_ON_VERIFICATION S6a (report by default, v0.2.90 on `plans/ROADMAP.md`).
+**Kind:** design question. **Decided 2026-12-08 (maintainer, advisor verdict): (C) with five amendments, recorded as DEFAULT_ON_VERIFICATION D11 and §2.4.** Filed 2026-12-08 at the maintainer's request, to be settled before DEFAULT_ON_VERIFICATION S6a (report by default, v0.2.90 on `plans/ROADMAP.md`).
 
 ## The question
 
@@ -51,3 +51,18 @@ Yo is written mostly by language models, and the case for verification on by def
    - the `yo verify` summary line beside `vacuous`;
    - the JSON report;
    - the pack (`pack/context.md`), so a model writing Yo learns the rule from the first file it reads.
+
+## Verdict (2026-12-08)
+
+**(C), amended**, recorded in `plans/backlog/DEFAULT_ON_VERIFICATION.md` as D11 and §2.4:
+
+1. "Exported" means named in `export(...)`; Yo has no `pub`.
+2. `unspecified` is a marker on an `ok` function, like `vacuous`. A function outside the subset is never `unspecified`, so the rule never asks for a contract that would need `assumed()`.
+3. A trivial `ensures` does not count as a spec.
+4. The errors live in `--strict` (`--deny unspecified,trivial` join its list), not in the `verify` pragma; D6's table stands.
+5. C.4 is SELF_VERIFICATION's body-dropped conclusion probe and lands as step S2b (v0.2.88). C.1 to C.3 land in S6a (v0.2.90).
+
+The open points:
+- **Point 1:** no opt-out syntax. A function whose only spec is its effect is outside the subset or exempt by shape: a `unit` result and no `&mut` parameter.
+- **Point 2:** a trivial clause is a warning in every mode, and `--strict` denies it. An always-true `requires` is not checked, but an unsatisfiable one behind a trivial clause reads `contradictory`.
+- **Point 3:** the count goes in the summary line, the JSON and the manual. The pack gets the rule, not the count.

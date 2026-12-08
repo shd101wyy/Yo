@@ -306,7 +306,11 @@ against `--strict`). The gate:
   contract passing a strict gate is exactly the lie the gate exists to
   stop. A vacuous conclusion is a warning whose hint says "delete this
   clause" (an author optimizing for a count has no reason to keep it);
-  it is sound, so it does not fail the gate.
+  it is sound, so it does not fail the gate. *Amended 2026-12-08
+  (DEFAULT_ON_VERIFICATION D11, §2.4):* the body-dropped probe lands as
+  that plan's S2b; a `trivial` clause stays a warning in every mode and
+  `--strict` denies it, as it denies `outside-subset`, another coverage
+  hole. No count ratchet on `std` before S3.
 - **The ratchet**: the sweep records, per module, hypothesis-vacuous
   functions and vacuous-conclusion clauses alongside
   ok-with-obligations; both may only fall. A rise fails CI exactly like
