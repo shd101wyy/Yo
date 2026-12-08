@@ -66,7 +66,7 @@ The same hooks raise warning E0634 by default in `check`, `compile`, `build` and
 `missing` site whose receiver is one of the trial's own binders (`op`, `method`, `field`, `smember`,
 `ctor`, `conv`, `callee`), and a checked type variable passed to a callee's `duck(...)` binder. The
 `copy` class stays the census's alone. A warning raised inside the std under `--std-path`/`YO_STD` is
-filtered like every warning, so std's sites are the census's to count. `YO_DEBUG_GENERIC_BOUNDS=off`
+filtered like every warning when std is imported, so std's sites are the census's to count. `YO_DEBUG_GENERIC_BOUNDS=off`
 turns the check off (the A/B of its cost); `YO_DEBUG_GBC_TRACE=1` prints one `[gbc-call]` line per
 generic call the check reads and one `[gbc-callee]` line per bound it judges there.
 
@@ -100,7 +100,11 @@ variable is used prints one line:
 - `copy` rides on the copy audit (`YO_AUDIT_COPY_TRAIT`'s hold-and-judge): a store of a variable of a
   type variable's type that a later read needs.
 - `callee` judges both a plain call and a call resolved through the method path: the callee's
-  where-traits come off its per-function table or, failing that, its forall binders' own bounds.
+  where-traits come off its per-function table (`get_func_where_constraints`), which holds a
+  `generic(T : Type)` binder's bounds since GCM-2, and its `duck` binders off the SomeTs of its
+  registered function type.
+- A filtered std site still shows under `yo check ./std`: a module checked as an entry carries a
+  relative path, which the std-root filter does not match (the prelude's sites stay filtered).
 - `owner` is the site of the outermost trial on the stack: the signature a `duck` clause goes on.
 - With the knob off and the check off (`yo test`, `YO_DEBUG_GENERIC_BOUNDS=off`) nothing is computed,
   printed or changed: every hook reads one module-level bool.
