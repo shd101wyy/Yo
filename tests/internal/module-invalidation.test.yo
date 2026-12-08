@@ -13,7 +13,6 @@
 //!   4. overlay forgotten + invalidated again — disk truth restored, the
 //!      analysis is clean again.
 { String } :: import("std/string");
-{ Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { Path } :: import("std/path");
@@ -75,20 +74,12 @@ _analyze_app_ok :: (fn(app_path : &String, std_path : &String, io : Io) -> bool)
 });
 
 test("B1: imported-file edit visible after overlay + invalidation", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_b1_invalidation_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_V1), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_APP), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_V1), io)).expect("test io failed");
+  io.await(write_string(Path.new(app_path.clone()), String.from(_APP), io)).expect("test io failed");
   std_path := resolve_std_path();
   // Make sure no earlier state for these paths leaks between runs.
   mm_forget_open_document(lib_path.clone());
@@ -127,18 +118,10 @@ test("B1: imported-file edit visible after overlay + invalidation", {
 });
 
 test("B2: repeated re-analysis keeps registry entry counts stable", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_b1_invalidation_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   doc_path := `${dir}/impl_doc.yo`;
-  match(io.await(write_string(Path.new(doc_path.clone()), String.from(_IMPL_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(doc_path.clone()), String.from(_IMPL_DOC), io)).expect("test io failed");
   std_path := resolve_std_path();
   // Round 1 establishes the doc's registry generation; every later round
   // purges it (via the invalidation) before re-registering an identical
@@ -190,18 +173,10 @@ test("B2: repeated re-analysis keeps registry entry counts stable", {
 });
 
 test("B2: re-analysis keeps the memo and trait-default registries flat", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_b2_memo_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   doc_path := `${dir}/trait_doc.yo`;
-  match(io.await(write_string(Path.new(doc_path.clone()), String.from(_TRAIT_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(doc_path.clone()), String.from(_TRAIT_DOC), io)).expect("test io failed");
   std_path := resolve_std_path();
   assert(_doc_round(doc_path.clone(), String.from(_TRAIT_DOC), std_path.clone(), io), "round 1 should analyze clean");
   total1 := (ifc_memo_entry_count() + trait_default_entry_count() + type_intern_entry_count() + mutation_summary_entry_count());
@@ -223,20 +198,12 @@ test("B2: re-analysis keeps the memo and trait-default registries flat", {
 // re-forces in place. An imported, unopened module's walk releases it like a
 // one-shot command's, and closing a document releases its own.
 test("B3: only open documents keep their walk context", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_b3_retention_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_V1), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_APP), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_V1), io)).expect("test io failed");
+  io.await(write_string(Path.new(app_path.clone()), String.from(_APP), io)).expect("test io failed");
   std_path := resolve_std_path();
   mm_set_open_document(app_path.clone(), String.from(_APP));
   _inv := mm_invalidate_document(app_path.clone());
@@ -275,21 +242,13 @@ _retained_info_count :: (fn(doc_path : &String, text : &String, std_path : &Stri
   n
 });
 test("CTFE: an executed clone's metadata does not outlive the call", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_ctfe_purge_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   std_path := resolve_std_path();
   one_path := `${dir}/one.yo`;
   eleven_path := `${dir}/eleven.yo`;
-  match(io.await(write_string(Path.new(one_path.clone()), _ctfe_doc(usize(1)), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(io.await(write_string(Path.new(eleven_path.clone()), _ctfe_doc(usize(11)), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(one_path.clone()), _ctfe_doc(usize(1)), io)).expect("test io failed");
+  io.await(write_string(Path.new(eleven_path.clone()), _ctfe_doc(usize(11)), io)).expect("test io failed");
   one := _retained_info_count(&one_path, _ctfe_doc(usize(1)), std_path.clone(), io);
   eleven := _retained_info_count(&eleven_path, _ctfe_doc(usize(11)), &std_path, io);
   per_call := ((eleven - one) / usize(10));
@@ -312,21 +271,13 @@ _overload_doc :: (fn(calls : usize) -> String)({
   doc
 });
 test("overload trials: a trial's clones leave no metadata behind", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_overload_trial_purge_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   std_path := resolve_std_path();
   one_path := `${dir}/one.yo`;
   eleven_path := `${dir}/eleven.yo`;
-  match(io.await(write_string(Path.new(one_path.clone()), _overload_doc(usize(1)), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(io.await(write_string(Path.new(eleven_path.clone()), _overload_doc(usize(11)), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(one_path.clone()), _overload_doc(usize(1)), io)).expect("test io failed");
+  io.await(write_string(Path.new(eleven_path.clone()), _overload_doc(usize(11)), io)).expect("test io failed");
   one := _retained_info_count(&one_path, _overload_doc(usize(1)), std_path.clone(), io);
   eleven := _retained_info_count(&eleven_path, _overload_doc(usize(11)), &std_path, io);
   per_call := ((eleven - one) / usize(10));
@@ -347,18 +298,10 @@ test("captures: a specialization of a handle-backed FuncVal stores no flat captu
   // ~1,780 entries per derivation in the compiler's own modules, ~0.5 GB of
   // `check src/main.yo`. It now takes the original's first `n_vals` handles and
   // reads names/types through them (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.13).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_spec_capture_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   doc_path := `${dir}/spec.yo`;
-  match(io.await(write_string(Path.new(doc_path.clone()), String.from(_SPEC_CAPTURE_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(doc_path.clone()), String.from(_SPEC_CAPTURE_DOC), io)).expect("test io failed");
   std_path := resolve_std_path();
   specs_before := specialization_cache_count();
   flat_before := specialization_flat_capture_count();
@@ -374,18 +317,10 @@ test("captures: a handle-backed FuncVal keeps no capture value snapshot", {
   // handles, and each derivation (specialization, ctl instance, impl-generic
   // injection) copied it: ~190 MB of `check src/main.yo`. The values are now
   // read from the handles' cells (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.16).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_spec_capval_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   doc_path := `${dir}/spec.yo`;
-  match(io.await(write_string(Path.new(doc_path.clone()), String.from(_SPEC_CAPTURE_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(doc_path.clone()), String.from(_SPEC_CAPTURE_DOC), io)).expect("test io failed");
   std_path := resolve_std_path();
   specs_before := specialization_cache_count();
   vals_before := specialization_capture_value_count();
@@ -426,21 +361,13 @@ test("owner logs: a one-shot command records none, an invalidating one does", {
   // module's registry entries. A one-shot `check`/`compile`/`doc`/`verify`
   // never invalidates, so it switches them off (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md
   // §0.15); `yo lsp` and the watch modes keep the default, on.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_owner_log_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   std_path := resolve_std_path();
   off_path := `${dir}/off.yo`;
   on_path := `${dir}/on.yo`;
-  match(io.await(write_string(Path.new(off_path.clone()), String.from(_IMPL_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(io.await(write_string(Path.new(on_path.clone()), String.from(_IMPL_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(off_path.clone()), String.from(_IMPL_DOC), io)).expect("test io failed");
+  io.await(write_string(Path.new(on_path.clone()), String.from(_IMPL_DOC), io)).expect("test io failed");
   set_owner_logs_enabled(false);
   before_off := owned_id_log_entry_count();
   assert(_doc_round(off_path.clone(), String.from(_IMPL_DOC), std_path.clone(), io), "the document analyzes clean with owner logs off");
@@ -459,18 +386,10 @@ test("match-arm registry: re-analysis keeps it flat", {
   /// document's owner and purged with the other ExprId-keyed tables, so the
   /// count must be flat across rounds (before the purge each round added the
   /// doc's matches again).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_b2_match_arms_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   doc_path := `${dir}/match_doc.yo`;
-  match(io.await(write_string(Path.new(doc_path.clone()), String.from(_MATCH_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(doc_path.clone()), String.from(_MATCH_DOC), io)).expect("test io failed");
   std_path := resolve_std_path();
   assert(_doc_round(doc_path.clone(), String.from(_MATCH_DOC), std_path.clone(), io), "round 1 should analyze clean");
   m1 := match_arms_entry_count();
@@ -491,27 +410,19 @@ test("match-arm registry: a command that neither generates code nor verifies rec
   /// A fresh document is a fresh set of match ids, so with the table on it
   /// adds entries; with it off the analysis still runs (and stays clean) but
   /// adds none.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_b2_match_arms_off_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   std_path := resolve_std_path();
   on_path := `${dir}/match_on.yo`;
-  match(io.await(write_string(Path.new(on_path.clone()), String.from(_MATCH_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(on_path.clone()), String.from(_MATCH_DOC), io)).expect("test io failed");
   before_on := match_arms_entry_count();
   assert(_doc_round(on_path.clone(), String.from(_MATCH_DOC), std_path.clone(), io), "the document analyzes clean with the tables on");
   assert(match_arms_entry_count() > before_on, "codegen tables on: analyzing a document records its match arms");
   off_path := `${dir}/match_off.yo`;
-  match(io.await(write_string(Path.new(off_path.clone()), String.from(_MATCH_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(off_path.clone()), String.from(_MATCH_DOC), io)).expect("test io failed");
   // `check`: codegen-only tables off, match arms still recorded.
   check_path := `${dir}/match_check.yo`;
-  match(io.await(write_string(Path.new(check_path.clone()), String.from(_MATCH_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(check_path.clone()), String.from(_MATCH_DOC), io)).expect("test io failed");
   set_codegen_tables_enabled(false);
   before_check := match_arms_entry_count();
   check_clean := _doc_round(check_path.clone(), String.from(_MATCH_DOC), &std_path, io);

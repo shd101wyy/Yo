@@ -29,7 +29,6 @@ import("std/fmt");
 { Path } :: import("std/path");
 { write_string } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
-{ IoExn, Exception } :: import("std/error");
 { Explain, registry_entries } :: import("../../src/diagnostics-registry.yo");
 { mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
 { take_error_diagnostics } :: import("../../src/error.yo");
@@ -61,11 +60,10 @@ _first_code_in_text :: (fn(text : &String) -> String)(
 /// Load `src` as the module at `path` and return the first diagnostic code
 /// ("" for a clean load). Drains every error channel so nothing leaks into
 /// the next example.
-_load_code :: (fn(path : &String, src : &String, std_path : &String, io : Io, exn : Exception) -> String)({
-  ioexn := IoExn(io : io, exn : exn);
-  match(io.await(write_string(Path.new(path.clone()), src, io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+_load_code :: (fn(path : &String, src : &String, std_path : &String, io : Io) -> String)({
+  io.await(write_string(Path.new(path.clone()), src, io)).expect("unexpected error");
   _inv := mm_invalidate_document(path.clone());
-  outcome := match(mm_load_file(path.clone(), std_path.clone(), false, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  outcome := mm_load_file(path.clone(), std_path.clone(), false, io).expect("unexpected error");
   rendered := match(_take_load_error(), .Some(r) => r, .None => String.new());
   typed := match(take_error_diagnostics(), .Some(ds) => ds, .None => ArrayList(Diagnostic).new());
   if(outcome.ok, {
@@ -82,18 +80,10 @@ _load_code :: (fn(path : &String, src : &String, std_path : &String, io : Io, ex
   })
 });
 test("every registry example reproduces its code, and every good example loads clean", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := String.from("/tmp/yo_registry_examples");
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   std_path := resolve_std_path();
-  assert(match(mm_preload_prelude(std_path.clone(), false, io), .Ok(v) => v, .Err(err) => exn.throw(err)), "prelude must load");
+  assert(mm_preload_prelude(std_path.clone(), false, io).expect("test io failed"), "prelude must load");
   entries := registry_entries();
   assert(entries.len() >= usize(30), `expected at least 30 entries, got ${entries.len().to_string()}`);
   (mut(i) : usize) = usize(0);
@@ -103,16 +93,16 @@ test("every registry example reproduces its code, and every good example loads c
     bad_path := `${dir}/${e.code}_bad.yo`;
     good_path := `${dir}/${e.code}_good.yo`;
     if(!_bad_exempt(e.code.clone()), {
-      got := _load_code(bad_path.clone(), e.bad.clone(), std_path.clone(), io, exn);
+      got := _load_code(bad_path.clone(), e.bad.clone(), std_path.clone(), io);
       assert(got == e.code, `${e.code}: the bad example must fail with ${e.code}, got "${got}"`);
     });
     if(!_good_exempt(e.code.clone()), {
-      got_good := _load_code(good_path.clone(), e.good.clone(), std_path.clone(), io, exn);
+      got_good := _load_code(good_path.clone(), e.good.clone(), std_path.clone(), io);
       assert(got_good == "", `${e.code}: the good example must load clean, got "${got_good}"`);
       // `yo explain` prints the good example as the fix to copy, so it is
       // written the way `yo fmt` writes code (no redundant parens, one space
       // before a trailing comment).
-      good_fmt := match(format_yo_source(e.good.clone(), good_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
+      good_fmt := format_yo_source(e.good.clone(), good_path.clone()).expect("test io failed");
       assert(good_fmt.trim_end() == e.good.trim_end(), `${e.code}: the good example is not yo fmt-clean; fmt writes:\n${good_fmt}`);
     });
   });

@@ -4,7 +4,7 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { assert } :: import("std/assert");
 { stdin, stdout, stderr, printf, EOF } :: import("std/libc/stdio");
 { Command, ExitStatus, Output, Child, ChildStdin, ChildStdout, ChildStderr, Stdio } :: import("std/process/command");
-{ Exception, AnyError, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { platform, Platform } :: import("std/process");
@@ -24,14 +24,6 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 // Before the V3 review round this future copied the descriptor and compiled
 // anywhere; the borrowing is pinned by the runtime tests below.
 test("Command.new + status (echo exits 0)", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   cmd := cond(
     (platform == Platform.Windows) => {
       mut(c) := Command.new("cmd.exe");
@@ -46,19 +38,11 @@ test("Command.new + status (echo exits 0)", {
       c
     }
   );
-  st := match(ioe.io.await(cmd.status(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  st := match(io.await(cmd.status(io)), .Ok(v) => v, .Err(_) => return(()));
   assert(st.success(), "echo should succeed");
   assert(st.code().unwrap() == i32(0), "echo exit code 0");
 });
 test("Command.output captures stdout", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   cmd := cond(
     (platform == Platform.Windows) => {
       mut(c) := Command.new("cmd.exe");
@@ -73,7 +57,7 @@ test("Command.output captures stdout", {
       c
     }
   );
-  out := match(ioe.io.await(cmd.output(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  out := match(io.await(cmd.output(io)), .Ok(v) => v, .Err(_) => return(()));
   assert(out.status.success(), "status success");
   assert(out.stdout.len() >= usize(11), "stdout has at least 11 bytes");
   assert(out.stdout(usize(0)) == u8(121), "y");
@@ -82,14 +66,6 @@ test("Command.output captures stdout", {
   assert(out.stdout(usize(10)) == u8(116), "t");
 });
 test("Command.status non-zero exit", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   cmd := cond(
     (platform == Platform.Windows) => {
       mut(c) := Command.new("cmd.exe");
@@ -100,7 +76,7 @@ test("Command.status non-zero exit", {
     },
     true => Command.new("false")
   );
-  st := match(ioe.io.await(cmd.status(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  st := match(io.await(cmd.status(io)), .Ok(v) => v, .Err(_) => return(()));
   assert(!st.success(), "should not be success");
   assert(st.code().unwrap() == i32(1), "exit code 1");
 });

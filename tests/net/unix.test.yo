@@ -8,7 +8,7 @@ pragma(Pragma.SkipWasm32Wasi); // no AF_UNIX in standalone WASI
 { printf } :: import("std/libc/stdio");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 { UnixListener, UnixStream } :: import("std/net/unix");
 { Reader, Writer } :: import("std/io");
 { Path } :: import("std/path");
@@ -31,32 +31,23 @@ _sock :: (fn(name : &(str, static)) -> Path)(
   Path.new(temp_dir().to_string() + `/yo_unix_`.to_string() + String.from(name))
 );
 test("bind, connect, accept, echo round-trip", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   path := _sock("echo.sock");
   // A run that died before its cleanup leaves the socket file behind.
   _remove_stale(&path, io);
-  listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(UnixListener.bind(&path, io)).expect("unexpected exception");
   assert(listener.fd() >= i32(0), "listener fd valid");
   assert(listener.local_path().contains(`yo_unix_echo.sock`), "local_path");
-  client := match(e.io.await(UnixStream.connect(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := match(e.io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  client := io.await(UnixStream.connect(&path, io)).expect("unexpected exception");
+  server := io.await(listener.accept(io)).expect("unexpected exception");
   assert(server.fd() >= i32(0), "accepted fd valid");
-  n := match(e.io.await(client.write_str("héllo unix", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  n := io.await(client.write_str("héllo unix", io)).expect("unexpected exception");
   assert(n == usize(11), "wrote 11 UTF-8 bytes");
   mut(buf) := ArrayList(u8).new();
   (mut(i) : usize) = usize(0);
   while(i < usize(32), i = (i + usize(1)), {
     buf.push(u8(0));
   });
-  got := match(e.io.await(server.read(buf.ptr().unwrap(), usize(32), io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  got := io.await(server.read(buf.ptr().unwrap(), usize(32), io)).expect("unexpected exception");
   assert(got == usize(11), "read the 11 bytes");
   assert(buf(usize(0)) == u8(104), "h");
   // Echo back through write_bytes.
@@ -65,19 +56,19 @@ test("bind, connect, accept, echo round-trip", {
   while(j < got, j = (j + usize(1)), {
     reply.push(buf(j));
   });
-  wn := match(e.io.await(server.write_bytes(&reply, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  wn := io.await(server.write_bytes(&reply, io)).expect("unexpected exception");
   assert(wn == usize(11), "echoed 11");
   mut(buf2) := ArrayList(u8).new();
   (mut(k) : usize) = usize(0);
   while(k < usize(32), k = (k + usize(1)), {
     buf2.push(u8(0));
   });
-  rn := match(e.io.await(client.read(buf2.ptr().unwrap(), usize(32), io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  rn := io.await(client.read(buf2.ptr().unwrap(), usize(32), io)).expect("unexpected exception");
   assert(rn == usize(11), "client read the echo");
-  match(e.io.await(server.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(client.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(listener.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(remove_file(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(server.close(io)).expect("unexpected exception");
+  io.await(client.close(io)).expect("unexpected exception");
+  io.await(listener.close(io)).expect("unexpected exception");
+  io.await(remove_file(&path, io)).expect("unexpected exception");
 });
 test("UnixStream satisfies the Reader/Writer bounds (D5)", {
   taker_r :: (fn(generic(R : Type), r : &R, where(R <: Reader)) -> bool)(true);
@@ -110,87 +101,57 @@ test("binding an existing path is an AddressInUse Err", {
   io.await(first.close(io)).expect("close the first listener");
 });
 test("dup.sock cleanup", {
-  // The socket file the AddressInUse test above leaves behind (it unwinds
-  // at the expected throw, before closing the first listener).
-  e0 := Exception(
-    throw : (
-      err0 -> {
-        assert(true, "already clean");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : e0);
-  match(e.io.await(remove_file(_sock("dup.sock"), io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  // The socket file the AddressInUse test above leaves behind.
+  io.await(remove_file(_sock("dup.sock"), io)).expect("unexpected exception");
   assert(true, "cleaned");
 });
 _remove_stale :: (fn(path : &Path, io : Io) -> unit)({
   match(io.await(remove_file(path, io)), .Ok(v) => v, .Err(_err) => return(()));
 });
-// A write to a peer that has closed must THROW (EPIPE), not raise SIGPIPE,
+// A write to a peer that has closed must be an Err (EPIPE), not raise SIGPIPE,
 // whose default action killed the whole process
 // (issues/fixed/a-std-net-stream-write-to-a-closed-peer-kills-the-process-with-sigpipe.md).
 _unix_write_until_error :: (fn(s : &UnixStream, io : Io) -> bool)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unsafe(printf("  write failed as expected\n"));
-        unwind(true);
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
-    match(e.io.await(s.write_str("x", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(
+      io.await(s.write_str("x", io)),
+      .Ok(_) => (),
+      .Err(_) => {
+        unsafe(printf("  write failed as expected\n"));
+        return(true);
+      }
+    );
     io.await(sleep(u64(2), io));
   });
   false
 });
 test("a UnixStream write to a peer that has closed is an Err instead of killing the process", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   path := _sock("sigpipe.sock");
   // A run killed by the very SIGPIPE this pins leaves its socket file behind.
   _remove_stale(&path, io);
-  listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  client := match(e.io.await(UnixStream.connect(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := match(e.io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(client.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(UnixListener.bind(&path, io)).expect("unexpected exception");
+  client := io.await(UnixStream.connect(&path, io)).expect("unexpected exception");
+  server := io.await(listener.accept(io)).expect("unexpected exception");
+  io.await(client.close(io)).expect("unexpected exception");
   assert(_unix_write_until_error(&server, io), "a write to the closed peer reported an error");
-  match(e.io.await(server.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(listener.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(remove_file(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(server.close(io)).expect("unexpected exception");
+  io.await(listener.close(io)).expect("unexpected exception");
+  io.await(remove_file(&path, io)).expect("unexpected exception");
 });
 // The same from the connecting end, which `connect` (not `accept`) makes safe
 // for the stream-write op.
 test("a connected UnixStream write to an accepted peer that has closed is an Err instead of killing the process", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   path := _sock("sigpipe-client.sock");
   _remove_stale(&path, io);
-  listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  client := match(e.io.await(UnixStream.connect(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := match(e.io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(server.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(UnixListener.bind(&path, io)).expect("unexpected exception");
+  client := io.await(UnixStream.connect(&path, io)).expect("unexpected exception");
+  server := io.await(listener.accept(io)).expect("unexpected exception");
+  io.await(server.close(io)).expect("unexpected exception");
   assert(_unix_write_until_error(&client, io), "a write to the closed peer reported an error");
-  match(e.io.await(client.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(listener.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(remove_file(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io)).expect("unexpected exception");
+  io.await(listener.close(io)).expect("unexpected exception");
+  io.await(remove_file(&path, io)).expect("unexpected exception");
 });
 // The D6 shape for Unix-domain sockets
 // (issues/fixed/2026-10-14-windows-af-unix-accept-blocks-the-event-loop.md):
@@ -201,11 +162,6 @@ test("a connected UnixStream write to an accepted peer that has closed is an Err
 // event-loop thread itself: the client's connect, on the same loop, never ran.
 _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(ArrayList(u8))))(
   io.async({ s : &s.*, want }(io : Io) => {
-    exn := Exception(
-      throw : (
-        err -> { panic(`_reads_exactly: unexpected exception: ${err.*.to_string()}`) }
-      )
-    );
     mut(got) := ArrayList(u8).new();
     mut(buf) := ArrayList(u8).new();
     mut(i) := usize(0);
@@ -215,7 +171,7 @@ _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(Arr
     });
     mut(eof) := false;
     while(!eof && (got.len() < want), {
-      n := match(io.await(s.read(buf.ptr().unwrap(), want - got.len(), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      n := io.await(s.read(buf.ptr().unwrap(), want - got.len(), io)).expect("_reads_exactly: unexpected exception");
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -236,66 +192,43 @@ _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(Arr
 // listener closes when the task ends or is aborted.
 _pending_accept_server :: (fn(sink(listener) : UnixListener, io : Io) -> Impl(Future(unit)))(
   io.async({ listener }(io : Io) => {
-    exn := Exception(
-      throw : (
-        err -> { panic(`_pending_accept_server: unexpected exception: ${err.*.to_string()}`) }
-      )
-    );
-    s := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    s := io.await(listener.accept(io)).expect("_pending_accept_server: unexpected exception");
     req := io.await(_reads_exactly(&s, usize(4), io));
     assert(req.len() == usize(4), "the server read the whole request");
-    _w := match(io.await(s.write_str("pong", io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-    match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _w := io.await(s.write_str("pong", io)).expect("_pending_accept_server: unexpected exception");
+    io.await(s.close(io)).expect("_pending_accept_server: unexpected exception");
     return(());
   })
 );
 test("accept pending in a spawned task before the client connects", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   path := _sock("pending.sock");
   _remove_stale(&path, io);
-  listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(UnixListener.bind(&path, io)).expect("unexpected exception");
   server := io.spawn(_pending_accept_server(listener, io));
   // Let the server task run up to its accept before the client exists.
   io.await(yield_now(io));
-  client := match(e.io.await(UnixStream.connect(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  _n := match(e.io.await(client.write_str("ping", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  client := io.await(UnixStream.connect(&path, io)).expect("unexpected exception");
+  _n := io.await(client.write_str("ping", io)).expect("unexpected exception");
   reply := io.await(_reads_exactly(&client, usize(4), io));
   assert(reply.len() == usize(4), "the whole reply");
   assert(reply(usize(0)) == u8(112), "p");
   assert(reply(usize(3)) == u8(103), "g");
   server.await(io);
-  match(e.io.await(client.close(io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(e.io.await(remove_file(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io)).expect("unexpected exception");
+  io.await(remove_file(&path, io)).expect("unexpected exception");
 });
 // The same pending accept, never answered: aborting its task must take the
 // accept back (on Windows it runs on a worker that cannot be recalled, so the
 // op is abandoned) instead of leaving the loop waiting for a peer that never
 // comes.
 test("aborting a task whose accept is pending releases it", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   path := _sock("abort.sock");
   _remove_stale(&path, io);
-  listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(UnixListener.bind(&path, io)).expect("unexpected exception");
   server := io.spawn(_pending_accept_server(listener, io));
   io.await(yield_now(io));
   server.abort();
   _r := server.await(io);
-  match(e.io.await(remove_file(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(remove_file(&path, io)).expect("unexpected exception");
   assert(true, "the aborted accept did not hold the loop");
 });

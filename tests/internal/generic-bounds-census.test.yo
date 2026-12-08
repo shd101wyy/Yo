@@ -18,10 +18,9 @@
 //! another value prints none.
 pragma(Pragma.SkipWasm32Emscripten); // spawns native child processes
 pragma(Pragma.SkipWasm32Wasi); // spawns native child processes
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { String } :: import("std/string");
 { env } :: import("std/env");
-{ Exception, IoExn } :: import("std/error");
 { Command } :: import("std/process/command");
 { Path } :: import("std/path");
 { write_string } :: import("std/fs/file");
@@ -59,38 +58,30 @@ _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
 });
 
 /// Write the fixture under `dir` (created); the fixture's path.
-_write_fixture :: (fn(dir : &String, io : Io, e : IoExn) -> String)({
+_write_fixture :: (fn(dir : &String, io : Io) -> String)({
   _remove_tolerant(dir, io);
-  match(
-    io.await(create_dir_all(Path.new(dir.clone()), io), e.io),
-    .Ok(v) => v,
-    .Err(err) => e.exn.throw(dyn(Box.new(err)))
-  );
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("unexpected I/O error");
   fixture := `${dir}/fixture.yo`;
-  match(
-    io.await(write_string(Path.new(fixture.clone()), &FIXTURE, io), e.io),
-    .Ok(v) => v,
-    .Err(err) => e.exn.throw(dyn(Box.new(err)))
-  );
+  io.await(write_string(Path.new(fixture.clone()), &FIXTURE, io)).expect("unexpected I/O error");
   fixture
 });
 
 /// `yo check <fixture>` with `YO_DEBUG_GENERIC_BOUNDS` set to `knob`; the
 /// child's stderr. The child inherits this process's environment, so "off" is
 /// spelled with a value the knob does not recognize rather than by unsetting.
-_check_fixture :: (fn(yo_exe : &String, fixture : &String, knob : &String, io : Io, e : IoExn) -> String)({
+_check_fixture :: (fn(yo_exe : &String, fixture : &String, knob : &String, io : Io) -> String)({
   mut(cmd) := Command.new(yo_exe.as_str());
   cmd = cmd.arg("check");
   cmd = cmd.arg(fixture.as_str());
   cmd = cmd.env("YO_DEBUG_GENERIC_BOUNDS", knob.as_str());
   match(
-    io.await(cmd.output(io), e.io),
+    io.await(cmd.output(io)),
     .Ok(out) => {
       text := String.from_bytes(out.stderr.clone());
       assert(out.status.success(), `the fixture must check: ${text}`);
       text
     },
-    .Err(err) => e.exn.throw(dyn(Box.new(err)))
+    .Err(_err) => panic("unexpected I/O error while spawning the checker")
   )
 });
 
@@ -114,30 +105,21 @@ _count :: (fn(text : &String, a : &String, b : &String) -> usize)({
 });
 
 /// The census's lines for the fixture, written under `dir`.
-_census :: (fn(yo_exe : &String, dir : &String, knob : &String, io : Io, e : IoExn) -> String)({
-  fixture := _write_fixture(dir, io, e);
-  text := _check_fixture(yo_exe, &fixture, knob, io, e);
+_census :: (fn(yo_exe : &String, dir : &String, knob : &String, io : Io) -> String)({
+  fixture := _write_fixture(dir, io);
+  text := _check_fixture(yo_exe, &fixture, knob, io);
   _remove_tolerant(dir, io);
   text
 });
 
 test("YO_DEBUG_GENERIC_BOUNDS=census prints one [gb] line per site, with its verdict", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O error while spawning the checker");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   // The runner's own executable, exported so a batch can re-invoke it; it
   // resolves std the way the parent did.
   yo_exe_opt := env.var("YO_EXE").ok();
   assert(yo_exe_opt.is_some(), "the runner must export YO_EXE to its batch children");
   yo_exe := yo_exe_opt.unwrap();
   dir := `tmp/generic-bounds-census-fixture`;
-  text := _census(&yo_exe, &dir, String.from("census"), io, e);
+  text := _census(&yo_exe, &dir, String.from("census"), io);
   // One line per site of the fixture. `needs_clone`'s own `u.clone()` is a
   // site too (bounded), so `method` holds four lines; the two `callee` sites
   // print none: the census does not see a plain call of a `where`-bounded
@@ -165,17 +147,8 @@ test("YO_DEBUG_GENERIC_BOUNDS=census prints one [gb] line per site, with its ver
 });
 
 test("with the knob not set to census nothing prints", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O error while spawning the checker");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   yo_exe := env.var("YO_EXE").ok().unwrap();
   dir := `tmp/generic-bounds-census-fixture`;
-  text := _census(&yo_exe, &dir, String.from("off"), io, e);
+  text := _census(&yo_exe, &dir, String.from("off"), io);
   assert(_count(&text, String.from("[gb]"), String.from("site=")) == usize(0), `no census line:\n${text}`);
 });

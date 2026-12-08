@@ -19,7 +19,6 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { temp_dir, path_join } :: import("../helper");
 { String } :: import("std/string");
-{ IoExn, Exception } :: import("std/error");
 { Path } :: import("std/path");
 { read_to_string } :: import("std/fs/file");
 { AT_FDCWD } :: import("std/sys/constants");
@@ -57,15 +56,6 @@ _path_of :: (fn(template_path : *u8) -> Path)(
   Path.new(String.from_cstr(template_path).unwrap())
 );
 test("two stdout() handles append to a redirected stdout instead of overwriting", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   tmp := temp_dir();
   template_str := path_join(&tmp, `yo_stdio_two_handles_XXXXXX`);
   template_c := template_str.to_cstr();
@@ -74,27 +64,18 @@ test("two stdout() handles append to a redirected stdout instead of overwriting"
   assert(fd >= i32(0), "mkstemp should succeed");
   saved := _redirect(fd, i32(1));
   o1 := stdout();
-  n1 := match(t_e.io.await(o1.write((*u8)("AAAA"), usize(4), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  n1 := io.await(o1.write((*u8)("AAAA"), usize(4), io)).expect("unexpected I/O exception");
   o2 := stdout();
-  n2 := match(t_e.io.await(o2.write((*u8)("BBBB"), usize(4), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
-  n3 := match(t_e.io.await(o1.write((*u8)("CC"), usize(2), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  n2 := io.await(o2.write((*u8)("BBBB"), usize(4), io)).expect("unexpected I/O exception");
+  n3 := io.await(o1.write((*u8)("CC"), usize(2), io)).expect("unexpected I/O exception");
   _restore(saved, i32(1));
-  got := match(t_e.io.await(read_to_string(&_path_of(template_path), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  got := io.await(read_to_string(&_path_of(template_path), io)).expect("unexpected I/O exception");
   io.await(file.close(fd, io));
   io.await(dir.unlink(AT_FDCWD, template_path, i32(0), io));
   assert((n1 == usize(4)) && (n2 == usize(4)) && (n3 == usize(2)), "each write should report its full length");
   assert(got == `AAAABBBBCC`, `two handles must append in order, got "${got}"`);
 });
 test("stdout and stderr redirected to one file (2>&1) share its position", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   tmp := temp_dir();
   template_str := path_join(&tmp, `yo_stdio_out_err_XXXXXX`);
   template_c := template_str.to_cstr();
@@ -105,26 +86,17 @@ test("stdout and stderr redirected to one file (2>&1) share its position", {
   saved_err := _redirect(fd, i32(2));
   o := stdout();
   e2 := stderr();
-  _n1 := match(t_e.io.await(o.write((*u8)("out:"), usize(4), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
-  _n2 := match(t_e.io.await(e2.write((*u8)("err:"), usize(4), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
-  _n3 := match(t_e.io.await(o.write((*u8)("end"), usize(3), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  _n1 := io.await(o.write((*u8)("out:"), usize(4), io)).expect("unexpected I/O exception");
+  _n2 := io.await(e2.write((*u8)("err:"), usize(4), io)).expect("unexpected I/O exception");
+  _n3 := io.await(o.write((*u8)("end"), usize(3), io)).expect("unexpected I/O exception");
   _restore(saved_err, i32(2));
   _restore(saved_out, i32(1));
-  got := match(t_e.io.await(read_to_string(&_path_of(template_path), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  got := io.await(read_to_string(&_path_of(template_path), io)).expect("unexpected I/O exception");
   io.await(file.close(fd, io));
   io.await(dir.unlink(AT_FDCWD, template_path, i32(0), io));
   assert(got == `out:err:end`, `stdout and stderr must interleave in write order, got "${got}"`);
 });
 test("a stdout() handle appends after flushed libc output instead of overwriting it", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   tmp := temp_dir();
   template_str := path_join(&tmp, `yo_stdio_after_print_XXXXXX`);
   template_c := template_str.to_cstr();
@@ -135,23 +107,14 @@ test("a stdout() handle appends after flushed libc output instead of overwriting
   print(`from print`);
   unsafe(libc_stdio.fflush(.Some(libc_stdio.stdout)));
   o := stdout();
-  _n := match(t_e.io.await(o.write((*u8)("+handle"), usize(7), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  _n := io.await(o.write((*u8)("+handle"), usize(7), io)).expect("unexpected I/O exception");
   _restore(saved, i32(1));
-  got := match(t_e.io.await(read_to_string(&_path_of(template_path), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  got := io.await(read_to_string(&_path_of(template_path), io)).expect("unexpected I/O exception");
   io.await(file.close(fd, io));
   io.await(dir.unlink(AT_FDCWD, template_path, i32(0), io));
   assert(got == `from print+handle`, `the handle must append after libc's bytes, got "${got}"`);
 });
 test("two stdin() handles read a redirected stdin sequentially", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected I/O exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   tmp := temp_dir();
   template_str := path_join(&tmp, `yo_stdio_stdin_XXXXXX`);
   template_c := template_str.to_cstr();
@@ -164,10 +127,10 @@ test("two stdin() handles read a redirected stdin sequentially", {
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(8))).new();
   buf := (*u8)(buf_uninit.as_ptr());
   i1 := stdin();
-  r1 := match(t_e.io.await(i1.read(buf, usize(3), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  r1 := io.await(i1.read(buf, usize(3), io)).expect("unexpected I/O exception");
   first := buf.*;
   i2 := stdin();
-  r2 := match(t_e.io.await(i2.read(buf, usize(3), io)), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  r2 := io.await(i2.read(buf, usize(3), io)).expect("unexpected I/O exception");
   second := buf.*;
   _restore(saved, i32(0));
   io.await(file.close(fd, io));

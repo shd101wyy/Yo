@@ -111,27 +111,18 @@ _nest :: (fn(depth : usize, parent : Allocator) -> usize)({
 test("a hundred allocators alive at once keep their own state", {
   assert(_nest(usize(99), Allocator.global()) == usize(4950), "every level's block held its own value");
 });
-_Stop :: struct(stop : (ctl() -> unit));
-_place_then_stop :: (fn(s : _Stop) -> unit)({
+_stop :: (fn() -> Result(unit, i32))(.Err(i32(1)));
+_place_then_stop :: (fn() -> Result(i32, i32))({
   mut(buf) := Array(u8, 256).fill(u8(0));
   fba := FixedBufferAllocator.new(&mut buf.*);
   b := Box.new(i32(5), alloc : .Some(fba.allocator()));
-  assert((b.* == i32(5)) && (fba.live_blocks() == usize(1)), "one block before the unwind");
-  s.stop();
+  assert((b.* == i32(5)) && (fba.live_blocks() == usize(1)), "one block before the early return");
+  try(_stop());
+  .Ok(i32(0))
 });
-_unwound :: (fn() -> i32)({
-  s := _Stop(
-    stop : (
-      () -> {
-        unwind(i32(1));
-      }
-    )
-  );
-  _place_then_stop(s);
-  i32(0)
-});
-test("an unwind through the owner's frame drops the block, then the allocator", {
-  assert(_unwound() == i32(1), "the frame unwound; its allocator's drop check passed");
+test("an early return through the owner's frame drops the block, then the allocator", {
+  r := _place_then_stop();
+  assert(match(&r, .Err(e) => (e.* == i32(1)), .Ok(_) => false), "the frame returned early; its allocator's drop check passed");
 });
 // The buffer is lent for the allocator's whole life: written or moved after
 // the handle's last use, it is still lent, because the handle's drop at the

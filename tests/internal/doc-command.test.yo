@@ -13,28 +13,26 @@
 /// to their types (issues/fixed/yo-doc-without-std-path-silently-emits-token-only-docs.md).
 { String } :: import("std/string");
 { Path } :: import("std/path");
-{ Exception } :: import("std/error");
 { write_string, read, exists } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
 { assert } :: import("std/assert");
 { DocCommandOptions, run_doc } :: import("../../src/doc-command.yo");
 /// Write `text` to `<root>/<rel>`, creating parent directories.
-_put :: (fn(root : &String, rel : &String, text : &String, io : Io, exn : Exception) -> unit)({
+_put :: (fn(root : &String, rel : &String, text : &String, io : Io) -> unit)({
   path := Path.new(root).join(Path.new(rel));
-  match(io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-  match(io.await(write_string(&path, text, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io)).expect("unexpected error");
+  io.await(write_string(&path, text, io)).expect("unexpected error");
 });
 /// A directory with one loadable module and one that fails evaluation (an
 /// unbound name) but lexes fine, so the token-only fallback documents it.
-_write_fixture :: (fn(base : &String, io : Io, exn : Exception) -> String)({
+_write_fixture :: (fn(base : &String, io : Io) -> String)({
   root := `${base}/d`;
   _put(
     root.clone(),
     String.from("ok.yo"),
     String.from("//! Fine.\nfine :: (fn() -> i32)(i32(1));\nexport(fine);\n"),
-    io,
-    exn
+    io
   );
   _put(
     root.clone(),
@@ -42,8 +40,7 @@ _write_fixture :: (fn(base : &String, io : Io, exn : Exception) -> String)({
     String.from(
       "//! Broken.\n/// A widget.\nWidget :: struct(\n  /// Field doc.\n  size : i32\n);\nimpl(\n  Widget,\n  /// Method doc.\n  grow : (fn(self : &mut Self) -> unit)(())\n);\n/// Limit doc.\nW_LIMIT :: i32(9);\n/// Secret doc.\n_secret :: (fn() -> i32)(no_such_name);\nexport(Widget, W_LIMIT);\n"
     ),
-    io,
-    exn
+    io
   );
   root
 });
@@ -68,16 +65,9 @@ _run_doc_catching :: (fn(options : &DocCommandOptions, io : Io) -> Option(String
 test("a degraded module fails the run unless --allow-token-only is passed", {
   // An IO failure fails the test. Each test binds its own handler: a fn may
   // not return one (a `ctl` handler cannot outlive its frame).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*.to_string()}`);
-      }
-    )
-  );
-  td := match(io.await(TempDir.new(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  td := io.await(TempDir.new(io)).expect("test io failed");
   base := td.path().to_string();
-  root := _write_fixture(base.clone(), io, exn);
+  root := _write_fixture(base.clone(), io);
   out := `${base}/out`;
   threw := _run_doc_catching(_doc_options(root.clone(), out.clone(), false), io);
   message := match(
@@ -100,22 +90,15 @@ test("a degraded module fails the run unless --allow-token-only is passed", {
   assert(!wrote, "no doc.json is written for a failed run");
 });
 test("--allow-token-only renders, with members on their types and no unexported items", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*.to_string()}`);
-      }
-    )
-  );
-  td := match(io.await(TempDir.new(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  td := io.await(TempDir.new(io)).expect("test io failed");
   base := td.path().to_string();
-  root := _write_fixture(base.clone(), io, exn);
+  root := _write_fixture(base.clone(), io);
   out := `${base}/out2`;
-  match(run_doc(_doc_options(root.clone(), out.clone(), true), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  run_doc(_doc_options(root.clone(), out.clone(), true), io).expect("test io failed");
   json_path := Path.new(out.clone()).join(Path.new(String.from("doc.json")));
   wrote := io.await(exists(&json_path, io));
   assert(wrote, "the opt-in run renders its output");
-  json := String.from_bytes(match(io.await(read(&json_path, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
+  json := String.from_bytes(io.await(read(&json_path, io)).expect("test io failed"));
   // The loadable module documents through the evaluator.
   assert(json.contains(String.from("\"name\": \"fine\"")), "ok.yo's export is documented");
   // The degraded module's type entry carries its own and its members' docs.
@@ -129,22 +112,14 @@ test("--allow-token-only renders, with members on their types and no unexported 
   assert(!json.contains(String.from("Secret doc.")), "its doc does not leak either");
 });
 test("a fully loadable tree never needs the flag", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `a clean tree must not throw: ${err.*.to_string()}`);
-      }
-    )
-  );
-  td := match(io.await(TempDir.new(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  td := io.await(TempDir.new(io)).expect("a clean tree must not throw");
   base := td.path().to_string();
   root := `${base}/clean`;
   _put(
     root.clone(),
     String.from("ok.yo"),
     String.from("//! Fine.\nfine :: (fn() -> i32)(i32(1));\nexport(fine);\n"),
-    io,
-    exn
+    io
   );
   out := `${base}/out3`;
   threw := _run_doc_catching(_doc_options(root.clone(), out.clone(), false), io);

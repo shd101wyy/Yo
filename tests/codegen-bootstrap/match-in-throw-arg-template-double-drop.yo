@@ -1,7 +1,7 @@
-// Regression: a consuming `match` of a local inside an effect throw's
-// argument, whose arm is a template string over the payload. The match moves
-// `msg`; on the unwind out of the throw the escape block must not drop `msg`
-// again. The compiler emitted "Drop consumed variables (unwind propagation)"
+// Regression: a consuming `match` of a local inside the value an early
+// `return` carries out, whose arm is a template string over the payload. The
+// match moves `msg`; the exit must not drop `msg` again. (Found on an effect
+// throw's argument, the unwind path `ctl` had until ERRORS_AS_VALUES E-5.) The compiler emitted "Drop consumed variables (unwind propagation)"
 // for `msg` here — a double free of the String (glibc: "free(): double free
 // detected in tcache 2", rc=134) that hung `yo compile` on a comptime panic
 // carrying a message (src/evaluator/builtins/panic.yo, evaluate_panic). A
@@ -14,28 +14,27 @@
 // Expected output: "-1".
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ Exception } :: import("std/error");
-throw_matched :: (fn(fail : bool, exn : Exception) -> i32)({
+{ AnyError } :: import("std/error");
+throw_matched :: (fn(fail : bool) -> Result(i32, AnyError))({
   (msg : Option(String)) = .Some(String.from("boom"));
   if(fail, {
-    exn.throw(
-      dyn(
-        Box.new(
-          match(
-            msg,
-            .Some(m) => `failed: ${m}`,
-            .None => String.from("failed")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            match(
+              msg,
+              .Some(m) => `failed: ${m}`,
+              .None => String.from("failed")
+            )
           )
         )
       )
     );
   });
-  i32(0)
+  .Ok(i32(0))
 });
-run_throw_matched :: (fn() -> i32)({
-  exn := Exception(throw : (_err -> unwind(i32(-1))));
-  throw_matched(true, exn)
-});
+run_throw_matched :: (fn() -> i32)(match(throw_matched(true), .Ok(v) => v, .Err(_) => i32(-1)));
 main :: (fn() -> unit)({
   println(run_throw_matched());
 });

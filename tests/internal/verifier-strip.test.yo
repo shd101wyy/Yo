@@ -12,7 +12,6 @@
 //! exercises the strip MECHANISM without a solver; the second runs the
 //! full verify-and-strip pipeline under YO_TEST_Z3=1.
 { String } :: import("std/string");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
@@ -58,13 +57,6 @@ _load_strip_tasks :: (fn(io : Io) -> ArrayList(VerifyTask))(
 );
 /// Load one fixture file as a verification target; its single task.
 _load_fixture_tasks :: (fn(rel : &String, io : Io) -> ArrayList(VerifyTask))({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `verifier_strip: unexpected throw: ${err.*}`);
-      }
-    )
-  );
   std_path := resolve_std_path();
   mut(targets) := ArrayList(String).new();
   targets.push(rel.clone());
@@ -73,8 +65,8 @@ _load_fixture_tasks :: (fn(rel : &String, io : Io) -> ArrayList(VerifyTask))({
   set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(rel.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_strip: unexpected throw");
+  outcome := mm_load_file(rel.clone(), std_path.clone(), true, io).expect("verifier_strip: unexpected throw");
   match(
     _take_load_error(),
     .Some(rendered) => {

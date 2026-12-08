@@ -6,7 +6,6 @@ pragma(Pragma.AllowUnsafe);
 { yield_now } :: import("std/async/waker");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ Exception } :: import("std/error");
 { Path } :: import("std/path");
 { exists } :: import("std/fs/file");
 { arch, Arch } :: import("std/process");
@@ -4950,8 +4949,6 @@ _abort_opt_str :: (fn(io : Io) -> Impl(Future(Option(String))))(
 );
 _abort_read_and_throw :: (fn(io : Io) -> Impl(Future(Option(String))))(
   io.async((io : Io) => {
-    // The throw's handler is written here: a handler cannot leave its frame.
-    exn := Exception(throw : (err -> unwind(Option(String).None)));
     first := io.await(_abort_opt_str(io));
     match(
       first,
@@ -4961,7 +4958,7 @@ _abort_read_and_throw :: (fn(io : Io) -> Impl(Future(Option(String))))(
         inner := match(second, .Some(c) => c, .None => String.new());
         match(
           _abort_parse_err(&inner),
-          .Err(msg) => exn.throw(dyn(Box.new(msg.clone()))),
+          .Err(_) => return(Option(String).None),
           .Ok(version) => .Some(version)
         )
       }
@@ -4969,11 +4966,11 @@ _abort_read_and_throw :: (fn(io : Io) -> Impl(Future(Option(String))))(
   })
 );
 test("abort dispose skips awaitless-match pattern bindings (no double-drop)", {
-  // The handler's unwind ends the task's body before `.Some(version)`: the
-  // future resolves with the handler's `.None`, where a body that did not
-  // throw resolves with `.Some`.
+  // The early return ends the task's body before `.Some(version)`: the
+  // future resolves with `.None`, where a body that did not fail resolves
+  // with `.Some`.
   got := io.await(_abort_read_and_throw(io));
-  assert(got.is_none(), "expected _abort_read_and_throw to throw");
+  assert(got.is_none(), "expected _abort_read_and_throw to fail");
 });
 /// A shared handle (`Rc`) whose payload owns heap memory, so a premature drop
 /// corrupts observable data instead of merely unbalancing a counter.
@@ -5032,7 +5029,6 @@ test("standalone await as the async body's own result", {
   tail_result :: (fn(io2 : Io) -> Impl(Future(i32)))(
     io2.async((io : Io) => io.await(make_forty_two(io)))
   );
-  exn := Exception(throw : (_err -> unwind(())));
   got := io.await(tail_result(io));
   assert(got == i32(42));
 });
@@ -5193,7 +5189,7 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
   // timing-dependent via the inline fast-path). The slot now merges layers.
   // Real I/O futures (`exists`) are load-bearing: the same shape over `yield_now`
   // never crashed.
-  probe := (fn(io2 : Io, exn2 : Exception) -> Impl(Future(usize)))(
+  probe := (fn(io2 : Io) -> Impl(Future(usize)))(
     io2.async((io : Io) => {
       mut(outer) := ArrayList(String).new();
       outer.push(String.from("."));
@@ -5233,8 +5229,7 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
       n
     })
   );
-  exn := Exception(throw : (_err -> unwind(())));
-  got := io.await(probe(io, exn));
+  got := io.await(probe(io));
   assert(got == usize(6), "3 outer x 2 inner, every pair visited exactly once");
 });
 // ─── shared cond await point: branches awaiting differently-shaped futures ───
@@ -6254,13 +6249,11 @@ _block_lent_after_await :: (fn(io : Io) -> Impl(Future(String)))(
 );
 test("a block's result lent to a call after an await is released", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   got := io.await(_block_lent_after_await(io));
   assert(got == "x;x;", `both blocks appended (got ${got})`);
 });
 test("an awaiting inner match inside a match arm keeps the arm's trailing statements", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   pinned := io.await(_nested_shape_a(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io));
   assert(pinned == "v6;raylib", `synchronous inner arm: the trailing statements ran with the bound value (got ${pinned})`);
   resolved := io.await(_nested_shape_a(_NestedParsed.Git(String.from("raylib"), Option(String).None), io));
@@ -6272,7 +6265,6 @@ test("an awaiting inner match inside a match arm keeps the arm's trailing statem
 });
 test("the yo install shape: inner match, a second bound await, an awaiting if, and a sibling arm binding the same name", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   pinned := io.await(_nested_shape_b(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io));
   assert(pinned == "v6;fetched:resolved;raylib", `pinned ref: every statement of the arm ran (got ${pinned})`);
   latest := io.await(_nested_shape_b(_NestedParsed.Git(String.from("raylib"), Option(String).None), io));
@@ -6282,7 +6274,6 @@ test("the yo install shape: inner match, a second bound await, an awaiting if, a
 });
 test("two nesting levels: an awaiting cond inside a match inside a match arm", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   deep := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).None), true, io));
   assert(deep == "resolved!;n", `innermost await: both enclosing levels' trailing statements ran (got ${deep})`);
   shallow := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).None), false, io));
@@ -6292,7 +6283,6 @@ test("two nesting levels: an awaiting cond inside a match inside a match arm", {
 });
 test("a value-producing cond arm that awaits twice keeps its tail value", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   got := io.await(_nested_two_awaits(true, io));
   assert(got == "resolved|true", `the tail value after the second await reached the bound result (got ${got})`);
   other := io.await(_nested_two_awaits(false, io));
@@ -6300,7 +6290,6 @@ test("a value-producing cond arm that awaits twice keeps its tail value", {
 });
 test("an awaiting if statement after a bound await, then the arm's tail value", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   pinned := io.await(_nested_if_statement(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io));
   assert(pinned == "fetched:resolved;v6;raylib", `pinned: the if body ran and the tail value reached the result (got ${pinned})`);
   latest := io.await(_nested_if_statement(_NestedParsed.Git(String.from("raylib"), Option(String).None), io));
@@ -6406,7 +6395,6 @@ _match_loop_local_twice :: (fn(srcs : &ArrayList(_MmSrc), io : Io) -> Impl(Futur
 });
 test("a nested arm that loops with an await runs its post-loop code for that arm only", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   plain := io.await(_nested_loop_arm(usize(0), io));
   assert(plain == "plain;end", `the plain outer arm runs nothing of the other arm (got ${plain})`);
   no_loop := io.await(_nested_loop_arm(usize(1), io));
@@ -6416,13 +6404,11 @@ test("a nested arm that loops with an await runs its post-loop code for that arm
 });
 test("a while body that re-assigns an outer local from an await stores the future", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   got := io.await(_while_reassign_await(io));
   assert(got == usize(3), `the loop advanced through the awaited values (got ${got.to_string()})`);
 });
 test("a sibling arm's second-await binding is assigned when its continuation is a chained layer", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   a := io.await(_sibling_second_awaits(_SibKind.A, io));
   assert(a == "A:present=true;A:added;", `the first arm binds both awaits (got ${a})`);
   b := io.await(_sibling_second_awaits(_SibKind.B, io));
@@ -6430,7 +6416,6 @@ test("a sibling arm's second-await binding is assigned when its continuation is 
 });
 test("nested while loops in one async body with awaits before, inside and after the inner loop", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   mut(arts) := ArrayList(_NwArtifact).new();
   mut(m1) := ArrayList(String).new();
   m1.push(String.from("aa"));
@@ -6444,13 +6429,11 @@ test("nested while loops in one async body with awaits before, inside and after 
 });
 test("a local named like a struct field read in the same async body keeps its own type", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   got := io.await(_field_named_local(io));
   assert(got == "/dep;/dep;", `the local root is a String, not the field's Option (got ${got})`);
 });
 test("two matches on the same match-bound local in one async body", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   path := io.await(_match_same_local_twice(String.from("./mylib"), io));
   assert(path == "path mylib ./mylib  true", `the path arm, the probe await, the third match (got ${path})`);
   git := io.await(_match_same_local_twice(String.from("user/repo"), io));
@@ -6458,7 +6441,6 @@ test("two matches on the same match-bound local in one async body", {
 });
 test("two matches on a loop local in an async while body", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   mut(srcs) := ArrayList(_MmSrc).new();
   srcs.push(_MmSrc.Git(String.from("u1"), String.new()));
   srcs.push(_MmSrc.Git(String.from("u2"), String.from("v2")));
@@ -6546,7 +6528,6 @@ _bp_pick_handle_tail :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpH
 );
 test("borrowed arm value: a payload out of the non-awaiting arm of an awaiting match keeps its reference", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   some := io.await(_bp_pick_match(true, io));
   assert(some == "abc", `the Some arm's payload survives the completion drops (got "${some}")`);
   none := io.await(_bp_pick_match(false, io));
@@ -6554,7 +6535,6 @@ test("borrowed arm value: a payload out of the non-awaiting arm of an awaiting m
 });
 test("borrowed arm value: a named local out of the non-awaiting arm of an awaiting cond keeps its reference", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   taken := io.await(_bp_pick_cond(true, io));
   assert(taken == "abc", `the local handed out of the arm survives the completion drops (got "${taken}")`);
   other := io.await(_bp_pick_cond(false, io));
@@ -6562,7 +6542,6 @@ test("borrowed arm value: a named local out of the non-awaiting arm of an awaiti
 });
 test("borrowed arm value: released exactly once, in the bound and the tail shape", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   before := g_bp_disposed;
   {
     r := io.await(_bp_pick_handle(Option(_BpHandle).Some(_bp_h(i32(1))), io));
@@ -6631,7 +6610,6 @@ _cap_sm_str :: (fn(s : &String, io : Io) -> Impl(Future(String)))({
 });
 test("an io.async closure releases its captured values when the future dies", {
   if(arch == Arch.Wasm32, return(()));
-  exn := Exception(throw : (_err -> unwind(())));
   before := g_cap_disposed;
   // Each await sits in its own block: a temp's release is a scope-end drop, so
   // the count is read after the scope that owned the future has closed.
@@ -6751,19 +6729,16 @@ _nb_sizes :: (fn() -> ArrayList(usize))({
   s
 });
 test("nested bare block with an await as a cond-arm statement inside a loop runs", {
-  exn := Exception(throw : (_err -> unwind(())));
   nested := io.await(_nb_cond_nested(_nb_sizes(), io));
   flat := io.await(_nb_cond_flat(_nb_sizes(), io));
   assert(flat == usize(1008), `flat total (got ${flat.to_string()})`);
   assert(nested == flat, `the nested block's statements ran (nested ${nested.to_string()}, flat ${flat.to_string()})`);
 });
 test("nested bare block with an await as a match-arm statement inside a loop runs", {
-  exn := Exception(throw : (_err -> unwind(())));
   nested := io.await(_nb_match_nested(_nb_sizes(), io));
   assert(nested == usize(1008), `the nested block's statements ran (got ${nested.to_string()})`);
 });
 test("nested bare block with an await as a top-level statement of the body compiles and runs", {
-  exn := Exception(throw : (_err -> unwind(())));
   got := io.await(_nb_top_nested(usize(5), io));
   assert(got == usize(12), `7 + 5 (got ${got.to_string()})`);
 });

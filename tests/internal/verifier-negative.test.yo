@@ -17,7 +17,6 @@
 //! file through `yo verify`; under `yo test` its contracts lower to
 //! runtime asserts and check the same properties dynamically).
 { String, StringBuilder } :: import("std/string");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
@@ -53,13 +52,6 @@ _have_z3 :: (fn() -> bool)(
 /// (empty when the solver is unavailable — callers gate on _have_z3 for
 /// refutation assertions).
 _verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport))({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `verifier_negative: unexpected throw: ${err.*}`);
-      }
-    )
-  );
   std_path := resolve_std_path();
   // Targets must carry BOTH forms: Token.module_path is the path EXACTLY
   // as passed to mm_load_file (the relative spelling here), while an
@@ -73,8 +65,8 @@ _verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport)
   set_verify_mode_override(Option(String).Some(String.from("verify")));
   set_verify_target_paths(&targets);
   clear_module_cache();
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_negative: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_negative: unexpected throw");
   match(
     _take_load_error(),
     .Some(rendered) => {

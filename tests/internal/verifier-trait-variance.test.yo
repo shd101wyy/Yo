@@ -10,7 +10,6 @@
 //! implication; the weakening twin proves and the requires-strengthening
 //! twin must REFUTE at i == 0.
 { String, StringBuilder } :: import("std/string");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
@@ -44,13 +43,6 @@ _have_z3 :: (fn() -> bool)(
 _load_reports :: (
   fn(rel_path : &String, io : Io, expect_ok : bool) -> ArrayList(VerifyFnReport)
 )({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `verifier_trait_variance: unexpected throw: ${err.*}`);
-      }
-    )
-  );
   std_path := resolve_std_path();
   mut(targets) := ArrayList(String).new();
   targets.push(rel_path.clone());
@@ -59,8 +51,8 @@ _load_reports :: (
   set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_trait_variance: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_trait_variance: unexpected throw");
   match(
     _take_load_error(),
     .Some(rendered) => {

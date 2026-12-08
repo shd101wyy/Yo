@@ -26,7 +26,7 @@
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { env, temp_dir } :: import("std/env");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 _tags :: (fn(text : &(str, static)) -> ArrayList(SemVer))(semver_tags_from_ls_remote(String.from(text)));
 _latest_tag :: (fn(text : &(str, static)) -> Option(String))(
   match(latest_release(_tags(text)), .Some(sv) => Option(String).Some(sv.tag.clone()), .None => Option(String).None)
@@ -368,15 +368,7 @@ _expect_e15xx :: (fn(err : &AnyError, code : &String) -> unit)({
 });
 test("resolve_and_fetch --offline with no cached tags fails as error[E1501]", {
   root := temp_dir().join(Path.new(String.from("yo_e15xx_offline")));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
-  match(ioexn.io.await(create_dir_all(root.clone(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(root.clone(), io)).expect("fixture io failed");
   manifest := match(
     parse_manifest(
       String.from("[package]\nname = \"e15xx\"\nversion = \"0.1.0\"\n\n[dependencies]\nnope = { git = \"https://github.com/shd101wyy/definitely-not-a-repo-xyz\", version = \"^1.0\" }\n"),
@@ -400,15 +392,7 @@ test("resolve_and_fetch --offline with no cached tags fails as error[E1501]", {
 });
 test("resolve_and_fetch --locked with no yo.lock fails as error[E1503]", {
   root := temp_dir().join(Path.new(String.from("yo_e15xx_locked")));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
-  match(ioexn.io.await(create_dir_all(root.clone(), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(root.clone(), io)).expect("fixture io failed");
   manifest := match(
     parse_manifest(
       String.from("[package]\nname = \"e15xx\"\nversion = \"0.1.0\"\n"),

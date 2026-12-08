@@ -11,7 +11,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
-{ Error, Exception } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 { IoError } :: import("std/sys/errors");
 { Display } :: import("std/fmt");
 { Path } :: import("std/path");
@@ -569,8 +569,8 @@ test("aborting a task after it stored a local in a field releases the local once
   assert(g_disposed == i32(1), "the abort releases the local and the holder, and the object once");
 });
 // An awaitless `match` in a task whose `.Err` arm MOVES its payload into a
-// thrown `dyn`: the handler written in the task unwinds, and the task's exit
-// must not drop that payload a second time through the scrutinee
+// returned `dyn`: the task returns early, and its exit must not drop that
+// payload a second time through the scrutinee
 // (issues/fixed/async-abort-dispose-double-drops-moved-enum-payload.md, the
 // move-out pair). `keep` shares the payload's Thing: exactly one release
 // leaves its count at 1, a double drop takes it to 0, a leak leaves it at 2.
@@ -584,23 +584,22 @@ impl(
   )
 );
 _classify :: (fn(t : &Thing) -> Result(i32, Oops))(Result(i32, Oops).Err(Oops(thing : Rc.clone(t))));
-_move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32)))(
+_move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(Result(i32, AnyError))))(
   io.async((io : Io) => {
-    exn := Exception(throw : (_err -> unwind(i32(-1))));
     io.await(yield_now(io));
     match(
       _classify(&t),
-      .Err(o) => exn.throw(dyn(Box.new(o))),
-      .Ok(v) => v
+      .Err(o) => return(.Err(dyn(Box.new(o)))),
+      .Ok(v) => .Ok(v)
     )
   })
 );
-_throw_moved :: (fn(sink(t) : Thing, io : Io) -> bool)((io.await(_move_into_throw(t, io)) == i32(-1)));
-test("an arm that moves its payload into a thrown dyn: the task releases it once", {
+_throw_moved :: (fn(sink(t) : Thing, io : Io) -> bool)(io.await(_move_into_throw(t, io)).is_err());
+test("an arm that moves its payload into a returned dyn: the task releases it once", {
   g_disposed = i32(0);
   keep := _thing(i32(7));
-  assert(_throw_moved(Rc.clone(&keep), io), "the throw unwound to the handler in the task");
-  assert(Rc.strong_count(&keep) == 1, "the thrown payload and the task's scrutinee released it once between them");
+  assert(_throw_moved(Rc.clone(&keep), io), "the task returned its error");
+  assert(Rc.strong_count(&keep) == 1, "the returned payload and the task's scrutinee released it once between them");
   assert(g_disposed == i32(0), "keep is still alive");
 });
 
@@ -700,7 +699,6 @@ test("an early return releases the slot local the tail would have moved", {
 // issues/fixed/async-abort-dispose-double-drops-moved-enum-payload.md
 _bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String))))(
   io.async((io : Io) => {
-    exn := Exception(throw : (err -> unwind(Option(String).Some(err.*.to_string()))));
     r := cond(
       bad => Result(String, String).Err(String.from("bad input")),
       true => Result(String, String).Ok(String.from("fine"))
@@ -709,7 +707,7 @@ _bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String))))(
       r,
       .Err(msg) => {
         io.await(yield_now(io));
-        exn.throw(dyn(Box.new(msg)))
+        return(.Some(msg))
       },
       .Ok(v) => .Some(v)
     )
@@ -717,7 +715,7 @@ _bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String))))(
 );
 _catch_bound_then_moved :: (fn(io : Io) -> String)(match(io.await(_bound_then_moved(true, io)), .Some(m) => m, .None => String.from("no message")));
 test("a pattern binding moved after an await in its arm is released once", {
-  assert(_catch_bound_then_moved(io) == `bad input`, "the thrown binding reached the handler in the task");
+  assert(_catch_bound_then_moved(io) == `bad input`, "the moved binding was the task's value");
 });
 // issues/fixed/a-closure-literal-argument-inside-an-io-async-body-never-releases-its-captures.md
 _run_now :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f());

@@ -12,7 +12,6 @@
 { t_i32, t_comptime_int, t_comptime_float, t_comptime_string } :: import("../../src/types/creators.yo");
 { EvalValue } :: import("../../src/value.yo");
 { assert, panic } :: import("std/assert");
-{ Exception, IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { write_string } :: import("std/fs/file");
@@ -726,18 +725,10 @@ test("clear_type_trait_methods: wipes state", {
 // (issues/fixed/2026-10-15-a-generic-impls-type-variable-accumulates-one-copy-of-a-where-bound-per-method.md).
 _WHERE_DOC :: "Wb :: (fn(comptime(Kw) : Type) -> comptime(Type))(struct(k : Kw));\nimpl(\n  generic(Kw : Type),\n  Wb(Kw),\n  lt : (fn(self : &Self, o : &Kw, where(Kw <: Ord(Kw))) -> bool)(self.k < o.*),\n  gt : (fn(self : &Self, o : &Kw, where(Kw <: Ord(Kw))) -> bool)(self.k > o.*),\n  le : (fn(self : &Self, o : &Kw, where(Kw <: Ord(Kw))) -> bool)(self.k <= o.*)\n);\nmain :: (fn() -> unit)({\n  w := Wb(i32)(k : i32(1));\n  _a := w.lt(&i32(2));\n});\nexport(main);\n";
 test("a where-bound restated on each method of a generic impl is recorded once", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*}`);
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_where_bound_dedup_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
   doc_path := `${dir}/where_doc.yo`;
-  match(io.await(write_string(Path.new(doc_path.clone()), String.from(_WHERE_DOC), io)), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  io.await(write_string(Path.new(doc_path.clone()), String.from(_WHERE_DOC), io)).expect("test io failed");
   std_path := resolve_std_path();
   mm_set_open_document(doc_path.clone(), String.from(_WHERE_DOC));
   mut(out) := ArrayList(AnalyzeOutcome).new();

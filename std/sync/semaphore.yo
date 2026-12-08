@@ -71,9 +71,8 @@ _semaphore_release :: (fn(st : *_SemaphoreState) -> unit)(
   })
 );
 // __SemaphoreReleaser — private object that releases one permit on Drop.
-// Allocated locally inside with_permit; Yo's drop-on-scope-exit and
-// drop-on-unwind machinery guarantees the release under both a normal return
-// and `unwind(...)`. Mirrors __MutexUnlocker in ./mutex.yo. It points at the
+// Allocated locally inside with_permit; Yo's drop-on-scope-exit guarantees
+// the release under a normal and an early return. Mirrors __MutexUnlocker in ./mutex.yo. It points at the
 // state in the semaphore's box, which the `with_permit` call borrows.
 __SemaphoreReleaser :: struct(
   _st : *_SemaphoreState
@@ -146,13 +145,9 @@ impl(
   /// same guard shape `Mutex.with_lock` uses, for the same reason.
   ///
   /// The release rides a `Drop` guard, so it happens on any scope exit the
-  /// language can produce here. It does NOT claim unwind safety: `body` is a
-  /// closure, and a closure cannot capture a control-bound value, so `body`
-  /// cannot raise an effect that unwinds past this call at all. Taking the
-  /// effect as a parameter is what would make such a claim testable — the same
-  /// point `plans/archive/STD_API_STABILIZATION.md` §4 makes about
-  /// `async/mutex.with_lock`. See
-  /// issues/retired/with-lock-and-with-permit-cannot-see-an-unwind.md.
+  /// language can produce here: `body` returns to this frame, and a failure
+  /// it reports is its `Result`, which `with_permit` hands back
+  /// (issues/retired/with-lock-and-with-permit-cannot-see-an-unwind.md).
   ///
   /// ```yo
   /// pool.with_permit(() => fetch(url));

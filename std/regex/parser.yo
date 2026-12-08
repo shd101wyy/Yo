@@ -236,7 +236,7 @@ impl(
     r.push(CharRange(low : u32(32), high : u32(32)));
     r
   }),
-  // Parse \xHH hex unwind — reads exactly 2 hex digits and returns the codepoint.
+  // Parse \xHH hex escape — reads exactly 2 hex digits and returns the codepoint.
   _parse_hex_byte : (fn(self : &mut Self) -> Option(u32))({
     if((self._pos + usize(2)) > self._bytes.len(), {
       return(.None);
@@ -341,7 +341,7 @@ impl(
                       (high : u32) = esc_ranges(usize(0)).low;
                       ranges.push(CharRange(low : low, high : high));
                     }, {
-                      // Multi-range unwind like \d can't be range endpoint; treat dash as literal
+                      // Multi-range escape like \d can't be range endpoint; treat dash as literal
                       ranges.push(CharRange(low : low, high : low));
                       ranges.push(CharRange(low : u32(45), high : u32(45)));
                       mut(j) := usize(0);
@@ -395,7 +395,7 @@ impl(
         match(
           esc,
           .Ok(esc_ranges) => {
-            // If unwind produced a single codepoint, check for range (e.g. \0-\x20)
+            // If the escape produced a single codepoint, check for range (e.g. \0-\x20)
             if((esc_ranges.len() == usize(1)) && (esc_ranges(usize(0)).low == esc_ranges(usize(0)).high), {
               (low : u32) = esc_ranges(usize(0)).low;
               self._try_parse_char_range(ranges, low);
@@ -462,7 +462,7 @@ impl(
     });
     .Err(RegexError.UnterminatedCharClass(self._pos))
   }),
-  // Parse \p{PropertyName} or \P{PropertyName} unicode property unwind.
+  // Parse \p{PropertyName} or \P{PropertyName} unicode property escape.
   // negated=true for \P (inverted match).
   _parse_unicode_property : (fn(self : &mut Self, negated : bool) -> Result(RegexNode, RegexError))({
     // Expect opening '{'
@@ -584,7 +584,7 @@ impl(
           (ch == u8(112)) => self._parse_unicode_property(false),
           // Negated unicode property \P{Name}
           (ch == u8(80)) => self._parse_unicode_property(true),
-          // Hex unwind \xHH
+          // Hex escape \xHH
           (ch == u8(120)) => match(
             self._parse_hex_byte(),
             .Some(v) => .Ok(RegexNode.literal(v)),

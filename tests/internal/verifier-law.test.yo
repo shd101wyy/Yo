@@ -16,7 +16,6 @@
 //! outcome `outside-subset` — so a body-asserts law would report green exactly
 //! when its claim could not be walked.
 { String } :: import("std/string");
-{ Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
@@ -70,17 +69,10 @@ _arm :: (fn(rel_path : &String, std_path : &String) -> unit)({
 });
 /// Evaluate a fixture that must LOAD CLEANLY, then run the verify pass.
 _verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport))({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `verifier_law: unexpected throw: ${err.*}`);
-      }
-    )
-  );
   std_path := resolve_std_path();
   _arm(rel_path.clone(), std_path.clone());
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_law: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_law: unexpected throw");
   match(
     _take_load_error(),
     .Some(rendered) => {
@@ -95,17 +87,12 @@ _verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport)
   verify_registered_functions(&cfg, &binary)
 });
 /// Evaluate a fixture that must be REJECTED, and assert the diagnostic says
-/// why. Returns nothing: the assertion IS the test.
-/// Evaluate a fixture that must be REJECTED, and assert the diagnostic says
-/// why. The rendered diagnostic arrives through `_take_load_error()` — an
-/// `Exception` handler is a capture-free `->` function and cannot record into a
-/// local, which the evaluator enforces.
+/// why. The rendered diagnostic arrives through `_take_load_error()`.
 _expect_rejected :: (fn(rel_path : &String, needle : &String, io : Io) -> unit)({
-  exn := Exception(throw : (err -> ()));
   std_path := resolve_std_path();
   _arm(rel_path.clone(), std_path.clone());
-  match(mm_preload_prelude(std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  outcome := match(mm_load_file(rel_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");
   rendered := match(_take_load_error(), .Some(r) => r, .None => String.new());
   assert(
     !outcome.ok,
