@@ -221,8 +221,9 @@ std's own text parameters are `&str`: `push_str`, `concat`, `insert_str`,
 `ArgParser`, `std/log`'s target and message, the inputs of `std/encoding`'s
 decoders and parsers, `std/regex`'s pattern, flags, input and replacement,
 `Command`'s program, arguments, environment and directory, `std/env`'s
-variable names and values, and `std/http`'s and `std/url`'s header names and
-values, bodies, paths and URLs.
+variable names and values, `std/http`'s and `std/url`'s header names and
+values, bodies, paths and URLs, and the host names and addresses of
+`std/net` and `std/crypto/tls`.
 A literal fits as it is (`items.join(", ")`, `Regex.new("[a-z]+")`) and a
 `String` lends its text (`s.push_str(t.as_str())`, `re.find(line.as_str())`).
 
