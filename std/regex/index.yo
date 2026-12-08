@@ -11,9 +11,9 @@
 //! ```yo
 //! { Regex } :: import("std/regex");
 //!
-//! re := Regex.new_with_flags(`(\w+)@(\w+)`, `i`).unwrap();
+//! re := Regex.new_with_flags("(\\w+)@(\\w+)", "i").unwrap();
 //! match(
-//!   re.find(`mail Ada@Example`),
+//!   re.find("mail Ada@Example"),
 //!   .Some(m) => println(m.group(usize(1)).unwrap()),
 //!   .None => println(`no match`)
 //! );
@@ -79,7 +79,7 @@ impl(
   /// *syntax* is limited — `\1`–`\9` backreferences and `$1`–`$9`
   /// replacement references are single-digit, so groups past 9 are reachable
   /// by name (`(?<x>…)` / `\k<x>` / `${x}`) or by `RegexMatch.group(i)`.
-  new_with_flags : (fn(pattern : &String, flags_str : &String) -> Result(Self, RegexError))({
+  new_with_flags : (fn(pattern : &str, flags_str : &str) -> Result(Self, RegexError))({
     flags_result := RegexFlags.parse(flags_str);
     match(
       flags_result,
@@ -105,7 +105,7 @@ impl(
               Self(
                 _program : Rc.new(program),
                 _flags : flags,
-                _pattern : pattern.clone(),
+                _pattern : pattern.to_owned(),
                 _n_groups : n_groups,
                 _group_names : Rc.new(parser.group_names().clone())
               )
@@ -127,8 +127,8 @@ impl(
   ///
   /// One name per shape, with the common shape getting the short name: a
   /// flagless call is `Regex.new(p)`, never `Regex.new(p, "")`.
-  new : (fn(pattern : &String) -> Result(Self, RegexError))(
-    Self.new_with_flags(pattern, String.from(""))
+  new : (fn(pattern : &str) -> Result(Self, RegexError))(
+    Self.new_with_flags(pattern, "")
   ),
   /// Quote `s` so every character the pattern grammar treats specially
   /// (`\ ^ $ . | ? * + ( ) [ ] { }`) matches literally: each is preceded by
@@ -136,7 +136,7 @@ impl(
   /// other punctuation) and non-ASCII UTF-8 sequences pass through
   /// untouched, so `Regex.new(Regex.escape(s)).unwrap().is_match(s)` and
   /// round-tripping a user string through a larger pattern are both safe.
-  escape : (fn(s : &String) -> String)({
+  escape : (fn(s : &str) -> String)({
     mut(metas) := ArrayList(u8).new();
     metas.push(u8(92));
     metas.push(u8(94));
@@ -153,10 +153,10 @@ impl(
     metas.push(u8(123));
     metas.push(u8(125));
     mut(out) := ArrayList(u8).new();
-    b := &s.*;
+    b := s.as_bytes();
     (mut(i) : usize) = usize(0);
     while(i < b.len(), {
-      c := b.byte_at(i);
+      c := b(i);
       if(metas.contains(&c), {
         out.push(u8(92));
       });
@@ -165,17 +165,19 @@ impl(
     });
     String.from_bytes(out)
   }),
-  _extract_substring : (fn(self : &Self, bytes : &String, start : usize, end_pos : usize) -> String)({
+  _extract_substring : (fn(self : &Self, input : &str, start : usize, end_pos : usize) -> String)({
+    bytes := input.as_bytes();
     mut(result_bytes) := ArrayList(u8).with_capacity(end_pos - start);
     mut(i) := start;
     while(i < end_pos, i = (i + usize(1)), {
-      result_bytes.push(bytes.byte_at(i));
+      result_bytes.push(bytes(i));
     });
     String.from_bytes(result_bytes)
   }),
   // Fast-scan: find the next byte position where the literal prefix matches.
   // Returns the byte position or input_len if not found.
-  _find_prefix_pos : (fn(self : &Self, input_bytes : &String, from_byte : usize) -> usize)({
+  _find_prefix_pos : (fn(self : &Self, input : &str, from_byte : usize) -> usize)({
+    input_bytes := input.as_bytes();
     prefix := &self._program.*.literal_prefix;
     prefix_len := prefix.len();
     input_len := input_bytes.len();
@@ -188,13 +190,13 @@ impl(
         (mut(found) : bool) = false;
         while((pos <= (input_len - prefix_len)) && !found, {
           cond(
-            (input_bytes.byte_at(pos) == first_byte) => {
+            (input_bytes(pos) == first_byte) => {
               // Check remaining prefix bytes
               (mut(match_ok) : bool) = true;
               mut(pi) := usize(1);
               while((pi < prefix_len) && match_ok, pi = (pi + usize(1)), {
                 cond(
-                  (input_bytes.byte_at(pos + pi) != prefix(pi)) => {
+                  (input_bytes(pos + pi) != prefix(pi)) => {
                     match_ok = false;
                   },
                   true => ()
@@ -228,16 +230,15 @@ impl(
   /// `shared` is the search's one shared copy of `input`, made at its first
   /// match: every match of one `find_all` / `find_iter` holds the same `Rc`
   /// instead of a copy of the input each (B8).
-  _build_match : (fn(self : &Self, slots : &ArrayList(usize), input : &String, shared : &mut Option(Rc(String))) -> RegexMatch)({
+  _build_match : (fn(self : &Self, slots : &ArrayList(usize), input : &str, shared : &mut Option(Rc(String))) -> RegexMatch)({
     if(shared.is_none(), {
-      shared.* = .Some(Rc.new(input.clone()));
+      shared.* = .Some(Rc.new(input.to_owned()));
     });
-    shared_input := match(shared, .Some(r) => Rc.clone(r), .None => Rc.new(input.clone()));
-    bytes := &input.*;
+    shared_input := match(shared, .Some(r) => Rc.clone(r), .None => Rc.new(input.to_owned()));
     unset := usize.MAX;
     match_start_byte := slots(usize(0));
     match_end_byte := slots(usize(1));
-    match_text := self._extract_substring(&bytes.*, match_start_byte, match_end_byte);
+    match_text := self._extract_substring(input, match_start_byte, match_end_byte);
     mut(groups) := ArrayList(Option(String)).new();
     mut(group_spans) := ArrayList(Option(Range(usize))).new();
     mut(g) := usize(1);
@@ -250,7 +251,7 @@ impl(
           ge := slots(end_slot);
           cond(
             ((gs != unset) && (ge != unset)) => {
-              group_text := self._extract_substring(&bytes.*, gs, ge);
+              group_text := self._extract_substring(input, gs, ge);
               groups.push(.Some(group_text));
               group_spans.push(.Some(gs .. ge));
             },
@@ -276,11 +277,11 @@ impl(
   /// `Pattern` impl needs for `index_in(haystack, from)`. Sticky: one
   /// anchored attempt at `from_byte`. Otherwise every rune boundary from
   /// `from_byte` on, with the same literal-prefix jump `exec` uses.
-  _find_from : (fn(self : &Self, input : &String, from_byte : usize) -> Option(RegexMatch))({
+  _find_from : (fn(self : &Self, input : &str, from_byte : usize) -> Option(RegexMatch))({
     (mut(shared) : Option(Rc(String))) = .None;
-    bytes := &input.*;
+    bytes := input.as_bytes();
     input_len := bytes.len();
-    mut(vm) := NfaVm.new(&self._program, self._flags, input.as_str());
+    mut(vm) := NfaVm.new(&self._program, self._flags, input);
     cond(
       self._flags.sticky => {
         result := vm.exec_at(from_byte);
@@ -292,7 +293,7 @@ impl(
       true => {
         has_prefix := (self._program.*.literal_prefix.len() > usize(0));
         mut(byte_pos) := cond(
-          ((has_prefix && (from_byte <= input_len))) => self._find_prefix_pos(&bytes.*, from_byte),
+          ((has_prefix && (from_byte <= input_len))) => self._find_prefix_pos(input, from_byte),
           true => from_byte
         );
         while(byte_pos <= input_len, {
@@ -308,11 +309,11 @@ impl(
               break;
             },
             true => {
-              b := bytes.byte_at(byte_pos);
+              b := bytes(byte_pos);
               char_len := utf8.step_len(b);
               next_pos := (byte_pos + char_len);
               byte_pos = cond(
-                has_prefix => self._find_prefix_pos(&bytes.*, next_pos),
+                has_prefix => self._find_prefix_pos(input, next_pos),
                 true => next_pos
               );
             }
@@ -328,17 +329,17 @@ impl(
   /// plus its groups) because the first is cheaper. Yo's `RegexMatch` always
   /// carries its groups — `group(i)`, `name(n)` — so there is nothing for a
   /// second method to add, and the two collapse into this one.
-  find : (fn(self : &Self, input : &String) -> Option(RegexMatch))(
+  find : (fn(self : &Self, input : &str) -> Option(RegexMatch))(
     self._find_from(input, usize(0))
   ),
   /// Every non-overlapping match, collected — Rust's `find_iter().collect()`.
   /// `find_iter` is the lazy form and is what a `for` loop should use.
-  find_all : (fn(self : &Self, input : &String) -> ArrayList(RegexMatch))({
+  find_all : (fn(self : &Self, input : &str) -> ArrayList(RegexMatch))({
     mut(matches) := ArrayList(RegexMatch).new();
     (mut(shared) : Option(Rc(String))) = .None;
-    bytes := &input.*;
+    bytes := input.as_bytes();
     input_len := bytes.len();
-    mut(vm) := NfaVm.new(&self._program, self._flags, input.as_str());
+    mut(vm) := NfaVm.new(&self._program, self._flags, input);
     cond(
       self._flags.sticky => {
         // Sticky: only try at position 0, then at end of each match
@@ -359,7 +360,7 @@ impl(
                       break;
                     },
                     true => {
-                      b := bytes.byte_at(byte_pos);
+                      b := bytes(byte_pos);
                       char_len := utf8.step_len(b);
                       byte_pos = (byte_pos + char_len);
                     }
@@ -379,7 +380,7 @@ impl(
       true => {
         has_prefix := (self._program.*.literal_prefix.len() > usize(0));
         mut(byte_pos) := cond(
-          has_prefix => self._find_prefix_pos(&bytes.*, usize(0)),
+          has_prefix => self._find_prefix_pos(input, usize(0)),
           true => usize(0)
         );
         while(byte_pos <= input_len, {
@@ -397,11 +398,11 @@ impl(
                       break;
                     },
                     true => {
-                      b := bytes.byte_at(byte_pos);
+                      b := bytes(byte_pos);
                       char_len := utf8.step_len(b);
                       next_pos := (byte_pos + char_len);
                       byte_pos = cond(
-                        has_prefix => self._find_prefix_pos(&bytes.*, next_pos),
+                        has_prefix => self._find_prefix_pos(input, next_pos),
                         true => next_pos
                       );
                     }
@@ -409,7 +410,7 @@ impl(
                 },
                 true => {
                   byte_pos = cond(
-                    has_prefix => self._find_prefix_pos(&bytes.*, match_end),
+                    has_prefix => self._find_prefix_pos(input, match_end),
                     true => match_end
                   );
                 }
@@ -421,11 +422,11 @@ impl(
                   break;
                 },
                 true => {
-                  b := bytes.byte_at(byte_pos);
+                  b := bytes(byte_pos);
                   char_len := utf8.step_len(b);
                   next_pos := (byte_pos + char_len);
                   byte_pos = cond(
-                    has_prefix => self._find_prefix_pos(&bytes.*, next_pos),
+                    has_prefix => self._find_prefix_pos(input, next_pos),
                     true => next_pos
                   );
                 }
@@ -464,7 +465,7 @@ impl(
         cond(
           result.matched => {
             mut(shared) := Option(Rc(String)).Some(Rc.clone(&self._input));
-            m := self._regex._build_match(&result.slots, &self._input.*, &mut shared);
+            m := self._regex._build_match(&result.slots, self._input.*.as_str(), &mut shared);
             match_start := result.slots(usize(0));
             match_end := result.slots(usize(1));
             cond(
@@ -479,7 +480,7 @@ impl(
                     char_len := utf8.step_len(b);
                     next_pos := (self._byte_pos + char_len);
                     self._byte_pos = cond(
-                      self._has_prefix => self._regex._find_prefix_pos(&self._input.*, next_pos),
+                      self._has_prefix => self._regex._find_prefix_pos(self._input.*.as_str(), next_pos),
                       true => next_pos
                     );
                   }
@@ -487,7 +488,7 @@ impl(
               },
               true => {
                 self._byte_pos = cond(
-                  self._has_prefix => self._regex._find_prefix_pos(&self._input.*, match_end),
+                  self._has_prefix => self._regex._find_prefix_pos(self._input.*.as_str(), match_end),
                   true => match_end
                 );
               }
@@ -510,7 +511,7 @@ impl(
                 char_len := utf8.step_len(b);
                 next_pos := (self._byte_pos + char_len);
                 self._byte_pos = cond(
-                  self._has_prefix => self._regex._find_prefix_pos(&self._input.*, next_pos),
+                  self._has_prefix => self._regex._find_prefix_pos(self._input.*.as_str(), next_pos),
                   true => next_pos
                 );
               }
@@ -529,8 +530,8 @@ impl(
   /// `Iterator`) yielding the same non-overlapping matches one at a time.
   /// Works with `for m in re.find_iter(s)` and with manual `next()` loops;
   /// see the type's doc for the advance rules.
-  find_iter : (fn(self : &Self, input : &String) -> RegexMatchIter)({
-    vm := NfaVm.new(&self._program, self._flags, input.as_str());
+  find_iter : (fn(self : &Self, input : &str) -> RegexMatchIter)({
+    vm := NfaVm.new(&self._program, self._flags, input);
     // The sticky flag only matches at the start/end of previous matches —
     // the literal-prefix scan would skip legal positions, so it is off for
     // sticky (find_all's sticky arm never consults it either).
@@ -542,7 +543,7 @@ impl(
     RegexMatchIter(
       _regex : self.clone(),
       _vm : vm,
-      _input : Rc.new(input.clone()),
+      _input : Rc.new(input.to_owned()),
       _byte_pos : byte_pos,
       _has_prefix : has_prefix
     )
@@ -557,7 +558,7 @@ impl(
   /// the first match's byte offset, which is `find(input)`'s
   /// `RegexMatch.index()`, so it was a strictly-less-informative duplicate
   /// carrying a JavaScript name.
-  is_match : (fn(self : &Self, input : &String) -> bool)({
+  is_match : (fn(self : &Self, input : &str) -> bool)({
     result := self.find(input);
     result.is_some()
   })
@@ -567,17 +568,17 @@ impl(
   Regex,
   // Process replacement patterns: $& (full match), $1-$9 (groups),
   // ${name} (named groups), $` (pre-match), $' (post-match), $$ (literal $)
-  _apply_replacement : (fn(self : &Self, replacement : &String, m : &RegexMatch) -> String)({
-    rep_bytes := &replacement.*;
+  _apply_replacement : (fn(self : &Self, replacement : &str, m : &RegexMatch) -> String)({
+    rep_bytes := replacement.as_bytes();
     rep_len := rep_bytes.len();
     mut(result) := ArrayList(u8).new();
     mut(i) := usize(0);
     while(i < rep_len, {
-      b := rep_bytes.byte_at(i);
+      b := rep_bytes(i);
       cond(
         ((b == u8(36)) && ((i + usize(1)) < rep_len)) => {
           // '$' character — check next char
-          next_b := rep_bytes.byte_at(i + usize(1));
+          next_b := rep_bytes(i + usize(1));
           cond(
             (next_b == u8(36)) => {
               // $$ → literal $
@@ -638,7 +639,7 @@ impl(
               (mut(name_end) : usize) = name_start;
               (mut(found_close) : bool) = false;
               while(name_end < rep_len, {
-                nb := rep_bytes.byte_at(name_end);
+                nb := rep_bytes(name_end);
                 cond(
                   (nb == u8(125)) => {
                     found_close = true;
@@ -654,10 +655,10 @@ impl(
                   mut(name_bytes) := ArrayList(u8).with_capacity(name_end - name_start);
                   mut(ni) := name_start;
                   while(ni < name_end, ni = (ni + usize(1)), {
-                    name_bytes.push(rep_bytes.byte_at(ni));
+                    name_bytes.push(rep_bytes(ni));
                   });
                   name := String.from_bytes(name_bytes);
-                  grp := m.named_group(&name);
+                  grp := m.named_group(name.as_str());
                   match(
                     grp,
                     .Some(g) => {
@@ -707,9 +708,9 @@ impl(
   /// is the split Rust's regex crate draws. So
   ///
   /// ```yo
-  /// re.replace(`aaa`, `X`); // "Xaa"  — this method
+  /// re.replace("aaa", "X"); // "Xaa"  — this method
   /// `aaa`.replace(re, "X"); // "XXX"  — String.replace, D10
-  /// re.replace_all(`aaa`, `X`); // "XXX"  — say it explicitly
+  /// re.replace_all("aaa", "X"); // "XXX"  — say it explicitly
   /// ```
   ///
   /// Returns `input` unchanged when nothing matches. `replacement` is
@@ -720,13 +721,13 @@ impl(
   ///
   /// The `g` flag does NOT change this — the engine ignores `g` entirely; the
   /// method name is the only thing that decides one-or-all.
-  replace : (fn(self : &Self, input : &String, replacement : &String) -> String)({
+  replace : (fn(self : &Self, input : &str, replacement : &str) -> String)({
     result := self.find(input);
     match(
       result,
-      .None => input.clone(),
+      .None => input.to_owned(),
       .Some(m) => {
-        input_bytes := &input.*;
+        input_bytes := input.as_bytes();
         // m.index() is the match's start BYTE offset
         match_start_byte := m.index();
         match_end_byte := (match_start_byte + m.value().len());
@@ -734,7 +735,7 @@ impl(
         mut(out) := ArrayList(u8).new();
         mut(pi) := usize(0);
         while(pi < match_start_byte, pi = (pi + usize(1)), {
-          out.push(input_bytes.byte_at(pi));
+          out.push(input_bytes(pi));
         });
         rep := self._apply_replacement(replacement, &m);
         rep_bytes := rep;
@@ -744,7 +745,7 @@ impl(
         });
         pi = match_end_byte;
         while(pi < input_bytes.len(), pi = (pi + usize(1)), {
-          out.push(input_bytes.byte_at(pi));
+          out.push(input_bytes(pi));
         });
         String.from_bytes(out)
       }
@@ -762,12 +763,12 @@ impl(
   ///
   /// Builds the whole result in one pass over `input`, so it is O(input +
   /// output) rather than one string allocation per match.
-  replace_all : (fn(self : &Self, input : &String, replacement : &String) -> String)({
+  replace_all : (fn(self : &Self, input : &str, replacement : &str) -> String)({
     all_matches := self.find_all(input);
     cond(
-      (all_matches.len() == usize(0)) => input.clone(),
+      (all_matches.len() == usize(0)) => input.to_owned(),
       true => {
-        input_bytes := &input.*;
+        input_bytes := input.as_bytes();
         mut(out) := ArrayList(u8).new();
         (mut(last_end_byte) : usize) = usize(0);
         mut(mi) := usize(0);
@@ -778,7 +779,7 @@ impl(
           // Copy text between last match end and this match start
           mut(pi) := last_end_byte;
           while(pi < match_start_byte, pi = (pi + usize(1)), {
-            out.push(input_bytes.byte_at(pi));
+            out.push(input_bytes(pi));
           });
           // Apply replacement
           rep := self._apply_replacement(replacement, &all_matches(mi));
@@ -792,7 +793,7 @@ impl(
         // Copy remaining text after last match
         mut(pi) := last_end_byte;
         while(pi < input_bytes.len(), pi = (pi + usize(1)), {
-          out.push(input_bytes.byte_at(pi));
+          out.push(input_bytes(pi));
         });
         String.from_bytes(out)
       }
@@ -803,17 +804,17 @@ impl(
   /// returns the text to splice in. The callback IS the interpretation
   /// layer — its output is inserted verbatim, with no `$1` reference
   /// processing.
-  replace_with : (fn(self : &Self, input : &String, f : &mut Impl(FnMut(m : &RegexMatch) -> String)) -> String)({
+  replace_with : (fn(self : &Self, input : &str, f : &mut Impl(FnMut(m : &RegexMatch) -> String)) -> String)({
     result := self.find(input);
     match(
       result,
-      .None => input.clone(),
+      .None => input.to_owned(),
       .Some(m) => {
-        input_bytes := &input.*;
+        input_bytes := input.as_bytes();
         mut(out) := ArrayList(u8).new();
         mut(pi) := usize(0);
         while(pi < m.index(), pi = (pi + usize(1)), {
-          out.push(input_bytes.byte_at(pi));
+          out.push(input_bytes(pi));
         });
         rep := f(&m);
         rep_bytes := rep;
@@ -823,7 +824,7 @@ impl(
         });
         pi = m.end();
         while(pi < input_bytes.len(), pi = (pi + usize(1)), {
-          out.push(input_bytes.byte_at(pi));
+          out.push(input_bytes(pi));
         });
         String.from_bytes(out)
       }
@@ -832,12 +833,12 @@ impl(
   /// `replace_all` with the replacement computed per match by `f` — same
   /// non-overlapping-match walk as `replace_all`, same verbatim insertion
   /// rule as `replace_with`.
-  replace_all_with : (fn(self : &Self, input : &String, f : &mut Impl(FnMut(m : &RegexMatch) -> String)) -> String)({
+  replace_all_with : (fn(self : &Self, input : &str, f : &mut Impl(FnMut(m : &RegexMatch) -> String)) -> String)({
     all_matches := self.find_all(input);
     cond(
-      (all_matches.len() == usize(0)) => input.clone(),
+      (all_matches.len() == usize(0)) => input.to_owned(),
       true => {
-        input_bytes := &input.*;
+        input_bytes := input.as_bytes();
         mut(out) := ArrayList(u8).new();
         (mut(last_end_byte) : usize) = usize(0);
         mut(mi) := usize(0);
@@ -845,7 +846,7 @@ impl(
           // Copy text between last match end and this match start
           mut(pi) := last_end_byte;
           while(pi < all_matches(mi).index(), pi = (pi + usize(1)), {
-            out.push(input_bytes.byte_at(pi));
+            out.push(input_bytes(pi));
           });
           rep := f(&all_matches(mi));
           rep_bytes := rep;
@@ -858,7 +859,7 @@ impl(
         // Copy remaining text after last match
         mut(pi) := last_end_byte;
         while(pi < input_bytes.len(), pi = (pi + usize(1)), {
-          out.push(input_bytes.byte_at(pi));
+          out.push(input_bytes(pi));
         });
         String.from_bytes(out)
       }
@@ -887,15 +888,15 @@ impl(
   /// A pattern that never matches yields `[input]` — one piece, never an empty
   /// list. This is also the body behind `String.split(re)`, so the `Pattern`
   /// dispatch inherits both behaviours.
-  split : (fn(self : &Self, input : &String) -> ArrayList(String))({
+  split : (fn(self : &Self, input : &str) -> ArrayList(String))({
     mut(parts) := ArrayList(String).new();
     all_matches := self.find_all(input);
     cond(
       (all_matches.len() == usize(0)) => {
-        parts.push(input.clone());
+        parts.push(input.to_owned());
       },
       true => {
-        input_bytes := &input.*;
+        input_bytes := input.as_bytes();
         (mut(last_end_byte) : usize) = usize(0);
         mut(mi) := usize(0);
         while(mi < all_matches.len(), mi = (mi + usize(1)), {
@@ -906,7 +907,7 @@ impl(
           mut(part_bytes) := ArrayList(u8).new();
           mut(pi) := last_end_byte;
           while(pi < match_start_byte, pi = (pi + usize(1)), {
-            part_bytes.push(input_bytes.byte_at(pi));
+            part_bytes.push(input_bytes(pi));
           });
           parts.push(String.from_bytes(part_bytes));
           // Include capture groups in split result (like JS)
@@ -929,7 +930,7 @@ impl(
         mut(remaining) := ArrayList(u8).new();
         mut(pi) := last_end_byte;
         while(pi < input_bytes.len(), pi = (pi + usize(1)), {
-          remaining.push(input_bytes.byte_at(pi));
+          remaining.push(input_bytes(pi));
         });
         parts.push(String.from_bytes(remaining));
       }
@@ -954,7 +955,7 @@ impl(
     is_suffix_of : (fn(self : &Self, haystack : &str, end_position : usize) -> bool)({
       (n : usize) = haystack.len();
       (eff : usize) = if((end_position > n), n, end_position);
-      ms := self.find_all(&haystack.to_owned());
+      ms := self.find_all(haystack);
       (mut(hit) : bool) = false;
       (mut(i) : usize) = usize(0);
       while((i < ms.len()) && !hit, i = (i + usize(1)), {
@@ -964,14 +965,14 @@ impl(
     }),
     index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))(
       match(
-        self._find_from(&haystack.to_owned(), from_index),
+        self._find_from(haystack, from_index),
         .Some(m) => .Some(m.index()),
         .None => .None
       )
     ),
     is_contained_in : (fn(self : &Self, haystack : &str, from_index : usize) -> bool)(
       match(
-        self._find_from(&haystack.to_owned(), from_index),
+        self._find_from(haystack, from_index),
         .Some(_) => true,
         .None => false
       )
@@ -979,7 +980,7 @@ impl(
     last_index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))({
       (n : usize) = haystack.len();
       (lim : usize) = if((from_index > n), n, from_index);
-      ms := self.find_all(&haystack.to_owned());
+      ms := self.find_all(haystack);
       (mut(last) : Option(usize)) = .None;
       (mut(i) : usize) = usize(0);
       while(i < ms.len(), i = (i + usize(1)), {
@@ -1001,7 +1002,7 @@ impl(
       )
     }),
     split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))(
-      self.split(&haystack.to_owned())
+      self.split(haystack)
     )
   )
 );

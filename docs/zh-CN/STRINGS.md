@@ -193,8 +193,11 @@ export(main);
 `takes(s.as_str())`（`yo fix` 会应用它；`&String` 类型的值 `r` 同样变成 `r.as_str()`）。
 
 std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、`replace` 的新值、
-`join` 的分隔符、`StringBuilder.write_str` 与 `write_line`，以及 `std/fmt` 的填充函数。
-字面量原样传入（`items.join(", ")`），`String` 借出它的文本（`s.push_str(t.as_str())`）。
+`join` 的分隔符、`StringBuilder.write_str` 与 `write_line`、`std/fmt` 的填充函数、
+`std/cli` 中 `ArgParser` 的名称与描述、`std/log` 的 target 与消息、`std/encoding`
+各解码器与解析器的输入，以及 `std/regex` 的模式、标志、输入与替换文本。
+字面量原样传入（`items.join(", ")`、`Regex.new("[a-z]+")`），`String` 借出它的文本
+（`s.push_str(t.as_str())`、`re.find(line.as_str())`）。
 
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
