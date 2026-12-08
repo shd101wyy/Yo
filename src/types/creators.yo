@@ -8,7 +8,7 @@
 //!   * `t_some_t` — SomeType constructor (consumes a fresh id from the counter)
 //!   * `t_expr_t` / `t_comptime_list` / `t_type_app`
 //!   * `t_dyn` / `t_dyn_simple` / `t_fn_trait` / `t_fn_trait_simple`
-//!   * `t_future_trait` / `t_future_trait_simple`
+//!   * `t_future_trait_with_origin` / `t_future_trait_simple`
 //!   * `type_value_tag` — extract the `TypeTag` discriminator from a TypeValue
 //!
 //! Split of the former monolithic `type.yo` (Phase A.3.3): `definitions.yo`
@@ -401,31 +401,13 @@ t_fn_trait_simple :: (
 )(
   Rc.new(TypeValueNode.FnTraitT(base_name.clone(), no_labels(), shared_list(_borrow_slots(&call_param_types)), Rc.clone(call_result), no_labels(), no_types()))
 );
-t_future_trait :: (
-  fn(
-    base_name : &String,
-    output : &TypeValue,
-    sink(effect_labels) : ArrayList(String),
-    sink(effect_types) : ArrayList(TypeValue)
-  ) -> TypeValue
-)(
-  Rc.new(TypeValueNode.FutureTraitT(base_name.clone(), Rc.clone(output), shared_list(effect_labels), shared_list(effect_types), t_origin_elided()))
-);
-/// `Future(T, E, p)`: a future type with its origin (decision 43 step 4,
+/// `Future(T, p)`: a future type with its origin (decision 43 step 4,
 /// N3-1).
-t_future_trait_with_origin :: (
-  fn(
-    base_name : &String,
-    output : &TypeValue,
-    sink(effect_labels) : ArrayList(String),
-    sink(effect_types) : ArrayList(TypeValue),
-    origin : &TypeValue
-  ) -> TypeValue
-)(
-  Rc.new(TypeValueNode.FutureTraitT(base_name.clone(), Rc.clone(output), shared_list(effect_labels), shared_list(effect_types), Rc.clone(origin)))
+t_future_trait_with_origin :: (fn(base_name : &String, output : &TypeValue, origin : &TypeValue) -> TypeValue)(
+  Rc.new(TypeValueNode.FutureTraitT(base_name.clone(), Rc.clone(output), Rc.clone(origin)))
 );
 t_future_trait_simple :: (fn(base_name : &String, output : &TypeValue) -> TypeValue)(
-  Rc.new(TypeValueNode.FutureTraitT(base_name.clone(), Rc.clone(output), no_labels(), no_types(), t_origin_elided()))
+  Rc.new(TypeValueNode.FutureTraitT(base_name.clone(), Rc.clone(output), t_origin_elided()))
 );
 /// Create an unconstrained SomeType (generic type variable).
 t_some_t :: (fn(name : &String, frame_level : usize) -> TypeValue)(
@@ -1476,7 +1458,6 @@ export(
   t_dyn_simple,
   t_fn_trait,
   t_fn_trait_simple,
-  t_future_trait,
   t_future_trait_simple,
   t_future_trait_with_origin,
   type_value_tag

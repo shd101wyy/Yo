@@ -1,8 +1,4 @@
 //! async — io.async block codegen (Phase 5).
-//!
-//! `FutureTraitT` carries effect ARRAYS (`effect_labels`/`effect_types`), so
-//! per-effect logic iterates, and the 3-way capture-field lookup keys on
-//! `type_key` (a structural key — `Func` types carry no `.id`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -31,13 +27,10 @@
 { await_fusion_candidate, expr_contains_await } :: import("../../expr-traversal.yo");
 { TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 {
-  is_function_type,
-  is_struct_type,
   is_unit_type,
   is_some_type,
   is_dyn_type,
-  is_rc_type,
-  is_prelude_io_struct
+  is_rc_type
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
@@ -85,8 +78,7 @@
   ScopedSlot,
   SmStructText,
   future_value_info,
-  register_future_value,
-  c_field_name
+  register_future_value
 } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
 {
@@ -105,7 +97,6 @@
 {
   CrossBoundaryResult,
   OverlappingSlot,
-  find_bundle_field_name,
   compute_cross_boundary_variables,
   compute_overlapping_slots,
   inline_await_result_fields,
@@ -121,10 +112,6 @@
 { yo_error_from_diagnostics } :: import("../../error.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
-/// One injectable effect-field mapping: the effect label (possibly dotted for
-/// nested bundle fields) and the C access path into the future's capture/bundle.
-EffectFieldMapping :: struct(effect_label : String, access_path : String);
-derive(EffectFieldMapping, Clone);
 /// True if the extern name is defined in the async runtime (poll / fs_event /
 /// async / waker / join prefixes). The `__yo_waker_*` family lives in
 /// runtime_core: a program that only stores a `Waker` (its Drop calls
@@ -150,395 +137,17 @@ is_async_runtime_extern_name :: (fn(name : &String) -> bool)(
                 (name.* == "__yo_io_run_until") ||
                   (name.* == "__yo_io_now_ns")
 );
-/// The FIRST effect type of an io.async call's own recorded Future trait type,
-/// when it is CONCRETE (not a SomeT). This is the per-call stamp: for the
-/// unannotated-receiver shapes (`io.async((e) => ...)` / `e2.io.async(...)`),
-/// C60 (#362) binds the builtin's forall E from the RECEIVER at eval time, so
-/// the substituted result records THIS call's concrete bundle type — never the
-/// shared forall E's global last-winner. Used to type the closure's bundle
-/// param slot (slot 0) so the SM's set_effect copies exactly the bytes the
-/// await site's bundle temp holds (the E-class Io/IoExn overread). Concrete-
-/// only on purpose: a SomeT effect instance renders through its resolution
-/// and the id-keyed registry, whose side-effects change otherwise-identical
-/// emission (breaks the fixpoint).
-_io_async_call_effect_type :: (fn(future_trait_type : &TypeValue) -> Option(TypeValue))(
-  match(
-    future_trait_type,
-    Rc(.FutureTraitT({ effect_types : ets })) => match(
-      ets.get(usize(0)),
-      .Some(e0) => cond(
-        is_some_type(&e0) => Option(TypeValue).None,
-        true => Option(TypeValue).Some(e0.clone())
-      ),
-      .None => Option(TypeValue).None
-    ),
-    _ => Option(TypeValue).None
-  )
-);
-/// Append `(label, path)` to `mappings` unless an identical entry exists.
-_add_mapping :: (fn(mappings : &mut ArrayList(EffectFieldMapping), label : &String, path : &String) -> unit)({
-  (mut(exists) : bool) = false;
-  (mut(i) : usize) = usize(0);
-  while((i < mappings.len()) && !exists, {
-    match(
-      mappings.get_cloned(i),
-      .Some(m) => if((m.effect_label == label.*) && (m.access_path == path.*), {
-        exists = true;
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  if(!exists, {
-    mappings.push(EffectFieldMapping(effect_label : label.clone(), access_path : path.clone()));
-  });
-});
-/// The capture-struct field label matching an effect/bundle field: exact label,
-/// then case-insensitive label, then structural type match (`type_key`).
-_find_capture_field :: (fn(capture_type : &TypeValue, label : &String, field_type : &TypeValue) -> Option(String))({
-  clabels := match(capture_type, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
-  ctypes := match(capture_type, Rc(.Struct({ field_types : ft })) => Rc.clone(ft), _ => no_types());
-  (mut(i) : usize) = usize(0);
-  while(i < clabels.len(), {
-    match(
-      clabels.get(i),
-      .Some(l) => if(l == label.*, {
-        return(Option(String).Some(l));
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  ll := label.to_lowercase();
-  (mut(j) : usize) = usize(0);
-  while(j < clabels.len(), {
-    match(
-      clabels.get(j),
-      .Some(l) => if(l.to_lowercase() == ll, {
-        return(Option(String).Some(l));
-      }),
-      .None => ()
-    );
-    j = (j + usize(1));
-  });
-  fk := type_key(field_type);
-  (mut(k) : usize) = usize(0);
-  while(k < clabels.len(), {
-    lbl := match(clabels.get_cloned(k), .Some(l) => l, .None => String.from(""));
-    t := match(ctypes.get(k), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    if(type_key(&t) == fk, {
-      return(Option(String).Some(lbl));
-    });
-    k = (k + usize(1));
-  });
-  Option(String).None
-});
-/// Recursively map a struct/source-namespace effect bundle's function-typed leaf
-/// fields to their access paths (dotted labels + dotted paths into the SM bundle
-/// field).
-_visit_effect_struct_fields :: (
-  fn(struct_type : &TypeValue, base_path : &String, base_label : &String, mappings : &mut ArrayList(EffectFieldMapping)) -> unit
-)({
-  flabels := match(struct_type, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
-  ftypes := match(struct_type, Rc(.Struct({ field_types : ft })) => Rc.clone(ft), _ => no_types());
-  (mut(i) : usize) = usize(0);
-  while(i < flabels.len(), {
-    flabel := match(flabels.get_cloned(i), .Some(l) => l, .None => String.from(""));
-    ftype := match(ftypes.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    if(is_function_type(&ftype), {
-      el := if(base_label.len() > usize(0), `${base_label}.${flabel}`, flabel.clone());
-      ap := `${base_path}.${sanitize_for_c_identifier(flabel.clone(), false)}`;
-      _add_mapping(mappings, &el, &ap);
-    }, {
-      has_fields := match(&ftype, Rc(.Struct({ field_labels : sfl })) => (sfl.len() > usize(0)), _ => false);
-      if(is_struct_type(&ftype) && has_fields, {
-        sub_label := if(base_label.len() > usize(0), `${base_label}.${flabel}`, flabel.clone());
-        sub_path := `${base_path}.${sanitize_for_c_identifier(flabel.clone(), false)}`;
-        recur(&ftype, &sub_path, &sub_label, mappings);
-      });
-    });
-    i = (i + usize(1));
-  });
-});
-/// `a` is numerically smaller than `b` for unpadded decimal id strings:
-/// shorter means smaller; same length falls back to byte-lexicographic.
-_numeric_id_less :: (fn(a : &String, b : &String) -> bool)(
-  cond(
-    (a.len() < b.len()) => true,
-    (a.len() > b.len()) => false,
-    true => (a.* < b.*)
-  )
-);
-/// The SM field holding the effect bundle whose struct type matches `target_key`
-/// (a captured local; honoring field aliases). Helper for the nested-bundle path.
-///
-/// DETERMINISM (same justified category as the murmur3 h1_hash fix): collect
-/// ALL matches, prefer an aliased one (a closure-param slot), tie-break by
-/// smallest id (ids are monotonic, so smallest = first-inserted). A plain
-/// first-match walk is not enough: `HashMap` iterates in hash order, so it
-/// picks whichever entry the ids happened to bucket first — when a closure's
-/// bundle PARAM and a same-typed local both match (fs/file.yo's `e`) the
-/// param slot is the one the resume body actually reads (`__yo_param_<i>`),
-/// and an env-sharing change reseeded the ids and silently flipped the pick
-/// to the dead local slot.
-_find_bundle_var_field :: (
-  fn(state_machine_variables : &HashMap(String, CapturedVariable), target_key : &String, state_machine_field_aliases : &Option(HashMap(String, String))) -> Option(String)
-)({
-  (mut(best_aliased) : Option(String)) = Option(String).None;
-  (mut(best_aliased_id) : String) = String.new();
-  (mut(best_plain) : Option(String)) = Option(String).None;
-  (mut(best_plain_id) : String) = String.new();
-  for(&state_machine_variables, (_k, sm_var) => {
-    is_outer := match(sm_var.kind, .Outer => true, .Local => false);
-    if(!is_outer && (type_key(&sm_var.base.ty) == target_key.*), {
-      vid := sm_var.base.id.clone();
-      alias_opt := match(
-        state_machine_field_aliases,
-        .Some(al) => al.get_cloned(vid.clone()),
-        .None => Option(String).None
-      );
-      match(
-        alias_opt,
-        .Some(a) => {
-          if(best_aliased.is_none() || _numeric_id_less(&vid, &best_aliased_id), {
-            best_aliased = Option(String).Some(a);
-            best_aliased_id = vid.clone();
-          });
-        },
-        .None => {
-          if(best_plain.is_none() || _numeric_id_less(&vid, &best_plain_id), {
-            best_plain = Option(String).Some(sm_local_field_name(vid.clone()));
-            best_plain_id = vid.clone();
-          });
-        }
-      );
-    });
-  });
-  if(best_aliased.is_some(), best_aliased, best_plain)
-});
-/// Compute the injectable effect-field mappings for a future's effects: for each
-/// effect on the `FutureTraitT`, a function-typed effect maps to a `__capture`
-/// field; a struct/source-namespace effect maps its top-level fn fields to
-/// `__capture` and its nested fn leaves to the SM bundle field.
-get_injectable_future_effect_field_mappings :: (
-  fn(
-    future_trait_type : &TypeValue,
-    capture_type : &Option(TypeValue),
-    state_machine_variables : &Option(HashMap(String, CapturedVariable)),
-    state_machine_field_aliases : &Option(HashMap(String, String))
-  ) -> ArrayList(EffectFieldMapping)
-)({
-  mut(mappings) := ArrayList(EffectFieldMapping).new();
-  eff_labels := match(future_trait_type, Rc(.FutureTraitT({ effect_labels : el })) => Rc.clone(el), _ => no_labels());
-  eff_types := match(future_trait_type, Rc(.FutureTraitT({ effect_types : et })) => Rc.clone(et), _ => no_types());
-  (mut(ei) : usize) = usize(0);
-  while(ei < eff_labels.len(), {
-    elabel := match(eff_labels.get_cloned(ei), .Some(l) => l, .None => String.from(""));
-    etype := match(eff_types.get(ei), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    if(is_function_type(&etype), {
-      // Function-typed effect → matching capture field.
-      match(
-        capture_type,
-        .Some(ct) => match(_find_capture_field(&ct.*, &elabel, &etype), .Some(cf) => _add_mapping(&mut mappings, &elabel, `__capture.${sanitize_for_c_identifier(&cf, false)}`), .None => ()),
-        .None => ()
-      );
-    }, {
-      if(is_struct_type(&etype), {
-        // Top-level fn-typed bundle fields → __capture.
-        match(
-          capture_type,
-          .Some(ct) => {
-            ef_labels := match(&etype, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
-            ef_types := match(&etype, Rc(.Struct({ field_types : ft })) => Rc.clone(ft), _ => no_types());
-            (mut(fi) : usize) = usize(0);
-            while(fi < ef_labels.len(), {
-              flabel := match(ef_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-              ftype := match(ef_types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-              if(is_function_type(&ftype), {
-                match(_find_capture_field(&ct.*, &flabel, &ftype), .Some(cf) => _add_mapping(&mut mappings, &flabel, `__capture.${sanitize_for_c_identifier(&cf, false)}`), .None => ());
-              });
-              fi = (fi + usize(1));
-            });
-          },
-          .None => ()
-        );
-        // Nested fn leaves reached through the SM bundle field.
-        match(
-          state_machine_variables,
-          .Some(svm) => {
-            eid := type_key(&etype);
-            match(
-              _find_bundle_var_field(&svm.*, &eid, state_machine_field_aliases),
-              .Some(bvf) => _visit_effect_struct_fields(&etype, &bvf, String.from(""), &mut mappings),
-              .None => ()
-            );
-          },
-          .None => ()
-        );
-      });
-    });
-    ei = (ei + usize(1));
-  });
-  mappings
-});
-/// The synthetic closure-param slot for a SYNC future: io.await/io.spawn passes
-/// the effect bundle via `__yo_future_set_bundle(fut, &value)`, copied into this
-/// dedicated `__yo_param_<i>` field.
+/// The closure-param slot of a SYNC future (a no-await `io.async` body): the
+/// `Io` that starts it is copied into this `__yo_param_<i>` field
+/// (`__yo_future_set_io`, the type's `io_offset`).
 SyncParamSlot :: struct(field_name : String, c_type : String);
 derive(SyncParamSlot, Clone);
-/// The first struct-typed effect type on a `FutureTraitT` (the bundle effect), or
-/// `.None`.
-_first_struct_effect_type :: (fn(future_trait_type : &TypeValue) -> Option(TypeValue))({
-  eff_types := match(future_trait_type, Rc(.FutureTraitT({ effect_types : et })) => Rc.clone(et), _ => no_types());
-  (mut(i) : usize) = usize(0);
-  while(i < eff_types.len(), {
-    match(
-      eff_types.get(i),
-      .Some(et) => if(is_struct_type(&et), {
-        return(Option(TypeValue).Some(et));
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  Option(TypeValue).None
-});
-/// The capitalized last dotted segment of `label` (e.g. `errors.raise` → `Raise`).
-///
-/// **Cuts by RUNE, not by byte.** `label` is a user-written effect-bundle field
-/// path (`io.async`, `exn.throw`, or any field name the user chose), and Yo
-/// identifiers may start with a non-ASCII rune (`src/token.yo`
-/// `is_identifier_start`: `c.char >= 0xA0`). Since
-/// `plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 made `substring` byte-indexed and
-/// non-boundary-PANICKING, `substring(0, 1)` on such a label aborted the whole
-/// compiler with `String.substring: end is not on a UTF-8 character boundary`
-/// and no source location. `ceil_char_boundary(1)` is the byte width of the
-/// FIRST rune (1 for ASCII, snapped up to the rune's end otherwise), so
-/// slicing at it restores exactly the pre-flip cut, which is what this
-/// function always meant.
-_capitalize_last_segment :: (fn(label : &String) -> String)({
-  parts := label.split(".");
-  last := if(parts.len() > usize(0), match(parts.last_cloned(), .Some(p) => p, .None => label.clone()), label.clone());
-  if(last.len() == usize(0), {
-    return(last);
-  });
-  first_end := last.ceil_char_boundary(usize(1));
-  mut(head) := last.substring(usize(0), first_end).to_uppercase();
-  head.push_str(last.substring(first_end, last.len()).as_str());
-  head
-});
-/// The label of the `Io` field of the struct bundle `bundle`: the field named
-/// `io` when its type is the prelude's `Io`, else the only field of that
-/// type; `.None` when there is no such field or more than one.
-_bundle_io_field :: (fn(bundle : &TypeValue) -> Option(String))(
-  match(
-    bundle,
-    Rc(.Struct({ field_labels : labels, field_types : types })) => {
-      io_labels := ArrayList(String).new();
-      (i : usize) = usize(0);
-      while(i < types.len(), i = (i + usize(1)), {
-        if(match(types.get(i), .Some(ft) => is_prelude_io_struct(&ft), .None => false), {
-          io_labels.push(match(labels.get_cloned(i), .Some(l) => l, .None => String.new()));
-        });
-      });
-      cond(
-        io_labels.contains(&String.from("io")) => Option(String).Some(String.from("io")),
-        (io_labels.len() == usize(1)) => io_labels.get_cloned(usize(0)),
-        true => Option(String).None
-      )
-    },
-    _ => Option(String).None
-  )
+/// The vtable's `io_offset` of a future type whose body takes its `Io` in the
+/// field `io_slot` (an io.async closure's `io` parameter), `(size_t)-1` when it
+/// takes none: where `__yo_future_set_io` writes the `Io` that starts it.
+future_vt_io_offset :: (fn(struct_name : &String, io_slot : &Option(String)) -> String)(
+  match(io_slot, .Some(f) => `offsetof(${struct_name}, ${f})`, .None => String.from("(size_t)-1"))
 );
-/// Emit the future's `set_effect` callback: a `strcmp(field, …)` chain that copies
-/// each injected effect handler into the SM struct (each label→access-path
-/// mapping with name aliases). A whole bundle goes through the type's vtable
-/// instead (`__yo_future_set_bundle`): the returned text is the vtable's
-/// `bundle_offset, bundle_size, io_offset` triple — the sync-param slot, else
-/// the bundle field, else `0, 0` (the type takes no bundle); `io_offset` is
-/// where the task's `Io` is, the bundle itself when it is an `Io`, its `Io`
-/// field when it is a struct, else `(size_t)-1`
-/// (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §10, EX-0 request 1).
-generate_future_effect_setter :: (
-  fn(
-    struct_name : &String,
-    set_effect_function_name : &String,
-    future_trait_type : &TypeValue,
-    capture_type : &Option(TypeValue),
-    context : &mut FunctionGenerationContext,
-    sync_param_slot : &Option(SyncParamSlot)
-  ) -> String
-)({
-  mappings := get_injectable_future_effect_field_mappings(future_trait_type, capture_type, &context.state_machine_variables, &context.state_machine_field_aliases);
-  bundle_field := find_bundle_field_name(future_trait_type, &context.state_machine_variables, &context.state_machine_field_aliases);
-  has_effect := match(future_trait_type, Rc(.FutureTraitT({ effect_labels : el })) => (el.len() > usize(0)), _ => false);
-  has_sync_param := sync_param_slot.is_some();
-  has_bundle_case := (!has_sync_param && bundle_field.is_some() && has_effect);
-  // Where a whole bundle is copied: the same choice the `__bundle` case of
-  // the setter made before the vtable carried it.
-  bundle_slot := match(
-    sync_param_slot,
-    .Some(slot) => Option(String).Some(slot.field_name.clone()),
-    .None => if(has_bundle_case && _first_struct_effect_type(future_trait_type).is_some(), bundle_field, Option(String).None)
-  );
-  io_offset := match(
-    &bundle_slot,
-    .Some(f) => match(
-      _first_struct_effect_type(future_trait_type),
-      .Some(bt) => cond(
-        is_prelude_io_struct(&bt) => `offsetof(${struct_name}, ${f})`,
-        true => match(
-          _bundle_io_field(&bt),
-          .Some(lbl) => `offsetof(${struct_name}, ${f}) + offsetof(${get_type_string(&bt, &mut context.base)}, ${c_field_name(&bt, &lbl)})`,
-          .None => String.from("(size_t)-1")
-        )
-      ),
-      .None => String.from("(size_t)-1")
-    ),
-    .None => String.from("(size_t)-1")
-  );
-  vt_bundle := match(bundle_slot, .Some(f) => `offsetof(${struct_name}, ${f}), sizeof(((${struct_name}*)0)->${f}), ${io_offset}`, .None => `0, 0, ${io_offset}`);
-  context.base.emitter.emit_declaration_string_line(`void ${set_effect_function_name}(void* ptr, const char* field, void* value) {`);
-  context.base.emitter.emit_declaration_string_line(`  ${struct_name}* sm = (${struct_name}*)ptr;`);
-  if(mappings.len() == usize(0), {
-    context.base.emitter.emit_declaration_string_line(`  (void)sm;`);
-    context.base.emitter.emit_declaration_string_line(`  (void)field;`);
-    context.base.emitter.emit_declaration_string_line(`  (void)value;`);
-  }, {
-    (mut(first_case) : bool) = true;
-    (mut(mi) : usize) = usize(0);
-    while(mi < mappings.len(), {
-      match(
-        mappings.get_cloned(mi),
-        .Some(m) => {
-          keyword := if(first_case, String.from("if"), String.from("else if"));
-          first_case = false;
-          parts := m.effect_label.split(".");
-          last_seg := if(parts.len() > usize(0), match(parts.last_cloned(), .Some(p) => p, .None => m.effect_label.clone()), m.effect_label.clone());
-          cap_last := _capitalize_last_segment(m.effect_label.clone());
-          // Build the OR'd strcmp condition over the unique aliases.
-          mut(cond_) := String.from("");
-          cond_.push_str(`strcmp(field, ${_c_string_literal(m.effect_label.clone())}) == 0`.as_str());
-          if(last_seg != m.effect_label, {
-            cond_.push_str(" || ");
-            cond_.push_str(`strcmp(field, ${_c_string_literal(last_seg.clone())}) == 0`.as_str());
-          });
-          if((cap_last != m.effect_label) && (cap_last != last_seg), {
-            cond_.push_str(" || ");
-            cond_.push_str(`strcmp(field, ${_c_string_literal(&cap_last)}) == 0`.as_str());
-          });
-          context.base.emitter.emit_declaration_string_line(`  ${keyword} (${cond_}) {`);
-          context.base.emitter.emit_declaration_string_line(`    sm->${m.access_path} = value;`);
-          context.base.emitter.emit_declaration_string_line(`  }`);
-        },
-        .None => ()
-      );
-      mi = (mi + usize(1));
-    });
-  });
-  context.base.emitter.emit_declaration_string_line(`}`);
-  vt_bundle
-});
 /// The full description of one async-block state machine, passed to the struct /
 /// dispose / constructor emitters. `Set<string>` → `HashSet(String)`,
 /// `Map<string,string>` → `HashMap(String, String)`.
@@ -721,7 +330,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
 );
 /// Emit the C `struct <name>_struct { ... }` definition for one async-block state
 /// machine.:
-/// RC header → state → result → continuation/resume/set_effect fn ptrs → capture
+/// RC header → state → vtable → continuation → result → capture
 /// struct → closure-param slots → cross-boundary local fields → overlapping slots
 /// → await-result temporaries → await-future fields → cond_branch fields →
 /// while_loop_X_active fields.
@@ -768,8 +377,8 @@ emit_async_block_struct_definition :: (
     },
     .None => ()
   );
-  // Closure parameter slots — bundle value supplied at io.await/io.spawn time via
-  // __yo_future_set_bundle (the vtable's bundle_offset/size). See [[yo-anon-closure-param-name-extraction]].
+  // Closure parameter slots — the `Io` supplied when the task starts, via
+  // __yo_future_set_io (the vtable's io_offset). See [[yo-anon-closure-param-name-extraction]].
   match(
     &info.closure_param_slots,
     .Some(slots) => if(slots.len() > usize(0), {
@@ -1068,7 +677,7 @@ emit_frame_prototypes :: (fn(prefix : &String, result_c : &String, future_value 
   context.base.emitter.emit_declaration_string_line(`int ${prefix.*}_frame_abort(${frame_t.clone()}* sm);`);
   context.base.emitter.emit_declaration_string_line(`bool ${prefix.*}_frame_walk(void* sm_ptr);`);
 });
-/// The frame of a sync future (no await): its captures and its bundle, run to
+/// The frame of a sync future (no await): its captures and its `Io`, run to
 /// its end by one step (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3). A
 /// parent's await runs it in a C local of its own step instead of starting a
 /// cell (`_emit_sync_child_start`, state-machine.yo).
@@ -1133,8 +742,8 @@ _emit_sync_frame :: (
   context.base.emitter.emit_declaration_line("}");
   emit_max_frame_size_assert(&frame_t, site, context);
   context.base.emitter.emit_declaration_line("");
-  // A parent runs it in place, its bundle (the `Io`, or until E-6c a
-  // bundle struct) written into its one parameter's slot (AFA-3, AFA-7).
+  // A parent runs it in place, the `Io` it starts it under written into its
+  // one parameter's slot (AFA-3).
   io_slot := if(sync_param_slots.len() == usize(1), sync_param_slots.get_cloned(usize(0)), Option(SyncParamSlot).None);
   context.base.frame_infos.insert(
     fv.c_name.clone(),
@@ -1142,8 +751,7 @@ _emit_sync_frame :: (
       prefix : struct_name.clone(),
       result_c_type : result_c,
       is_sync : true,
-      io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None),
-      io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new())
+      io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None)
     )
   );
 });
@@ -1165,7 +773,7 @@ _dep_type_string :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext
   match(
     t,
     Rc(.FnTraitT(_, _, _, _, _, _)) => Option(String).None,
-    Rc(.FutureTraitT(_, _, _, _, _)) => Option(String).None,
+    Rc(.FutureTraitT(_, _, _)) => Option(String).None,
     Rc(.Tuple(_, _)) => _dep_named_type_string(t, context),
     Rc(.Union(_, _, _)) => _dep_named_type_string(t, context),
     Rc(.Struct(_, _, _, _, _, _, _, _, _, _)) => _dep_named_type_string(t, context),
@@ -1941,17 +1549,17 @@ _sm_alloc_call :: (fn(struct_name : &String, dispose_function_name : &String, co
 });
 /// Generate the constructor for an async block: heap-allocates + zero-inits the
 /// state machine, sets up the RC header (the type-id dispose dispatch),
-/// installs the capture struct, zeroes the result, and stores the resume +
-/// set_effect fn pointers. Returns a cold (unstarted, RC=1) future.
+/// installs the capture struct, zeroes the result, and points the prefix at
+/// its type's vtable. Returns a cold (unstarted, RC=1) future.
 /// `async_block_id` and `future_type` are retained for signature fidelity (unused).
 generate_async_block_constructor :: (
-  fn(async_block_id : &String, struct_name : &String, resume_function_name : &String, constructor_name : &String, dispose_function_name : &String, set_effect_function_name : &String, cancel_pending_function_name : &Option(String), vt_bundle : &String, future_type : &TypeValue, result_type : &TypeValue, result_type_c_name : &String, capture_type : &Option(TypeValue), context : &mut FunctionGenerationContext) -> unit
+  fn(async_block_id : &String, struct_name : &String, resume_function_name : &String, constructor_name : &String, dispose_function_name : &String, cancel_pending_function_name : &Option(String), vt_io_offset : &String, future_type : &TypeValue, result_type : &TypeValue, result_type_c_name : &String, capture_type : &Option(TypeValue), context : &mut FunctionGenerationContext) -> unit
 )({
   // Constructor signature (returns a pointer for a stable Future/SM address).
   // The per-TYPE operations live in one static vtable the prefix points at
   // (`__yo_future_vtable_t`), not in every instance.
   vt_cancel := match(cancel_pending_function_name.clone(), .Some(cpfn) => cpfn, .None => String.from("NULL"));
-  context.base.emitter.emit_string_line(`static const __yo_future_vtable_t ${struct_name.clone()}_vt = { ${resume_function_name.clone()}, ${set_effect_function_name.clone()}, ${vt_cancel}, ${vt_bundle} };`);
+  context.base.emitter.emit_string_line(`static const __yo_future_vtable_t ${struct_name.clone()}_vt = { ${resume_function_name.clone()}, ${vt_cancel}, ${vt_io_offset} };`);
   // An `io.async` future's constructor takes its value (AFA-2): it starts it.
   future_value := match(context.base.get_type_c_name(type_key(future_type)), .Some(fcn) => context.base.future_values.get_cloned(&fcn), .None => Option(FutureValueInfo).None);
   frame_t := frame_c_type(struct_name);
@@ -2012,7 +1620,7 @@ generate_async_block_constructor :: (
   context.base.emitter.emit_string_line(`  sm->header.type_id = ${tid.to_string()};`);
   context.base.emitter.emit_line("");
   context.base.emitter.emit_line("  sm->state = 0;");
-  context.base.emitter.emit_string_line(`  sm->vt = &${struct_name.clone()}_vt;  // resume, set_effect, abort hook (per type)`);
+  context.base.emitter.emit_string_line(`  sm->vt = &${struct_name.clone()}_vt;  // resume, abort hook, io_offset (per type)`);
   context.base.emitter.emit_line("  sm->continuation_fn = NULL;");
   context.base.emitter.emit_line("  sm->continuation_sm = NULL;");
   context.base.emitter.emit_line("");
@@ -2338,7 +1946,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
     return(_fusion_not_lowered(await_expr, `nested fusion deeper than ${_FUSION_MAX_DEPTH.to_string()}`, report));
   });
   // v1 limits: by-value parameters, the call's arguments in parameter order,
-  // one bundle parameter of exactly the await's effect type.
+  // one `io` parameter of exactly the await's `Io` type.
   (mut(n_params) : usize) = usize(0);
   match(
     get_func_type(cand.func_id.clone()),
@@ -2363,16 +1971,16 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   });
   n_slots := match(&block.*.closure_param_slots, .Some(s) => s.len(), .None => usize(0));
   if(n_slots != usize(1), {
-    return(_fusion_not_lowered(await_expr, String.from("the block does not take exactly one bundle parameter"), report));
+    return(_fusion_not_lowered(await_expr, String.from("the block does not take exactly one io parameter"), report));
   });
-  bundle_ty := match(&block.*.closure_param_slots, .Some(s) => match(s.get_cloned(usize(0)), .Some(sl) => Rc.clone(sl.param_type), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
-  effects_ty := match(
+  param_ty := match(&block.*.closure_param_slots, .Some(s) => match(s.get_cloned(usize(0)), .Some(sl) => Rc.clone(sl.param_type), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
+  io_ty := match(
     await_args.get_cloned(usize(1)),
-    .Some(ea) => match(context.base.get_expr_info(&ea), .Some(eei) => Option(TypeValue).Some(Rc.clone(eei.ty())), .None => Option(TypeValue).None),
+    .Some(ia) => match(context.base.get_expr_info(&ia), .Some(iei) => Option(TypeValue).Some(Rc.clone(iei.ty())), .None => Option(TypeValue).None),
     .None => Option(TypeValue).None
   );
-  if(match(effects_ty, .Some(et) => (type_key(&et) != type_key(&bundle_ty)), .None => true), {
-    return(_fusion_not_lowered(await_expr, String.from("the await's effect bundle is not the block's parameter type"), report));
+  if(match(io_ty, .Some(it) => (type_key(&it) != type_key(&param_ty)), .None => true), {
+    return(_fusion_not_lowered(await_expr, String.from("the await's Io is not the block's parameter type"), report));
   });
   Option(FusedAwaitSite).Some(
     FusedAwaitSite(
@@ -2470,7 +2078,7 @@ _fused_local_fields :: (fn(site : &FusedAwaitSite) -> ArrayList(FusedLocalField)
   out
 });
 /// The fields the fused sites of a state machine add to its struct: each
-/// wrapper block's capture struct, bundle parameter, locals and await results.
+/// wrapper block's capture struct, `io` parameter, locals and await results.
 /// The locals' move flags are added to `move_flags`.
 _emit_fused_site_fields :: (fn(sites : &ArrayList(FusedAwaitSite), move_flags : &mut ArrayList(String), context : &mut FunctionGenerationContext) -> unit)({
   // A wrapper block reached at two depths has one set of local fields: its
@@ -2660,7 +2268,7 @@ _emit_fused_local_release :: (fn(lf : &FusedLocalField, indent : &String, zero :
   });
 });
 /// The state-machine variables a fused block is emitted with: its locals, its
-/// bundle parameter (the `__closure_param_<i>` convention of the wrapper's own
+/// `io` parameter (the `__closure_param_<i>` convention of the wrapper's own
 /// state machine) and its capture fields, all aliased into the site's fields.
 _fused_sm_variables :: (fn(site : &FusedAwaitSite) -> HashMap(String, CapturedVariable))({
   vars := HashMap(String, CapturedVariable).new();
@@ -2712,12 +2320,12 @@ _fused_sm_variables :: (fn(site : &FusedAwaitSite) -> HashMap(String, CapturedVa
   );
   vars
 });
-/// The field aliases a fused block is emitted with: only its bundle
+/// The field aliases a fused block is emitted with: only its `io`
 /// parameter's `__closure_param_<i>` onto the site's slot. Its locals need
 /// none (their registry names are the fields), and must have none: an alias
 /// on a local shadows the closure-param preference in the atom emitter, so the
 /// block's `e` (a local AND the parameter in the wrapper's analysis) read an
-/// uninitialized local field instead of the bundle.
+/// uninitialized local field instead of the parameter.
 _fused_sm_aliases :: (fn(site : &FusedAwaitSite) -> HashMap(String, String))({
   aliases := HashMap(String, String).new();
   n_slots := match(&site.block.*.closure_param_slots, .Some(s) => s.len(), .None => usize(0));
@@ -2806,7 +2414,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
   low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
   await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => ArrayList(AstExpr).new());
-  effects_arg := match(await_args.get_cloned(usize(1)), .Some(ea) => ea, .None => return(Option(String).None));
+  io_arg := match(await_args.get_cloned(usize(1)), .Some(ia) => ia, .None => return(Option(String).None));
   if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);
     // The callee's position, as the `fusable` line prints it: the block id is
@@ -2937,9 +2545,9 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   context.base.emitter.emit_string_line(`${indent}}`);
   // The call's own drops (its argument temps), as after the call.
   generate_deferred_drop_expressions(&site.call, indent.clone(), context);
-  // 3. The block's bundle is the await's effects, as set_effect would copy it.
-  eff_code := _call_generate_expr(&effects_arg, indent.clone(), context);
-  context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}param_0 = ${eff_code};`);
+  // 3. The block's `io` is the await's `Io`, as `__yo_future_set_io` would copy it.
+  io_code := _call_generate_expr(&io_arg, indent.clone(), context);
+  context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}param_0 = ${io_code};`);
   // 4. The block, with the wrapper block's names over the site's fields, in a
   // C block of its own (two sites of one wrapper would declare the same
   // temps). Its awaits suspend the CALLER; each is keyed and moved-read per
@@ -3231,7 +2839,6 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   resume_function_name := `${async_block_id.clone()}_resume`;
   (mut(constructor_name) : String) = `__yo_new_${async_block_id.clone()}`;
   dispose_function_name := `${async_block_id.clone()}_state_dispose`;
-  set_effect_function_name := `${async_block_id.clone()}_set_effect`;
   // An `io.async` future is its value (AFA-2), registered as its future
   // type's C type by the pre-pass (`_register_io_async_future_value`); its
   // cell, this state machine, is made by the constructor when it starts. An
@@ -3440,8 +3047,6 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   context.base.emitter.emit_declaration_line("");
   context.base.emitter.emit_declaration_string_line(`void ${resume_function_name.clone()}(void* sm_ptr);`);
   context.base.emitter.emit_declaration_line("");
-  context.base.emitter.emit_declaration_string_line(`void ${set_effect_function_name.clone()}(void* ptr, const char* field, void* value);`);
-  context.base.emitter.emit_declaration_line("");
   match(
     &future_value,
     .Some(fv) => context.base.emitter.emit_declaration_string_line(`${struct_name.clone()}* ${constructor_name.clone()}(${fv.c_name.clone()} __value);`),
@@ -3455,15 +3060,14 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
     )
   );
   context.base.emitter.emit_declaration_line("");
-  // Collect closure parameter slots (io.async closures take a bundle param; the
-  // value flows in at io.await time via set_effect). Sourced from the closure
+  // Collect closure parameter slots (an io.async closure takes its `io`; the
+  // value flows in when the task starts, `__yo_future_set_io`). Sourced from the closure
   // FuncVal's OWN type (via the expr→func_id registry + get_func_type) —
   // NOT from the arg
-  // ExprInfo's type: that is the DECLARED `Fn(e : E) -> T` signature from the
-  // Io record, whose label "e" breaks atom.yo's name-based slot resolution when
-  // the closure literal names the param differently (`(io : Io) => ...` emitted
-  // a bare `io` in the resume — the sys/timer "undeclared identifier 'io'"
-  // class). `Func.param_types` already excludes compile-time-only params.
+  // ExprInfo's type: that is the DECLARED `Fn(io : Io) -> T` signature from the
+  // Io record, whose label breaks atom.yo's name-based slot resolution when
+  // the closure literal names the param differently (`(e : Io) => ...` emitted
+  // a bare `e` in the resume — the sys/timer "undeclared identifier" class). `Func.param_types` already excludes compile-time-only params.
   mut(closure_param_slots) := ArrayList(ClosureParamSlot).new();
   if(is_io_async, {
     match(
@@ -3475,22 +3079,9 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
           (mut(i) : usize) = usize(0);
           while(i < pts.len(), {
             pt := match(slot_pointee_at(&pts, i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-            // Slot 0 (the bundle param) must render THIS call's effect. The
-            // registry type's param-0 can be the io.async builtin's SHARED
-            // forall E — its global fallback resolves to whichever
-            // specialization was evaluated LAST, so the SM's set_effect copies
-            // IoExn-sized bytes out of an Io-sized injection temp (the E-class
-            // overread). `future_trait_type` is THIS call's own recorded type
-            // (ei.ty above) — the same per-call stamp the await site types its
-            // bundle temp from, so both sides agree by construction.
-            pt_slot := if(
-              (i == usize(0)) && is_some_type(&pt),
-              match(_io_async_call_effect_type(&future_trait_type), .Some(et) => et, .None => pt),
-              pt
-            );
-            ctype := get_type_string(&pt_slot, &mut context.base);
+            ctype := get_type_string(&pt, &mut context.base);
             pname := match(pls.get(i), .Some(l) => if(l.len() > usize(0), l, `param_${i.to_string()}`), .None => `param_${i.to_string()}`);
-            closure_param_slots.push(ClosureParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype, param_name : pname.clone(), param_type : pt_slot, decl_site : _closure_param_decl_site(expr, &pname)));
+            closure_param_slots.push(ClosureParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype, param_name : pname.clone(), param_type : pt, decl_site : _closure_param_decl_site(expr, &pname)));
             i = (i + usize(1));
           });
         },
@@ -3515,8 +3106,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
           prefix : struct_name.clone(),
           result_c_type : frame_result_c.clone(),
           is_sync : false,
-          io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None),
-          io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new())
+          io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None)
         )
       );
     },
@@ -3531,7 +3121,6 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
       resume_function_name : resume_function_name.clone(),
       constructor_name : constructor_name.clone(),
       dispose_function_name : dispose_function_name.clone(),
-      set_effect_function_name : set_effect_function_name.clone(),
       future_type : Rc.clone(future_type),
       future_trait_type : future_trait_type,
       result_type : result_type,
@@ -3623,10 +3212,10 @@ _copy_string_map :: (fn(src : &HashMap(String, String)) -> HashMap(String, Strin
 });
 /// Build the filtered captured-variable list + SM-var map + merged field aliases
 /// for one deferred block, registers closure-param slots as SM variables, and emits
-/// the resume + set_effect + dispose + constructor for that block.
+/// the resume + dispose + constructor for that block.
 /// The block's cross-boundary analysis. A closure parameter lives in its
 /// `__yo_param_<i>` slot, which is what its reads render, so its own local
-/// gets no field: that would be a second, never-used copy (the bundle
+/// gets no field: that would be a second, never-used copy (the `Io`
 /// stored twice, plans/archive/ASYNC_STATE_MACHINE_GENERATION.md §3.4). The struct
 /// definition and the resume function both read this one result.
 _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGenerationContext) -> CrossBoundaryResult)({
@@ -3866,28 +3455,8 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   context.base.declared_c_var_names = prev_declared;
   context.base.declared_scopes = prev_scopes;
   context.base.emitter.emit_string_line(String.from(""));
-  // set_effect impl (emitted while SM vars are still in context).
-  sync_param_slot := match(
-    &block.*.*.closure_param_slots,
-    .Some(cps) => match(
-      cps.get_cloned(usize(0)),
-      .Some(slot) => Option(SyncParamSlot).Some(SyncParamSlot(field_name : slot.field_name.clone(), c_type : slot.c_type.clone())),
-      .None => Option(SyncParamSlot).None
-    ),
-    .None => Option(SyncParamSlot).None
-  );
-  // The setter writes the cell's fields, and the cell's definition is emitted
-  // after every body (`flush_sm_struct_definitions`): its definition goes to
-  // the code, after its prototype among the declarations.
-  saved_setter_decls := replace(&mut context.base.emitter.declarations, String.new());
-  vt_bundle := generate_future_effect_setter(block.*.*.struct_name.clone(), block.*.*.set_effect_function_name.clone(), &block.*.*.future_trait_type, &block.*.*.capture_type, context, &sync_param_slot);
-  setter_text := replace(&mut context.base.emitter.declarations, saved_setter_decls);
-  context.base.emitter.emit_declaration_string_line(`void ${block.*.*.set_effect_function_name.clone()}(void* ptr, const char* field, void* value);`);
-  setter_lines := _split_nonempty_lines(&setter_text);
-  (mut(sli) : usize) = usize(0);
-  while(sli < setter_lines.len(), sli = (sli + usize(1)), {
-    context.base.emitter.emit_string_line(&setter_lines(sli));
-  });
+  // Where the task's `Io` goes: the closure's `io` parameter slot.
+  vt_io_offset := future_vt_io_offset(&block.*.*.struct_name, &match(&block.*.*.closure_param_slots, .Some(cps) => match(cps.get_cloned(usize(0)), .Some(slot) => Option(String).Some(slot.field_name.clone()), .None => Option(String).None), .None => Option(String).None));
   // Restore context.
   context.state_machine_variables = saved_sm_vars;
   context.state_machine_field_aliases = saved_field_aliases;
@@ -3900,10 +3469,10 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   // Abort hook — cancels the I/O operation the task is suspended in.
   cancel_pending_function_name := generate_async_block_cancel_pending_function_inline(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), context);
   // Constructor.
-  generate_async_block_constructor(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.resume_function_name.clone(), block.*.*.constructor_name.clone(), block.*.*.dispose_function_name.clone(), block.*.*.set_effect_function_name.clone(), &cancel_pending_function_name, &vt_bundle, &block.*.*.future_type, &block.*.*.result_type, block.*.*.result_type_c_name.clone(), &block.*.*.capture_type, context);
+  generate_async_block_constructor(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.resume_function_name.clone(), block.*.*.constructor_name.clone(), block.*.*.dispose_function_name.clone(), &cancel_pending_function_name, &vt_io_offset, &block.*.*.future_type, &block.*.*.result_type, block.*.*.result_type_c_name.clone(), &block.*.*.capture_type, context);
   context.base.emitter.emit_string_line(String.from(""));
 });
-/// Generate all deferred async-block implementations (resume / set_effect / dispose
+/// Generate all deferred async-block implementations (resume / dispose
 /// / constructor), after all regular functions. Index-based loop because emitting a
 /// block's resume may discover nested async blocks (pushed during iteration); their
 /// struct definitions are emitted before they are processed.
@@ -4379,7 +3948,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   capture_field_count := match(&eff_capture_type, .Some(cap_ty) => match(cap_ty, Rc(.Struct({ field_labels : fl })) => fl.len(), _ => usize(0)), .None => usize(0));
   cfn := match(closure_function_c_name, .Some(n) => n, .None => return(codegen_fatal_expr(String.from("no closure FUNCTION for io.async sync path"))));
   ccn := match(capture_c_name, .Some(n) => n, .None => return(codegen_fatal_expr(String.from("no CAPTURE type for io.async sync path"))));
-  // Discover the closure's runtime parameters (non-comptime; the bundle param e).
+  // Discover the closure's runtime parameters (non-comptime; its `io`).
   // Func.param_types already excludes comptime params.
   sync_param_slots := ArrayList(SyncParamSlot).new();
   closure_call_type := Rc.clone(cei.ty());
@@ -4389,16 +3958,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       (i : usize) = usize(0);
       while(i < pts.len(), {
         pt := match(slot_pointee_at(&pts.*, i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        // Same per-call rule as the FSM slot collection above: slot 0 is the
-        // bundle param; when the closure's recorded Func type still carries
-        // the io.async builtin's SHARED forall E, render THIS call's Future
-        // effect instead of the global last-winner.
-        pt_slot := if(
-          (i == usize(0)) && is_some_type(&pt),
-          match(_io_async_call_effect_type(&future_trait_type), .Some(et) => et, .None => pt),
-          pt
-        );
-        ctype := get_type_string(&pt_slot, &mut context.base);
+        ctype := get_type_string(&pt, &mut context.base);
         sync_param_slots.push(SyncParamSlot(field_name : `__yo_param_${i.to_string()}`, c_type : ctype));
         i = (i + usize(1));
       });
@@ -4439,21 +3999,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   if(shim_args.len() > usize(0), {
     closure_param_args = `, ${_join_names(&shim_args)}`;
   });
-  sync_set_effect_function_name := `${struct_name.clone()}_set_effect`;
-  // A SYNC future has no await-analysis state to consult — but this emission
-  // can run NESTED inside another state
-  // machine's generation, where context.state_machine_variables still holds
-  // the ENCLOSING sm's captured variables. The setter's effect-label
-  // mappings then route to the OUTER sm's var_<id> members, which this
-  // sync struct does not have ("no member named 'var_NNN'" — the
-  // async_await batch, arms nesting io.async inside io.async handlers).
-  // Clear the sm-vars around the sync setter so the mappings resolve
-  // against the sync future's own capture type only.
-  sync_saved_smv := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).None);
-  sync_saved_smfa := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).None);
-  sync_vt_bundle := generate_future_effect_setter(struct_name.clone(), sync_set_effect_function_name.clone(), &future_trait_type, &eff_capture_type, context, match(sync_param_slots.get_cloned(usize(0)), .Some(s) => Option(SyncParamSlot).Some(s), .None => Option(SyncParamSlot).None));
-  context.state_machine_variables = sync_saved_smv;
-  context.state_machine_field_aliases = sync_saved_smfa;
+  sync_vt_io_offset := future_vt_io_offset(&struct_name, &match(sync_param_slots.get_cloned(usize(0)), .Some(s0) => Option(String).Some(s0.field_name.clone()), .None => Option(String).None));
   context.base.emitter.emit_declaration_line("");
   // Resume function — calls the closure with the embedded capture data.
   context.base.emitter.emit_declaration_string_line(`void ${resume_function_name.clone()}(void* ptr) {`);
@@ -4607,7 +4153,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // State 0 = not started (lazy); resume executes the closure.
   context.base.emitter.emit_declaration_line("  sm->state = 0;");
   // Per-type operations (no await slot, so no abort hook).
-  context.base.emitter.emit_declaration_string_line(`  static const __yo_future_vtable_t vt = { ${resume_function_name.clone()}, ${sync_set_effect_function_name.clone()}, NULL, ${sync_vt_bundle} };`);
+  context.base.emitter.emit_declaration_string_line(`  static const __yo_future_vtable_t vt = { ${resume_function_name.clone()}, NULL, ${sync_vt_io_offset} };`);
   context.base.emitter.emit_declaration_line("  sm->vt = &vt;");
   context.base.emitter.emit_declaration_line("  sm->continuation_fn = NULL;");
   context.base.emitter.emit_declaration_line("  sm->continuation_sm = NULL;");
@@ -4664,8 +4210,8 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       // blocks emitted `.total = total` as an undeclared identifier. PRECEDENCE
       // (the v11 lesson, issues/retired/yo-self-async-emission-cluster.md): an
       // IN-SCOPE C local/param wins — the captures side-table can hold names
-      // that are REAL C parameters of the current fn (the SM bundle param
-      // `e`), and rewriting those referenced a nonexistent capture field.
+      // that are REAL C parameters of the current fn (the SM's `io`
+      // parameter), and rewriting those referenced a nonexistent capture field.
       lbl_in_scope := context.base.declared_scopes.*.with({ &lbl_c }(ds_s) => scope_stack_contains(ds_s, lbl_c.clone()));
       lbl_read := cond(
         lbl_in_scope => lbl_c.clone(),
@@ -4707,11 +4253,9 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   result_var
 });
 export(
-  EffectFieldMapping,
   is_async_runtime_extern_name,
-  get_injectable_future_effect_field_mappings,
   SyncParamSlot,
-  generate_future_effect_setter,
+  future_vt_io_offset,
   AsyncBlockStructInfo,
   emit_async_block_struct_definition,
   emit_deferred_async_block_struct_definitions,

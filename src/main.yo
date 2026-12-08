@@ -203,7 +203,6 @@ json :: import("std/encoding/json");
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
-{ run_fix_future_io_row } :: import("./fix-future-io-row.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
@@ -1867,12 +1866,11 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
-  (future_io_row : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1895,10 +1893,6 @@ run_fix :: (
         module_names = true;
         ai = (ai + usize(1));
       },
-      (a == "--future-io-row") => {
-        future_io_row = true;
-        ai = (ai + usize(1));
-      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -1909,7 +1903,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -1960,22 +1954,6 @@ run_fix :: (
   });
   if(files.len() == usize(0), {
     return(.Err(dyn(Box.new(`fix: no .yo files found at ${target_path}`))));
-  });
-  // `--future-io-row` drops the spelled `Io` row (the E-6 ruling, step
-  // E-6a; src/fix-future-io-row.yo).
-  if(future_io_row, {
-    rewritten_io := try(run_fix_future_io_row(&files, dry_run, io));
-    if(!dry_run, {
-      (rii : usize) = usize(0);
-      while(rii < rewritten_io.len(), rii = (rii + usize(1)), {
-        mut(fmt_argv_io) := ArrayList(String).new();
-        fmt_argv_io.push(String.from("yo"));
-        fmt_argv_io.push(String.from("fmt"));
-        fmt_argv_io.push(rewritten_io(rii).clone());
-        try(run_fmt(&fmt_argv_io, io));
-      });
-    });
-    return(.Ok(()));
   });
   // Same rule as `check`: a std tree is evaluated against its own root, not
   // the std the resolver found beside the binary
@@ -8672,24 +8650,6 @@ run_effects :: (
             entries.push(`-> ${type_to_string(&rty)} [fallible]`);
             json_entries.push(`{"param":"result","type":"${_json_escape(type_to_string(&rty))}","via":"result","kinds":["fallible"]}`);
           });
-          // A returned future carries the effects its awaiter must supply.
-          // `Impl(Future(T, E))` is a SomeT whose required traits hold the
-          // FutureTraitT; a bare FutureTraitT result is read directly.
-          fut_labels := ArrayList(String).new();
-          fut_types := ArrayList(TypeValue).new();
-          _collect_future_effects(&t_slot_pointee(&result), &mut fut_labels, &mut fut_types);
-          (ei : usize) = usize(0);
-          while((ei < fut_labels.len()) && (ei < fut_types.len()), {
-            elabel := match(fut_labels.get_cloned(ei), .Some(l) => l, .None => String.new());
-            ety := match(fut_types.get_cloned(ei), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-            ei = (ei + usize(1));
-            kinds := _effect_kinds_of_type(&ety, usize(0));
-            // The row label of an `Impl(Future(T, E))` is E's own name; say
-            // the type once.
-            fut_shown := if(elabel == type_to_string(&ety), type_to_string(&ety), `${elabel} : ${type_to_string(&ety)}`);
-            entries.push(`future ${fut_shown} [${_join_strings(&kinds, ", ")}]`);
-            json_entries.push(`{"param":"${_json_escape(elabel.clone())}","type":"${_json_escape(type_to_string(&ety))}","via":"future","kinds":[${_json_string_list(&kinds)}]}`);
-          });
           if(as_json, {
             println(`    {"name":"${_json_escape(name.clone())}","effects":[${_join_strings(&json_entries, ",")}]}${fn_sep}`);
           }, {
@@ -8721,7 +8681,7 @@ run_effects :: (
 });
 /// The capability kinds a parameter of type `t` hands its callee: `io` (the
 /// prelude `Io`), `alloc` (the prelude `Allocator`). Struct and enum fields
-/// are searched two levels deep, so a bundle of both reports both and an
+/// are searched two levels deep, so a record holding both reports both and an
 /// `Option(Allocator)` reports `alloc`. Empty = an ordinary value parameter.
 _effect_kinds_of_type :: (fn(t : &TypeValue, depth : usize) -> ArrayList(String))({
   kinds := ArrayList(String).new();
@@ -8809,32 +8769,6 @@ _result_is_fallible :: (fn(t : &TypeValue) -> bool)(
     _ => _is_result_type(t)
   )
 );
-/// The effect labels/types of a `Future(T, E)` result: a bare `FutureTraitT`,
-/// or the one inside an `Impl(...)` SomeT's required traits.
-_collect_future_effects :: (
-  fn(t : &TypeValue, labels : &mut ArrayList(String), types : &mut ArrayList(TypeValue)) -> unit
-)({
-  match(
-    t,
-    Rc(.FutureTraitT({ effect_labels, effect_types })) => {
-      (i : usize) = usize(0);
-      while((i < effect_labels.len()) && (i < effect_types.len()), {
-        labels.push(effect_labels(i).clone());
-        types.push(Rc.clone(effect_types(i)));
-        i = (i + usize(1));
-      });
-    },
-    Rc(.SomeT({ bounds : required_trait_types_bnd })) => {
-      required_trait_types := required_trait_types_bnd.required();
-      (i : usize) = usize(0);
-      while(i < required_trait_types.len(), {
-        match(required_trait_types.get_cloned(i), .Some(rt) => recur(&rt, labels, types), .None => ());
-        i = (i + usize(1));
-      });
-    },
-    _ => ()
-  );
-});
 _push_unique :: (fn(xs : &mut ArrayList(String), x : &String) -> unit)({
   (i : usize) = usize(0);
   while(i < xs.len(), {
@@ -10971,11 +10905,6 @@ Options:
                             longer resolves is pointed at the one module
                             its kebab-case spelling reaches. Prints the
                             rename map
-  --future-io-row           Drop the spelled Io row: Future(T, Io) becomes
-                            Future(T), and a.await(f, b) / a.spawn(f, b)
-                            with b an Io becomes b.await(f) / b.spawn(f).
-                            Sites are found by the evaluator; one it cannot
-                            place is reported, and the run exits non-zero
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -10984,8 +10913,7 @@ Options:
 Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
-  $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row`,
+  $ yo fix . --module-names --dry-run`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -11001,11 +10929,6 @@ Examples:
                             并改写指向它们的 import、[modules] 条目与
                             build.yo 的 root；不再能解析的 import 改为指向其
                             kebab-case 写法所指的唯一模块。打印重命名映射
-  --future-io-row           去掉显式写出的 Io 行：Future(T, Io) 改为
-                            Future(T)，b 为 Io 时 a.await(f, b) /
-                            a.spawn(f, b) 改为 b.await(f) / b.spawn(f)。
-                            位置由求值器找出；无法定位的位置会逐一报告，
-                            并以非零状态退出
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -11013,8 +10936,7 @@ Examples:
 示例：
   $ yo fix ./src
   $ yo fix main.yo --dry-run
-  $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row`
+  $ yo fix . --module-names --dry-run`
       )
     ),
     "check" => Option(String).Some(

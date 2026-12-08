@@ -576,28 +576,7 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
       });
       .Ok(res)
     },
-    Rc(.FutureTraitT(_, out_box, _, ets, _)) => {
-      if(try(recur(some_type_id, some_type_name, &out_box.*, visited)), {
-        return(.Ok(true));
-      });
-      (res : bool) = false;
-      i := usize(0);
-      while((i < ets.len()) && !res, {
-        et := match(
-          ets.get(i),
-          .Some(t) => t,
-          .None => {
-            i = ets.len();
-            break;
-          }
-        );
-        if(try(recur(some_type_id, some_type_name, &et, visited)), {
-          res = true;
-        });
-        i = (i + usize(1));
-      });
-      .Ok(res)
-    },
+    Rc(.FutureTraitT(_, out_box, _)) => recur(some_type_id, some_type_name, &out_box.*, visited),
     Rc(.FnTraitT(_, _, call_param_types, call_result, _, _)) => {
       (res : bool) = false;
       i := usize(0);
@@ -877,18 +856,9 @@ _synthesize_future_traits :: (
     opts : &Option(SynthesizeOptions)
   ) -> Result(SynthesizeResult, AnyError)
 )({
-  exp_out := match(expected_ty, Rc(.FutureTraitT(_, out, _, _, _)) => Rc.clone(out), _ => Rc.new(TypeValueNode.Unit));
-  giv_out := match(given_ty, Rc(.FutureTraitT(_, out, _, _, _)) => Rc.clone(out), _ => Rc.new(TypeValueNode.Unit));
-  (ee : Environment) = Rc.clone(expected_env);
-  (ge : Environment) = Rc.clone(given_env);
-  res := try(_synthesize_types_impl(&exp_out, &ee, &giv_out, &ge, checked, opts));
-  ee = Rc.clone(res.expected_env);
-  ge = Rc.clone(res.given_env);
-  // Synthesize effects
-  exp_et := match(expected_ty, Rc(.FutureTraitT(_, _, _, ets, _)) => Rc.clone(ets), _ => no_types());
-  giv_et := match(given_ty, Rc(.FutureTraitT(_, _, _, ets, _)) => Rc.clone(ets), _ => no_types());
-  try(_synthesize_implicit_params(&exp_et.*.items, &giv_et.*.items, &ee, &ge, checked, opts));
-  .Ok(SynthesizeResult(expected_env : ee, given_env : ge))
+  exp_out := match(expected_ty, Rc(.FutureTraitT(_, out, _)) => Rc.clone(out), _ => Rc.new(TypeValueNode.Unit));
+  giv_out := match(given_ty, Rc(.FutureTraitT(_, out, _)) => Rc.clone(out), _ => Rc.new(TypeValueNode.Unit));
+  _synthesize_types_impl(&exp_out, expected_env, &giv_out, given_env, checked, opts)
 });
 // ---------------------------------------------------------------------------
 // synthesize_types (public, recursive)
@@ -1648,7 +1618,7 @@ _synthesize_types_impl :: (
         same_kind := match(
           &et,
           Rc(.FnTraitT(eb, _, _, _, _, _)) => match(&gt, Rc(.FnTraitT(gb, _, _, _, _, _)) => (eb.* == gb.*), _ => false),
-          Rc(.FutureTraitT(_, _, _, _, _)) => is_future_trait_type(&gt),
+          Rc(.FutureTraitT(_, _, _)) => is_future_trait_type(&gt),
           Rc(.TraitT(_, _, eid, _, _, _)) => match(&gt, Rc(.TraitT(_, _, gid, _, _, _)) => (eid.* == gid.*), _ => false),
           _ => false
         );

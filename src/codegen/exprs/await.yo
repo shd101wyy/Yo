@@ -6,30 +6,21 @@
 //! resume generator handles the suspension). `generate_state` reads a Future's
 //! raw state. `generate_join_handle_await` polls a spawned task → Option(T).
 //!
-//! Data-model notes: `FutureTraitT` carries effect
-//! ARRAYS, so the effect is read via `_first_future_effect` (index 0);
-//! effect-injection temp names use `random_id` (module-level
-//! mutable counters can not be reassigned from inside a fn); the
-//! effects-state-machine context check is not modeled;
-//! `Variable.value` is a single `Option(EvalValue)`.
+//! A future started here (`io.await(f)`, `io.spawn(f)`) is given the `Io` of
+//! the call (`emit_io_injection`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_call_args_unmarked, io_call_args } :: import("../../expr.yo");
-{ EvalValue, is_func_val, is_struct_val, empty_value_cell } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 {
   is_enum_type,
-  is_function_type,
-  is_module_type,
   is_some_type,
-  is_struct_type,
   is_unit_type
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Variable, Environment, get_variables_from_env_by_filter } :: import("../../env.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
-{ scope_release_note_hard, some_resolution } :: import("../../expr-info.yo");
+{ some_resolution } :: import("../../expr-info.yo");
 { is_io_await_call, is_scoped_join_handle_await_call } :: import("../../evaluator/async/await-analysis.yo");
 {
   extract_future_trait_from_type,
@@ -37,9 +28,7 @@
 } :: import("../../evaluator/trait-checking.yo");
 {
   is_io_future_type,
-  uses_generic_future_interface,
-  emit_future_effect_injection_line,
-  emit_view_io_injection
+  emit_io_injection
 } :: import("../async/state-machine.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 {
@@ -47,7 +36,6 @@
   get_variable_type_string,
   get_enum_variant_c_name,
   can_optimize_as_nullable_pointer,
-  fresh_local_name,
   sanitize_for_c_identifier,
   c_variant_member_name,
   io_vtable_struct_of,
@@ -57,242 +45,8 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { _call_emit_inline_await } :: import("../async/fsm.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
-{ fn_value_c_name } :: import("../functions/declarations.yo");
-/// One effect on a Future trait (the first — `FutureTraitT` carries effect
-/// arrays).
-_FutureEffect :: struct(label : String, ty : TypeValue);
-/// The first effect of a Future trait type, if any.
-_first_future_effect :: (fn(ft : &TypeValue) -> Option(_FutureEffect))(
-  match(
-    ft,
-    Rc(.FutureTraitT({ effect_labels : els, effect_types : ets })) => if(els.len() > usize(0), {
-      l := match(els.get(usize(0)), .Some(x) => x, .None => return(Option(_FutureEffect).None));
-      t := match(ets.get(usize(0)), .Some(x) => x, .None => return(Option(_FutureEffect).None));
-      Option(_FutureEffect).Some(_FutureEffect(label : l, ty : t))
-    }, Option(_FutureEffect).None),
-    _ => Option(_FutureEffect).None
-  )
-);
-/// Resolve a function-type effect field from the SM capture variables.
-resolve_effect_field_from_scope :: (fn(field_label : &String, context : &FunctionGenerationContext) -> Option(String))({
-  match(
-    &context.state_machine_variables,
-    .Some(svs) => {
-      for(&svs, (_k, cv) => {
-        is_outer := match(cv.kind, .Outer => true, _ => false);
-        if((cv.base.name == field_label.*) && is_outer, {
-          mut(o) := `sm->${context.sm_capture_slot}.`;
-          o.push_str(sanitize_for_c_identifier(field_label.clone(), false).as_str());
-          return(Option(String).Some(o));
-        });
-      });
-    },
-    .None => ()
-  );
-  Option(String).None
-});
-/// Resolve a bundle record's function field from `given`
-/// bindings in the call environment. StructVal carries field names + values
-/// directly.
-resolve_evidence_field_from_given_bindings :: (fn(field_label : &String, context : &mut FunctionGenerationContext, expr : &AstExpr) -> Option(String))({
-  call_env := match(
-    context.base.get_expr_info(expr),
-    .Some(ei) => ei.env(),
-    .None => {
-      func_expr := match(expr, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), _ => return(Option(String).None));
-      match(context.base.get_expr_info(&func_expr), .Some(fei) => fei.env(), .None => return(Option(String).None))
-    }
-  );
-  scope_release_note_hard(String.from("evidence-await"), ast_expr_id(expr));
-  implicit_vars := get_variables_from_env_by_filter(&call_env, (v : Variable) => true);
-  // Reverse iteration: innermost (most-recently bound) given binding first.
-  n := implicit_vars.len();
-  (mut(k) : usize) = n;
-  while(k > usize(0), {
-    k = (k - usize(1));
-    match(
-      implicit_vars.get_cloned(k),
-      .Some(v) => match(
-        v.*.value().get(usize(0)),
-        .Some(val) => if(is_struct_val(&val), {
-          field_names := match(Rc.clone(val), Rc(.StructVal(_, fns, _)) => Rc.clone(fns), _ => no_labels());
-          field_values := match(val, Rc(.StructVal(_, _, fvs)) => Rc.clone(fvs), _ => empty_value_cell());
-          (mut(fi) : usize) = usize(0);
-          while(fi < field_names.len(), {
-            flbl := match(field_names.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-            if(flbl == field_label.*, {
-              match(
-                field_values.get(fi),
-                .Some(fv) => if(is_func_val(&fv), {
-                  match(
-                    fv,
-                    Rc(.FuncVal(__fvd1, _)) => match(
-                      fn_value_c_name(&__fvd1.*.func_id, &mut context.base),
-                      .Some(cn) => return(Option(String).Some(cn)),
-                      .None => ()
-                    ),
-                    _ => ()
-                  );
-                }),
-                .None => ()
-              );
-            });
-            fi = (fi + usize(1));
-          });
-        }),
-        .None => ()
-      ),
-      .None => ()
-    );
-  });
-  Option(String).None
-});
-/// Inject a bundle record's function fields into a Future's
-/// capture struct. Resolves each fn field from SM captures or `given` bindings.
-emit_effect_record_injection :: (fn(source_namespace_type : &TypeValue, future_type : &TypeValue, future_var : &String, indent : &String, context : &mut FunctionGenerationContext, expr : &AstExpr) -> unit)({
-  field_labels := match(source_namespace_type, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
-  field_types := match(source_namespace_type, Rc(.Struct({ field_types : ft })) => Rc.clone(ft), _ => no_types());
-  (mut(i) : usize) = usize(0);
-  while(i < field_labels.len(), {
-    flbl := match(field_labels.get_cloned(i), .Some(l) => l, .None => String.from(""));
-    fty := match(field_types.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    if(is_function_type(&fty), {
-      (mut(member_code) : Option(String)) = Option(String).None;
-      // Inside SM: member captured in state-machine variables.
-      match(
-        &context.state_machine_variables,
-        .Some(svs) => {
-          for(&svs, (_k, cv) => {
-            is_outer := match(cv.kind, .Outer => true, _ => false);
-            if((cv.base.name == flbl) && is_outer, {
-              mut(o) := `sm->${context.sm_capture_slot}.`;
-              o.push_str(sanitize_for_c_identifier(flbl.clone(), false).as_str());
-              member_code = Option(String).Some(o);
-              break;
-            });
-          });
-        },
-        .None => ()
-      );
-      // `given` bindings in the call environment.
-      if(member_code.is_none(), {
-        member_code = resolve_evidence_field_from_given_bindings(flbl.clone(), context, expr);
-      });
-      match(
-        member_code,
-        .Some(code) => emit_future_effect_injection_line(future_type, future_var.clone(), flbl.clone(), &code, indent.clone(), context),
-        .None => ()
-      );
-    });
-    i = (i + usize(1));
-  });
-});
-/// Inject the effect bundle from `io.spawn(future, bundle)` into the future's SM
-/// through its vtable's bundle slot (`__yo_future_set_bundle`).
-emit_io_spawn_effect_injection :: (fn(expr : &AstExpr, future_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return());
-  future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return());
-  future_arg_type := match(context.base.get_expr_info(&future_arg), .Some(ei) => Rc.clone(ei.ty()), .None => return());
-  ft := match(extract_future_trait_from_type(&future_arg_type), .Some(t) => t, .None => return());
-  effect := match(
-    _first_future_effect(&ft),
-    .Some(e) => e,
-    .None => {
-      emit_view_io_injection(&args, &ft, future_var, indent, context);
-      return();
-    }
-  );
-  bundle_arg := match(args.get_cloned(usize(1)), .Some(a) => a, .None => return());
-  bundle_code := _call_generate_expr(&bundle_arg, indent.clone(), context);
-  // Type the temp by the BUNDLE ARG's own recorded type when it is a concrete
-  // struct/module (the value crosses type-erased as void*; an anonymous record
-  // literal's C struct is a distinct twin of the future's named effect type —
-  // see emit_effect_injection_for_await). Fall back to the future's resolved
-  // effect type when the arg's type is not a concrete struct/module (e.g. a
-  // closure-param SomeType bundle).
-  cast_type := match(
-    context.base.get_expr_info(&bundle_arg),
-    .Some(ei) => cond(
-      (is_module_type(&ei.ty()) || is_struct_type(&ei.ty())) => Rc.clone(ei.ty()),
-      (is_module_type(&effect.ty) || is_struct_type(&effect.ty)) => Rc.clone(effect.ty),
-      true => Rc.clone(ei.ty())
-    ),
-    .None => Rc.clone(effect.ty)
-  );
-  bundle_type := get_type_string(&cast_type, &mut context.base);
-  tmp_name := fresh_local_name(String.from("__yo_eff_bundle_"), &context.base.current_function_name);
-  context.base.emitter.emit_string_line(`${indent.clone()}${bundle_type} ${tmp_name.clone()} = ${bundle_code};`);
-  // `io.spawn` consumes its future (decision 13, §3.13 A1), so the future
-  // is cold here and this spawn is the one that starts it: it takes the
-  // bundle. (A second spawn of one task, whose bundle rule this replaced,
-  // can no longer be written.)
-  context.base.emitter.emit_string_line(`${indent.clone()}__yo_future_set_bundle((void*)${future_var.clone()}, (void*)&${tmp_name});`);
-});
-/// Generate effect-injection code for an `io.await` cold-start.
-/// Early-returns when the future has
-/// no effect (the BASELINE no-effect case).
-emit_effect_injection_for_await :: (fn(expr : &AstExpr, future_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return());
-  future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return());
-  future_arg_type := match(context.base.get_expr_info(&future_arg), .Some(ei) => Rc.clone(ei.ty()), .None => return());
-  ft := match(extract_future_trait_from_type(&future_arg_type), .Some(t) => t, .None => return());
-  effect := match(
-    _first_future_effect(&ft),
-    .Some(e) => e,
-    .None => {
-      emit_view_io_injection(&args, &ft, future_var, indent, context);
-      return();
-    }
-  );
-  cond(
-    is_function_type(&effect.ty) => match(
-      resolve_effect_field_from_scope(effect.label.clone(), context),
-      .Some(handler_code) => emit_future_effect_injection_line(&future_arg_type, future_var.clone(), effect.label.clone(), &handler_code, indent.clone(), context),
-      .None => ()
-    ),
-    (is_module_type(&effect.ty) || is_struct_type(&effect.ty)) => match(
-      args.get_cloned(usize(1)),
-      .Some(bundle_arg) => {
-        bundle_code := _call_generate_expr(&bundle_arg, indent.clone(), context);
-        // Type the temp by the BUNDLE ARG's own recorded type when it is a
-        // concrete struct/module — the value crosses type-erased (void*), and
-        // an anonymous record literal (`{ io, raise }`) lowers to its OWN C
-        // struct while the future's declared effect type is the NAMED twin
-        // (`Ctx`) — initializing across the pair is a clang type error even
-        // though the layouts are identical. Matching the arg's type keeps
-        // both sides consistent; fall back to the effect type when the
-        // arg's type is not a concrete struct/module.
-        bundle_cast_ty := match(
-          context.base.get_expr_info(&bundle_arg),
-          .Some(bae) => if(is_module_type(&bae.ty()) || is_struct_type(&bae.ty()), Rc.clone(bae.ty()), Rc.clone(effect.ty)),
-          .None => Rc.clone(effect.ty)
-        );
-        bundle_type := get_type_string(&bundle_cast_ty, &mut context.base);
-        tmp_name := fresh_local_name(String.from("__yo_eff_bundle_"), &context.base.current_function_name);
-        context.base.emitter.emit_string_line(`${indent.clone()}${bundle_type} ${tmp_name.clone()} = ${bundle_code};`);
-        context.base.emitter.emit_string_line(`${indent.clone()}__yo_future_set_bundle((void*)${future_var.clone()}, (void*)&${tmp_name});`);
-      },
-      .None => emit_effect_record_injection(&effect.ty, &future_arg_type, future_var.clone(), indent.clone(), context, expr)
-    ),
-    true => match(
-      args.get_cloned(usize(1)),
-      .Some(bundle_arg) => match(
-        context.base.get_expr_info(&bundle_arg),
-        .Some(bei) => {
-          bundle_code := _call_generate_expr(&bundle_arg, indent.clone(), context);
-          bundle_type := get_type_string(&bei.ty(), &mut context.base);
-          tmp_name := fresh_local_name(String.from("__yo_eff_bundle_"), &context.base.current_function_name);
-          context.base.emitter.emit_string_line(`${indent.clone()}${bundle_type} ${tmp_name.clone()} = ${bundle_code};`);
-          context.base.emitter.emit_string_line(`${indent.clone()}__yo_future_set_bundle((void*)${future_var.clone()}, (void*)&${tmp_name});`);
-        },
-        .None => ()
-      ),
-      .None => ()
-    )
-  );
-});
-/// The receiver of a method-shaped call (`io` in `io.spawn(f, e)`,
-/// `io.await(f, e)`, `e.io.await(f, e)`), `.None` for any other call shape.
+/// The receiver of a method-shaped call (`io` in `io.spawn(f)`,
+/// `io.await(f)`, `self.io.await(f)`), `.None` for any other call shape.
 io_call_receiver :: (fn(expr : &AstExpr) -> Option(AstExpr))(
   match(
     expr,
@@ -451,12 +205,12 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   // Only cold-start state-machine futures; Io futures are already submitted.
   is_io_future := is_io_future_type(&future_type);
   // The wait goes through the `Io`'s table entry `run_until`, after the
-  // compiler-owned bundle injection (§2.1).
+  // compiler-owned `Io` injection (§2.1).
   io_expr := io_call_receiver(expr);
   io_code := io_vtable_lowering_code(&io_expr, indent, context);
   if(!is_io_future, {
     context.base.emitter.emit_string_line(`${indent.clone()}if (${pre_await_state_var.clone()} == 0 && ${sync_future_var.clone()}->vt && ${sync_future_var.clone()}->vt->resume) {`);
-    emit_effect_injection_for_await(expr, sync_future_var.clone(), indent.clone(), context);
+    emit_io_injection(&args, &sync_future_var, indent, context);
     context.base.emitter.emit_string_line(`${indent.clone()}}`);
   });
   context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&io_expr, &io_code, "run_until", &sync_future_var, context)}`);
@@ -665,11 +419,6 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   result_var
 });
 export(
-  resolve_effect_field_from_scope,
-  resolve_evidence_field_from_given_bindings,
-  emit_effect_record_injection,
-  emit_io_spawn_effect_injection,
-  emit_effect_injection_for_await,
   generate_await,
   generate_state,
   generate_join_handle_await,

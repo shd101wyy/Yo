@@ -27,10 +27,7 @@ pragma(Pragma.AllowUnsafe);
   new_expr_info,
   expr_info_table_set,
   expr_info_table_get,
-  expr_info_set_original_expr,
-  future_io_row_recording,
-  record_future_io_row_trial_failure,
-  forget_future_io_row_trial_failure
+  expr_info_set_original_expr
 } :: import("../../expr-info.yo");
 {
   Environment,
@@ -56,7 +53,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ format_error_message, format_eval_failure, error_message_text } :: import("../../error.yo");
+{ format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -95,8 +92,6 @@ set_strict_test_bodies :: (fn(on : bool) -> unit)({
 strict_test_bodies :: (fn() -> bool)(g_strict_test_bodies);
 _trial_eval_test_body :: (
   fn(
-    test_expr : &AstExpr,
-    test_name : &String,
     body : &AstExpr,
     original_body : &AstExpr,
     env : &Environment,
@@ -111,19 +106,6 @@ _trial_eval_test_body :: (
     true => {
       mut(out) := ArrayList(AstExpr).new();
       _trial_err := evaluate_expression_guarded(body, env, ctx, &mut out);
-      if(future_io_row_recording(), {
-        // Nothing of the body after the error is evaluated: `yo fix
-        // --future-io-row` reports the test instead of leaving an await
-        // there two-argument without a word.
-        match(
-          _trial_err,
-          .Some(err) => {
-            message := error_message_text(&err);
-            record_future_io_row_trial_failure(test_expr, test_name, &message);
-          },
-          .None => forget_future_io_row_trial_failure(test_expr)
-        );
-      });
       match(
         out.get_cloned(usize(0)),
         .Some(ev) => ev,
@@ -342,8 +324,7 @@ evaluate_test :: (
   // Trial-evaluate the body (best effort; errors are swallowed — see the
   // helper). This surfaces obvious mistakes early; the authoritative check
   // is the test runner's compile step.
-  trial_name := ast_expr_to_string(&evaluated_test_name_expr);
-  try(_trial_eval_test_body(expr, &trial_name, &test_body_expr, &original_test_body_expr, &env, ctx));
+  try(_trial_eval_test_body(&test_body_expr, &original_test_body_expr, &env, ctx));
   // Restore context.
   ctx.is_executing = old_is_executing;
   ctx.is_validating_function_definition = old_is_validating;

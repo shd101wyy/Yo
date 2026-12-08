@@ -1187,17 +1187,16 @@ ${alloc_in_fn}`
 //   * Future prefix: __YO_FUTURE_PREFIX = { header, state, vt,
 //     continuation_fn, continuation_sm }; the _Static_asserts below pin the
 //     four offsets every future kind shares.
-//   * Per-type future vtable: __yo_future_vtable_t = { resume, set_effect,
-//     cancel_pending, bundle_offset, bundle_size, io_offset }, one static
-//     table per type.
+//   * Per-type future vtable: __yo_future_vtable_t = { resume,
+//     cancel_pending, io_offset }, one static table per type.
 //   * Continuation protocol: an awaiter reads state, cold-starts a 0 and
 //     writes itself into the single continuation slot. Completion sets -1,
 //     schedules the continuation on its thread's queue and releases one
 //     reference. -2 is aborted, with cancel_pending(pre_state); -4 is
 //     aborting, while an operation the abort could not take back is in
 //     flight (cancel_pending answered false), and becomes -2 when it retires.
-//   * Bundle injection: __yo_future_set_bundle, at io.await(f, e) and
-//     io.spawn(f, e).
+//   * Io injection: __yo_future_set_io, at io.await(f) and io.spawn(f): the
+//     task runs under the Io that starts it.
 //   * Waker token: __yo_waker_token_t and its ownership counter (the
 //     cross-thread inbox of __yo_loop_t).
 //   * IoFuture: __yo_io_future_t = the prefix plus int32_t result, cancel_fn
@@ -1212,12 +1211,10 @@ ${alloc_in_fn}`
 // must sit at the same offsets in all of them — \`result\` and everything
 // kind-specific come after it. \`vt\` points at the future TYPE's operations
 // (one static table per type, not three pointers per instance): \`resume\`
-// starts or continues it, \`set_effect\` injects one effect handler by its
-// field name, \`bundle_offset\`/\`bundle_size\` say where a whole effect
-// bundle goes (__yo_future_set_bundle; size 0: nowhere), \`io_offset\` where
-// the task's \`Io\` is (the bundle when it is an \`Io\`, the bundle's \`Io\`
-// field, or (size_t)-1: the type holds none), so an erased start can give the
-// task its \`Io\` and an executor can find it, and
+// starts or continues it, \`io_offset\` is where the task's \`Io\` is (its
+// body's \`io\` parameter, or (size_t)-1: the type holds none), so a start
+// gives the task the \`Io\` that starts it (__yo_future_set_io) and an
+// executor can find it, and
 // \`cancel_pending\` is the abort hook, called with the pre-abort state once
 // the future is marked -2 to cancel what the task is suspended on and wake
 // its waiters; it answers false, leaving the future -4 with its waiters
@@ -1228,10 +1225,7 @@ ${alloc_in_fn}`
 // issues/fixed/join-handle-of-a-raw-io-future-uses-the-state-machine-header-layout.md.
 typedef struct __yo_future_vtable_t {
   void (*resume)(void*);
-  void (*set_effect)(void*, const char*, void*);
   bool (*cancel_pending)(void*, int);
-  size_t bundle_offset;
-  size_t bundle_size;
   size_t io_offset;
 } __yo_future_vtable_t;
 #define __YO_FUTURE_PREFIX \\
@@ -1269,18 +1263,10 @@ void __asan_unpoison_memory_region(void const volatile* addr, size_t size);
 #define __YO_FRAME_POISON(p, n) ((void)0)
 #define __YO_FRAME_UNPOISON(p, n) ((void)0)
 #endif
-// Inject an effect bundle (\`io.await(f, bundle)\`, \`io.spawn(f, bundle)\`):
-// copy it into the slot the future's type reads it from, with no lookup by
-// name (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 3 item 5). A future
-// with no bundle slot, or no table (a raw I/O future), takes none.
-static inline void __yo_future_set_bundle(void* fut, const void* value) {
-  const __yo_future_vtable_t* vt = ((__yo_future_header_t*)fut)->vt;
-  if (vt && vt->bundle_size) memcpy((char*)fut + vt->bundle_offset, value, vt->bundle_size);
-}
-// A future awaited or spawned through a bundle-less \`Future(T)\` view (an
-// erased \`__yo_box_future_new\` block included) takes the call's \`Io\` at its
-// type's \`io_offset\` (E-6a: \`Future(T)\` means the row \`Io\`). A type that
-// holds no \`Io\` takes none.
+// Give a future the \`Io\` it runs under (\`io.await(f)\`, \`io.spawn(f)\`,
+// an erased \`__yo_box_future_new\` block's start): copy it into its type's
+// \`io_offset\`. A type that holds no \`Io\`, or has no table (a raw I/O
+// future), takes none.
 static inline void __yo_future_set_io(void* fut, const void* io, size_t size) {
   const __yo_future_vtable_t* vt = ((__yo_future_header_t*)fut)->vt;
   if (vt && vt->io_offset != (size_t)-1) memcpy((char*)fut + vt->io_offset, io, size);

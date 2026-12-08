@@ -8408,8 +8408,8 @@ impl(FunctionInfo, Comptime());
 export(FunctionInfo);
 /// TraitKind — discriminant for different trait flavors.
 TraitKind :: enum(
-  /// A Future trait with child type and effects.
-  Future(child : Type, effects : ComptimeList(TraitInfo)),
+  /// A Future trait with its output type.
+  Future(child : Type),
   /// A callable `Fn` trait with function info.
   Fn(call : FunctionInfo),
   /// A normal user-defined trait.
@@ -14734,7 +14734,7 @@ export(IoVTable);
 ///
 /// `main` receives the calling thread's native `Io` when it declares
 /// `io : Io`; a `Thread` or pool task is handed its worker's; a task body sees
-/// the `io` its awaiter passed in the effect bundle. Every operation that
+/// the `Io` of the `io.await` or `io.spawn` that started it. Every operation that
 /// suspends a task or submits work to the reactor takes it (`File.open`,
 /// `TcpListener.accept`, `sleep`, `io.spawn`); a blocking call does not
 /// (`println`, `Instant.now`, `sleep_blocking`).
@@ -14757,18 +14757,18 @@ impl(Io, !Sync());
 export(Io);
 extern(
   "Yo",
-  __yo_io_async : (fn(generic(T : Type, E : Type.Struct), action : Impl(FnOnce(e : E) -> T)) -> Impl(Future(T, E))),
-  __yo_io_await : (fn(generic(T : Type, E : Type.Struct), fut : Impl(Future(T, E)), e : E) -> T),
-  __yo_io_state : (fn(generic(T : Type, E : Type.Struct), fut : &Impl(Future(T, E))) -> FutureState),
-  __yo_io_spawn : (fn(generic(T : Type, E : Type.Struct), fut : Impl(Future(T, E)), e : E) -> JoinHandle(T)),
-  __yo_io_spawn_scoped : (fn(generic(T : Type, E : Type.Struct), fut : Impl(Future(T, E)), e : E) -> ScopedJoinHandle(T)),
+  __yo_io_async : (fn(generic(T : Type), action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))),
+  __yo_io_await : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> T),
+  __yo_io_state : (fn(generic(T : Type), fut : &Impl(Future(T))) -> FutureState),
+  __yo_io_spawn : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> JoinHandle(T)),
+  __yo_io_spawn_scoped : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> ScopedJoinHandle(T)),
   __yo_io_native : (fn() -> Io)
 );
 impl(
   Io,
   /// Create a `Future` from an async closure. Nothing runs until the future
-  /// is awaited or spawned. The effect row goes by value (`io : Io`,
-  /// `e : E`, never `&`).
+  /// is awaited or spawned. The closure takes the `Io` the task runs under,
+  /// the one that awaits or spawns it (`io : Io`, by value).
   async : __yo_io_async,
   /// Await a `Future`, suspending the task until its result is ready. From
   /// `main` or a plain function it drives this `Io`'s loop until the future
@@ -14782,8 +14782,8 @@ impl(
   /// Start a `Future` as a scoped child of the calling task
   /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4), returning a
   /// `ScopedJoinHandle` bound to the calling frame. Written only in an
-  /// `io.async` body whose row is `Io`; the child is joined on every path
-  /// out of the block that binds its handle.
+  /// `io.async` body; the child is joined on every path out of the block
+  /// that binds its handle.
   spawn_scoped : __yo_io_spawn_scoped,
   /// The calling thread's native `Io`: its loop and the compiler's native
   /// table. It is what `main`, a `Thread` and a pool worker are handed, and

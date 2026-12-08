@@ -1446,10 +1446,9 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut A
     Rc(.Array(element : som_elem)) => _static_origin_marks(&som_elem.*, out, seen, (depth + u32(1))),
     Rc(.RefineT(som_inner, _)) => _static_origin_marks(&som_inner.*, out, seen, (depth + u32(1))),
     Rc(.Tuple({ field_types : som_fs })) => _static_origin_marks_list(&som_fs.*, out, seen, depth),
-    Rc(.FutureTraitT(output : som_out, effect_types : som_ets, origin : som_fo)) => {
+    Rc(.FutureTraitT(output : som_out, origin : som_fo)) => {
       out.push_str(if(is_static_origin(&som_fo.*), "s", "n"));
       _static_origin_marks(&som_out.*, out, seen, (depth + u32(1)));
-      _static_origin_marks_list(&som_ets.*, out, seen, depth);
     },
     Rc(.SomeT({ resolution : som_res })) => match(som_res, .Some(som_r) => _static_origin_marks(&som_r.*, out, seen, (depth + u32(1))), .None => ()),
     Rc(.Struct({ id : som_sid, field_types : som_fs, type_arguments : som_tas })) => {
@@ -1524,13 +1523,12 @@ _checked_static_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     Rc(.Array(element : tcs_elem)) => _checked_static_inner(&tcs_elem.*, seen, (depth + u32(1))),
     Rc(.RefineT(tcs_inner, _)) => _checked_static_inner(&tcs_inner.*, seen, (depth + u32(1))),
     Rc(.Tuple({ field_types : tcs_fs })) => _checked_static_list(&tcs_fs.*, seen, depth),
-    Rc(.FutureTraitT(output : tcs_out, effect_types : tcs_ets, origin : tcs_fo)) =>
-      (is_static_origin(&tcs_fo.*) || (_checked_static_inner(&tcs_out.*, seen, (depth + u32(1))) || _checked_static_list(&tcs_ets.*, seen, depth))),
+    Rc(.FutureTraitT(output : tcs_out, origin : tcs_fo)) => (is_static_origin(&tcs_fo.*) || _checked_static_inner(&tcs_out.*, seen, (depth + u32(1)))),
     // An origin argument of an instantiated holder (`H(static)`'s
     // `comptime(p) : Origin` filled with the empty origin): the instance's
     // fields keep the RIGID `p`, so the argument itself decides.
     Rc(.OriginSet(_, _)) => is_static_origin(ty),
-    // `Impl(Future(T, E, p))` is the reserved SomeT name "Impl" whose
+    // `Impl(Future(T, p))` is the reserved SomeT name "Impl" whose
     // required bounds hold the future: the future's origin decides.
     Rc(.SomeT({ resolution : tcs_res, bounds : tcs_bnd })) => cond(
       match(tcs_res, .Some(tcs_r) => _checked_static_inner(&tcs_r.*, seen, (depth + u32(1))), .None => false) => true,
@@ -1669,14 +1667,14 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       }),
       _ => a.clone()
     ),
-    Rc(.FutureTraitT(base_name : jsb_bn, output : jsb_out, effect_labels : jsb_els, effect_types : jsb_ets, origin : jsb_fo)) => match(
+    Rc(.FutureTraitT(base_name : jsb_bn, output : jsb_out, origin : jsb_fo)) => match(
       b,
-      Rc(.FutureTraitT(output : jsb_bo, _, _, origin : jsb_bfo)) => {
+      Rc(.FutureTraitT(output : jsb_bo, origin : jsb_bfo)) => {
         jsb_o2 := if(is_static_origin(&jsb_fo.*) && !is_static_origin(&jsb_bfo.*), t_origin_elided(), Rc.clone(jsb_fo));
         jsb_inner := join_static_bit(&jsb_out.*, &jsb_bo.*, (depth + u32(1)));
         cond(
           (__yo_ptr_eq(&jsb_o2, &jsb_fo.*) && __yo_ptr_eq(&jsb_inner, &jsb_out.*)) => a.clone(),
-          true => Rc.new(TypeValueNode.FutureTraitT(base_name : jsb_bn.clone(), output : jsb_inner, effect_labels : Rc.clone(jsb_els), effect_types : Rc.clone(jsb_ets), origin : jsb_o2))
+          true => Rc.new(TypeValueNode.FutureTraitT(base_name : jsb_bn.clone(), output : jsb_inner, origin : jsb_o2))
         )
       },
       _ => a.clone()
@@ -3137,7 +3135,7 @@ type_contains_some_type :: (fn(ty : &TypeValue) -> bool)(
               .Some(Rc(.FnTraitT(_, _, _, _, _, _))) => {
                 cst_has_fn_or_fut = true;
               },
-              .Some(Rc(.FutureTraitT(_, _, _, _, _))) => {
+              .Some(Rc(.FutureTraitT(_, _, _))) => {
                 cst_has_fn_or_fut = true;
               },
               .Some(_) => (),
@@ -3826,7 +3824,7 @@ type_mentions_impl_fn_or_future :: (fn(ty : &TypeValue) -> bool)({
             .Some(Rc(.FnTraitT(_, _, _, _, _, _))) => {
               return(true);
             },
-            .Some(Rc(.FutureTraitT(_, _, _, _, _))) => {
+            .Some(Rc(.FutureTraitT(_, _, _))) => {
               return(true);
             },
             _ => ()
