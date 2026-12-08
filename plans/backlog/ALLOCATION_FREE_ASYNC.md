@@ -37,7 +37,11 @@ on scoped children and makes `std/http`'s request deadline a call to
 `timeout` costs only the two executor operations AFA-8 owns (§5, "AFA-6,
 measured"). The prelude's `spawn` declares `alloc` in v0.2.87, after the
 compiler honors a default on an `extern` declaration in v0.2.86 (decided by
-the maintainer 2026-12-07).** The fact base is `origin/develop`
+the maintainer 2026-12-07). AFA-7 lands in v0.2.86, after E-5: every
+`io.async` instance starts in place whatever its row, a bundle row included,
+so the cell fallback, `YO_ASYNC_EMBED`, the erased-parameter lowering,
+`_future_field_upcast` and E0940 are gone, and a scoped child that starts its
+own instance is E0936 like a recursive await (§5, "AFA-7, measured").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -167,8 +171,8 @@ operations cold like every other future.
   `Io` it runs under, because the awaiter's receiver can be a decorated `Io`
   that differs from the parent's: one typed assignment from the receiver
   writes the slot when the child starts, and resume passes nothing. AFA-3
-  embeds only bodies whose row is exactly `Io`; any other row takes the cell
-  path until AFA-7. `vt.bundle_offset` and `set_effect` go with E-6c; whether
+  embeds only bodies whose row is exactly `Io`; any other row took the cell
+  path until AFA-7, which writes a bundle into the same slot. `vt.bundle_offset` and `set_effect` go with E-6c; whether
   an erased `BoxFuture` start keeps a per-type `io_offset` is AFA-4's choice.
 - **Abort and `unwind`.** A child's resume returns pending, ready or aborted,
   and the parent propagates statically. `JoinHandle.abort()` marks the header
@@ -178,7 +182,7 @@ operations cold like every other future.
   `unwind` are deleted at E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (VERDICTS-96 §6, amendment 4). An
   `io.async` body that names a handler type, in its row or in a handler
   literal, keeps today's cell lowering, the fallback AFA-3 already keeps for
-  cycles, and AFA-7 deletes that fallback after E-5.
+  cycles, and AFA-7 deletes that fallback after E-5 (done in v0.2.86).
 - **Drop.** Dropping a cold future drops its captures; there is no cell. A
   started child is dropped only through its task.
 - **Threads.** A cold future is a plain value, so it is `Send` when its
@@ -267,8 +271,10 @@ hs.push(io.spawn(one(io)));
   `timeout` stay std functions built on it (Q3). The rules (the AFA-4c
   ruling of 2026-12-03; "holds a handle" means the handle itself, or a value
   reaching one through a field, a capture or a future's captures):
-  1. **Where.** It is written directly in an `io.async` body whose row is
-     exactly `Io` and that catches no unwind (an unwound frame is not walked).
+  1. **Where.** It is written directly in an `io.async` body (D4). Until
+     AFA-7 the body's row also had to be exactly `Io`, and it could catch no
+     unwind (D5, E0940); E-5 deleted `unwind`, and AFA-7 made every body a
+     frame and deleted D5.
   2. **Confined.** A value that holds a handle is second-class whatever `f`
      borrows: it is bound with `:=`, lent, moved into `join`'s receiver,
      `io.await`, `io.spawn_scoped`, an `io.async` capture list or a
@@ -623,10 +629,10 @@ One rule is new for an embedded child. Its abort hook answers "not retired" (sta
 
 Two operands start as their own block:
 
-- **A recursive instance.** Its frame would contain itself (`_frame_reaches` follows await children and scoped slots alike).
+- **A recursive instance.** Its frame would contain itself (`_frame_reaches` follows await children and scoped slots alike). Since AFA-7 this is E0936: the await graph records an `io.spawn_scoped` as an edge, and the recursion is boxed.
 - **An operand that is already a block.** An erased future or an `IoFuture`.
 
-`YO_ASYNC_EMBED=0` turns the embedding off along with AFA-3's.
+`YO_ASYNC_EMBED=0` turned the embedding off along with AFA-3's until AFA-7 deleted the switch.
 
 ## 6. Rejected
 
