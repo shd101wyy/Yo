@@ -50,7 +50,9 @@
 pragma(Pragma.AllowUnsafe);
 IO_future :: import("../sys/future.yo");
 {
-  __yo_waker_new,
+  __yo_waker_park_new,
+  __yo_waker_park_waker,
+  __yo_waker_park_drop,
   __yo_waker_clone,
   __yo_waker_wake,
   __yo_waker_is_woken,
@@ -133,24 +135,40 @@ impl(
 /// the waker in its queue and suspends — which is why it is exposed beside the
 /// closure-shaped `park` below.
 ///
-/// A `Park` is a move-only value (its future is, decision 13): `wait`
-/// consumes it, so one park is waited on once.
+/// The park is its token: a wake that arrives before the task waits is kept
+/// there, and the wait starts in place, in the frame that awaits it, so it
+/// costs no cell (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). A `Park` is
+/// a move-only value: `wait` consumes it, so one park is waited on once, and
+/// dropping it unwaited releases its token.
 Park :: struct(
-  _future : IoFuture
+  _t : *u8
+);
+impl(
+  Park,
+  /// Dropping a park releases its own hold on the token; its wakers keep
+  /// theirs.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(unsafe(__yo_waker_park_drop(self._t)))
+  )
 );
 impl(
   Park,
   /// A fresh, unwoken park on `io`'s loop.
-  new : (fn(io : Io) -> Self)(Self(_future : IO_future.park(io))),
+  new : (fn(_io : Io) -> Self)(Self(_t : unsafe(__yo_waker_park_new()))),
   /// A token that will resume whoever is waiting on this park. Call it before
   /// `wait`, and as many times as there are signallers.
   waker : (fn(self : &Self) -> Waker)(
-    Waker(_p : unsafe(__yo_waker_new(&self._future)))
+    Waker(_p : unsafe(__yo_waker_park_waker(self._t)))
   ),
   /// The future that resolves once one of this park's wakers fires
-  /// (immediately if a wake already arrived). It consumes the park:
-  /// `io.await(p.wait(io))`.
-  wait : (fn(self : Self, _io : Io) -> IoFuture)(match(self, Park(_future : f) => f))
+  /// (immediately if a wake already arrived). It consumes the park, which
+  /// the future holds until it is done: `io.await(p.wait(io))`.
+  wait : (fn(self : Self, io : Io) -> Impl(Future(unit)))(
+    io.async({ self }(e : Io) => {
+      _r := e.await(IO_future.park(self._t, e));
+      ()
+    })
+  )
 );
 /// Suspend the current task until the waker handed to `register` is woken.
 ///

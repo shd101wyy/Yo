@@ -10,8 +10,13 @@
 //! prelude), so the `Io` of the task that awaits decides which event loop and
 //! reactor the operation goes to
 //! (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2). This module holds the
-//! executor's operations (`park`, `yield_now`) and `completed`; the file, socket,
+//! executor's operations (`park`, `yield_now`, `join_wait`), `complete` and
+//! `completed`; the file, socket,
 //! process, DNS, timer and watch operations live beside it in `std/sys`.
+//! The executor's operations (`park`, `yield_now`, the timer's `sleep`, and the
+//! join wait) are started in place: in an `IoOp` that is a field of the frame
+//! that awaits them, so they cost no allocation
+//! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8).
 //! The public modules above (`std/fs`, `std/net`, `std/process`,
 //! `std/time/sleep`, `std/async`) forward the `io` they already hold.
 //!
@@ -31,30 +36,57 @@
 //! entries' own shape is not final either: the allocation-free async plan
 //! starts them in a slot the caller owns
 //! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8 for the executor's,
-//! AFA-9 for the backend's). `park` is the one operation still started where
-//! it is made, because a `Park` hands out wakers before its task waits; an
-//! `IoFuture` is awaited where it is made, never bound and awaited later.
+//! AFA-9 for the backend's). An `IoFuture` is awaited where it is made, never
+//! bound and awaited later.
 pragma(Pragma.AllowUnsafe);
+{ __yo_join_wait_op, __yo_io_op_new, __yo_io_op_future, __yo_io_op_complete } :: import("./externs.yo");
 extern(
   "Yo",
   __yo_io_future_completed : (fn(result : i32) -> IoFuture)
 );
-/// A future that suspends the task until a `Waker` made from it fires
-/// (`std/async/waker`'s `Park`). No backend ever completes it on its own.
-park :: (fn(io : Io) -> IoFuture)(
-  io.vtable.*.park(io.ctx)
+/// A future that suspends the task until a `Waker` of the park `token` fires
+/// (`std/async/waker`'s `Park`), at once if one fired already. No backend
+/// ever completes it on its own. The token stays the caller's: it outlives
+/// the wait.
+park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.park(e.ctx, op, token);
+    e.await(__yo_io_op_future(op))
+  })
 );
-/// A future that is pending now and completed by the loop's next ready-task
-/// drain: one turn of the event loop, with one I/O poll in between. It is
-/// never an already-completed future, because an await takes the inline fast
-/// path for one of those and the task would never leave the C stack.
+/// A future that is pending when it starts and completed by the loop's next
+/// ready-task drain: one turn of the event loop, with one I/O poll in
+/// between. It never completes as it starts, because an await takes the
+/// inline fast path for one of those and the task would never leave the C
+/// stack.
 yield_now :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.yield(e.ctx)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.yield(e.ctx, op);
+    e.await(__yo_io_op_future(op))
+  })
+);
+/// A future that resolves once the task `task` (a `JoinHandle`'s
+/// `as_ptr()`) is terminal, completed or aborted, at once if it is already.
+/// `task` must stay alive until then: the caller holds its handle.
+join_wait :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    __yo_join_wait_op(op, task);
+    e.await(__yo_io_op_future(op))
+  })
+);
+/// Complete the operation `op` with `result` from the entry that started it:
+/// what an `Io` whose answer is known at once does in an in-place entry. The
+/// await reads it completed and takes the inline fast path.
+complete :: (fn(op : *IoOp, result : i32) -> unit)(
+  __yo_io_op_complete(op, result)
 );
 /// A future born completed with `result`: what an `Io` whose answer is known
-/// at once returns from an operation. An await of it takes the inline fast
-/// path, so nothing ever schedules it.
+/// at once returns from an operation of the cell shape. An await of it takes
+/// the inline fast path, so nothing ever schedules it.
 completed :: (fn(result : i32) -> IoFuture)(
   __yo_io_future_completed(result)
 );
-export(IoFuture, park, yield_now, completed);
+export(IoFuture, IoOp, park, yield_now, join_wait, complete, completed);

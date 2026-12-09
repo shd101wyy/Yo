@@ -9,6 +9,7 @@ import("std/libc/stdio");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
+_externs :: import("std/sys/externs");
 
 // ---------------------------------------------------------------------------
 // 1. state() on a completed task reads Completed without blocking
@@ -159,8 +160,9 @@ test("Test abort cancels the pending timer and releases the task", {
 // ---------------------------------------------------------------------------
 test("abort of a directly spawned raw IoFuture stays Aborted after the operation's time", {
   // issues/fixed/abort-of-a-directly-spawned-raw-io-future-is-undone-by-its-completion.md
-  // The vtable entry itself: the one way left to hold a started operation.
-  h := io.spawn(io.vtable.*.sleep(io.ctx, u64(30)));
+  // The runtime's sleep cell: the table's sleep starts in place (AFA-8), so
+  // a raw timer future is the cell entry itself (deleted in Generation C).
+  h := io.spawn(unsafe(_externs.__yo_async_sleep_start(u64(30))));
   h.abort();
   assert(h.state() == FutureState.Aborted, "Aborted right after the abort");
   io.await(sleep(u64(80), io));
