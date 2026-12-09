@@ -90,7 +90,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ generic_bounds_census_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
+{ generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { AnyError } :: import("std/error");
@@ -4894,7 +4894,7 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&duck_param, BK_DUCK, Option(usize).None), {
       try(check_duck_clause(&duck_param, &signature_type_binders));
       // The generic-bounds census notes the duck binders.
-      if(generic_bounds_census_on(), gbc_note_duck_clause(&duck_param, env_mut));
+      if(generic_bounds_check_on(), gbc_note_duck_clause(&duck_param, env_mut));
     });
   });
   // --------------------------------------------------------------------------
@@ -5660,8 +5660,9 @@ evaluate_function_type :: (
   // table (see WhereConstraintEntry above) BEFORE popping the parameter frame:
   // a regular `comptime(T) : Type` parameter's constrained SomeT placeholder
   // lives only in this frame (pass 3 pre-added it; the where clause mutated its
-  // required/negative trait lists in place). Forall params carry their SomeT in
-  // `params_result.forall_params[].ty` directly.
+  // required/negative trait lists in place). A forall param's `ty` is its
+  // annotation (`Type` for `generic(T : Type)`), not its SomeT: the SomeT is
+  // the frame's binding of its label, as for the comptime parameters below.
   where_constraint_entries := ArrayList(WhereConstraintEntry).new();
   (wce_i : usize) = usize(0);
   while(wce_i < params_result.forall_params.len(), {
@@ -5673,7 +5674,15 @@ evaluate_function_type :: (
         break;
       }
     );
-    _collect_where_constraints_from_some_t(&wfp.label, &wfp.ty, &mut where_constraint_entries);
+    match(
+      get_variables_from_env(&env_mut, &wfp.label).last_cloned(),
+      .Some(wfp_var) => match(
+        wfp_var.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(wfp_tb))) => _collect_where_constraints_from_some_t(&wfp.label, &wfp_tb, &mut where_constraint_entries),
+        _ => ()
+      ),
+      .None => ()
+    );
     wce_i = (wce_i + usize(1));
   });
   (wcp_i : usize) = usize(0);

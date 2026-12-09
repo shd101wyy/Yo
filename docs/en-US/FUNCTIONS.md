@@ -218,12 +218,27 @@ A generic body is type-checked when it is specialized: its result must match the
 result type at every instantiation (`(fn(generic(T : Type), x : T) -> i32)(true)` is an E0604 at
 the first call).
 
+It is also checked once, at its definition, against its signature: a type variable provides only what
+its `where(...)` bounds (and their supertraits) declare. An operator (`x + y` needs
+`Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`), a method (`x.clone()` needs `Clone`),
+`T.member` (`T.default()` needs `Default`) and a call of a function whose `where` requires a bound of
+`T` each need the bound. No trait provides a field of `T`, a numeric conversion of a `T` value or
+`T(...)`; an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. A use
+no bound provides is warning E0634, whether or not the function is called; from v0.2.87 it is an
+error. `yo fix <path> --generic-bounds` writes the bounds it can name.
+
+```yo
+add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+```
+
 A `duck(T, ...)` clause, written beside `where(...)`, lists type binders whose uses in the body are
-checked at each instantiation. That is how every generic body is checked, so the clause has no other
-effect. It is accepted in a function's signature, a type constructor's and an `impl` header
-(`impl(generic(T : Type), duck(T), Soa(T), ...)`). Each entry must be a type binder that signature
-declares: a `generic(...)` type binder or a `comptime(T) : Type` parameter. A value parameter, a value
-or origin binder, an undeclared name and an empty `duck()` are E0629.
+checked at each instantiation instead, as every generic body was before the contract model; the
+binder's `where` bounds still apply. It is accepted in a function's signature, a type constructor's and
+an `impl` header (`impl(generic(T : Type), duck(T), Soa(T), ...)`). Each entry must be a type binder
+that signature declares: a `generic(...)` type binder or a `comptime(T) : Type` parameter. A value
+parameter, a value or origin binder, an undeclared name, an empty `duck()` and a trait member's `Self`
+are E0629. `duck` is contagious: a body checked at its definition cannot pass its own type variable to
+a callee's `duck` binder (E0634); the caller lists that variable in its own `duck(...)`.
 
 ```yo
 { println } :: import("std/fmt");

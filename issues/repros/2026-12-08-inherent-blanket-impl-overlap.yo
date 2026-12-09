@@ -1,0 +1,29 @@
+// Two inherent blanket impls over a bare type variable define one member, and
+// a concrete inherent member shadows a covering blanket's: both are accepted,
+// and which body a call runs depends on registration order.
+{ println } :: import("std/fmt");
+
+_A :: trait(a_id : (fn(self : &Self) -> usize));
+_B :: trait(b_id : (fn(self : &Self) -> usize));
+P :: struct(n : usize);
+impl(P, _A(a_id : (fn(self : &Self) -> usize)(self.n)));
+impl(P, _B(b_id : (fn(self : &Self) -> usize)(self.n)));
+
+// (a) two blankets, one member name, different results.
+impl(generic(T : Type), where(T <: _A), T, m : (fn(self : &T) -> usize)(usize(1)));
+impl(generic(T : Type), where(T <: _B), T, m : (fn(self : &T) -> bool)(true));
+
+// (b) a concrete member beside a blanket that covers its type.
+impl(generic(T : Type), where(T <: _A), T, k : (fn(self : &T) -> usize)(usize(2)));
+impl(P, k : (fn(self : &Self) -> bool)(false));
+
+via_b :: (fn(generic(T : Type), x : &T, where(T <: _B)) -> bool)(x.m());
+via_a :: (fn(generic(T : Type), x : &T, where(T <: _A)) -> usize)(x.k());
+
+main :: (fn() -> unit)({
+  p := P(n : usize(7));
+  println(p.m());
+  println(via_b(&p));
+  println(via_a(&p));
+});
+export(main);

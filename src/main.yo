@@ -188,6 +188,7 @@ json :: import("std/encoding/json");
   register_std_export
 } :: import("./diagnostics.yo");
 { eval_context_new, set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
+{ set_generic_bounds_check } :: import("./evaluator/utils.yo");
 { register_evaluate_expression, set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
@@ -204,6 +205,7 @@ json :: import("std/encoding/json");
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_future_io_row } :: import("./fix-future-io-row.yo");
+{ run_fix_generic_bounds } :: import("./fix-generic-bounds.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
@@ -1867,12 +1869,13 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--generic-bounds]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
   (future_io_row : bool) = false;
+  (generic_bounds : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1899,6 +1902,10 @@ run_fix :: (
         future_io_row = true;
         ai = (ai + usize(1));
       },
+      (a == "--generic-bounds") => {
+        generic_bounds = true;
+        ai = (ai + usize(1));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -1909,7 +1916,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--generic-bounds]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -1960,6 +1967,22 @@ run_fix :: (
   });
   if(files.len() == usize(0), {
     return(.Err(dyn(Box.new(`fix: no .yo files found at ${target_path}`))));
+  });
+  // `--generic-bounds` writes the bounds E0634 asks for
+  // (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-2; src/fix-generic-bounds.yo).
+  if(generic_bounds, {
+    rewritten_gb := try(run_fix_generic_bounds(&files, dry_run, io));
+    if(!dry_run, {
+      (rgi : usize) = usize(0);
+      while(rgi < rewritten_gb.len(), rgi = (rgi + usize(1)), {
+        mut(fmt_argv_gb) := ArrayList(String).new();
+        fmt_argv_gb.push(String.from("yo"));
+        fmt_argv_gb.push(String.from("fmt"));
+        fmt_argv_gb.push(rewritten_gb(rgi).clone());
+        try(run_fmt(&fmt_argv_gb, io));
+      });
+    });
+    return(.Ok(()));
   });
   // `--future-io-row` drops the spelled `Io` row (the E-6 ruling, step
   // E-6a; src/fix-future-io-row.yo).
@@ -10976,6 +10999,14 @@ Options:
                             with b an Io becomes b.await(f) / b.spawn(f).
                             Sites are found by the evaluator; one it cannot
                             place is reported, and the run exits non-zero
+  --generic-bounds          Write the bounds the warning E0634 asks for:
+                            x + y in a generic body adds
+                            where(T <: Add(T)(Output := T)), x.clone()
+                            adds Clone, T(0) becomes T.from_int_literal(0)
+                            with FromIntLiteral, a checked T passed to a
+                            duck(U) binder adds duck(T). A use no known
+                            bound provides is reported, and the run exits
+                            non-zero; run it again until it reports nothing
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -10985,7 +11016,8 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row`,
+  $ yo fix . --future-io-row
+  $ yo fix ./src --generic-bounds`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -11006,6 +11038,13 @@ Examples:
                             a.spawn(f, b) 改为 b.await(f) / b.spawn(f)。
                             位置由求值器找出；无法定位的位置会逐一报告，
                             并以非零状态退出
+  --generic-bounds          写出警告 E0634 要求的约束：泛型函数体中的
+                            x + y 添加 where(T <: Add(T)(Output := T))，
+                            x.clone() 添加 Clone，T(0) 改为
+                            T.from_int_literal(0) 并添加 FromIntLiteral，
+                            把受检的 T 传给 duck(U) 参数时添加 duck(T)。
+                            没有已知约束能提供的用法会逐一报告，并以非零
+                            状态退出；请重复运行，直到不再报告
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -11014,7 +11053,8 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row`
+  $ yo fix . --future-io-row
+  $ yo fix ./src --generic-bounds`
       )
     ),
     "check" => Option(String).Some(
@@ -12055,11 +12095,17 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
   });
   // Warnings channel (D15): exactly the edges that surface warnings turn
   // collection on; the flush at the end of main prints whatever accumulated,
-  // in the process's current format, without touching the exit code. The
-  // LSP and `yo fix` stay off — they consume the error channel only, and
-  // the LSP's process lives long enough that an unflushed stash would leak.
+  // in the process's current format, without touching the exit code. `yo fix`
+  // stays off (it consumes the error channel only); the LSP turns it on in its
+  // own arm and drains the stash per analysis.
   set_warnings_enabled(
     (subcmd == "check") || (subcmd == "compile") || (subcmd == "build")
+  );
+  // The generic-bounds check (E0634, plans/backlog/GENERIC_CONTRACT_MODEL.md
+  // GCM-2) runs where its warning surfaces, and in the LSP, which shows the
+  // open document's warnings. `yo fix --generic-bounds` turns it on itself.
+  set_generic_bounds_check(
+    (subcmd == "check") || (subcmd == "compile") || (subcmd == "build") || (subcmd == "lsp")
   );
   if(subcmd == "explain", {
     try(run_explain(&argv, io));
@@ -12070,6 +12116,9 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     set_color_enabled(false);
     set_codegen_tables_enabled(false);
     set_match_arms_table_enabled(false);
+    // Warnings reach the client: each analysis drains the stash
+    // (`analyze_document`), so it does not grow across the session.
+    set_warnings_enabled(true);
     try(run_lsp_server(io));
   }, if(subcmd == "compile", {
     // The Phase-4 warm gate intercepts before run_compile ever sees the

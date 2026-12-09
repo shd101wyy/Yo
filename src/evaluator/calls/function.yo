@@ -92,7 +92,7 @@ pragma(Pragma.AllowUnsafe);
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
 { stable_module_id, stable_func_id, private_member_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
-{ generic_bounds_census_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site } :: import("../utils.yo");
+{ generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call } :: import("../utils.yo");
 { type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
 { attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, check_capture_freeze_access, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
@@ -2173,7 +2173,7 @@ _find_receiver_method_of :: (
     });
     // The generic-bounds census: a method no bound provides on a type
     // variable (the outermost probe only).
-    if(generic_bounds_census_on() && !is_static && (g_member_probe_depth == usize(0)), gbc_member_site("method", &method_name, &receiver_type, env, &method_tok, ctx, usize(0)));
+    if(generic_bounds_check_on() && !is_static && (g_member_probe_depth == usize(0)), gbc_member_site("method", &method_name, &receiver_type, env, &method_tok, ctx, usize(0)));
     return(Option(ReceiverMethodResult).None);
   });
   // Take the first hit ("first match wins" contract — the call site does
@@ -2187,7 +2187,7 @@ _find_receiver_method_of :: (
   );
   // The generic-bounds census: a method on a type variable, resolved by its
   // bounds (the outermost probe only).
-  if(generic_bounds_census_on() && !is_static && (g_member_probe_depth == usize(0)), gbc_member_site("method", &method_name, &receiver_type, env, &method_tok, ctx, hits.len()));
+  if(generic_bounds_check_on() && !is_static && (g_member_probe_depth == usize(0)), gbc_member_site("method", &method_name, &receiver_type, env, &method_tok, ctx, hits.len()));
   Option(ReceiverMethodResult).Some(
     ReceiverMethodResult(
       method_val_opt : first.value.clone(),
@@ -9533,6 +9533,40 @@ dyn_conversion_note :: (fn(expected : &TypeValue, given : &TypeValue, env : &Env
   conv := if(boxed, String.from("`dyn(Box.new(x))`"), String.from("`dyn(&x)`"));
   `\n\`${type_to_string(&g)}\` implements ${names.join(", ")}, and a value becomes a \`Dyn\` only where it is written: ${conv}.`
 });
+/// The type a call bound its callee's type binder `label` to: by name off the
+/// call's bound foralls, else the binder's binding in the callee's env.
+_gbc_call_bound_type :: (
+  fn(label : &String, fa_bound_names : &ArrayList(String), fa_bound_types : &ArrayList(TypeValue), fresh_env : &Environment) -> Option(TypeValue)
+)({
+  (out : Option(TypeValue)) = Option(TypeValue).None;
+  (ni : usize) = usize(0);
+  while((ni < fa_bound_names.len()) && out.is_none(), {
+    match(
+      fa_bound_names.get_cloned(ni),
+      .Some(bn) => {
+        if(bn == label.*, {
+          out = fa_bound_types.get_cloned(ni);
+        });
+      },
+      .None => ()
+    );
+    ni = (ni + usize(1));
+  });
+  if(out.is_none(), {
+    match(
+      get_variables_from_env(fresh_env, label).last_cloned(),
+      .Some(gv) => match(
+        gv.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(gt))) => {
+          out = Option(TypeValue).Some(Rc.clone(gt));
+        },
+        _ => ()
+      ),
+      .None => ()
+    );
+  });
+  out
+});
 _evaluate_funcval_runtime_call :: (
   fn(
     expr : &AstExpr,
@@ -9737,11 +9771,16 @@ _evaluate_funcval_runtime_call :: (
     ),
     .None => ()
   );
-  // The generic-bounds census: a type variable passed where the callee
-  // requires a bound. The abstract-spec arm below mints the specialization
-  // without validating the callee's where-clause against the caller's
-  // variable, so the census reads it here, off the type arguments just bound.
-  if(generic_bounds_census_on(), {
+  // The generic-bounds check (census and E0634): a type variable passed
+  // where the callee requires a bound, or to a callee's `duck(...)` binder.
+  // The abstract-spec arm below mints the specialization without validating
+  // the callee's where-clause against the caller's variable, so the check
+  // reads it here, off the type arguments just bound. The callee's
+  // where-traits are its entry in the per-function table; its `duck`
+  // binders are the SomeTs of its own function type named by its foralls.
+  if(generic_bounds_check_on(), {
+    gbc_labels := ArrayList(String).new();
+    gbc_traits := ArrayList(TypeValue).new();
     gbc_wcs := get_func_where_constraints(func_id_fv);
     (gbc_wi : usize) = usize(0);
     while(gbc_wi < gbc_wcs.len(), {
@@ -9749,28 +9788,57 @@ _evaluate_funcval_runtime_call :: (
         gbc_wcs.get_cloned(gbc_wi),
         .Some(gbc_wce) => {
           if(!gbc_wce.is_negated, {
-            (gbc_ni : usize) = usize(0);
-            while(gbc_ni < fa_bound_names.len(), {
-              match(
-                fa_bound_names.get_cloned(gbc_ni),
-                .Some(gbc_bn) => {
-                  if(gbc_bn == gbc_wce.lhs_label, {
-                    match(
-                      fa_bound_types.get_cloned(gbc_ni),
-                      .Some(gbc_bt) => gbc_callee_site(&gbc_wce.lhs_label, &gbc_wce.trait_ty, &gbc_bt, fresh_env, &ast_expr_token(expr), ctx),
-                      .None => ()
-                    );
-                  });
-                },
-                .None => ()
-              );
-              gbc_ni = (gbc_ni + usize(1));
-            });
+            gbc_labels.push(gbc_wce.lhs_label.clone());
+            gbc_traits.push(Rc.clone(gbc_wce.trait_ty));
           });
         },
         .None => ()
       );
       gbc_wi = (gbc_wi + usize(1));
+    });
+    gbc_duck_labels := ArrayList(String).new();
+    gbc_somes := get_all_some_types(&get_func_type(func_id_fv));
+    (gbc_si : usize) = usize(0);
+    while(gbc_si < gbc_somes.len(), {
+      match(
+        gbc_somes.get_cloned(gbc_si),
+        .Some(gbc_st) => match(
+          &gbc_st,
+          Rc(.SomeT({ name : gbc_sname })) => {
+            if(forall_names.contains(gbc_sname) && !gbc_duck_labels.contains(gbc_sname) && gbc_is_duck_binder(&gbc_st), {
+              gbc_duck_labels.push(gbc_sname.clone());
+            });
+          },
+          _ => ()
+        ),
+        .None => ()
+      );
+      gbc_si = (gbc_si + usize(1));
+    });
+    gbc_trace_call(func_id_fv, gbc_wcs.len(), gbc_labels.len(), fa_bound_names, gbc_duck_labels.len(), &ast_expr_token(expr), ctx);
+    (gbc_li : usize) = usize(0);
+    while(gbc_li < gbc_labels.len(), {
+      gbc_label := match(gbc_labels.get_cloned(gbc_li), .Some(l) => l, .None => String.new());
+      match(
+        gbc_traits.get_cloned(gbc_li),
+        .Some(gbc_trait) => match(
+          _gbc_call_bound_type(&gbc_label, fa_bound_names, fa_bound_types, fresh_env),
+          .Some(gbc_bt) => gbc_callee_site(&gbc_label, &gbc_trait, &gbc_bt, fresh_env, &ast_expr_token(expr), ctx),
+          .None => ()
+        ),
+        .None => ()
+      );
+      gbc_li = (gbc_li + usize(1));
+    });
+    (gbc_di : usize) = usize(0);
+    while(gbc_di < gbc_duck_labels.len(), {
+      gbc_dlabel := match(gbc_duck_labels.get_cloned(gbc_di), .Some(l) => l, .None => String.new());
+      match(
+        _gbc_call_bound_type(&gbc_dlabel, fa_bound_names, fa_bound_types, fresh_env),
+        .Some(gbc_dbt) => gbc_duck_site(&gbc_dlabel, &gbc_dbt, &ast_expr_token(expr), ctx),
+        .None => ()
+      );
+      gbc_di = (gbc_di + usize(1));
     });
   });
   // Resolve generic SomeTs in the declared return type using the
@@ -13116,7 +13184,7 @@ _evaluate_function_call_unanchored :: (
       );
     });
     // The generic-bounds census: an operator on a type variable.
-    if(generic_bounds_census_on(), gbc_member_site("op", &op_name, &receiver_ty, env, ast_expr_token(expr), ctx, op_methods.len()));
+    if(generic_bounds_check_on(), gbc_member_site("op", &op_name, &receiver_ty, env, ast_expr_token(expr), ctx, op_methods.len()));
     // A PRIMITIVE receiver with no operator impl is a hard error:
     // `true < false` / `(1 < 2) < 3` must report "No matching call found
     // with arguments: …" because `bool` has no `Ord`/`(<)` impl in the prelude
@@ -14013,10 +14081,24 @@ Fix: wrap the call:
                     )
                   },
                   .None => {
-                    // The generic-bounds census: `T(...)` on a type variable.
-                    if(generic_bounds_census_on(), {
+                    // The generic-bounds check: `T(...)` on a type variable.
+                    // `T(<integer literal>)` is `T.from_int_literal(<literal>)`
+                    // written without its bound: the rewrite goes after `T`.
+                    if(generic_bounds_check_on(), {
                       gbc_callee_text := ast_expr_to_string(&func_expr);
-                      gbc_unprovided_site("ctor", &gbc_callee_text, &func_type, env, &tok, ctx);
+                      gbc_callee_tok := ast_expr_token(&func_expr);
+                      gbc_lit := (
+                        (args.len() == usize(1)) && match(
+                          args.get_cloned(usize(0)),
+                          .Some(gbc_a) => (ast_expr_is_atom(&gbc_a) && (ast_expr_token(&gbc_a).*.kind == TokenKind.Integer)),
+                          .None => false
+                        ) && ast_expr_is_atom(&func_expr)
+                      );
+                      gbc_rewrite_byte := cond(
+                        gbc_lit => (gbc_callee_tok.*.byte_offset + u32(gbc_callee_tok.*.value.*.len())),
+                        true => u32(0)
+                      );
+                      gbc_unprovided_site("ctor", &gbc_callee_text, &func_type, env, &tok, ctx, gbc_rewrite_byte);
                     });
                     return(
                       .Err(

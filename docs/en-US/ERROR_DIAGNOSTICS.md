@@ -143,6 +143,22 @@ condition does not select, or one written after the first error of a
 error; what follows is left as it is. Rewritten files are formatted;
 `--dry-run` prints the summary and writes nothing.
 
+`yo fix <path>... --generic-bounds` writes the bounds warning E0634 asks for
+(below). Each site names its binder and, when one trait provides the use, the
+bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
+`x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
+the `where(...)` of the `fn(...)` or `impl(...)` that declares the binder (an
+existing clause gains an entry; a new one goes before the contract clauses of
+a function, right after an `impl`'s `generic(...)`), several bounds of one
+binder as one tuple, `T <: (A, B)`. `T(0)` becomes `T.from_int_literal(0)` with
+`T <: FromIntLiteral`, and a checked `T` passed to a callee's `duck(U)` binder
+puts `T` in the caller's `duck(...)`. A use no known bound provides (a field of
+`T`, a numeric conversion, a method no trait or several traits declare) is
+reported with its line and left as it is; the run then exits non-zero. A
+definition-time trial stops at a body's first failure, so a site behind it
+shows once that failure is gone: run the fix again until it reports nothing.
+Rewritten files are formatted; `--dry-run` prints what it would do.
+
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or
@@ -233,6 +249,28 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 It is a warning and never an error, and `yo fmt` does not rename files: a
 file name is a repository fact, so the compiler points at it and
 `yo fix <root> --module-names` (above) renames it.
+
+The third family is **generic bounds**, E0634. A generic body is checked
+against the bounds its signature declares: an operator, a method, `T.member`,
+`T(...)` or a numeric conversion on a type variable, and a call passing it
+where the callee requires a bound, must be provided by a declared bound (or by
+a trait a bound entails, a supertrait or a blanket impl over it); a checked
+type variable passed to a callee's `duck(...)` binder must be in the caller's
+`duck(...)` too —
+
+```text
+warning[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
+  --> main.yo:5:49
+  |
+5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+  |                                                 ^^^^^
+help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
+```
+
+`yo fix <path> --generic-bounds` (above) writes the bounds. Uses in `std` and
+in dependencies are not reported, and `YO_DEBUG_GENERIC_BOUNDS=off` turns the
+check off. It is a warning for now; it becomes an error in a later release
+(`plans/backlog/GENERIC_CONTRACT_MODEL.md`, GCM-3).
 
 ## Error codes and `yo explain`
 

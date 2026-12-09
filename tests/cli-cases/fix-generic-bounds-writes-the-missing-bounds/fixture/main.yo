@@ -1,0 +1,29 @@
+// GCM-2: `yo fix --generic-bounds` writes the bounds E0634 asks for.
+{ println } :: import("std/fmt");
+
+sum :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T))) -> T)(x + y);
+twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+fresh :: (fn(generic(T : Type)) -> T)(T.default());
+zero :: (fn(generic(T : Type)) -> T)(T(0));
+needs_clone :: (fn(generic(U : Type), u : &U, where(U <: Clone)) -> U)(u.clone());
+pass :: (fn(generic(T : Type), x : &T) -> T)(needs_clone(x));
+show :: (fn(generic(U : Type), u : &U, duck(U)) -> U)(u.clone());
+checked :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)(show(x));
+both :: (fn(generic(A : Type, B : Type), a : A, b : &B, requires(true)) -> B)({
+  _s := (a + a);
+  b.clone()
+});
+
+main :: (fn() -> unit)({
+  println(sum(i32(1), i32(2)));
+  (z : i32) = zero();
+  println(&z);
+  n := i32(3);
+  println(twice(&n));
+  println(pass(&n));
+  println(checked(&n));
+  println(both(i32(1), &n));
+  (f : i32) = fresh();
+  println(&f);
+});
+export(main);
