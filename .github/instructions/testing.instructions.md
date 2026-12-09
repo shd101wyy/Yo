@@ -48,8 +48,15 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 | tool | why the tail lies |
 | --- | --- |
 | `yo check` | on failure the summary (`yo: error: check: 1 file(s) failed evaluator coverage`) prints FIRST and the per-file trace AFTER, so `\| tail` shows `check: invoking evaluate_anonymous_module_begin_exprs`, which looks like success |
-| `yo fmt --check` | a clean run is SILENT: empty output cannot be told from a crash |
+| `yo fmt --check` | prints `fmt: N file(s) checked, M unformatted` on stderr; a path with no `.yo`/`.md` file is an error, so `N` is never a silent zero |
 | the fixpoint gate | its verdict is computed from `/tmp/<P>_stage*.c`, which a previous run may have left behind |
+
+A run that covered nothing fails (RV-6): `yo test` that ran no test (no file, `--exclude` of everything,
+a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function (or
+`--verify-mode runtime`; under `--strict` also every `ok` vacuous), `yo doc`, `yo fmt --check`,
+`unsafe-report`, `public-safe-report` and `context --list` over a path with no `.yo` file all exit 1. The one
+empty run that exits 0 is `yo test --shard i/n` past the end of the file list. A CI step that can
+legitimately select nothing must test for that itself, before it calls the tool.
 
 Grepping `evaluator OK` does not fix `check`: a failing run still prints
 `check: …/std/prelude.yo — evaluator OK` for the prelude. Grep both sides

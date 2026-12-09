@@ -23,7 +23,7 @@ yo check main.yo           # type-check; run after EVERY edit
 yo fix main.yo             # apply diagnostics' repairs
 yo explain E0901           # a diagnostic's full explanation, offline
 yo compile main.yo -o app  # emit C, run the C compiler
-yo test ./tests            # run *.test.yo files
+yo test ./tests            # run *.test.yo files; a run that ran no test exits 1
 yo fmt file.yo             # format; --check verifies
 yo build                   # a project: build.yo + yo.toml (yo init creates both)
 ```

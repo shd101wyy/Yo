@@ -3505,7 +3505,8 @@ collect_yo_files :: (
 });
 /// Resolve `input_paths` to a list of `.yo` file paths. If `input_paths` is
 /// empty, defaults to ["."]. Each input is resolved against `fmt_cwd` unless
-/// already absolute. An input path that does not exist is an `.Err`. The
+/// already absolute. An input path that does not exist, or that holds no file
+/// the formatter reads, is an `.Err`. The
 /// result is sorted with adjacent duplicates dropped.
 find_yo_format_files :: (
   fn(
@@ -3538,7 +3539,13 @@ find_yo_format_files :: (
         if(!path_exists, {
           return(.Err(dyn(Box.new(`Path does not exist: ${p}`))));
         });
+        files_before := files.len();
         try(collect_yo_files(&path_obj, &mut files, io));
+        // RV-6: a path that holds nothing the formatter reads is not
+        // "everything is formatted", whatever else was checked.
+        if(files.len() == files_before, {
+          return(.Err(dyn(Box.new(`fmt: no .yo or .md files found at ${p}`))));
+        });
       }
     );
     pi = (pi + usize(1));

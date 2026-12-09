@@ -13,7 +13,7 @@
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
 { Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts, ensure_z3 } :: import("../../src/verifier/z3.yo");
-{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, is_verify_outcome_name, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count } :: import("../../src/verifier/driver.yo");
+{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, is_verify_outcome_name, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
 { run_vc_query, verify_cache_dir } :: import("../../src/verifier/driver.yo");
@@ -759,6 +759,43 @@ test("summarize_verify_reports: counts, vacuous, queries and cache hits", {
   assert(sum.queries == usize(3), "three obligations went through the pipeline");
   assert(sum.cached == usize(2), "two of them came from the cache");
   assert(verify_summary_count(&sum, String.from("nonsense")) == usize(0), "an unknown outcome name counts zero");
+});
+// RV-6 (plans/backlog/AGENT_ONLY_POSITION.md): the coverage floor of a run.
+_gap_name :: (fn(gap : Option(VerifyCoverageGap)) -> String)(
+  match(
+    gap,
+    .None => String.from("none"),
+    .Some(VerifyCoverageGap.NoFunction) => String.from("no-function"),
+    .Some(VerifyCoverageGap.NothingProved) => String.from("nothing-proved")
+  )
+);
+test("verify_coverage_gap: a run with no function covered nothing", {
+  empty := ArrayList(VerifyFnReport).new();
+  sum := summarize_verify_reports(&empty);
+  assert(verify_covered_count(&sum) == usize(0), "no function, no coverage");
+  assert(_gap_name(verify_coverage_gap(&sum, false)) == "no-function", "zero functions is a gap without --strict");
+  assert(_gap_name(verify_coverage_gap(&sum, true)) == "no-function", "and with it");
+});
+test("verify_coverage_gap: --strict wants one function that proved something", {
+  mut(vacuous_only) := ArrayList(VerifyFnReport).new();
+  vacuous_only.push(_rp(String.from("ok"), String.from("verify"), usize(0)));
+  vsum := summarize_verify_reports(&vacuous_only);
+  assert(verify_covered_count(&vsum) == usize(0), "a vacuous ok covers nothing");
+  assert(_gap_name(verify_coverage_gap(&vsum, false)) == "none", "without --strict a vacuous function stays a pass");
+  assert(_gap_name(verify_coverage_gap(&vsum, true)) == "nothing-proved", "under --strict a run of vacuous oks proved nothing");
+  mut(mixed) := ArrayList(VerifyFnReport).new();
+  mixed.push(_rp(String.from("ok"), String.from("verify"), usize(0)));
+  mixed.push(_rp(String.from("ok"), String.from("verify"), usize(2)));
+  msum := summarize_verify_reports(&mixed);
+  assert(verify_covered_count(&msum) == usize(1), "one of the two covered something");
+  assert(_gap_name(verify_coverage_gap(&msum, true)) == "none", "one vacuous function among proved ones stays a pass");
+});
+test("verify_coverage_gap: assumed and outside-subset stay documented passes without --strict", {
+  mut(reports) := ArrayList(VerifyFnReport).new();
+  reports.push(_rp(String.from("assumed"), String.from("verify"), usize(0)));
+  reports.push(_rp(String.from("outside-subset"), String.from("verify"), usize(0)));
+  sum := summarize_verify_reports(&reports);
+  assert(_gap_name(verify_coverage_gap(&sum, false)) == "none", "a run of only assumed and outside-subset functions still passes by design");
 });
 
 // ---------------------------------------------------------------------------
