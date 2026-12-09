@@ -406,7 +406,7 @@ operation the abort cannot take back synchronously (io_uring, IOCP) reads
 Scoped combinator operands outside the await chain were still open
 (`issues/fixed/2026-11-25-aborting-a-task-that-awaits-timeout-or-select-returns-its-join-while-the-operands-read-is-in-flight.md`),
 and so was a pending `IoFuture` held by a local
-(`issues/2026-11-25-a-pending-io-future-dropped-with-its-task-keeps-writing-into-the-released-buffer.md`).
+(`issues/fixed/2026-11-25-a-pending-io-future-dropped-with-its-task-keeps-writing-into-the-released-buffer.md`).
 Both have one cause: an abort does not drop the task's frame, whose locals
 are dropped only at its last release
 (`issues/fixed/2026-11-25-an-aborted-tasks-locals-are-dropped-when-its-last-handle-is-released.md`).

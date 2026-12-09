@@ -186,7 +186,7 @@ awk "/cat > \/tmp\/probe.yo <<'EOF'\$/{f=1;next} f&&/^ *EOF\$/{exit} f" \
   .github/workflows/test.yml > "$WORK/docker_probe.raw"
 dedent "$WORK/docker_probe.raw" > "$WORK/docker_probe.yo"
 compiles "test.yml Docker default-seccomp probe" "$WORK/docker_probe.yo"
-compile_only_files="scripts/build-site.yo scripts/bench/io-budget.yo scripts/bench/io-bench.yo"
+compile_only_files="scripts/build-site.yo scripts/bench/io-budget.yo scripts/bench/io-bench.yo scripts/bench/async-chain.yo scripts/bench/async-vs-libuv/std-vs-raw.yo"
 for f in $compile_only_files; do
   compiles "$f" "$f"
 done

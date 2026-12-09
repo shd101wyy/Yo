@@ -2,7 +2,8 @@
 //!
 //! Provides low-level file I/O wrappers around the C runtime externs.
 //!
-//! Async operations return `IoFuture` which resolves to:
+//! Async operations return a cold future (`Impl(Future(i32))`, submitted when
+//! it is awaited) which resolves to:
 //! - Positive value: success (fd for open, bytes for read/write, 0 for others)
 //! - Negative value: -errno on failure
 //!
@@ -32,17 +33,17 @@
 pragma(Pragma.AllowUnsafe);
 { __yo_file_open, __yo_file_close, __yo_file_size, __yo_fstat, __yo_sync_write } :: import("./externs.yo");
 // ============================================================================
-// Async File Operations (return IoFuture, use with await)
+// Async File Operations (cold futures: started by the await)
 // ============================================================================
 // Open a file relative to dirfd. Use AT_FDCWD for current directory.
 // Returns fd on success, -errno on failure.
-openat :: (fn(dirfd : i32, path : *u8, flags : i32, mode : i32, io : Io) -> IoFuture)(
-  io.vtable.*.openat(io.ctx, dirfd, path, flags, mode)
+openat :: (fn(dirfd : i32, path : *u8, flags : i32, mode : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.openat(e.ctx, dirfd, path, flags, mode)))
 );
 // Close a file descriptor.
 // Returns 0 on success, -errno on failure.
-close :: (fn(fd : i32, io : Io) -> IoFuture)(
-  io.vtable.*.close(io.ctx, fd)
+close :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.close(e.ctx, fd)))
 );
 // Read from fd into buffer at the given offset.
 // Offset `u64.MAX` means the descriptor's own position, which the transfer
@@ -50,34 +51,34 @@ close :: (fn(fd : i32, io : Io) -> IoFuture)(
 // (pread(2)/pwrite(2)) and leaves the position alone, on every platform
 // (on Windows the runtime puts back the file pointer it would move).
 // Returns number of bytes read on success, -errno on failure.
-read :: (fn(fd : i32, buffer : *u8, size : u32, offset : u64, io : Io) -> IoFuture)(
-  io.vtable.*.read(io.ctx, fd, buffer, size, offset)
+read :: (fn(fd : i32, buffer : *u8, size : u32, offset : u64, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.read(e.ctx, fd, buffer, size, offset)))
 );
 // Write buffer to fd at the given offset (see `read` for the offset rules).
 // Returns number of bytes written on success, -errno on failure.
-write :: (fn(fd : i32, buffer : *u8, size : u32, offset : u64, io : Io) -> IoFuture)(
-  io.vtable.*.write(io.ctx, fd, buffer, size, offset)
+write :: (fn(fd : i32, buffer : *u8, size : u32, offset : u64, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.write(e.ctx, fd, buffer, size, offset)))
 );
 // Get file metadata via statx. Results are written to statxbuf.
 // Use Statx object to wrap and read the buffer.
 // Returns 0 on success, -errno on failure.
-statx :: (fn(dirfd : i32, path : *u8, flags : i32, mask : u32, statxbuf : *u8, io : Io) -> IoFuture)(
-  io.vtable.*.statx(io.ctx, dirfd, path, flags, mask, statxbuf)
+statx :: (fn(dirfd : i32, path : *u8, flags : i32, mask : u32, statxbuf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.statx(e.ctx, dirfd, path, flags, mask, statxbuf)))
 );
 // Sync file data and metadata to disk.
 // Returns 0 on success, -errno on failure.
-fsync :: (fn(fd : i32, io : Io) -> IoFuture)(
-  io.vtable.*.fsync(io.ctx, fd)
+fsync :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.fsync(e.ctx, fd)))
 );
 // Sync file data (but not metadata) to disk.
 // Returns 0 on success, -errno on failure.
-fdatasync :: (fn(fd : i32, io : Io) -> IoFuture)(
-  io.vtable.*.fdatasync(io.ctx, fd)
+fdatasync :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.fdatasync(e.ctx, fd)))
 );
 // Truncate file to the given length.
 // Returns 0 on success, -errno on failure.
-ftruncate :: (fn(fd : i32, length : i64, io : Io) -> IoFuture)(
-  io.vtable.*.ftruncate(io.ctx, fd, length)
+ftruncate :: (fn(fd : i32, length : i64, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.ftruncate(e.ctx, fd, length)))
 );
 // ============================================================================
 // Sync File Helpers

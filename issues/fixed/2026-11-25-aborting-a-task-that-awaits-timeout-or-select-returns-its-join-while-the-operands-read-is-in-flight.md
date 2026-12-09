@@ -229,7 +229,7 @@ The invariant #2077 established for the await chain is: when an abort's observer
 2. **The linger.** If a drop in the walk aborts a future that does not retire (`__yo_future_abort` answers false), the walk stops there, the task stays Aborting (`-4`), and it continues the walk when that future retires.
 3. **Aborting an Aborting future answers "not retired".** `__yo_future_abort` reported a `-4` future as retired.
 4. **A join wait added to an Aborting task cannot be cancelled** (`__yo_join_wait_add`). This closes the join window (`p4`); the walk alone does not, because `_scoped_join` has taken the handle out of `_Scoped`.
-5. **A pending `IoFuture` held by a local is aborted by the walk**, like the one in the slot (`issues/2026-11-25-a-pending-io-future-dropped-with-its-task-keeps-writing-into-the-released-buffer.md`).
+5. **A pending `IoFuture` held by a local is aborted by the walk**, like the one in the slot (`issues/fixed/2026-11-25-a-pending-io-future-dropped-with-its-task-keeps-writing-into-the-released-buffer.md`).
 
 A model of the rule (a rewrite of the emitted C of nine programs, not a compiler change) closes every reproducer: `p1` 1,536 → 0, `q6h` 6,400 → 0, `p5` 6,400 → 0, `p4` 6,400 → 0; ASan and LeakSanitizer stay clean.
 

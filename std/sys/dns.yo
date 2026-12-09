@@ -3,7 +3,8 @@
 //! Provides async DNS resolution wrapping `getaddrinfo`/`getnameinfo`, plus
 //! accessors for iterating the linked list of `addrinfo` results.
 //!
-//! All async operations return `IoFuture` which resolves to:
+//! All async operations return a cold future (`Impl(Future(i32))`, started
+//! when it is awaited) which resolves to:
 //! - 0: success
 //! - a `DNS_ERR_*` code below: the runtime classifies the resolver's
 //!   `EAI_*` answer into one stable negative code per kind, the same on every
@@ -69,7 +70,7 @@ DNS_ERR_NO_MEMORY :: i32(-4100);
 /// Any other resolver failure.
 DNS_ERR_OTHER :: i32(-4101);
 // ============================================================================
-// DNS Resolution (return IoFuture, use with await)
+// DNS Resolution (cold futures: started by the await)
 // ============================================================================
 // Resolve hostname to a linked list of addrinfo results.
 // node: hostname or IP string (e.g. "localhost", "example.com")
@@ -78,8 +79,8 @@ DNS_ERR_OTHER :: i32(-4101);
 // result: pointer to a ?(*(u8)) that will receive the head of the result list
 // Returns 0 on success, a DNS_ERR_* code on failure.
 // Caller must call freeaddrinfo() on the result when done.
-getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io : Io) -> IoFuture)(
-  io.vtable.*.getaddrinfo(io.ctx, node, service, hints, result)
+getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.getaddrinfo(e.ctx, node, service, hints, result)))
 );
 // Reverse lookup: convert a socket address to hostname and service strings.
 // addr: pointer to sockaddr buffer
@@ -90,8 +91,8 @@ getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io 
 // servlen: size of service buffer
 // flags: NI_NUMERICHOST, NI_NUMERICSERV, etc.
 // Returns 0 on success, a DNS_ERR_* code on failure.
-getnameinfo :: (fn(addr : *u8, addrlen : u32, host : *u8, hostlen : usize, service : *u8, servlen : usize, flags : i32, io : Io) -> IoFuture)(
-  io.vtable.*.getnameinfo(io.ctx, addr, addrlen, host, hostlen, service, servlen, flags)
+getnameinfo :: (fn(addr : *u8, addrlen : u32, host : *u8, hostlen : usize, service : *u8, servlen : usize, flags : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(e.vtable.*.getnameinfo(e.ctx, addr, addrlen, host, hostlen, service, servlen, flags)))
 );
 // Free an addrinfo result list returned by getaddrinfo.
 freeaddrinfo :: (fn(res : *u8) -> unit)(
