@@ -65,3 +65,13 @@ of `wrapping_*` and of unsafe code, not of safe arithmetic.
 4. The same obligations feed CP2f (`plans/backlog/CODEGEN_PERFORMANCE.md`): every
    `no-overflow` the verifier proves by default is a trap codegen may
    elide, which is the 5b plan's point.
+
+## Addendum 2026-12-09: Aeneas and Verus
+
+Evidence from `plans/backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md` (AV11); no new recommendation.
+Both tools make trap-freedom part of every proof. Aeneas reads a function as a `Result` and a
+specification says it returns `ok`, so an overflow is a failed proof. Verus "makes sure that it
+doesn't overflow" at every arithmetic operation in executable code, models machine integers as SMT
+integers with range constraints, and sends bit operations to a separate `by(bit_vector)` query
+because the mixed query "often fails or, worse, produces fragile proofs" (SOSP 2024 §3.3). That is
+recommendation 3's hybrid, in production.
