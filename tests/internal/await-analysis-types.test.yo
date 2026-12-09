@@ -6,6 +6,7 @@
 { TypeValue } :: import("../../src/types/definitions.yo");
 { t_unit } :: import("../../src/types/creators.yo");
 {
+  SuspensionKind,
   SuspensionPoint,
   SuspensionCapturedVariable
 } :: import("../../src/evaluator/shared/suspension-analysis-types.yo");
@@ -35,6 +36,7 @@ make_token :: (fn(v : &(str, static)) -> Token)(
 make_sp :: (fn(idx : usize) -> SuspensionPoint)(
   SuspensionPoint(
     index : idx,
+    kind : SuspensionKind.Await,
     expr : Rc.new(AstExprNode.Atom(usize(0), make_token("await_expr"))),
     target_variable_id : Option(String).None,
     is_inside_cond : Option(bool).None,
@@ -45,7 +47,8 @@ make_sp :: (fn(idx : usize) -> SuspensionPoint)(
     needs_own_cond_branch_field : Option(bool).None,
     enclosing_while_expr : Option(AstExpr).None,
     cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None,
-    cond_branch_suspension_in_while : Option(ArrayList(bool)).None
+    cond_branch_suspension_in_while : Option(ArrayList(bool)).None,
+    cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None
   )
 );
 test("await_analysis_result_empty has no awaits", {
@@ -82,6 +85,7 @@ test("AwaitPoint future_type can be set", {
 test("AwaitPoint target_variable_id from parent assign", {
   sp := SuspensionPoint(
     index : usize(0),
+    kind : SuspensionKind.Await,
     expr : Rc.new(AstExprNode.Atom(usize(0), make_token("await_call"))),
     target_variable_id : Option(String).Some(String.from("var_0")),
     is_inside_cond : Option(bool).None,
@@ -92,7 +96,8 @@ test("AwaitPoint target_variable_id from parent assign", {
     needs_own_cond_branch_field : Option(bool).None,
     enclosing_while_expr : Option(AstExpr).None,
     cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None,
-    cond_branch_suspension_in_while : Option(ArrayList(bool)).None
+    cond_branch_suspension_in_while : Option(ArrayList(bool)).None,
+    cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None
   );
   ap := AwaitPoint(
     base : sp,

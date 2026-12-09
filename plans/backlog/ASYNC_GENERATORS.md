@@ -196,7 +196,7 @@ If A or AE fails after its repair round, AG-1 stays a draft; nothing is reverted
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
 | **AG-0a** | now | no | This plan; the edits to GENERATORS (Q9, Q13, G-6, G-1a's row), COROUTINES (C-5, Q7), ROADMAP; the std findings of VERDICTS-101 filed | S | refs check; fmt |
-| **G-1a** | v0.2.87 | A | §5: K1–K3 and K8 built, K4–K7 not foreclosed | inside G-1a's M | §5's internal test |
+| **G-1a** | v0.2.87 | A | **Built** (branch `v0287/g1a`, `tests/internal/suspension-kinds.test.yo`). §5: K1–K3 and K8 built, K4–K7 not foreclosed | inside G-1a's M | §5's internal test |
 | **AG-0b** | v0.2.89–90, as filler | no | The model takes `await` as a second kind, the `next` borrow and the abort; corpus rows `agen-*` in `today` mode; the hand-written twins; the C model of §8's benchmarks; the eval's tasks and guides. `tests/` and `scripts/` only | M | the corpus in `today` mode; the three ablations |
 | **AG-1** | v0.3.1 | A | The one-parameter form; `Stream` declared in the prelude; AG1–AG14 and AG16; the lowering (K4–K7, the `next` future, the walk through `&mut S`, the aborted state); the diagnostics; `tests/async-generators.test.yo`; the benchmarks | L | §8, all four; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
 | **AG-2** | v0.3.2 | A | AG15's run-time asserts; `Box(S) <: Stream`; AG12's `yo fix` repair; the warning on an abortable `next`; `yo explain` | M | §6's fixtures |

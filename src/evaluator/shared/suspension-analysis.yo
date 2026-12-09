@@ -1,13 +1,16 @@
 //! Shared tree-walking analysis for suspension points.
 //!
-//! Both async/await and algebraic effects use the same algorithm to:
+//! Every suspendable body uses the same algorithm to:
 //!  1. Capture local variables that persist across suspension points.
 //!  2. Handle while loop nesting.
 //!  3. Merge cond/match branch suspension points.
 //!  4. Walk deferred drop/dup expressions.
 //!
 //! The only difference is *what constitutes a suspension point*, which is
-//! injected via the `SuspensionPointDetector` callback object.
+//! injected via the `SuspensionPointDetector` callback object. A detector may
+//! recognise more than one call head and tag each point with its kind; the
+//! walk numbers the points of every kind in one sequence (one state tag, one
+//! switch; plans/backlog/ASYNC_GENERATORS.md §5, K1).
 //!
 //! Design decisions:
 //!
@@ -44,6 +47,8 @@ pragma(Pragma.AllowUnsafe);
 { Variable, Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { RefCell } :: import("std/sync/refcell");
 {
+  SuspensionKind,
+  SuspensionKindSet,
   SuspensionPoint,
   SuspensionCapturedVariable,
   SuspensionAnalysisResult
@@ -51,8 +56,8 @@ pragma(Pragma.AllowUnsafe);
 // ---------------------------------------------------------------------------
 // SuspensionPointDetector
 // ---------------------------------------------------------------------------
-/// Callback object for detecting system-specific suspension points.
-/// Async and effect detectors provide concrete implementations.
+/// Callback object for detecting suspension points, of one kind or several.
+/// The async detector (`analyze_await_points`) provides the await kind.
 ///
 /// Design note: `Impl(Fn)` is rejected in object/struct/enum fields in Yo;
 /// `Dyn(Fn)` is the correct approach. Construct with `dyn(closure_expr)`.
@@ -61,8 +66,8 @@ SuspensionPointDetector :: struct(
   /// walk appends them to its `points`. (Returned rather than pushed into a
   /// `points` argument: a callback writing a list it was handed by value
   /// writes its own copy once collections are values.)
-  /// The detector is responsible for constructing the full SuspensionPoint including
-  /// system-specific fields. Use `extract_target_variable_id` for the common
+  /// The detector constructs the full SuspensionPoint, its `kind` included;
+  /// the walk assigns `index`. Use `extract_target_variable_id` for the common
   /// parent `:=` assignment pattern.
   ///
   /// Typed side-channel lists (e.g. ArrayList(AwaitPoint)) are typically maintained
@@ -787,6 +792,7 @@ walk_expr_ :: (
                   // issues/fixed/async-cond-shared-await-point-only-models-representative-branch.md.
                   mut(branch_exprs) := ArrayList(AstExpr).new();
                   mut(branch_in_while) := ArrayList(bool).new();
+                  mut(branch_kinds) := ArrayList(SuspensionKind).new();
                   (mut(bpi3) : usize) = usize(0);
                   while(bpi3 < n_branches, {
                     if(pos < per_branch_points(bpi3).len(), {
@@ -809,6 +815,7 @@ walk_expr_ :: (
                             &p3.cond_branch_suspension_exprs,
                             .Some(nested) => {
                               nested_in_while := match(&p3.cond_branch_suspension_in_while, .Some(l) => l.clone(), .None => ArrayList(bool).new());
+                              nested_kinds := match(&p3.cond_branch_suspension_kinds, .Some(l) => l.clone(), .None => ArrayList(SuspensionKind).new());
                               (mut(ni) : usize) = usize(0);
                               while(ni < nested.len(), {
                                 match(
@@ -816,6 +823,7 @@ walk_expr_ :: (
                                   .Some(ne) => {
                                     branch_exprs.push(ne);
                                     branch_in_while.push(p3_in_while || match(nested_in_while.get(ni).copied(), .Some(b) => b, .None => false));
+                                    branch_kinds.push(if(ni < nested_kinds.len(), nested_kinds(ni), p3.kind));
                                   },
                                   .None => ()
                                 );
@@ -825,6 +833,7 @@ walk_expr_ :: (
                             .None => {
                               branch_exprs.push(Rc.clone(p3.expr));
                               branch_in_while.push(p3_in_while);
+                              branch_kinds.push(p3.kind);
                             }
                           );
                         },
@@ -835,6 +844,7 @@ walk_expr_ :: (
                   });
                   rep.cond_branch_suspension_exprs = Option(ArrayList(AstExpr)).Some(branch_exprs);
                   rep.cond_branch_suspension_in_while = Option(ArrayList(bool)).Some(branch_in_while);
+                  rep.cond_branch_suspension_kinds = Option(ArrayList(SuspensionKind)).Some(branch_kinds);
                   points.push(rep);
                 }
               );
@@ -846,8 +856,16 @@ walk_expr_ :: (
         // Default — detect suspension, then recurse into children
         // -------------------------------------------------------------------
         true => {
+          // The walk numbers what the detector found: one index sequence over
+          // every kind (a cond/match merge renumbers its representatives the
+          // same way).
           detected := detector.detect(expr_cloned.clone(), parent_expr);
-          points.extend(detected);
+          (ddi : usize) = usize(0);
+          while(ddi < detected.len(), ddi = (ddi + usize(1)), {
+            dp := detected(ddi).clone();
+            dp.index = points.len();
+            points.push(dp);
+          });
           if(detector.should_skip_body(expr_cloned.clone()), {
             return(());
           });
@@ -1008,11 +1026,22 @@ analyze_suspension_points :: (
     captured_list.push(cv);
     ci = (ci + usize(1));
   });
-  has_points := (suspension_points.len() > usize(0));
+  // The kinds present: each point's, and each merged branch's.
+  (kinds : SuspensionKindSet) = SuspensionKindSet.empty();
+  for(&suspension_points, kp => {
+    kinds = kinds.with(kp.kind);
+    match(
+      &kp.cond_branch_suspension_kinds,
+      .Some(bks) => for(bks, k => {
+        kinds = kinds.with(k.*);
+      }),
+      .None => ()
+    );
+  });
   SuspensionAnalysisResult(
     suspension_points : suspension_points,
     captured_variables : captured_list,
-    has_suspensions : has_points,
+    kinds : kinds,
     variable_id_remapping : variable_id_remapping
   )
 });

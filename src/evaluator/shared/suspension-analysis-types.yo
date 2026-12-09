@@ -1,10 +1,19 @@
 //! Shared base type definitions for suspension-point analysis.
 //!
-//! Both async/await (AwaitPoint) and algebraic effects (EffectCallPoint) are
-//! forms of suspension points. This file defines the shared shape so the
-//! tree-walking analysis can be written once.
+//! A suspendable body (an `io.async` body today; a `gen` body and a body with
+//! both kinds later, plans/backlog/GENERATORS.md §6 and
+//! plans/backlog/ASYNC_GENERATORS.md §5) suspends at points of a kind. This
+//! file defines the shared shape so the tree-walking analysis, the liveness
+//! and the checker's stack of bodies are written once.
 //!
 //! Design notes:
+//!
+//! * The kind belongs to the point (`SuspensionPoint.kind`), never to the
+//!   analysis or the body: one walk of one body returns points of every kind
+//!   under one index sequence (K1).
+//! * A body's facts (`SuspendableBodyFacts`) are independent fields: which
+//!   kinds it may suspend at, what its value holds, what wraps its step, and
+//!   how it completes. None is derived from another (K2).
 //!
 //! * Optional fields are `Option(T)`.
 //! * No generics: `SuspensionAnalysisResult` and the typed point lists use
@@ -17,13 +26,91 @@
 { TypeValue } :: import("../../types/definitions.yo");
 { AstExpr } :: import("../../expr.yo");
 // ---------------------------------------------------------------------------
+// SuspensionKind
+// ---------------------------------------------------------------------------
+/// What a suspension point suspends on. `Await` is `io.await`; `Yield` is a
+/// `gen` body's `yield` (GENERATORS G-1b's detector produces it; until then
+/// only a test detector does). An async generator's body has points of both
+/// kinds under one numbering (ASYNC_GENERATORS §5, K1).
+SuspensionKind :: enum(Await, Yield);
+derive(SuspensionKind, Copy, Clone);
+/// The bit of `kind` in a `SuspensionKindSet`.
+_suspension_kind_bit :: (fn(kind : SuspensionKind) -> u8)(
+  match(kind, .Await => u8(1), .Yield => u8(2))
+);
+/// A set of suspension kinds: the kinds a body's points have, or the kinds of
+/// the points a local's live range crosses (ASYNC_GENERATORS §5, K3).
+SuspensionKindSet :: struct(bits : u8);
+derive(SuspensionKindSet, Copy, Clone);
+impl(
+  SuspensionKindSet,
+  /// The empty set.
+  empty : (fn() -> SuspensionKindSet)(SuspensionKindSet(bits : u8(0))),
+  /// The set holding `kind` alone.
+  of : (fn(kind : SuspensionKind) -> SuspensionKindSet)(SuspensionKindSet(bits : _suspension_kind_bit(kind))),
+  /// This set with `kind` added.
+  with : (fn(self : &Self, kind : SuspensionKind) -> SuspensionKindSet)(SuspensionKindSet(bits : (self.bits | _suspension_kind_bit(kind)))),
+  /// The kinds in either set.
+  union : (fn(self : &Self, other : &SuspensionKindSet) -> SuspensionKindSet)(SuspensionKindSet(bits : (self.bits | other.bits))),
+  /// True when `kind` is in the set.
+  contains : (fn(self : &Self, kind : SuspensionKind) -> bool)((self.bits & _suspension_kind_bit(kind)) != u8(0)),
+  /// True when the set holds no kind.
+  is_empty : (fn(self : &Self) -> bool)(self.bits == u8(0))
+);
+// ---------------------------------------------------------------------------
+// SuspendableBodyFacts
+// ---------------------------------------------------------------------------
+/// What a suspendable body's value holds. Today every body's value is its
+/// captures and its frame is built when it starts (`FutureValueInfo`); a
+/// `gen` body's value is its frame (GENERATORS G-1b adds that case).
+BodyValue :: enum(Captures);
+derive(BodyValue, Copy, Clone);
+/// What wraps a body's step function. Today a task: its resume, its
+/// constructor and its cancel-pending hook. A `gen` body's step has no
+/// wrapper (G-1b adds that case).
+StepWrapper :: enum(Task);
+derive(StepWrapper, Copy, Clone);
+/// How a body completes: the arm after completion and the completion
+/// constructor (GENERATORS §6, "The general body", item 4). Today a future's:
+/// the output stored and the step answers ready. A `gen` body answers `.None`
+/// from then on (G-1b adds that case).
+BodyCompletion :: enum(FutureReady);
+derive(BodyCompletion, Copy, Clone);
+/// A suspendable body's facts, each an independent field: no path derives
+/// `value`, `wrapper` or `completion` from `kinds` (ASYNC_GENERATORS §5, K2).
+SuspendableBodyFacts :: struct(
+  /// The kinds of suspension point the body may contain: its head admits
+  /// them, and the walk finds a subset (`SuspensionAnalysisResult.kinds`).
+  /// "Is `io.await` legal here" asks whether the innermost body's set holds
+  /// `Await` (GENERATORS G13, COROUTINES C13), whatever its type parameters.
+  kinds : SuspensionKindSet,
+  value : BodyValue,
+  wrapper : StepWrapper,
+  completion : BodyCompletion
+);
+derive(SuspendableBodyFacts, Copy, Clone);
+/// The facts of an `io.async` body: it suspends at awaits, its value is its
+/// captures, a task wraps its step, and it completes as a future.
+io_async_body_facts :: (fn() -> SuspendableBodyFacts)(
+  SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Await),
+    value : BodyValue.Captures,
+    wrapper : StepWrapper.Task,
+    completion : BodyCompletion.FutureReady
+  )
+);
+// ---------------------------------------------------------------------------
 // SuspensionPoint
 // ---------------------------------------------------------------------------
-/// Base type for any suspension point (an await call or an effect call).
-/// System-specific fields live in `AwaitPoint` / `EffectCallPoint` which embed this.
+/// Base type for any suspension point, of any kind. Kind-specific fields live
+/// in a typed side list (`AwaitPoint`) that embeds this and is keyed by
+/// `index`.
 SuspensionPoint :: struct(
-  /// 0-based index of this suspension point in the analysis result.
+  /// 0-based index of this suspension point in the analysis result: one
+  /// sequence over every kind, assigned by the walk (the state numbering).
   index : usize,
+  /// What this point suspends on.
+  kind : SuspensionKind,
   /// The suspension expression.
   expr : AstExpr,
   /// The variable that should receive the result of resuming (if assigned via `:=`).
@@ -65,7 +152,12 @@ SuspensionPoint :: struct(
   /// a loop merged into a point with no loop-ness at all — the state struct
   /// then never declared `while_loop_N_active` while the looping arm's body
   /// wrote it (issues/fixed/while-await-inside-match-arm-missing-loop-field.md).
-  cond_branch_suspension_in_while : Option(ArrayList(bool))
+  cond_branch_suspension_in_while : Option(ArrayList(bool)),
+  /// Parallel to `cond_branch_suspension_exprs`: THAT branch's suspension
+  /// kind. Branches merged into one representative may suspend on different
+  /// kinds (an `io.await` in one arm, a `yield` in another); the
+  /// representative's own `kind` is its first branch's.
+  cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind))
 );
 derive(SuspensionPoint, Clone);
 derive(SuspensionCapturedVariable, Clone);
@@ -94,7 +186,7 @@ SuspensionCapturedVariable :: struct(
 // ---------------------------------------------------------------------------
 // SuspensionAnalysisResult
 // ---------------------------------------------------------------------------
-/// Result of analyzing a function for suspension points (await or effect calls).
+/// Result of analyzing a body for suspension points, of every kind.
 ///
 /// Yo does not have higher-kinded generics over object variants, so we provide
 /// concrete instantiations.  For the base type (used where any suspension point
@@ -103,7 +195,9 @@ SuspensionAnalysisResult ::
   struct(
     suspension_points : ArrayList(SuspensionPoint),
     captured_variables : ArrayList(SuspensionCapturedVariable),
-    has_suspensions : bool,
+    /// The kinds of the points found, merged branches' included; empty when
+    /// the body has no suspension point.
+    kinds : SuspensionKindSet,
     variable_id_remapping : HashMap(String, String)
   );
 // ---------------------------------------------------------------------------
@@ -114,7 +208,7 @@ suspension_analysis_result_empty :: (fn() -> SuspensionAnalysisResult)(
   SuspensionAnalysisResult(
     suspension_points : ArrayList(SuspensionPoint).new(),
     captured_variables : ArrayList(SuspensionCapturedVariable).new(),
-    has_suspensions : false,
+    kinds : SuspensionKindSet.empty(),
     variable_id_remapping : HashMap(String, String).new()
   )
 );
@@ -122,6 +216,13 @@ suspension_analysis_result_empty :: (fn() -> SuspensionAnalysisResult)(
 // Exports
 // ---------------------------------------------------------------------------
 export(
+  SuspensionKind,
+  SuspensionKindSet,
+  BodyValue,
+  StepWrapper,
+  BodyCompletion,
+  SuspendableBodyFacts,
+  io_async_body_facts,
   SuspensionPoint,
   SuspensionCapturedVariable,
   SuspensionAnalysisResult,

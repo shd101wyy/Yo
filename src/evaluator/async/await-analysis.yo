@@ -43,10 +43,15 @@ pragma(Pragma.AllowUnsafe);
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
 { Variable, Environment, get_variables_from_env } :: import("../../env.yo");
 {
+  SuspensionKind,
+  SuspensionKindSet,
+  SuspendableBodyFacts,
+  io_async_body_facts,
   SuspensionPoint,
   SuspensionCapturedVariable,
   SuspensionAnalysisResult
 } :: import("../shared/suspension-analysis-types.yo");
+{ t_unit, t_never } :: import("../../types/creators.yo");
 {
   SuspensionPointDetector,
   extract_target_variable_id,
@@ -411,9 +416,11 @@ detect_await_expr_ :: (
           target_is_reassign : target_is_reassign
         )
       );
-      // Push the base suspension point (walk_expr_ will fill in structural fields)
+      // Push the base suspension point (walk_expr_ numbers it and fills in
+      // the structural fields)
       sp := SuspensionPoint(
         index : points.len(),
+        kind : SuspensionKind.Await,
         expr : expr_for_sp,
         target_variable_id : target_variable_id,
         is_inside_cond : Option(bool).None,
@@ -424,7 +431,8 @@ detect_await_expr_ :: (
         needs_own_cond_branch_field : Option(bool).None,
         enclosing_while_expr : Option(AstExpr).None,
         cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None,
-        cond_branch_suspension_in_while : Option(ArrayList(bool)).None
+        cond_branch_suspension_in_while : Option(ArrayList(bool)).None,
+        cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None
       );
       points.push(sp);
     }
@@ -527,7 +535,8 @@ analyze_await_points :: (
       mi = (mi + usize(1));
     });
   };
-  // Reconstruct typed AwaitPoint list from base suspension points + side-channel extras
+  // Reconstruct the typed AwaitPoint list from the await-kind points and the
+  // side-channel extras; each keeps its index in the walk's one numbering.
   await_points := ArrayList(AwaitPoint).new();
   n_pts := result.suspension_points.len();
   (pi : usize) = usize(0);
@@ -539,11 +548,13 @@ analyze_await_points :: (
       },
       .Some(p) => p
     );
+    is_await_point := match(sp.kind, .Await => true, .Yield => false);
     expr_char_key := usize(ast_expr_token(sp.expr.clone()).*.character).to_string();
     match(
-      await_extras.*.with({ &expr_char_key }(extras) => extras.get(expr_char_key.clone()).cloned()),
+      if(is_await_point, await_extras.*.with({ &expr_char_key }(extras) => extras.get(expr_char_key.clone()).cloned()), Option(AwaitPointExtra).None),
+      // A point of another kind belongs to that kind's typed list; every
+      // await point was registered by detect_await_expr_.
       .None => (),
-      // should not happen: every SP was registered via detect_await_expr_
       .Some(extra) => {
         ap := AwaitPoint(
           base : sp,
@@ -587,7 +598,7 @@ analyze_await_points :: (
   AwaitAnalysisResult(
     await_points : await_points,
     captured_variables : captured_variables,
-    has_awaits : result.has_suspensions,
+    has_awaits : result.kinds.contains(SuspensionKind.Await),
     variable_id_remapping : result.variable_id_remapping.clone()
   )
 });
@@ -793,8 +804,24 @@ derive(AwaitGraphSite, Clone);
 /// stale await.
 AwaitGraphNode :: struct(site : String, awaits : ArrayList(AwaitGraphSite), generation : usize);
 derive(AwaitGraphNode, Clone);
-/// The await lists of the `io.async` bodies being evaluated, innermost last.
-(g_ag_frames : RefCell(ArrayList(ArrayList(AwaitGraphSite)))) = RefCell(ArrayList(ArrayList(AwaitGraphSite))).new(ArrayList(ArrayList(AwaitGraphSite)).new());
+/// A suspendable body being evaluated: one entry of the checker's one stack
+/// of them (plans/backlog/ASYNC_GENERATORS.md §5, K8). "Is `io.await` legal
+/// here" and "whose point is this" are queries on the innermost entry.
+SuspendableBody :: struct(
+  facts : SuspendableBodyFacts,
+  /// The body's `(resume_type, yield_type, return_type)`
+  /// (plans/backlog/GENERATORS.md §6, "The general body", item 1).
+  resume_type : TypeValue,
+  yield_type : TypeValue,
+  /// `.None` while the body's own type is still being inferred (an
+  /// `io.async` body's output is its closure's result).
+  return_type : Option(TypeValue),
+  /// The awaits evaluated in the body: the await graph's edges out of it.
+  awaits : ArrayList(AwaitGraphSite)
+);
+derive(SuspendableBody, Clone);
+/// The suspendable bodies being evaluated, innermost last.
+(g_suspendable_bodies : RefCell(ArrayList(SuspendableBody))) = RefCell(ArrayList(SuspendableBody)).new(ArrayList(SuspendableBody).new());
 /// A finished body's awaits, by its `io.async` call's expression id, until
 /// the call's result type names the instance (`await_graph_note_instance`).
 (g_ag_pending : RefCell(HashMap(usize, ArrayList(AwaitGraphSite)))) = RefCell(HashMap(usize, ArrayList(AwaitGraphSite))).new(HashMap(usize, ArrayList(AwaitGraphSite)).new());
@@ -827,23 +854,35 @@ await_graph_begin_entry :: (fn() -> unit)(
   })
 );
 _ag_current_generation :: (fn() -> usize)(g_ag_generation.with(g => g.*));
-/// Start recording the awaits of an `io.async` body. Returns the depth to
-/// hand back to `await_graph_leave_async`.
-await_graph_enter_async :: (fn() -> usize)(
-  g_ag_frames.with_mut(fs => {
-    depth := fs.len();
-    fs.push(ArrayList(AwaitGraphSite).new());
+/// Enter a suspendable body: push it on the checker's stack, where its
+/// awaits are recorded. Returns the depth to hand back to
+/// `leave_suspendable_body`.
+enter_suspendable_body :: (fn(facts : SuspendableBodyFacts, resume_type : &TypeValue, yield_type : &TypeValue, return_type : &Option(TypeValue)) -> usize)({
+  body := SuspendableBody(facts : facts, resume_type : Rc.clone(resume_type), yield_type : Rc.clone(yield_type), return_type : return_type.clone(), awaits : ArrayList(AwaitGraphSite).new());
+  g_suspendable_bodies.with_mut({ body }(bs) => {
+    depth := bs.len();
+    bs.push(body);
     depth
   })
+});
+/// Enter an `io.async` body: it is resumed with nothing and yields nothing;
+/// its output is inferred from its closure.
+enter_io_async_body :: (fn() -> usize)(
+  enter_suspendable_body(io_async_body_facts(), &t_unit(), &t_never(), &Option(TypeValue).None)
 );
-/// Stop recording the body entered at `depth` (a frame an error left above
-/// it is dropped with it) and keep its awaits for the call `expr_id`.
-await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
-  done := g_ag_frames.with_mut({ depth }(fs) => {
+/// The facts of the innermost suspendable body being evaluated, `.None`
+/// outside every one.
+innermost_suspendable_body_facts :: (fn() -> Option(SuspendableBodyFacts))(
+  g_suspendable_bodies.with(bs => if(bs.is_empty(), Option(SuspendableBodyFacts).None, Option(SuspendableBodyFacts).Some(bs(bs.len() - usize(1)).facts)))
+);
+/// Leave the body entered at `depth` (an entry an error left above it is
+/// dropped with it) and keep its awaits for the call `expr_id`.
+leave_suspendable_body :: (fn(depth : usize, expr_id : usize) -> unit)({
+  done := g_suspendable_bodies.with_mut({ depth }(bs) => {
     out := ArrayList(AwaitGraphSite).new();
-    if(depth < fs.len(), {
-      out = fs(depth).clone();
-      fs.truncate(depth);
+    if(depth < bs.len(), {
+      out = bs(depth).awaits.clone();
+      bs.truncate(depth);
     });
     out
   });
@@ -866,12 +905,10 @@ await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &St
   if(!scoped && debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
     g_ag_awaits.with_mut({ entry }(xs) => xs.push(entry));
   });
-  g_ag_frames.with_mut({ frame_entry }(fs) => match(
-    fs.pop(),
-    .Some(top) => {
-      top.push(frame_entry);
-      fs.push(top);
-    },
+  // The point belongs to the innermost suspendable body.
+  g_suspendable_bodies.with_mut({ frame_entry }(bs) => match(
+    bs.last_mut(),
+    .Some(top) => top.awaits.push(frame_entry),
     .None => ()
   ));
 });
@@ -1480,8 +1517,12 @@ export(
   // The await graph (AFA-1)
   AwaitGraphSite,
   AwaitGraphNode,
-  await_graph_enter_async,
-  await_graph_leave_async,
+  // The checker's stack of suspendable bodies (ASYNC_GENERATORS §5, K8)
+  SuspendableBody,
+  enter_suspendable_body,
+  enter_io_async_body,
+  leave_suspendable_body,
+  innermost_suspendable_body_facts,
   await_graph_note_await,
   await_graph_note_instance,
   await_graph_note_function,

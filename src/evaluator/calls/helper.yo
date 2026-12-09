@@ -139,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type_for_codegen_param,
   is_escapable_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_box_future_new_call, await_graph_enter_async, await_graph_leave_async, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -9145,7 +9145,7 @@ try_to_call_function_with_arguments :: (
       if(is_io_async_call(expr), {
         ctx.is_inside_io_async_call = true;
         note_io_async_body_site(expr);
-        h_ag_depth = .Some(await_graph_enter_async());
+        h_ag_depth = .Some(enter_io_async_body());
       });
       // io-builtin args (io.await/io.state/io.spawn/JoinHandle.await) must be
       // evaluated WITHOUT an expected type so the future arg keeps its natural
@@ -9649,7 +9649,7 @@ try_to_call_function_with_arguments :: (
       require_no_inout_write_through_borrow(&mut d3_pending, &pl.*.items, &pref.*.items, &adjusted_args, is_pointer_type(&ret_b), &caller_env_m, ctx);
       // Restore the io.async arg-eval context flag (set before Step 7).
       ctx.is_inside_io_async_call = h_prev_io_async_ctx;
-      match(h_ag_depth, .Some(d) => await_graph_leave_async(d, ast_expr_id(expr)), .None => ());
+      match(h_ag_depth, .Some(d) => leave_suspendable_body(d, ast_expr_id(expr)), .None => ());
       // ----------------------------------------------------------------
       // Step 8: Extract resolved generic values from callee_env.
       // ----------------------------------------------------------------
