@@ -92,7 +92,7 @@ It answers Q1's reason for a list ("the list is where a reader looks"): the stat
 3. `docs/en-US/ERROR_HANDLING.md` and `docs/zh-CN/ERROR_HANDLING.md`: a section "One error enum over several": the wrapper variants, the one-statement impl, a `match` that handles one member and passes the rest on, and the flattening line of FX1 §1.1, `try(try(io.await(timeout(f, d, io))))`. Examples use written `Display` impls, so they are valid before and after RM-3.
 4. `pack/context.md`: one line with the statement above.
 5. Tests: `tests/try.test.yo` gains a two-source enum written as one `impl`; the E0935 cli-case golden is re-recorded after reading its diff; `scripts/check-embedded-yo.sh`.
-6. The open S2 the lane filed (`issues/2026-12-09-an-enum-with-two-from-impls-rejects-e-from-as-an-unknown-variant.md`) is fixed in this lane, as its own PR: the docs now teach exactly the shape that trips it (`AppError.from(e)` on a two-`From` enum).
+6. The open S2 the lane filed (`issues/fixed/2026-12-09-an-enum-with-two-from-impls-rejects-e-from-as-an-unknown-variant.md`) is fixed in this lane, as its own PR: the docs now teach exactly the shape that trips it (`AppError.from(e)` on a two-`From` enum).
 7. Plan edits (§7).
 
 Tier 1 for FX1-a: `yo build --std-path ./std`, both checks, `tests/try.test.yo`, the internal tests that name `_require_from` or E0935, `scripts/cli-diff-test.sh`, fmt, `scripts/check-issue-refs.sh`.

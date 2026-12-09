@@ -102,7 +102,7 @@ Also edited: the header (one "Amended" paragraph); §2.1 (two rows D13 adds to t
 | --- | --- | --- |
 | `yo verify --verify-mode`, `VerifyConfig.mode` | Picks the mode of a file with no pragma; today's default is the strict one | Defaults change in SF. Delete at S6a (60%) |
 | `yo check --test-bodies` | Off by default: errors in a test body are swallowed, because the trial has false positives | Same argument, not ruled here. Fix the trial, then make it the only behaviour |
-| `--require-solver`, `YO_REQUIRE_SOLVER=1` | Without it a missing solver is one line and exit 0 | Same argument, about the machine and not the source. It belongs to RV-6 (`issues/2026-12-09-yo-verify-exits-0-when-it-proved-nothing.md`) |
+| `--require-solver`, `YO_REQUIRE_SOLVER=1` | Without it a missing solver is one line and exit 0 | Same argument, about the machine and not the source. It belongs to RV-6 (`issues/fixed/2026-12-09-yo-verify-exits-0-when-it-proved-nothing.md`) |
 | `--locked`, `--frozen` | Fail when the lock file would change | Listed only. The lock file is the requirement, and the flag says who may rewrite it |
 | `compile --no-verify`, `YO_TEST_LEAK_VERDICT=0` | Weaken a default | Not the same kind. The default is the strict side |
 
