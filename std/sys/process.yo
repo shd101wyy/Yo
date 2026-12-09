@@ -51,9 +51,9 @@ spawn :: (
     stdout_fd : i32,
     stderr_fd : i32,
     io : Io
-  ) -> IoFuture
+  ) -> Impl(Future(i32))
 )(
-  io.vtable.*.spawn_cwd(io.ctx, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, .None)
+  io.async({ file, argv, envp, stdin_fd, stdout_fd, stderr_fd, io }(e : Io) => e.await(io.vtable.*.spawn_cwd(io.ctx, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, .None)))
 );
 /// `spawn` plus a working directory for the child (`.None` inherits the
 /// parent's) — what backs `Command.current_dir`.
@@ -74,9 +74,9 @@ spawn_cwd :: (
     stderr_fd : i32,
     cwd : ?*u8,
     io : Io
-  ) -> IoFuture
+  ) -> Impl(Future(i32))
 )(
-  io.vtable.*.spawn_cwd(io.ctx, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd)
+  io.async({ file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd, io }(e : Io) => e.await(io.vtable.*.spawn_cwd(io.ctx, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd)))
 );
 /// Wait for a child to change state — `waitpid(2)`. Resolves to the RAW
 /// ENCODED status, which is not an exit code: decode it with `exit_status`
@@ -90,8 +90,8 @@ spawn_cwd :: (
 /// indistinguishable from the return value alone. The Windows implementation
 /// treats ANY non-zero `options` as "do not block" rather than testing the
 /// `WNOHANG` bit.
-waitpid :: (fn(pid : i32, options : i32, io : Io) -> IoFuture)(
-  io.vtable.*.waitpid(io.ctx, pid, options)
+waitpid :: (fn(pid : i32, options : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ pid, options, io }(e : Io) => e.await(io.vtable.*.waitpid(io.ctx, pid, options)))
 );
 /// Send `signum` to `pid` — the same `kill(2)` wrapper `std/sys/signal`
 /// exports, re-exported here because process control and signalling are one

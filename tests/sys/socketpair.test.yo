@@ -10,7 +10,7 @@ pipe_io :: import("std/sys/pipe");
 { AF_UNIX, SOCK_DGRAM, SOCK_STREAM } :: import("std/sys/socket");
 fcntl :: import("std/sys/fcntl");
 { O_NONBLOCK } :: import("std/sys/constants");
-{ write } :: import("std/libc/unistd");
+{ read, write } :: import("std/libc/unistd");
 { env } :: import("std/env");
 { platform, Platform } :: import("std/process");
 { select, timeout } :: import("std/async");
@@ -523,6 +523,53 @@ test("an aborted task's pending named recv does not write into its released fram
   if(platform == Platform.Linux, {
     env.set_var("YO_IO_BACKEND", "epoll");
     _aborted_named_recv_does_not_write_into_the_released_frame(io);
+  });
+});
+// The finish and scope-end path of the same issue (VERDICTS-83 probe `p7`):
+// a task names a recv into its own frame, never awaits it, and finishes.
+// Before std/sys's operations were cold the recv was submitted when it was
+// made and kept running after the task's block was released, so the peer's
+// bytes went into freed memory (an ASan heap-use-after-free on epoll, the
+// kernel's own write on io_uring) and never reached the reader. A cold
+// operation runs only when awaited: the bytes stay in the socket
+// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8,
+// issues/fixed/2026-11-25-a-pending-io-future-dropped-with-its-task-keeps-writing-into-the-released-buffer.md).
+_name_a_recv_and_finish :: (fn(fd : i32, io : Io) -> unit)({
+  fut := io.async((e : Io) => {
+    mut(b_uninit) := MaybeUninit(Array(u8, usize(64))).new();
+    b := (*u8)(b_uninit.as_ptr());
+    _r := tcp.recv(fd, b, usize(64), i32(0), e);
+    e.await(yield_now(e));
+    i32(1)
+  });
+  assert(io.await(fut) == i32(1), "the task finished");
+});
+_unawaited_named_recv_does_not_run :: (fn(io : Io) -> unit)({
+  mut(sv_uninit) := MaybeUninit(Array(i32, usize(2))).new();
+  sv := (*i32)(sv_uninit.as_ptr());
+  assert(socketpair_io.socketpair(AF_UNIX, SOCK_STREAM, i32(0), sv) == i32(0), "socketpair");
+  fd0 := sv.*;
+  fd1 := (sv.add(usize(1))).*;
+  assert(fcntl.setfl(fd0, fcntl.getfl(fd0) | O_NONBLOCK) == i32(0), "nonblocking");
+  _name_a_recv_and_finish(fd0, io);
+  assert(io.await(tcp.send(fd1, (*u8)("XXXXXXXX"), usize(8), i32(0), io)) == i32(8), "send");
+  io.await(yield_now(io));
+  io.await(yield_now(io));
+  mut(got_uninit) := MaybeUninit(Array(u8, usize(64))).new();
+  n := i64(unsafe(read(int(fd0), (*void)(got_uninit.as_ptr()), usize(64))));
+  assert(n == i64(8), `the unawaited recv never ran: the bytes are still in the socket (read ${n})`);
+  io.await(tcp.close(fd0, io));
+  io.await(tcp.close(fd1, io));
+});
+test("a task that ends with a named recv it never awaited leaves the bytes in the socket", {
+  if(platform != Platform.Windows, {
+    _unawaited_named_recv_does_not_run(io);
+  });
+});
+test("a task that ends with a named recv it never awaited leaves the bytes in the socket (epoll fallback)", {
+  if(platform == Platform.Linux, {
+    env.set_var("YO_IO_BACKEND", "epoll");
+    _unawaited_named_recv_does_not_run(io);
   });
 });
 // Safe code, no `abort` call: `select(timeout(read_line), ready)`. `ready`
