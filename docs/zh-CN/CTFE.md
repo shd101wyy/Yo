@@ -321,23 +321,6 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-## 元编程
-
-`quote` 类似于 Lisp 中的 `quasiquote`。
-`unquote` 只能在 `quote` 中使用。
-`unquote_splicing` 只能在 `quote` 中使用，用于将值展开到 AST 中。
-
-```yo
-x :: quote(2); // comptime(x) : Expr
-list :: quote((1, unquote(x), 3)); // 元组 (1, 2, 3)
-list2 :: quote((1, x, 3)); // 元组 (1, x, 3)
-quote((0, unquote_splicing(list.get_args()), 4)); // 元组 (0, 1, 2, 3, 4)
-```
-
-- `quote(...)` : 引用一个表达式
-- `unquote(...)` : 在引用的表达式中取消引用
-- `gensym(...)` : 生成唯一符号
-
 ## 编译时求值
 
 Yo 拥有强大的编译时求值能力。你可以在编译时执行计算、类型操作和代码生成。

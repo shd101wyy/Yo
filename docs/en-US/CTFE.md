@@ -338,23 +338,6 @@ main :: (fn() -> unit)({});
 export(main);
 ```
 
-## Meta-programming
-
-`quote` is similar to the `quasiquote` in Lisp.  
-`unquote` can only be used in `quote`.  
-`unquote_splicing` can only be used in `quote` to splice the values into the AST.
-
-```yo
-x :: quote(2); // comptime(x) : Expr
-list :: quote((1, unquote(x), 3)); // tuple (1, 2, 3)
-list2 :: quote((1, x, 3)); // tuple (1, x, 3)
-quote((0, unquote_splicing(list.get_args()), 4)); // tuple (0, 1, 2, 3, 4)
-```
-
-- `quote(...)` : Quote an expression
-- `unquote(...)` : Unquote within a quoted expression
-- `gensym(...)` : Generate unique symbol
-
 ## Compile-Time Evaluation
 
 Yo has powerful compile-time evaluation capabilities. You can perform computations, type manipulations, and code generation at compile time.

@@ -1,6 +1,6 @@
 # 类型反射（Type Reflection）
 
-Yo 通过 `TypeInfo` 枚举和 `Type.get_info()` 提供编译时类型反射。与简单的类型标签系统不同，`TypeInfo` 携带丰富的结构元数据——结构体字段、枚举变体、函数参数等——在编译时实现强大的元编程。
+Yo 通过 `TypeInfo` 枚举和 `Type.get_info()` 提供编译时类型反射。与简单的类型标签系统不同，`TypeInfo` 携带丰富的结构元数据——结构体字段、枚举变体、函数参数等——让编译期代码能根据类型的结构计算出值和类型。
 
 ## 基本用法
 
@@ -73,8 +73,7 @@ TypeInfo :: enum(
   ComptimeFloat,
   ComptimeStr,
   ComptimeList(element : Type),
-  // === 元编程（无字段）===
-  Expr,
+  // === 类型应用（无字段）===
   TypeApplication,
   // === 引用 ===
   // `&T`（`mutable = false`）或 `&mut T`，带其来源（`Origin` 类型的值）：
@@ -111,7 +110,7 @@ info.is_primitive()  // 所有原始变体
 info.is_integer()    // Usize, Isize, U8..I64, Char, Short..ULongLong
 info.is_float()      // F32, F64, LongDouble
 info.is_numeric()    // is_integer() || is_float()
-info.is_comptime()   // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList, Expr
+info.is_comptime()   // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList
 ```
 
 ## 提取复合数据
@@ -252,7 +251,6 @@ ParamInfo :: struct(
   name : comptime_str,
   param_type : Type,
   is_comptime : bool,
-  is_quote : bool,
   is_variadic : bool
 );
 ```
@@ -334,25 +332,6 @@ comptime_assert(describe(i32) == "32-bit signed integer", "i32 description");
 comptime_assert(describe(Point) == "struct type", "Point description");
 ```
 
-## 与 derive_rule 配合使用
-
-`TypeInfo` 专为 `derive_rule` 设计，实现强大的编译时代码生成：
-
-```yo
-// 在 derive 规则中使用 TypeInfo 检查类型种类（派生规则是返回
-// comptime(Expr) 的普通 comptime 函数 —— 不是宏）
-derive_rule(
-  MyTrait,
-  (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-    info :: Type.get_info(T);
-    comptime_assert(info.is_struct(), "MyTrait can only be derived for structs");
-    // ... 使用 info 生成 impl 的 Expr，然后 ctx.make_impl(...)
-  })
-);
-```
-
-完整的 derive 系统文档，请参阅 [DERIVE_TRAITS.md](./DERIVE_TRAITS.md)。
-
 ## Type 方法
 
 `Type` 类型提供用于编译时类型分析的静态方法：
@@ -363,8 +342,6 @@ derive_rule(
 | `Type.get_struct_fields(T)`       | 返回结构体 `T` 的 `ComptimeList(TypeFieldInfo)` |
 | `Type.get_enum_variants(T)`       | 返回枚举 `T` 的 `ComptimeList(VariantInfo)`     |
 | `Type.to_comptime_string(T)`      | 返回类型名作为 `comptime_str`                |
-| `Type.join_fields(T, mapper, op)` | 映射结构体字段为 `Expr` 并用二元运算符组合      |
-| `Type.map_variants(T, mapper)`    | 映射枚举变体为 `ComptimeList(Expr)`             |
 | `Type.eq(A, B)`                   | 精确类型相等（名义类型——需要相同的定义）        |
 | `Type.neq(A, B)`                  | 类型不等（`Type.eq` 的取反）                    |
 | `Type.is_compatible_with(A, B)`   | 宽松类型兼容性（允许隐式转换）                  |
@@ -402,38 +379,3 @@ comptime_assert(Type.neq(struct(x : i32), A), "an anonymous record is not A");
 comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into A");
 ```
 
-### Type.join_fields
-
-将结构体的每个字段映射为 `Expr`，并用二元运算符组合：
-
-```yo
-// 示例：为所有字段生成相等检查
-eq_body :: Type.join_fields(
-  Point,
-  (fn(comptime(field) : FieldInfo) -> comptime(Expr))(
-    quote(self.(unquote(field.name.to_expr())).eq(other.(unquote(field.name.to_expr()))))
-  ),
-  quote(&&)
-);
-```
-
-### Type.map_variants
-
-将枚举的每个变体映射为 `Expr`，返回 `ComptimeList(Expr)`：
-
-```yo
-branches :: Type.map_variants(
-  Color,
-  (fn(comptime(variant) : VariantInfo) -> comptime(Expr))(
-    quote(.(unquote(variant.name.to_expr())) => true)
-  )
-);
-```
-
-## FieldInfo 方法
-
-| 方法                   | 描述                                              |
-| ---------------------- | ------------------------------------------------- |
-| `field.name`           | 字段名，类型为 `comptime_str`                  |
-| `field.field_type`     | 字段类型，类型为 `Type`                           |
-| `field.name.to_expr()` | 将字段名转换为 `Expr`（通过 `FieldInfo.to_expr`） |

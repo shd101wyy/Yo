@@ -738,7 +738,8 @@ assert(b.*.norm1() == 9);
   Point :: struct(x : i32, y : i32);
   impl(Point, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write(&`(${self.x}, ${self.y})`))));
   MathError :: enum(DivisionByZero);
-  derive(MathError, Error(.DivisionByZero => `Division by zero`), Clone);
+  impl(MathError, Display(fmt : ((self, f) -> f.write(&`Division by zero`))), Error());
+  derive(MathError, Clone);
   main :: (fn() -> unit)({
     p := Rc.new(Point(x : 3, y : 4));
     println(`p = ${p}`); // p = (3, 4)：Rc 以它的载荷渲染

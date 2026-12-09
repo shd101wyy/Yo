@@ -2,7 +2,7 @@
 
 `derive` 是一个编译期内建函数，可以自动为结构体和枚举类型生成特征实现。它的功能类似于 Rust 的 `#[derive(...)]` 属性，但使用函数调用语法。
 
-`derive` 自己生成七个特征的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（`std/prelude`）以及 `Debug`（`std/fmt`）。这个列表是封闭的；其他任何特征请手写 `impl`。`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）目前仍由 `std` 通过 `derive_rule` 注册的规则派生（见下文），在之后的版本中会改为手写的实现。
+`derive` 自己生成七个特征的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（`std/prelude`）以及 `Debug`（`std/fmt`）。这个列表是封闭的：其他任何特征都请手写 `impl`（[见下文](#需要手写-impl-的特征)），`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）也不例外。
 
 `derive` 按参数所指的是哪个特征来识别它，而不是按拼写：`MyClone :: Clone; derive(P, MyClone);` 派生的就是 `Clone`；而你自己的、恰好也叫 `Debug` 的特征不是 std 的 `Debug`（`derive` 会拒绝它，并提示手写 `impl`）。
 
@@ -114,38 +114,7 @@ p := Point(i32(1), i32(2));
 // p.debug_string() 返回 "Point(1, 2)"
 ```
 
-`Display` 没有派生规则：结构化渲染**不是**面向用户的消息，错误类型会打印出 `JsonError.UnexpectedEnd`，而它想要的是 `unexpected end of input`。需要结构时用 `Debug`，需要文字消息时用下面的 `Error` 或手写 `Display`。
-
-### Error
-
-从每个变体一条消息，同时生成 `Display` **和** `Error`——相当于 `thiserror` 的 `#[error("…")]`，只是用 Yo 已有的语法写。**仅支持枚举**：结构体错误只有一条消息，直接手写那个 `Display` impl 即可。
-
-```yo
-JsonError :: enum(
-  UnexpectedChar(ch : u8, pos : usize),
-  UnexpectedEnd,
-  Other(msg : String)
-);
-derive(
-  JsonError,
-  Error(
-    .UnexpectedChar => `unexpected character at position ${pos}`,
-    .UnexpectedEnd => `unexpected end of input`,
-    .Other => `JSON error: ${msg}`
-  )
-);
-```
-
-消息就是**普通的 Yo 代码**，会被拼接进绑定负载的那条 match 分支，因此 `${pos}` 是该变体自己的字段，而不是位置参数 `{0}`。字段名写错就是一个普通的「变量未找到」错误。
-
-两点需要知道：
-
-- **消息必须按声明顺序排列**，并且每条都会与它落在的变体逐一核对——因此新增、删除、重命名或重排变体都是编译错误，不会静默地把消息串位。
-- 它同时生成两个特征，是因为 `Error` 要求 `Self <: Display`。因此一次 `derive` 就相当于「一个 `Display` impl 加一行单独的 `impl(T, Error());`」。
-
-### ToJson / FromJson
-
-由 `std/encoding/json` 注册。`derive(T, ToJson)` 依据类型的字段生成 `JsonValue` 编码器，`derive(T, FromJson)` 生成解码器。字段名与 `Option` 的约定见 `docs/zh-CN/JSON.md`。
+`Display` 不能派生：结构化渲染**不是**面向用户的消息，错误类型会打印出 `JsonError.UnexpectedEnd`，而它想要的是 `unexpected end of input`。需要结构时用 `Debug`，需要文字消息时手写 `Display`（[见下文](#error)）。
 
 ## 多个特征
 
@@ -216,130 +185,83 @@ export(main);
 
 在这种形态上同样可以派生 `Clone`：`derive(Node, Clone)` 让克隆得到自己的 `children` 列表，而直接复制一个 `Node` 则通过句柄共享这个列表。
 
-## `derive_rule` — 用户注册的派生规则
+## 需要手写 `impl` 的特征
 
-`derive_rule` 允许特征作者注册其特征的派生方式。注册后，`derive(Type, MyTrait(Type))` 就像标准特征一样工作。
+对七个之外的任何特征使用 `derive` 都是错误 E0635，错误信息会提示手写 `impl`。`impl` 写在类型旁边，它的函数体就是运行的代码。
 
-### 定义派生规则
+### Error
 
-派生规则是一个编译期函数，签名为：
-
-```yo
-fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr)
-```
-
-- `T` — 正在派生的目标类型
-- `ctx` — `DeriveContext` 结构体，包含 `target`（Expr）、`forall_params`、`where_clause`
-- `trait_params` — 特征构造函数参数的 Expr 列表
-
-函数返回一个 `Expr`（通过 `quote` 或 `.to_expr()`），表示要生成的 `impl` 代码块。
-
-### 示例：结构体相等性
+错误枚举手写它的 `Display` impl（每个变体一条消息）以及 `Error()`（`Error` 要求 `Self <: Display`）。
 
 ```yo
-// 定义自定义相等特征
-MyEq :: (fn(comptime(Rhs) : Type) -> comptime(Trait))(
-  trait(
-    my_eq : (fn(self : Self, other : Rhs) -> bool)
-  )
-);
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
 
-// 提供基础实现
-impl(i32, MyEq(i32)(my_eq : ((self, other) -> (self == other))));
-impl(bool, MyEq(bool)(my_eq : ((self, other) -> (self == other))));
-
-// 注册 MyEq 的派生规则
-my_derive_eq :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-  info :: Type.get_info(T);
-  eq_body :: cond(
-    info.is_struct() => cond(
-      (Type.get_struct_fields(T).len() == usize(0)) => quote(true),
-      true => Type.join_fields(
-        T,
-        (fn(comptime(field) : FieldInfo) -> comptime(Expr))(
-          quote(self.(unquote(field.name.to_expr())).my_eq(other.(unquote(field.name.to_expr()))))
-        ),
-        quote(&&)
-      )
-    ),
-    true => quote(false)
-  );
-  ctx.make_impl(
-    quote(
-      MyEq(unquote_splicing(trait_params))(
-        my_eq : ((self, other) -> unquote(eq_body))
-      )
-    )
-  )
-});
-
-derive_rule(MyEq, my_derive_eq);
-
-// 现在 derive 可以用于任何结构体
-Point :: struct(x : i32, y : i32);
-derive(Point, MyEq(Point));
-// p1.my_eq(p2) 可以使用！
-```
-
-### DeriveContext
-
-`DeriveContext`（定义在 `std/prelude.yo` 中）提供：
-
-- `target : Expr` — 用于拼接的原始目标类型表达式
-- `forall_params : Option(Expr)` — 来自 derive 调用的可选 generic 子句
-- `where_clause : Option(Expr)` — 可选 where 子句
-- `make_impl(trait_body : Expr) -> Expr` — 构造完整的 `impl(...)` 表达式，自动包含 generic/where
-
-### 枚举的派生规则
-
-对于无字段枚举，使用 `Type.map_variants` 生成 match 分支：
-
-```yo
-info.is_enum() => {
-  match_branches :: Type.map_variants(
-    T,
-    (fn(comptime(variant) : VariantInfo) -> comptime(Expr))(
-      quote(
-        .(unquote(variant.name.to_expr())) => match(
-          other,
-          .(unquote(variant.name.to_expr())) => true,
-          _ => false
+JsonError :: enum(UnexpectedChar(pos : usize), UnexpectedEnd, Other(msg : String));
+impl(
+  JsonError,
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .UnexpectedChar(pos) => `unexpected character at position ${pos}`,
+          .UnexpectedEnd => `unexpected end of input`,
+          .Other(msg) => `JSON error: ${msg}`
         )
       )
     )
-  );
-  quote(match(self, unquote_splicing(match_branches)))
-}
+  ),
+  Error()
+);
 ```
 
-### 泛型 derive 与 generic/where
+每个分支按位置绑定它的变体的负载，因此 `${pos}` 就是该变体自己的字段。`match` 让消息与枚举保持同步：新增一个变体会让 match 不再穷尽（E0607），给变体新增一个负载字段会让分支的模式形状不符（E0626）。
 
-派生规则支持使用 `generic` 和 `where` 的泛型类型：
+### ToJson / FromJson
+
+`std/encoding/json` 定义了这两个特征：`to_json` 构造一个 `JsonValue`，`from_json` 把它解码为 `Result(Self, JsonError)`。结构体逐个字段地手写它们，每个字段通过其类型自己的实现编码和解码：
 
 ```yo
-Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
-  struct(first : A, second : B)
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ ToJson, FromJson, JsonValue, JsonError, encode, decode } :: import("std/encoding/json");
+
+User :: struct(name : String, age : i32);
+impl(
+  User,
+  ToJson(
+    to_json : (
+      self -> {
+        mut(obj) := JsonValue.object();
+        obj.insert(String.from("name"), self.name.to_json());
+        obj.insert(String.from("age"), self.age.to_json());
+        obj
+      }
+    )
+  ),
+  FromJson(
+    from_json : (
+      v -> {
+        name := match(v.get("name"), .Some(j) => try(String.from_json(&j)), .None => return(.Err(.Other(`missing field name`))));
+        age := match(v.get("age"), .Some(j) => try(i32.from_json(&j)), .None => return(.Err(.Other(`missing field age`))));
+        .Ok(User(name : name, age : age))
+      }
+    )
+  )
 );
 
-derive(generic(T1, T2), Pair(T1, T2), where(T1 <: MyEq(T1), T2 <: MyEq(T2)), MyEq(Pair(T1, T2)));
+main :: (fn() -> unit)({
+  s := encode(&User(name : String.from("Ada"), age : i32(36)));
+  println(&s); // {"name":"Ada","age":36}
+  match(decode(User, &s.as_str()), .Ok(u) => println(&u.name), .Err(e) => println(&e));
+});
+export(main);
 ```
 
-`DeriveContext.make_impl` 方法会自动在生成的 impl 中包含 generic/where 子句。
-
-### 查找顺序
-
-当调用 `derive(Type, Trait)` 时：
-
-1. **七个内建特征之一**，按 `Trait` 所指的特征识别：由编译器生成实现
-2. **已注册的派生规则**（通过 `derive_rule`），按特征的拼写名查找
-3. **错误** — 如果以上都不匹配
-
-### std 中的规则
-
-`Error` 由 `std/error.yo` 的规则派生，它是唯一一个一次调用生成两个特征体的规则（`Error` 要求 `Self <: Display`，所以它自己构造 `impl(T, Display(…), Error())` 表达式，而不走 `DeriveContext.make_impl`）。`ToJson` 和 `FromJson` 由 `std/encoding/json.yo` 的规则派生。这些规则用 `comptime_str` 和 `.to_expr()` 以字符串构造实现。
-
-`std` 仍然保留七个内建特征的规则（`std/prelude.yo`、`std/fmt/display.yo`），因为构建编译器所用的上一个版本要通过它们派生。除非设置 `YO_DERIVE_RULES=1`（用于对比两者），编译器会忽略它们。当下一个版本不再需要它们时，它们会被删除。
+`encode` 和 `decode` 都经过这些实现，该类型的容器（`ArrayList(User)`、`Option(User)`）也一样。
 
 ## 类型反射
 
-派生规则可以使用 `Type.get_info(T)` 和 `__yo_type_*` 内建函数在编译期检查类型。完整文档请参阅 [TYPE_REFLECTION.md](./TYPE_REFLECTION.md)。
+编译期函数可以用 `Type.get_info(T)` 读取类型的字段和变体，根据类型的结构计算出一个值或一个类型：字段个数、布局检查、类型构造器。见 [TYPE_REFLECTION.md](./TYPE_REFLECTION.md)。
