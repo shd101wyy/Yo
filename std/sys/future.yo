@@ -1,10 +1,13 @@
 //! `IoFuture` and the executor operations of an `Io`.
 //!
-//! An `IoFuture` is what every `std/sys` operation hands back, and `io.await`
-//! turns it into an `i32`. Every operation takes the `Io` it runs on as its
-//! last argument and calls that `Io`'s table (`io.vtable.*.<op>(io.ctx, …)`,
-//! `IoVTable` in the prelude), so the `Io` a caller passes decides which
-//! event loop and reactor the operation goes to
+//! An `IoFuture` is what an `IoVTable` entry hands back: an operation that
+//! was submitted when the entry was called. Every `std/sys` operation is a
+//! cold future around one (`Impl(Future(i32))`): it calls the entry when it
+//! is awaited, and `io.await` turns it into an `i32`, so an operation that is
+//! made and never awaited is never submitted. Every operation takes the `Io`
+//! it runs on as its last argument and calls that `Io`'s table
+//! (`io.vtable.*.<op>(io.ctx, …)`, `IoVTable` in the prelude), so the `Io` a
+//! caller passes decides which event loop and reactor the operation goes to
 //! (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2). This module holds the
 //! executor's operations (`park`, `yield`) and `completed`; the file, socket,
 //! process, DNS, timer and watch operations live beside it in `std/sys`.
@@ -24,11 +27,12 @@
 //! typed `Result(i32, IoError)` channel at this boundary was considered and
 //! declined (`plans/archive/ASYNC_IO_API_AUDIT.md` Q2): `IoError.check` and
 //! `IoError.from_result` turn the answer into a value at the call site. The
-//! operations' own shape is not final either: the allocation-free async plan
+//! entries' own shape is not final either: the allocation-free async plan
 //! starts them in a slot the caller owns
-//! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8). An `IoFuture` is
-//! therefore awaited where it is made (`io.await(IO_file.read(…, io))`),
-//! never bound and awaited later.
+//! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8 for the executor's,
+//! AFA-9 for the backend's). `park` is the one operation still started where
+//! it is made, because a `Park` hands out wakers before its task waits; an
+//! `IoFuture` is awaited where it is made, never bound and awaited later.
 pragma(Pragma.AllowUnsafe);
 extern(
   "Yo",

@@ -92,10 +92,10 @@ tcp :: import("std/sys/tcp");
 timer :: import("std/sys/timer");
 ```
 
-**每个操作都接收 `Io`。** 返回 `IoFuture` 的函数（`openat`、`read`、`accept`、
-`sleep` 等）把它运行所在的 `Io` 作为最后一个参数，并调用该 `Io` 的表
-（`io.vtable.*.read(io.ctx, …)`，即 prelude 的 `IoVTable`）。`events.yo` 中的监视注册
-（`poll_*`、`fs_event_*`）也接收它。在创建操作的地方就 await 它：
+**每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把它运行所在的
+`Io` 作为最后一个参数，并调用该 `Io` 的表（`io.vtable.*.read(io.ctx, …)`，即 prelude 的
+`IoVTable`）。`events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收它。操作是冷 future
+（`Impl(Future(i32))`）：在被 await 时才提交，创建后从未 await 的操作什么也不做。在创建操作的地方就 await 它：
 
 ```yo
 pragma(Pragma.AllowUnsafe);
@@ -356,8 +356,8 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 
 ### 状态机集成
 
-任务内的 `io.await(file.read(fd, buf, n, offset, io))` 调用该 `Io` 的 `read`
-条目；对原生 `Io` 而言，它把操作提交给本线程的后端并返回其 `IoFuture`
+任务内的 `io.await(file.read(fd, buf, n, offset, io))` 启动这个冷 future，由它调用该
+`Io` 的 `read` 条目；对原生 `Io` 而言，该条目把操作提交给本线程的后端并返回其 `IoFuture`
 （`__yo_io_future_t`，布局与状态机相同：future 前缀加 `result`）。随后 await 读取
 future 的 `state`：已经完成的操作（`-1`，macOS 和 Windows 上普通文件的常见情况）
 内联继续；否则任务把自己登记为该 future 的续体并返回事件循环，由后端的完成事件唤醒它。
