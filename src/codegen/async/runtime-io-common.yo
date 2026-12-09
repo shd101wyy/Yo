@@ -612,28 +612,28 @@ generate_async_runtime_io_common :: (
 // io_uring punted to an io-wq worker per tick
 // (issues/fixed/io-uring-sleep-punts-every-tick-to-a-worker-thread.md).
 // Completes with 8, the timer contract. The future owns no resource.
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`,
+// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8) starts the sleep in the
+// caller's operation; the cell shape (\`sleep(ctx, ms) -> IoFuture\`) in a
+// cell of its own.
+static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
-  
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->state, 0);
-  future->result = 0;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
+  __yo_io_op_init(future);
+
   if (__yo_backend == __YO_BACKEND_DEGRADED) {
     future->result = -__yo_backend_errno;
     atomic_store(&future->state, -1);
-    return future;
+    return;
   }
 
   __yo_timer_arm(future, milliseconds);
-  
+
   ASYNC_DEBUG("[TIMER] Started async sleep: %llu ms (pending=%zu)\\n",
               (unsigned long long)milliseconds, __yo_pending_io_count);
-  
+}
+static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_sleep_op(future, milliseconds);
   return future;
 }
 `
@@ -652,22 +652,20 @@ static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
 // an EVFILT_TIMER knote — one kevent() to add it and one more to EV_DELETE it
 // when a std/async timeout's deadline lost the race. Completes with 8, the
 // timer contract. The future owns no resource.
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`, AFA-8) and the cell
+// shape, as on Linux.
+static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->state, 0);
-  future->result = 0;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
+  __yo_io_op_init(future);
 
   __yo_timer_arm(future, milliseconds);
 
   ASYNC_DEBUG("[TIMER] Started async sleep: %llu ms (pending=%zu)\\n",
               (unsigned long long)milliseconds, __yo_pending_io_count);
-
+}
+static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_sleep_op(future, milliseconds);
   return future;
 }
 `
@@ -691,22 +689,20 @@ static void __yo_io_init(void);
 static void __yo_win_timer_add(__yo_io_future_t* future, uint64_t milliseconds);
 static bool __yo_win_timer_cancel(__yo_io_future_t* future);
 
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`, AFA-8) and the cell
+// shape.
+static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->state, 0);
-  future->result = 0;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
+  __yo_io_op_init(future);
 
   future->cancel_fn = __yo_win_timer_cancel;
   __yo_win_timer_add(future, milliseconds);
-  
+
   ASYNC_DEBUG("[TIMER] Started async sleep: %llu ms\\n", (unsigned long long)milliseconds);
-  
+}
+static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_sleep_op(future, milliseconds);
   return future;
 }
 `

@@ -15,6 +15,10 @@
 //!   spawn     `io.spawn` of a no-await task, then `join`
 //!   pingpong  two tasks and two capacity-1 channels: one round trip per
 //!             iteration (a send and a receive on each side)
+//!   yield     `yield_now`, per iteration: one executor operation (AFA-8)
+//!   mutex     two tasks taking one `Mutex` in turn, each holding it across a
+//!             `yield_now`, so every `lock` parks: one contended lock and one
+//!             yield per task per iteration (AFA-8)
 //!
 //! `BENCH_MODE` picks the mode (default `chain`); `BENCH_COUNT` the count
 //! (default 100000; 0 measures the fixed start-up and shut-down cost).
@@ -25,6 +29,8 @@ pragma(Pragma.AllowUnsafe);
 { select, timeout } :: import("std/async");
 { Channel } :: import("std/async/channel");
 { Duration } :: import("std/time/duration");
+{ Mutex } :: import("std/async/mutex");
+{ yield_now } :: import("std/async/waker");
 
 _env_count :: (fn(name : String, deflt : i32) -> i32)(
   match(
@@ -128,6 +134,37 @@ _run_pingpong :: (fn(count : i32, io : Io) -> i32)({
   acc
 });
 
+// ---------------------------------------------------------------------------
+// yield / mutex: the executor's own operations (AFA-8).
+// ---------------------------------------------------------------------------
+_run_yield :: (fn(count : i32, io : Io) -> i32)({
+  (mut(i) : i32) = i32(0);
+  while(i < count, i = (i + i32(1)), {
+    io.await(yield_now(io));
+  });
+  count
+});
+
+_run_mutex :: (fn(count : i32, io : Io) -> i32)({
+  m := Arc.new(Mutex(i32).new(i32(0)));
+  turn := (fn(m : Arc(Mutex(i32)), count : i32, io : Io) -> Impl(Future(unit)))(
+    io.async({ m, count }(io : Io) => {
+      (mut(i) : i32) = i32(0);
+      while(i < count, i = (i + i32(1)), {
+        io.await(m.*.lock(io));
+        io.await(yield_now(io));
+        m.*.unlock();
+      });
+      ()
+    })
+  );
+  ha := io.spawn(turn(Arc.clone(&m), count, io));
+  hb := io.spawn(turn(Arc.clone(&m), count, io));
+  _a := ha.await(io);
+  _b := hb.await(io);
+  count
+});
+
 main :: (fn(io : Io) -> unit)({
   mode := match(
     env.var("BENCH_MODE"),
@@ -140,6 +177,8 @@ main :: (fn(io : Io) -> unit)({
     (mode == `timeout`) => _run_timeout(count, io),
     (mode == `spawn`) => _run_spawn(count, io),
     (mode == `pingpong`) => _run_pingpong(count, io),
+    (mode == `yield`) => _run_yield(count, io),
+    (mode == `mutex`) => _run_mutex(count, io),
     true => _run_chain(count, io)
   );
   println(&acc);
