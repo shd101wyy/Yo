@@ -1,7 +1,7 @@
 # What Yo could take from Aeneas and Verus
 
 **Status: BACKLOG — research (Fable, 2026-12-09); nothing adopted until the maintainer decides each
-item.** Written at the maintainer's request of 2026-12-09: "Should we also audit what we can adopt
+item. The census spike (Q1) ran on 2026-12-10: its results and the order it fixes are in "Census spike results (2026-12-10)" after §9.** Written at the maintainer's request of 2026-12-09: "Should we also audit what we can adopt
 from Aeneas and Verus? I don't remember if we have ever done so." The answer to the second sentence
 is §1: neither tool had a catalogue, and four plans cite them in passing. This document is the
 catalogue. Every "Yo today" claim was checked on `origin/develop` `49773e099` by reading the cited
@@ -171,7 +171,7 @@ Three readings.
 - **The census names the first obstacle only.** Behind the parameter there is a body. P11 shows
   one case: a struct *construction* is reported as "call to an uncontracted, untyped callee", so
   part of the 212 functions in that class are the same missing struct sort. Nobody knows the
-  distribution of second obstacles; Q1 proposes to measure it.
+  distribution of second obstacles; Q1 measured it on 2026-12-10 ("Census spike results" after §9).
 
 ### 4.2 Twelve probes
 
@@ -654,6 +654,8 @@ Touches: TPD R3.
    and AV3 grow the context.
 ## 8. Order
 
+*Superseded by the order in "Census spike results (2026-12-10)" after §9, which the spike's measurements fix. This section is the order as planned before the spike.*
+
 Step 0 is the census spike (Q1): S, a measurement, and no tree change lands. Step 1 is AV1 with AV2
 and AV6's list element write (L together), sized by step 0. Step 2 is AV8 as a script and AV4 (S
 each; AV4 waits for a seed). Step 3 is AV3 (L), starting from the string model of v0.2.88. Step 4
@@ -686,6 +688,159 @@ subset error instead of a guess for anything the walk cannot model.
 6. **May Yo port lemma statements from `vstd`?** Verus is MIT-licensed. *Recommendation:* yes for
    T1's sequence and multiset lemmas: statements only, each proved by Yo's verifier and credited
    in the file header. vstd's default group answers "which lemmas are worth being ambient".
+
+## Census spike results (2026-12-10)
+
+Q1 was run: a measurement, and nothing landed. The tree was `origin/develop` `0fc20602d` (#2375),
+stage 1 built with seed `yo 0.2.85` and `--std-path ./std`, Z3 5.1.0, and
+`yo verify <dir> --std-path ./std --format json --jobs 4 --no-cache` over VERDICTS-104's 35 std
+targets (2,135 walked functions). The patch (about 230 diff lines, `vc.yo` only), the scripts and
+the raw JSON are in the scratch tree `~/Workspace/Yo-wt/v0273/research/` (`opaque-sorts-spike.md`,
+`opaque-sorts-spike.diff`, `opaque-spike/`). The repository has no `plans/research/` directory, so
+this section carries the write-up and the write-up is not copied in.
+
+### The three modes
+
+One knob, `YO_SPIKE_OPAQUE`:
+
+- **0, baseline.** Unchanged develop. It reproduces VERDICTS-104 exactly: 2,135 functions, 2,035
+  outside the subset, 1,578 "parameter outside", 163 + 212 callee, 5 refuted, 86 ok (81 vacuous).
+- **1, opaque sorts.** This is AV2 with no soundness boundary. `_type_sort` answers one
+  `declare-sort` per type for every non-unit type with no sort (structs, tuples, `String`, `str`,
+  floats, raw pointers, cells, `Io`, collections of non-scalars). Nothing else changes: a field
+  read, a construction or a method call on an opaque value meets whatever the walk does today.
+- **2, opaque sorts plus uninterpreted callees.** A call to an uncontracted callee, and an
+  "untyped" call (construction, `unsafe(...)`, a cast, `io.async`, a field read), becomes an
+  uninterpreted function of its walked arguments. Argument writes are ignored. This is roughly
+  AV2 plus AV1's accessors plus every callee specified by an opaque contract, and it is unsound
+  for raw pointers and cells by design. It is a bound on what specifying the callees could buy,
+  not a design.
+
+### Summary
+
+The first subset obstacle of each function, else its outcome:
+
+| Class | baseline | opaque sorts | + uninterpreted callees |
+| --- | ---: | ---: | ---: |
+| parameter type with no sort | 1,578 | 2 | 2 |
+| uncontracted callee (contract-free, not transparent) | 163 | 907 | (uninterpreted) |
+| untyped callee: extern, `unsafe`, `__yo_as`, `addr_of`, closure value | 89 | 387 | (uninterpreted) |
+| untyped callee: other (`io.async` 87, deref, `size_of`) | 2 | 184 | (uninterpreted) |
+| untyped callee: struct or tuple construction | 121 | 171 | (uninterpreted) |
+| untyped callee: field read `p.f` | not counted | 149 | (uninterpreted) |
+| field or method access (`io.ctx`, `T.m` static path, other fields) | 10 | 38 | 141 |
+| field or place write (`p.f = v`, `xs(i) = v`) | 2 | 37 | 86 |
+| loop with no leading `invariant` | 25 | 57 | 160 |
+| loop in the 3-argument `while(c, step, body)` form | in the rows above | in the rows above | 122 |
+| closure, `io.async` body or labeled argument | 26 | 37 | 195 |
+| module global or constant (`SIZE_MAX`, `_log_mutex`) | 8 | 9 | 85 |
+| operation over an opaque value (float, rune compare) | not counted | 18 | 43 |
+| enum construction with a payload | 11 | 19 | 39 |
+| `&mut` argument that is not a plain name (`&mut self._args`) | not counted | not counted | 15 |
+| other (struct pattern, cast, computed callee, mutated parameter) | not counted | 5 | 19 |
+| **outside the subset, total** | **2,035** | **2,020** | **907** |
+| ok-vacuous / ok (non-vacuous) | 81 / 5 | 96 / 5 | 1,146 / 40 |
+| refuted / infeasible / contradictory / assumed | 5 / 0 / 0 / 9 | 5 / 0 / 0 / 9 | 9 / 24 / 3 / 6 |
+
+### The second obstacle
+
+Of the 1,578 functions whose first obstacle was a parameter type, opaque sorts remove it for 1,576.
+Where they go next:
+
+| Next obstacle with opaque sorts (mode 1) | n | share | With uninterpreted callees (mode 2) |
+| --- | ---: | ---: | --- |
+| uncontracted callee | 744 | 47% | 394 walk complete, 333 meet a third obstacle, 17 infeasible or ok |
+| `unsafe`, extern, cast or `addr_of` call | 298 | 19% | 251 walk complete, only because the uninterpreted call hides raw code |
+| `io.async` and other untyped | 182 | 12% | 144 meet a third obstacle (closure bodies) |
+| struct operation: field read 149, construction 50, field write 35, field access 28, pattern 4 | 266 | 17% | 115 walk complete; the writes stay |
+| loop 32, float or rune operation 18, untyped 11, enum 8, other 5 | 74 | 5% | almost all stay |
+| walk complete already | 14 | 1% | not applicable |
+
+The 744 uncontracted callees, by method name (a lexical split): 330 are `String` or collection
+methods (`len` 93, `clone` 44, `new` 39, `as_str` 30, `as_bytes` 29, `to_owned` 17, `is_empty` 15 and
+others), 67 are atomic `load`s, and 348 are the module's own helpers and methods (`fmt`,
+`ticket_of`, `enter` and others). 555 of the 744 fail transparency with "recursive logic function
+without a resolvable body".
+
+### Opaque sorts alone change no verdict
+
+With mode 1 there are 0 new `ok` and 0 new refutations; 14 more functions are ok-vacuous. An
+opaque sort removes a subset error and proves nothing. Mode 2 gives 35 new non-vacuous `ok` and 4
+new refutations; every one of the 35 obligations is an arithmetic guard (44 divisor, 28 shift, 9
+index) over terms the function computes. No false proof was seen. The `ok-vacuous` count of 1,146
+in mode 2 overstates reach: 251 of them rest on an uninterpreted `unsafe` call.
+
+The 4 new refutations are std functions that can fail at run time with nothing in their contract
+that excludes the input. They are filed as
+`issues/2026-12-10-four-std-functions-fail-at-run-time-for-an-argument-their-contract-does-not-exclude.md`:
+`h1_hash` (`hash-map.yo:78`, `% capacity` with capacity 0), `JsonValue` `Index.index` and
+`IndexMut.index_mut` (`json.yo:480`, `:500`, `assert(idx < items.len())`), and `ThreadPool.new`
+(`thread.yo:245`, `assert(num_threads > 0)`). The other five refutations are the baseline's rotate
+helpers (`sha256.yo:96`, `sha512.yo:113`, `sha1.yo:30`, `md5.yo:163`, `hash.yo:65`,
+`shift-in-width`), unchanged. The shape that AV1 removes was seen once, in a probe: P11
+(`p := Point(x : a, y : b); p.x`) is refuted under uninterpreted callees because the construction
+and the accessor are unrelated symbols. No std function hit it first.
+
+### The soundness requirement AV2 inherits
+
+An opaque `&mut` parameter has no post-state. `old(self.len())` and `self.len()` are then the same
+term, so `ensures(self.len() == old(self.len()) + 1)` is unsatisfiable, and every caller's path
+after `kids.push(..)` on an `ArrayList(RegexNode)` is dead. The solver's own feasibility probes
+reported it: **24 `infeasible` and 3 `contradictory`** results (`std/regex/{unicode,node,parser}.yo`
+and `ArrayList.insert`, lines 572, 723, 761). A proof of a dead path is vacuous, and the probes were
+the only thing standing between the spike and vacuous proofs.
+
+**AV2 must give an opaque `&mut` parameter, and an argument that a callee writes through, a
+pre/post pair**: the rule lists already follow (`mutated_names`), generalized from lists to every
+opaque sort. Without it the probes are the only guard. Decision 46's exclusion list stays part of
+AV2 as the plan says: 298 of the 1,578 (19%) reach `unsafe`, `__yo_as` or `addr_of` next, and 67
+reach an atomic.
+
+### What it says about AV1, AV2 and AV3
+
+1. **AV2 is the gate, and alone it proves nothing.** It is small in code (one fallback in
+   `_type_sort`), and its work is the `&mut` pre/post pair above and decision 46's boundary.
+2. **The second obstacle is the callee, not the struct.** 744 (47%) stop at an uncontracted callee
+   and 266 (17%) at a struct operation. Q1's threshold for AV1 (fewer than a third of the 1,578
+   moving to `ok` or to a callee obstacle keeps strings first) is passed: 758 (48%) move to a
+   callee obstacle or a complete walk. But they move to callees, and 330 of those calls are
+   `String` or collection methods. AV1 does not unlock them; models for `String`, `str` and
+   `ArrayList(T)` with an opaque `T` do (L1, in AV3's declared-in-std form), together with D11a's
+   contracts on std's own helpers (348).
+3. **AV1 covers about 266 functions on the second obstacle, plus every field write.** Field reads
+   are the bulk (149), then constructions (50) and writes (35 now, 81 once callees are specified).
+   Reads alone do not need datatypes (an accessor symbol is enough to walk), but P11 shows that a
+   read of a constructed value does. Writes (`self._pos = ...`, 81) and `&mut self._args` places
+   (15) need AV1's update rule, and AV5 and AV6.
+4. **The third obstacle is loops and closures, not types.** With callees specified, 160 loops lack
+   a leading `invariant`, **122 use the 3-argument `while(c, step, body)` form the encoder rejects
+   as "while with unexpected arity"**, 141 are `io.async` or closure bodies, and 66 read `Io.ctx`
+   (Q2). The 3-argument `while` is a small encoder gap that no AV item names; it is filed as
+   `issues/2026-12-10-the-verifier-rejects-the-three-argument-while-as-unexpected-arity.md`
+   (`_while_term`, `src/verifier/vc.yo:4252`, accepts only two arguments).
+5. Floats and runes (43) and globals (85) are each under 5%.
+
+Confidence: 70% on "callees before structs". The method-name split is lexical, and mode 2's
+uninterpreted callees hide raw code.
+
+### The order (coordinator's decision, 2026-12-10)
+
+1. **AV2, with the `&mut` pre/post pair**, in the same release as the `String`, `str` and
+   `ArrayList(T)` verifier models (L1, in AV3's declared-in-std form). They go together because
+   AV2 exposes calls into strings and lists and the models are what makes the calls walkable; if
+   only one of them fits, it is the strings, because AV1's reads can be walked through accessor
+   symbols in the meantime and string calls cannot.
+2. **AV1 next.** About 266 functions on the second obstacle, mostly reads; writes after.
+3. **D11a contracts on std's own helpers** (348 functions) as the third lever. It is not an AV
+   item: it is the work D11a already requires, and the census says it is worth as much as AV1.
+4. **A new small item: the 3-argument `while(c, step, body)` form in the verifier encoder** (122
+   functions; the issue above). It is S in size, independent of AV1 to AV3, and can land at any
+   point.
+5. **AV3's general form** (a trait with an associated model type, for `HashMap` and the rest) at
+   v0.3.1 or later.
+
+This order replaces §8 where they differ: §8 put AV1 and AV2 together first and the string model
+at step 3.
 
 ## 10. Sources
 
@@ -725,6 +880,9 @@ nothing in them was built or run.
   "24 to 61" are read from "328" and "2461", consistent with the "3–61×" a search result reports
   for the abstract. Figures 7 to 9 were not read.
 - Creusot and Prusti: *(from memory)*, used only as the comparison in AV13.
+- The census spike (2026-12-10): `~/Workspace/Yo-wt/v0273/research/opaque-sorts-spike.md`, its patch
+  `opaque-sorts-spike.diff` and the raw data in `opaque-spike/` (`run.sh`, `census.py`,
+  `census-out.txt`, `mode{0,1,2}/`).
 - In-tree: the companions in the banner; `src/verifier/vc.yo` and `encode.yo`;
   `docs/en-US/FORMAL_VERIFICATION.md`; VERDICTS-104's census in
   `~/Workspace/Yo-wt/v0273/fable/v104-probes/`. This audit's census scripts and probes are in
