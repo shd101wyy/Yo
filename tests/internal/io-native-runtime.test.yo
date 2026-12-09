@@ -6,7 +6,9 @@
 //!    `now`) and `IoFuture.completed`'s future born completed;
 //! 2. the native table's operation map (`native_io_entry_c_name`): every
 //!    operation it names is defined by every backend, because the table
-//!    references each entry an `IoVTable` field names on every target.
+//!    references each entry an `IoVTable` field names on every target. That
+//!    holds for both shapes of `sleep`, `park` and `yield`: the cell entry and
+//!    the in-place one (AFA-8).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../src/emitter.yo");
@@ -97,13 +99,18 @@ test("map: every native label names an entry, an unknown label none", {
   (mut(i) : usize) = usize(0);
   while(i < labels.len(), {
     l := labels(i).clone();
-    assert(native_io_entry_c_name(&l).is_some(), `the native table offers ${l}`);
+    assert(native_io_entry_c_name(&l, false).is_some(), `the native table offers ${l}`);
     i = (i + usize(1));
   });
-  assert(native_io_entry_c_name(&String.from("no_such_op")).is_none(), "an unknown label");
-  assert(native_io_entry_c_name(&String.from("openat")) == Option(String).Some(String.from("__yo_async_openat_start")), "an operation keeps its _start entry");
-  assert(native_io_entry_c_name(&String.from("spawn_cwd")) == Option(String).Some(String.from("__yo_async_spawn_start_cwd")), "spawn_cwd");
-  assert(native_io_entry_c_name(&String.from("poll_start")) == Option(String).Some(String.from("__yo_poll_start")), "a watch registration");
+  assert(native_io_entry_c_name(&String.from("no_such_op"), false).is_none(), "an unknown label");
+  assert(native_io_entry_c_name(&String.from("openat"), false) == Option(String).Some(String.from("__yo_async_openat_start")), "an operation keeps its _start entry");
+  assert(native_io_entry_c_name(&String.from("spawn_cwd"), false) == Option(String).Some(String.from("__yo_async_spawn_start_cwd")), "spawn_cwd");
+  assert(native_io_entry_c_name(&String.from("poll_start"), false) == Option(String).Some(String.from("__yo_poll_start")), "a watch registration");
+  // The in-place shape (AFA-8): only the executor operations have one.
+  assert(native_io_entry_c_name(&String.from("sleep"), true) == Option(String).Some(String.from("__yo_async_sleep_op")), "sleep in place");
+  assert(native_io_entry_c_name(&String.from("park"), true) == Option(String).Some(String.from("__yo_async_park_op")), "park in place");
+  assert(native_io_entry_c_name(&String.from("yield"), true) == Option(String).Some(String.from("__yo_async_yield_op")), "yield in place");
+  assert(native_io_entry_c_name(&String.from("openat"), true).is_none(), "a backend operation has no in-place entry yet");
 });
 test("map: every backend defines every native entry", {
   core := emit_core();
@@ -121,8 +128,15 @@ test("map: every backend defines every native entry", {
     (mut(i) : usize) = usize(0);
     while(i < labels.len(), {
       l := labels(i).clone();
-      entry := match(native_io_entry_c_name(&l), .Some(e) => e, .None => String.new());
+      entry := match(native_io_entry_c_name(&l, false), .Some(e) => e, .None => String.new());
       assert(defines(&text, &entry) || defines(&core, &entry) || defines(&entries, &entry), `${b} defines ${entry} (IoVTable.${l})`);
+      match(
+        native_io_entry_c_name(&l, true),
+        .Some(op_entry) => {
+          assert(defines(&text, &op_entry) || defines(&core, &op_entry) || defines(&entries, &op_entry), `${b} defines ${op_entry} (IoVTable.${l} in place)`);
+        },
+        .None => ()
+      );
       i = (i + usize(1));
     });
     bi = (bi + usize(1));
