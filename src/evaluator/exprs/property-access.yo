@@ -1753,6 +1753,29 @@ Raw pointer operations may dereference invalid memory.`
               if(_try_resolve_associated_type(&type_val_inner, &variant_name_tv, expr, &property_expr, &env, ctx), {
                 return(.Ok(Rc.clone(expr.*)));
               });
+              // OVERLOAD DEFER, the enum twin of the struct arm's rule below:
+              // `_try_resolve_associated_type` declines a member the type
+              // carries several fn-typed overloads of (`E.from` over
+              // `From(N)` and `From(i32)`). Leave it unresolved so
+              // function.yo's dispatch picks the overload by argument type,
+              // instead of reading the name as a missing variant
+              // (issues/fixed/2026-12-09-an-enum-with-two-from-impls-rejects-e-from-as-an-unknown-variant.md).
+              en_entries := get_assoc_type_entries(&type_val_inner, variant_name_tv.clone());
+              (en_fn_overloads : usize) = usize(0);
+              (en_oi : usize) = usize(0);
+              while(en_oi < en_entries.len(), {
+                match(
+                  en_entries.get(en_oi).cloned(),
+                  .Some(en_om) => if(is_function_type(&en_om.ty), {
+                    en_fn_overloads = (en_fn_overloads + usize(1));
+                  }),
+                  .None => ()
+                );
+                en_oi = (en_oi + usize(1));
+              });
+              if(en_fn_overloads > usize(1), {
+                return(.Ok(Rc.clone(expr.*)));
+              });
               // Still unresolved — consult the GENERIC-impl registry before
               // erroring. `Option(i32).unwrap` comes from
               // `impl(generic(T : Type), Option(T), unwrap : …)`, which lives in
