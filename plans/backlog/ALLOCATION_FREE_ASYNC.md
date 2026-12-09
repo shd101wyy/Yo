@@ -41,7 +41,16 @@ the maintainer 2026-12-07). AFA-7 lands in v0.2.86, after E-5: every
 `io.async` instance starts in place whatever its row, a bundle row included,
 so the cell fallback, `YO_ASYNC_EMBED`, the erased-parameter lowering,
 `_future_field_upcast` and E0940 are gone, and a scoped child that starts its
-own instance is E0936 like a recursive await (§5, "AFA-7, measured").** The fact base is `origin/develop`
+own instance is E0936 like a recursive await (§5, "AFA-7, measured").
+AFA-8 is a Generation A/B/C triple. Generation A lands in v0.2.87: the
+compiler places an executor operation in a field of the frame that starts it
+(`__yo_io_op_new()` in an `io.async` body), the runtime carries the in-place
+`sleep`, `park`, `yield` and join wait on every backend beside the cell
+entries, and the native table fills either shape by the field's signature.
+Generation B (std on them: 0 cells per channel round trip, `Mutex.lock` and
+`yield`) is built and parked on `v0287/afa8-genb` for v0.2.88, once the seed
+carries A; Generation C deletes the cell entries in v0.2.89 (§5, "AFA-8,
+measured").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -382,7 +391,7 @@ Generation A/B/C triple over a file set that IO-1b keeps small.
    IO plan, said about these two entries). **`std/io/sim`'s operation
    decorators do not ship before AFA-8 decides the operation shape.**
 
-**The lingering rule (written into the IO plan's §3 when AFA-8 lands).** *An
+**The lingering rule (written into the IO plan's §3 by AFA-8 Generation A).** *An
 aborted task's block is released when its last in-flight operation retires.*
 Today an operation the backend refuses to cancel lives on as its own cell
 (`__yo_async_io_cancel`); in a frame, the block must linger instead. The
@@ -444,7 +453,7 @@ argument, `IoOp`) lands as a compiler builtin one release before std uses it.
 | **AFA-5** | v0.2.85 (AFA-5a, AFA-5b; E-6b lands above it) | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/` and `src/` hold no cycle to box, the tests' cycles are boxed, and `yo fix` writes the repair for E0936. The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo`. Codes, registry entries (both languages) and `yo explain` text for the AFA-4c ruling's D1, D3, D4 and D5, raised uncoded in AFA-4c/4d; the public spelling of `io.spawn_scoped` and `ScopedJoinHandle` in both doc languages and the pack (with AFA-6) | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
 | **AFA-6** | with AFA-5 | A, B | Compiler (A): `io.spawn_scoped` places the child's whole task block (header, result, root frame) in a field of the calling frame, one field per site. Rules 2–4 of the AFA-4c ruling make one live child per site structural. The field is not in the await slot's union, because the child runs while the parent awaits other futures. The block's last release hands its bytes back to the frame. An embedded child aborted with a resume still owed reads Aborting until that resume releases it. std (B): `select` and `timeout` on scoped children; `_Scoped` and the three `unsafe(io.spawn(...))` go; `std/http/client`'s deadline is a call to `timeout`; a completed child is joined without a wait. `both` is not a std function, so the combinators are `select` and `timeout` (decided 2026-12-06). Placement stays the call site's named argument (§2), which is the mechanism. Both parts landed in v0.2.85. Not in AFA-6: the prelude's `spawn` declaring `alloc`, step D-2 (v0.2.87) of the decided `issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md` | Restated at the start (2026-12-05): no cell of the combinator's own. The operand and deadline tasks, the join futures, the combinator's future and the `Rc` go. What remains are executor operations that AFA-8 makes in place: a join wait while an operand is still running, and `timeout`'s timer. Measured: 0 cells per `select` of two no-await operands; 2 per `timeout` (the timer and the aborted deadline's join wait). Instructions per iteration, before → after on the v0.2.85 integration base: `select` 1,545 → 910, `timeout` 3,440 → 1,871 |
 | **AFA-7** | v0.2.86, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (E-5 deleted `unwind`, so no body catches one; what is left of D5 is E0940, `io.spawn_scoped` in a body whose row is not `Io`) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED`, and the AFA-4c ruling's D5 (E0940: `io.spawn_scoped` in a body whose row is not `Io`) | `check ./src`; the same files |
-| **AFA-8** | after AFA-7 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0 |
+| **AFA-8** | A v0.2.87, B v0.2.88, C v0.2.89 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule. Compiler and runtime (A, v0.2.87): the frame's operation field and `__yo_io_op_place`, the in-place entries on every backend, the native fill by signature, the lingering rule in the IO plan's §3. std (B, v0.2.88, parked on `v0287/afa8-genb`): the table's `sleep`, `park` and `yield` take `op : *IoOp`; `park`, `yield`, `join_wait` and `sleep` start in place; `Park` holds a park token. C (v0.2.89): the cell entries go | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0. Measured with B's std on A's compiler: **0** (§5, "AFA-8, measured") |
 | **AFA-9** | gated on AFA-8's numbers | A, B, C | The ~90 backend entries on four backends, ordered against NO_LIBC P4 | Mallocs per std I/O call 1 → 0; `bench-vs-libuv.sh`; `LINUX_ASYNC_IO_PERFORMANCE.md` §4 |
 
 ### Benchmark table (filled in per stage)
@@ -462,7 +471,7 @@ column is the stage's acceptance number.
 | cells per cold await at a static site | 1 | 0 | AFA-3 |
 | cells per `select` / `timeout` | **7 per `select`** of two no-await operands: 1 `select` future, 2 operand tasks, 2 join futures, 2 join waits. **9 per `timeout`** of a no-await operand: 1 `timeout` future, 1 operand task, 1 deadline task, 2 join futures, its timer future, 2 join waits and the wait on both (an `Rc` besides, which is not a future cell). Counted by a `-D YO_ASYNC_STATS` build of `scripts/bench/async-chain.yo` run with `YO_ASYNC_STATS=1` (AFA-0): 3 state machines + 2 sync futures + 2 I/O-class cells per `select`; 4 + 1 + 4 per `timeout` | 0, restated by AFA-6: none of the combinator's own; the join waits and the timer are AFA-8's. AFA-6: **0 per `select`**, **2 per `timeout`** (its timer, the deadline's join wait) | AFA-6 |
 | an unboxed cycle of the await graph (`fib`, `ping`/`pong`) | kept its cell (AFA-3's fallback); printed under `YO_DEBUG_AWAIT_GRAPH=1` | rejected, E0936, with a `yo fix` repair that boxes the closing await | AFA-5 |
-| cells per executor operation (`yield`, `park`, `sleep`, join wait, channel ping-pong, `Mutex.lock`) | 1 | 0 | AFA-8 |
+| cells per executor operation (`yield`, `park`, `sleep`, join wait, channel ping-pong, `Mutex.lock`) | 1 | 0. AFA-8 (Generation B's std on Generation A's compiler): **0** per `yield`, per channel round trip (was 2), per `Mutex.lock` iteration (was 4) and per `timeout` (was 2) | AFA-8 |
 | mallocs per std I/O call | 1 | 0 | AFA-9 |
 | std I/O versus the raw operation (`std-vs-raw`) | 1.00–1.01 | no worse | every stage |
 
@@ -655,6 +664,23 @@ The bench's bodies all take `Io`, which AFA-3 already embedded, so its numbers d
 A recursion that the codegen's `_frame_reaches` used to catch is now caught at check time: E0936 rejects it. The await graph records an `io.spawn_scoped` as an edge, so a scoped child that starts itself is boxed (`io.spawn_scoped(BoxFuture.new(...))`), and E0940 is retired. It also follows a local bound from a call (`f := fib(n - i32(1), io); io.await(f)`), which used to pass `check` and fail in the C compiler (`issues/fixed/2026-12-08-a-recursive-await-through-a-local-passes-check-and-emits-c-that-does-not-compile.md`).
 
 The codegen keeps `_frame_reaches` and turns a hit into a `codegen_fatal`. One case stays open: a local bound to a call of a function whose body is still being evaluated has the erased C type (`issues/2026-12-08-a-local-bound-to-a-recursive-call-has-the-erased-c-type.md`, S2, open). It fails on v0.2.85 the same way.
+
+### AFA-8, measured
+
+AFA-8 was measured on 2026-12-09 (x86_64 WSL2, clang, `perf stat -e instructions:u`, `scripts/bench-async-chain.sh` at 100,000 iterations, which gains the modes `yield` and `mutex`). The base column is the stage 1 of develop `e76065f5b` with its std. Generation A is the stage 1 of `v0287/afa8` with its own std, whose table still has the cell shape. Generation B is the same compiler with the std of `v0287/afa8-genb`.
+
+| Mode | Instructions per iteration: base / A / B | I/O cells per iteration: base → B | Operations in place (B) |
+| --- | --- | --- | --- |
+| `yield` | 883 / 697 / **610** | 1 → **0** | 1 |
+| `pingpong` (a channel round trip) | 2,882 / 2,882 / 2,956 | 2 → **0** | 2 |
+| `mutex` (two tasks lock, yield, unlock) | 4,078 / 3,776 / **3,670** | 4 → **0** | 4 |
+| `timeout` | 1,820 / 1,823 / **1,686** | 2 → **0** | 2 (its timer, the deadline's join wait) |
+| `select` | 817 / 817 / 900 | 0 → 0 | 0 |
+| `chain`, `spawn` | 220, 198 unchanged | 0 → 0 | 0 |
+
+Generation A alone moves `yield` and `mutex` because the yield list is intrusive: a pending yield is linked through its own `backend_link` instead of a list node of its own. In Generation B an operation started in place costs about what the pooled cell did (a channel round trip is 2.6% dearer, a `yield` 13% cheaper than in A). `select` is 10% dearer although its path does not change: its step function is inlined differently by clang, and Generation B looks at it before it merges. `check ./src` costs 6,191,431,383,983 → 6,201,081,949,627 instructions (+0.16%) with Generation A, max RSS 2,631,108 → 2,613,824 KB. The ASan and LeakSanitizer builds of the seven modes are clean with both stds. The Generation A compiler builds the Generation B tree's stage 1, which is what the v0.2.88 seed must do.
+
+How the operation lives in the frame: an `io.async` body that starts an operation has one field for it, `__yo_op` (the extent and owner prefix of an allocator-placed cell, then the `__yo_io_future_t`). `__yo_io_op_place(slot, task)` writes the header with the tag bit and one reference, the awaiter's, and takes one reference to the task, which the operation's last release drops (`__yo_io_op_slot_free`). That is the lingering rule: an aborted task whose operation the backend still holds lingers until the operation retires. A frame's next operation reuses the field, so a field still referenced when it is placed again, or when the frame is released, is a panic. Outside an `io.async` body (a C-stack await of `main`) `__yo_io_op_new()` is a cell of its own. The park token is the park's state: a `Park` holds it, a `Waker` is a handle to it, and the operation waiting on it is linked to it, so a wake that comes before the wait is kept and an aborted wait unlinks. A join wait on one task is linked into the task's waiter list and unlinked when its joiner is aborted, except while the task is Aborting (-4): then the joiner lingers until the task has retired (VERDICTS-83 §3 part 4). A wait on several tasks stays a cell of its own (`__yo_join_wait_new`), because a run-time number of registrations cannot be unlinked from a frame.
 
 ## 6. Rejected
 
