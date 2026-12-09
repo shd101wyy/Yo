@@ -18,6 +18,13 @@ two tracks in parallel; see §3.1.
 default), and S6b then deletes the pragma with nothing to remove from user projects.
 See D1, D8 and the S1 row.
 
+**Amended 2026-12-09 (D11a, maintainer):** written specs are mandatory, for every
+function with a body. D11 (2026-12-08, "graded") is superseded one day after it was
+decided, because the project adopted [`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md)
+that day: no person reads a change, so no person decides case by case where a spec
+matters. The mechanics are [`VERDICTS-104`](../verdicts/VERDICTS-104.md); see D11a,
+§2.4, and the S2b, S6a, S6b and S6c rows of §3.
+
 **SD built 2026-11-26, rebased and CI-built 2026-12-01** (branch `v0283/sd`, for
 v0.2.83): the release builds the pin itself for its six targets and publishes it
 next to the bundles; the installers, `yo version install` and `yo build` fetch it;
@@ -55,7 +62,8 @@ becomes how a module leaves it.
 | D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma. *Amended 2026-12-01 (maintainer):* S1 is dropped, so D8 no longer gates anything; S0 stays done and its both-modes sweep still guards the default |
 | D9 | **The solver must run wherever `yo` runs before the default depends on it** (maintainer, 2026-11-15): step SD, gate G6 (§2.3) |
 | D10 | **Which command proves which module** (maintainer, 2026-11-15; §5 item 11). `yo build` proves every module of the package it builds, once each. `yo check <file>` proves that file. A dependency, std included, is not proved by its consumer: its contracts are the consumer's assumptions |
-| D11 | **Written specs are graded, not mandatory** (maintainer, 2026-12-08; §2.4). The default requires no written spec: "no runtime error" is every function's spec, through the automatic obligations. `yo verify` marks an exported `ok` function with no non-trivial `ensures` as `unspecified`, and an `ensures` that holds for any body as `trivial`. Both are counted, `trivial` is a warning, and `--strict` denies both. Neither pragma changes, and D6's table stands |
+| D11 | *Superseded by D11a, 2026-12-09.* **Written specs are graded, not mandatory** (maintainer, 2026-12-08; §2.4, "D11, superseded"). The default requires no written spec: "no runtime error" is every function's spec, through the automatic obligations. `yo verify` marks an exported `ok` function with no non-trivial `ensures` as `unspecified`, and an `ensures` that holds for any body as `trivial`. Both are counted, `trivial` is a warning, and `--strict` denies both. Neither pragma changes, and D6's table stands |
+| D11a | **Written specs are mandatory, for every function with a body** (maintainer, 2026-12-09; §2.4; mechanics: [`VERDICTS-104`](../verdicts/VERDICTS-104.md)). A function that returns a value or takes a `&mut` parameter is specified by a contract (an `ensures` clause that is not trivial and that the solver or a run-time assert checks), by its definition (it is spec-transparent), by its trait, or by being specification (`logic`, `lemma`, `law`). Any other is `unspecified`. `unspecified` and `trivial` are errors by default, in every package, except for a function named in the package's baseline file, which may only shrink. `assumed` stays a count. An `extern` or `c_include` declaration owes nothing and may not carry a contract; the function holding the `unsafe(...)` call owes one. D6's table stands |
 
 Both behaviours survive the flip. Only one spelling goes, because its behaviour becomes
 what a module gets with no pragma:
@@ -298,9 +306,95 @@ is the default:
   carries `libz3.a`, `libz3.so` and the Java and .NET bindings, and all of it
   is unpacked.
 
-### 2.4 Written specs (D11)
+### 2.4 Written specs (D11a)
 
 The question was whether every function must carry a `requires`/`ensures`, since models write most Yo (`issues/fixed/2026-12-08-should-every-function-carry-a-written-spec.md`).
+
+**Verdict (maintainer, 2026-12-09): yes. Every function with a body carries a written spec, and a function without one is a compile error.** It supersedes D11 (below), decided the day before. The maintainer's reasons: with no person in the loop ([`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md)) nobody decides case by case where a spec matters, and with exported functions only, a private helper a model got wrong has no spec of its own. The mechanics, the measurements and the probes are [`VERDICTS-104`](../verdicts/VERDICTS-104.md).
+
+What D11 argued, and what answers it:
+
+- **"A model meets a mandatory rule with `ensures(true)`."** Item 4 below: such a clause does not count.
+- **"Outside the subset the rule pushes `assumed()`, a trusted claim every caller builds on."** Measured 2026-12-09: a written `ensures` on a body the solver cannot walk is an assert at every return, in `runtime` mode and in `verify+`. A caller's proof that uses a false one never runs past it. Only a clause that cannot run is trusted, and item 4 says it does not count.
+- **Still true:** a contract written from the body restates the body, and nothing in this rule measures whether a clause says enough (item 10).
+
+How the verifier uses a callee decides who needs a contract (`_callee_call_term` in `src/verifier/vc.yo`). Export status plays no part:
+
+| Callee | The caller's proof |
+| --- | --- |
+| Has a contract | proves its `requires`, assumes its `ensures`; never reads the body |
+| No contract, spec-transparent (a body in the subset with no loop, no panic and no changed argument) | reads the body as a definition |
+| No contract, anything else | the caller is outside the subset. This is the first obstacle for 375 of the 2,035 std functions outside it |
+
+The rule:
+
+1. **Who owes.** Every module-level function and inherent method with a body, exported or not, that returns a value or takes a `&mut` parameter. After item 3's shapes that is 2,090 functions in `std/` and 6,451 in `src/` on 2026-12-09; 9 more carry an `ensures` already.
+2. **What counts as a spec.** One of four; anything else is `unspecified`.
+   - *A contract:* at least one `ensures` clause that is not `trivial` and that something checks. Either the solver proves it, or it is an assert at every return.
+   - *Its definition:* the function is spec-transparent, so every caller's proof reads its body. E0928 already forbids a contract on a function that a specification calls.
+   - *Its trait:* an `impl` method or a trait default inherits the trait method's contract. The debt is the trait's: a trait method owes a contract, or a law of its trait that names it, once.
+   - *It is specification:* `logic`, `lemma`, `law`.
+3. **Owes nothing, by shape, and is counted by class:**
+   - a declaration with no body (item 7);
+   - a derived impl;
+   - every function in a `*.test.yo` file, a `test(...)` body, and `main`;
+   - a closure, an `io.async`, `gen` or `coro` body, and a function bound inside a body: each is an expression of the enclosing function;
+   - a function with no value to state: a `unit`, `Result(unit, E)` or `Option(unit)` result and no `&mut` parameter. D6 still asks it for a `requires`;
+   - a function with a suspended result (`Impl(Future(…))`, a generator, a coroutine): `ensures` names the future, not the value it resolves to (§5 item 14);
+   - a compile-time function (a `comptime(…)` result).
+
+   A function that takes `io : Io` and returns a value is not in this list.
+4. **A clause that does not count.**
+   - `trivial`: the `ensures-trivial` probe proves it for any body (D11's probe, unchanged); or, with no solver, it names neither the result nor a `&mut` parameter. Unsatisfiable premises read `contradictory`, as before.
+   - A clause nothing checks: not proved and not runnable (it quantifies, uses `==>` or a ghost collection, or calls a `logic` function), with or without `assumed()`. A runnable clause under `assumed()` is an assert and counts.
+5. **Severity.** `unspecified` and `trivial` are errors in `check`, `compile`, `build` and `verify`. No flag turns them off. The one exception is a function named in the package's baseline (item 9). `assumed`, `runtime-checked`, `unprobed` (a clause the probe cannot encode) and `restated` (a clause that is `r == ` the body's own tail expression) are counts in every summary and in the JSON.
+6. **Outside the subset.**
+   - A contracted function whose body the walk cannot enter is `runtime-checked` and passes. `--strict` and the strict pragma keep today's failing `subset-error`.
+   - An `ok` names the run-time checked contracts its proofs used, beside the `assumed()` ones (`assumes`).
+   - No optimization level removes the assert of an unproved clause.
+   - `pragma(Pragma.NoContracts);` leaves its module's functions `unspecified`.
+7. **Declarations.** An `extern(...)` or `c_include(...)` declaration owes nothing and may not carry a contract: nothing could check its `ensures`, and today a clause there is accepted and inert (`issues/2026-12-09-a-contract-on-a-c-include-declaration-is-accepted-and-enforced-nowhere.md`). The function that holds the `unsafe(...)` call owes one, and its clause is asserted at every return.
+8. **D6 stands.** Its row for a function with no contract now applies only to functions that owe nothing and to baseline entries. Inside the subset, every other partial operation is proved or declared by a `requires`.
+9. **The baseline.** One file beside `yo.toml`, one line per function: module path, qualified name, and an optional reason. A line with a reason is a waiver, for a function with nothing checkable to state. A line without one is debt. The build fails when an `unspecified` function is not in the file. The file may only shrink: a new line shows in `yo diff`'s checks layer (AGENT_ONLY FL-3), and until that exists `tree-hygiene` compares the file with `origin/develop`. `yo verify --write-baseline` writes it, and `--strict` ignores it. There is no opt-out syntax.
+10. **Not checked by this rule:** whether a non-trivial `ensures` says enough. Generated inputs against the assert (AGENT_ONLY RV-2) and mutants (RV-3) measure that. An always-true `requires` is not checked either.
+
+The three ways a function with a body is specified (checked 2026-12-09: `sq` and `area` are `ok`, and `words` is today's `subset-error`, which D11a reports as `runtime-checked`):
+
+```yo
+{ String } :: import("std/string");
+
+// Specified by its definition: transparent, so a caller's proof reads the body.
+sq :: (fn(x : i32) -> i32)(x * x);
+
+// Specified by a contract the solver proves. The clause may call `sq` because
+// `sq` has no contract (E0928 otherwise).
+area :: (fn(side : i32, requires((side > i32(0)) && (side < i32(1000))), ensures(r == sq(side))) -> (r : i32))(
+  side * side
+);
+
+// Specified by a contract checked at run time: a String body is outside the
+// subset, so the clause is an assert at every return (`runtime-checked`).
+words :: (fn(text : &String, ensures(r <= text.len())) -> (r : usize))({
+  mut(n) := usize(0);
+  for(text.split(" "), part => {
+    if(part.len() > usize(0), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+export(sq, area, words);
+```
+
+```text
+verify: 9 ok, 31 runtime-checked, 2 assumed, … (1 of the ok vacuous; 0 unspecified, 4 in the baseline; 0 trivial, 3 unprobed, 2 restated; 12 transparent, 7 by trait) — …
+```
+
+Steps: S2b (v0.2.88), S6a (v0.2.90) and S6c (v0.3.1), in §3. The baseline is how develop stays green while 8,541 functions are swept, not a compatibility device: a new project has none. std's baseline holds only waivers by v0.3.2 and `src/`'s by v0.4.0. Each sweep writes a contract from the signature, the doc comment and the tests, without the body in context, so that a disagreement between contract and body means something.
+
+#### D11 (2026-12-08), superseded
+
+*Kept as decided. D11a replaces every rule below except the `ensures-trivial` probe.*
 
 **Verdict (maintainer, 2026-12-08): no. A spec is asked for where it changes an outcome, and the cheap ways around the rule are made visible.**
 
@@ -333,12 +427,13 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **S1** | **Dropped 2026-12-01 (maintainer):** S6a is about seven releases away, and a pragma scaffolded now would be an unbound name once S6b deletes it, leaving every user project a line to remove. New projects get verification through S6a. *Evidence kept:* with the pragma hand-added to a scaffolded project and no Z3, `check`, `build`, `build run` and `build test` pass with the `no Z3 solver found` hint; the hint is printed once per verified module rather than once per build, which G6 (§4) words as "exactly one line", an SD item, fixed by SD (`issues/fixed/2026-12-01-a-build-without-a-solver-prints-the-no-z3-hint-once-per-module.md`). Original text: `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
-| **S2b** | The `ensures-trivial` probe of D11 (§2.4): one body-dropped conclusion probe per `ensures` clause, the `trivial` marker and its warning, `--deny trivial`, and `--strict` denying it; an unsatisfiable `requires` behind a trivial clause reads `contradictory`. It records its cold cost as S2 did | S | S2; no seed gate (no syntax, no builtin) |
+| **S2b** | The `ensures-trivial` probe (§2.4): one body-dropped conclusion probe per `ensures` clause, the `trivial` marker and its warning, `--deny trivial`, and `--strict` denying it; an unsatisfiable `requires` behind a trivial clause reads `contradictory`. It records its cold cost as S2 did. *Added by D11a:* the probe runs on a function outside the subset too (its key holds no body); a clause that names neither the result nor a `&mut` parameter is `trivial` with no solver; the counts `unprobed` and `restated`; and a contract on an `extern` or `c_include` declaration is a compile error. `trivial` stays a warning until S6c | S | S2; no seed gate (no syntax, no builtin) |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
 | **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, S4-2, the pool, and S4-4, the budgets, are built**; S4-3 is measured and not needed yet (§3.2) | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
-| **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma. It also carries D11's export plumbing (each `export(...)` name mapped to its function), the `unspecified` marker and count, `--strict` denying `unspecified`, the D6 report naming the `requires` to write, and `yo init`'s library template stating its `ensures` | M, plus the tree sweep below | S0, S2b, S4, SD; gates G3, G5, G6 |
-| **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
+| **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma. It also carries D11a's plumbing, for every function with a body and not only for exports: each function's class (§2.4 items 2 and 3) under a position-independent name, the `unspecified` marker and count, the passing outcome `runtime-checked`, the run-time checked callees in `assumes`, the baseline file and `yo verify --write-baseline`, `--strict` denying `unspecified` and `runtime-checked`, the D6 report naming the `requires` to write, and `yo init`'s templates specified. **This tree is gated in the same PR:** std's and `src/`'s baselines are generated, and CI fails on an `unspecified` or `trivial` function outside them | M to L, plus the tree sweep below | S0, S2b, S4, SD; gates G3, G5, G6 |
+| **S6c** | **Written specs are the default** (D11a). `unspecified` and `trivial` are errors in every build of every package, with no flag; the baseline file is the only exception. One flip, not one per package. The same PR specifies or baselines what the default reaches outside std and `src/` (measured 2026-12-09: 184 functions in `docs/en-US`, 11 in `pack/`, 296 in `tests/cli-cases`) and states the rule in the pack | S, plus that sweep | S6a; v0.3.0's docs pass; the eval of VERDICTS-104 ("What would change my mind") reported |
+| **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name. By D11a it erases a check only when every clause its proof used is proved or asserted at run time, and it never removes the assert of an unproved clause | S | S6a; gates G1, G2 |
 
 ### 3.1 Order with SPEC_AND_PROOF (maintainer, 2026-11-27)
 
@@ -629,6 +724,7 @@ Which gate holds which step (D7):
 | Step | Gates |
 | --- | --- |
 | S6a, report by default | G3, G5, G6 |
+| S6c, written specs by default (D11a) | those of S6a; it erases nothing, so G1 and G2 do not gate it |
 | S6b, erase by default | G1, G2, and those of S6a |
 
 **G4's place is not ruled on.** *Judgment:* it is not a gate for S6a, because a default
@@ -789,6 +885,20 @@ roadmap that says Yo code is verified by default.
     consumer never proves std's bodies.
     Not wired yet, filed 2026-12-08:
     `issues/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md`.
+14. **A contract on a suspended result** (D11a, 2026-12-09). On a function that
+    returns `Impl(Future(T))`, `ensures` names the future, and no clause speaks
+    about the `T` it resolves to or about an item a generator yields. Such a
+    function owes nothing until one does (§2.4 item 3): 249 functions in `std/`
+    and 97 in `src/`. *Judgment:* a clause over the resolved value, asserted where
+    the body completes; design it after async generators (v0.3.1 to v0.3.2).
+15. **A `requires` on a declaration** (D11a, 2026-12-09). A precondition of an
+    `extern` function could be proved or asserted at each call site. It is an
+    error today (§2.4 item 7) because nothing checks it. *Judgment:* worth
+    building once the spec language can state what C requires, which is the
+    raw-buffer model of S3.
+16. **The waiver's size** (D11a, 2026-12-09). If more than about 15% of std's
+    owing functions end as baseline lines with a reason, the residue is a class
+    and needs a shape rule or a spelling in the signature.
 
 ## 6. What does not change
 
