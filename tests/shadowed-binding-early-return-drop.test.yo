@@ -604,3 +604,64 @@ test("a consuming arm block ending in return releases its binding once", {
   assert(_tail_return_some(.Some(String.from("a heap string that is long enough"))), "the Some arm returns");
   assert(!_tail_return_some(.None), "the None arm falls through");
 });
+// The same for an arm block ending in `break` or `continue`, with or without
+// a `;` after it: the jump released the arm's binding (here the `Rc` the
+// arm owns) and the block's locals, then the arm's end-of-block flush
+// released them again before the jump ran
+// (issues/fixed/2026-12-09-a-match-arm-block-ending-in-break-drops-its-bindings-twice.md).
+_TailItem :: enum(Hit(n : i32), Miss);
+_tail_break_semi :: (fn(xs : &ArrayList(Rc(_TailItem))) -> i32)({
+  mut(found) := i32(-1);
+  for(xs, x => {
+    match(
+      Rc.clone(x),
+      Rc(.Hit(n)) => {
+        t := Box.new(n);
+        found = t.*;
+        break;
+      },
+      _ => ()
+    );
+  });
+  found
+});
+_tail_break_bare :: (fn(xs : &ArrayList(Rc(_TailItem))) -> i32)({
+  mut(found) := i32(-1);
+  for(xs, x => {
+    match(
+      Rc.clone(x),
+      Rc(.Hit(n)) => {
+        found = n;
+        break
+      },
+      _ => ()
+    );
+  });
+  found
+});
+_tail_continue_semi :: (fn(xs : &ArrayList(Rc(_TailItem))) -> i32)({
+  mut(misses) := i32(0);
+  for(xs, x => {
+    match(
+      Rc.clone(x),
+      Rc(.Miss) => {
+        misses = (misses + i32(1));
+        continue;
+      },
+      _ => ()
+    );
+  });
+  misses
+});
+test("a consuming arm block ending in break or continue releases its binding once", {
+  mut(xs) := ArrayList(Rc(_TailItem)).new();
+  xs.push(Rc.new(_TailItem.Miss));
+  xs.push(Rc.new(_TailItem.Hit(n : i32(7))));
+  xs.push(Rc.new(_TailItem.Miss));
+  assert(_tail_break_semi(&xs) == i32(7), "break; after the hit");
+  assert(_tail_break_bare(&xs) == i32(7), "break after the hit");
+  assert(_tail_continue_semi(&xs) == i32(2), "continue; on each miss");
+  assert(Rc.strong_count(&xs(0)) == usize(1), "the first miss has one owner");
+  assert(Rc.strong_count(&xs(1)) == usize(1), "the hit has one owner");
+  assert(Rc.strong_count(&xs(2)) == usize(1), "the last miss has one owner");
+});
