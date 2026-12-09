@@ -8,6 +8,7 @@ pragma(Pragma.AllowUnsafe);
 { env } :: import("std/env");
 { platform, Platform } :: import("std/process");
 { RefCell } :: import("std/sync/refcell");
+_externs :: import("std/sys/externs");
 test("Test Io timer", {
   // =========================================================================
   // Test: async timer operations
@@ -152,9 +153,10 @@ test("timers fire in deadline order around an aborted one (epoll fallback)", {
 // heap now holds its own reference until the timer fires or is cancelled, as
 // Linux's backends and Windows' timer list do
 // (issues/fixed/pending-io-future-local-drop-uaf.md).
-// The table entry arms the timer at the call (`sleep` is cold).
+// The runtime's timer cell arms it at the call (`sleep` is cold, and the
+// table's entry starts in place since AFA-8 Generation B).
 _drop_an_armed_sleep :: (fn(io : Io) -> bool)({
-  deadline := io.vtable.*.sleep(io.ctx, u64(5));
+  deadline := unsafe(_externs.__yo_async_sleep_start(u64(5)));
   s := io.state(&deadline);
   s == FutureState.Completed
 });
