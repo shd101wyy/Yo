@@ -16,7 +16,7 @@ fs_file :: import("std/fs/file");
 // ============================================================================
 test("create_dir and remove_dir", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_dir_create`));
+  dpath := Path.new(path_join(&tmp, `yo_fs_dir_create`).as_str());
   // Cleanup any leftover
   cond(
     io.await(fs_file.exists(&dpath, io)) => {
@@ -33,22 +33,23 @@ test("create_dir and remove_dir", {
   io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
   unsafe(printf("  remove_dir ok\n"));
 });
-test("create_dir_str", {
+test("create_dir with a str path", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_dir_str`));
+  dpath_s := path_join(&tmp, `yo_fs_dir_str`);
+  dpath := Path.new(dpath_s.as_str());
   cond(
     io.await(fs_file.exists(&dpath, io)) => {
       io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
     },
     true => ()
   );
-  io.await(fs_dir.create_dir(&dpath, io)).expect("unexpected error");
-  unsafe(printf("  create_dir_str ok\n"));
+  io.await(fs_dir.create_dir(dpath_s.as_str(), io)).expect("unexpected error");
+  unsafe(printf("  create_dir with a str ok\n"));
   io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
 });
 test("create_dir on existing returns error", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_dir_exists`));
+  dpath := Path.new(path_join(&tmp, `yo_fs_dir_exists`).as_str());
   // Setup: create the directory
 
   cond(
@@ -67,7 +68,7 @@ test("create_dir on existing returns error", {
 // ============================================================================
 test("create_dir_all creates nested directories", {
   tmp := temp_dir();
-  nested := Path.new(path_join(path_join(path_join(&tmp, `yo_fs_dir_all`), `sub1`), `sub2`));
+  nested := Path.new((path_join(path_join(path_join(&tmp, `yo_fs_dir_all`), `sub1`), `sub2`)).as_str());
   io.await(fs_dir.create_dir_all(&nested, io)).expect("unexpected error");
   unsafe(printf("  create_dir_all ok\n"));
   // Verify exists
@@ -75,8 +76,8 @@ test("create_dir_all creates nested directories", {
   assert(e, "nested dir should exist");
   // Cleanup nested dirs
   io.await(fs_dir.remove_dir(&nested, io)).expect("unexpected error");
-  io.await(fs_dir.remove_dir(Path.new(path_join(path_join(&tmp, `yo_fs_dir_all`), `sub1`)), io)).expect("unexpected error");
-  io.await(fs_dir.remove_dir(Path.new(path_join(&tmp, `yo_fs_dir_all`)), io)).expect("unexpected error");
+  io.await(fs_dir.remove_dir(Path.new((path_join(path_join(&tmp, `yo_fs_dir_all`), `sub1`)).as_str()), io)).expect("unexpected error");
+  io.await(fs_dir.remove_dir(Path.new(path_join(&tmp, `yo_fs_dir_all`).as_str()), io)).expect("unexpected error");
 });
 test("create_dir_all creates nested directories with a multibyte component", {
   // The ENOENT recovery path walks `path_s.to_bytes()` and hands each
@@ -91,18 +92,18 @@ test("create_dir_all creates nested directories with a multibyte component", {
   tmp := temp_dir();
   root := path_join(&tmp, `yo_fs_dir_all_日本語`);
   lvl1 := path_join(&root, `sub1`);
-  nested := Path.new(path_join(&lvl1, `sub2`));
+  nested := Path.new(path_join(&lvl1, `sub2`).as_str());
   io.await(fs_dir.create_dir_all(&nested, io)).expect("unexpected error");
   assert(io.await(fs_file.exists(&nested, io)), "the full nested path must exist");
-  assert(io.await(fs_file.exists(Path.new(&lvl1), io)), "the middle level must exist");
-  assert(io.await(fs_file.exists(Path.new(&root), io)), "the multibyte root must exist");
+  assert(io.await(fs_file.exists(Path.new(lvl1.as_str()), io)), "the middle level must exist");
+  assert(io.await(fs_file.exists(Path.new(root.as_str()), io)), "the multibyte root must exist");
   io.await(fs_dir.remove_dir(&nested, io)).expect("unexpected error");
-  io.await(fs_dir.remove_dir(Path.new(&lvl1), io)).expect("unexpected error");
-  io.await(fs_dir.remove_dir(Path.new(&root), io)).expect("unexpected error");
+  io.await(fs_dir.remove_dir(Path.new(lvl1.as_str()), io)).expect("unexpected error");
+  io.await(fs_dir.remove_dir(Path.new(root.as_str()), io)).expect("unexpected error");
 });
 test("create_dir_all on existing directory succeeds", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_dir_all_exists`));
+  dpath := Path.new(path_join(&tmp, `yo_fs_dir_all_exists`).as_str());
   cond(
     io.await(fs_file.exists(&dpath, io)) => {
       io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
@@ -120,8 +121,8 @@ test("create_dir_all on existing directory succeeds", {
 // ============================================================================
 test("remove_file removes a file", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_dir_rm_file.txt`));
-  io.await(fs_file.write_string(&fpath, String.from("to remove"), io)).expect("unexpected error");
+  fpath := Path.new(path_join(&tmp, `yo_fs_dir_rm_file.txt`).as_str());
+  io.await(fs_file.write_string(&fpath, "to remove", io)).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io)).expect("unexpected error");
   unsafe(printf("  remove_file ok\n"));
   // Verify gone
@@ -129,7 +130,7 @@ test("remove_file removes a file", {
   assert(!e, "file should not exist after remove");
 });
 test("remove_file nonexistent returns error", {
-  fpath := Path.new(`/nonexistent/yo_fs_rm_nope.txt`);
+  fpath := Path.new("/nonexistent/yo_fs_rm_nope.txt");
 
   assert(io.await(fs_dir.remove_file(&fpath, io)).is_err(), "remove nonexistent should fail");
 });
@@ -138,15 +139,15 @@ test("remove_file nonexistent returns error", {
 // ============================================================================
 test("rename moves a file", {
   tmp := temp_dir();
-  old_path := Path.new(path_join(&tmp, `yo_fs_rename_old.txt`));
-  new_path := Path.new(path_join(&tmp, `yo_fs_rename_new.txt`));
+  old_path := Path.new(path_join(&tmp, `yo_fs_rename_old.txt`).as_str());
+  new_path := Path.new(path_join(&tmp, `yo_fs_rename_new.txt`).as_str());
   cond(
     io.await(fs_file.exists(&new_path, io)) => {
       io.await(fs_dir.remove_file(&new_path, io)).expect("unexpected error");
     },
     true => ()
   );
-  io.await(fs_file.write_string(&old_path, String.from("rename me"), io)).expect("unexpected error");
+  io.await(fs_file.write_string(&old_path, "rename me", io)).expect("unexpected error");
   io.await(fs_dir.rename(&old_path, &new_path, io)).expect("unexpected error");
   unsafe(printf("  rename ok\n"));
   // Old should not exist
@@ -168,15 +169,15 @@ test("hard_link creates a link", {
   });
 
   tmp := temp_dir();
-  src := Path.new(path_join(&tmp, `yo_fs_link_src.txt`));
-  dst := Path.new(path_join(&tmp, `yo_fs_link_dst.txt`));
+  src := Path.new(path_join(&tmp, `yo_fs_link_src.txt`).as_str());
+  dst := Path.new(path_join(&tmp, `yo_fs_link_dst.txt`).as_str());
   cond(
     io.await(fs_file.exists(&dst, io)) => {
       io.await(fs_dir.remove_file(&dst, io)).expect("unexpected error");
     },
     true => ()
   );
-  io.await(fs_file.write_string(&src, String.from("link data"), io)).expect("unexpected error");
+  io.await(fs_file.write_string(&src, "link data", io)).expect("unexpected error");
   io.await(fs_dir.hard_link(&src, &dst, io)).expect("unexpected error");
   unsafe(printf("  hard_link ok\n"));
   // Read via link
@@ -190,8 +191,8 @@ test("hard_link creates a link", {
 // ============================================================================
 test("symlink creates a symbolic link", {
   tmp := temp_dir();
-  src := Path.new(path_join(&tmp, `yo_fs_symlink_src.txt`));
-  lnk := Path.new(path_join(&tmp, `yo_fs_symlink_lnk.txt`));
+  src := Path.new(path_join(&tmp, `yo_fs_symlink_src.txt`).as_str());
+  lnk := Path.new(path_join(&tmp, `yo_fs_symlink_lnk.txt`).as_str());
 
   cond(
     io.await(fs_file.exists(&lnk, io)) => {
@@ -205,7 +206,7 @@ test("symlink creates a symbolic link", {
     },
     true => ()
   );
-  io.await(fs_file.write_string(&src, String.from("symlink data"), io)).expect("unexpected exception during setup");
+  io.await(fs_file.write_string(&src, "symlink data", io)).expect("unexpected exception during setup");
   // Symlink may fail with PermissionDenied on Windows
 
   match(
@@ -247,11 +248,11 @@ test("read_dir survives directories larger than one getdents buffer", {
 
   tmp := temp_dir();
   dname := path_join(&tmp, `yo_fs_read_dir_large`);
-  dpath := Path.new(dname.clone());
+  dpath := Path.new(dname.as_str());
   io.await(fs_dir.create_dir_all(&dpath, io)).expect("unexpected error");
   (mut(i) : usize) = usize(0);
   while(i < usize(200), {
-    io.await(fs_file.write_string(Path.new(path_join(dname.clone(), `file_with_a_reasonably_long_name_${i}.txt`)), String.from("x"), io)).expect("unexpected error");
+    io.await(fs_file.write_string(Path.new((path_join(dname.clone(), `file_with_a_reasonably_long_name_${i}.txt`)).as_str()), "x", io)).expect("unexpected error");
     i = (i + usize(1));
   });
   entries := io.await(fs_dir.read_dir(&dpath, io)).expect("unexpected error");
@@ -260,20 +261,20 @@ test("read_dir survives directories larger than one getdents buffer", {
   // Cleanup
   (mut(j) : usize) = usize(0);
   while(j < usize(200), {
-    io.await(fs_dir.remove_file(Path.new(path_join(dname.clone(), `file_with_a_reasonably_long_name_${j}.txt`)), io)).expect("unexpected error");
+    io.await(fs_dir.remove_file(Path.new((path_join(dname.clone(), `file_with_a_reasonably_long_name_${j}.txt`)).as_str()), io)).expect("unexpected error");
     j = (j + usize(1));
   });
   io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
 });
 test("read_dir lists directory entries", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_read_dir`));
+  dpath := Path.new(path_join(&tmp, `yo_fs_read_dir`).as_str());
   io.await(fs_dir.create_dir_all(&dpath, io)).expect("unexpected error");
   // Create some files inside
-  io.await(fs_file.write_string(Path.new(path_join(path_join(&tmp, `yo_fs_read_dir`), `a.txt`)), String.from("a"), io)).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(path_join(&tmp, `yo_fs_read_dir`), `b.txt`)), String.from("b"), io)).expect("unexpected error");
+  io.await(fs_file.write_string(Path.new((path_join(path_join(&tmp, `yo_fs_read_dir`), `a.txt`)).as_str()), "a", io)).expect("unexpected error");
+  io.await(fs_file.write_string(Path.new((path_join(path_join(&tmp, `yo_fs_read_dir`), `b.txt`)).as_str()), "b", io)).expect("unexpected error");
   // Create a subdirectory
-  io.await(fs_dir.create_dir(Path.new(path_join(path_join(&tmp, `yo_fs_read_dir`), `subdir`)), io)).expect("unexpected error");
+  io.await(fs_dir.create_dir(Path.new((path_join(path_join(&tmp, `yo_fs_read_dir`), `subdir`)).as_str()), io)).expect("unexpected error");
   entries := io.await(fs_dir.read_dir(&dpath, io)).expect("unexpected error");
   unsafe(printf("  entries count = %lld\n", i64(entries.len())));
   assert(entries.len() == usize(3), "expected 3 entries");
@@ -306,13 +307,13 @@ test("read_dir lists directory entries", {
   assert(found_b, "should find b.txt");
   assert(found_sub, "should find subdir");
   // Cleanup
-  io.await(fs_dir.remove_file(Path.new(path_join(path_join(&tmp, `yo_fs_read_dir`), `a.txt`)), io)).expect("unexpected error");
-  io.await(fs_dir.remove_file(Path.new(path_join(path_join(&tmp, `yo_fs_read_dir`), `b.txt`)), io)).expect("unexpected error");
-  io.await(fs_dir.remove_dir(Path.new(path_join(path_join(&tmp, `yo_fs_read_dir`), `subdir`)), io)).expect("unexpected error");
+  io.await(fs_dir.remove_file(Path.new((path_join(path_join(&tmp, `yo_fs_read_dir`), `a.txt`)).as_str()), io)).expect("unexpected error");
+  io.await(fs_dir.remove_file(Path.new((path_join(path_join(&tmp, `yo_fs_read_dir`), `b.txt`)).as_str()), io)).expect("unexpected error");
+  io.await(fs_dir.remove_dir(Path.new((path_join(path_join(&tmp, `yo_fs_read_dir`), `subdir`)).as_str()), io)).expect("unexpected error");
   io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
 });
 test("read_dir on nonexistent returns error", {
-  dpath := Path.new(`/nonexistent/yo_fs_read_dir_nope`);
+  dpath := Path.new("/nonexistent/yo_fs_read_dir_nope");
 
   assert(io.await(fs_dir.read_dir(&dpath, io)).is_err(), "read_dir nonexistent should fail");
 });
@@ -328,9 +329,9 @@ test("read_dir on nonexistent returns error", {
 // ITSELF: the very function `read_dir` calls for such an entry.
 test("file_type classifies file and directory", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_ft_file.txt`));
-  dpath := Path.new(path_join(&tmp, `yo_fs_ft_dir`));
-  io.await(fs_file.write_string(&fpath, String.from("ft"), io)).expect("unexpected error");
+  fpath := Path.new(path_join(&tmp, `yo_fs_ft_file.txt`).as_str());
+  dpath := Path.new(path_join(&tmp, `yo_fs_ft_dir`).as_str());
+  io.await(fs_file.write_string(&fpath, "ft", io)).expect("unexpected error");
   io.await(fs_dir.create_dir_all(&dpath, io)).expect("unexpected error");
   ft_file := io.await(fs_dir.file_type(&fpath, io)).expect("unexpected error");
   assert(match(ft_file, .File => true, _ => false), "regular file is .File");
@@ -349,11 +350,11 @@ test("file_type does NOT follow a symlink: a link is .Symlink", {
     return(());
   });
   tmp := temp_dir();
-  target := Path.new(path_join(&tmp, `yo_fs_ft_target.txt`));
-  link := Path.new(path_join(&tmp, `yo_fs_ft_link`));
-  dir_target := Path.new(path_join(&tmp, `yo_fs_ft_dtarget`));
-  dir_link := Path.new(path_join(&tmp, `yo_fs_ft_dlink`));
-  io.await(fs_file.write_string(&target, String.from("t"), io)).expect("unexpected error");
+  target := Path.new(path_join(&tmp, `yo_fs_ft_target.txt`).as_str());
+  link := Path.new(path_join(&tmp, `yo_fs_ft_link`).as_str());
+  dir_target := Path.new(path_join(&tmp, `yo_fs_ft_dtarget`).as_str());
+  dir_link := Path.new(path_join(&tmp, `yo_fs_ft_dlink`).as_str());
+  io.await(fs_file.write_string(&target, "t", io)).expect("unexpected error");
   io.await(fs_dir.create_dir_all(&dir_target, io)).expect("unexpected error");
   // The temp dir is shared and survives a failed run, so clear the links
   // before creating them — `symlink` onto an existing name is EEXIST. The
@@ -382,7 +383,7 @@ test("file_type does NOT follow a symlink: a link is .Symlink", {
   io.await(fs_dir.remove_file(&target, io)).expect("unexpected error");
 });
 test("file_type on a missing path is an Err", {
-  missing := Path.new(`/nonexistent/yo_fs_ft_nope`);
+  missing := Path.new("/nonexistent/yo_fs_ft_nope");
 
   assert(io.await(fs_dir.file_type(&missing, io)).is_err(), "file_type on a missing path is an Err");
 });
@@ -391,9 +392,9 @@ test("file_type on a missing path is an Err", {
 // ============================================================================
 test("DirEntry.path joins the scanned directory with the entry name", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_entry_path`));
+  dpath := Path.new(path_join(&tmp, `yo_fs_entry_path`).as_str());
   io.await(fs_dir.create_dir_all(&dpath, io)).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(path_join(&tmp, `yo_fs_entry_path`), `x.txt`)), String.from("x"), io)).expect("unexpected error");
+  io.await(fs_file.write_string(Path.new((path_join(path_join(&tmp, `yo_fs_entry_path`), `x.txt`)).as_str()), "x", io)).expect("unexpected error");
   entries := io.await(fs_dir.read_dir(&dpath, io)).expect("unexpected error");
   assert(entries.len() == usize(1), "one entry");
   p := entries(usize(0)).path();

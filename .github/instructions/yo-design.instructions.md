@@ -495,7 +495,7 @@ Decided in `plans/archive/STD_API_AUDIT.md` D2: one name per concept across the 
 | `Vec<T>`, `vec![..]` | `ArrayList(T)`, `ArrayList(T).from([..])` | maintainer's decision: in mathematics a vector has a fixed size and this type grows; no std name says `Vec` |
 | `VecDeque`, `BinaryHeap` | `Deque`, `PriorityQueue` | the abstract type's name, not one implementation's (`OrderedMap`, `StringBuilder`, `WaitGroup`, `Semaphore` have no Rust std counterpart) |
 | `char` | `rune` | `char` is C's 8-bit type and FFI needs it |
-| `Path` + `PathBuf` | one owned `Path` | no unsized path view |
+| `Path` + `PathBuf`, `AsRef<Path>` | one owned `Path`; a path parameter is `generic(P : ?Sized), path : &P, where(P <: ToPath)` (`to_path() -> Path`), a one-expression facade over a worker taking the owned `Path` | no unsized path view, so the conversion allocates and is named `to_`; the facade keeps the generic body to one expression no std gate leaves unchecked (VERDICTS-102) |
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` | floats carry a total `cmp`; no split. Code that needs a total order calls `cmp`; the operators are partial on floats |
 | `Not` | `LogicalNot`/`BitNot` | two operators where Rust has one; `!` is `LogicalNot`, on `bool` only (`x == 0` tests a number), `~` is `BitNot` |
 | `collect::<T>()`, `parse::<T>()`, `into()` | `collect(T)`, `parse(T)`, `into(T)` | the type is an argument: Yo does not infer from the result type |

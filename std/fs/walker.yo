@@ -6,7 +6,7 @@
 //! { walk, WalkEntry } :: import("std/fs/walker");
 //!
 //! main :: (fn(io : Io) -> unit)({
-//!   entries := io.await(walk(Path.new(`/tmp`), io)).expect("walk /tmp");
+//!   entries := io.await(walk(Path.new("/tmp"), io)).expect("walk /tmp");
 //!   i := usize(0);
 //!   while(i < entries.len(), {
 //!     e := entries(i);
@@ -40,7 +40,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { HashSet } :: import("../collections/hash-set");
 { String } :: import("../string");
-{ Path } :: import("../path");
+{ Path, ToPath } :: import("../path");
 { glob_match } :: import("../glob");
 _file :: import("./file");
 /// follow_symlinks support gate. On Windows the follow path's
@@ -135,10 +135,10 @@ _join_path :: (fn(base : &String, name : &String) -> String)(
 _canon_dir_target :: (fn(lp : &String, io : Io) -> Impl(Future(Result(String, IoError))))({
   lp_owned := lp.clone();
   io.async(e => {
-    is_d := e.await(_file.is_dir(Path.new(&lp_owned), e));
+    is_d := e.await(_file.is_dir(Path.new(lp_owned.as_str()), e));
     cond(
       is_d => {
-        canon := try(e.await(_file.canonicalize(Path.new(&lp_owned), e)));
+        canon := try(e.await(_file.canonicalize(Path.new(lp_owned.as_str()), e)));
         return(.Ok(canon.to_string()));
       },
       true => ()
@@ -171,7 +171,7 @@ _filter_by_pattern :: (fn(results : ArrayList(WalkEntry), root_s : &String, patt
       true => wentry.name.clone()
     );
     cond(
-      glob_match(pat.clone(), &rel) => {
+      glob_match(pat.as_str(), rel.as_str()) => {
         kept.push(wentry);
       },
       true => ()
@@ -194,7 +194,10 @@ _filter_by_pattern :: (fn(results : ArrayList(WalkEntry), root_s : &String, patt
 /// decision needs are awaits, and an await that deep inside the scan loop
 /// trips the async state machine
 /// (issues/fixed/async-nested-cond-await-duplicate-while-labels.md).
-walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))({
+walk_with :: (fn(generic(P : ?Sized), root : &P, options : &WalkOptions, io : Io, where(P <: ToPath)) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))(
+  _walk_with(root.to_path(), options, io)
+);
+_walk_with :: (fn(root : Path, options : &WalkOptions, io : Io) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))({
   root_s := root.to_string();
   options_owned := options.clone();
   io.async(e => {
@@ -220,7 +223,7 @@ walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(R
       );
       cond(
         should_continue => {
-          entries := try(e.await(_dir.read_dir(Path.new(&item.path), e)));
+          entries := try(e.await(_dir.read_dir(Path.new(item.path.as_str()), e)));
           mut(i) := usize(0);
           while(i < entries.len(), {
             entry := entries(i).clone();
@@ -232,7 +235,7 @@ walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(R
                   options_owned.include_dirs => {
                     results.push(
                       WalkEntry(
-                        path : Path.new(&entry_path),
+                        path : Path.new(entry_path.as_str()),
                         name : entry.file_name.clone(),
                         depth : cur_depth,
                         file_type : .Directory
@@ -252,7 +255,7 @@ walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(R
                 // issues/fixed/async-nested-cond-await-duplicate-while-labels.md).
                 results.push(
                   WalkEntry(
-                    path : Path.new(&entry_path),
+                    path : Path.new(entry_path.as_str()),
                     name : entry.file_name.clone(),
                     depth : cur_depth,
                     file_type : .Symlink
@@ -268,7 +271,7 @@ walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(R
               _ => {
                 results.push(
                   WalkEntry(
-                    path : Path.new(&entry_path),
+                    path : Path.new(entry_path.as_str()),
                     name : entry.file_name.clone(),
                     depth : cur_depth,
                     file_type : entry.file_type
@@ -303,19 +306,10 @@ walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(R
     .Ok(_filter_by_pattern(results, &root_s, &options_owned.pattern))
   })
 });
-/// `walk_with` taking a NUL-terminated C string as the root, for callers
-/// already holding one from a C API. Identical otherwise: the bytes are
-/// copied into a `Path` immediately. An undecodable or unterminated pointer
-/// yields an EMPTY path rather than an error (`Path.from_cstr`), which then
-/// fails when the walk tries to read it.
-walk_with_cstr :: (fn(root : *u8, options : &WalkOptions, io : Io) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))(
-  walk_with(Path.from_cstr(root), options, io)
-);
 /// Walk a directory tree with default options.
-walk :: (fn(root : &Path, io : Io) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))(walk_with(root, WalkOptions.defaults(), io));
-/// `walk` taking a NUL-terminated C string as the root. See
-/// `walk_with_cstr` for what an undecodable pointer does.
-walk_cstr :: (fn(root : *u8, io : Io) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))(walk(Path.from_cstr(root), io));
+walk :: (fn(generic(P : ?Sized), root : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(ArrayList(WalkEntry), IoError))))(
+  _walk_with(root.to_path(), WalkOptions.defaults(), io)
+);
 /// Split a glob pattern into (static base dir, relative pattern): the base
 /// is everything up to the last `/` BEFORE the first metacharacter
 /// (`*`, `?`, `[`), or `.` when the pattern is relative with no static dir.
@@ -365,8 +359,8 @@ _glob_split :: (fn(pattern : &String) -> struct(base : String, rest : String))({
 /// walk from the pattern's static prefix and return every matching path
 /// (files, dirs and symlinks alike; `**` crosses directories). `.Err` is the
 /// walker's `IoError` when the static base directory cannot be read.
-glob :: (fn(pattern : &String, io : Io) -> Impl(Future(Result(ArrayList(Path), IoError))))({
-  parts := _glob_split(pattern);
+glob :: (fn(pattern : &str, io : Io) -> Impl(Future(Result(ArrayList(Path), IoError))))({
+  parts := _glob_split(&String.from(pattern));
   io.async(e => {
     opts := WalkOptions(
       max_depth : .None,
@@ -374,7 +368,7 @@ glob :: (fn(pattern : &String, io : Io) -> Impl(Future(Result(ArrayList(Path), I
       include_dirs : true,
       pattern : Option(String).Some(parts.rest.clone())
     );
-    entries := try(e.await(walk_with(Path.new(&parts.base), &opts, e)));
+    entries := try(e.await(_walk_with(Path.new(parts.base.as_str()), &opts, e)));
     mut(out) := ArrayList(Path).new();
     (mut(i) : usize) = usize(0);
     while(i < entries.len(), {
@@ -384,7 +378,7 @@ glob :: (fn(pattern : &String, io : Io) -> Impl(Future(Result(ArrayList(Path), I
     .Ok(out)
   })
 });
-export(walk, walk_cstr, walk_with, walk_with_cstr, glob);
+export(walk, walk_with, glob);
 /// Recursively remove a directory and everything under it
 /// (`std::fs::remove_dir_all`). Does NOT follow symlinks — a symlinked
 /// directory is removed as a LINK, its target untouched.
@@ -394,8 +388,10 @@ export(walk, walk_cstr, walk_with, walk_with_cstr, glob);
 /// imports `fs/dir` — the reverse import would be a cycle. This is the same
 /// implementation the compiler ran in production as a private helper
 /// (src/fetch.yo) before it moved into std.
-remove_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError))))({
-  path_owned := path.clone();
+remove_dir_all :: (fn(generic(P : ?Sized), path : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
+  _remove_dir_all(path.to_path(), io)
+);
+_remove_dir_all :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoError))))({
   io.async((e : Io) => {
     opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .None);
     entries := try(e.await(walk_with(&path_owned, &opts, e)));
@@ -422,6 +418,4 @@ remove_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError
     .Ok(())
   })
 });
-/// `remove_dir_all` (`str` path variant).
-remove_dir_all_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(unit, IoError))))(remove_dir_all(Path.new(String.from(path)), io));
-export(remove_dir_all, remove_dir_all_str);
+export(remove_dir_all);

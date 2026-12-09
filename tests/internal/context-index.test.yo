@@ -34,9 +34,9 @@
 { search_score, _search_entries, LoadedWorld } :: import("../../src/context-command.yo");
 /// Write `text` to `<root>/<rel>`, creating parent directories.
 _put :: (fn(root : &String, rel : &String, text : &String, io : Io) -> unit)({
-  path := Path.new(root).join(Path.new(rel));
-  io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io)).expect("unexpected error");
-  io.await(write_string(&path, text, io)).expect("unexpected error");
+  path := Path.new(root.as_str()).join(Path.new(rel.as_str()));
+  io.await(create_dir_all(path.parent().unwrap_or(Path.new(".")), io)).expect("unexpected error");
+  io.await(write_string(&path, text.as_str(), io)).expect("unexpected error");
 });
 /// The fixture under `<base>/t`: `alpha_api` defines the API, `alpha/index.yo`
 /// re-exports it (the barrel `origin=` case), `beta` is a second module so
@@ -64,7 +64,7 @@ _find_entry :: (
   Option(ContextIndexEntry).None
 });
 _read_text :: (fn(path : &String, io : Io) -> String)(
-  String.from_bytes(io.await(read(Path.new(path), io)).expect("unexpected error"))
+  String.from_bytes(io.await(read(Path.new(path.as_str()), io)).expect("unexpected error"))
 );
 test("context_tree_key: stable, moves on a content edit, moves with the corpus name", {
   // An IO failure fails the test.
@@ -139,15 +139,15 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
   mut(snapshot) := ArrayList(String).new();
   (mut(fi) : usize) = usize(0);
   while(fi < files.len(), {
-    text := _read_text(Path.new(idx_dir.clone()).join(Path.new(&files(fi))).to_string(), io);
+    text := _read_text(Path.new(idx_dir.as_str()).join(Path.new(files(fi).as_str())).to_string(), io);
     assert(!text.contains(base.clone()), `${files(fi)} records no absolute path`);
     snapshot.push(text);
     fi = (fi + usize(1));
   });
   // Plant a sentinel where a rebuild would write: a reuse must return it,
   // a refresh must replace it.
-  index_path := Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))).to_string();
-  io.await(write_string(Path.new(&index_path), String.from("t/x\tsentinel\tfn\t()\t\n"), io)).expect("test io failed");
+  index_path := Path.new(idx_dir.as_str()).join(Path.new("index.txt")).to_string();
+  io.await(write_string(Path.new(index_path.as_str()), "t/x\tsentinel\tfn\t()\t\n", io)).expect("test io failed");
   key2 := context_index_ensure(root.clone(), cache.clone(), false, String.new(), io).expect("test io failed");
   assert(key2 == key, "reuse keeps the key");
   reused := context_index_load(cache.clone(), key.clone(), io).expect("test io failed");
@@ -158,7 +158,7 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
   assert(_find_entry(&rebuilt, `t/x`, `sentinel`).is_none(), "refresh rebuilds the index");
   (mut(fj) : usize) = usize(0);
   while(fj < files.len(), {
-    again := _read_text(Path.new(idx_dir.clone()).join(Path.new(&files(fj))).to_string(), io);
+    again := _read_text(Path.new(idx_dir.as_str()).join(Path.new(files(fj).as_str())).to_string(), io);
     assert(again == snapshot(fj), `${files(fj)} is byte-identical across builds`);
     fj = (fj + usize(1));
   });

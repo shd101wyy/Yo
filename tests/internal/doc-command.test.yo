@@ -20,9 +20,9 @@
 { DocCommandOptions, run_doc } :: import("../../src/doc-command.yo");
 /// Write `text` to `<root>/<rel>`, creating parent directories.
 _put :: (fn(root : &String, rel : &String, text : &String, io : Io) -> unit)({
-  path := Path.new(root).join(Path.new(rel));
-  io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io)).expect("unexpected error");
-  io.await(write_string(&path, text, io)).expect("unexpected error");
+  path := Path.new(root.as_str()).join(Path.new(rel.as_str()));
+  io.await(create_dir_all(path.parent().unwrap_or(Path.new(".")), io)).expect("unexpected error");
+  io.await(write_string(&path, text.as_str(), io)).expect("unexpected error");
 });
 /// A directory with one loadable module and one that fails evaluation (an
 /// unbound name) but lexes fine, so the token-only fallback documents it.
@@ -85,7 +85,7 @@ test("a degraded module fails the run unless --allow-token-only is passed", {
   );
   // The failure happens before rendering: a failed run must not leave a
   // plausible-looking doc site behind.
-  json := Path.new(out.clone()).join(Path.new(String.from("doc.json")));
+  json := Path.new(out.as_str()).join(Path.new("doc.json"));
   wrote := io.await(exists(&json, io));
   assert(!wrote, "no doc.json is written for a failed run");
 });
@@ -95,7 +95,7 @@ test("--allow-token-only renders, with members on their types and no unexported 
   root := _write_fixture(base.clone(), io);
   out := `${base}/out2`;
   run_doc(_doc_options(root.clone(), out.clone(), true), io).expect("test io failed");
-  json_path := Path.new(out.clone()).join(Path.new(String.from("doc.json")));
+  json_path := Path.new(out.as_str()).join(Path.new("doc.json"));
   wrote := io.await(exists(&json_path, io));
   assert(wrote, "the opt-in run renders its output");
   json := String.from_bytes(io.await(read(&json_path, io)).expect("test io failed"));
@@ -124,7 +124,7 @@ test("a fully loadable tree never needs the flag", {
   out := `${base}/out3`;
   threw := _run_doc_catching(_doc_options(root.clone(), out.clone(), false), io);
   assert(threw.is_none(), "a clean tree must not throw");
-  json := Path.new(out.clone()).join(Path.new(String.from("doc.json")));
+  json := Path.new(out.as_str()).join(Path.new("doc.json"));
   wrote := io.await(exists(&json, io));
   assert(wrote, "the clean run renders normally");
 });

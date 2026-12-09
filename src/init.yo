@@ -233,10 +233,10 @@ _create_agent_file :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  file_path := project_dir.join(Path.new(name.clone()));
+  file_path := project_dir.join(Path.new(name.as_str()));
   file_exists := io.await(exists(file_path.clone(), io));
   if(!file_exists, {
-    try(io.await(write_string(&file_path, &content, io)));
+    try(io.await(write_string(&file_path, content.as_str(), io)));
     println(`  create     ${name}`);
   });
   .Ok(())
@@ -283,8 +283,8 @@ init_project :: (
     );
     // Build the absolute project directory path
     project_dir := cond(
-      options.dir.starts_with(String.from("/")) => Path.new(&options.dir),
-      true => Path.new(&user_cwd_str).join(Path.new(&options.dir))
+      options.dir.starts_with(String.from("/")) => Path.new(options.dir.as_str()),
+      true => Path.new(user_cwd_str.as_str()).join(Path.new(options.dir.as_str()))
     );
     // Derive project name
     raw_name := match(
@@ -305,11 +305,11 @@ init_project :: (
     );
     // Create directory structure
     try(e.await(create_dir_all(&project_dir, e)));
-    try(e.await(create_dir_all(project_dir.join(Path.new(String.from("src"))), e)));
-    try(e.await(create_dir_all(project_dir.join(Path.new(String.from("tests"))), e)));
-    try(e.await(create_dir_all(project_dir.join(Path.new(String.from("spec"))), e)));
+    try(e.await(create_dir_all(project_dir.join(Path.new("src")), e)));
+    try(e.await(create_dir_all(project_dir.join(Path.new("tests")), e)));
+    try(e.await(create_dir_all(project_dir.join(Path.new("spec")), e)));
     // build.yo — abort if already exists
-    build_yo_path := project_dir.join(Path.new(String.from("build.yo")));
+    build_yo_path := project_dir.join(Path.new("build.yo"));
     build_yo_exists := e.await(exists(&build_yo_path, e));
     cond(
       build_yo_exists => {
@@ -317,86 +317,86 @@ init_project :: (
       },
       true => ()
     );
-    try(e.await(write_string(&build_yo_path, generate_build_yo(&project_name), e)));
+    try(e.await(write_string(&build_yo_path, generate_build_yo(&project_name).as_str(), e)));
     // yo.toml
-    yo_toml_path := project_dir.join(Path.new(String.from("yo.toml")));
+    yo_toml_path := project_dir.join(Path.new("yo.toml"));
     yo_toml_exists := e.await(exists(&yo_toml_path, e));
     cond(
       !yo_toml_exists => {
-        try(e.await(write_string(&yo_toml_path, generate_yo_toml(&project_name), e)));
+        try(e.await(write_string(&yo_toml_path, generate_yo_toml(&project_name).as_str(), e)));
       },
       true => ()
     );
     // src/main.yo
-    main_path := project_dir.join(Path.new(String.from("src/main.yo")));
+    main_path := project_dir.join(Path.new("src/main.yo"));
     main_exists := e.await(exists(&main_path, e));
     cond(
       !main_exists => {
-        try(e.await(write_string(&main_path, String.from(generate_main_source()), e)));
+        try(e.await(write_string(&main_path, generate_main_source(), e)));
       },
       true => ()
     );
     // src/lib.yo
-    lib_path := project_dir.join(Path.new(String.from("src/lib.yo")));
+    lib_path := project_dir.join(Path.new("src/lib.yo"));
     lib_exists := e.await(exists(&lib_path, e));
     cond(
       !lib_exists => {
-        try(e.await(write_string(&lib_path, String.from(generate_lib_source()), e)));
+        try(e.await(write_string(&lib_path, generate_lib_source(), e)));
       },
       true => ()
     );
     // tests/main.test.yo
-    test_path := project_dir.join(Path.new(String.from("tests/main.test.yo")));
+    test_path := project_dir.join(Path.new("tests/main.test.yo"));
     test_exists := e.await(exists(&test_path, e));
     cond(
       !test_exists => {
-        try(e.await(write_string(&test_path, String.from(generate_test_file()), e)));
+        try(e.await(write_string(&test_path, generate_test_file(), e)));
       },
       true => ()
     );
     // tests/lib.test.yo
-    lib_test_path := project_dir.join(Path.new(String.from("tests/lib.test.yo")));
+    lib_test_path := project_dir.join(Path.new("tests/lib.test.yo"));
     lib_test_exists := e.await(exists(&lib_test_path, e));
     cond(
       !lib_test_exists => {
-        try(e.await(write_string(&lib_test_path, generate_lib_test_file(project_name.clone()), e)));
+        try(e.await(write_string(&lib_test_path, generate_lib_test_file(project_name.clone()).as_str(), e)));
       },
       true => ()
     );
     // spec/README.md + spec/example.yo — the claims wall and a seed law, so
     // the `yo verify ./spec --strict` line AGENTS.md teaches is green (not
     // a "no .yo files found" error) on a fresh project.
-    spec_readme_path := project_dir.join(Path.new(String.from("spec/README.md")));
+    spec_readme_path := project_dir.join(Path.new("spec/README.md"));
     spec_readme_exists := e.await(exists(&spec_readme_path, e));
     cond(
       !spec_readme_exists => {
-        try(e.await(write_string(&spec_readme_path, generate_spec_readme(), e)));
+        try(e.await(write_string(&spec_readme_path, generate_spec_readme().as_str(), e)));
       },
       true => ()
     );
-    spec_example_path := project_dir.join(Path.new(String.from("spec/example.yo")));
+    spec_example_path := project_dir.join(Path.new("spec/example.yo"));
     spec_example_exists := e.await(exists(&spec_example_path, e));
     cond(
       !spec_example_exists => {
-        try(e.await(write_string(&spec_example_path, generate_spec_example_law(), e)));
+        try(e.await(write_string(&spec_example_path, generate_spec_example_law().as_str(), e)));
       },
       true => ()
     );
     // .gitignore
-    gitignore_path := project_dir.join(Path.new(String.from(".gitignore")));
+    gitignore_path := project_dir.join(Path.new(".gitignore"));
     gitignore_exists := e.await(exists(&gitignore_path, e));
     cond(
       !gitignore_exists => {
-        try(e.await(write_string(&gitignore_path, String.from(generate_gitignore()), e)));
+        try(e.await(write_string(&gitignore_path, generate_gitignore(), e)));
       },
       true => ()
     );
     // README.md
-    readme_path := project_dir.join(Path.new(String.from("README.md")));
+    readme_path := project_dir.join(Path.new("README.md"));
     readme_exists := e.await(exists(&readme_path, e));
     cond(
       !readme_exists => {
-        try(e.await(write_string(&readme_path, generate_readme(&project_name), e)));
+        try(e.await(write_string(&readme_path, generate_readme(&project_name).as_str(), e)));
       },
       true => ()
     );
@@ -419,7 +419,7 @@ init_project :: (
     // Echo the directory as the user typed it, but only when it is not already
     // the cwd (`yo init .`).
     cond(
-      (project_dir.to_string() != Path.new(user_cwd_str.clone()).to_string()) => {
+      (project_dir.to_string() != Path.new(user_cwd_str.as_str()).to_string()) => {
         println(`    cd ${options.dir}`);
       },
       true => ()

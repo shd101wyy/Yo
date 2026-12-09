@@ -1,0 +1,168 @@
+// `ToPath` (VERDICTS-102): every path parameter of std/fs, `Path.join`/`push`,
+// `env.set_current_dir`, `UnixListener.bind`, `UnixStream.connect` and
+// `Command.current_dir` is `&P, where(P <: ToPath)`, a one-expression facade over a
+// non-generic worker. No std gate evaluates a generic body before it is
+// instantiated, so this file calls every facade once with a `str` literal, and
+// three of them with each of `str`, `String` and `Path`.
+//
+// The literals are relative: the test runs in the runner's working directory,
+// under `yo_to_path_probe/`, which it removes.
+pragma(Pragma.AllowUnsafe);
+pragma(Pragma.SkipWasm32Emscripten); // no AF_UNIX socket stack and no fs watcher in WASM
+pragma(Pragma.SkipWasm32Wasi);
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path, ToPath } :: import("std/path");
+{ platform, Platform } :: import("std/process");
+{ Command } :: import("std/process/command");
+{ set_current_dir } :: import("std/env");
+{ UnixListener, UnixStream } :: import("std/net/unix");
+{
+  File,
+  OpenMode,
+  OpenOptions,
+  FilePermission,
+  read_to_string,
+  read,
+  write_string,
+  write,
+  append_file,
+  exists,
+  try_exists,
+  set_permissions,
+  copy,
+  is_file,
+  is_dir,
+  canonicalize,
+  create_dir,
+  create_dir_all,
+  remove_dir,
+  remove_file,
+  rename,
+  hard_link,
+  symlink,
+  read_link,
+  file_type,
+  read_dir,
+  metadata,
+  symlink_metadata,
+  TempDir,
+  TempFile,
+  walk,
+  walk_with,
+  WalkOptions,
+  remove_dir_all,
+  watch,
+  WatchOptions
+} :: import("std/fs");
+
+test("every path facade takes a str literal", {
+  // A run that died before its cleanup leaves the directory behind.
+  stale := io.await(exists("yo_to_path_probe", io));
+  if(stale, {
+    io.await(remove_dir_all("yo_to_path_probe", io)).expect("remove_dir_all");
+  });
+  io.await(create_dir("yo_to_path_probe", io)).expect("create_dir");
+  io.await(create_dir_all("yo_to_path_probe/a/b", io)).expect("create_dir_all");
+  io.await(write_string("yo_to_path_probe/f.txt", "hi", io)).expect("write_string");
+  io.await(append_file("yo_to_path_probe/f.txt", "!", io)).expect("append_file");
+  text := io.await(read_to_string("yo_to_path_probe/f.txt", io)).expect("read_to_string");
+  assert(text == "hi!", "read_to_string reads what write_string and append_file wrote");
+  bytes := io.await(read("yo_to_path_probe/f.txt", io)).expect("read");
+  assert(bytes.len() == usize(3), "read returns 3 bytes");
+  io.await(write("yo_to_path_probe/g.bin", &bytes, io)).expect("write");
+  // `exists(...)` is bound before `assert`: inside it, `exists` is read as the
+  // quantifier (issues/2026-12-09-exists-inside-assert-is-read-as-the-quantifier.md).
+  there := io.await(exists("yo_to_path_probe/g.bin", io));
+  assert(there, "exists");
+  assert(io.await(try_exists("yo_to_path_probe/g.bin", io)).expect("try_exists"), "try_exists");
+  assert(io.await(is_file("yo_to_path_probe/f.txt", io)), "is_file");
+  assert(io.await(is_dir("yo_to_path_probe/a", io)), "is_dir");
+  io.await(set_permissions("yo_to_path_probe/f.txt", FilePermission(mode : u32(0o644)), io)).expect("set_permissions");
+  n := io.await(copy("yo_to_path_probe/f.txt", "yo_to_path_probe/c.txt", io)).expect("copy");
+  assert(n == u64(3), "copy copies 3 bytes");
+  io.await(rename("yo_to_path_probe/c.txt", "yo_to_path_probe/d.txt", io)).expect("rename");
+  ft := io.await(file_type("yo_to_path_probe/d.txt", io)).expect("file_type");
+  assert(match(ft, .File => true, _ => false), "file_type of a regular file");
+  m := io.await(metadata("yo_to_path_probe/d.txt", io)).expect("metadata");
+  assert(m.len() == i64(3), "metadata");
+  sm := io.await(symlink_metadata("yo_to_path_probe/d.txt", io)).expect("symlink_metadata");
+  assert(sm.is_file(), "symlink_metadata");
+  canon := io.await(canonicalize("yo_to_path_probe", io)).expect("canonicalize");
+  assert(canon.is_absolute(), "canonicalize returns an absolute path");
+  entries := io.await(read_dir("yo_to_path_probe", io)).expect("read_dir");
+  assert(entries.len() == usize(4), "read_dir sees a, f.txt, g.bin and d.txt");
+  all := io.await(walk("yo_to_path_probe", io)).expect("walk");
+  assert(all.len() == usize(5), "walk sees a, a/b, f.txt, g.bin and d.txt");
+  some := io.await(walk_with("yo_to_path_probe", &WalkOptions.defaults(), io)).expect("walk_with");
+  assert(some.len() == all.len(), "walk_with with the defaults is walk");
+  f := io.await(File.open("yo_to_path_probe/f.txt", .Read, io)).expect("File.open");
+  io.await(f.close(io)).expect("close");
+  fw := io.await(File.open_with("yo_to_path_probe/h.txt", .Write, FilePermission.default(), io)).expect("File.open_with");
+  io.await(fw.close(io)).expect("close");
+  fo := io.await(File.open_opts("yo_to_path_probe/f.txt", OpenOptions.new().read(true), io)).expect("File.open_opts");
+  io.await(fo.close(io)).expect("close");
+  fow := io.await(File.open_opts_with("yo_to_path_probe/f.txt", OpenOptions.new().read(true), FilePermission.default(), io)).expect("File.open_opts_with");
+  io.await(fow.close(io)).expect("close");
+  td := io.await(TempDir.new_in("yo_to_path_probe", io)).expect("TempDir.new_in");
+  io.await(td.remove(io)).expect("TempDir.remove");
+  tf := io.await(TempFile.new_in("yo_to_path_probe", io)).expect("TempFile.new_in");
+  io.await(tf.remove(io)).expect("TempFile.remove");
+  w := watch("yo_to_path_probe", WatchOptions.defaults(), io).expect("watch");
+  w.close();
+  cond(
+    (platform == Platform.Windows) => (),
+    true => {
+      io.await(hard_link("yo_to_path_probe/f.txt", "yo_to_path_probe/hl.txt", io)).expect("hard_link");
+      io.await(symlink("f.txt", "yo_to_path_probe/sl.txt", io)).expect("symlink");
+      target := io.await(read_link("yo_to_path_probe/sl.txt", io)).expect("read_link");
+      assert(target.to_string() == "f.txt", "read_link returns the target as written");
+      listener := io.await(UnixListener.bind("yo_to_path_probe/s.sock", io)).expect("UnixListener.bind");
+      client := io.await(UnixStream.connect("yo_to_path_probe/s.sock", io)).expect("UnixStream.connect");
+      io.await(client.close(io)).expect("close");
+      io.await(listener.close(io)).expect("close");
+    }
+  );
+  set_current_dir(".").expect("set_current_dir");
+  _cmd := Command.new("true").current_dir("yo_to_path_probe");
+  io.await(remove_file("yo_to_path_probe/d.txt", io)).expect("remove_file");
+  io.await(remove_dir("yo_to_path_probe/a/b", io)).expect("remove_dir");
+  io.await(remove_dir_all("yo_to_path_probe", io)).expect("remove_dir_all");
+  gone := io.await(exists("yo_to_path_probe", io));
+  assert(!gone, "remove_dir_all removed the tree");
+});
+
+test("str, String and Path name the same path", {
+  lit := "yo_to_path_probe_kinds.txt";
+  s := String.from(lit);
+  p := Path.new(lit);
+  io.await(write_string(lit, "k", io)).expect("write_string");
+  by_str := io.await(exists(lit, io));
+  by_string := io.await(exists(&s, io));
+  by_path := io.await(exists(&p, io));
+  by_as_str := io.await(exists(s.as_str(), io));
+  assert(by_str && (by_string && (by_path && by_as_str)), "exists at str, String and Path");
+  t1 := io.await(read_to_string(lit, io)).expect("read_to_string str");
+  t2 := io.await(read_to_string(&s, io)).expect("read_to_string String");
+  t3 := io.await(read_to_string(&p, io)).expect("read_to_string Path");
+  assert((t1 == t2) && (t2 == t3), "read_to_string at str, String and Path");
+  base := Path.new("a");
+  j1 := base.join("b");
+  j2 := base.join(&String.from("b"));
+  j3 := base.join(&Path.new("b"));
+  assert((j1 == j2) && (j2 == j3), "join at str, String and Path");
+  mut(q) := Path.new("a");
+  q.push("b");
+  assert(q == j1, "push");
+  io.await(remove_file(&p, io)).expect("remove_file");
+});
+
+test("a user's own ToPath-generic function", {
+  render :: (fn(generic(P : ?Sized), path : &P, where(P <: ToPath)) -> String)(
+    path.to_path().to_string()
+  );
+  assert(render("x/./y") == "x/y", "str");
+  assert(render(&String.from("x/y")) == "x/y", "String");
+  assert(render(&Path.new("x//y")) == "x/y", "Path");
+});

@@ -249,7 +249,7 @@ get_std_path_override :: (fn() -> Option(String))({
 /// only — no symlink resolution: this is sync and runs inside the module
 /// loader. Falls back to the raw spelling when the cwd is unobtainable.
 _std_canonicalize :: (fn(p : &String) -> String)({
-  path := Path.new(p.clone());
+  path := Path.new(p.as_str());
   if(!path.is_absolute(), {
     match(
       process_current_dir(),
@@ -317,7 +317,7 @@ resolve_std_path :: (fn() -> String)({
       dir := exe_path.parent();
       while(dir.is_some(), {
         d := dir.unwrap();
-        candidate := d.join(Path.new(String.from("std")));
+        candidate := d.join(Path.new("std"));
         if(file_exists_sync(candidate.to_string()), {
           return(_std_canonicalize(candidate.to_string()));
         });
@@ -334,7 +334,7 @@ resolve_std_path :: (fn() -> String)({
 /// one.
 _dir_holds_prelude :: (fn(dir : &String) -> bool)(
   file_exists_sync(
-    Path.new(dir.clone()).join(Path.new(String.from("prelude.yo"))).to_string()
+    Path.new(dir.as_str()).join(Path.new("prelude.yo")).to_string()
   )
 );
 /// The std root that contains `entry`, if any: the NEAREST ancestor of the
@@ -343,7 +343,7 @@ _dir_holds_prelude :: (fn(dir : &String) -> bool)(
 /// Nearest-first, so a std tree nested inside another resolves to its own
 /// root.
 _entry_std_root :: (fn(entry : &String) -> Option(String))({
-  ancestors := Path.new(_std_canonicalize(entry.clone())).ancestors();
+  ancestors := Path.new(_std_canonicalize(entry.clone()).as_str()).ancestors();
   (ai : usize) = usize(0);
   while(ai < ancestors.len(), {
     dir := ancestors(ai).to_string();
@@ -2089,9 +2089,9 @@ _load_imports_file :: (fn() -> Result(unit, AnyError))({
                 return(.Err(dyn(Box.new(`--imports ${p}: line ${(i + usize(1)).to_string()} has an empty name or root: ${line}`))));
               });
               abs_root := if(
-                Path.new(root.clone()).is_absolute(),
+                Path.new(root.as_str()).is_absolute(),
                 root,
-                Path.new(cwd_str.clone()).join(Path.new(&root)).normalize().to_string()
+                Path.new(cwd_str.as_str()).join(Path.new(root.as_str())).normalize().to_string()
               );
               set_import_root(&name, &abs_root);
             }
@@ -2121,7 +2121,7 @@ _register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyErr
     return(.Ok(()));
   });
   entry_dir := match(
-    Path.new(fs_path.clone()).parent(),
+    Path.new(fs_path.as_str()).parent(),
     .Some(p) => {
       ps := p.to_string();
       if(ps.len() == usize(0), String.from("."), ps)
@@ -2284,7 +2284,7 @@ _record_static_import_edges :: (
 )({
   current_file := importer.replace(String.from("file://"), "");
   current_dir := match(
-    Path.new(&current_file).parent(),
+    Path.new(current_file.as_str()).parent(),
     .Some(p) => p.to_string(),
     .None => String.from(".")
   );

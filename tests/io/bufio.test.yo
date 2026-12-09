@@ -22,11 +22,11 @@ pragma(Pragma.AllowUnsafe);
 // the handler's `unwind` was untypeable at def time and silently hollow
 // (issues/fixed/ctl-handler-escaping-its-defining-fn-is-untypeable.md).
 _p :: (fn(name : &(str, static)) -> Path)(
-  Path.new(path_join(temp_dir(), `yo_io_bufio_`.to_string() + String.from(name)))
+  Path.new((path_join(temp_dir(), `yo_io_bufio_`.to_string() + String.from(name))).as_str())
 );
 test("BufReader read_line: single line, multiple lines, no trailing newline", {
   path := _p("lines.txt");
-  io.await(write_string(&path, `alpha\nbeta\ngamma`.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&path, (`alpha\nbeta\ngamma`.to_string()).as_str(), io)).expect("unexpected error");
   f := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
   br := BufReader(File).new(f);
   assert(io.await(br.read_line(io)).expect("unexpected error").unwrap() == `alpha`, "line 1");
@@ -38,14 +38,14 @@ test("BufReader read_line: single line, multiple lines, no trailing newline", {
 });
 test("BufReader read_line: empty file is None, only-newlines are empty lines", {
   pe := _p("empty.txt");
-  io.await(write_string(&pe, ``.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&pe, (``.to_string()).as_str(), io)).expect("unexpected error");
   fe := io.await(File.open(&pe, OpenMode.Read, io)).expect("unexpected error");
   bre := BufReader(File).new(fe);
   assert(io.await(bre.read_line(io)).expect("unexpected error").is_none(), "empty file: None");
   io.await(bre.get_ref().close(io)).expect("unexpected error");
   io.await(remove_file(&pe, io)).expect("unexpected error");
   pn := _p("newlines.txt");
-  io.await(write_string(&pn, `\n\n`.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&pn, (`\n\n`.to_string()).as_str(), io)).expect("unexpected error");
   fn2 := io.await(File.open(&pn, OpenMode.Read, io)).expect("unexpected error");
   brn := BufReader(File).new(fn2);
   assert(io.await(brn.read_line(io)).expect("unexpected error").unwrap() == ``, "first empty line");
@@ -56,7 +56,7 @@ test("BufReader read_line: empty file is None, only-newlines are empty lines", {
 });
 test("BufReader read_line crosses buffer chunks (tiny capacity)", {
   path := _p("chunky.txt");
-  io.await(write_string(&path, `abcdefghijklmnop\nqrstuv\n`.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&path, (`abcdefghijklmnop\nqrstuv\n`.to_string()).as_str(), io)).expect("unexpected error");
   f := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
   br := BufReader(File).with_capacity(f, usize(4));
   assert(io.await(br.read_line(io)).expect("unexpected error").unwrap() == `abcdefghijklmnop`, "line spanning 4 fills");
@@ -66,7 +66,7 @@ test("BufReader read_line crosses buffer chunks (tiny capacity)", {
 });
 test("BufReader raw read: buffered serve, partial then remaining, EOF is 0", {
   path := _p("raw.txt");
-  io.await(write_string(&path, `0123456789`.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&path, (`0123456789`.to_string()).as_str(), io)).expect("unexpected error");
   f := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
   br := BufReader(File).new(f);
   mut(buf) := ArrayList(u8).new();
@@ -112,7 +112,7 @@ test("BufReader large read bypasses the buffer", {
 });
 test("BufReader gets read_to_end and read_to_string as trait defaults", {
   path := _p("defaults.txt");
-  io.await(write_string(&path, `héllo bufio`.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&path, (`héllo bufio`.to_string()).as_str(), io)).expect("unexpected error");
   f := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
   br := BufReader(File).with_capacity(f, usize(4));
   all := io.await(br.read_to_end(io)).expect("unexpected error");
@@ -127,7 +127,7 @@ test("BufReader gets read_to_end and read_to_string as trait defaults", {
 });
 test("BufReader read_exact frames exactly and reports a short frame as UnexpectedEof", {
   path := _p("frames.txt");
-  io.await(write_string(&path, `HEADERBODYX`.to_string(), io)).expect("unexpected error");
+  io.await(write_string(&path, (`HEADERBODYX`.to_string()).as_str(), io)).expect("unexpected error");
   f := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
   br := BufReader(File).with_capacity(f, usize(3));
   frame := io.await(br.read_exact(usize(6), io)).expect("unexpected error");
@@ -231,7 +231,7 @@ test("BufWriter write_string and write_bytes buffer without pointers", {
   // pointer exercise. Both must batch like `write` does — nothing reaches the
   // file until the buffer fills or `flush` runs.
   dir := temp_dir();
-  p := Path.new(path_join(&dir, String.from("yo_bufio_wstr.txt")));
+  p := Path.new((path_join(&dir, String.from("yo_bufio_wstr.txt"))).as_str());
   fw := io.await(File.open(&p, OpenMode.Write, io)).expect("unexpected error");
   bw := BufWriter(File).with_capacity(fw, usize(64));
   io.await(bw.write_string(String.from("hello "), io)).expect("unexpected error");
@@ -254,7 +254,7 @@ test("BufWriter write_string and write_bytes buffer without pointers", {
 });
 test("BufWriter write_string of an empty String is a no-op", {
   dir := temp_dir();
-  p := Path.new(path_join(&dir, String.from("yo_bufio_wempty.txt")));
+  p := Path.new((path_join(&dir, String.from("yo_bufio_wempty.txt"))).as_str());
   fw := io.await(File.open(&p, OpenMode.Write, io)).expect("unexpected error");
   bw := BufWriter(File).new(fw);
   io.await(bw.write_string(String.new(), io)).expect("unexpected error");

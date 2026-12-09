@@ -72,8 +72,8 @@ _find_bundled_context_pack :: (
   override := env.var("YO_CONTEXT_PACK");
   if(override.is_ok(), {
     // AUTHORITATIVE pin: no fall-through when it names nothing.
-    p := Path.new(override.unwrap_or(String.from(".")));
-    pinned_file := p.join(Path.new(String.from(PACK_FILENAME)));
+    p := Path.new(override.unwrap_or(String.from(".")).as_str());
+    pinned_file := p.join(Path.new(PACK_FILENAME));
     target := cond(
       try(_is_dir(&p, io)) => pinned_file,
       true => p
@@ -89,7 +89,7 @@ _find_bundled_context_pack :: (
     anc := starts(s).ancestors();
     (i : usize) = usize(0);
     while(i < anc.len(), {
-      candidate := anc(i).join(Path.new(String.from("pack"))).join(Path.new(String.from(PACK_FILENAME)));
+      candidate := anc(i).join(Path.new("pack")).join(Path.new(PACK_FILENAME));
       if(try(_is_file(&candidate, io)), {
         return(.Ok(Option(Path).Some(candidate)));
       });
@@ -114,7 +114,7 @@ _lookup_starts :: (fn() -> ArrayList(Path))({
   match(
     current_dir(),
     .Ok(p) => {
-      starts.push(Path.new(p.to_string()));
+      starts.push(Path.new(p.to_string().as_str()));
     },
     .Err(_) => ()
   );
@@ -136,7 +136,7 @@ _DOCS_MARKER_B :: "INDEX.md";
 _find_bundled_docs :: (fn(io : Io) -> Result(Option(Path), AnyError))({
   override := env.var("YO_CONTEXT_DOCS");
   if(override.is_ok(), {
-    p := Path.new(override.unwrap_or(String.from(".")));
+    p := Path.new(override.unwrap_or(String.from(".")).as_str());
     if(try(_is_dir(&p, io)), {
       return(.Ok(Option(Path).Some(p)));
     });
@@ -148,9 +148,9 @@ _find_bundled_docs :: (fn(io : Io) -> Result(Option(Path), AnyError))({
     anc := starts(s).ancestors();
     (i : usize) = usize(0);
     while(i < anc.len(), {
-      candidate := anc(i).join(Path.new(String.from("docs"))).join(Path.new(String.from("en-US")));
-      a_ok := try(_is_file(candidate.join(Path.new(String.from(_DOCS_MARKER_A))), io));
-      if(a_ok && try(_is_file(candidate.join(Path.new(String.from(_DOCS_MARKER_B))), io)), {
+      candidate := anc(i).join(Path.new("docs")).join(Path.new("en-US"));
+      a_ok := try(_is_file(candidate.join(Path.new(_DOCS_MARKER_A)), io));
+      if(a_ok && try(_is_file(candidate.join(Path.new(_DOCS_MARKER_B)), io)), {
         return(.Ok(Option(Path).Some(candidate)));
       });
       i = (i + usize(1));
@@ -387,12 +387,12 @@ _context_corpus_root :: (fn(explicit : &String, io : Io) -> Result(String, AnyEr
   if(explicit.len() == usize(0), {
     return(.Ok(resolve_std_path()));
   });
-  p := Path.new(explicit.clone());
+  p := Path.new(explicit.as_str());
   root := cond(
     p.is_absolute() => explicit.clone(),
-    true => Path.new(_user_cwd()).join(&p).normalize().to_string()
+    true => Path.new(_user_cwd().as_str()).join(&p).normalize().to_string()
   );
-  if(!try(_is_dir(Path.new(root.clone()), io)), {
+  if(!try(_is_dir(Path.new(root.as_str()), io)), {
     try(_fail(_EXIT_USAGE, tr(`context: --path '${explicit}' is not a directory`, `context：--path '${explicit}' 不是目录`)));
   });
   .Ok(root)
@@ -440,12 +440,12 @@ _dep_corpora :: (
       return(.Ok(out));
     }
   );
-  base := Path.new(manifest_path.clone()).parent().unwrap_or(Path.new(String.from(".")));
-  lock_path := base.join(Path.new(String.from("yo.lock"))).to_string();
-  if(!io.await(exists(Path.new(lock_path.clone()), io)), {
+  base := Path.new(manifest_path.as_str()).parent().unwrap_or(Path.new("."));
+  lock_path := base.join(Path.new("yo.lock")).to_string();
+  if(!io.await(exists(Path.new(lock_path.as_str()), io)), {
     try(_fail(_EXIT_USAGE, tr(`context: --deps: ${lock_path} does not exist. Run yo install.`, `context：--deps：${lock_path} 不存在。请运行 yo install。`)));
   });
-  text := try(io.await(read_to_string(Path.new(lock_path.clone()), io)));
+  text := try(io.await(read_to_string(Path.new(lock_path.as_str()), io)));
   lock := match(
     parse_lock_file(&text),
     .Ok(l) => l,
@@ -462,7 +462,7 @@ _dep_corpora :: (
       match(
         store_tree_dir(get_global_cache_dir(), pkg.integrity.clone()),
         .Ok(tree) => {
-          if(!io.await(exists(Path.new(tree.clone()), io)), {
+          if(!io.await(exists(Path.new(tree.as_str()), io)), {
             try(
               _fail(
                 _EXIT_USAGE,
@@ -480,8 +480,8 @@ _dep_corpora :: (
     }, {
       rel := pkg.path();
       if(rel.len() > usize(0), {
-        root := base.join(Path.new(&rel)).normalize().to_string();
-        if(!io.await(exists(Path.new(root.clone()), io)), {
+        root := base.join(Path.new(rel.as_str())).normalize().to_string();
+        if(!io.await(exists(Path.new(root.as_str()), io)), {
           try(_fail(_EXIT_USAGE, tr(`context: path dependency '${pkg.name}' not found at ${root}`, `context：路径依赖 '${pkg.name}' 不在 ${root}`)));
         });
         out.push(Corpus(root : root, prefix : pkg.name.clone()));
@@ -900,7 +900,7 @@ _module_page :: (fn(mods : &ArrayList(ContextIndexModule), module : &String, io 
     m := mods(i).clone();
     i = (i + usize(1));
     if(m.module == module.*, {
-      path := Path.new(module_md_dir(m.index_dir.clone(), module.clone())).join(Path.new(`${module_leaf(module.clone())}.md`));
+      path := Path.new((module_md_dir(m.index_dir.clone(), module.clone())).as_str()).join(Path.new(`${module_leaf(module.clone())}.md`.as_str()));
       if(!io.await(exists(path.clone(), io)), {
         return(.Ok(String.new()));
       });
@@ -1482,7 +1482,7 @@ _require_docs_dir :: (fn(io : Io) -> Result(Path, AnyError))(
           )
         )
       );
-      .Ok(Path.new(String.new()))
+      .Ok(Path.new(""))
     }
   )
 );
@@ -1493,7 +1493,7 @@ _run_context_docs_list :: (fn(as_json : bool, io : Io) -> Result(unit, AnyError)
   titles := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < names.len(), {
-    content := try(io.await(read_to_string(dir.join(Path.new(`${names(i)}.md`)), io)));
+    content := try(io.await(read_to_string(dir.join(Path.new(`${names(i)}.md`.as_str())), io)));
     titles.push(_doc_title(&content));
     i = (i + usize(1));
   });
@@ -1551,7 +1551,7 @@ _run_context_doc :: (fn(query : &String, as_json : bool, io : Io) -> Result(unit
       String.new()
     }
   );
-  content := try(io.await(read_to_string(dir.join(Path.new(`${name}.md`)), io)));
+  content := try(io.await(read_to_string(dir.join(Path.new(`${name}.md`.as_str())), io)));
   if(as_json, {
     o := JsonValue.object();
     o.insert(String.from("name"), _jstr(name.clone()));
@@ -1661,7 +1661,7 @@ run_context :: (
           )
         )
       );
-      Path.new(String.new())
+      Path.new("")
     }
   );
   content := try(io.await(read_to_string(&pack_path, io)));

@@ -100,7 +100,7 @@ _make_dir_entry :: (fn(name : &(str, static)) -> DirEntry)(
     file_name : String.from(name),
     file_type : FileType.File,
     ino : u64(0),
-    parent : Path.new(String.new())
+    parent : Path.new("")
   )
 );
 test("sort_dir_entries: empty list stays empty", {
@@ -268,8 +268,8 @@ test("auth_refusal_message: names the variable to set, never a token", {
 /// Write each `(path, contents)` pair under a fresh `root/<name>` and return
 /// that directory.
 _ch_tree :: (fn(name : &(str, static), files : &ArrayList(String), io : Io) -> String)({
-  dir := temp_dir().join(Path.new(String.from("yo_ch_trees"))).join(Path.new(String.from(name))).to_string();
-  if(io.await(exists(Path.new(dir.clone()), io)), {
+  dir := temp_dir().join(Path.new("yo_ch_trees")).join(Path.new(name)).to_string();
+  if(io.await(exists(Path.new(dir.as_str()), io)), {
     match(io.await(remove_store_tree(dir.clone(), io)), .Ok(_) => (), .Err(_) => panic("could not clear the fixture"));
   });
   (mut(i) : usize) = usize(0);
@@ -277,10 +277,10 @@ _ch_tree :: (fn(name : &(str, static), files : &ArrayList(String), io : Io) -> S
     rel := files(i).clone();
     contents := files(i + usize(1)).clone();
     i = (i + usize(2));
-    full := Path.new(`${dir}/${rel}`);
-    parent := match(full.parent(), .Some(pp) => pp, .None => Path.new(dir.clone()));
+    full := Path.new(`${dir}/${rel}`.as_str());
+    parent := match(full.parent(), .Some(pp) => pp, .None => Path.new(dir.as_str()));
     match(io.await(create_dir_all(&parent, io)), .Ok(_) => (), .Err(_) => panic("create_dir_all failed"));
-    match(io.await(write_string(&full, &contents, io)), .Ok(_) => (), .Err(_) => panic("write_string failed"));
+    match(io.await(write_string(&full, contents.as_str(), io)), .Ok(_) => (), .Err(_) => panic("write_string failed"));
   });
   dir
 });
@@ -333,7 +333,7 @@ test("compute_content_hash: a symbolic link in a tree is an error", {
   // `_extract_tree` writes links as plain files (`core.symlinks=false`), so a
   // link is something written in later, and it would let a read leave the tree.
   dir := _ch_tree("link", _ch_files("t", "target bytes"), io);
-  match(io.await(symlink(Path.new(String.from("t")), Path.new(`${dir}/l`), io)), .Ok(_) => (), .Err(_) => panic("symlink failed"));
+  match(io.await(symlink(Path.new("t"), Path.new(`${dir}/l`.as_str()), io)), .Ok(_) => (), .Err(_) => panic("symlink failed"));
   match(
     io.await(compute_content_hash(&dir, io)),
     .Ok(h) => panic(`a tree with a link hashed to ${h.integrity}`),
@@ -370,12 +370,12 @@ _fm_fixture :: (fn(root : &Path, io : Io) -> _FmFixture)({
   if(io.await(exists(root.clone(), io)), {
     io.await(remove_store_tree(root.to_string(), io)).expect("unexpected error");
   });
-  repo := root.join(Path.new(String.from("repo"))).to_string();
-  io.await(create_dir_all(Path.new(repo.clone()), io)).expect("unexpected error");
+  repo := root.join(Path.new("repo")).to_string();
+  io.await(create_dir_all(Path.new(repo.as_str()), io)).expect("unexpected error");
   _fm_git(&repo, io, "init", "--quiet");
   _fm_git(&repo, io, "config", "user.email", "fixture@example.com");
   _fm_git(&repo, io, "config", "user.name", "fixture");
-  io.await(write_string(Path.new(`${repo}/lib.yo`), String.from("VERSION :: `1.0.0`;\n"), io)).expect("unexpected error");
+  io.await(write_string(Path.new(`${repo}/lib.yo`.as_str()), "VERSION :: `1.0.0`;\n", io)).expect("unexpected error");
   _fm_git(&repo, io, "add", "lib.yo");
   _fm_git(&repo, io, "commit", "--quiet", "-m one");
   mut(rp) := git_command();
@@ -386,21 +386,21 @@ _fm_fixture :: (fn(root : &Path, io : Io) -> _FmFixture)({
   out := io.await(rp.output(io)).expect("unexpected error");
   sha := String.from_bytes(out.stdout.clone()).trim();
   assert(sha.len() == usize(40), "rev-parse HEAD returned a commit");
-  cache := root.join(Path.new(String.from("cache"))).to_string();
+  cache := root.join(Path.new("cache")).to_string();
   // The resolver's `ensure_cache_layout` normally creates these before any
   // fetch: the store (the lock file and the landed trees), the bare mirrors.
-  io.await(create_dir_all(Path.new(`${cache}/store`), io)).expect("unexpected error");
-  io.await(create_dir_all(Path.new(`${cache}/git`), io)).expect("unexpected error");
+  io.await(create_dir_all(Path.new(`${cache}/store`.as_str()), io)).expect("unexpected error");
+  io.await(create_dir_all(Path.new(`${cache}/git`.as_str()), io)).expect("unexpected error");
   _FmFixture(repo : repo, cache : cache, sha : sha)
 });
 /// `path`'s permission bits.
 _fm_mode :: (fn(path : &String, io : Io) -> u32)({
-  md := io.await(symlink_metadata(Path.new(path.clone()), io)).expect("unexpected error");
+  md := io.await(symlink_metadata(Path.new(path.as_str()), io)).expect("unexpected error");
   (md.mode() & u32(0o7777))
 });
 /// Is `path`'s owner-write bit clear?
 _fm_read_only :: (fn(path : &String, io : Io) -> bool)({
-  md := io.await(symlink_metadata(Path.new(path.clone()), io)).expect("unexpected error");
+  md := io.await(symlink_metadata(Path.new(path.as_str()), io)).expect("unexpected error");
   ((md.mode() & u32(0o200)) == u32(0))
 });
 test("fetch_package: a landed tree is read-only; a mutated one is detected and re-fetched", {
@@ -411,7 +411,7 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   // one that restores write permission first is still caught by the reuse
   // path's re-hash, which re-fetches the tree under `repair` (`yo install`)
   // (issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md).
-  root := temp_dir().join(Path.new(String.from("yo_fm_store_repair")));
+  root := temp_dir().join(Path.new("yo_fm_store_repair"));
   fx := _fm_fixture(&root, io);
   no_lock := Option(String).None;
   first := io.await(
@@ -427,23 +427,23 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   second := io.await(
     fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io)
   ).expect("fixture io failed");
-  landed := io.await(exists(Path.new(`${second.dir}/lib.yo`), io));
+  landed := io.await(exists(Path.new(`${second.dir}/lib.yo`.as_str()), io));
   assert(landed, "the locked reuse found the landed tree");
   // The corruption: a writer that restores write permission, then writes
   // into the STORED tree, marker and all.
   io.await(set_tree_writable(&second.dir, true, io)).expect("fixture io failed");
-  io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io)).expect("fixture io failed");
+  io.await(write_string(Path.new(`${second.dir}/lib.yo`.as_str()), "VERSION :: `9.9.9`;\n", io)).expect("fixture io failed");
   third := io.await(
     fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io)
   ).expect("fixture io failed");
-  text := io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io)).expect("fixture io failed");
+  text := io.await(read_to_string(Path.new(`${third.dir}/lib.yo`.as_str()), io)).expect("fixture io failed");
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
   assert(_fm_read_only(`${third.dir}/lib.yo`, io), "the re-fetched tree is read-only again");
   io.await(remove_store_tree(root.to_string(), io)).expect("fixture io failed");
 });
 test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commit", {
-  root := temp_dir().join(Path.new(String.from("yo_fm_mistyped_tag")));
+  root := temp_dir().join(Path.new("yo_fm_mistyped_tag"));
   fx := _fm_fixture(&root, io);
   match(
     io.await(resolve_git_ref(fx.repo.clone(), String.from("v9.9.9"), io)),
@@ -468,10 +468,10 @@ test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commi
   io.await(remove_store_tree(root.to_string(), io)).expect("fixture io failed");
 });
 test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
-  root := temp_dir().join(Path.new(String.from("yo_fm_shallow")));
+  root := temp_dir().join(Path.new("yo_fm_shallow"));
   fx := _fm_fixture(&root, io);
   // A second commit: the first must arrive without it.
-  io.await(write_string(Path.new(`${fx.repo}/two.yo`), String.from("TWO :: 2;\n"), io)).expect("fixture io failed");
+  io.await(write_string(Path.new(`${fx.repo}/two.yo`.as_str()), "TWO :: 2;\n", io)).expect("fixture io failed");
   _fm_git(&fx.repo, io, "add", "two.yo");
   _fm_git(&fx.repo, io, "commit", "--quiet", "-m two");
   no_lock := Option(String).None;
@@ -479,7 +479,7 @@ test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
     fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io)
   ).expect("fixture io failed");
   assert(fetched.commit == fx.sha, "the asked-for commit");
-  assert(!io.await(exists(Path.new(`${fetched.dir}/two.yo`), io)), "the later commit's file is not in the tree");
+  assert(!io.await(exists(Path.new(`${fetched.dir}/two.yo`.as_str()), io)), "the later commit's file is not in the tree");
   mut(cnt) := git_command();
   cnt = cnt.arg("--git-dir");
   cnt = cnt.arg(`${fx.cache}/git/${url_key(&fx.repo)}.git`.as_str());

@@ -559,7 +559,8 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | Rust | Yo |
 | --- | --- |
 | `Vec<T>`, `vec![..]` | `ArrayList(T)` (`std/collections/array-list`), `ArrayList(T).from([..])` |
-| `VecDeque`, `BinaryHeap`, `PathBuf` | `Deque`, `PriorityQueue`, `Path` (one owned type) |
+| `VecDeque`, `BinaryHeap`, `PathBuf` | `Deque`, `PriorityQueue`, `Path` (owned) |
+| `AsRef<Path>` | `&P, P <: ToPath`: pass `"a.txt"`, `&s`, `&p` |
 | `char` | `rune` (`char` is C's 8-bit type) |
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` |
 | `Not` | `LogicalNot`/`BitNot` |

@@ -301,9 +301,9 @@ test("artifact stamp: a different compiler binary is a different stamp", {
   /// (issues/fixed/yo-build-cache-ignores-which-compiler-built-the-artifact.md).
   /// The RECORD pass reads only the depfile, so the inputs here are fixed.
   dir := `/tmp/yo_build_stamp_identity_fixture`;
-  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
   depfile := `${dir}/app.deps`;
-  io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io)).expect("test io failed");
+  io.await(write_string(Path.new(depfile.as_str()), "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n", io)).expect("test io failed");
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
@@ -324,9 +324,9 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   /// item 8). `/bin/echo --version` prints a line and exits 0, so the probe
   /// takes it for a solver.
   dir := `/tmp/yo_build_stamp_solver_fixture`;
-  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("test io failed");
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
   depfile := `${dir}/app.deps`;
-  io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io)).expect("test io failed");
+  io.await(write_string(Path.new(depfile.as_str()), "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n", io)).expect("test io failed");
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
@@ -363,9 +363,9 @@ test("artifact stamp: an input the depfile names that is gone disables the cache
   /// read as a successful empty read
   /// (issues/retired/2026-12-04-yo-fix-errors-as-values-turns-an-unwind-that-aborts-a-task-into-a-return.md).
   dir := `/tmp/yo_build_stamp_missing_input_fixture`;
-  io.await(create_dir_all(Path.new(dir.clone()), io)).expect("create the fixture dir");
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("create the fixture dir");
   depfile := `${dir}/app.deps`;
-  io.await(write_string(Path.new(depfile.clone()), `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ${dir}/gone.yo\n`, io)).expect("write the depfile");
+  io.await(write_string(Path.new(depfile.as_str()), `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ${dir}/gone.yo\n`.as_str(), io)).expect("write the depfile");
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
@@ -376,7 +376,7 @@ test("artifact stamp: an input the depfile names that is gone disables the cache
 /// Remove a fixture dir, tolerating absence.
 _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
   match(
-    io.await(remove_dir_all(Path.new(path.clone()), io)),
+    io.await(remove_dir_all(Path.new(path.as_str()), io)),
     .Ok(v) => v,
     .Err(_e) => {
       return(());
@@ -418,14 +418,14 @@ test("the build's default C compiler is probed, not the literal clang", {
   // (issues/fixed/2026-11-03-the-build-runner-cc-probe-test-fails-on-every-rerun-on-one-box.md).
   scratch := `/tmp/yo_build_cc_probe_fixture.${process_id().to_string()}`;
   empty := `/tmp/yo_build_cc_probe_fixture_empty.${process_id().to_string()}`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io)).expect("unexpected error");
-  io.await(create_dir_all(Path.new(empty.clone()), io)).expect("unexpected error");
+  io.await(create_dir_all(Path.new(scratch.as_str()), io)).expect("unexpected error");
+  io.await(create_dir_all(Path.new(empty.as_str()), io)).expect("unexpected error");
   self_argv := args();
   exe_suffix := if(platform == Platform.Windows, String.from(".exe"), String.new());
   // A `cc` but NO `clang`: the clang-less box the issue was filed from.
   match(
     io.await(
-      copy(Path.new(&self_argv(usize(0))), Path.new(`${scratch}/cc${exe_suffix}`), io)
+      copy(Path.new(self_argv(usize(0)).as_str()), Path.new(`${scratch}/cc${exe_suffix}`.as_str()), io)
     ),
     .Ok(v) => v,
     .Err(err) => {
@@ -446,7 +446,7 @@ test("the build's default C compiler is probed, not the literal clang", {
   // clang present again: the probe's first candidate must win over cc.
   match(
     io.await(
-      copy(Path.new(&self_argv(usize(0))), Path.new(`${scratch}/clang${exe_suffix}`), io)
+      copy(Path.new(self_argv(usize(0)).as_str()), Path.new(`${scratch}/clang${exe_suffix}`.as_str()), io)
     ),
     .Ok(v) => v,
     .Err(err) => {

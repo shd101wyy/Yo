@@ -164,91 +164,91 @@ fs_file :: import("std/fs/file");
 { temp_dir, path_join } :: import("../helper");
 test("find_yo_version_file: finds .yo-version in current directory", {
   base := path_join(temp_dir(), `yo_ver_cur`);
-  io.await(fs_dir.create_dir_all(Path.new(base.clone()), io)).expect("unexpected exception");
+  io.await(fs_dir.create_dir_all(Path.new(base.as_str()), io)).expect("unexpected exception");
   vfile := path_join(base.clone(), `.yo-version`);
-  io.await(fs_file.write_string(Path.new(vfile.clone()), String.from("0.1.12\n"), io)).expect("unexpected exception");
-  found := io.await(find_yo_version_file(Path.new(base.clone()), io));
+  io.await(fs_file.write_string(Path.new(vfile.as_str()), "0.1.12\n", io)).expect("unexpected exception");
+  found := io.await(find_yo_version_file(Path.new(base.as_str()), io));
   match(
     found,
     .Some(p) => assert(p.to_string() == vfile, "must find the file in the start dir"),
     .None => assert(false, "expected to find .yo-version")
   );
-  io.await(fs_dir.remove_file(Path.new(&vfile), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_dir(Path.new(&base), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_file(Path.new(vfile.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(base.as_str()), io)).expect("unexpected exception");
 });
 test("find_yo_version_file: finds .yo-version in parent directory", {
   base := path_join(temp_dir(), `yo_ver_par`);
   child := path_join(base.clone(), `child`);
-  io.await(fs_dir.create_dir_all(Path.new(child.clone()), io)).expect("unexpected exception");
+  io.await(fs_dir.create_dir_all(Path.new(child.as_str()), io)).expect("unexpected exception");
   vfile := path_join(base.clone(), `.yo-version`);
-  io.await(fs_file.write_string(Path.new(vfile.clone()), String.from("0.1.12\n"), io)).expect("unexpected exception");
-  found := io.await(find_yo_version_file(Path.new(child.clone()), io));
+  io.await(fs_file.write_string(Path.new(vfile.as_str()), "0.1.12\n", io)).expect("unexpected exception");
+  found := io.await(find_yo_version_file(Path.new(child.as_str()), io));
   match(
     found,
     .Some(p) => assert(p.to_string() == vfile, "must find the parent's file"),
     .None => assert(false, "expected to find .yo-version upward")
   );
-  io.await(fs_dir.remove_file(Path.new(&vfile), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_dir(Path.new(&child), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_dir(Path.new(&base), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_file(Path.new(vfile.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(child.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(base.as_str()), io)).expect("unexpected exception");
 });
 test("find_yo_version_file: picks nearest .yo-version in directory hierarchy", {
   base := path_join(temp_dir(), `yo_ver_near`);
   inner := path_join(base.clone(), `inner`);
-  io.await(fs_dir.create_dir_all(Path.new(inner.clone()), io)).expect("unexpected exception");
+  io.await(fs_dir.create_dir_all(Path.new(inner.as_str()), io)).expect("unexpected exception");
   outer_v := path_join(base.clone(), `.yo-version`);
   inner_v := path_join(inner.clone(), `.yo-version`);
-  io.await(fs_file.write_string(Path.new(outer_v.clone()), String.from("0.1.1\n"), io)).expect("unexpected exception");
-  io.await(fs_file.write_string(Path.new(inner_v.clone()), String.from("0.1.2\n"), io)).expect("unexpected exception");
-  found := io.await(find_yo_version_file(Path.new(inner.clone()), io));
+  io.await(fs_file.write_string(Path.new(outer_v.as_str()), "0.1.1\n", io)).expect("unexpected exception");
+  io.await(fs_file.write_string(Path.new(inner_v.as_str()), "0.1.2\n", io)).expect("unexpected exception");
+  found := io.await(find_yo_version_file(Path.new(inner.as_str()), io));
   match(
     found,
     .Some(p) => assert(p.to_string() == inner_v, "the NEAREST file wins"),
     .None => assert(false, "expected to find .yo-version")
   );
-  io.await(fs_dir.remove_file(Path.new(&inner_v), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_file(Path.new(&outer_v), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_dir(Path.new(&inner), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_dir(Path.new(&base), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_file(Path.new(inner_v.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_file(Path.new(outer_v.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(inner.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(base.as_str()), io)).expect("unexpected exception");
 });
 test("find_yo_version_file: returns None when no .yo-version exists", {
   base := path_join(temp_dir(), `yo_ver_none`);
-  io.await(fs_dir.create_dir_all(Path.new(base.clone()), io)).expect("unexpected exception");
-  found := io.await(find_yo_version_file(Path.new(base.clone()), io));
+  io.await(fs_dir.create_dir_all(Path.new(base.as_str()), io)).expect("unexpected exception");
+  found := io.await(find_yo_version_file(Path.new(base.as_str()), io));
   assert(match(found, .None => true, .Some(_) => false), "no file anywhere up from the temp dir");
-  io.await(fs_dir.remove_dir(Path.new(&base), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(base.as_str()), io)).expect("unexpected exception");
 });
 test("read_yo_version: reads and parses .yo-version", {
   base := path_join(temp_dir(), `yo_ver_read`);
-  io.await(fs_dir.create_dir_all(Path.new(base.clone()), io)).expect("unexpected exception");
+  io.await(fs_dir.create_dir_all(Path.new(base.as_str()), io)).expect("unexpected exception");
   vfile := path_join(base.clone(), `.yo-version`);
-  io.await(fs_file.write_string(Path.new(vfile.clone()), String.from("v0.1.12\n"), io)).expect("unexpected exception");
-  got := io.await(read_yo_version(Path.new(base.clone()), io)).expect("unexpected exception");
+  io.await(fs_file.write_string(Path.new(vfile.as_str()), "v0.1.12\n", io)).expect("unexpected exception");
+  got := io.await(read_yo_version(Path.new(base.as_str()), io)).expect("unexpected exception");
   match(
     got,
     .Some(v) => assert(v == `0.1.12`, "parsed and v-prefix stripped"),
     .None => assert(false, "expected Some(version)")
   );
-  io.await(fs_dir.remove_file(Path.new(&vfile), io)).expect("unexpected exception");
-  io.await(fs_dir.remove_dir(Path.new(&base), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_file(Path.new(vfile.as_str()), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(base.as_str()), io)).expect("unexpected exception");
 });
 test("read_yo_version: returns None when no file exists", {
   base := path_join(temp_dir(), `yo_ver_read_none`);
-  io.await(fs_dir.create_dir_all(Path.new(base.clone()), io)).expect("unexpected exception");
-  got := io.await(read_yo_version(Path.new(base.clone()), io)).expect("unexpected exception");
+  io.await(fs_dir.create_dir_all(Path.new(base.as_str()), io)).expect("unexpected exception");
+  got := io.await(read_yo_version(Path.new(base.as_str()), io)).expect("unexpected exception");
   assert(match(got, .None => true, .Some(_) => false), "no file → None");
-  io.await(fs_dir.remove_dir(Path.new(&base), io)).expect("unexpected exception");
+  io.await(fs_dir.remove_dir(Path.new(base.as_str()), io)).expect("unexpected exception");
 });
 test("read_yo_version: throws on invalid content", {
   base := path_join(temp_dir(), `yo_ver_bad`);
-  io.await(fs_dir.create_dir_all(Path.new(base.clone()), io)).expect("unexpected exception");
+  io.await(fs_dir.create_dir_all(Path.new(base.as_str()), io)).expect("unexpected exception");
   vfile := path_join(base.clone(), `.yo-version`);
-  io.await(fs_file.write_string(Path.new(vfile.clone()), String.from("not-a-version\n"), io)).expect("unexpected exception");
+  io.await(fs_file.write_string(Path.new(vfile.as_str()), "not-a-version\n", io)).expect("unexpected exception");
   // The throw handler unwinds the test body, skipping the trailing
   // assert(false) — reaching it means read_yo_version accepted bad content.
 
   match(
-    io.await(read_yo_version(Path.new(base.clone()), io)),
+    io.await(read_yo_version(Path.new(base.as_str()), io)),
     .Ok(v) => v,
     .Err(_err) => {
       return(());

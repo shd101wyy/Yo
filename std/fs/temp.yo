@@ -51,7 +51,7 @@ pragma(Pragma.AllowUnsafe);
 { malloc, free } :: GlobalAllocator;
 { String } :: import("../string");
 import("../fmt");
-{ Path } :: import("../path");
+{ Path, ToPath } :: import("../path");
 { IoError } :: import("../sys/errors");
 _file_mod :: import("./file");
 _dir_mod :: import("./dir");
@@ -116,11 +116,13 @@ impl(
   /// Windows takes the non-atomic path described in the module header. Async:
   /// awaited on the event loop, and it resolves to `.Err(IoError)` if
   /// `parent` does not exist, is not writable, or a name cannot be won.
-  new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempDir, IoError))))({
-    parent_owned := parent.clone();
+  new_in : (fn(generic(P : ?Sized), parent : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(TempDir, IoError))))(
+    TempDir._new_in(parent.to_path(), io)
+  ),
+  _new_in : (fn(parent_owned : Path, io : Io) -> Impl(Future(Result(TempDir, IoError))))({
     io.async(e => {
       // Build template: parent/yo_tmp_XXXXXX
-      template_path := parent_owned.join(Path.new(`yo_tmp_XXXXXX`));
+      template_path := parent_owned.join(Path.new("yo_tmp_XXXXXX"));
       template_str := template_path.to_string();
       // Allocate a mutable C string for mkdtemp
       template_bytes := template_str;
@@ -145,20 +147,20 @@ impl(
       path_str := String.from_cstr(buf).unwrap();
       free(.Some((*void)(buf)));
       // Through `Path` once, so `path()` renders exactly what it did.
-      .Ok(TempDir(_cell : Box.new(_TempDirState(_path : Path.new(&path_str).to_string(), _removed : false))))
+      .Ok(TempDir(_cell : Box.new(_TempDirState(_path : Path.new(path_str.as_str()).to_string(), _removed : false))))
     })
   }),
   /// `new_in` against the system temporary directory (`env.temp_dir()` —
   /// `TMPDIR` on POSIX, `TEMP`/`TMP` on Windows) — Rust's
   /// `tempfile::TempDir::new`.
   new : (fn(io : Io) -> Impl(Future(Result(TempDir, IoError))))(
-    TempDir.new_in(temp_dir(), io)
+    TempDir._new_in(temp_dir(), io)
   ),
   /// The directory's real path, as `mkdtemp` resolved it. Stable for the
   /// life of the handle, and still returned after `remove` — the handle
   /// remembers the name it removed rather than emptying itself.
   path : (fn(self : &Self) -> Path)(
-    Path.new(&self._cell.*._path)
+    Path.new(self._cell.*._path.as_str())
   ),
   /// Remove the directory now and observe the outcome, instead of leaving it
   /// to `Drop`.
@@ -174,7 +176,7 @@ impl(
         self._cell.*._removed => .Ok(()),
         true => {
           st := addr_of(self._cell.*);
-          try(e.await(_dir_mod.remove_dir(&Path.new(&self._cell.*._path), io)));
+          try(e.await(_dir_mod.remove_dir(&Path.new(self._cell.*._path.as_str()), io)));
           unsafe(consume(st.*._removed = true));
           .Ok(())
         }
@@ -246,11 +248,13 @@ impl(
   /// temporary is never briefly world-readable. Windows takes the non-atomic
   /// path described in the module header. Async: awaited on the event loop,
   /// and `.Err(IoError)` with the errno on failure.
-  new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempFile, IoError))))({
-    parent_owned := parent.clone();
+  new_in : (fn(generic(P : ?Sized), parent : &P, io : Io, where(P <: ToPath)) -> Impl(Future(Result(TempFile, IoError))))(
+    TempFile._new_in(parent.to_path(), io)
+  ),
+  _new_in : (fn(parent_owned : Path, io : Io) -> Impl(Future(Result(TempFile, IoError))))({
     io.async(e => {
       // Build template: parent/yo_tmp_XXXXXX
-      template_path := parent_owned.join(Path.new(`yo_tmp_XXXXXX`));
+      template_path := parent_owned.join(Path.new("yo_tmp_XXXXXX"));
       template_str := template_path.to_string();
       template_bytes := template_str;
       buf_len := (template_bytes.len() + usize(1));
@@ -271,7 +275,7 @@ impl(
       );
       path_str := String.from_cstr(buf).unwrap();
       free(.Some((*void)(buf)));
-      path := Path.new(&path_str).to_string();
+      path := Path.new(path_str.as_str()).to_string();
       file := _file_mod.File._new(fd, path.clone());
       .Ok(TempFile(_cell : Box.new(_TempFileState(_file : file, _path : path, _removed : false))))
     })
@@ -279,7 +283,7 @@ impl(
   /// `new_in` against the system temporary directory (`env.temp_dir()`) —
   /// Rust's `tempfile::NamedTempFile::new`.
   new : (fn(io : Io) -> Impl(Future(Result(TempFile, IoError))))(
-    TempFile.new_in(temp_dir(), io)
+    TempFile._new_in(temp_dir(), io)
   ),
   /// The open `File` behind this temporary, lent for reading and writing
   /// it. The `TempFile` keeps ownership: closing the lent handle leaves the
@@ -293,7 +297,7 @@ impl(
   /// process is the reason a NAMED temporary exists; note the file is
   /// unlinked when this handle drops, so the path outlives nothing.
   path : (fn(self : &Self) -> Path)(
-    Path.new(&self._cell.*._path)
+    Path.new(self._cell.*._path.as_str())
   ),
   /// Close the descriptor and unlink the file now, observing the outcome,
   /// instead of leaving it to `Drop`. The close comes FIRST so that
@@ -310,7 +314,7 @@ impl(
           // The file's state sits inside this temporary's box: close it
           // through its address (this future borrows the temporary).
           try(e.await(_file_mod._close_file_state(addr_of(self._cell.*._file._cell.*), io)));
-          try(e.await(_dir_mod.remove_file(&Path.new(&self._cell.*._path), io)));
+          try(e.await(_dir_mod.remove_file(&Path.new(self._cell.*._path.as_str()), io)));
           unsafe(consume(st.*._removed = true));
           .Ok(())
         }

@@ -62,7 +62,7 @@ impl(
   /// Two leading BACKSLASHES are a Windows UNC share: the `\\server\share`
   /// root is kept whole in `_prefix`. `//a/b` is NOT a UNC path — on POSIX
   /// that is an ordinary root with a redundant separator.
-  new : (fn(path_str : &String) -> Self)({
+  new : (fn(path_str : &str) -> Self)({
     mut(segments) := ArrayList(String).new();
     (mut(prefix) : String) = String.new();
     (mut(is_abs) : bool) = false;
@@ -75,9 +75,9 @@ impl(
     );
     // A UNC share is spelled with backslashes on every platform, so detect it
     // on the ORIGINAL string — before separators are folded to `/`.
-    is_unc := path_str.starts_with(String.from("\\\\"));
+    is_unc := path_str.starts_with("\\\\");
     // Normalize backslashes to forward slashes for cross-platform support
-    normalized := path_str.replace(String.from("\\"), "/");
+    normalized := path_str.replace("\\", "/");
     // Windows drive letter (`C:`): the root marker, not a segment.
     (mut(is_drive) : bool) = false;
     cond(
@@ -154,7 +154,7 @@ impl(
     match(
       str_result,
       .Ok(s) => {
-        return(Self.new(&s));
+        return(Self.new(s.as_str()));
       },
       .Err(_) => {
         // Return empty path on error
@@ -163,16 +163,14 @@ impl(
     );
   }),
   /// Join this path with another. If `other` is absolute, returns `other`.
-  /// Join with any `Display` — a `str`/`String` literal or another `Path`
-  /// (audit path row: `join(str)`). `Path` round-trips through `new`
-  /// losslessly (its rendering re-parses to the same components), so the
-  /// generic facade is semantics-preserving for existing `Path` callers.
+  /// `other` is anything that names a path (`ToPath`): a `str`, a `String`
+  /// or another `Path`.
   ///
   /// `other`'s components are APPENDED, `..` included: `"a/b".join("../c")`
   /// is `a/b/../c`, matching what `Path.new("a/b/../c")` records. Call
   /// `normalize()` on the result for the lexical fold.
-  join : (fn(generic(P : ?Sized), self : &Self, other : &P, where(P <: Display)) -> Self)(
-    self._join_path(Path.new(other.to_string()))
+  join : (fn(generic(P : ?Sized), self : &Self, other : &P, where(P <: ToPath)) -> Self)(
+    self._join_path(other.to_path())
   ),
   _join_path : (fn(self : &Self, other : &Self) -> Self)({
     // If other is absolute, return other
@@ -356,7 +354,7 @@ impl(
     )
   }),
   /// Return a new path with the extension replaced by `ext`.
-  with_extension : (fn(self : &Self, ext : &String) -> Self)({
+  with_extension : (fn(self : &Self, ext : &str) -> Self)({
     cond(
       (self._segments.len() == usize(0)) => {
         return(self.clone());
@@ -370,7 +368,7 @@ impl(
       .Some(stem) => {
         // Build new file name with extension
         dot := String.from(".");
-        new_name := stem.concat(dot.as_str()).concat(ext.as_str());
+        new_name := stem.concat(dot.as_str()).concat(ext);
         // Replace the last segment
         mut(new_segments) := ArrayList(String).with_capacity(self._segments.len());
         mut(i) := usize(0);
@@ -393,12 +391,12 @@ impl(
     );
   }),
   /// Return a new path with the last segment replaced by `name`.
-  with_file_name : (fn(self : &Self, name : &String) -> Self)({
+  with_file_name : (fn(self : &Self, name : &str) -> Self)({
     cond(
       (self._segments.len() == usize(0)) => {
         // Empty path, just return a new path with the name
         mut(segments) := ArrayList(String).new();
-        segments.push(name.clone());
+        segments.push(String.from(name));
         return(Self(_prefix : self._prefix.clone(), _segments : segments, _is_absolute : self._is_absolute));
       },
       true => ()
@@ -416,7 +414,7 @@ impl(
         .None => ()
       );
     });
-    new_segments.push(name.clone());
+    new_segments.push(String.from(name));
     return(Self(_prefix : self._prefix.clone(), _segments : new_segments, _is_absolute : self._is_absolute));
   }),
   /// Check if this path starts with the given base path (segment-wise).
@@ -795,13 +793,13 @@ impl(
   )
 );
 /// Extend this path IN PLACE with `other` (audit path row: `push` —
-/// Rust's `PathBuf::push`). Takes any `Display` like `join`. An absolute
+/// Rust's `PathBuf::push`). Takes any `ToPath` like `join`. An absolute
 /// `other` replaces the contents entirely, exactly like `join`, and `..` in
 /// `other` is appended rather than folded, exactly like `join`.
 impl(
   Path,
-  push : (fn(generic(P : ?Sized), self : &mut Self, other : &P, where(P <: Display)) -> unit)({
-    joined := self._join_path(Path.new(other.to_string()));
+  push : (fn(generic(P : ?Sized), self : &mut Self, other : &P, where(P <: ToPath)) -> unit)({
+    joined := self._join_path(other.to_path());
     self._segments.clear();
     self._segments.extend_cloned(&joined._segments);
     self._is_absolute = joined._is_absolute;
@@ -850,18 +848,27 @@ impl(
   Path,
   Default(
     default : (fn() -> Self)(
-      Self.new(String.new())
+      Self.new("")
     )
   )
 );
 export(Path);
+/// A value that names a filesystem path. `to_path` builds the owned `Path`: a parse for text,
+/// a clone for a `Path`.
+ToPath :: trait(
+  to_path : (fn(self : &Self) -> Path)
+);
+impl(str, ToPath(to_path : (fn(self : &Self) -> Path)(Path.new(self))));
+impl(String, ToPath(to_path : (fn(self : &Self) -> Path)(Path.new(self.as_str()))));
+impl(Path, ToPath(to_path : (fn(self : &Self) -> Path)(self.clone())));
+export(ToPath);
 // ============================================================================
 // PATH environment-variable helpers (audit path row: PATH split/join —
 // Rust's std::env::split_paths / join_paths, placed with the delimiter).
 // ============================================================================
 /// Split a `PATH`-style string (`"/usr/bin:/bin"` on Unix, `;`-separated on
 /// Windows) into its `Path` components. Empty segments are dropped.
-split_paths :: (fn(s : &String) -> ArrayList(Path))({
+split_paths :: (fn(s : &str) -> ArrayList(Path))({
   parts := s.split(rune(u32(PATH_DELIMITER)));
   mut(out) := ArrayList(Path).new();
   mut(i) := usize(0);
@@ -870,7 +877,7 @@ split_paths :: (fn(s : &String) -> ArrayList(Path))({
     cond(
       part.is_empty() => (),
       true => {
-        out.push(Path.new(part.clone()));
+        out.push(Path.new(part.as_str()));
       }
     );
   });
@@ -881,7 +888,7 @@ join_paths :: (fn(paths : &ArrayList(Path)) -> String)({
   mut(out) := String.new();
   mut(i) := usize(0);
   while(i < paths.len(), i = (i + usize(1)), {
-    p := paths.get(i).cloned().unwrap_or(Path.new(String.new()));
+    p := paths.get(i).cloned().unwrap_or(Path.new(""));
     if(i > usize(0), {
       _c := out.push_byte(u8(PATH_DELIMITER));
     });

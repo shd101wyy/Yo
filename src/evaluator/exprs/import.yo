@@ -288,11 +288,11 @@ resolve_module_path_ex :: (
         });
         rest := module_path_to_import.substring(head.len() + usize(1), module_path_to_import.len());
         root_dir := match(
-          Path.new(root.clone()).parent(),
+          Path.new(root.as_str()).parent(),
           .Some(p) => p.to_string(),
           .None => String.from(".")
         );
-        module_path_to_import = Path.new(`${root_dir}/${rest}`).normalize().to_string();
+        module_path_to_import = Path.new(`${root_dir}/${rest}`.as_str()).normalize().to_string();
       },
       .None => ()
     );
@@ -300,11 +300,11 @@ resolve_module_path_ex :: (
   // 1. `std/` prefix → resolve relative to std_path.
   if(module_path_to_import.starts_with(String.from("std/")), {
     rel := module_path_to_import.substring(usize(4), module_path_to_import.len());
-    module_path_to_import = Path.new(std_path.clone()).join(Path.new(&rel)).to_string();
+    module_path_to_import = Path.new(std_path.as_str()).join(Path.new(rel.as_str())).to_string();
   });
   // 2. `std` alone → std/index.yo.
   if(module_path_to_import == "std", {
-    module_path_to_import = Path.new(std_path.clone()).join(Path.new(String.from("index.yo"))).to_string();
+    module_path_to_import = Path.new(std_path.as_str()).join(Path.new("index.yo")).to_string();
   });
   // 3. Relative paths (`.` or `..` prefix) — resolve relative to current dir.
   //    `normalize()` is REQUIRED, not cosmetic: this string is the module
@@ -313,19 +313,19 @@ resolve_module_path_ex :: (
   //    records `..` as written — folding it is only valid lexically, which is
   //    exactly what a cache key wants — so ask for the fold explicitly.
   if(module_path_to_import.starts_with(String.from(".")), {
-    module_path_to_import = Path.new(`${current_dir}/${module_path_to_import}`).normalize().to_string();
+    module_path_to_import = Path.new(`${current_dir}/${module_path_to_import}`.as_str()).normalize().to_string();
   });
   // 4. Non-relative, non-absolute paths: resolve relative to CWD.
-  if(!Path.new(module_path_to_import.clone()).is_absolute(), {
+  if(!Path.new(module_path_to_import.as_str()).is_absolute(), {
     cwd_result := match(
       process_current_dir(),
       .Ok(p) => p.to_string(),
       .Err(_) => String.from(".")
     );
-    module_path_to_import = Path.new(&cwd_result).join(Path.new(module_path_to_import.clone())).to_string();
+    module_path_to_import = Path.new(cwd_result.as_str()).join(Path.new(module_path_to_import.as_str())).to_string();
   });
   // Extension resolution.
-  ext_opt := Path.new(module_path_to_import.clone()).extension();
+  ext_opt := Path.new(module_path_to_import.as_str()).extension();
   has_ext := match(ext_opt, .Some(_) => true, .None => false);
   if(has_ext, {
     return(ModuleResolveResult.Found(`file://${module_path_to_import}`));
@@ -667,7 +667,7 @@ evaluate_import :: (
   // Strip `file://` from the current module path to get the raw file-system path.
   current_file := env.module_path().*.replace(String.from("file://"), "");
   current_dir := match(
-    Path.new(current_file.clone()).parent(),
+    Path.new(current_file.as_str()).parent(),
     .Some(p) => p.to_string(),
     .None => String.from(".")
   );

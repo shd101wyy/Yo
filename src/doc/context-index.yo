@@ -92,7 +92,7 @@ context_dir :: (fn(cache_root : &String) -> String)(
 );
 /// `<cache>/context/<key>` — one built index.
 context_index_dir :: (fn(cache_root : &String, key : &String) -> String)(
-  Path.new(context_dir(cache_root)).join(Path.new(key)).to_string()
+  Path.new(context_dir(cache_root).as_str()).join(Path.new(key.as_str())).to_string()
 );
 /// The cache root for the context index: `$YO_CONTEXT_CACHE` when set (the
 /// test/CI pin, mirroring `YO_STD`), else the global cache root.
@@ -116,7 +116,7 @@ _collect_index_files :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  entries := try(io.await(read_dir(Path.new(dir.clone()), io)));
+  entries := try(io.await(read_dir(Path.new(dir.as_str()), io)));
   (i : usize) = usize(0);
   while(i < entries.len(), {
     i = (i + usize(1));
@@ -133,7 +133,7 @@ _collect_index_files :: (
           true => false
         );
         if(!skip, {
-          full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
+          full := Path.new(dir.as_str()).join(Path.new(entry.file_name.as_str())).to_string();
           match(
             entry.file_type,
             .Directory => try(_collect_index_files(&full, root, files, io)),
@@ -158,7 +158,7 @@ _collect_index_files :: (
 /// collapses to its directory (barrels are imported by their package
 /// path, `std/string`).
 context_module_name :: (fn(file_path : &String, root : &String, prefix : &String) -> String)({
-  rel := Path.new(file_path).relative_to(Path.new(root)).to_string();
+  rel := Path.new(file_path.as_str()).relative_to(Path.new(root.as_str())).to_string();
   if(rel.ends_with(String.from(".yo")), {
     rel = rel.substring(usize(0), rel.len() - usize(3));
   });
@@ -173,7 +173,7 @@ context_corpus_name :: (fn(root : &String, prefix : &String) -> String)(
   cond(
     (prefix.len() > usize(0)) => prefix.clone(),
     true => match(
-      Path.new(root).file_name(),
+      Path.new(root.as_str()).file_name(),
       .Some(n) => n,
       .None => String.from("tree")
     )
@@ -191,8 +191,8 @@ _files_digest :: (fn(root : &String, io : Io) -> Result(String, AnyError))({
     match(
       files.get(fi).cloned(),
       .Some(file) => {
-        rel := Path.new(&file).relative_to(Path.new(root)).to_string();
-        bytes := try(io.await(read(Path.new(file.clone()), io)));
+        rel := Path.new(file.as_str()).relative_to(Path.new(root.as_str())).to_string();
+        bytes := try(io.await(read(Path.new(file.as_str()), io)));
         digest.push_str(`${rel} ${sha256_hex(&bytes)}\n`.as_str());
       },
       .None => ()
@@ -210,7 +210,7 @@ _files_digest :: (fn(root : &String, io : Io) -> Result(String, AnyError))({
 /// of the std tree it is evaluated against.
 _std_identity :: (fn(root : &String, io : Io) -> Result(String, AnyError))({
   std_root := corpus_std_root(root.clone());
-  if(Path.new(root.clone()).normalize().to_string() == std_root, {
+  if(Path.new(root.as_str()).normalize().to_string() == std_root, {
     return(.Ok(String.from("self")));
   });
   cached_root := g_std_digest_root.clone();
@@ -296,9 +296,9 @@ _doc_first_line :: (fn(doc : &Option(String)) -> String)(
 /// holds it while it sweeps `context/`, so no reader ever sees a directory
 /// that is half built or half deleted.
 context_lock :: (fn(cache_root : &String, io : Io) -> Result(File, AnyError))({
-  try(io.await(create_dir_all(Path.new(context_dir(cache_root.clone())), io)));
-  lock_path := Path.new(context_dir(cache_root)).join(Path.new(String.from("context.lock"))).to_string();
-  lock_file := try(io.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, io)));
+  try(io.await(create_dir_all(Path.new(context_dir(cache_root.clone()).as_str()), io)));
+  lock_path := Path.new(context_dir(cache_root).as_str()).join(Path.new("context.lock")).to_string();
+  lock_file := try(io.await(File.open(Path.new(lock_path.as_str()), OpenMode.Append, io)));
   status := flock(lock_file.fd(), LOCK_EX);
   if(status < i32(0), {
     return(.Err(dyn(Box.new(`context: could not lock ${lock_path} (errno ${(i32(0) - status).to_string()})`))));
@@ -342,19 +342,19 @@ context_index_ensure :: (
 )({
   key := try(context_tree_key(root.clone(), prefix.clone(), io));
   idx_dir := context_index_dir(cache_root.clone(), key.clone());
-  manifest := Path.new(idx_dir.clone()).join(Path.new(String.from("manifest.txt"))).to_string();
-  has_manifest := io.await(exists(Path.new(manifest.clone()), io));
+  manifest := Path.new(idx_dir.as_str()).join(Path.new("manifest.txt")).to_string();
+  has_manifest := io.await(exists(Path.new(manifest.as_str()), io));
   if(has_manifest && !refresh, {
     return(.Ok(key));
   });
   if(has_manifest, {
-    try(io.await(remove_file(Path.new(manifest.clone()), io)));
+    try(io.await(remove_file(Path.new(manifest.as_str()), io)));
   });
   eprintln(`Building the context index for ${root} (key ${key})...`);
   files := ArrayList(String).new();
   try(_collect_index_files(root.clone(), root.clone(), &mut files, io));
   files.sort();
-  try(io.await(create_dir_all(Path.new(idx_dir.clone()).join(Path.new(String.from("modules"))), io)));
+  try(io.await(create_dir_all(Path.new(idx_dir.as_str()).join(Path.new("modules")), io)));
   std_path := corpus_std_root(root.clone());
   _enter_std_root(&std_path);
   index_txt := String.new();
@@ -402,8 +402,8 @@ context_index_ensure :: (
             modules_txt.push_str(`${module}\t${desc}\t${entries.len().to_string()}\t${cond(d.degraded => `degraded`, true => `ok`)}\n`.as_str());
             md := render_module_md(&m);
             md_dir := module_md_dir(idx_dir.clone(), module.clone());
-            try(io.await(create_dir_all(Path.new(md_dir.clone()), io)));
-            try(io.await(write_string(Path.new(&md_dir).join(Path.new(`${module_leaf(&module)}.md`)), &md, io)));
+            try(io.await(create_dir_all(Path.new(md_dir.as_str()), io)));
+            try(io.await(write_string(Path.new(md_dir.as_str()).join(Path.new(`${module_leaf(&module)}.md`.as_str())), md.as_str(), io)));
           }
         );
       },
@@ -412,12 +412,12 @@ context_index_ensure :: (
     fi = (fi + usize(1));
     eprintln(`  [${fi.to_string()}/${files.len().to_string()}] indexed`);
   });
-  try(io.await(write_string(Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))), &index_txt, io)));
-  try(io.await(write_string(Path.new(idx_dir.clone()).join(Path.new(String.from("modules.txt"))), &modules_txt, io)));
+  try(io.await(write_string(Path.new(idx_dir.as_str()).join(Path.new("index.txt")), index_txt.as_str(), io)));
+  try(io.await(write_string(Path.new(idx_dir.as_str()).join(Path.new("modules.txt")), modules_txt.as_str(), io)));
   // No absolute path and no timestamp: identical inputs give byte-identical
   // caches (D3).
   manifest_txt := `format=${INDEX_FORMAT_VERSION}\nname=${context_corpus_name(root.clone(), prefix.clone())}\nkey=${key}\nfiles=${files.len().to_string()}\nyo=${String.from(CURRENT_YO_VERSION)}\n`;
-  try(io.await(write_string(Path.new(manifest.clone()), &manifest_txt, io)));
+  try(io.await(write_string(Path.new(manifest.as_str()), manifest_txt.as_str(), io)));
   if(degraded_count > usize(0), {
     eprintln(`Warning: ${degraded_count.to_string()} module(s) fell back to token-only docs (marked "(untyped)" in --list).`);
   });
@@ -545,13 +545,13 @@ _entry_line :: (fn(e : &ContextIndexEntry) -> String)({
 /// `<idx>/modules/std/collections`).
 module_md_dir :: (fn(idx_dir : &String, module : &String) -> String)({
   segs := module.split(String.from("/"));
-  dir := Path.new(idx_dir).join(Path.new(String.from("modules"))).to_string();
+  dir := Path.new(idx_dir.as_str()).join(Path.new("modules")).to_string();
   (i : usize) = usize(0);
   while((i + usize(1)) < segs.len(), {
     match(
       segs.get(i).cloned(),
       .Some(seg) => {
-        dir = Path.new(&dir).join(Path.new(seg.clone())).to_string();
+        dir = Path.new(dir.as_str()).join(Path.new(seg.as_str())).to_string();
       },
       .None => ()
     );
@@ -784,7 +784,7 @@ _mark_barrel_origins :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  bytes := try(io.await(read(Path.new(file_path.clone()), io)));
+  bytes := try(io.await(read(Path.new(file_path.as_str()), io)));
   source := String.from_bytes(bytes);
   spreads := _barrel_spreads(&source);
   // The barrel's directory: everything up to the last `/`.
@@ -801,7 +801,7 @@ _mark_barrel_origins :: (
   (pi : usize) = usize(0);
   while(pi < spreads.len(), {
     // Bounds are owned by the loop guard; the pair is read in place.
-    src_path := Path.new(&dir).join(Path.new(spreads(pi).second.clone())).normalize().to_string();
+    src_path := Path.new(dir.as_str()).join(Path.new(spreads(pi).second.as_str())).normalize().to_string();
     origin := context_module_name(&src_path, root, prefix);
     // Names this spread source defines.
     defined := ArrayList(String).new();
@@ -856,8 +856,8 @@ context_index_load :: (
   ) -> Result(ArrayList(ContextIndexEntry), AnyError)
 )({
   idx_dir := context_index_dir(cache_root.clone(), key.clone());
-  path := Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))).to_string();
-  bytes := try(io.await(read(Path.new(path.clone()), io)));
+  path := Path.new(idx_dir.as_str()).join(Path.new("index.txt")).to_string();
+  bytes := try(io.await(read(Path.new(path.as_str()), io)));
   content := String.from_bytes(bytes);
   entries := ArrayList(ContextIndexEntry).new();
   lines := content.split(String.from("\n"));
@@ -904,8 +904,8 @@ context_index_load_modules :: (
   ) -> Result(ArrayList(ContextIndexModule), AnyError)
 )({
   idx_dir := context_index_dir(cache_root.clone(), key.clone());
-  path := Path.new(idx_dir.clone()).join(Path.new(String.from("modules.txt"))).to_string();
-  bytes := try(io.await(read(Path.new(path.clone()), io)));
+  path := Path.new(idx_dir.as_str()).join(Path.new("modules.txt")).to_string();
+  bytes := try(io.await(read(Path.new(path.as_str()), io)));
   content := String.from_bytes(bytes);
   mods := ArrayList(ContextIndexModule).new();
   lines := content.split(String.from("\n"));
