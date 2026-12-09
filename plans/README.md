@@ -15,6 +15,8 @@ doc.
 | `archive/`   | **Closed**: finished campaigns, rejected proposals, superseded handovers, each with a banner. |
 | `verdicts/`  | **Rulings**: the binding design verdicts `VERDICTS-1`…`VERDICTS-104`, published as written; each file's H1 is its index. The fact-base paths they cite under `~/Workspace/Yo-wt/` are not in the repo. |
 
+The binding decisions are rows of [`DECISIONS.tsv`](DECISIONS.tsv). A proposal (a plan or an `issues/questions/` doc) first runs `scripts/decisions-for.sh <subject>…` on its subjects, and names the rows it would change in a `Touches: <id>, <id>` line, which `scripts/check-decisions.sh` checks.
+
 ## Active
 
 CI_ONE_HOUR's phases are the active plan. Everything else is in `backlog/`,

@@ -164,18 +164,15 @@ A literal converts to any runtime integer type at argument positions (`xs.push(1
 - Read the summary line, not just the exit code: it prints every outcome count and how many `ok` results were VACUOUS (discharged no obligation). `--format json` carries the same under `summary`. `plans/backlog/SELF_VERIFICATION.md` ratchets on the non-vacuous count.
 - **Laws state claims outside the code:** `name :: law(fn(x : T, requires(p), ensures(q)) -> unit);` (a written-out fn type with clauses, no body). A law is proved from the callee's CONTRACT alone, evaluates to `unit` and is erased in codegen. A non-`unit` return, no `ensures`, `assumed()`, `decreases(...)` or a named alias in place of the fn type are compile errors; `unproven` has no assert fallback for a law (so `--strict` decides); a law is never `outside-subset`; its callee may be imported. Its clauses are the one specification that may call a contracted function; an optional second argument, a proof block `{ lemma(args); }`, is how a law cites a lemma. Full contract and workflow: `docs/en-US/FORMAL_VERIFICATION.md` §Laws.
 
-## API stability: the language may still break, `std` may not
+## API stability: no backward compatibility, in the language or in `std`
 
-Yo the LANGUAGE is still evolving — language-level breaking changes are acceptable when the design calls for them. The STANDARD LIBRARY closed its breaking window with the S2 sweep (`plans/archive/STD_API_AUDIT.md` §1, §5–§6): every `std` module is **stable** unless its module doc carries a `## Stability` section, and stable modules change **additively only**:
+Yo is designed to be correct, not compatible (maintainer, restated 2026-12-09; registry row `AGENTS.no-compat-shims`). This replaces the S2 sweep's "`std` changes additively only" rule (`plans/archive/STD_API_AUDIT.md` §1, §5–§6).
 
-- Additive = new modules, new exported functions/types/constants, new trait impls, new enum variants only where the enum is documented as non-exhaustive, new optional builder methods, wider accepted inputs, bug fixes that make behaviour match the documentation. Renames, signature changes, removed exports, changed error variants, changed defaults and changed wire/serialization formats are NOT additive — they need a documented deprecation (`# Deprecated` doc section on the old name, kept working) and land only with a new module or as a parallel API.
-- A NEW module enters as `unstable` for one release: its inner doc ends with
-  ```
-  //! ## Stability
-  //! unstable — new in vX.Y.Z; the API may still change until the next release.
-  ```
-  `yo doc` renders the marker (HTML badge, `"stability"` in JSON, a note in Markdown); the audit's §7 table records when a module was frozen. Drop the section to freeze it.
-- Dead surface is not "stable": an export with no consumer and no test is deleted BEFORE it is frozen (the §6 rule), never marked stable by default. Freezing an export no test exercises is how a broken API becomes permanent (C34).
+- **A rename or removal lands in one change**, in the language or in `std`: the new spelling and the old one's deletion are in the same PR, with every caller in the tree rewritten. There is no deprecation window, no `# Deprecated` doc section kept working, no alias and no shim.
+- **The only gate is the seed** (`plans/backlog/SEED_VERSION_AUTOMATION.md`): `std`, `src/` and `build.yo` are compiled by `SEED_VERSION`, so a change the seed cannot compile is split into a compiler change and, once the seed carries it, the tree's change.
+- **The change carries a `yo fix` migration where the rewrite is mechanical**, with a cli-case, so a program outside the tree moves in one command.
+- A module's `//! ## Stability` section is a `yo doc` label for how settled the module is (HTML badge, `"stability"` in JSON, a note in Markdown), not a compatibility promise.
+- Dead surface is deleted: an export with no consumer and no test goes, and is not kept "for stability" (C34).
 
 ## Compile-time only functions must use `comptime` return types
 
