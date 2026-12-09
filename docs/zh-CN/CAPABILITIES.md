@@ -1,6 +1,7 @@
 # 能力
 
-Yo 函数只能使用交给它的东西。I/O、内存分配和失败都写在它的签名里：
+除非交给了它，Yo 函数不能使用调用者的事件循环、显式分配器或程序自己定义的能力。
+事件循环上的 I/O、分配器中的放置和失败都写在它的签名里：
 
 | 能力         | 函数如何得到它                     | 参数或结果示例              |
 | ------------ | ---------------------------------- | --------------------------- |
@@ -9,9 +10,35 @@ Yo 函数只能使用交给它的东西。I/O、内存分配和失败都写在�
 | 失败         | 一个 `Result` 结果                 | `-> Result(i32, String)`    |
 | 其他能力     | 一个实现某 trait 的值，作为参数传入 | `out : &mut H`，`where(H <: Emit)` |
 
-所以**签名就是能力清单**。类型检查器保证两个方向都成立：函数体拿不到没有交给
-它的 `Io`，调用者也不能省略参数。没有 `Io` 参数的函数不做 I/O；不返回 `Result`
-的函数不会以一个调用者必须处理的值失败。
+所以**签名就是能力清单**，下面那个封闭的、每个函数都能执行的操作集合除外。类型
+检查器保证两个方向都成立：函数体拿不到没有交给它的 `Io`，调用者也不能省略参数。
+没有 `Io` 参数的函数不会在调用者的事件循环上发起任何操作；不返回 `Result` 的函数
+不会以一个调用者必须处理的值失败。
+
+## 每个函数都能做的事
+
+下面这些操作不需要任何能力，任何函数都可以执行。每一项要么是对进程级状态的阻塞
+调用（事件循环没有对应的操作），要么是读取关于进程的一个事实。这个清单是封闭的：
+std 在清单之外新增的操作，都要接收一个 `Io`、一个 `Allocator` 或调用者交给它的值。
+
+| 操作 | std | 为什么不需要能力 |
+| --- | --- | --- |
+| 写标准输出和标准错误 | `println`、`print`、`eprintln`、`eprint`（`std/fmt`） | 对每个进程都有的描述符的一次阻塞写入。读标准输入需要 `io` |
+| 读取和修改环境变量、命令行参数和标准目录 | `std/env`：`env.var`、`env.vars`、`env.set_var`、`env.remove_var`、`args`、`current_dir`、`set_current_dir`、`current_exe`、`home_dir`、`config_dir`、`cache_dir`、`temp_dir` | 进程级状态，用一次不等待设备的调用读取或设置 |
+| 读时钟 | `Instant.now`、`SystemTime.now`、`DateTime.now_utc`（`std/time`） | 一次 `clock_gettime`。等待一段时间要经过 `io`：`sleep(d, io)` |
+| 阻塞线程 | `sleep_blocking`（`std/time`） | 它让线程以及线程上的所有任务停下，用于不运行事件循环的线程 |
+| 从线程的随机数生成器取随机数 | `rand_u32`、`rand_u64`、`rand_f64`、`rand_bool`、`rand_below`、`rand_range`、`rand_range_inclusive`（`std/rand`） | 由操作系统播种的线程局部状态。需要可复现的运行时，带种子的 `Rng` 是一个值，像其他值一样传递 |
+| 记录日志，设置日志的级别、输出和接收端 | `std/log`：`trace` 到 `error` 及其 `_target`、`_lazy` 形式，`set_level`、`get_level`、`set_output`、`set_timestamps`、`set_sink`、`clear_sink`、`init_from_env` | 进程级的唯一日志器，由 `main` 配置一次 |
+| 查询和设置终端 | `std/term`：`is_terminal`、`size`、`term_size`、`supports_color`、`enter_raw_mode`、`restore_mode` | 对标准描述符的一次控制调用 |
+| 安装信号处理器 | `on_signal`、`off_signal`（`std/signal`） | 进程级的信号处置，由一次调用设置 |
+| 读取关于进程或机器的事实 | `id`、`platform`、`arch`（`std/process`）；`available_parallelism`、`thread_id`、`cpu_id`（`std/thread`） | 只读 |
+| 结束进程 | `exit`（`std/process`）；`panic` 和失败的 `assert`（`std/assert`） | 这是结束，不是结果：之后的代码都不会运行 |
+| 启动线程 | `Thread(T).spawn`、`ThreadPool.new`、`spawn`、`spawn_on`（`std/thread`） | 线程体会拿到新线程自己的事件循环的 `Io`，所以一个不持有 `Io` 的函数可以在另一个线程上做 I/O，但它永远碰不到调用者的事件循环。用线程做 CPU 计算的程序没有 `Io` 可以交给它们 |
+| 在全局分配器上分配 | 每个不带 `alloc` 实参的创建（`Box.new(x)`、`ArrayList(T).new()`）；`Allocator.global()` | 默认的放置位置。放到别的分配器上需要那个分配器 |
+
+有两样东西不在表中：`unsafe` 代码，它可以直接调用 C（[FFI.md](./FFI.md)）；以及
+模块自己的变量，作用域内的任何函数都可以按名字读取它们，它们是程序的状态，而不是
+std 授予的能力。程序把某个能力存进这样的变量，它就因程序自己的选择而成为环境能力。
 
 ## 只有一种退出
 
@@ -43,6 +70,9 @@ lib.yo
 `{"file", "functions": [{"name", "effects": [{"param", "type", "via", "kinds"}]}]}`，
 参数的 `"via"` 为 `"param"`，可失败的结果的 `"via"` 为 `"result"`（`"param"` 为
 `"result"`）。
+
+这份报告只读签名，所以[上表](#每个函数都能做的事)中的操作不会出现在其中：一个打印
+输出或启动线程的函数报告为 `(none)`。
 
 ## 处理器
 

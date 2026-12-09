@@ -50,7 +50,7 @@ export(main);
 外围体必须返回同一种类：`Result` 操作数要求外围体的结果是 `Result`，`Option`
 操作数要求结果是 `Option`（E0934）。二者之间用 `opt.ok_or(err)` 和 `res.ok()`
 转换。当外围体的错误类型与操作数的不同时，错误经由外围体错误类型的 `From`
-实现按值转换，与 Rust 的 `?` 相同；没有该实现则是 E0935。
+实现按值转换，与 Rust 的 `?` 相同；没有该实现则是 E0935（见[一个错误枚举覆盖多个](#一个错误枚举覆盖多个)）。
 
 ```yo
 { assert } :: import("std/assert");
@@ -147,6 +147,82 @@ export(main);
 标准库返回的每个错误枚举都有到 `AnyError` 的 `From` 实现，因此 `try` 能从错误类型为
 `AnyError` 的体中把它传递出去。`root_cause` 与 `error_chain`（`std/error`）沿错误的
 `source()` 链遍历，`Context` 为错误附加一条消息。
+
+## 一个错误枚举覆盖多个
+
+一个函数调用了以不同错误枚举失败的函数时，它返回第三个枚举：每个源一个持有它的
+变体，每个源一个 `From`。一个 `impl` 语句列出这些转换，因此它也是这个枚举所吸收的
+错误的清单：
+
+```yo
+{ assert } :: import("std/assert");
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+
+ParseError :: enum(Empty, NotADigit);
+impl(ParseError, Display(fmt : ((self, f) -> f.write(&match(self, .Empty => `empty input`, .NotADigit => `not a digit`)))));
+impl(ParseError, Error());
+NetError :: enum(Down);
+impl(NetError, Display(fmt : ((self, f) -> f.write(&match(self, .Down => `network down`)))));
+impl(NetError, Error());
+
+// 每个源错误一个变体，变体持有它。
+AppError :: enum(Parse(e : ParseError), Net(e : NetError), Timeout);
+impl(
+  AppError,
+  Display(fmt : ((self, f) -> f.write(&match(self, .Parse(e) => `parse: ${e}`, .Net(e) => `net: ${e}`, .Timeout => `timed out`))))
+);
+impl(AppError, Error());
+// `try` 可能做的每个到 `AppError` 的转换，写在一个语句里。
+impl(AppError, From(ParseError)(from : (e -> .Parse(e))), From(NetError)(from : (e -> .Net(e))));
+
+digit :: (fn(s : &str) -> Result(i32, ParseError))(
+  cond(
+    (s.len() == usize(0)) => .Err(.Empty),
+    (s == "7") => .Ok(i32(7)),
+    true => .Err(.NotADigit)
+  )
+);
+fetch :: (fn(n : i32) -> Result(i32, NetError))(
+  cond((n > i32(7)) => .Err(.Down), true => .Ok(n * i32(2)))
+);
+
+run :: (fn(s : &str, limit : i32) -> Result(i32, AppError))({
+  n := try(digit(s));
+  m := try(fetch(n + limit));
+  .Ok(m)
+});
+
+// 处理一个成员，其余的继续传出。
+run_or_zero :: (fn(s : &str) -> Result(i32, AppError))(
+  match(
+    run(s, i32(0)),
+    .Err(.Parse(.Empty)) => .Ok(i32(0)),
+    other => other
+  )
+);
+
+main :: (fn() -> unit)({
+  assert(match(run("7", i32(0)), .Ok(v) => (v == i32(14)), .Err(_) => false), "both succeed");
+  assert(match(run("x", i32(0)), .Err(.Parse(.NotADigit)) => true, _ => false), "a ParseError");
+  assert(match(run("7", i32(1)), .Err(.Net(.Down)) => true, _ => false), "a NetError");
+  assert(match(run_or_zero(""), .Ok(v) => (v == i32(0)), .Err(_) => false), "handled");
+  assert(match(run_or_zero("x"), .Err(e) => (`${e}` == "parse: not a digit"), .Ok(_) => false), "passed on");
+});
+export(main);
+```
+
+- **转换是受检查的。** 构造错误变体的 `from` 是构造处的类型错误；变体增加字段，
+  构造它的那一行就会出错。缺少转换是 `try` 处的 E0935；当恰好有一个变体持有操作数
+  的错误时，它会打印要添加的那一行：
+  `` impl(AppError, From(ParseError)(from : (e -> .Parse(e)))); ``。
+- **处理仍然是 `match`。** 只处理一个成员、其余继续传出的调用者，匹配那个成员，
+  其他一切原样返回。
+- **嵌套的结果每层一个 `try` 展平。** 对可失败 future 加超时得到
+  `Result(Result(T, E), TimeoutError)`。若外围体的错误类型有 `From(E)` 和
+  `From(TimeoutError)`，`try(try(io.await(timeout(f, d, io))))` 会把任一失败传出。
+- 当源的集合是开放的，或调用者只需报告失败时，改为返回 `AnyError`，下面仍保留
+  有类型的枚举。
 
 ## 只有一种退出
 

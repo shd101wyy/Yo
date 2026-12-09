@@ -1,6 +1,6 @@
 # What to take from Effect: adoption candidates checked against the tree
 
-**Status:** BACKLOG — research (Fable, 2026-12-03); nothing here is adopted until the maintainer decides each item.
+**Status:** BACKLOG — research (Fable, 2026-12-03). **FX1 and FX6 adopted by the maintainer 2026-12-09** (Q1 and Q7 as recommended). FX1's form was re-decided by [VERDICTS-103](../verdicts/VERDICTS-103.md): the written one-statement `impl` and a complete E0935 line, no `derive` (FX1-a in v0.2.87; FX1-b, the blanket `AnyError` impl, in v0.2.89). FX6 step 1 lands in v0.2.87; FX6 step 2 (the `yo effects` ambient report) is scheduled after v0.3.0. Every other item is undecided.
 
 Written at the maintainer's request for an audit of [Effect](https://effect.website)
 (Effect-TS), the TypeScript library for typed effects. It is the Effect member
@@ -66,7 +66,7 @@ each is a std module, a derive rule or a tool report.
 
 | # | Candidate | Effect's version | Verdict | Size | Touches | Earliest sensible release |
 | --- | --- | --- | --- | --- | --- | --- |
-| FX1 | `derive(E, From(A, B))`: error enums compose without hand-written conversions | the `E` channel's automatic union, `catchTag` | **Adopt** | S, std (prototyped) | `ERRORS_AS_VALUES` E-3 and E-4, E0935 | v0.2.85, beside E-4c/d |
+| FX1 | An error enum over several: one `impl` lists the conversions, and E0935 prints the line | the `E` channel's automatic union, `catchTag` | **Adopt** (form: VERDICTS-103) | S, diagnostics and docs | `ERRORS_AS_VALUES` E-3 and E-4, E0935 | v0.2.87 |
 | FX2 | A retry policy is an iterator of delays: `Backoff`, `retry` | `Schedule`, `Effect.retry` | **Adopt** | S, std (prototyped) | `PACKAGE_SOURCES_AND_MIRRORS` stage 1; G-1 for user-written policies | v0.2.85; needs no generator |
 | FX3 | A clock read beside a timer goes through `io` | the `Clock` service, `TestClock` | **Adopt** | S | `IO_INTERFACE_AND_STD_RUNTIME` rule 2, `USER_DEFINED_IO_EXECUTORS` EX-3 | any release before EX-3; a filler from v0.2.85 |
 | FX4 | Bounded fan-out: `map_concurrent(items, limit, f)` | `Effect.forEach(…, { concurrency: n })` | **Adopt**, on K1 | S–M, std | Kotlin K1 `TaskScope`, AFA-6 | with K1 (v0.3.1 unless pulled) |
@@ -111,7 +111,7 @@ Two differences remain.
    the type "has changed to only show `ValidationError`"
    ([expected errors][e-expected]). Yo's error types are nominal enums: a
    function that calls two fallible functions declares a third enum and the
-   conversions, or falls to `AnyError`. FX1 removes the conversions. The
+   conversions, or falls to `AnyError`. FX1 teaches the one statement that holds the conversions. The
    narrowing is rejected (§5): it needs anonymous sum types.
 2. **`Cause` is richer than an error value.** In v3 it was a tree of `Empty`,
    `Fail`, `Die`, `Interrupt`, `Sequential` and `Parallel`, kept so that "no
@@ -141,7 +141,7 @@ supervising process, and the docs should say so (Q8).
 **Where Effect's experience bears on E-3.** The nested result. A timeout over a
 fallible future is `Result(Result(T, E), TimeoutError)` in Yo, where Effect has
 one union. With `From` impls for both errors, `try(try(io.await(timeout(f, d,
-io))))` flattens it, and FX1 writes the impls. The pack should teach that
+io))))` flattens it, and FX1 teaches the one statement that holds them. The pack should teach that
 line when E-3 rewrites its error section.
 
 ### 1.2 `R`, `Context` and `Layer` against `io : Io`
@@ -387,7 +387,7 @@ open signedness question. It decides nothing by itself.
 
 ## 3. Candidates
 
-### FX1. `derive(E, From(A, B))`: error enums compose without hand-written conversions
+### FX1. An error enum over several: one `impl` lists the conversions, and E0935 prints the line
 
 **Effect.** The union in §1.1: a function that can fail two ways has the type
 `HttpError | ValidationError` with nothing declared, and "each key is an error
@@ -402,24 +402,41 @@ error is a `ParseError` and `AppError` does not implement `From(ParseError)`. Im
 `impl(AppError, From(ParseError)(from : (e -> …)))`, or convert at the call: `try(x.map_err(e => …))`.
 ```
 
-The diagnostic is good and the repair is mechanical. What it costs, measured:
+The diagnostic is good and the repair is mechanical. What it costs, measured
+on develop `13eb199ee` (VERDICTS-103 §3; this replaces the counts first taken
+from the E-3 branch):
 
-- develop's std has no `From` impl between two error types (E-3 has not
-  landed there).
-- The E-3 branch in flight (`v0284/e3c-net`, `06d031bd0`) writes the
-  conversion to `AnyError` by hand for each enum, six so far
-  (`impl(AnyError, From(NetError)(from : (e -> dyn(Box.new(e)))));` and its
-  five siblings), and has 44 signatures that return `Result(_, AnyError)`, 14
-  of them in `std/http/client.yo`. Those are the functions that cross enums
-  (`NetError`, `TlsError`, `UrlError`, `HttpError`). `AnyError` there is the
-  cheapest correct choice, and it gives up the exhaustive `match` that is
-  the point of a typed error.
+- std has **27** signatures returning `Result(_, AnyError)`, in 5 files
+  (`http/client.yo` 12, `http/server.yo` 6, `crypto/tls.yo` 5, `fs/file.yo` 2,
+  `http/wire.yo` 2). Of those, **2** bodies `try` two or more typed enums
+  (`_connect` and `TlsStream.connect`, both `NetError` and `IoError`); 4 more
+  cross a second enum by boxing their own error by hand.
+- std has **8** hand-written error-to-error `From` impls: six into `AnyError`
+  by boxing, one three-arm `AnyError` from `_TlsIoError`, and one wrapper
+  (`_TlsIoError` from `IoError`). A wrapper-shaped variant, the shape a
+  derive would need, occurs once in std, privately.
 - `ERRORS_AS_VALUES` amendment 5 wants "typed errors at E-3 where one existing
   error enum covers a function". The functions no single enum covers are the
-  ones this candidate is for.
+  ones this candidate is for, and what sent them to `AnyError` was declaring
+  the composite enum and its `Display`, not the `From` lines.
 
-**Proposed.** A derive rule for `From` on an enum. Each listed type must be the
-payload of exactly one single-field variant.
+**Decided (VERDICTS-103).** No `derive`. The enum lists its conversions in one
+written `impl` statement, which compiles today (VERDICTS-103 *probe* `q2`):
+
+```yo ignore
+AppError :: enum(Parse(e : ParseError), Net(e : NetError), Timeout);
+impl(AppError, From(ParseError)(from : (e -> .Parse(e))), From(NetError)(from : (e -> .Net(e))));
+```
+
+A wrong variant is E0601 at the constructor, a variant that gains a field is
+E0603 at the written `.Parse(e)`, and a missing conversion is E0935 at the
+`try`, which prints the complete line when exactly one variant holds the
+operand's error. The statement is the list Q1 asked for. A `From` derive fails
+the admission test of the closed derive list (VERDICTS-103 §2): the written
+impl is in the caught class, not the silent one.
+
+**Superseded proposal, kept as the record.** A derive rule for `From` on an
+enum. Each listed type must be the payload of exactly one single-field variant.
 
 ```yo
 { Display } :: import("std/fmt");
@@ -473,13 +490,18 @@ body per listed type.
   `issues/2026-11-23-e0623-at-a-template-part-names-append-to-and-prints-dyn-with-an-empty-slot.md`
   at one more site.
 
-**Where it lands.** `std/prelude.yo`, beside `From` (a derive rule for a
-prelude trait lives with the trait). `docs/*/ERROR_HANDLING.md`, one pack
-line, `yo explain E0935` gains the derive as its first repair.
+**Where it lands (FX1-a, v0.2.87).** `src/evaluator/builtins/try.yo`'s
+`_require_from`: E0935 prints the whole `impl` line for a wrapper variant,
+suggests adding a variant to an enum with none, and prints the boxing line
+for `AnyError`. `yo explain E0935` leads with the wrapper and the one
+statement. `docs/*/ERROR_HANDLING.md` gains "One error enum over several",
+the pack one line, `tests/try.test.yo` a two-source case. FX1-b (v0.2.89, on
+the seed that carries the generic-impl matcher fix of v0.2.88): the blanket
+`AnyError` impl replaces the six per-enum ones and E0935's boxing line.
 
-**Cost.** S. *Judgment:* 60 lines with tests; the only design point is Q1.
+**Cost.** S: about 40 lines of diagnostics, docs and a test (VERDICTS-103 §5).
 
-**Recommendation: adopt, in v0.2.85 beside E-4c/d.** It is the smallest thing
+**Recommendation (superseded by VERDICTS-103): adopt, in v0.2.85 beside E-4c/d.** It is the smallest thing
 that keeps E-3's "typed where possible" from sliding to `AnyError` at every
 boundary. **What would decide it:** Q1, and a count on the merged E-3 of
 `Result(_, AnyError)` signatures in std whose body calls functions of two or
@@ -884,7 +906,7 @@ Neither is a bug. The gap is that the set is not written down, and that
 gone from `Future`, the parameter list and this tool are the whole record.
 
 **Proposed**, in two steps; the options and the reasoning are in
-`issues/questions/2026-12-03-what-may-a-function-with-no-io-parameter-still-do.md`.
+`issues/fixed/2026-12-03-what-may-a-function-with-no-io-parameter-still-do.md`.
 
 1. **The list (S, at E-5).** `CAPABILITIES.md` carries the ambient set as a
    closed table, with `Thread(T).spawn` in it, and its sentence becomes "a
@@ -919,6 +941,8 @@ decide it:** Q7, before E-5 writes the page.
 ### FX7. Two drivers for a request/response `coro`
 
 *Needs C-1 (v0.2.89); proposed for C-4 (v0.2.90). Nothing ships before C-1.*
+
+*Coordinator ruling, 2026-12-09:* `run`, `drive` and `script` go in `std/coroutine` with C-4. A general Effect-style runtime (a `Program`/`Layer` library with inferred requirements) is not std and not planned: it would bring back the second error and async mechanism E-5 removed.
 
 **Effect.** An effect is a description, and a runtime runs it. A test swaps the
 runtime's services and runs the same description: no socket, no clock
@@ -1229,7 +1253,7 @@ watcher needs two sources. **What would decide it:** a caller.
 
 | Order | Candidate | Why first |
 | --- | --- | --- |
-| 1 | FX1 `derive(E, From(…))` | prototyped; time-sensitive: E-3 and E-4 are choosing between typed errors and `AnyError` now |
+| 1 | FX1, one `impl` over several error enums and a complete E0935 (VERDICTS-103) | time-sensitive: E-3 and E-4 are choosing between typed errors and `AnyError` now |
 | 2 | FX2 `Backoff` and `retry` | prototyped; a consumer is specified for v0.2.85 |
 | 3 | FX6 step 1, the ambient list | one table; E-5 writes the page it belongs in |
 | 4 | FX3 clock through `io` | three call sites; must precede EX-3 |
@@ -1242,7 +1266,7 @@ FX5's steps 2 and 3, FX6's report and FX9 to FX12 wait for their triggers.
 
 | | Question | Recommendation |
 | --- | --- | --- |
-| **Q1** | FX1: does `derive(E, From(A, B))` list its sources, or convert from every single-field variant? | List them. A variant's shape should not create a conversion, and the list is where a reader looks. Add the blanket `AnyError` impl when the matcher fix lands (v0.2.88) and delete E-3's per-enum ones then |
+| **Q1** | FX1: does `derive(E, From(A, B))` list its sources, or convert from every single-field variant? | **Answered:** the sources are listed, in a written `impl`; no derive (VERDICTS-103). The blanket `AnyError` impl stands, in v0.2.89 |
 | **Q2** | FX2: is a retry policy an `Iterator(Item := Duration)`, with no `Schedule` type and no blocking `retry`? | Yes to both. The adapters are the algebra; the input-reading form is a `coro`, built on demand |
 | **Q3** | FX3: the name, and is it an amendment to rule 2? | `Instant.now_on(io)`. Not an amendment: rule 2 says which operations take `io`, this says which clock std reads when it holds one. Write the sentence into `yo-design.instructions.md` |
 | **Q4** | EX-3's virtual time: moved only by the test (Effect's `TestClock.adjust`), or also by itself when every task is parked on a timer (Tokio's paused clock, *from memory*)? | Both, auto-advance by default. Effect's manual model forces fork, adjust, join into every timed test. Auto-advance makes `io.await(sleep(d, io))` in a test take no time and need no ceremony; `sim.advance(d)` remains for a test that must observe an intermediate state |
@@ -1257,7 +1281,7 @@ FX5's steps 2 and 3, FX6's report and FX9 to FX12 wait for their triggers.
 | Finding | Probe | Severity | Issue |
 | --- | --- | --- | --- |
 | A binder under the future result of a closure parameter stays abstract: `f : Impl(Fn() -> Impl(Future(Option(T), Io)))` awaits to `Option(T)` even when the instance has `T = i32`. Blocks the natural signature of `retry` (FX2) and `map_concurrent` (FX4); a `where`-bounded binder for the future works | `m2`–`m6` | S2 | `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` |
-| The ambient set is unnamed, and `Thread(T).spawn` grants an `Io` to a function that holds none | `p1` | a design question | `issues/questions/2026-12-03-what-may-a-function-with-no-io-parameter-still-do.md` |
+| The ambient set is unnamed, and `Thread(T).spawn` grants an `Io` to a function that holds none | `p1` | a design question | `issues/fixed/2026-12-03-what-may-a-function-with-no-io-parameter-still-do.md` |
 
 ## Sources
 
