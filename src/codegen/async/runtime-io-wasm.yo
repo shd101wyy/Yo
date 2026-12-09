@@ -884,20 +884,18 @@ static __yo_io_future_t* __yo_async_getsockopt_start(int32_t sockfd, int32_t lev
 }
 
 // --- Timer ---
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`, AFA-8) and the cell
+// shape.
+static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->state, 0);  // pending
-  future->result = 0;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
+  __yo_io_op_init(future);
 
   future->cancel_fn = __yo_wasm_timer_cancel;
   __yo_wasm_timer_add(future, milliseconds);
-
+}
+static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_sleep_op(future, milliseconds);
   return future;
 }
 

@@ -144,6 +144,8 @@ is_async_runtime_extern_name :: (fn(name : &String) -> bool)(
       name.starts_with("__yo_async_") ||
         name.starts_with("__yo_waker_") ||
           name.starts_with("__yo_join_") ||
+            // The operations started in place (AFA-8).
+            name.starts_with("__yo_io_op_") ||
             // The native Io's entries (async/runtime-core.yo,
             // generate_async_runtime_io_entries).
             (name.* == "__yo_io_future_completed") ||
@@ -1007,6 +1009,12 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
     sc := scoped(ssi).child.prefix.clone();
     fields.push(`  _Alignas(${sc.clone()}) unsigned char ${scoped(ssi).member}[__YO_SCOPED_SLOT_SPAN(_Alignof(${sc.clone()})) + sizeof(${sc})];  // a scoped child's task block (AFA-6)`);
   });
+  // The operation this frame starts in place (AFA-8), after the extent and
+  // owner prefix its release reads (`__yo_io_op_place`).
+  has_op := context.base.frame_op_slots.contains(name.clone());
+  if(has_op, {
+    fields.push(String.from("  _Alignas(__yo_io_future_t) unsigned char __yo_op[__YO_IO_OP_SLOT_SIZE];  // the operation this frame awaits, started in place (AFA-8)"));
+  });
   mut(members) := ArrayList(String).new();
   (mut(mi) : usize) = usize(0);
   while(mi < children.len(), mi = (mi + usize(1)), {
@@ -1814,6 +1822,11 @@ generate_async_block_state_dispose_function :: (
   while(ssi < scoped.len(), ssi = (ssi + usize(1)), {
     sc := scoped(ssi).child.prefix.clone();
     context.base.emitter.emit_string_line(`  __yo_scoped_slot_release(sm->${scoped(ssi).member}, sizeof(${sc.clone()}), _Alignof(${sc}));`);
+  });
+  // The operation slot (AFA-8): its last operation held the task, so it has
+  // been released before the frame is.
+  if(context.base.frame_op_slots.contains(struct_name.clone()), {
+    context.base.emitter.emit_line("  __yo_io_op_slot_release(sm->__yo_op);");
   });
   context.base.emitter.emit_line("}");
   // The cell's dispose: its root frame, then its result.

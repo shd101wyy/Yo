@@ -1953,6 +1953,18 @@ emit_scoped_child_place :: (fn(expr : &AstExpr, future_c_type : &String, future_
   context.base.emitter.emit_string_line(`${indent.*}__YO_ASYNC_STAT(__YO_AS_EMBEDDED_STARTS);`);
   true
 });
+/// `__yo_io_op_new()` in the body being lowered
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8): the operation this frame
+/// starts next, placed in its operation field (`__yo_op`, one per frame,
+/// since a frame awaits one operation at a time) and holding a reference to
+/// the task the frame runs in until its last release (the lingering rule,
+/// `__yo_io_op_place`, runtime-core.yo). `.None` outside a state machine's
+/// body, where the call is the runtime's cell (`__yo_io_op_new`).
+emit_io_op_place :: (fn(context : &mut FunctionGenerationContext) -> Option(String))({
+  parent := match(&context.sm_inline_lowering, .Some(l) => l.struct_name.clone(), .None => return(Option(String).None));
+  context.base.frame_op_slots.insert(parent);
+  Option(String).Some(String.from("__yo_io_op_place(sm->__yo_op, (void*)__yo_task)"))
+});
 /// Start the state machine `child` in this frame's await slot (the union
 /// member of state `k`) and step it; on pending this step suspends in state
 /// `k` and re-enters the child at `label`. Returns the place its result is in.
@@ -2406,6 +2418,7 @@ export(
   emit_inline_await,
   emit_view_io_injection,
   emit_scoped_child_place,
+  emit_io_op_place,
   generate_async_block_resume_function_inline,
   generate_async_block_cancel_pending_function_inline
 );

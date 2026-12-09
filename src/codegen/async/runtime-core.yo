@@ -59,6 +59,28 @@ static inline void* __yo_io_cell_alloc(size_t size) {
   __YO_ASYNC_STAT(__YO_AS_IO_CELLS);
   return __yo_rc_alloc(size);
 }
+// An operation's fields, pending and with no continuation, leaving its header
+// alone: a cell's header is a fresh count of 1, an in-place operation's the
+// one its placement wrote (__yo_io_op_place, plans/backlog/ALLOCATION_FREE_ASYNC.md
+// AFA-8).
+static inline void __yo_io_op_init(__yo_io_future_t* f) {
+  atomic_init(&f->state, 0);
+  f->vt = NULL;
+  atomic_init(&f->continuation_fn, NULL);
+  atomic_init(&f->continuation_sm, NULL);
+  f->result = 0;
+  f->cancel_fn = NULL;
+  f->backend_link = NULL;
+}
+// An operation as its own heap cell: what an IoVTable entry of the cell shape
+// (\`-> IoFuture\`) returns.
+static inline __yo_io_future_t* __yo_io_cell_new(void) {
+  __yo_io_future_t* f = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
+  memset(f, 0, sizeof(__yo_io_future_t));
+  f->header.ref_count = 1;
+  __yo_io_op_init(f);
+  return f;
+}
 static ${thread_local} bool __yo_async_scheduler_initialized = false;
 static ${thread_local} size_t __yo_active_watch_count = 0;
 
@@ -142,6 +164,18 @@ typedef struct __yo_waker_token_t {
   // however many handles it has. Atomic because a clone or a release may run
   // on a worker thread.
   _Atomic int handles;
+  // A PARK token (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8): the token is
+  // the park's state, and the operation that waits on it is started in place,
+  // in the waiting frame, only when the task awaits (__yo_async_park_op). So
+  // the token cannot hold that operation's reference from the start, as a
+  // cell park's token holds 'future': 'op' is the operation while it waits
+  // (owner-only, linked and unlinked on the owner loop, each link holding one
+  // reference to the operation and one to the token), and 'pstate' is the
+  // park's answer: 0 waiting, -1 woken, -2 cancelled (its task was aborted).
+  // A waker holds the token, never the frame (guard rail 3).
+  bool park;
+  __yo_io_future_t* op;
+  _Atomic int pstate;
 } __yo_waker_token_t;
 
 typedef struct __yo_loop_t {
@@ -267,11 +301,10 @@ static void __yo_async_loop_quiesce(void) {
 static void* __yo_async_loop_self_ptr(void) {
   return (void*)__yo_loop_self();
 }
-typedef struct __yo_yield_node_t {
-  __yo_io_future_t* future;
-  struct __yo_yield_node_t* next;
-} __yo_yield_node_t;
-static ${thread_local} __yo_yield_node_t* __yo_yield_pending = NULL;
+// The pending yields, linked through each operation's backend_link (a yield
+// has no backend registration), newest first; the list holds one reference
+// to each.
+static ${thread_local} __yo_io_future_t* __yo_yield_pending = NULL;
 static void __yo_async_drain_yields(void);
 static void __yo_async_drain_xwakes(void);
 static bool __yo_async_has_pending_yield(void);
@@ -300,10 +333,10 @@ static void __yo_async_free_cont_pool(void) {
   // heap's in __yo_io_cleanup. An aborted yield is such a one — abort has no
   // cancel path for it, and nothing drives the loop again.
   while (__yo_yield_pending) {
-    __yo_yield_node_t* yn = __yo_yield_pending;
-    __yo_yield_pending = yn->next;
-    __yo_decr_rc((void*)yn->future);
-    __yo_free(yn);
+    __yo_io_future_t* yf = __yo_yield_pending;
+    __yo_yield_pending = (__yo_io_future_t*)yf->backend_link;
+    yf->backend_link = NULL;
+    __yo_decr_rc((void*)yf);
   }
   while (__yo_cont_free_list) {
     __yo_continuation_t* node = __yo_cont_free_list;
@@ -760,15 +793,10 @@ static bool __yo_park_cancel(__yo_io_future_t* f) {
   return true;
 }
 
-// Create a park future: pending, with no backend registration.
+// Create a park future: pending, with no backend registration (the cell
+// shape of the IoVTable entry, \`park(ctx) -> IoFuture\`).
 static __yo_io_future_t* __yo_async_park_start(void) {
-  __yo_io_future_t* f = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(f, 0, sizeof(__yo_io_future_t));
-  f->header.ref_count = 1;
-  atomic_init(&f->state, 0);
-  f->result = 0;
-  atomic_init(&f->continuation_fn, NULL);
-  atomic_init(&f->continuation_sm, NULL);
+  __yo_io_future_t* f = __yo_io_cell_new();
   f->cancel_fn = __yo_park_cancel;
   return f;
 }
@@ -797,8 +825,91 @@ static void* __yo_waker_new(void* f) {
   // One reference: the handle this call returns.
   atomic_init(&t->refs, 1);
   atomic_init(&t->handles, 1);
+  t->park = false;
+  t->op = NULL;
+  atomic_init(&t->pstate, 0);
   atomic_fetch_add(&t->owner->live_wakers, 1);
   return (void*)t;
+}
+
+// A park token (std/async/waker's \`Park.new\`, AFA-8): waiting, no waker
+// handle yet, one reference (the park's own). The park is not a waker: the
+// loop counts a park as wakeable only while a waker handle on it is alive.
+static void* __yo_waker_park_new(void) {
+  __yo_waker_token_t* t = (__yo_waker_token_t*)__yo_rc_alloc(sizeof(__yo_waker_token_t));
+  __yo_async_arm_thread_exit();
+  t->future = NULL;
+  t->owner = __yo_loop_self();
+  t->xnext = NULL;
+  atomic_init(&t->queued, 0);
+  atomic_init(&t->release_pending, 0);
+  atomic_init(&t->refs, 1);
+  atomic_init(&t->handles, 0);
+  t->park = true;
+  t->op = NULL;
+  atomic_init(&t->pstate, 0);
+  return (void*)t;
+}
+
+// A waker handle on a park token (\`Park.waker\`). Owner loop only, like the
+// park itself; a handle's own clone (__yo_waker_clone) is safe anywhere.
+static void* __yo_waker_park_waker(void* p) {
+  __yo_waker_token_t* t = (__yo_waker_token_t*)p;
+  atomic_fetch_add(&t->refs, 1);
+  if (atomic_fetch_add(&t->handles, 1) == 0) {
+    atomic_fetch_add(&t->owner->live_wakers, 1);
+  }
+  return p;
+}
+
+// The park's own reference, dropped when the park is (after its wait, or
+// unwaited).
+static void __yo_waker_token_unref(__yo_waker_token_t* t);
+static void __yo_waker_park_drop(void* p) {
+  __yo_waker_token_unref((__yo_waker_token_t*)p);
+}
+
+// Unlink a park token from the operation waiting on it: drops the link's
+// references to both. Owner loop only.
+static void __yo_park_unlink(__yo_waker_token_t* t) {
+  __yo_io_future_t* op = t->op;
+  if (!op) {
+    return;
+  }
+  t->op = NULL;
+  op->backend_link = NULL;
+  __yo_decr_rc((void*)op);
+  __yo_waker_token_unref(t);
+}
+
+// A park operation is taken back by unlinking it: the park reads cancelled,
+// so a waiter list that wakes it learns the wake reached no live task.
+static bool __yo_park_op_cancel(__yo_io_future_t* f) {
+  __yo_waker_token_t* t = (__yo_waker_token_t*)f->backend_link;
+  if (t) {
+    int expected = 0;
+    (void)atomic_compare_exchange_strong(&t->pstate, &expected, -2);
+    __yo_park_unlink(t);
+  }
+  return true;
+}
+
+// Start the wait on the park token \`p\` in \`f\` (the in-place IoVTable
+// entry \`park(ctx, op, token)\`). A park woken before its task waits
+// completes at once, so the await takes the inline fast path.
+static void __yo_async_park_op(__yo_io_future_t* f, void* p) {
+  __yo_waker_token_t* t = (__yo_waker_token_t*)p;
+  __yo_io_op_init(f);
+  f->cancel_fn = __yo_park_op_cancel;
+  if (!t || !t->park || t->op || atomic_load(&t->pstate) != 0) {
+    // Woken already (or not a park token, or one some other wait holds):
+    // nothing to wait for.
+    atomic_store(&f->state, -1);
+    return;
+  }
+  t->op = (__yo_io_future_t*)__yo_incr_rc((void*)f);
+  f->backend_link = (void*)t;
+  atomic_fetch_add(&t->refs, 1);
 }
 
 // Another handle on the same token (std's Waker.clone). Safe on any thread:
@@ -829,6 +940,26 @@ static void __yo_waker_wake_local(__yo_io_future_t* f) {
   if (cont) {
     atomic_store(&f->continuation_sm, NULL);
     __yo_async_enqueue_continuation(cont, sm);
+  }
+}
+
+// Fire a token on its owner loop: a cell park's future completes, a park
+// token reads woken and the operation waiting on it (if any) completes.
+static void __yo_waker_fire_local(__yo_waker_token_t* t) {
+  if (t->park) {
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&t->pstate, &expected, -1)) {
+      return;
+    }
+    __yo_io_future_t* op = t->op;
+    if (op) {
+      __yo_waker_wake_local(op);
+      __yo_park_unlink(t);
+    }
+    return;
+  }
+  if (t->future) {
+    __yo_waker_wake_local(t->future);
   }
 }
 
@@ -923,9 +1054,7 @@ static void __yo_async_drain_xwakes(void) {
   while (t) {
     __yo_waker_token_t* next = t->xnext;
     t->xnext = NULL;
-    if (t->future) {
-      __yo_waker_wake_local(t->future);
-    }
+    __yo_waker_fire_local(t);
     // A release raised on a foreign thread (or a local one while a wake was
     // queued) defers to here: the park future's refcount is non-atomic and
     // belongs to this loop, and the loop's live-waker count is dropped HERE,
@@ -964,9 +1093,7 @@ static void __yo_waker_wake(void* p) {
     __yo_waker_post(t);
     return;
   }
-  if (t->future) {
-    __yo_waker_wake_local(t->future);
-  }
+  __yo_waker_fire_local(t);
 }
 
 // Non-blocking read: has this park future been woken? A CANCELLED park
@@ -976,7 +1103,11 @@ static bool __yo_waker_is_woken(void* p) {
   if (!p) {
     return true;
   }
-  __yo_io_future_t* f = ((__yo_waker_token_t*)p)->future;
+  __yo_waker_token_t* t = (__yo_waker_token_t*)p;
+  if (t->park) {
+    return atomic_load(&t->pstate) == -1;
+  }
+  __yo_io_future_t* f = t->future;
   return !f || atomic_load(&f->state) == -1;
 }
 
@@ -1070,21 +1201,22 @@ static void __yo_waker_release(void* p) {
 // property the 1 ms sleep was standing in for, and losing it is what made an
 // earlier timer-free yield spin a poll-until-finished loop without ever
 // polling I/O (issues/fixed/build-smoke-hangs-registry-perturbation.md).
-// Create a yield future: pending now, completed by the next drain.
-static __yo_io_future_t* __yo_async_yield_start(void) {
-  __yo_io_future_t* f = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(f, 0, sizeof(__yo_io_future_t));
-  f->header.ref_count = 1;
-  atomic_init(&f->state, 0);
-  f->result = 0;
-  atomic_init(&f->continuation_fn, NULL);
-  atomic_init(&f->continuation_sm, NULL);
-  __yo_yield_node_t* n = (__yo_yield_node_t*)__yo_rc_alloc(sizeof(__yo_yield_node_t));
-  n->future = (__yo_io_future_t*)__yo_incr_rc((void*)f);
-  n->next = __yo_yield_pending;
-  __yo_yield_pending = n;
+// Start a yield in \`f\`: pending now, completed by the next drain. The
+// IoVTable entry of the in-place shape (\`yield(ctx, op)\`,
+// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8) starts it in the caller's
+// operation; the cell shape (\`yield(ctx) -> IoFuture\`) in a cell of its own.
+// No cancel path: an aborted task's yield is completed by the next drain, and
+// the task lingers until then (an in-place yield holds its task's block).
+static void __yo_async_yield_op(__yo_io_future_t* f) {
+  __yo_io_op_init(f);
+  f->backend_link = (void*)__yo_yield_pending;
+  __yo_yield_pending = (__yo_io_future_t*)__yo_incr_rc((void*)f);
   // The pending list is per-thread state the thread-exit hook releases.
   __yo_async_arm_thread_exit();
+}
+static __yo_io_future_t* __yo_async_yield_start(void) {
+  __yo_io_future_t* f = __yo_io_cell_new();
+  __yo_async_yield_op(f);
   return f;
 }
 
@@ -1092,7 +1224,7 @@ static __yo_io_future_t* __yo_async_yield_start(void) {
 // first, so a yield created by a continuation this call resumes lands on the
 // NEXT list rather than looping here forever.
 //
-// The pending list is built by head insertion in __yo_async_yield_start, so it
+// The pending list is built by head insertion in __yo_async_yield_op, so it
 // arrives in REVERSE yield order and has to be reversed before waking. A yield
 // is a FAIRNESS primitive: waking LIFO resumes the most recent yielder first,
 // which starves the earliest one and reverses the round-robin that two tasks
@@ -1103,24 +1235,24 @@ static __yo_io_future_t* __yo_async_yield_start(void) {
 // a 1 ms timer, because the timer had been supplying the ordering that this
 // list was not.
 static void __yo_async_drain_yields(void) {
-  __yo_yield_node_t* n = __yo_yield_pending;
+  __yo_io_future_t* n = __yo_yield_pending;
   __yo_yield_pending = NULL;
-  __yo_yield_node_t* fifo = NULL;
+  __yo_io_future_t* fifo = NULL;
   while (n) {
-    __yo_yield_node_t* next = n->next;
-    n->next = fifo;
+    __yo_io_future_t* next = (__yo_io_future_t*)n->backend_link;
+    n->backend_link = (void*)fifo;
     fifo = n;
     n = next;
   }
   n = fifo;
   while (n) {
-    __yo_yield_node_t* next = n->next;
+    __yo_io_future_t* next = (__yo_io_future_t*)n->backend_link;
+    n->backend_link = NULL;
     // The FUTURE-level completion, not __yo_waker_wake: that one takes a
     // waker TOKEN now (it has to know which loop owns the park), and a yield
     // has no token — it is its own loop's business by construction.
-    __yo_waker_wake_local(n->future);
-    __yo_decr_rc((void*)n->future);
-    __yo_free(n);
+    __yo_waker_wake_local(n);
+    __yo_decr_rc((void*)n);
     n = next;
   }
 }
@@ -1284,6 +1416,37 @@ static void __yo_future_add_waiter(void* fut, void (*fn)(void*), void* sm) {
     f->continuation_sm = (void*)l;
   }
   __yo_waiter_list_push(l, fn, sm);
+}
+
+// Take (fn, sm) back out of the future's waiters, before it fires. False when
+// it is not registered (any more): the future has fired it, or never had it.
+static bool __yo_future_remove_waiter(void* fut, void (*fn)(void*), void* sm) {
+  __yo_future_header_t* f = (__yo_future_header_t*)fut;
+  if (f->continuation_fn == fn && f->continuation_sm == sm) {
+    f->continuation_fn = NULL;
+    f->continuation_sm = NULL;
+    return true;
+  }
+  if (f->continuation_fn != __yo_waiters_dispatch) {
+    return false;
+  }
+  __yo_waiter_list_t* l = (__yo_waiter_list_t*)f->continuation_sm;
+  __yo_waiter_t* prev = NULL;
+  for (__yo_waiter_t* w = l->head; w; prev = w, w = w->next) {
+    if (w->fn == fn && w->sm == sm) {
+      if (prev) {
+        prev->next = w->next;
+      } else {
+        l->head = w->next;
+      }
+      if (l->tail == w) {
+        l->tail = prev;
+      }
+      __yo_free(w);
+      return true;
+    }
+  }
+  return false;
 }
 
 // Take the waiter slot and schedule it: every awaiter of this future runs.
@@ -1562,6 +1725,81 @@ static inline void* __yo_scoped_slot_place(void* slot, size_t size, size_t align
   return obj;
 }
 
+// An operation started in place (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// AFA-8): the in-place IoVTable entries (\`yield\`, \`park\`, \`sleep\`) and the
+// join wait start their operation in a field of the frame that awaits it,
+// \`__yo_op\` (one per frame: a frame awaits one operation at a time), laid
+// out like a scoped child's block (the extent and an owner prefix in front, the
+// header's tag bit). The owner's ctx is the task the frame runs in, and the
+// operation holds one reference to it from its placement to its last release.
+// That is the lingering rule: an aborted task's block is released when its
+// last in-flight operation retires, because the backend's reference to a
+// pending operation keeps the operation, and so the block, alive.
+static void __yo_io_op_slot_free(void* ctx, void* raw, size_t size, size_t align) {
+  size_t span = align > __YO_RC_CELL_PREFIX_SIZE ? align : __YO_RC_CELL_PREFIX_SIZE;
+  __yo_scoped_slot_empty((char*)raw + span, span, size - span);
+  __yo_decr_rc(ctx);
+}
+static const __yo_alloc_vtable_t __yo_io_op_slot_vtable = { NULL, NULL, __yo_io_op_slot_free };
+
+// Place an operation in the frame field \`slot\` of a frame running in
+// \`task\`, with one reference: the awaiter's. A frame's initializer zeroes the
+// slot, so a frame starts with it empty (a zero count). Placing it into a slot whose
+// last operation is still referenced is a compiler bug.
+static __yo_io_future_t* __yo_io_op_place(unsigned char* slot, void* task) {
+  size_t span = __YO_SCOPED_SLOT_SPAN(_Alignof(__yo_io_future_t));
+  __YO_FRAME_UNPOISON(slot, span + sizeof(__yo_io_future_t));
+  __yo_io_future_t* f = (__yo_io_future_t*)(slot + span);
+  if (f->header.ref_count & __YO_RC_COUNT) {
+    fflush(stdout); fprintf(stderr,
+      "panic: an operation is started in a frame whose previous operation is "
+      "still referenced\n");
+    fflush(stderr);
+    __yo_abort();
+  }
+  __yo_alloc_extent_t* ext = (__yo_alloc_extent_t*)((char*)f - __YO_RC_CELL_PREFIX_SIZE);
+  ext->size = sizeof(__yo_io_future_t);
+  ext->align = _Alignof(__yo_io_future_t);
+  __yo_alloc_prefix_t* pre = (__yo_alloc_prefix_t*)((char*)f - __YO_ALLOC_PREFIX_SIZE);
+  pre->ctx = __yo_incr_rc(task);
+  pre->vtable = (const void*)&__yo_io_op_slot_vtable;
+  memset(f, 0, sizeof(__yo_io_future_t));
+  f->header.ref_count = 1u | __YO_RC_TAG;
+  __yo_io_op_init(f);
+  __YO_ASYNC_STAT(__YO_AS_OPS_IN_PLACE);
+  return f;
+}
+// A frame with an operation slot is released: its last operation has been
+// released, because it held the task the frame runs in.
+static inline void __yo_io_op_slot_release(unsigned char* slot) {
+  size_t span = __YO_SCOPED_SLOT_SPAN(_Alignof(__yo_io_future_t));
+  __YO_FRAME_UNPOISON(slot, span + sizeof(__yo_io_future_t));
+  if (((__yo_ref_header_t*)(slot + span))->ref_count & __YO_RC_COUNT) {
+    fflush(stdout); fprintf(stderr,
+      "panic: an operation is still referenced when the frame it was started "
+      "in is released\n");
+    fflush(stderr);
+    __yo_abort();
+  }
+}
+// \`__yo_io_op_new()\` outside an \`io.async\` body: no frame to start the
+// operation in, so it is a cell of its own (the cell shape's allocation).
+static __yo_io_future_t* __yo_io_op_new(void) {
+  return __yo_io_cell_new();
+}
+// The operation as the \`IoFuture\` an \`io.await\` consumes, with the
+// awaiter's reference its placement took.
+static inline __yo_io_future_t* __yo_io_op_future(__yo_io_future_t* op) {
+  return op;
+}
+// A Yo-written \`Io\` that knows an operation's answer at once completes it
+// inline, from the entry that started it, instead of returning
+// \`IoFuture.completed(result)\`: the await reads -1 and takes the fast path.
+static inline void __yo_io_op_complete(__yo_io_future_t* op, int32_t result) {
+  op->result = result;
+  atomic_store(&op->state, -1);
+}
+
 // Whether the task \`fut\` is a scoped child embedded in its parent's frame.
 static inline bool __yo_task_in_frame_slot(void* fut) {
   return (((__yo_ref_header_t*)fut)->ref_count & __YO_RC_TAG)
@@ -1750,6 +1988,56 @@ static void __yo_join_wait_add(__yo_io_future_t* w, void* task) {
   }
   __yo_incr_rc((void*)w);
   __yo_future_add_waiter(task, __yo_join_wait_fire, (void*)w);
+}
+
+// A wait for ANY of several tasks (std/async's \`race\` and \`any\`): one
+// operation registered as a waiter of each, which __yo_join_wait_add takes.
+// A run-time number of registrations cannot be unlinked from a frame, so this
+// wait is a cell of its own, a park no waker fires, and a stale entry fires it
+// harmlessly after it was cancelled (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// AFA-8: the "where possible" limit).
+static __yo_io_future_t* __yo_join_wait_new(void) {
+  return __yo_async_park_start();
+}
+
+// An in-place join wait is taken back by unlinking it from the task it
+// watches (backend_link), whose waiter entry held one reference to it. A wait
+// whose entry has already fired is completing: its completion is queued.
+static bool __yo_join_op_cancel(__yo_io_future_t* w) {
+  void* task = w->backend_link;
+  if (!task || !__yo_future_remove_waiter(task, __yo_join_wait_fire, (void*)w)) {
+    return false;
+  }
+  w->backend_link = NULL;
+  __yo_decr_rc((void*)w);
+  return true;
+}
+
+// Start a join wait on \`task\` in the operation \`w\`, in place in the
+// joining frame (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The same wait
+// as __yo_join_wait_add's, with no park cell: a terminal task completes it at
+// once, and a running one fires it from its waiters. The waiter entry holds
+// a reference to the wait, so the joining task's block lingers until the
+// entry fires or is unlinked. A wait on an Aborting task cannot be
+// unlinked: the joiner lingers until that task has retired (VERDICTS-83 §3
+// part 4).
+static void __yo_join_wait_op(__yo_io_future_t* w, void* task) {
+  __yo_io_op_init(w);
+  if (!task) {
+    atomic_store(&w->state, -1);
+    return;
+  }
+  __yo_future_header_t* t = (__yo_future_header_t*)task;
+  if (t->state < 0 && t->state != -4) {
+    atomic_store(&w->state, -1);
+    return;
+  }
+  if (t->state != -4) {
+    w->cancel_fn = __yo_join_op_cancel;
+    w->backend_link = task;
+  }
+  __yo_incr_rc((void*)w);
+  __yo_future_add_waiter(task, __yo_join_wait_fire, (void*)w);
 }`
   );
 });
@@ -1842,8 +2130,18 @@ static uint64_t __yo_io_now_ns(void) {
 /// backend defines each of them. A field's generated `__yo_io_vt_<label>`
 /// wrapper takes the field's own parameters and passes all but the leading
 /// `ctx` on to the entry.
-native_io_entry_c_name :: (fn(label : &String) -> Option(String))(
+///
+/// `in_place`: the field has the in-place shape, an operation the caller owns
+/// after `ctx` and no result (`sleep : (fn(ctx, op : *IoOp, ms : u64) -> unit)`,
+/// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The executor operations
+/// `sleep`, `park` and `yield` have that form, `__yo_async_<label>_op`; the
+/// backend operations get theirs in AFA-9.
+native_io_entry_c_name :: (fn(label : &String, in_place : bool) -> Option(String))(
   cond(
+    in_place => cond(
+      ((label.* == "sleep") || (label.* == "park") || (label.* == "yield")) => Option(String).Some(`__yo_async_${label.*}_op`),
+      true => Option(String).None
+    ),
     (label.* == "spawn") => Option(String).Some(String.from("__yo_io_spawn_task")),
     (label.* == "run_until") => Option(String).Some(String.from("__yo_io_run_until")),
     (label.* == "now") => Option(String).Some(String.from("__yo_io_now_ns")),
