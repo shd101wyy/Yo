@@ -665,3 +665,24 @@ test("a static generic-impl member is specialized per instance", {
   a := _SzOf(u8)(x : u8(0));
   assert(a.size_of_self() == usize(1), "a member with self");
 });
+
+// `E.from(x)` on an enum that implements `From` twice: the static member is
+// an overload set, resolved by the argument at the call, as on a struct. The
+// enum arm used to read `from` as a missing variant (E0402)
+// (issues/fixed/2026-12-09-an-enum-with-two-from-impls-rejects-e-from-as-an-unknown-variant.md).
+_EfNet :: enum(Down);
+_EfApp :: enum(Net(e : _EfNet), Code(n : i32), Other);
+impl(_EfApp, From(_EfNet)(from : (e -> .Net(e))), From(i32)(from : (n -> .Code(n))));
+_EfStruct :: struct(n : i32);
+impl(_EfStruct, From(i32)(from : (n -> _EfStruct(n : n))), From(i64)(from : (n -> _EfStruct(n : i32(0)))));
+test("E.from(x) on an enum with two From impls picks the impl by the argument", {
+  a := _EfApp.from(_EfNet.Down);
+  assert(match(a, .Net(.Down) => true, _ => false), "From(_EfNet) builds .Net");
+  b := _EfApp.from(i32(7));
+  assert(match(b, .Code(n) => (n == i32(7)), _ => false), "From(i32) builds .Code");
+  // A variant of the same enum is still a variant.
+  c := _EfApp.Other;
+  assert(match(c, .Other => true, _ => false), "a variant access is unchanged");
+  // The struct twin, which always worked.
+  assert(_EfStruct.from(i32(3)).n == i32(3), "a struct with two From impls");
+});
