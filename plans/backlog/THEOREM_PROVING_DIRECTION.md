@@ -141,9 +141,9 @@ The maintainer is right about the direction but has the wrong component in mind.
 | 2 | **SPARK** | Why3 + SMT; ghost lemmas; Coq only for AdaCore's lemma library | GNATprove, Why3, the solvers | Long-standing industrial use | `ghost_fn` lemmas, AoRTE | `ADA_SPARK_LESSONS.md` |
 | 3 | **CN** + Fulminate (C) | Decidable SMT; anything outside it is a `lemma` exported to Rocq, or to Lean since 2026-09-01 ([rems-project/cn](https://github.com/rems-project/cn)) | Cerberus, SMT, the ITP | pKVM buddy allocator ([POPL 2023](https://doi.org/10.1145/3571194)) | `refine`, `assume_init`'s provenance check | No |
 | 4 | **Low\*/KaRaMeL**, HACL\*, EverParse | F\* + Z3; proofs are erased; the C is the artifact | F\*, Z3, λow\* metatheory, KaRaMeL, cc | HACL\* in CPython, NSS; Hyper-V parsers ([PLDI 2022](https://fstar-lang.org/papers/EverParse3D.pdf)) | verify-once generics, guard elision | Partly: `FSTAR_ADOPTION_CANDIDATES.md` F14 (:648-657) |
-| 5 | **Aeneas**/Charon (Rust → Lean) | Borrows become values; a returned `&mut` gets a backward function | Charon, Aeneas, Lean | SymCrypt: 16,680 Rust lines, 237,160 Lean lines ([arXiv 2609.15648](https://arxiv.org/html/2609.15648v1)) | the VC walk's `&mut` state-passing | No |
+| 5 | **Aeneas**/Charon (Rust → Lean) | Borrows become values; a returned `&mut` gets a backward function | Charon, Aeneas, Lean | SymCrypt: 16,680 Rust lines, 237,160 Lean lines ([arXiv 2609.15648](https://arxiv.org/html/2609.15648v1)) | the VC walk's `&mut` state-passing | [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (2026-12-09) |
 | 6 | **VeriFast** | Symbolic heap of separation-logic chunks + Z3 | VeriFast (unverified) | Rust std challenges 5 and 19 ([arXiv 2606.17374](https://arxiv.org/abs/2606.17374)) | none | No |
-| 7 | **Creusot**, Prusti/Viper | Rust → Why3 or Viper, then SMT; prophecies, permissions | translator + SMT | research | `seq_of` + `assumed()` | Parallel Verus audit |
+| 7 | **Creusot**, Prusti/Viper | Rust → Why3 or Viper, then SMT; prophecies, permissions | translator + SMT | research | `seq_of` + `assumed()` | Verus: [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md); Creusot and Prusti only as its AV13 comparison |
 | 8 | **hax**, **Cogent** | Translation to F\*/Rocq/Lean; Cogent proves C refinement in Isabelle | translator; Cogent's is proved | ext2/BilbyFs on seL4 | none | No |
 | 9 | RefinedC/RefinedRust, seL4/AutoCorres, VST, Bedrock2 | Coq/Iris or Isabelle, foundational | the ITP kernel + a formal semantics | seL4 | none | Tier 4 / `SELF_VERIFICATION.md:49` |
 
@@ -195,6 +195,7 @@ index_mut : (fn(self : &mut Self, idx : usize,
 
 - Effort: M. The spelling is open.
 - Gate: the first verified caller of `index_mut` or `walk_elem` (`array_list.yo:1082`, `:1350`), or N3.
+- *Amended 2026-12-09:* [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) AV6 proposes two tiers: the put-back is derived from a spec-transparent body, and this clause is the declared tier. AV13 rejects Verus's and Creusot's prophecy vocabulary.
 
 **R4. If an ITP hatch is ever unparked, follow CN and Frama-C, not SPARK.**
 - Export lemma statements, not VCs.
