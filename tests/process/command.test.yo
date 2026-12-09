@@ -215,12 +215,12 @@ test("Stdio.Null discards child stdout", {
 IO_process :: import("std/sys/process");
 { GlobalAllocator } :: import("std/allocator");
 { malloc, free } :: GlobalAllocator;
-{ create_dir_all_str, remove_dir, remove_file } :: import("std/fs/dir");
+{ create_dir_all, remove_dir, remove_file } :: import("std/fs/dir");
 { exists } :: import("std/fs/file");
 { Path } :: import("std/path");
 test("spawn_cwd runs the child in the requested directory", {
   dir := `yo_cwd_probe_dir`;
-  io.await(create_dir_all_str("yo_cwd_probe_dir", io)).expect("unexpected error");
+  io.await(create_dir_all("yo_cwd_probe_dir", io)).expect("unexpected error");
   // The child creates `marker.txt` in ITS cwd; the assertion is path-free.
   mut(storage) := ArrayList(ArrayList(u8)).new();
   cond(
@@ -250,16 +250,16 @@ test("spawn_cwd runs the child in the requested directory", {
   assert(pid > i32(0), `spawn with cwd should return a pid, got ${pid}`);
   status := io.await(IO_process.waitpid(pid, i32(0), io));
   assert(IO_process.exit_status(status) == i32(0), `child should exit 0, status ${status}`);
-  marker := Path.new(`yo_cwd_probe_dir/marker.txt`);
+  marker := Path.new("yo_cwd_probe_dir/marker.txt");
   made := io.await(exists(&marker, io));
   assert(made, "the child must have run inside yo_cwd_probe_dir");
   free(.Some(argv_raw));
   io.await(remove_file(&marker, io)).expect("unexpected error");
-  io.await(remove_dir(Path.new(&dir), io)).expect("unexpected error");
+  io.await(remove_dir(Path.new(dir.as_str()), io)).expect("unexpected error");
 });
 test("Command.current_dir runs the child in the requested directory", {
   dir := `yo_cwd_probe_dir_b`;
-  io.await(create_dir_all_str("yo_cwd_probe_dir_b", io)).expect("unexpected error");
+  io.await(create_dir_all("yo_cwd_probe_dir_b", io)).expect("unexpected error");
   mut(cmd) := cond(
     (platform == Platform.Windows) => {
       mut(c) := Command.new("cmd.exe");
@@ -277,11 +277,11 @@ test("Command.current_dir runs the child in the requested directory", {
   cmd = cmd.current_dir(dir.to_string().as_str());
   st := io.await(cmd.status(io)).expect("unexpected error");
   assert(st.success(), "child exited 0");
-  marker := Path.new(`yo_cwd_probe_dir_b/marker.txt`);
+  marker := Path.new("yo_cwd_probe_dir_b/marker.txt");
   made := io.await(exists(&marker, io));
   assert(made, "the child must have run inside yo_cwd_probe_dir_b");
   io.await(remove_file(&marker, io)).expect("unexpected error");
-  io.await(remove_dir(Path.new(&dir), io)).expect("unexpected error");
+  io.await(remove_dir(Path.new(dir.as_str()), io)).expect("unexpected error");
 });
 // Regression (issues/fixed/command-output-drains-stdout-then-stderr-sequentially.md):
 // `output` used to drain stdout to EOF and only then stderr, so a child that

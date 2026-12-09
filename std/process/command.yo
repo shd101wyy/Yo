@@ -79,6 +79,7 @@
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
+{ Path, ToPath } :: import("../path");
 { IoError } :: import("../sys/errors");
 IO_process :: import("../sys/process");
 IO_file :: import("../sys/file");
@@ -233,9 +234,12 @@ impl(
   /// posix_spawn_file_actions_addchdir_np (spawn reports ENOSYS on a libc
   /// without it — macOS 10.15+/glibc 2.29+/musl 1.2.5+ all have it);
   /// Windows passes lpCurrentDirectory.
-  current_dir : (fn(self : Self, dir : &str) -> Self)({
+  current_dir : (fn(generic(P : ?Sized), self : Self, dir : &P, where(P <: ToPath)) -> Self)(
+    self._current_dir(dir.to_path())
+  ),
+  _current_dir : (fn(self : Self, dir : Path) -> Self)({
     mut(c) := self;
-    c._cwd = Option(String).Some(dir.to_owned());
+    c._cwd = Option(String).Some(dir.to_string());
     c
   }),
   /// Stop the child inheriting this process's environment, so it starts

@@ -58,7 +58,7 @@ DocCommandOptions :: struct(
 /// joined onto the current working directory and then folded (`Path` itself
 /// records `..` as written, so the fold is the explicit `normalize()`).
 _resolve_path :: (fn(p : &String) -> Result(String, AnyError))({
-  path := Path.new(p.clone());
+  path := Path.new(p.as_str());
   if(path.is_absolute(), {
     return(.Ok(path.normalize().to_string()));
   });
@@ -139,7 +139,7 @@ _collect_yo_files :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  entries := try(io.await(read_dir(Path.new(dir.clone()), io)));
+  entries := try(io.await(read_dir(Path.new(dir.as_str()), io)));
   (i : usize) = usize(0);
   while(i < entries.len(), {
     i = (i + usize(1));
@@ -156,7 +156,7 @@ _collect_yo_files :: (
           true => false
         );
         if(!skip, {
-          full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
+          full := Path.new(dir.as_str()).join(Path.new(entry.file_name.as_str())).to_string();
           match(
             entry.file_type,
             .Directory => try(recur(&full, files, io)),
@@ -180,11 +180,11 @@ _find_yo_files :: (
   fn(input_path : &String, io : Io) -> Result(ArrayList(String), AnyError)
 )({
   abs := try(_resolve_path(input_path));
-  path_exists := io.await(exists(Path.new(abs.clone()), io));
+  path_exists := io.await(exists(Path.new(abs.as_str()), io));
   if(!path_exists, {
     return(.Err(dyn(Box.new(`Path does not exist: ${abs}`))));
   });
-  meta := try(io.await(metadata(Path.new(abs.clone()), io)));
+  meta := try(io.await(metadata(Path.new(abs.as_str()), io)));
   if(meta.is_file(), {
     if(!abs.ends_with(String.from(".yo")), {
       return(.Err(dyn(Box.new(`Not a .yo file: ${abs}`))));
@@ -203,7 +203,7 @@ _find_yo_files :: (
 });
 /// Derive a module name from a file path relative to the project root.
 _module_name_from_path :: (fn(file_path : &String, base_path : &String) -> String)({
-  rel := Path.new(file_path.clone()).relative_to(Path.new(base_path.clone())).to_string();
+  rel := Path.new(file_path.as_str()).relative_to(Path.new(base_path.as_str())).to_string();
   if(rel.ends_with(String.from(".yo")), rel.substring(usize(0), rel.len() - usize(3)), rel.clone())
 });
 /// The value of the FIRST `"<key>" : "<value>"` pair in `content`, or `.None`.
@@ -296,15 +296,15 @@ _scan_quoted_value_after :: (fn(content : &String, marker : &String, connector :
 _infer_project_name :: (
   fn(base_path : &String, io : Io) -> Result(String, AnyError)
 )({
-  manifest_path := Path.new(base_path.clone()).join(Path.new(String.from(MANIFEST_FILENAME))).to_string();
+  manifest_path := Path.new(base_path.as_str()).join(Path.new(MANIFEST_FILENAME)).to_string();
   if(file_exists_sync(manifest_path.clone()), {
     m := try(load_manifest(manifest_path.clone()));
     return(.Ok(m.name.clone()));
   });
-  pkg_path := Path.new(base_path.clone()).join(Path.new(String.from("package.json")));
+  pkg_path := Path.new(base_path.as_str()).join(Path.new("package.json"));
   pkg_exists := io.await(exists(&pkg_path, io));
   if(pkg_exists, {
-    pkg_bytes := try(io.await(read(Path.new(base_path.clone()).join(Path.new(String.from("package.json"))), io)));
+    pkg_bytes := try(io.await(read(Path.new(base_path.as_str()).join(Path.new("package.json")), io)));
     content := String.from_bytes(pkg_bytes);
     match(
       _scan_quoted_value_after(&content, `"name"`, `:`),
@@ -314,10 +314,10 @@ _infer_project_name :: (
       .None => ()
     );
   });
-  build_path := Path.new(base_path.clone()).join(Path.new(String.from("build.yo")));
+  build_path := Path.new(base_path.as_str()).join(Path.new("build.yo"));
   build_exists := io.await(exists(&build_path, io));
   if(build_exists, {
-    build_bytes := try(io.await(read(Path.new(base_path.clone()).join(Path.new(String.from("build.yo"))), io)));
+    build_bytes := try(io.await(read(Path.new(base_path.as_str()).join(Path.new("build.yo")), io)));
     content := String.from_bytes(build_bytes);
     match(
       _scan_quoted_value_after(&content, `.name`, `=`),
@@ -328,7 +328,7 @@ _infer_project_name :: (
     );
   });
   match(
-    Path.new(base_path.clone()).file_name(),
+    Path.new(base_path.as_str()).file_name(),
     .Some(n) => .Ok(n),
     .None => .Ok(base_path.clone())
   )
@@ -365,7 +365,7 @@ document_one_file :: (
   if(verbose, {
     println(`  Documenting: ${module_name}`);
   });
-  src_bytes := try(io.await(read(Path.new(file_path.clone()), io)));
+  src_bytes := try(io.await(read(Path.new(file_path.as_str()), io)));
   src := String.from_bytes(src_bytes);
   // A lexer failure is caught locally so the walk continues.
 
@@ -427,11 +427,11 @@ document_one_file :: (
 _render_markdown_site :: (
   fn(model : &DocModel, out_dir : &String, io : Io) -> Result(unit, AnyError)
 )({
-  try(io.await(create_dir_all(Path.new(out_dir.clone()), io)));
-  try(io.await(create_dir_all(Path.new(out_dir.clone()).join(Path.new(String.from("module"))), io)));
+  try(io.await(create_dir_all(Path.new(out_dir.as_str()), io)));
+  try(io.await(create_dir_all(Path.new(out_dir.as_str()).join(Path.new("module")), io)));
   try(
     io.await(
-      write_string(Path.new(out_dir.clone()).join(Path.new(String.from("README.md"))), render_index_md(model), io)
+      write_string(Path.new(out_dir.as_str()).join(Path.new("README.md")), render_index_md(model).as_str(), io)
     )
   );
   (i : usize) = usize(0);
@@ -440,7 +440,7 @@ _render_markdown_site :: (
       model.modules.get(i).cloned(),
       .Some(m) => {
         page := render_module_md(&m);
-        target := Path.new(out_dir.clone()).join(Path.new(String.from("module"))).join(Path.new(`${m.name}.md`));
+        target := Path.new(out_dir.as_str()).join(Path.new("module")).join(Path.new(`${m.name}.md`.as_str()));
         // A nested module name ("collections/array-list") needs its parent
         // dir — creating it is the working superset.
         match(
@@ -450,7 +450,7 @@ _render_markdown_site :: (
           },
           .None => ()
         );
-        try(io.await(write_string(&target, &page, io)));
+        try(io.await(write_string(&target, page.as_str(), io)));
       },
       .None => ()
     );
@@ -464,16 +464,16 @@ run_doc :: (
 )({
   start := Instant.now();
   input_abs := try(_resolve_path(options.input.clone()));
-  input_exists := io.await(exists(Path.new(input_abs.clone()), io));
+  input_exists := io.await(exists(Path.new(input_abs.as_str()), io));
   if(!input_exists, {
     return(.Err(dyn(Box.new(`Path does not exist: ${input_abs}`))));
   });
-  input_meta := try(io.await(metadata(Path.new(input_abs.clone()), io)));
+  input_meta := try(io.await(metadata(Path.new(input_abs.as_str()), io)));
   base_path := if(
     input_meta.is_dir(),
     input_abs.clone(),
     match(
-      Path.new(input_abs.clone()).parent(),
+      Path.new(input_abs.as_str()).parent(),
       .Some(p) => p.to_string(),
       .None => input_abs.clone()
     )
@@ -579,11 +579,11 @@ run_doc :: (
     },
     (options.format == "json") => {
       println(`Rendering JSON to ${abs_output_dir}...`);
-      try(io.await(create_dir_all(Path.new(abs_output_dir.clone()), io)));
+      try(io.await(create_dir_all(Path.new(abs_output_dir.as_str()), io)));
       json := render_doc_json_string(&model, true);
       try(
         io.await(
-          write_string(Path.new(abs_output_dir.clone()).join(Path.new(String.from("doc.json"))), &json, io)
+          write_string(Path.new(abs_output_dir.as_str()).join(Path.new("doc.json")), json.as_str(), io)
         )
       );
       output_file = String.from("doc.json");

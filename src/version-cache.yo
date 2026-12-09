@@ -301,12 +301,12 @@ is_version_cached :: (
       .Some(d) => cached_binary_path(&d),
       .None => _never_path()
     );
-    installed := e.await(exists(Path.new(&inst_path), e));
+    installed := e.await(exists(Path.new(inst_path.as_str()), e));
     if(installed, {
       return(true);
     });
     version_dir := get_version_cache_dir(&owned_version);
-    e.await(exists(Path.new(cached_binary_path(&version_dir)), e))
+    e.await(exists(Path.new(cached_binary_path(&version_dir).as_str()), e))
   })
 });
 /// Resolve the directory holding `version`, preferring a script-installed copy
@@ -326,12 +326,12 @@ resolve_version_dir :: (
       .Some(d) => d,
       .None => _never_path()
     );
-    inst_found := e.await(exists(Path.new(cached_binary_path(inst_dir.clone())), e));
+    inst_found := e.await(exists(Path.new(cached_binary_path(inst_dir.clone()).as_str()), e));
     if(inst_found, {
       return(Option(String).Some(inst_dir));
     });
     cached := get_version_cache_dir(&owned_version);
-    cached_found := e.await(exists(Path.new(cached_binary_path(cached.clone())), e));
+    cached_found := e.await(exists(Path.new(cached_binary_path(cached.clone()).as_str()), e));
     if(cached_found, {
       return(Option(String).Some(cached));
     });
@@ -372,11 +372,11 @@ _scan_versions_root :: (
   owned_versions_dir := versions_dir.clone();
   io.async((e : Io) => {
     found := ArrayList(String).new();
-    root_exists := e.await(exists(Path.new(owned_versions_dir.clone()), e));
+    root_exists := e.await(exists(Path.new(owned_versions_dir.as_str()), e));
     if(!root_exists, {
       return(.Ok(found));
     });
-    entries := try(e.await(read_dir(Path.new(owned_versions_dir.clone()), e)));
+    entries := try(e.await(read_dir(Path.new(owned_versions_dir.as_str()), e)));
     i := usize(0);
     while(i < entries.len(), {
       match(
@@ -385,7 +385,7 @@ _scan_versions_root :: (
         .Some(entry) => {
           if(match(entry.file_type, .Directory => true, _ => false), {
             entry_path := `${owned_versions_dir}/${entry.file_name}`;
-            bin_exists := e.await(exists(Path.new(cached_binary_path(&entry_path)), e));
+            bin_exists := e.await(exists(Path.new(cached_binary_path(&entry_path).as_str()), e));
             // The install root names a version by its tag (`v0.2.81`), the
             // cache by the bare version: list both as the bare version.
             name := version_of_install_dir_name(&entry.file_name);
@@ -443,16 +443,16 @@ clean_version_cache :: (
       &owned_version_opt,
       .Some(version) => {
         version_dir := get_version_cache_dir(&version.*);
-        dir_exists := e.await(exists(Path.new(&version_dir), e));
+        dir_exists := e.await(exists(Path.new(version_dir.as_str()), e));
         if(dir_exists, {
-          try(e.await(remove_dir_all(Path.new(&version_dir), e)));
+          try(e.await(remove_dir_all(Path.new(version_dir.as_str()), e)));
         });
       },
       .None => {
         versions_dir := get_global_versions_cache_dir();
-        dir_exists := e.await(exists(Path.new(&versions_dir), e));
+        dir_exists := e.await(exists(Path.new(versions_dir.as_str()), e));
         if(dir_exists, {
-          try(e.await(remove_dir_all(Path.new(&versions_dir), e)));
+          try(e.await(remove_dir_all(Path.new(versions_dir.as_str()), e)));
         });
       }
     );
@@ -481,7 +481,7 @@ _download_file :: (
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
     resp := try(e.await(fetch_with(owned_url.as_str(), &opts, e)));
-    try(e.await(write_string(Path.new(&owned_dest_path), &resp.body, e)));
+    try(e.await(write_string(Path.new(owned_dest_path.as_str()), resp.body.as_str(), e)));
     .Ok(`${resp.status}`)
   })
 });
@@ -496,9 +496,9 @@ _cleanup_failed_download :: (
 )({
   owned_version_dir := version_dir.clone();
   io.async({ owned_version_dir, tmp_path : &tmp_path.* }(e : Io) => {
-    ver_exists := e.await(exists(Path.new(&owned_version_dir), e));
+    ver_exists := e.await(exists(Path.new(owned_version_dir.as_str()), e));
     if(ver_exists, {
-      try(e.await(remove_dir_all(Path.new(&owned_version_dir), e)));
+      try(e.await(remove_dir_all(Path.new(owned_version_dir.as_str()), e)));
     });
     try(e.await(remove_dir_all(tmp_path, e)));
     .Ok(())
@@ -556,7 +556,7 @@ download_version_to :: (
     // (plans/reference/RELEASE_ASSET_TRIPLES.md).
     (bundle_name : String) = try(host_bundle_triple_name(&owned_version));
     version_dir := owned_dest.clone();
-    staging_root := match(Path.new(&version_dir).parent(), .Some(p) => p.to_string(), .None => get_global_versions_cache_dir());
+    staging_root := match(Path.new(version_dir.as_str()).parent(), .Some(p) => p.to_string(), .None => get_global_versions_cache_dir());
     // 1. Download the tarball to a temp directory. The EXTRACTION STAGING
     // dir lives BESIDE the destination (inside ~/.cache/yo/versions/ for the
     // cache, <prefix>/lib/yo/ for `yo upgrade`), not the system temp root: the final move into the version directory is a
@@ -565,8 +565,8 @@ download_version_to :: (
     // `yo version install` after a completed download+extraction
     // (issues/version-install-cross-device-link.md). Same-filesystem staging
     // makes the rename structural, with no cross-device fallback needed.
-    try(e.await(create_dir_all(Path.new(&staging_root), e)));
-    tmp_dir := try(e.await(TempDir.new_in(Path.new(&staging_root), e)));
+    try(e.await(create_dir_all(Path.new(staging_root.as_str()), e)));
+    tmp_dir := try(e.await(TempDir.new_in(Path.new(staging_root.as_str()), e)));
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
@@ -634,12 +634,12 @@ download_version_to :: (
     // conventional name only for the error message.
     (extracted_dir : String) = `${tmp_path_str}/${bundle_name}`;
     (found_root : bool) = false;
-    entries := try(e.await(read_dir(Path.new(&tmp_path_str), e)));
+    entries := try(e.await(read_dir(Path.new(tmp_path_str.as_str()), e)));
     (ei : usize) = usize(0);
     while((ei < entries.len()) && (found_root == false), {
       cand := `${tmp_path_str}/${entries(ei).file_name}`;
-      cand_bin := e.await(exists(Path.new(`${cand}/bin`), e));
-      cand_std := e.await(exists(Path.new(`${cand}/std`), e));
+      cand_bin := e.await(exists(Path.new(`${cand}/bin`.as_str()), e));
+      cand_std := e.await(exists(Path.new(`${cand}/std`.as_str()), e));
       if(cand_bin && cand_std, {
         extracted_dir = cand;
         found_root = true;
@@ -652,11 +652,11 @@ download_version_to :: (
     });
     // 3. Remove any existing partial extraction (or a dead npm-shaped
     // entry), then MOVE the extracted bundle root to the version directory.
-    ver_exists := e.await(exists(Path.new(&version_dir), e));
+    ver_exists := e.await(exists(Path.new(version_dir.as_str()), e));
     if(ver_exists, {
-      try(e.await(remove_dir_all(Path.new(&version_dir), e)));
+      try(e.await(remove_dir_all(Path.new(version_dir.as_str()), e)));
     });
-    try(e.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e)));
+    try(e.await(rename(Path.new(extracted_dir.as_str()), Path.new(version_dir.as_str()), e)));
     println(`Installed Yo v${owned_version} to ${version_dir}`);
     // 4. Clean up the temp directory (the tarball stays behind in it).
     try(e.await(remove_dir_all(tmp_dir.path(), e)));
@@ -900,11 +900,11 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
 write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(unit, AnyError))))({
   text := encode_latest_release(r);
   io.async({ text }(e : Io) => {
-    try(e.await(create_dir_all(Path.new(get_global_cache_dir()), e)));
+    try(e.await(create_dir_all(Path.new(get_global_cache_dir().as_str()), e)));
     final_path := update_check_cache_path();
     tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
-    try(e.await(write_string(Path.new(&tmp_path), &text, e)));
-    try(e.await(rename(Path.new(&tmp_path), Path.new(&final_path), e)));
+    try(e.await(write_string(Path.new(tmp_path.as_str()), text.as_str(), e)));
+    try(e.await(rename(Path.new(tmp_path.as_str()), Path.new(final_path.as_str()), e)));
     .Ok(())
   })
 });

@@ -297,11 +297,11 @@ run_add :: (
         dep_name = match(&options.name, .Some(n) => n.clone(), .None => p_name.clone());
         // Stored relative to the manifest's directory, however it was typed.
         abs := if(
-          Path.new(p_rel_path.clone()).is_absolute(),
-          Path.new(p_rel_path.clone()).normalize(),
-          Path.new(_user_cwd()).join(Path.new(p_rel_path.clone())).normalize()
+          Path.new(p_rel_path.as_str()).is_absolute(),
+          Path.new(p_rel_path.as_str()).normalize(),
+          Path.new(_user_cwd().as_str()).join(Path.new(p_rel_path.as_str())).normalize()
         );
-        rel := abs.relative_to(Path.new(manifest.dir.clone())).to_string();
+        rel := abs.relative_to(Path.new(manifest.dir.as_str())).to_string();
         stored := if(rel.len() == usize(0), String.from("."), rel);
         source = Option(DependencySource).Some(DependencySource.Path(stored));
         git_url = abs.to_string();
@@ -348,7 +348,7 @@ run_add :: (
       return(.Err(dyn(Box.new(format_coded_error(E_INVALID_PACKAGE_NAME, `${_invalid_package_name_message(&what, &dep_name)}; pass --name <name> to choose a valid one`)))));
     });
     if(is_path, {
-      present := e.await(exists(Path.new(git_url.clone()), e));
+      present := e.await(exists(Path.new(git_url.as_str()), e));
       if(!present, {
         return(.Err(dyn(Box.new(`Error: Path does not exist: ${git_url}`))));
       });
@@ -404,13 +404,13 @@ run_add :: (
       }),
       .None => ()
     );
-    text := try(e.await(read_to_string(Path.new(manifest.path.clone()), e)));
+    text := try(e.await(read_to_string(Path.new(manifest.path.as_str()), e)));
     edited := match(
       set_entry(&text, table.clone(), dep_name.clone(), value.clone()),
       .Ok(t) => t,
       .Err(msg) => return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))))
     );
-    try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e)));
+    try(e.await(write_string(Path.new(manifest.path.as_str()), edited.as_str(), e)));
     println(`Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`);
     // Re-read: the edit is the source of truth for what gets fetched.
     updated := match(
@@ -441,7 +441,7 @@ run_remove :: (
     if(manifest.find_dependency(owned_name.clone()).is_none(), {
       return(.Err(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${owned_name}"`))));
     });
-    text := try(e.await(read_to_string(Path.new(manifest.path.clone()), e)));
+    text := try(e.await(read_to_string(Path.new(manifest.path.as_str()), e)));
     (edited : String) = text.clone();
     (removed_from : String) = String.new();
     match(
@@ -471,7 +471,7 @@ run_remove :: (
     if(removed_from.len() == usize(0), {
       return(.Err(dyn(Box.new(`Error: ${manifest.path}: could not locate the entry for "${owned_name}"`))));
     });
-    try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e)));
+    try(e.await(write_string(Path.new(manifest.path.as_str()), edited.as_str(), e)));
     println(`Removed ${owned_name} from [${removed_from}] in ${MANIFEST_FILENAME}`);
     updated := match(
       load_manifest(manifest.path.clone()),
@@ -517,7 +517,7 @@ _bump_ranges_to_latest :: (
   owned_names := names.clone();
   owned_manifest := manifest.clone();
   io.async({ owned_manifest, owned_names, verbose }(e : Io) => {
-    text := try(e.await(read_to_string(Path.new(owned_manifest.path.clone()), e)));
+    text := try(e.await(read_to_string(Path.new(owned_manifest.path.as_str()), e)));
     (edited : String) = text;
     (changed : bool) = false;
     deps := owned_manifest.git_dependencies();
@@ -586,7 +586,7 @@ _bump_ranges_to_latest :: (
     if(!changed, {
       return(.Ok(owned_manifest));
     });
-    try(e.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e)));
+    try(e.await(write_string(Path.new(owned_manifest.path.as_str()), edited.as_str(), e)));
     match(
       load_manifest(owned_manifest.path.clone()),
       .Ok(m) => .Ok(m),

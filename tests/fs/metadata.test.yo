@@ -18,8 +18,8 @@ fs_dir :: import("std/fs/dir");
 // ============================================================================
 test("metadata returns file info", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_meta_file.txt`));
-  io.await(fs_file.write_string(&fpath, String.from("metadata test"), io)).expect("unexpected error");
+  fpath := Path.new(path_join(&tmp, `yo_fs_meta_file.txt`).as_str());
+  io.await(fs_file.write_string(&fpath, "metadata test", io)).expect("unexpected error");
   m := io.await(fs_metadata.metadata(&fpath, io)).expect("unexpected error");
   unsafe(printf("  size = %lld\n", m.len()));
   assert(m.len() == i64(13), "size should be 13");
@@ -45,7 +45,7 @@ test("metadata returns file info", {
 // ============================================================================
 test("metadata on directory", {
   tmp := temp_dir();
-  dpath := Path.new(path_join(&tmp, `yo_fs_meta_dir`));
+  dpath := Path.new(path_join(&tmp, `yo_fs_meta_dir`).as_str());
   cond(
     io.await(fs_file.exists(&dpath, io)) => {
       io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
@@ -61,13 +61,14 @@ test("metadata on directory", {
   io.await(fs_dir.remove_dir(&dpath, io)).expect("unexpected error");
 });
 // ============================================================================
-// metadata_str
+// metadata with a str path
 // ============================================================================
-test("metadata_str works with str path", {
+test("metadata works with a str path", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_meta_str.txt`));
-  io.await(fs_file.write_string(&fpath, String.from("str meta"), io)).expect("unexpected error");
-  m := io.await(fs_metadata.metadata(&fpath, io)).expect("unexpected error");
+  fpath_s := path_join(&tmp, `yo_fs_meta_str.txt`);
+  fpath := Path.new(fpath_s.as_str());
+  io.await(fs_file.write_string(&fpath, "str meta", io)).expect("unexpected error");
+  m := io.await(fs_metadata.metadata(fpath_s.as_str(), io)).expect("unexpected error");
   unsafe(printf("  size = %lld\n", m.len()));
   assert(m.len() == i64(8), "size should be 8");
   assert(m.is_file(), "should be file");
@@ -77,7 +78,7 @@ test("metadata_str works with str path", {
 // metadata on nonexistent
 // ============================================================================
 test("metadata nonexistent returns error", {
-  fpath := Path.new(`/nonexistent/yo_fs_meta_nope.txt`);
+  fpath := Path.new("/nonexistent/yo_fs_meta_nope.txt");
 
   assert(io.await(fs_metadata.metadata(&fpath, io)).is_err(), "metadata on nonexistent should fail");
 });
@@ -86,8 +87,8 @@ test("metadata nonexistent returns error", {
 // ============================================================================
 test("symlink_metadata on symlink reports symlink", {
   tmp := temp_dir();
-  src := Path.new(path_join(&tmp, `yo_fs_meta_sym_src.txt`));
-  lnk := Path.new(path_join(&tmp, `yo_fs_meta_sym_lnk.txt`));
+  src := Path.new(path_join(&tmp, `yo_fs_meta_sym_src.txt`).as_str());
+  lnk := Path.new(path_join(&tmp, `yo_fs_meta_sym_lnk.txt`).as_str());
 
   cond(
     io.await(fs_file.exists(&lnk, io)) => {
@@ -101,7 +102,7 @@ test("symlink_metadata on symlink reports symlink", {
     },
     true => ()
   );
-  io.await(fs_file.write_string(&src, String.from("symlink meta test"), io)).expect("unexpected exception during setup");
+  io.await(fs_file.write_string(&src, "symlink meta test", io)).expect("unexpected exception during setup");
   // Symlink may fail with PermissionDenied on Windows
 
   match(
@@ -143,8 +144,8 @@ test("File.metadata fstats THIS descriptor: a from_fd handle reports the file, n
   // renders as ".", so re-stat-by-path answered about the CURRENT DIRECTORY
   // — a directory, with the directory's size and times, and no error.
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_meta_from_fd.txt`));
-  io.await(fs_file.write_string(&fpath, String.from("0123456789"), io)).expect("unexpected exception");
+  fpath := Path.new(path_join(&tmp, `yo_fs_meta_from_fd.txt`).as_str());
+  io.await(fs_file.write_string(&fpath, "0123456789", io)).expect("unexpected exception");
   { File } :: import("std/fs/file");
   opened := io.await(File.open(&fpath, .Read, io)).expect("unexpected exception");
   // Ownership of the descriptor MOVES to the wrapped handle (from_fd's
@@ -164,9 +165,9 @@ test("File.metadata follows the descriptor across a rename, not the path", {
   // was renamed after the open still describes the open file — re-stat by
   // path threw ENOENT here.
   tmp := temp_dir();
-  before := Path.new(path_join(&tmp, `yo_fs_meta_rename_a.txt`));
-  after := Path.new(path_join(&tmp, `yo_fs_meta_rename_b.txt`));
-  io.await(fs_file.write_string(&before, String.from("12345"), io)).expect("unexpected exception");
+  before := Path.new(path_join(&tmp, `yo_fs_meta_rename_a.txt`).as_str());
+  after := Path.new(path_join(&tmp, `yo_fs_meta_rename_b.txt`).as_str());
+  io.await(fs_file.write_string(&before, "12345", io)).expect("unexpected exception");
   { File } :: import("std/fs/file");
   f := io.await(File.open(&before, .Read, io)).expect("unexpected exception");
   io.await(fs_dir.rename(&before, &after, io)).expect("unexpected exception");
@@ -179,8 +180,8 @@ test("File.metadata follows the descriptor across a rename, not the path", {
 });
 test("File.metadata returns correct info", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_meta_file_method.txt`));
-  io.await(fs_file.write_string(&fpath, String.from("file meta"), io)).expect("unexpected error");
+  fpath := Path.new(path_join(&tmp, `yo_fs_meta_file_method.txt`).as_str());
+  io.await(fs_file.write_string(&fpath, "file meta", io)).expect("unexpected error");
   { File } :: import("std/fs/file");
   f := io.await(File.open(&fpath, .Read, io)).expect("unexpected error");
   m := io.await(f.metadata(io)).expect("unexpected exception");
@@ -195,9 +196,9 @@ test("File.metadata returns correct info", {
 // ============================================================================
 test("Metadata.modified reports a wall-clock timestamp near now", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_meta_mtime.txt`));
+  fpath := Path.new(path_join(&tmp, `yo_fs_meta_mtime.txt`).as_str());
   before := SystemTime.now();
-  io.await(fs_file.write_string(&fpath, String.from("mtime"), io)).expect("unexpected error");
+  io.await(fs_file.write_string(&fpath, "mtime", io)).expect("unexpected error");
   md := io.await(fs_metadata.metadata(&fpath, io)).expect("unexpected error");
   m := md.modified();
   // The mtime is CLOSE to now, in EITHER direction.
@@ -229,8 +230,8 @@ test("Metadata.modified reports a wall-clock timestamp near now", {
 });
 test("Metadata.modified advances when the file is rewritten", {
   tmp := temp_dir();
-  fpath := Path.new(path_join(&tmp, `yo_fs_meta_mtime2.txt`));
-  io.await(fs_file.write_string(&fpath, String.from("first"), io)).expect("unexpected error");
+  fpath := Path.new(path_join(&tmp, `yo_fs_meta_mtime2.txt`).as_str());
+  io.await(fs_file.write_string(&fpath, "first", io)).expect("unexpected error");
   first := match(
     io.await(fs_metadata.metadata(&fpath, io)),
     .Ok(v) => v,
@@ -240,7 +241,7 @@ test("Metadata.modified advances when the file is rewritten", {
       return(());
     }
   ).modified();
-  io.await(fs_file.write_string(&fpath, String.from("second write, longer"), io)).expect("unexpected error");
+  io.await(fs_file.write_string(&fpath, "second write, longer", io)).expect("unexpected error");
   second := match(
     io.await(fs_metadata.metadata(&fpath, io)),
     .Ok(v) => v,

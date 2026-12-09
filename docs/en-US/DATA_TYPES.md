@@ -701,7 +701,7 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `Vec<T>`, `vec![..]` | `ArrayList(T)`, `ArrayList(T).from([..])` | In mathematics a vector has a fixed size; this type grows. No std name says `Vec`. |
 | `VecDeque`, `BinaryHeap` | `Deque`, `PriorityQueue` | The name of the abstract type, not of one implementation. |
 | `char` | `rune` | `char` is C's 8-bit type, which FFI needs. |
-| `Path`, `PathBuf` | one owned `Path` | There is no unsized path view. |
+| `Path`, `PathBuf`, `AsRef<Path>` | one owned `Path`; a path parameter is `&P` with `P <: ToPath` (`std/path`), so `fs.read_to_string("a.toml", io)`, `(&name, io)` and `(&path, io)` all work | There is no unsized path view, so the conversion builds a `Path` (`to_path()`). |
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` | Floats carry a total `cmp`, so there is no split. Code that needs a total order calls `cmp`; the operators are the type's own and are partial on floats. |
 | `Not` | `LogicalNot` / `BitNot` | Two operators where Rust has one: `!` is `LogicalNot`, on `bool` only (test a number with `x == 0`); `~` is `BitNot`. |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)` | The type is an argument: Yo does not infer from the result type. |

@@ -687,7 +687,7 @@ cond(
 | `Vec<T>`、`vec![..]` | `ArrayList(T)`、`ArrayList(T).from([..])` | 数学中的向量大小固定，而这个类型会增长；std 中没有叫 `Vec` 的名字。 |
 | `VecDeque`、`BinaryHeap` | `Deque`、`PriorityQueue` | 使用抽象类型的名字，而不是某一种实现的名字。 |
 | `char` | `rune` | `char` 是 C 的 8 位类型，FFI 需要它。 |
-| `Path`、`PathBuf` | 一个拥有所有权的 `Path` | 没有无大小的路径视图。 |
+| `Path`、`PathBuf`、`AsRef<Path>` | 一个拥有所有权的 `Path`；路径参数是 `&P`，`P <: ToPath`（`std/path`），所以 `fs.read_to_string("a.toml", io)`、`(&name, io)` 与 `(&path, io)` 都可以 | 没有无大小的路径视图，所以转换会构造一个 `Path`（`to_path()`）。 |
 | `PartialEq`/`Eq`、`PartialOrd`/`Ord` | `Eq(T)`、`Ord(T)` | 浮点数带有全序的 `cmp`，因此不做拆分。需要全序的代码调用 `cmp`；比较运算符是类型自身的运算，在浮点数上是偏序。 |
 | `Not` | `LogicalNot` / `BitNot` | Rust 的一个运算符在 Yo 中是两个：`!` 是 `LogicalNot`，只用于 `bool`（数值判零写 `x == 0`）；`~` 是 `BitNot`。 |
 | `collect::<Vec<_>>()`、`parse::<i32>()`、`into()` | `it.collect(ArrayList(i32))`、`s.parse(i32)`、`x.into(i64)` | 类型是一个参数：Yo 不会根据结果类型推断。 |

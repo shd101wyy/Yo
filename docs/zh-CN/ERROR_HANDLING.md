@@ -90,7 +90,7 @@ export(main);
 
 ```yo ignore
 entries := match(
-  io.await(read_dir(Path.new(dir.clone()), io)),
+  io.await(read_dir(&dir, io)),
   .Ok(entries) => entries,
   .Err(_) => ArrayList(DirEntry).new()
 );
