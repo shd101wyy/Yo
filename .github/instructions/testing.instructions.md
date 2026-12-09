@@ -382,14 +382,13 @@ Call sites structurally invisible to `check` and `build`:
 
 | invisible in | why |
 | --- | --- |
-| a `derive_rule` body | not evaluated until a `derive` call runs it |
 | generic trait-impl bodies | `check` never instantiates them (`FromIterator.from_iter_add`) |
 | generic helpers in the defining module | same |
 | an `io.async` body inside a GENERIC fn whose `io` is a type variable | checked only at specialization |
 
 The gate for a rename sweep is the full suite plus READING the cli-case golden diff. A golden that gets
 SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a regression signal. Grep
-`quote(`, `impl(` and `io.async(` bodies yourself
+`impl(` and `io.async(` bodies yourself
 (`issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md`).
 
 ### Comparing emitted C, and "no behaviour change" refactors

@@ -340,7 +340,7 @@ export(main);
 
 ## Compile-Time Evaluation
 
-Yo has powerful compile-time evaluation capabilities. You can perform computations, type manipulations, and code generation at compile time.
+Yo has powerful compile-time evaluation capabilities. You can perform computations and type manipulations at compile time.
 
 ### Compile-Time Variables
 
@@ -474,6 +474,6 @@ increment :: (fn(x : i32) -> i32)(
 1. **Zero runtime cost**: Computations done once at compile time
 2. **Type safety**: Catch errors before execution
 3. **Generic programming**: Type-level abstraction without runtime overhead
-4. **Metaprogramming**: Generate code based on compile-time information
+4. **Types from information**: Build a type (a struct, a type constructor's result) from compile-time values
 
 For more examples, see `tests/comptime.test.yo`.

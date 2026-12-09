@@ -79,7 +79,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 
 - `unsafe.cast(value, TargetType)` (prelude) is a reinterpret cast, an alias for the internal `__yo_as`. Use sparingly. Keep `export(__yo_as);` in the prelude: the evaluator lowers type casts (`u32(x)`) to `__yo_as` calls.
 - End a value early with the prelude's `drop(x)` (moves `x` in). Code that owns a slot through a raw pointer destroys it with `drop_in_place(p)` (Rust's `ptr::drop_in_place`; takes a `*(T)`, so only pragma'd code calls it). std's `Box`, `ArrayList`, `HashMap`, `Deque` and `Channel` use it.
-- `drop_in_place`'s body is the intrinsic `__yo_drop_in_place(p)`, dispatched by spelling (not a bindable value) and rejected outside a `pragma(Pragma.AllowUnsafe)` FILE; an enclosing `unsafe(...)` does not count, because a generic body is evaluated at its call site (`issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md`). The compiler's own drop, `__yo_drop(name)`, is built only by `synthesized_drop_code` / `synthesized_drop_expr` (`src/expr.yo`, `src/parser.yo`) and rejected in any code the compiler did not synthesize, `AllowUnsafe` files, std and a user's code string (`comptime_eval`, `.to_expr()`, parsed under `COMPTIME_STRING_CODE_PATH`) included (`is_compiler_synthesized_code`). The RC-release builtins (`__yo_decr_rc`, `__yo_decr_rc_atomic`, `__yo_dyn_drop`, `__yo_sometype_drop`, `__yo_drop_array_element`, `__yo_drop_tuple_element`) share the gate, `is_destroying_builtin_call_capable` (`src/evaluator/memory-safety.yo`); a new builtin that destroys its argument in place calls it too.
+- `drop_in_place`'s body is the intrinsic `__yo_drop_in_place(p)`, dispatched by spelling (not a bindable value) and rejected outside a `pragma(Pragma.AllowUnsafe)` FILE; an enclosing `unsafe(...)` does not count, because a generic body is evaluated at its call site (`issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md`). The compiler's own drop, `__yo_drop(name)`, is built only by `synthesized_drop_code` / `synthesized_drop_expr` (`src/expr.yo`, `src/parser.yo`) and rejected in any code the compiler did not synthesize, `AllowUnsafe` files and std included (`is_compiler_synthesized_code`). The RC-release builtins (`__yo_decr_rc`, `__yo_decr_rc_atomic`, `__yo_dyn_drop`, `__yo_sometype_drop`, `__yo_drop_array_element`, `__yo_drop_tuple_element`) share the gate, `is_destroying_builtin_call_capable` (`src/evaluator/memory-safety.yo`); a new builtin that destroys its argument in place calls it too.
 
 ## Safe mode: how runtime failure works (`plans/backlog/SAFE_MODE.md`)
 
@@ -179,7 +179,7 @@ Yo the LANGUAGE is still evolving — language-level breaking changes are accept
 
 ## Compile-time only functions must use `comptime` return types
 
-A function that only runs at compile time (build-system functions, a `derive_rule`) wraps its return type in `comptime(...)`; otherwise the evaluator treats it as a runtime function. Parameters are `comptime(name) : T`; returns are `-> comptime(Step)`, `-> comptime(unit)`, `-> comptime(str)`.
+A function that only runs at compile time (build-system functions, a type computed from a type's shape) wraps its return type in `comptime(...)`; otherwise the evaluator treats it as a runtime function. Parameters are `comptime(name) : T`; returns are `-> comptime(Step)`, `-> comptime(unit)`, `-> comptime(str)`.
 
 ```yo
 // WRONG — unit return without comptime means runtime:
@@ -446,20 +446,29 @@ The error type is a real enum where one covers the function (`IoError` for files
 Rules that follow from it:
 
 - **`Result(_, String)` is banned.** An error type is a real enum implementing `Error()`: a string error cannot be matched on, downcast or wrapped. The `Error()` marker is enforced: `dyn(Box.new(x))` checks that `x`'s type implements every required trait of the target `Dyn`, so `dyn(Box.new(e))` on an error enum without `impl(E, Error())` is a compile error at the `dyn(...)` token. `AnyError` is `Box(Dyn(Error, Clone))` (`std/error.yo`), so the type must be `Clone` too (`derive(E, Clone)`; the `Clone` bound is an interim, not a decision). An error moves BY VALUE: the arm that matches `.Err(e)` owns it, keeps it by moving it (`return(.Err(e))`, `xs.push(e)`) and lends it with `&e` to a read-only helper.
-- **Spell an error enum with `derive(T, Error)`, not two hand-written impls.** One message per variant, in DECLARATION ORDER, emits `Display` and `Error` together; each message is checked against its variant, so a renamed/added/removed/reordered variant is a compile error.
+- **An error enum writes its `Display` impl and `Error()`** (`Error` is not derivable; `derive` covers seven traits). The `Display` body is one `match` over `self` with a message per variant; each arm binds the payload positionally, so the message names the fields it uses. This is how std's error enums are written:
 
   ```yo
-  derive(
+  JsonError :: enum(UnexpectedChar(pos : usize), UnexpectedEnd, Other(msg : String));
+  impl(
     JsonError,
-    Error(
-      .UnexpectedChar => `unexpected character at position ${pos}`,
-      .UnexpectedEnd => `unexpected end of input`,
-      .Other => `JSON error: ${msg}`
-    )
+    Display(
+      fmt : (
+        (self, f) -> f.write(
+          &match(
+            self,
+            .UnexpectedChar(pos) => `unexpected character at position ${pos}`,
+            .UnexpectedEnd => `unexpected end of input`,
+            .Other(msg) => `JSON error: ${msg}`
+          )
+        )
+      )
+    ),
+    Error()
   );
   ```
 
-  The message is ordinary Yo spliced into the arm that binds the payload, so `${pos}` is the variant's own field, not a positional `{0}`. Write the two impls by hand only when the render is not one message per variant (a struct error, a body that needs a local). `Error` carries `where(Self <: Display)`.
+  A new variant is a non-exhaustive match (E0607) and a new payload field a wrong-shape pattern (E0626), so the messages cannot drift from the enum. Needs `{ Display } :: import("std/fmt")` and `{ Error } :: import("std/error")`. `Error` carries `where(Self <: Display)`.
 - **Never drop the payload on failure.** `Channel.send` returning `Result(unit, unit)` discarded the value the caller still owned; return it.
 - A constructor that cannot fail should not be fallible: no `Result` "for symmetry".
 - Absence and failure are different: do not model a missing key as an error, or an I/O failure as `None`.
