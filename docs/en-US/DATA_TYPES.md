@@ -40,7 +40,6 @@ A type can have the following **Kind**:
 - `comptime_float` (compile-time known float type)
 - `comptime_str` (compile-time known string type)
 - `ComptimeList` (compile-time known list type)
-- `Expr` (compile-time known expression type, used by `derive_rule` and for compile-time evaluation)
 
 #### C compatible types:
 

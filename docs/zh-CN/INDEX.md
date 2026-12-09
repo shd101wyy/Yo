@@ -46,8 +46,8 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [MODULES](./MODULES.md)：`import`/`export`、模块级绑定与顺序无关的定义。
 - [TESTING](./TESTING.md)：`test(...)`、断言、预期的编译错误与测试文件。
 - [STRINGS](./STRINGS.md)：以字节偏移索引的 UTF-8 字符串、`str`、`String` 与模板字符串。
-- [CTFE](./CTFE.md)：编译期函数求值、`comptime` 值与元编程。
-- [DERIVE_TRAITS](./DERIVE_TRAITS.md)：`derive(...)` 与自举实现的 `derive_rule` 机制。
+- [CTFE](./CTFE.md)：编译期函数求值与 `comptime` 值。
+- [DERIVE_TRAITS](./DERIVE_TRAITS.md)：`derive(...)` 支持的七个特征，以及其他特征需要手写的 `impl`。
 - [TYPE_REFLECTION](./TYPE_REFLECTION.md)：`TypeInfo` 与 `Type.get_info()`。
 
 ## 内存与并发
