@@ -92,11 +92,13 @@ tcp :: import("std/sys/tcp");
 timer :: import("std/sys/timer");
 ```
 
-**Every operation takes the `Io`.** A function that returns an `IoFuture`
-(`openat`, `read`, `accept`, `sleep`, …) takes the `Io` it runs on as its last
-argument and calls that `Io`'s table (`io.vtable.*.read(io.ctx, …)`, the
-prelude's `IoVTable`). The watch registrations in `events.yo` (`poll_*`,
-`fs_event_*`) take it too. Await an operation where you make it:
+**Every operation takes the `Io`.** An operation (`openat`, `read`, `accept`,
+`sleep`, …) takes an `Io` as its last argument. It is a cold future
+(`Impl(Future(i32))`): it is submitted when it is awaited, through the
+awaiting task's `Io` table (`e.vtable.*.read(e.ctx, …)`, the prelude's
+`IoVTable`), so one that is made and never awaited does nothing. The watch
+registrations in `events.yo` (`poll_*`, `fs_event_*`) take the `Io` too and
+call its table at once. Await an operation where you make it:
 
 ```yo
 pragma(Pragma.AllowUnsafe);
@@ -358,8 +360,8 @@ IOCP is Windows' native async I/O mechanism:
 
 ### State Machine Integration
 
-An `io.await(file.read(fd, buf, n, offset, io))` inside a task calls the
-`Io`'s `read` entry, which for the native `Io` submits the operation to this
+An `io.await(file.read(fd, buf, n, offset, io))` inside a task starts the cold
+future, which calls the `Io`'s `read` entry; for the native `Io` the entry submits the operation to this
 thread's backend and returns its `IoFuture` (`__yo_io_future_t`, laid out like
 a state machine: the future prefix plus `result`). The await then reads the
 future's `state`: an operation that already completed (`-1`, the common case

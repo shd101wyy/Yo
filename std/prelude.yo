@@ -14640,14 +14640,15 @@ export(__yo_io_future_t);
 /// maps Winsock's codes to errno). `sys/dns` resolves to its own `DNS_ERR_*`
 /// codes. `io.state` reads an in-flight operation as `Running`: it was
 /// submitted when it was created, so it is never `Cold`. The operations that
-/// make one are the `IoVTable` entries, reached through `std/sys`.
+/// make one are the `IoVTable` entries. `std/sys` wraps each in a cold
+/// future, which calls the entry when it is awaited, so std code never holds
+/// one that is running (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8).
 ///
 /// The memory given to an operation (a buffer, an address or its length)
 /// must stay valid until its future is terminal. Dropping a pending
 /// `IoFuture` releases the handle but does not cancel the operation: it keeps
-/// running and may still write into that memory. So a started operation is
-/// awaited before the memory it was given goes away, and std above `std/sys`
-/// awaits every operation where it is made.
+/// running and may still write into that memory. So an `IoFuture` taken from
+/// an entry is awaited where it is made.
 IoFuture :: Impl(Concrete(__yo_io_future_t), Future(i32));
 export(IoFuture);
 /// The opaque C type behind `IoOp` (the runtime's `__yo_io_future_t`).

@@ -10,12 +10,15 @@
 #      declares it and the `IoVTable`), in `std/sys/`, and in the two files
 #      that build join waits and parks today: `std/async/index.yo` and
 #      `std/async/waker.yo`.
-#   3. Above `std/sys` (those two files aside), an operation is awaited where
-#      it is made: every call of a `std/sys` operation (a function whose
-#      result is `IoFuture`) is the direct operand of an `.await(`. std
+#   3. Above `std/sys` (those two files aside), an operation that is started
+#      where it is made is awaited there: every call of a `std/sys` function
+#      whose result is `IoFuture` is the direct operand of an `.await(`. std
 #      reaches the operations through a module alias (`IO_file ::
 #      import("../sys/file")`), so a destructured import of one is rejected
-#      too: the call could not be told from any other.
+#      too: the call could not be told from any other. Since AFA-8 every
+#      `std/sys` operation but `park` and `completed` is cold (its result is
+#      `Impl(Future(i32))`, submitted when it is awaited), so binding one
+#      starts nothing and this rail covers those two.
 #
 # Usage (from anywhere in the repository): bash scripts/check-io-guard-rails.sh
 
