@@ -1294,6 +1294,18 @@ _is_recorded_lend :: (fn(a : &AstExpr, context : &FunctionGenerationContext) -> 
 reference_operand_is_value :: (fn(a : &AstExpr, context : &FunctionGenerationContext) -> bool)(
   !_is_recorded_lend(a, context) && match(context.base.get_expr_info(a), .Some(aei) => t_slot_is_borrow(&aei.ty()), .None => false)
 );
+/// The C address of a place whose code is `code` and whose type is `pointee`.
+/// A `unit` place has no C storage and its read emits no C, so `(&())` would
+/// be invalid C (`ArrayList(unit).get`'s `.Some(&p.*)`). Its address is the
+/// dangling non-null `(void*)1` that `generate_address_of` gives a unit place,
+/// non-null so an `Option` payload stays out of the null niche; the place's
+/// code still runs.
+place_addr_code :: (fn(pointee : &TypeValue, code : &String) -> String)(
+  cond(
+    is_unit_type(pointee) => if(code.len() == usize(0), String.from("((void*)1)"), `((void)(${code}), (void*)1)`),
+    true => `(&(${code}))`
+  )
+);
 /// N2b (decision 43 step 3, T9): the field's argument is a recorded LEND
 /// (its converted runtime type is a `Reference` — the marker was peeled out
 /// of the tree), so the C field takes the PLACE'S ADDRESS.
@@ -1304,18 +1316,7 @@ _lend_field_addr :: (fn(a : &AstExpr, code : &String, context : &FunctionGenerat
       expr_info_converted_runtime_type(&lei),
       .Some(Rc(.Reference(lf_p, _, _))) => cond(
         !type_is_sized(&lf_p) => unsized_place_fat_code(code),
-        // A `unit` place has no C storage and its read emits no C, so
-        // `(&())` is invalid C (`ArrayList(unit).get`'s `.Some(&p.*)`). Its
-        // address is the dangling non-null `(void*)1` that
-        // `generate_address_of` gives a unit place, non-null so the payload
-        // stays out of `Option`'s null niche; the place's code still runs.
-        is_unit_type(&lf_p) => if(code.len() == usize(0), String.from("((void*)1)"), `((void)(${code}), (void*)1)`),
-        true => {
-          mut(w) := String.from("(&(");
-          w.push_str(code.as_str());
-          w.push_str("))");
-          w
-        }
+        true => place_addr_code(&lf_p, code)
       ),
       _ => code.clone()
     ),
@@ -1674,7 +1675,7 @@ _generate_runtime_enum_construct :: (
                     f_arg_is_fat_value := match(context.base.get_expr_info(&a), .Some(fa_ei) => (t_slot_is_borrow(&fa_ei.ty()) && !type_is_sized(&t_slot_pointee(&fa_ei.ty()))), .None => false);
                     f_code := if(t_slot_is_borrow(&fty) && !f_is_ref && !f_arg_is_fat_value, unsized_lend_pair_code(&f_code_raw), f_code_raw);
                     f_takes_addr := (f_is_ref && !reference_operand_is_value(&a, context));
-                    sequence_operand(&a, if(f_takes_addr, `(&(${f_code}))`, f_code), rt_args, i, f_takes_addr, indent, context)
+                    sequence_operand(&a, if(f_takes_addr, place_addr_code(&t_slot_pointee(&fty), &f_code), f_code), rt_args, i, f_takes_addr, indent, context)
                   },
                   .None => String.from("")
                 );
@@ -3399,4 +3400,4 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
-export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _resolve_var_name_in_context, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, operand_hold_type, operand_hold_field);
+export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _resolve_var_name_in_context, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, operand_hold_type, operand_hold_field);
