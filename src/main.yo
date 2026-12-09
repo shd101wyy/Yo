@@ -127,7 +127,10 @@ pragma(Pragma.AllowUnsafe);
   verify_report_is_degraded,
   VerifySummary,
   summarize_verify_reports,
-  verify_summary_count
+  verify_summary_count,
+  verify_covered_count,
+  VerifyCoverageGap,
+  verify_coverage_gap
 } :: import("./verifier/driver.yo");
 { set_verify_mode_override, set_verify_target_paths, take_verify_tasks, clear_proved_guard_sites, elided_guard_count, is_lemma_fn } :: import("./evaluator/builtins/contracts.yo");
 {
@@ -1112,11 +1115,13 @@ _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr
 // ── Module file and directory names (plans/archive/KEBAB_CASE_NAMES.md Part C) ──
 /// Paths whose NAMES the naming rule leaves alone even inside a project:
 /// cli-case fixtures (their trees are goldens), the origins corpus and issue
-/// repros (inputs kept exactly as reported). The content store is excluded by
-/// its root, the caller's other check. `--module-names` still rewrites the
+/// repros (inputs kept exactly as reported), and the batch file `yo test`
+/// generates and deletes (`.yo_selftest_batch_<pid>_<n>_<i>.yo`: a name the
+/// runner owns, which a rename would only chase). The content store is excluded
+/// by its root, the caller's other check. `--module-names` still rewrites the
 /// imports inside such a file, so it keeps resolving after the rename.
 _module_name_exempt :: (fn(abs : &String) -> bool)(
-  abs.contains("/tests/cli-cases/") || abs.contains("/tests/origins/corpus/") || abs.contains("/issues/repros/")
+  abs.contains("/tests/cli-cases/") || abs.contains("/tests/origins/corpus/") || abs.contains("/issues/repros/") || abs.contains("/.yo_selftest_batch_")
 );
 /// `abs` as a person reads it: relative to the working directory when it
 /// lives under it, else as given.
@@ -2834,6 +2839,36 @@ run_verify_cmd :: (
       )
     );
   });
+  // RV-6 (plans/backlog/AGENT_ONLY_POSITION.md): a run that covered nothing
+  // is not a pass. Both checks come after the failures above, so a run that
+  // found a real problem still says that first.
+  match(
+    verify_coverage_gap(&summarize_verify_reports(&reports), strict),
+    .Some(VerifyCoverageGap.NoFunction) => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              cond(
+                (mode_str == "runtime") => `verify: --verify-mode runtime verifies nothing (contracts stay runtime asserts); no function was verified at ${target_path}. Use --verify-mode verify or verify+`,
+                true => `verify: no function was verified at ${target_path}: no function in the ${files.len().to_string()} .yo file(s) carries a verify or verify+ pragma`
+              )
+            )
+          )
+        )
+      );
+    },
+    .Some(VerifyCoverageGap.NothingProved) => {
+      return(
+        .Err(
+          dyn(
+            Box.new(`verify: strict — nothing was proved at ${target_path}: all ${reports.len().to_string()} ok function(s) are vacuous (no obligation was discharged)`)
+          )
+        )
+      );
+    },
+    .None => ()
+  );
   .Ok(())
 });
 /// The one-line run summary. Every count is printed even when zero so the
@@ -2861,7 +2896,7 @@ _verify_summary_line :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> String)({
     i = (i + usize(1));
   });
   sb.write_str(
-    ` (${sum.vacuous.to_string()} of the ok vacuous) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str()
+    ` (${sum.vacuous.to_string()} of the ok vacuous; ${verify_covered_count(sum).to_string()} of ${sum.total.to_string()} functions covered) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str()
   );
   sb.to_string()
 });
@@ -2897,6 +2932,8 @@ _verify_summary_json :: (
   });
   ks.push(String.from("vacuous"));
   vs.push(JsonValue.Int(i64(sum.vacuous)));
+  ks.push(String.from("covered"));
+  vs.push(JsonValue.Int(i64(verify_covered_count(sum))));
   ks.push(String.from("queries"));
   vs.push(JsonValue.Int(i64(sum.queries)));
   ks.push(String.from("cached"));
@@ -7498,6 +7535,17 @@ run_test :: (
     try(_collect_workspace_test_files(&excludes, io)),
     try(_collect_test_files(&target_path, &excludes, io))
   );
+  // RV-6 (plans/backlog/AGENT_ONLY_POSITION.md): a run that found no test file
+  // covered nothing and must not look green. `--list` is a listing, not a gate.
+  if((all_files.len() == usize(0)) && !list_only, {
+    where := if(workspace, String.from("the workspace members"), target_path.clone());
+    excluded := if(excludes.len() > usize(0), `; --exclude removed ${excludes.len().to_string()} path(s)`, String.new());
+    return(
+      .Err(
+        dyn(Box.new(`test: no test ran: no test file found at ${where} (a test file is \`*.test.yo\` or a module with a top-level \`test(...)\`${excluded})`))
+      )
+    );
+  });
   // `--shard i/n`: stripe the SORTED collection. `_collect_test_files` already
   // returns sorted paths, so the partition is deterministic across shards and
   // across machines — every file lands in exactly one shard, and adding a file
@@ -7537,6 +7585,9 @@ run_test :: (
     });
     files = resumed;
   });
+  // What the shard and the resume left, before the pragma pre-scans below drop
+  // files: an empty run is told apart by this number.
+  files_before_skips := files.len();
   // `Pragma.SkipWasm` pre-scan for wasm targets: a file whose
   // first 50 lines carry `pragma(Pragma.SkipWasm)` — or the targeted
   // `SkipWasm32Wasi`/`SkipWasm32Emscripten` variant — is skipped when the
@@ -7720,13 +7771,26 @@ run_test :: (
     files = nlv_kept;
   });
   if(files.len() == usize(0), {
-    if(human, {
-      println(String.from("No test files found."));
+    // RV-6: a run that covered nothing is an error, except the one legitimate
+    // empty run: a shard past the end of the file list (`--shard 5/9` over
+    // four files) while other shards ran the files. It says so and exits 0.
+    if(list_only, {
+      // A listing of nothing is a listing, not a gate.
+      if(json_lines, {
+        println(`{"event":"summary","passed":0,"failed":0,"total":0}`);
+      });
+      return(.Ok(()));
     });
-    if(json_lines, {
-      println(`{"event":"summary","passed":0,"failed":0,"total":0}`);
+    if((files_before_skips == usize(0)) && (shard_total > usize(0)), {
+      if(human, {
+        println(`shard ${shard_index.to_string()}/${shard_total.to_string()}: no file in this shard (${all_files.len().to_string()} test file(s) for ${shard_total.to_string()} shards); the other shards run them`);
+      });
+      if(json_lines, {
+        println(`{"event":"summary","passed":0,"failed":0,"total":0}`);
+      });
+      return(.Ok(()));
     });
-    return(.Ok(()));
+    return(.Err(dyn(Box.new(`test: no test ran: all ${files_before_skips.to_string()} test file(s) were skipped by pragma(Pragma.SkipWasm*), pragma(Pragma.SkipWindows) or pragma(Pragma.NeedsLeakVerdict) on this target`))));
   });
   // Same rule as `check`: test files that live inside a std tree (std's own
   // sibling *.test.yo files) must run against THAT tree, not the bundled std
@@ -8573,6 +8637,13 @@ run_test :: (
     // (SIGABRT in teardown).
     return(.Err(dyn(Box.new(`${failed.to_string()} test(s) failed`))));
   });
+  // RV-6: files were found but not one test ran (no test declared, or
+  // `--test-name-pattern` matched none). The summary above already printed
+  // `0 total`; the exit code now agrees with it.
+  if(passed == usize(0), {
+    why := if(name_pattern.len() > usize(0), `--test-name-pattern '${name_pattern}' matched no test`, String.from("no file declares a test"));
+    return(.Err(dyn(Box.new(`test: no test ran: ${(resume_from + files.len()).to_string()} test file(s), 0 tests: ${why}`))));
+  });
   .Ok(())
 });
 /// `yo effects <path> [--exclude P] [--json]` — which capabilities each
@@ -9047,7 +9118,13 @@ run_fmt :: (
           );
           cidx = (cidx + usize(1));
         });
+        eprintln(`fmt: ${result.files.len().to_string()} file(s) checked, ${cn.to_string()} unformatted`);
         unsafe(exit(int(1)));
+      });
+      // A clean run says what it looked at: silence cannot be told from "no
+      // file was read" (RV-6).
+      if(cn == usize(0), {
+        eprintln(`fmt: ${result.files.len().to_string()} file(s) checked, 0 unformatted`);
       });
     },
     true => {
@@ -9741,6 +9818,10 @@ run_unsafe_report_cmd :: (
     return(.Err(dyn(Box.new(`unsafe-report: path does not exist`))));
   });
   report := try(io.await(generate_unsafe_report(target.clone(), io)));
+  // RV-6: a report over no file is not a clean report.
+  if(report.totals.files_scanned == usize(0), {
+    return(.Err(dyn(Box.new(`unsafe-report: no .yo files found at ${target}`))));
+  });
   if(as_json, {
     println(unsafe_report_to_json(&report));
   }, {
@@ -9784,6 +9865,10 @@ run_public_safe_report_cmd :: (
     return(.Err(dyn(Box.new(`public-safe-report: path does not exist`))));
   });
   report := try(io.await(generate_public_safe_report(target.clone(), io)));
+  // RV-6: a report over no file is not a clean report.
+  if(report.totals.files_scanned == usize(0), {
+    return(.Err(dyn(Box.new(`public-safe-report: no .yo files found at ${target}`))));
+  });
   if(as_json, {
     println(public_safe_report_to_json(&report));
   }, {

@@ -135,7 +135,8 @@ yo compile hello.yo --target wasm32-unknown-emscripten -o hello.html
 # Formatting (fixed style, 2-space indentation)
 yo fmt                     # Format all .yo files in the current directory
 yo fmt src tests           # Format .yo files under src and tests
-yo fmt --check             # Check formatting without writing changes
+yo fmt --check             # Check formatting without writing changes (exit 1 if any file is
+                           # unformatted, or if a path holds no .yo or .md file)
 ```
 
 For the full build system documentation, see [BUILD_SYSTEM.md](./BUILD_SYSTEM.md).

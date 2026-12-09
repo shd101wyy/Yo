@@ -50,6 +50,14 @@ $ yo test ./tests --list
 $ yo test ./tests --json
 ```
 
+A run that ran no test exits 1 and says what matched nothing: a path with no
+test file (a mistyped name, a directory of other files), an `--exclude` that
+removes every file, a test file that declares no test, a
+`--test-name-pattern` that matches no test, a `build.test` step over an empty
+root. The one empty run that stays green is a `--shard i/n` past the end of the
+file list (`--shard 5/9` over four files), which prints that the other shards
+run the files. `--list` over nothing is a listing and exits 0.
+
 ## Assertions
 
 ### Runtime Assertions

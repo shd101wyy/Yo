@@ -831,7 +831,16 @@ obligation at all: no `ensures`, no `assert`, no divisor, shift or index
 guard. Nothing was proved because nothing was asked. The report line reads
 `ok … — no obligations`, the JSON entry carries `"vacuous": true`, and
 neither `--strict` nor `--deny` fails on it (`--deny vacuous` is a usage
-error). Watch the summary's `(N of the ok vacuous)` count instead.
+error). Watch the summary's `(N of the ok vacuous; M of T functions covered)`
+counts instead (`covered` is `ok` and not vacuous).
+
+A run that covered nothing is not a pass. `yo verify` exits 1 when no function
+in the target set carries a `verify` or `verify+` pragma (a mistyped path, a
+file without the pragma), and for `--verify-mode runtime`, which verifies
+nothing because every contract stays a runtime assert. With `--strict` it also
+exits 1 when every `ok` function is vacuous, so nothing was proved. One vacuous
+function among proved ones stays a pass; `assumed` and `outside-subset` pass
+without `--strict` as before.
 
 `yo check` and `yo compile` print no line for a function that has no contract
 of its own and nothing the verifier checks in its body: an `outside-subset`
@@ -847,7 +856,7 @@ constant folding (no solver), the queries the satisfiability probes sent,
 and the wall time:
 
 ```
-verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` carries the same numbers under a `summary` object, plus

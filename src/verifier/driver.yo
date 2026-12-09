@@ -1029,6 +1029,32 @@ verify_summary_count :: (fn(sum : &VerifySummary, outcome : &String) -> usize)({
   });
   usize(0)
 });
+/// The functions a run covered: `ok` and not vacuous, so something was proved.
+verify_covered_count :: (fn(sum : &VerifySummary) -> usize)(
+  verify_summary_count(sum, String.from("ok")) - sum.vacuous
+);
+/// How a run covered less than its exit code could say (RV-6,
+/// plans/backlog/AGENT_ONLY_POSITION.md: no green without coverage).
+VerifyCoverageGap :: enum(
+  /// The target set held no function to verify: a mistyped path, a file with
+  /// no `verify`/`verify+` pragma, or `--verify-mode runtime` (which verifies
+  /// nothing).
+  NoFunction,
+  /// `--strict`, and every `ok` function was vacuous: not one obligation was
+  /// discharged.
+  NothingProved
+);
+derive(VerifyCoverageGap, Copy, Clone);
+/// The coverage floor of a run whose functions all passed: it covered at
+/// least one function, and under `--strict` proved something. One vacuous
+/// function stays a pass; only a run made of nothing else is a gap.
+verify_coverage_gap :: (fn(sum : &VerifySummary, strict : bool) -> Option(VerifyCoverageGap))(
+  cond(
+    (sum.total == usize(0)) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NoFunction),
+    (strict && (verify_covered_count(sum) == usize(0))) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NothingProved),
+    true => Option(VerifyCoverageGap).None
+  )
+);
 /// Verify every task the evaluator recorded (drains the registry). Each
 /// task symbolically executes once (`verify_function_body`), then every
 /// obligation runs through the same cache → encode → spawn → parse
@@ -2008,6 +2034,9 @@ export(
   VerifySummary,
   summarize_verify_reports,
   verify_summary_count,
+  verify_covered_count,
+  VerifyCoverageGap,
+  verify_coverage_gap,
   verify_registered_functions,
   verify_and_strip_tasks,
   record_elidable_guard_sites,

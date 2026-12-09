@@ -651,7 +651,15 @@ yo verify ./spec --deny assumed    # 也可以自己指定
 函数：没有 `ensures`，没有 `assert`，也没有除数、移位或下标守卫。什么都没证明，
 因为什么都没问。报告行写作 `ok … — no obligations`，JSON 条目带有
 `"vacuous": true`，而 `--strict` 和 `--deny` 都不会因它失败（`--deny vacuous`
-是用法错误）。请留意汇总行里的 `(N of the ok vacuous)` 计数。
+是用法错误）。请留意汇总行里的 `(N of the ok vacuous; M of T functions covered)`
+计数（`covered` 即 `ok` 且非 vacuous）。
+
+什么都没有覆盖的运行不算通过。目标集合中没有任何函数带有 `verify` 或 `verify+`
+pragma（路径拼错、文件没有该 pragma）时，以及使用 `--verify-mode runtime`（每个契约
+都保留为运行时断言，因此什么都不验证）时，`yo verify` 以退出码 1 结束。加上 `--strict`
+时，若所有 `ok` 函数都是 vacuous（没有证明任何东西），同样以退出码 1 结束。已证明的函数
+中夹带一个 vacuous 函数仍然通过；不带 `--strict` 时，`assumed` 与 `outside-subset`
+照旧通过。
 
 对于自身没有契约、函数体里也没有任何验证器要检查之物的函数（`outside-subset`
 函数，或完全没有义务的 `ok`），`yo check` 和 `yo compile` 不打印任何行（验证器
@@ -664,7 +672,7 @@ yo verify ./spec --deny assumed    # 也可以自己指定
 以及墙上时间：
 
 ```
-verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` 在 `summary` 对象中给出同样的数字，另外还有 `strict` 和

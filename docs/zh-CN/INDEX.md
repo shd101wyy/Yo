@@ -115,7 +115,8 @@ yo compile hello.yo --target wasm32-unknown-emscripten -o hello.html
 # 格式化（固定风格，2 空格缩进）
 yo fmt                     # 格式化当前目录下所有 .yo 文件
 yo fmt src tests           # 格式化 src 和 tests 下的 .yo 文件
-yo fmt --check             # 只检查格式，不写入变更
+yo fmt --check             # 只检查格式，不写入变更（有文件未格式化，或某个路径下没有
+                           # .yo / .md 文件时，退出码为 1）
 ```
 
 完整的构建系统文档请参阅 [BUILD_SYSTEM.md](./BUILD_SYSTEM.md)。

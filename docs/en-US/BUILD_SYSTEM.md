@@ -1440,6 +1440,10 @@ deliberate opt-in: pass `--allow-token-only` and the degraded modules render
 with their doc comments attached to the right items, each module counted once
 per exported top-level declaration.
 
+A path with no `.yo` file (a mistyped or emptied root) is an error
+(`doc: no .yo files found at <path>`, exit 1), in `yo doc` and in a `build.doc`
+step alike: documenting nothing is not a success.
+
 ### Build System Integration
 
 For advanced projects, configure documentation generation in `build.yo`:

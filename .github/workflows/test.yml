@@ -827,10 +827,30 @@ jobs:
       - name: yo verify harness report (JSON)
         if: matrix.part == 'harness'
         run: |
-          # pipefail: without it the step's status is tee's, and a failing
-          # verify goes green (the default `bash -e` has no pipefail).
-          set -o pipefail
-          yo verify ./std/spec --format json | tee verify-report.json
+          # std/spec is the verification vocabulary: it declares no `verify`
+          # function, so this run covers no function BY DESIGN and `yo verify`
+          # exits 1 ("no function was verified"). What the step reads is the
+          # solver harness self-test in the report. The rule is explicit rather
+          # than a swallowed exit code: the harness must be healthy, and the
+          # exit code must agree with the report (1 for zero functions, 0
+          # once the vocabulary gains a verified function).
+          rc=0
+          yo verify ./std/spec --format json > verify-report.json || rc=$?
+          cat verify-report.json
+          python3 -I - "$rc" <<'PY'
+          import json, sys
+          rc = int(sys.argv[1])
+          rep = None
+          for line in open("verify-report.json", encoding="utf-8"):
+              if line.startswith('{"solver"'):
+                  rep = json.loads(line)
+          assert rep is not None, "no JSON report from yo verify ./std/spec"
+          assert rep["harness_ok"] is True, "the solver harness self-test failed"
+          total = rep["summary"]["total"]
+          want = 1 if total == 0 else 0
+          assert rc == want, f"yo verify ./std/spec exited {rc} with {total} function(s) covered (expected {want})"
+          print(f"verify harness: ok ({total} function(s) covered, rc {rc})")
+          PY
 
       # Task 5 slice 2 (FORMAL_VERIFICATION.md): the dogfooded
       # std/collections annotations — assumed() on the ArrayList core ops,
