@@ -1302,12 +1302,21 @@ _lend_field_addr :: (fn(a : &AstExpr, code : &String, context : &FunctionGenerat
     context.base.get_expr_info(a),
     .Some(lei) => match(
       expr_info_converted_runtime_type(&lei),
-      .Some(Rc(.Reference(lf_p, _, _))) => if(!type_is_sized(&lf_p), unsized_place_fat_code(code), {
-        mut(w) := String.from("(&(");
-        w.push_str(code.as_str());
-        w.push_str("))");
-        w
-      }),
+      .Some(Rc(.Reference(lf_p, _, _))) => cond(
+        !type_is_sized(&lf_p) => unsized_place_fat_code(code),
+        // A `unit` place has no C storage and its read emits no C, so
+        // `(&())` is invalid C (`ArrayList(unit).get`'s `.Some(&p.*)`). Its
+        // address is the dangling non-null `(void*)1` that
+        // `generate_address_of` gives a unit place, non-null so the payload
+        // stays out of `Option`'s null niche; the place's code still runs.
+        is_unit_type(&lf_p) => if(code.len() == usize(0), String.from("((void*)1)"), `((void)(${code}), (void*)1)`),
+        true => {
+          mut(w) := String.from("(&(");
+          w.push_str(code.as_str());
+          w.push_str("))");
+          w
+        }
+      ),
       _ => code.clone()
     ),
     .None => code.clone()
