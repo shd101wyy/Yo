@@ -10,6 +10,7 @@ Yo 用引用计数管理内存：对象在最后一个引用消失时被释放�
 - [放置：`alloc` 参数](#放置alloc-参数)
 - [容器](#容器)
 - [何时使用显式分配器](#何时使用显式分配器)
+- [进程堆：`global_allocator`](#进程堆global_allocator)
 - [线程与异步任务](#线程与异步任务)
 - [编写自己的分配器](#编写自己的分配器)
 - [底层 `Allocator` API](#底层-allocator-api)
@@ -392,6 +393,124 @@ export(main);
 - **没有状态**，且**线程安全**：没有两个块共用一页。
 - **wasm 上没有。** 在 wasm 上导入这个模块是编译错误：两个 wasm 目标都有一个 C 库
   堆，在它旁边再放一个是不安全的。
+
+## 进程堆：`global_allocator`
+
+每个不带 `alloc` 参数创建的块都来自**全局分配器**，即进程堆。根模块（传给
+`yo compile` 的文件，或 `build.yo` 中 `root` 指定的文件）把 `global_allocator`
+绑定到一个类型实现了 `GlobalAlloc`（`std/heap`）的值，以此选择它：
+
+```yo
+{ println } :: import("std/fmt");
+{ System } :: import("std/heap/system");
+
+global_allocator :: System; // the C library's heap
+
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+});
+export(main);
+```
+
+没有声明时，堆是 `--allocator` 选择的那个（默认 `system`）。
+
+- **这个值就是分配器的状态。** 编译器在任何代码运行之前把它作为 C 静态变量
+  `__yo_global_allocator` 输出一次：运行时和模块级初始化器都通过它分配。因此它必须
+  在编译期已知、不含堆值，其中的指针必须是空指针、函数或 `::` 常量的 `addr_of`
+  （E0961）。需要在运行时设置的状态（区域的头、映射）以"尚未"的形式存放，由第一次
+  调用在分配器自己的一次性协议下完成设置。
+- **`addr_of(global_allocator)` 就是正在运行的静态变量。** 按值读取
+  `global_allocator` 是 E0963：那会复制它声明时的状态。
+- **只有根模块能声明它**（在被导入的模块或库构建中是 E0960），且只能绑定
+  `GlobalAlloc` 类型（E0962）。声明了它的根模块不能同时用 `--allocator fixed`、
+  `--allocator mimalloc`、`--heap-size` 或 `--debug-heap` 编译（E0964）。
+  `--allocator debug` 和 `yo test --allocator debug` 会用泄漏与释放后使用检查包裹所
+  声明的堆。
+- **调用是直接的。** 生成代码使用的六个 C 入口点直接在静态变量上调用该类型的三个
+  方法，中间没有表。
+
+`GlobalAlloc` 是 C 库的分配函数族，带对齐参数，`free` 不带大小：
+
+```yo ignore
+GlobalAlloc :: trait(
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void),
+  free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)
+);
+```
+
+- **`state : *Self` 就是静态变量本身。** 所有线程同时通过它调用，所以状态要原子地
+  修改（`std/libc/stdatomic` 的内联原子类型，如 `atomic_size_t`），或在分配器自己的
+  锁下修改。
+- **`alloc` 和 `realloc` 失败时返回 `.None`**，从不 panic；调用方报告失败并中止。
+  结果按 `max(align, 16)` 对齐；`realloc` 保留两个大小中较小者的内容，失败时不改动
+  原块；`free(.None)` 什么也不做。
+- **方法从不通过全局分配器分配**：不用容器、`String`、插值或 `Rc`。在
+  `--allocator debug` 下这样的调用会以 "the global allocator allocated through
+  itself" 中止。
+
+一个在 C 库堆之上统计存活块数的堆：
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+{
+  atomic_size_t,
+  memory_order_relaxed,
+  atomic_load_size_t,
+  atomic_fetch_add_size_t,
+  atomic_fetch_sub_size_t
+} :: import("std/libc/stdatomic");
+
+LiveCount :: struct(blocks : atomic_size_t);
+impl(
+  LiveCount,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      block := SystemAlloc.alloc(addr_of(System), size, align);
+      if(block.is_some(), {
+        _old := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+      });
+      block
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
+      grown := SystemAlloc.realloc(addr_of(System), ptr, new_size, align);
+      // 对 `.None` 做 `realloc` 就是 `alloc`。
+      if(ptr.is_none() && grown.is_some(), {
+        _old := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+      });
+      grown
+    }),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({
+      if(ptr.is_some(), {
+        _old := atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+      });
+      SystemAlloc.free(addr_of(System), ptr, align);
+    })
+  ),
+  live : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed))
+);
+
+global_allocator :: LiveCount(blocks : atomic_size_t(usize(0)));
+
+main :: (fn() -> unit)({
+  before := LiveCount.live(addr_of(global_allocator));
+  {
+    s := `${i32(6) * i32(7)}`;
+    consume(s);
+  };
+  after := LiveCount.live(addr_of(global_allocator));
+  println(`balanced: ${before == after}`);
+});
+export(main);
+```
+
+在模块顶层写 `link_bundled("mimalloc")`，会把随编译器分发的 mimalloc（源文件、包含
+目录和宏定义）链接进每个导入该模块的程序，这正是基于 mimalloc 的 `GlobalAlloc` 所需
+要的。其他名字，或在 wasm 目标上使用 mimalloc，是 E0965。
 
 ## 线程与异步任务
 

@@ -1,0 +1,49 @@
+//! The root declares the C library's heap, `System`: a container, an `Rc`, a
+//! `dyn` box and `io.async` tasks run on it (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.2).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+Area :: trait(area : (fn(self : &Self) -> i32));
+Square :: struct(side : i32);
+impl(Square, Area(area : (fn(self : &Self) -> i32)(self.side * self.side)));
+Rect :: struct(w : i32, h : i32);
+impl(Rect, Area(area : (fn(self : &Self) -> i32)(self.w * self.h)));
+main :: (fn(io : Io) -> unit)({
+  mut(xs) := ArrayList(i64).new();
+  (mut(i) : i64) = i64(0);
+  while(i < i64(10000), {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+  mut(m) := HashMap(String, i32).new();
+  m.insert(String.from("one"), i32(1));
+  m.insert(String.from("two"), i32(2));
+  r := Rc.new(`${xs.len()} items`);
+  shared := Rc.clone(&r);
+  mut(shapes) := ArrayList(Box(Dyn(Area))).new();
+  shapes.push(dyn(Box.new(Square(side : i32(3)))));
+  shapes.push(dyn(Box.new(Rect(w : i32(2), h : i32(5)))));
+  (mut(total) : i32) = i32(0);
+  for(&shapes, s => {
+    total = (total + s.*.*.area());
+  });
+  task1 := io.async((io : Io) => {
+    io.await(yield_now(io));
+    return(i32(40));
+  });
+  task2 := io.async((io : Io) => {
+    io.await(yield_now(io));
+    return(i32(2));
+  });
+  h1 := io.spawn(task1);
+  h2 := io.spawn(task2);
+  sum := (h1.await(io).unwrap_or(i32(0)) + h2.await(io).unwrap_or(i32(0)));
+  println(`container: ${xs.get(usize(9999)).copied().unwrap_or(i64(0))}, map: ${m.get(&String.from("two")).copied().unwrap_or(i32(0))}`);
+  println(`rc: ${shared.*}, ${Rc.strong_count(&r)} owners`);
+  println(`dyn: ${total}, async: ${sum}`);
+});
+export(main);

@@ -1,0 +1,28 @@
+//! A value holding a function pointer and the address of a `::` constant
+//! compiles: both are C static initializers.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+_backing_alloc :: (fn(size : usize, align : usize) -> ?*void)(SystemAlloc.alloc(addr_of(System), size, align));
+LIMIT :: usize(1 << 30);
+Hooked :: struct(on_alloc : (fn(size : usize, align : usize) -> ?*void), limit : *usize);
+impl(
+  Hooked,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
+      cond(
+        (size > state.*.limit.*) => .None,
+        true => (state.*.on_alloc)(size, align)
+      )
+    ),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(SystemAlloc.realloc(addr_of(System), ptr, new_size, align)),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(SystemAlloc.free(addr_of(System), ptr, align))
+  )
+);
+global_allocator :: Hooked(on_alloc : _backing_alloc, limit : addr_of(LIMIT));
+main :: (fn() -> unit)({
+  s := `hooked ${i32(42)}`;
+  println(&s);
+});
+export(main);

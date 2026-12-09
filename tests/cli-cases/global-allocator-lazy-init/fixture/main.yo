@@ -1,0 +1,97 @@
+//! A global allocator whose state needs runtime setup: a bump region over one
+//! block of the C heap, claimed on the first call under a once-protocol
+//! (uninit -> initializing -> ready). Its first allocation comes from a
+//! module-level initializer, before `main`.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+{ memcpy } :: import("std/libc/string");
+{
+  atomic_size_t,
+  memory_order_acquire,
+  memory_order_release,
+  memory_order_relaxed,
+  atomic_load_size_t,
+  atomic_store_size_t,
+  atomic_compare_exchange_size_t,
+  atomic_fetch_add_size_t
+} :: import("std/libc/stdatomic");
+REGION :: usize(16 * 1024 * 1024);
+HEADER :: usize(16);
+_addr :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
+_ptr :: (fn(a : usize) -> *u8)(unsafe(unsafe.cast(&a, *u8)));
+Bump :: struct(phase : atomic_size_t, next : atomic_size_t, inits : atomic_size_t, base : ?*u8);
+_ensure_ready :: (fn(state : *Bump) -> unit)({
+  (mut(expected) : usize) = usize(0);
+  won := atomic_compare_exchange_size_t(addr_of(state.*.phase), addr_of(expected), usize(1), memory_order_acquire, memory_order_relaxed);
+  cond(
+    won => {
+      state.*.base = match(SystemAlloc.alloc(addr_of(System), REGION, usize(64)), .Some(p) => .Some((*u8)(p)), .None => .None);
+      _i := atomic_fetch_add_size_t(addr_of(state.*.inits), usize(1), memory_order_relaxed);
+      atomic_store_size_t(addr_of(state.*.phase), usize(2), memory_order_release);
+    },
+    true => {
+      while(atomic_load_size_t(addr_of(state.*.phase), memory_order_acquire) != usize(2), ());
+    }
+  );
+});
+_bump :: (fn(state : *Bump, size : usize, align : usize) -> ?*void)({
+  _ensure_ready(state);
+  a := cond((align > HEADER) => align, true => HEADER);
+  span := (((((size + HEADER) + a) - usize(1)) / a) * a);
+  at := atomic_fetch_add_size_t(addr_of(state.*.next), span + a, memory_order_relaxed);
+  cond(
+    (((at + span) + a) > REGION) => .None,
+    true => match(
+      state.*.base,
+      .Some(base) => {
+        raw := _addr(base.add(at));
+        payload := ((((raw + HEADER) + (a - usize(1))) / a) * a);
+        (*usize)(_ptr(payload - HEADER)).* = size;
+        .Some((*void)(_ptr(payload)))
+      },
+      .None => .None
+    )
+  )
+});
+impl(
+  Bump,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_bump(state, size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
+      match(
+        ptr,
+        .None => _bump(state, new_size, align),
+        .Some(prev) => match(
+          _bump(state, new_size, align),
+          .Some(fresh) => {
+            old_size := (*usize)(_ptr(_addr((*u8)(prev)) - HEADER)).*;
+            unsafe(memcpy(fresh, prev, cond((old_size < new_size) => old_size, true => new_size)));
+            .Some(fresh)
+          },
+          .None => .None
+        )
+      )
+    ),
+    // A bump region frees nothing until the process ends.
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(())
+  ),
+  used : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.next), memory_order_relaxed)),
+  init_count : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.inits), memory_order_relaxed))
+);
+global_allocator :: Bump(phase : atomic_size_t(usize(0)), next : atomic_size_t(usize(0)), inits : atomic_size_t(usize(0)), base : .None);
+g_first := ArrayList(i32).with_capacity(usize(16));
+main :: (fn() -> unit)({
+  used_at_entry := Bump.used(addr_of(global_allocator));
+  mut(xs) := ArrayList(i64).new();
+  (mut(i) : i64) = i64(0);
+  while(i < i64(1000), {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+  println(`module-level initializer allocated before main: ${used_at_entry > usize(0)}`);
+  println(`initialized once: ${Bump.init_count(addr_of(global_allocator)) == usize(1)}, ${xs.len()} items`);
+});
+export(main);

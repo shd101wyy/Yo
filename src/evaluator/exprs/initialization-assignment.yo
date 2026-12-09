@@ -62,7 +62,11 @@
   expr_info_index_trait_ptr_type,
   note_chain_ref_binding,
   note_chain_ref_leaves,
-  record_branch_init
+  record_branch_init,
+  GlobalAllocatorDecl,
+  global_allocator_entry,
+  set_global_allocator_decl,
+  register_extern_c_global_alias
 } :: import("../../expr-info.yo");
 {
   Environment,
@@ -87,7 +91,7 @@
   pending_prebound_variable,
   record_pending_def_variable
 } :: import("../context.yo");
-{ EvalValue, EvalValueNode, create_unknown_val, is_runtime_only_unknown_val, is_type_value, is_module_val } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, ValueCell, create_unknown_val, is_runtime_only_unknown_val, is_type_value, is_module_val, create_runtime_unknown_val_with_name } :: import("../../value.yo");
 { TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_unit, type_value_tag, register_type_binding_name } :: import("../../types/creators.yo");
 { TypeTag } :: import("../../types/tags.yo");
@@ -105,14 +109,17 @@
   unsized_by_value_error,
   type_spells_checked_static,
   type_holds_scoped_handle,
-  is_future_value_type
+  is_future_value_type,
+  type_contains_rc_cell_or_move_only
 } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string, register_type_display_name, type_display_name } :: import("../../types/string.yo");
-{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_messages, TokenAndError, with_code, YoError } :: import("../../error.yo");
-{ E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES } :: import("../../diagnostics.yo");
+{ E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL } :: import("../../diagnostics.yo");
+{ generate_expr_from_code } :: import("../../parser.yo");
+{ canonical_module_path, display_module_path } :: import("../../utils.yo");
 { _type_origin_names_into } :: import("../types/function.yo");
 { Token, TokenKind, TokenData, is_reserved_operator_name } :: import("../../token.yo");
 { type_implements_comptime, type_implements_runtime_full, deref_target_type, is_deref_handle } :: import("../trait-checking.yo");
@@ -2088,6 +2095,151 @@ _evaluate_lending_destructuring :: (fn(expr : &AstExpr, lhs : &AstExpr, rhs : &A
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
   .Ok(Rc.clone(expr.*))
 });
+/// The part of a `global_allocator` value that no C static initializer can
+/// hold, described for E0961, or `.None` when the whole value can be emitted:
+/// a part not known at compile time, or a pointer that is not null, a
+/// function or `addr_of` of a `::` constant (a `PtrVal`). Heap values are
+/// rejected by type before the walk.
+_global_allocator_unemittable_part :: (fn(value : &EvalValue, ty : &TypeValue, depth : u32) -> Option(String))(
+  cond(
+    (depth > u32(64)) => .None,
+    true => match(
+      value,
+      Rc(.UnknownVal(_, _)) => .Some(`a part of type \`${type_to_string(ty)}\` that is not known at compile time`),
+      Rc(.PtrVal(_, _, _)) => .None,
+      Rc(.FuncVal(_, _)) => .None,
+      Rc(.EnumVal(_, ev_fields)) => {
+        (mut(ev_out) : Option(String)) = .None;
+        (mut(evi) : usize) = usize(0);
+        while(ev_out.is_none() && (evi < ev_fields.len()), {
+          match(
+            ev_fields.get(evi),
+            .Some(f) => {
+              ev_out = _global_allocator_unemittable_part(&f, t_unit(), (depth + u32(1)));
+            },
+            .None => ()
+          );
+          evi = (evi + usize(1));
+        });
+        ev_out
+      },
+      Rc(.StructVal(_, _, sv_values)) => {
+        (mut(sv_out) : Option(String)) = .None;
+        (mut(svi) : usize) = usize(0);
+        while(sv_out.is_none() && (svi < sv_values.len()), {
+          match(
+            sv_values.get(svi),
+            .Some(f) => {
+              f_ty := match(ty, Rc(.Struct({ field_types })) => match(field_types.get(svi), .Some(t) => t, .None => t_unit()), _ => t_unit());
+              sv_out = _global_allocator_unemittable_part(&f, &f_ty, (depth + u32(1)));
+            },
+            .None => ()
+          );
+          svi = (svi + usize(1));
+        });
+        sv_out
+      },
+      Rc(.TupleVal(tv_values)) => _global_allocator_unemittable_elements(tv_values, depth),
+      Rc(.ArrayVal(av_values)) => _global_allocator_unemittable_elements(av_values, depth),
+      _ => cond(
+        is_pointer_type(ty) => .Some(`a pointer of type \`${type_to_string(ty)}\` that is not null, a function or \`addr_of\` of a \`::\` constant`),
+        true => .None
+      )
+    )
+  )
+);
+/// `_global_allocator_unemittable_part` over a tuple's or an array's elements.
+_global_allocator_unemittable_elements :: (fn(values : &ValueCell, depth : u32) -> Option(String))({
+  (mut(out) : Option(String)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(out.is_none() && (i < values.len()), {
+    match(
+      values.get(i),
+      .Some(f) => {
+        out = _global_allocator_unemittable_part(&f, t_unit(), (depth + u32(1)));
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+/// Record the root module's `global_allocator :: <value>;` (§7.1), bound
+/// just now as a `::` constant, and turn the binding into the running static:
+/// its reads name `__yo_global_allocator`, which codegen emits from the value.
+/// Errors 1–3: the declaration is outside the root (E0960); the value holds a
+/// heap value or a part no C static initializer can hold (E0961); its type
+/// has no `GlobalAlloc` impl (E0962). A library build is error 1 too, judged
+/// by the compile driver, which knows the build kind.
+_declare_global_allocator :: (fn(tok : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+  entry := global_allocator_entry();
+  decl_path := canonical_module_path(&tok.*.*.module_path.*);
+  if((entry.len() > usize(0)) && (decl_path != entry), {
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`\`global_allocator\` is declared in ${display_module_path(&decl_path)}, which is not the root module of this program (${display_module_path(&entry)}): only the root chooses the process heap`, Option(String).Some(String.from("move the declaration into the root module"))), E_GLOBAL_ALLOCATOR_NOT_IN_ROOT)))));
+  });
+  ga_var := match(get_variables_from_env(env, String.from("global_allocator")).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
+  ga_ty := variable_value_type(&ga_var);
+  ga_value := match(ga_var.*.value().get(usize(0)), .Some(v) => v, .None => return(.Ok(())));
+  ga_ty_text := type_to_string(&ga_ty);
+  // A value that owns a block (a cell, a `String`, a container, anything with
+  // a `Drop`): a plain value that merely lacks `Copy` (an inline atomic) is
+  // constant data.
+  if(type_contains_rc_cell_or_move_only(&ga_ty), {
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`the value of \`global_allocator\` has type \`${ga_ty_text}\`, which holds a heap value: the compiler emits the value as one C static before anything is allocated`, Option(String).Some(String.from("keep only constant data in the allocator's state (integers, inline atomics, `.None`), and set up anything else lazily on the first call"))), E_GLOBAL_ALLOCATOR_NOT_CONSTANT)))));
+  });
+  match(
+    _global_allocator_unemittable_part(&ga_value, &ga_ty, u32(0)),
+    .Some(part) => {
+      return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`the value of \`global_allocator\` holds ${part}, which no C static initializer can hold`, Option(String).Some(String.from("store state that needs runtime setup in its \"not yet\" form (zero, `.None`) and set it up on the allocator's first call"))), E_GLOBAL_ALLOCATOR_NOT_CONSTANT)))));
+    },
+    .None => ()
+  );
+  // The three methods, through the trait: a type without the impl fails here.
+  methods := ArrayList(EvalValue).new();
+  labels := ArrayList(String).new();
+  labels.push(String.from("alloc"));
+  labels.push(String.from("realloc"));
+  labels.push(String.from("free"));
+  saved_self := ctx.self_type.clone();
+  (mut(li) : usize) = usize(0);
+  while(li < labels.len(), {
+    label := match(labels.get(li).cloned(), .Some(l) => l, .None => String.new());
+    code := `(Self <: import("std/heap").GlobalAlloc).${label}`;
+    m_expr := try(generate_expr_from_code(&code));
+    ctx.self_type = Option(TypeValue).Some(Rc.clone(&ga_ty));
+    m_res := evaluate_expression_raw(&m_expr, env, ctx);
+    ctx.self_type = saved_self.clone();
+    m_value := match(
+      m_res,
+      .Ok(m_done) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&m_done)), .Some(mi) => mi.value(), .None => Option(EvalValue).None),
+      .Err(_) => Option(EvalValue).None
+    );
+    match(
+      m_value,
+      .Some(mv) => methods.push(mv),
+      .None => {
+        return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`the value of \`global_allocator\` has type \`${ga_ty_text}\`, which does not implement \`GlobalAlloc\` (\`std/heap\`)`, Option(String).Some(String.from("bind a `GlobalAlloc` implementor, such as `System` from `std/heap/system`, or write `impl(T, GlobalAlloc(...))` for your type"))), E_GLOBAL_ALLOCATOR_NO_IMPL)))));
+      }
+    );
+    li = (li + usize(1));
+  });
+  set_global_allocator_decl(
+    &GlobalAllocatorDecl(
+      token : Rc.clone(tok),
+      variable_id : ga_var.*.id(),
+      ty : Rc.clone(&ga_ty),
+      value : Rc.clone(&ga_value),
+      alloc_fn : match(methods.get(usize(0)).cloned(), .Some(m) => m, .None => Rc.new(EvalValueNode.UnitVal)),
+      realloc_fn : match(methods.get(usize(1)).cloned(), .Some(m) => m, .None => Rc.new(EvalValueNode.UnitVal)),
+      free_fn : match(methods.get(usize(2)).cloned(), .Some(m) => m, .None => Rc.new(EvalValueNode.UnitVal))
+    )
+  );
+  // From here the binding is the running static: a run-time value whose C
+  // name is `__yo_global_allocator` (an extern-C global, emitted by codegen).
+  ga_var.*.value().set(usize(0), create_runtime_unknown_val_with_name(&ga_ty, &String.from("__yo_global_allocator")));
+  register_extern_c_global_alias(&String.from("global_allocator"), &String.from("__yo_global_allocator"), &ga_ty);
+  .Ok(())
+});
 evaluate_initialization_assignment :: (
   fn(
     expr : &AstExpr,
@@ -3088,6 +3240,11 @@ Use \`::\` for compile-time definitions inside impl.`
       lhs_info := new_expr_info(&env, t_unit());
       lhs_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&lhs), &lhs_info);
+    });
+    // The root module's `global_allocator :: <value>;`
+    // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1).
+    if(is_const && (var_name == "global_allocator") && !ctx.is_evaluating_function_body_or_async_block.is_some() && !ctx.is_inside_impl_block && !in_compile_time_fn_body(ctx), {
+      try(_declare_global_allocator(&actual_lhs_tok, &env, ctx));
     });
     // Set ExprInfo on the whole :: / := expression.
     expr_info := new_expr_info(&env, t_unit());

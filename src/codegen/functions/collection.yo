@@ -18,8 +18,8 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, make_err_expr, BK_TEST, BF_DOT, BF_COMPTIME_EXPECT_ERROR, BF_UPCAST, ast_rewritten_view, synthesized_drop_code, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { get_type_trait_methods_by_name, type_id_or_empty, register_type_trait_method, MethodEntry } :: import("../../evaluator/values/type-trait-methods.yo");
-{ ExprInfoTable, ExprInfo, expr_info_table_get, is_extern_c_global, extern_c_global_c_name, lookup_method_callee_value, lookup_macro_expansion, expr_info_closure_function_value, expr_info_capture_field_inits, expr_info_dyn_call_trait_values, unsize_reference_mode, get_module_level_init_exprs, expr_info_index_method_value, expr_info_macro_expansion, scope_variables } :: import("../../expr-info.yo");
-{ EvalValue, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
+{ ExprInfoTable, ExprInfo, expr_info_table_get, is_extern_c_global, extern_c_global_c_name, lookup_method_callee_value, lookup_macro_expansion, expr_info_closure_function_value, expr_info_capture_field_inits, expr_info_dyn_call_trait_values, unsize_reference_mode, get_module_level_init_exprs, expr_info_index_method_value, expr_info_macro_expansion, scope_variables, global_allocator_decl } :: import("../../expr-info.yo");
+{ EvalValue, ValueCell, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type } :: import("../../types/guards.yo");
 { get_func_type, fn_has_specializations } :: import("../../function-value.yo");
@@ -566,6 +566,55 @@ collect_module_level_init_functions :: (fn(context : &mut CodeGenContext, info :
       .Some(ie) => find_function_calls_in_expr(&ie, context, info),
       .None => ()
     );
+    i = (i + usize(1));
+  });
+});
+/// Collect the root's `global_allocator` methods (`alloc`, `realloc`,
+/// `free`) and its type: the six entry points call them whether or not the
+/// program does (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1). A library takes
+/// no declaration.
+collect_global_allocator_functions :: (fn(context : &mut CodeGenContext, info : &ExprInfoTable) -> unit)(
+  match(
+    global_allocator_decl(),
+    .Some(decl) => if(!context.is_library, {
+      _call_collect_type(&decl.ty, context);
+      _collect_required_function_field(&String.from("alloc"), &decl.alloc_fn, context, info, false);
+      _collect_required_function_field(&String.from("realloc"), &decl.realloc_fn, context, info, false);
+      _collect_required_function_field(&String.from("free"), &decl.free_fn, context, info, false);
+      // A function the value holds (a hook field) is part of its C
+      // initializer, so it is emitted too.
+      _collect_functions_in_value(&decl.value, context, info, u32(0));
+    }),
+    .None => ()
+  )
+);
+/// Collect every function value inside a compile-time value: its fields,
+/// elements and payloads, and what its pointers address.
+_collect_functions_in_value :: (fn(value : &EvalValue, context : &mut CodeGenContext, info : &ExprInfoTable, depth : u32) -> unit)(
+  cond(
+    (depth > u32(64)) => (),
+    true => match(
+      value,
+      Rc(.FuncVal(_, _)) => _collect_required_function_field(&String.from("global_allocator"), value, context, info, false),
+      Rc(.StructVal(_, _, fields)) => _collect_functions_in_cell(fields, context, info, depth),
+      Rc(.TupleVal(fields)) => _collect_functions_in_cell(fields, context, info, depth),
+      Rc(.ArrayVal(elements)) => _collect_functions_in_cell(elements, context, info, depth),
+      Rc(.PtrVal(target, _, _)) => _collect_functions_in_cell(target, context, info, depth),
+      Rc(.EnumVal(_, payload)) => {
+        (mut(i) : usize) = usize(0);
+        while(i < payload.len(), {
+          match(payload.get(i), .Some(p) => _collect_functions_in_value(&p, context, info, (depth + u32(1))), .None => ());
+          i = (i + usize(1));
+        });
+      },
+      _ => ()
+    )
+  )
+);
+_collect_functions_in_cell :: (fn(cell : &ValueCell, context : &mut CodeGenContext, info : &ExprInfoTable, depth : u32) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < cell.len(), {
+    match(cell.get(i), .Some(v) => _collect_functions_in_value(&v, context, info, (depth + u32(1))), .None => ());
     i = (i + usize(1));
   });
 });
@@ -1570,5 +1619,6 @@ export(
   _call_find_function_calls_in_expr,
   set_collect_type_fn,
   collect_dispose_methods,
-  register_find_function_calls_in_expr
+  register_find_function_calls_in_expr,
+  collect_global_allocator_functions
 );

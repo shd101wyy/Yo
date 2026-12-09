@@ -18,7 +18,9 @@
   scope_release_note_query,
   self_lend_operand_mode,
   is_self_lend_forced,
-  mark_reference_self_place
+  mark_reference_self_place,
+  is_global_allocator_variable,
+  is_global_allocator_address
 } :: import("../../expr-info.yo");
 { Token, string_is_operator } :: import("../../token.yo");
 { Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
@@ -34,7 +36,7 @@
 :: import("../../value.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
-{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
+{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE } :: import("../../diagnostics.yo");
 { mark_fn_unemittable } :: import("../../function-value.yo");
 { AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name } :: import("../../utils.yo");
@@ -166,6 +168,12 @@ evaluate_identifier_and_operator :: (
       // unrelated binding that merely shares the name (another module, or
       // another function of the same module) stays ordinary
       // (issues/fixed/ghost-binding-escape-gate-is-a-process-global-name-set.md).
+      // The root's `global_allocator` is the running static: only
+      // `addr_of(global_allocator)` reaches it, and a read by value would copy
+      // its initial state (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1).
+      if((identifier_string == "global_allocator") && is_global_allocator_variable(v.*.id()) && !is_global_allocator_address(ast_expr_id(expr)), {
+        return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&token, &String.from("`global_allocator` is read by value here: it names the running static, and a copy would be the state it was declared with"), Option(String).Some(String.from("take its address, `addr_of(global_allocator)`, and pass that to the allocator's `state : *Self` methods"))), E_GLOBAL_ALLOCATOR_BY_VALUE)))));
+      });
       if(v.*.is_ghost_binding() && !in_ghost_context(ctx), {
         return(
           .Err(

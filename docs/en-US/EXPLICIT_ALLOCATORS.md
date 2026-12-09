@@ -12,6 +12,7 @@ when they are freed.
 - [Placement: the `alloc` argument](#placement-the-alloc-argument)
 - [Containers](#containers)
 - [When to use an explicit allocator](#when-to-use-an-explicit-allocator)
+- [The process heap: `global_allocator`](#the-process-heap-global_allocator)
 - [Threads and async tasks](#threads-and-async-tasks)
 - [Writing your own allocator](#writing-your-own-allocator)
 - [The low-level `Allocator` API](#the-low-level-allocator-api)
@@ -448,6 +449,134 @@ export(main);
 - **No state**, and **thread-safe**: no two blocks share a page.
 - **Not on wasm.** Importing the module there is a compile error: both wasm
   targets have a C library heap, and a second one beside it would be unsound.
+
+## The process heap: `global_allocator`
+
+Every block created without an `alloc` argument comes from the **global
+allocator**, the process heap. The root module, the file you give to
+`yo compile` or name as `root` in `build.yo`, chooses it by binding
+`global_allocator` to a value whose type implements `GlobalAlloc`
+(`std/heap`):
+
+```yo
+{ println } :: import("std/fmt");
+{ System } :: import("std/heap/system");
+
+global_allocator :: System; // the C library's heap
+
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+});
+export(main);
+```
+
+Without a declaration the heap is the one `--allocator` selects (`system` by
+default).
+
+- **The value is the allocator's state.** The compiler emits it once, as the C
+  static `__yo_global_allocator`, before anything runs: the runtime and the
+  module-level initializers allocate through it. So it must be known at compile
+  time and hold no heap value, and a pointer in it must be null, a function or
+  `addr_of` of a `::` constant (E0961). State that needs setting up at run
+  time (a region's headers, a mapping) is stored in its "not yet" form and set
+  up by the first call, under a once-protocol the allocator owns.
+- **`addr_of(global_allocator)` is the running static.** Reading
+  `global_allocator` by value is E0963: it would copy the state it was
+  declared with.
+- **Only the root declares it** (E0960 in an imported module or a library
+  build), and only a `GlobalAlloc` type can be bound (E0962). A root that
+  declares it cannot also be compiled with `--allocator fixed`,
+  `--allocator mimalloc`, `--heap-size` or `--debug-heap` (E0964).
+  `--allocator debug`, and `yo test --allocator debug`, wrap the declared heap
+  with the leak and use-after-free checks.
+- **The calls are direct.** The six C entry points the generated code uses call
+  the type's three methods on the static, with no table in between.
+
+`GlobalAlloc` is the C library's allocation family, with an alignment and an
+unsized `free`:
+
+```yo ignore
+GlobalAlloc :: trait(
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void),
+  free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)
+);
+```
+
+- **`state : *Self` is the static itself.** Every thread calls through it at
+  once, so its state is changed atomically (`std/libc/stdatomic`'s inline
+  atomics, such as `atomic_size_t`) or under the allocator's own lock.
+- **`alloc` and `realloc` return `.None` on failure** and never panic; the
+  caller reports the failure and aborts. A result is aligned to
+  `max(align, 16)`; `realloc` keeps the smaller of the two sizes and leaves the
+  block untouched when it fails; `free(.None)` does nothing.
+- **A method never allocates through the global allocator**: no container, no
+  `String`, no interpolation, no `Rc`. Under `--allocator debug` such a call
+  aborts with "the global allocator allocated through itself".
+
+A heap that counts its live blocks over the C library's:
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+{
+  atomic_size_t,
+  memory_order_relaxed,
+  atomic_load_size_t,
+  atomic_fetch_add_size_t,
+  atomic_fetch_sub_size_t
+} :: import("std/libc/stdatomic");
+
+LiveCount :: struct(blocks : atomic_size_t);
+impl(
+  LiveCount,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      block := SystemAlloc.alloc(addr_of(System), size, align);
+      if(block.is_some(), {
+        _old := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+      });
+      block
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
+      grown := SystemAlloc.realloc(addr_of(System), ptr, new_size, align);
+      // A `realloc` of `.None` is an `alloc`.
+      if(ptr.is_none() && grown.is_some(), {
+        _old := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+      });
+      grown
+    }),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({
+      if(ptr.is_some(), {
+        _old := atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+      });
+      SystemAlloc.free(addr_of(System), ptr, align);
+    })
+  ),
+  live : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed))
+);
+
+global_allocator :: LiveCount(blocks : atomic_size_t(usize(0)));
+
+main :: (fn() -> unit)({
+  before := LiveCount.live(addr_of(global_allocator));
+  {
+    s := `${i32(6) * i32(7)}`;
+    consume(s);
+  };
+  after := LiveCount.live(addr_of(global_allocator));
+  println(`balanced: ${before == after}`);
+});
+export(main);
+```
+
+`link_bundled("mimalloc")` at a module's top level links the mimalloc that
+ships with the compiler into every program that imports the module (its source,
+include directory and defines), which is what a mimalloc `GlobalAlloc` needs.
+Another name, or mimalloc on a wasm target, is E0965.
 
 ## Threads and async tasks
 

@@ -44,12 +44,14 @@
 { Emitter } :: import("../../emitter.yo");
 { CodeGenContext } :: import("../utils/index.yo");
 { is_target_wasm, is_target_windows } :: import("../../target.yo");
-{ emit_heap_format_size } :: import("./allocator-fixed.yo");
+{ emit_heap_format_size, emit_aligned_free_arity } :: import("./allocator-fixed.yo");
 /// Emit the `#define __yo_malloc __yo_debug_malloc` family and the external
 /// prototypes into the header section. The main wrapper calls the
 /// `__yo_debug_alloc_*` hooks (`functions/generation.yo`), the parallelism
-/// runtime the thread pair (`parallelism/runtime.yo`).
-emit_debug_allocator_defines :: (fn(emitter : &mut Emitter) -> unit)({
+/// runtime the thread pair (`parallelism/runtime.yo`). `over_declared`: the
+/// root declares `global_allocator`, whose `alloc`/`free` back the tracked
+/// blocks instead of libc (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.4).
+emit_debug_allocator_defines :: (fn(emitter : &mut Emitter, over_declared : bool) -> unit)({
   emitter.emit_header_string_line(
     `
 // Debug allocator (--allocator debug): a tracking allocator over the system
@@ -60,7 +62,8 @@ emit_debug_allocator_defines :: (fn(emitter : &mut Emitter) -> unit)({
 #define __yo_realloc __yo_debug_realloc
 #define __yo_free __yo_debug_free
 #define __yo_aligned_alloc __yo_debug_aligned_alloc
-#define __yo_aligned_free __yo_debug_free
+#define __YO_ALIGNED_FREE_1(p) __yo_debug_free(p)
+#define __YO_ALIGNED_FREE_2(p, a) __yo_debug_free(p)
 void* __yo_debug_malloc(size_t size);
 void* __yo_debug_calloc(size_t nmemb, size_t size);
 void* __yo_debug_realloc(void* ptr, size_t size);
@@ -73,9 +76,19 @@ void __yo_debug_alloc_thread_enter(void);
 void __yo_debug_alloc_thread_leave(void);
 int __yo_debug_alloc_report(void);`
   );
+  emit_aligned_free_arity(emitter);
+  // The system memory under the tracked blocks: libc, or the declared
+  // allocator. The tracker's own tables stay on libc either way.
+  if(over_declared, {
+    emitter.emit_header_line("#define __YO_DBG_RAW_ALLOC(n) __yo_dbg_backing_alloc(n)");
+    emitter.emit_header_line("#define __YO_DBG_RAW_FREE(p) __yo_dbg_backing_free(p)");
+  }, {
+    emitter.emit_header_line("#define __YO_DBG_RAW_ALLOC(n) malloc(n)");
+    emitter.emit_header_line("#define __YO_DBG_RAW_FREE(p) free(p)");
+  });
 });
 /// Emit the allocator implementation into the code section.
-emit_debug_allocator_impl :: (fn(context : &mut CodeGenContext) -> unit)({
+emit_debug_allocator_impl :: (fn(context : &mut CodeGenContext, over_declared : bool) -> unit)({
   // WASM keeps the direct-call main, which calls the report in person and
   // returns its status; hosted targets register it with atexit.
   atexit_line :=
@@ -102,6 +115,17 @@ emit_debug_allocator_impl :: (fn(context : &mut CodeGenContext) -> unit)({
       true => String.from("    struct timespec ts;\n    ts.tv_sec = 0;\n    ts.tv_nsec = 1000000L;\n    nanosleep(&ts, NULL);")
     );
   time_include := if(is_target_windows(&context.target_info), String.new(), String.from("#include <time.h>"));
+  // Over a declared allocator: its `alloc`/`free` back the tracked blocks,
+  // and a `GlobalAlloc` method that allocates through the global allocator
+  // re-enters here while the tracker is calling it; a thread-local flag set
+  // around those calls catches that before the lock would deadlock
+  // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.3 C5).
+  backing :=
+    if(
+      over_declared,
+      String.from("static _Thread_local int __yo_dbg_in_global = 0;\n_Noreturn static void __yo_dbg_reentry_abort(void) {\n  fflush(stdout); fprintf(stderr, \"debug allocator: the global allocator allocated through itself (a GlobalAlloc method created a block)\\n\");\n  __yo_abort();\n}\n#define __YO_DBG_REENTRY_CHECK() do { if (__yo_dbg_in_global) __yo_dbg_reentry_abort(); } while (0)\nstatic void* __yo_dbg_backing_alloc(size_t n) {\n  void* p;\n  __yo_dbg_in_global = 1;\n  p = __yo_ga_alloc(n, 16);\n  __yo_dbg_in_global = 0;\n  return p;\n}\nstatic void __yo_dbg_backing_free(void* p) {\n  __yo_dbg_in_global = 1;\n  __yo_ga_free(p, 16);\n  __yo_dbg_in_global = 0;\n}"),
+      String.from("#define __YO_DBG_REENTRY_CHECK() ((void)0)")
+    );
   context.emitter.emit_string_line(
     `
 // ============================================================================
@@ -186,6 +210,8 @@ static void __yo_dbg_lock_acquire(void) {
 static void __yo_dbg_lock_release(void) {
   atomic_flag_clear_explicit(&__yo_dbg_lock, memory_order_release);
 }
+
+${backing}
 
 static __yo_dbg_block_t* __yo_dbg_header(void* ptr) {
   return (__yo_dbg_block_t*)(void*)((char*)ptr - __YO_DBG_HDR);
@@ -345,7 +371,7 @@ static void* __yo_dbg_alloc_locked(size_t alignment, size_t size) {
   __yo_dbg_block_t* b;
   if (size == 0) size = 1;
   if (size > (size_t)-1 - __YO_DBG_HDR - extra) return NULL;
-  raw = (char*)malloc(__YO_DBG_HDR + size + extra);
+  raw = (char*)__YO_DBG_RAW_ALLOC(__YO_DBG_HDR + size + extra);
   if (raw == NULL) return NULL;
   payload = (uintptr_t)(raw + __YO_DBG_HDR);
   if (extra != 0) payload = (payload + (uintptr_t)(alignment - 1)) & ~(uintptr_t)(alignment - 1);
@@ -353,7 +379,7 @@ static void* __yo_dbg_alloc_locked(size_t alignment, size_t size) {
   b->raw = raw;
   b->size = size;
   if (!__yo_dbg_table_insert(b)) {
-    free(raw);
+    __YO_DBG_RAW_FREE(raw);
     return NULL;
   }
   b->seq = ++__yo_dbg_seq;
@@ -433,12 +459,13 @@ static void __yo_dbg_free_locked(__yo_dbg_block_t* b) {
     __yo_dbg_unlink(&__yo_dbg_quarantine, old);
     __yo_dbg_table_remove(old);
     __yo_dbg_quarantine_bytes -= old->size;
-    free(old->raw);
+    __YO_DBG_RAW_FREE(old->raw);
   }
 }
 
 void* __yo_debug_malloc(size_t size) {
   void* p;
+  __YO_DBG_REENTRY_CHECK();
   __yo_dbg_lock_acquire();
   __yo_dbg_ensure_init();
   p = __yo_dbg_alloc_locked(__YO_DBG_GRAN, size);
@@ -458,6 +485,7 @@ void* __yo_debug_calloc(size_t nmemb, size_t size) {
 
 void* __yo_debug_aligned_alloc(size_t alignment, size_t size) {
   void* p;
+  __YO_DBG_REENTRY_CHECK();
   if (alignment == 0 || (alignment & (alignment - 1)) != 0) return NULL;
   if (alignment < __YO_DBG_GRAN) alignment = __YO_DBG_GRAN;
   __yo_dbg_lock_acquire();
@@ -469,6 +497,7 @@ void* __yo_debug_aligned_alloc(size_t alignment, size_t size) {
 
 void __yo_debug_free(void* ptr) {
   __yo_dbg_block_t* b;
+  __YO_DBG_REENTRY_CHECK();
   if (ptr == NULL) return;
   __yo_dbg_lock_acquire();
   __yo_dbg_ensure_init();
@@ -482,6 +511,7 @@ void __yo_debug_free(void* ptr) {
 void* __yo_debug_realloc(void* ptr, size_t size) {
   __yo_dbg_block_t* b;
   void* np;
+  __YO_DBG_REENTRY_CHECK();
   if (ptr == NULL) return __yo_debug_malloc(size);
   if (size == 0) {
     __yo_debug_free(ptr);

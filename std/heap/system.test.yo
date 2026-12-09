@@ -4,7 +4,7 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("../assert");
 { ArrayList } :: import("../collections/array-list");
 libc :: import("../libc/stdlib");
-{ CAllocator } :: import("./system");
+{ CAllocator, SystemAlloc, System } :: import("./system");
 _address :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
 test("the value is one allocator, and a block is the C library's own: libc's free takes it", {
   a := CAllocator.allocator();
@@ -47,4 +47,27 @@ test("values are placed in it, from the same calls a safe file makes", {
     xs.push(b.*);
     assert(xs.get(usize(0)).copied().unwrap_or(i32(0)) == i32(7), "a box and a list on the C heap");
   };
+});
+test("System, the global face: a block is libc's own pointer, and free routes by the alignment", {
+  p := SystemAlloc.alloc(addr_of(System), usize(100), usize(16)).unwrap();
+  unsafe((*u8)(p).* = u8(5));
+  // No owner prefix: libc's own free takes the pointer.
+  unsafe(libc.free(.Some(p)));
+  q := SystemAlloc.alloc(addr_of(System), usize(100), usize(64)).unwrap();
+  assert((_address((*u8)(q)) % usize(64)) == usize(0), "aligned to 64");
+  unsafe((*u8)(q).* = u8(6));
+  SystemAlloc.free(addr_of(System), .Some(q), usize(64));
+  SystemAlloc.free(addr_of(System), .None, usize(16));
+});
+test("System's realloc keeps the bytes of a plain block and refuses the aligned family", {
+  p := SystemAlloc.alloc(addr_of(System), usize(16), usize(16)).unwrap();
+  unsafe((*u8)(p).* = u8(7));
+  grown := SystemAlloc.realloc(addr_of(System), .Some(p), usize(4096), usize(16)).unwrap();
+  assert(unsafe((*u8)(grown).*) == u8(7), "grown");
+  fresh := SystemAlloc.realloc(addr_of(System), .None, usize(32), usize(16)).unwrap();
+  SystemAlloc.free(addr_of(System), .Some(fresh), usize(16));
+  SystemAlloc.free(addr_of(System), .Some(grown), usize(16));
+  q := SystemAlloc.alloc(addr_of(System), usize(16), usize(64)).unwrap();
+  assert(SystemAlloc.realloc(addr_of(System), .Some(q), usize(128), usize(64)).is_none(), "no aligned realloc");
+  SystemAlloc.free(addr_of(System), .Some(q), usize(64));
 });

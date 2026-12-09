@@ -42,8 +42,8 @@ env_mod :: import("std/env");
   BK_COLON,
   BK_IMPORT
 } :: import("./expr.yo");
-{ fnv1a64 } :: import("./utils.yo");
-{ ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table } :: import("./expr-info.yo");
+{ fnv1a64, canonical_module_path } :: import("./utils.yo");
+{ ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
 {
@@ -2859,6 +2859,9 @@ mm_eval_entry_exprs :: (
   ) -> Result(ModuleLoadOutcome, AnyError)
 )({
   mm_set_loader_context(std_path.clone());
+  // The root's `global_allocator` and the `link_bundled` requests belong to
+  // this compile alone (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1).
+  global_allocator_begin_entry(&canonical_module_path(entry_abs));
   try(_load_imports_file());
   try(_register_manifest_import_roots(entry_abs.replace(String.from("file://"), "")));
   env := mm_fresh_module_env(entry_abs.clone());

@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, collect_minted_yo_names } :: import("./expr.yo");
-{ ExprInfoTable, expr_info_table_new, print_spec_report_if_requested, ExprInfo } :: import("./expr-info.yo");
+{ ExprInfoTable, expr_info_table_new, print_spec_report_if_requested, ExprInfo, global_allocator_decl, is_bundle_linked } :: import("./expr-info.yo");
 { Token, TokenKind } :: import("./token.yo");
 { parse, Parser } :: import("./parser.yo");
 { tokenize } :: import("./lexer.yo");
@@ -169,7 +169,8 @@ json :: import("std/encoding/json");
   _take_load_error
 } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
-{ YoError, ExitWith, render_any_error, take_error_diagnostics } :: import("./error.yo");
+{ YoError, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
+{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_FLAG_CONFLICT } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 {
@@ -5722,6 +5723,28 @@ run_compile :: (
       );
       return(.Ok(()));
     });
+    // The root's `global_allocator` (plans/backlog/ZIG_STYLE_ALLOCATORS.md
+    // §7.1): a library takes none (the linking program chooses the heap), and
+    // a flag that chooses another heap conflicts with it; `--allocator debug`
+    // wraps it.
+    match(
+      global_allocator_decl(),
+      .Some(ga_decl) => {
+        if(static_library || shared_library, {
+          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&ga_decl.token, &String.from("`global_allocator` is declared in a library build: the program that links the library chooses the process heap"), Option(String).Some(String.from("delete the declaration from the library, and declare the heap in the program's root module"))), E_GLOBAL_ALLOCATOR_NOT_IN_ROOT)))));
+        });
+        if((allocator == "fixed") || (allocator == "mimalloc"), {
+          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&ga_decl.token, &`this root declares \`global_allocator\`, and \`--allocator ${allocator}\` chooses another heap`, Option(String).Some(`drop \`--allocator ${allocator}\` (in build.yo, the executable's \`allocator\` and \`heap_size\` fields), or drop the declaration`)), E_GLOBAL_ALLOCATOR_FLAG_CONFLICT)))));
+        });
+      },
+      .None => ()
+    );
+    // `link_bundled("mimalloc")` in a module this program imports: the same
+    // bundled sources `--allocator mimalloc` links, required here, before
+    // codegen.
+    if(is_bundle_linked(&String.from("mimalloc")) && !skip_cc, {
+      try(_require_bundled_mimalloc(String.from("compile"), &std_path));
+    });
     // `ctx` is written below (codegen takes it `&mut`), so it is moved out of
     // the outcome rather than bound by the destructuring, which borrows.
     module_value := Rc.clone(outcome.module_value);
@@ -6161,8 +6184,9 @@ run_compile :: (
     });
   });
   // Bundled mimalloc allocator: add static.c + its include path. Its presence
-  // was required before evaluation (`_require_bundled_mimalloc`).
-  if(allocator == "mimalloc", {
+  // was required before evaluation (`_require_bundled_mimalloc`), or after it
+  // for a module's `link_bundled("mimalloc")`.
+  if((allocator == "mimalloc") || is_bundle_linked(&String.from("mimalloc")), {
     mim_dir := _bundled_mimalloc_dir(&std_root);
     mim_static := `${mim_dir}/src/static.c`;
     cmd.arg(`-I${mim_dir}/include`.as_str());
@@ -6176,7 +6200,13 @@ run_compile :: (
     cmd.arg("-DMI_BUILD_RELEASE");
     cmd.arg(mim_static.as_str());
     link_only_sources.push(mim_static.clone());
-    println(String.from("Using bundled mimalloc"));
+    println(
+      cond(
+        (allocator == "mimalloc") => String.from("Using bundled mimalloc"),
+        global_allocator_decl().is_some() => String.from("Using the root module's global_allocator (bundled mimalloc linked)"),
+        true => String.from("Linking bundled mimalloc")
+      )
+    );
   }, {
     if(allocator == "fixed", {
       // The region is a static .bss array inside the emitted C — nothing
@@ -6184,8 +6214,16 @@ run_compile :: (
       println(`Using fixed-region allocator (${_format_heap_size(heap_size)} heap)`);
     }, {
       // The debug arm (src/codegen/c/allocator-debug.yo) tracks blocks over
-      // the system heap: nothing joins the link line either.
-      println(if(allocator == "debug", String.from("Using debug allocator (leak check at exit)"), String.from("Using system allocator")));
+      // the system heap, or over the root module's `global_allocator` when
+      // it declares one: nothing joins the link line either.
+      println(
+        cond(
+          ((allocator == "debug") && global_allocator_decl().is_some()) => String.from("Using debug allocator over the root module's global_allocator (leak check at exit)"),
+          (allocator == "debug") => String.from("Using debug allocator (leak check at exit)"),
+          global_allocator_decl().is_some() => String.from("Using the root module's global_allocator"),
+          true => String.from("Using system allocator")
+        )
+      );
     });
   });
   // Cross-compile target / sysroot pass-through. Skipped entirely for emcc,

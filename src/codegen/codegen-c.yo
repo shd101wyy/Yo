@@ -7,12 +7,13 @@
 { ast_expr_token, ExprId } :: import("../expr.yo");
 { profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
-{ raise_codegen_error, clear_codegen_error } :: import("./constants.yo");
+{ raise_codegen_error, clear_codegen_error, codegen_user_error } :: import("./constants.yo");
+{ generate_comptime_value } :: import("./exprs/comptime-value.yo");
 { TypeValue } :: import("../types/definitions.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
 { TargetInfo } :: import("../target.yo");
-{ scope_release_report, ExprInfoTable, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys } :: import("../expr-info.yo");
+{ scope_release_report, ExprInfoTable, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
@@ -20,9 +21,9 @@
 { AnyError } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
-{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type } :: import("./utils/index.yo");
+{ CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type, get_type_string } :: import("./utils/index.yo");
 { FunctionGenerationContext } :: import("./functions/context.yo");
-{ collect_required_functions, collect_module_level_init_functions, collect_dispose_methods, register_find_function_calls_in_expr } :: import("./functions/collection.yo");
+{ collect_required_functions, collect_module_level_init_functions, collect_dispose_methods, register_find_function_calls_in_expr, collect_global_allocator_functions } :: import("./functions/collection.yo");
 { collect_type, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type } :: import("./types/collection.yo");
 { collect_c_includes, emit_c_includes } :: import("./c/collection.yo");
 { generate_type_declarations, generate_dyn_box_types, generate_struct_declaration, generate_enum_declaration, generate_tuple_declaration, generate_union_declaration, generate_future_trait_declaration } :: import("./types/generation.yo");
@@ -292,6 +293,50 @@ static inline void __yo_sm_pools_drain(void) {
 /// 4 MB keeps every such small program at N=1 while large programs still
 /// saturate the core count.
 MIN_CHUNK_BYTES :: usize(4194304);
+/// The root module's `global_allocator :: <value>;`
+/// (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1): the value as the C static
+/// `__yo_global_allocator`, initialized by a constant (never in
+/// `__yo_main_module_init`: the runtime and the module-level initializers
+/// allocate before and while it runs), and the three `__yo_ga_*` functions
+/// that call the type's `GlobalAlloc` methods on it directly. Chunked
+/// emission declares the static `extern` and defines it once, in chunk 0.
+emit_global_allocator_definitions :: (fn(context : &mut CodeGenContext) -> unit)(
+  match(
+    global_allocator_decl(),
+    .Some(decl) => if(!context.is_library, {
+      c_type := get_type_string(&decl.ty, context);
+      init := generate_comptime_value(&decl.value, &decl.ty, context);
+      if(init.contains(String.from("/* skip generating value */")), {
+        codegen_user_error(&decl.token, &`the value of \`global_allocator\` cannot be emitted as a C static initializer (E0961)`);
+        return(());
+      });
+      cond(
+        context.chunk_mode => {
+          context.emitter.emit_declaration_string_line(`extern ${c_type.clone()} __yo_global_allocator;`);
+          context.chunk_globals.push_str(`${c_type.clone()} __yo_global_allocator = ${init};\n`.as_str());
+        },
+        true => context.emitter.emit_declaration_string_line(`static ${c_type.clone()} __yo_global_allocator = ${init};`)
+      );
+      alloc_c := _global_allocator_method_c_name(&decl.alloc_fn, context);
+      realloc_c := _global_allocator_method_c_name(&decl.realloc_fn, context);
+      free_c := _global_allocator_method_c_name(&decl.free_fn, context);
+      context.emitter.emit_declaration_string_line(
+        `static inline void* __yo_ga_alloc(size_t size, size_t align) { return ${alloc_c}(&__yo_global_allocator, size, align); }
+static inline void* __yo_ga_realloc(void* ptr, size_t size, size_t align) { return ${realloc_c}(&__yo_global_allocator, ptr, size, align); }
+static inline void __yo_ga_free(void* ptr, size_t align) { ${free_c}(&__yo_global_allocator, ptr, align); }`
+      );
+    }),
+    .None => ()
+  )
+);
+/// The C name a collected `GlobalAlloc` method was registered under.
+_global_allocator_method_c_name :: (fn(method : &EvalValue, context : &mut CodeGenContext) -> String)(
+  match(
+    method,
+    Rc(.FuncVal(fvd, _)) => match(context.get_function_entry(&fvd.*.*.func_id), .Some(entry) => entry.c_name.clone(), .None => String.from("/* uncollected GlobalAlloc method */")),
+    _ => String.from("/* not a GlobalAlloc method */")
+  )
+);
 compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, allocator : &String, heap_size : usize, max_frame_size : usize, debug_heap : bool, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, code_spilled_out : &mut usize) -> Result(ArrayList(String), AnyError))({
   // Emitters record their errors (codegen_fatal, codegen_user_error); each
   // emission phase below ends with `try(raise_codegen_error())`, which
@@ -406,6 +451,8 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
   // First pass: collect functions and types reachable from the module exports.
   collect_required_functions(module_value, &mut ctx.base, info, true);
   collect_module_level_init_functions(&mut ctx.base, info);
+  // The root's `global_allocator` methods, which the entry points call.
+  collect_global_allocator_functions(&mut ctx.base, info);
   // The functions whose types are collected; the dispose synthesis below
   // extends the walk to the functions it reaches.
   mut(type_walked_fns) := HashSet(String).new();
@@ -515,6 +562,9 @@ static Slice_uint8_t_u42_ __yo_args;
   // The native Io's prototype (and table), ahead of every entry point that
   // calls `__yo_io_native()`.
   emit_io_native_declarations(&mut ctx.base);
+  // The root's `global_allocator`: its static and the `__yo_ga_*` functions
+  // the entry points call, now that its type and its methods are declared.
+  emit_global_allocator_definitions(&mut ctx.base);
   try(raise_codegen_error());
   profile_memory_mark("emit: function declarations");
   // Register Impl(Fn) closure → impl-fn mappings BEFORE function bodies, so a
