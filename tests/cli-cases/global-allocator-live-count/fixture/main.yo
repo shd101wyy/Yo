@@ -1,0 +1,38 @@
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ Thread } :: import("std/thread");
+{ LiveCount } :: import("./counting-heap.yo");
+{ atomic_size_t } :: import("std/libc/stdatomic");
+global_allocator :: LiveCount(blocks : atomic_size_t(usize(0)));
+live_blocks :: (fn() -> usize)(LiveCount.live(addr_of(global_allocator)));
+// A module-level initializer allocates before `main` runs, and module
+// globals are never dropped.
+g_names := ArrayList(i32).with_capacity(usize(8));
+workload :: (fn() -> usize)({
+  mut(xs) := ArrayList(i32).new();
+  (mut(i) : i32) = i32(0);
+  while(i < i32(100), {
+    xs.push(i);
+    i = (i + i32(1));
+  });
+  s := `${xs.len()} items`;
+  r := Rc.new(s.len());
+  (xs.len() + r.*)
+});
+main :: (fn() -> unit)({
+  at_entry := live_blocks();
+  before := live_blocks();
+  total := workload();
+  after := live_blocks();
+  before_thread := live_blocks();
+  joined := {
+    t := Thread(usize).spawn(io => workload());
+    t.join()
+  };
+  after_thread := live_blocks();
+  println(`module-level blocks at main: ${at_entry >= usize(1)}`);
+  println(`workload ${total}, balanced: ${before == after}`);
+  println(`thread workload ${joined}, balanced: ${before_thread == after_thread}`);
+});
+export(main);

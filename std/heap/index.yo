@@ -1,0 +1,57 @@
+//! `GlobalAlloc`: the interface of the process heap that the root module
+//! selects with `global_allocator :: <value>;`.
+//!
+//! ```yo ignore
+//! // The root module (the file `yo compile` or `yo build` is given).
+//! { System } :: import("std/heap/system");
+//! global_allocator :: System;
+//! ```
+//!
+//! - **The root declares it, once.** `global_allocator` is bound with `::` in
+//!   the entry module only (E0960 elsewhere and in a library build). Its value
+//!   is a compile-time constant whose type implements `GlobalAlloc` (E0962);
+//!   the compiler emits that value as one C static, `__yo_global_allocator`,
+//!   and every untagged block of the program (the six `__yo_*` entry points,
+//!   `GlobalAllocator.*`) goes through its methods. No declaration keeps the
+//!   heap `--allocator` selects.
+//! - **The value is constant-emittable** (E0961): no heap value in it, and a
+//!   pointer only if it is null, a function, or `addr_of` of a `::` constant.
+//!   State that needs runtime setup is stored in its "not yet" form and set
+//!   up lazily by the first call, under a once-protocol the allocator owns.
+//! - **`addr_of(global_allocator)` is the running static**; reading
+//!   `global_allocator` by value is E0963, since it would copy the initial
+//!   state.
+//! - **The receiver is `state : *Self`**, a raw pointer to the one static.
+//!   Every thread calls through it at once, so all mutation is atomic or under
+//!   the allocator's own lock (`std/libc/stdatomic`'s inline atomics, never
+//!   `std/sync/atomic`'s cells).
+//! - **A method never allocates through the global allocator**: no container,
+//!   no `String`, no interpolation, no `Rc`. Under `--allocator debug` such a
+//!   re-entry aborts with "the global allocator allocated through itself".
+//!
+//! The contract the compiler's wrappers rely on:
+//!
+//! - `alloc` and `realloc` return `.None` on failure and never panic; the
+//!   wrapper reports the failure and aborts.
+//! - A result is aligned to `max(align, 16)`.
+//! - `realloc` keeps `min(old, new)` bytes and leaves the old block untouched
+//!   when it fails. The allocator knows `old` from its own bookkeeping.
+//! - `free(.None)` does nothing.
+//! - The static is never dropped.
+//!
+//! The design is `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7.
+pragma(Pragma.AllowUnsafe);
+/// The process heap's interface: the C library's allocation family, three
+/// functions with an alignment and an unsized `free`.
+GlobalAlloc :: trait(
+  /// A block of `size` bytes aligned to `max(align, 16)`, or `.None`.
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  /// Resize `ptr` (a block from `alloc` or `realloc` of the same `align`) to
+  /// `new_size` bytes, keeping its contents up to the smaller size. `.None`
+  /// on failure, with `ptr` untouched. A `ptr` of `.None` is `alloc`.
+  realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void),
+  /// Release `ptr`, a block from `alloc` or `realloc` with `align`. `.None`
+  /// does nothing.
+  free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)
+);
+export(GlobalAlloc);

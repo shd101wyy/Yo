@@ -1184,6 +1184,14 @@ evaluate_yo_build_functions :: (
   host_triple := host_target().triple.clone();
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_EXECUTABLE, Option(usize).None), {
     try(_build_require_args(&args, usize(2), String.from("__yo_build_executable expects at least 2 arguments (name, root)"), expr));
+    // Two arities (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1): today's nine
+    // arguments carry the allocator in slot 4 and the heap size in slot 8;
+    // the seven-argument form has neither, because the root module's
+    // `global_allocator` chooses the heap (std/build.yo moves to it once the
+    // seed carries this). The shorter form shifts `sanitize`, `emit_c_to` and
+    // `emit_chunks` down by one.
+    legacy_alloc := (args.len() != usize(7));
+    shift := if(legacy_alloc, usize(0), usize(1));
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
@@ -1191,11 +1199,11 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       // `system`, as `build.Executable`'s own default: mimalloc is never
       // the implicit choice, since a missing vendor/mimalloc fails the compile.
-      try(_build_extract_string_or(&args, usize(4), "allocator", String.from("system"), expr, ctx)),
-      _build_extract_usize_or(&args, usize(8), usize(16777216), ctx),
-      try(_build_extract_string_or(&args, usize(5), "sanitize", String.from("none"), expr, ctx)),
-      try(_build_extract_string_or(&args, usize(6), "emit_c_to", String.new(), expr, ctx)),
-      _build_extract_usize_or(&args, usize(7), usize(0), ctx)
+      if(legacy_alloc, try(_build_extract_string_or(&args, usize(4), "allocator", String.from("system"), expr, ctx)), String.from("system")),
+      if(legacy_alloc, _build_extract_usize_or(&args, usize(8), usize(16777216), ctx), usize(16777216)),
+      try(_build_extract_string_or(&args, (usize(5) - shift), "sanitize", String.from("none"), expr, ctx)),
+      try(_build_extract_string_or(&args, (usize(6) - shift), "emit_c_to", String.new(), expr, ctx)),
+      _build_extract_usize_or(&args, (usize(7) - shift), usize(0), ctx)
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());

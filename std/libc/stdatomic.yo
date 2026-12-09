@@ -233,7 +233,14 @@ extern(
         success : memory_order,
         failure : memory_order
       ) -> bool
-    )
+    ),
+  // Add or subtract `operand` and return the previous value (wrapping). The
+  // compiler emits these from v0.2.87 (plans/backlog/ZIG_STYLE_ALLOCATORS.md
+  // §7.3 C7): a program built by an older compiler cannot call them.
+  __yo_atomic_fetch_add_size_t :
+    (fn(obj : *atomic_size_t, operand : usize, order : memory_order) -> usize),
+  __yo_atomic_fetch_sub_size_t :
+    (fn(obj : *atomic_size_t, operand : usize, order : memory_order) -> usize)
 );
 // Phase C: long-long-specific atomic operations (for AtomicI64)
 extern(
@@ -482,6 +489,8 @@ export(
   __yo_atomic_store_size_t,
   __yo_atomic_exchange_size_t,
   __yo_atomic_compare_exchange_size_t,
+  __yo_atomic_fetch_add_size_t,
+  __yo_atomic_fetch_sub_size_t,
   // Phase C: llong atomic wrappers
   __yo_atomic_load_llong,
   __yo_atomic_store_llong,
@@ -519,3 +528,23 @@ export(
   __yo_atomic_exchange_ptrdiff,
   __yo_atomic_compare_exchange_ptrdiff
 );
+// The inline `size_t` atomics under their own names: a user file may not name
+// a `__yo_` symbol (E0407), and a `GlobalAlloc` state must use inline atomics,
+// never `std/sync/atomic`'s cells (plans/backlog/ZIG_STYLE_ALLOCATORS.md
+// §7.3 C7). Each is the C11 operation on `*obj` with the given order.
+/// The value of `*obj`.
+atomic_load_size_t :: (fn(obj : *atomic_size_t, order : memory_order) -> usize)(unsafe(__yo_atomic_load_size_t(obj, order)));
+/// Store `desired` into `*obj`.
+atomic_store_size_t :: (fn(obj : *atomic_size_t, desired : usize, order : memory_order) -> unit)(unsafe(__yo_atomic_store_size_t(obj, desired, order)));
+/// Store `desired` into `*obj` and return the previous value.
+atomic_exchange_size_t :: (fn(obj : *atomic_size_t, desired : usize, order : memory_order) -> usize)(unsafe(__yo_atomic_exchange_size_t(obj, desired, order)));
+/// If `*obj` equals `*expected`, store `desired` and return `true`; otherwise
+/// write the current value to `*expected` and return `false` (the strong form).
+atomic_compare_exchange_size_t :: (
+  fn(obj : *atomic_size_t, expected : *usize, desired : usize, success : memory_order, failure : memory_order) -> bool
+)(unsafe(__yo_atomic_compare_exchange_size_t(obj, expected, desired, success, failure)));
+/// Add `operand` to `*obj` (wrapping) and return the previous value.
+atomic_fetch_add_size_t :: (fn(obj : *atomic_size_t, operand : usize, order : memory_order) -> usize)(unsafe(__yo_atomic_fetch_add_size_t(obj, operand, order)));
+/// Subtract `operand` from `*obj` (wrapping) and return the previous value.
+atomic_fetch_sub_size_t :: (fn(obj : *atomic_size_t, operand : usize, order : memory_order) -> usize)(unsafe(__yo_atomic_fetch_sub_size_t(obj, operand, order)));
+export(atomic_load_size_t, atomic_store_size_t, atomic_exchange_size_t, atomic_compare_exchange_size_t, atomic_fetch_add_size_t, atomic_fetch_sub_size_t);

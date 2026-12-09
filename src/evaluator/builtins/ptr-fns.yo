@@ -20,7 +20,10 @@ pragma(Pragma.AllowUnsafe);
   expr_info_comptime_ref,
   expr_info_index_trait_ptr_type,
   expr_info_set_comptime_ref,
-  expr_info_set_is_index_trait_address_of
+  expr_info_set_is_index_trait_address_of,
+  allow_global_allocator_address,
+  is_global_allocator_address,
+  is_global_allocator_variable
 } :: import("../../expr-info.yo");
 { note_rewritten_node } :: import("../../expr.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
@@ -624,6 +627,11 @@ evaluate_address_call :: (
       );
     });
   });
+  // `addr_of(global_allocator)`: the one read of the root's allocator binding
+  // that reaches the running static (identifier evaluation rejects the rest).
+  if(ast_expr_is_atom_of(&arg_expr, "global_allocator"), {
+    allow_global_allocator_address(ast_expr_id(&arg_expr));
+  });
   // Phase C structural gate: `addr_of(expr)` produces a raw pointer value
   // (`*(T)`). In safe code that value would have type `*(T)`, which the
   // surrounding rules forbid. Reject at the construction site so the
@@ -833,6 +841,16 @@ evaluate_address_call :: (
     ),
     .None => Option(EvalValue).None
   );
+  // `addr_of(global_allocator)`: the running static `__yo_global_allocator`,
+  // a run-time address, never a compile-time place (its binding's cell holds
+  // only a run-time placeholder).
+  if(is_global_allocator_address(ast_expr_id(&arg_expr)) && match(arg_info.source_variable(), .Some(ga_var) => is_global_allocator_variable(ga_var.*.id()), .None => false), {
+    ga_info := new_expr_info(&cur_env, &pointer_type);
+    ga_info.set_path_collection(arg_info.path_collection());
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &ga_info);
+    attach_temp_variable_to_expr(expr, false, ctx);
+    return(.Ok(Rc.clone(expr.*)));
+  });
   // A by-value reference result's read (`VALUE_*_READ_PATH`) is the reference
   // VALUE: `&place`'s pointer, typed `&U` / `&mut U`, never a raw `*(U)`.
   match(

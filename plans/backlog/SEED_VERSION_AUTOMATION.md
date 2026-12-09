@@ -124,6 +124,27 @@ Acceptance: channel ping-pong, `Mutex.lock` and a `yield` loop cost 0 cells per 
 `__yo_async_sleep_start` that Generation B keeps for the raw-timer cases of `tests/async/join-handle.test.yo` and
 `tests/sys/timer.test.yo`.
 
+## Seed-gated follow-up (2026-12-09): C0 Generation B — the root `global_allocator` replaces `--allocator` (ZIG_STYLE_ALLOCATORS C0)
+
+**Generation A (v0.2.87, `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7.1 *As built*):** the compiler reads the root's
+`global_allocator :: <value>;`, emits it and calls its `GlobalAlloc` methods from the six entry points; the
+`link_bundled("mimalloc")` builtin; every arm's `__yo_aligned_free` takes one argument or two;
+`__yo_build_executable` takes nine arguments or seven; `__yo_atomic_fetch_add/sub_size_t` exist. The v0.2.85 seed
+has none of these: `link_bundled` is an unknown name to it (E0401 in `check ./std`), its `__yo_aligned_free` is an
+object-like macro over a one-argument function, and it reads `__yo_build_executable`'s slot 4 as the allocator.
+
+**Generation B (once `SEED_VERSION` carries Generation A, v0.2.87 or later):**
+- `std/heap/mimalloc.yo` (`MimallocAlloc`, `Mimalloc`) with `link_bundled("mimalloc");` at its top.
+- The prelude's `__yo_aligned_free` takes `align`; `std/allocator.yo` and the prelude's `Box` pass it; the declared
+  arm drops `__YO_GA_ALIGNED` and the one-argument form goes (§7.3 C3).
+- `std/build.yo` calls the seven-argument `__yo_build_executable`; `build.AllocatorKind`, `heap_size` and the
+  nine-argument reading go; `src/main.yo` declares its heap (the per-target choice, §7.1's OPEN item) and `build.yo`
+  drops `host_allocator`.
+- `--allocator` on compile and build, `--heap-size` and `--debug-heap` are deleted (E0964 with them); `yo test
+  --allocator debug` stays. Before that, `heap.Tlsf` (error 5) and `heap.Debug` land in std, and
+  `issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` is decided.
+- The sweep of §7.1 (workflows, cli-cases, docs, instruction files, skills).
+
 ## Seed-gated follow-up (2026-12-08): the future's effect row is deleted (ERRORS_AS_VALUES E-6c-2)
 
 **Generation A (E-6c-1, v0.2.86):** codegen reads a future type's vtable `io_offset` from the body's parameter

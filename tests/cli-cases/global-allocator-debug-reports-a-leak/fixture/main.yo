@@ -1,0 +1,15 @@
+//! `--allocator debug` over a user global allocator: the tracker's blocks come
+//! from LiveCount's `alloc`, and a leaked block fails the exit.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ LiveCount } :: import("./counting-heap.yo");
+{ atomic_size_t } :: import("std/libc/stdatomic");
+{ GlobalAllocator } :: import("std/allocator");
+global_allocator :: LiveCount(blocks : atomic_size_t(usize(0)));
+main :: (fn() -> unit)({
+  before := LiveCount.live(addr_of(global_allocator));
+  _leaked := unsafe(GlobalAllocator.malloc(usize(48)));
+  after := LiveCount.live(addr_of(global_allocator));
+  println(`LiveCount saw the block: ${after > before}`);
+});
+export(main);

@@ -28,12 +28,21 @@
 //!   to the alignment, the CRT's `_aligned_malloc` on Windows), which is
 //!   never handed to `realloc`.
 //! - **Thread-safe.** libc's allocation functions are.
+//!
+//! `SystemAlloc`, and its value `System`, are the same heap as the program's
+//! global allocator: the root module's `global_allocator :: System;`
+//! (`GlobalAlloc`, `std/heap/index.yo`). Its blocks carry no prefix: they are
+//! libc's own pointers, an alignment of 16 or less from the plain family and
+//! a larger one from the aligned family, and `free` routes by the alignment it
+//! is given. Its `realloc` resizes a plain block only: C11 has no aligned
+//! `realloc`, so an alignment above 16 returns `.None`.
 pragma(Pragma.AllowUnsafe);
 { AllocOps, ALLOC_PREFIX_SIZE } :: import("../allocator");
 { SIZE_MAX } :: import("../libc/stdint");
 { memcpy } :: import("../libc/string");
 { platform, Platform } :: import("../process");
 libc :: import("../libc/stdlib");
+{ GlobalAlloc } :: import("./index.yo");
 // The C library's calls are `unsafe` at the call site, like any C function.
 // A block of `size` bytes aligned to `align` (a power of two above 16) from
 // the C library's aligned family, or `.None` when the rounding would
@@ -128,4 +137,24 @@ impl(
   /// Every call gives the same allocator: the values are `same`.
   allocator : (fn() -> Allocator)(Allocator.from(&_STATE))
 );
-export(CAllocator);
+/// The C library's heap as the program's global allocator (`GlobalAlloc`).
+/// It has no state; its one value is `System`.
+SystemAlloc :: struct();
+// Copied implicitly: `global_allocator :: System;` copies the constant.
+derive(SystemAlloc, Clone, Copy);
+impl(
+  SystemAlloc,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_c_alloc(size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
+      cond(
+        (align <= ALLOC_PREFIX_SIZE) => unsafe(libc.realloc(ptr, new_size)),
+        true => .None
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_c_free(ptr, usize(0), align))
+  )
+);
+/// The C library's heap, for `global_allocator :: System;`.
+System :: SystemAlloc();
+export(CAllocator, SystemAlloc, System);

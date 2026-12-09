@@ -2308,6 +2308,86 @@ register_extern_c_module_id :: (fn(sns_id : &String) -> unit)({
 is_extern_c_module_id :: (fn(sns_id : &String) -> bool)(
   g_extern_c_module_ids.with({ sns_id : &sns_id.* }(s) => s.contains(sns_id))
 );
+/// The root module's `global_allocator :: <value>;`
+/// (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1): the declared comptime value,
+/// its type and that type's three `GlobalAlloc` methods. The evaluator
+/// records it when the entry module binds the name; codegen emits the value
+/// as the C static `__yo_global_allocator` and routes the six `__yo_*` entry
+/// points through the methods. `variable_id` identifies the binding, so a
+/// read of it is told apart from another `global_allocator` in scope.
+GlobalAllocatorDecl :: struct(
+  token : Token,
+  variable_id : usize,
+  ty : TypeValue,
+  value : EvalValue,
+  alloc_fn : EvalValue,
+  realloc_fn : EvalValue,
+  free_fn : EvalValue
+);
+derive(GlobalAllocatorDecl, Clone);
+(g_global_allocator : RefCell(Option(GlobalAllocatorDecl))) = RefCell(Option(GlobalAllocatorDecl)).new(Option(GlobalAllocatorDecl).None);
+/// The canonical path of the module the current compile evaluates as its
+/// entry (empty when none is being evaluated): the only module where
+/// `global_allocator` may be declared.
+(g_global_allocator_entry : RefCell(String)) = RefCell(String).new(String.new());
+/// The bundled components a module asked to link with `link_bundled(name)`,
+/// in first-request order (each once).
+(g_linked_bundles : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// Start a compile of `entry` (canonical path): no declaration, no bundles.
+global_allocator_begin_entry :: (fn(entry : &String) -> unit)({
+  entry_owned := entry.clone();
+  g_global_allocator_entry.with_mut({ entry_owned }(e) => {
+    e.* = entry_owned;
+  });
+  g_global_allocator.with_mut(d => {
+    d.* = Option(GlobalAllocatorDecl).None;
+  });
+  g_linked_bundles.with_mut(b => {
+    b.* = ArrayList(String).new();
+  });
+  ()
+});
+/// The canonical path of the entry module being evaluated (empty for none).
+global_allocator_entry :: (fn() -> String)(g_global_allocator_entry.with(e => e.clone()));
+/// Record the entry module's declaration.
+set_global_allocator_decl :: (fn(decl : &GlobalAllocatorDecl) -> unit)({
+  decl_owned := decl.clone();
+  g_global_allocator.with_mut({ decl_owned }(d) => {
+    d.* = Option(GlobalAllocatorDecl).Some(decl_owned);
+  });
+  ()
+});
+/// The entry module's declaration, if it made one.
+global_allocator_decl :: (fn() -> Option(GlobalAllocatorDecl))(g_global_allocator.with(d => d.clone()));
+/// Record a `link_bundled(name)` request (idempotent).
+add_linked_bundle :: (fn(name : &String) -> unit)({
+  name_owned := name.clone();
+  g_linked_bundles.with_mut({ name_owned }(b) => {
+    if(!b.contains(&name_owned), {
+      b.push(name_owned.clone());
+    });
+  });
+  ()
+});
+/// Whether a module of this compile asked to link the bundled `name`.
+is_bundle_linked :: (fn(name : &String) -> bool)(g_linked_bundles.with({ name : &name.* }(b) => b.contains(name)));
+/// The ids of the atoms written as `addr_of(global_allocator)`: the one way
+/// to reach the running static. Any other read of the binding is E0963.
+(g_global_allocator_address_ids : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
+/// Mark the atom `id` as the operand of an `addr_of`.
+allow_global_allocator_address :: (fn(id : usize) -> unit)({
+  g_global_allocator_address_ids.with_mut({ id }(s) => {
+    _ins := s.insert(id);
+  });
+  ()
+});
+/// Whether the atom `id` is the operand of an `addr_of`.
+is_global_allocator_address :: (fn(id : usize) -> bool)(g_global_allocator_address_ids.with({ id }(s) => s.contains(&id)));
+/// Whether `variable_id` is the root's `global_allocator` binding.
+is_global_allocator_variable :: (fn(variable_id : usize) -> bool)(
+  g_global_allocator.with({ variable_id }(d) => match(d, .Some(decl) => (decl.variable_id == variable_id), .None => false))
+);
+export(GlobalAllocatorDecl, allow_global_allocator_address, is_global_allocator_address, is_global_allocator_variable, global_allocator_begin_entry, global_allocator_entry, set_global_allocator_decl, global_allocator_decl, add_linked_bundle, is_bundle_linked);
 /// Registry of module-level RUNTIME globals, keyed "module_path|#|name".
 /// Populated by the evaluator at binding creation
 /// (initialization-assignment.yo and binding.yo); read by codegen's

@@ -9,9 +9,14 @@
   ast_expr_is_fn_call_of,
   BF_YO_PROCESS_PLATFORM,
   BF_YO_PROCESS_ARCH,
-  BF_YO_POINTER_SIZE_BITS
+  BF_YO_POINTER_SIZE_BITS,
+  BF_LINK_BUNDLED
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, expr_info_table_set } :: import("../../expr-info.yo");
+{ ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, add_linked_bundle } :: import("../../expr-info.yo");
+{ evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_LINK_BUNDLED } :: import("../../diagnostics.yo");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
@@ -27,7 +32,8 @@
   get_current_target,
   arch_to_str,
   os_to_str,
-  pointer_size_for_arch
+  pointer_size_for_arch,
+  is_target_wasm
 } :: import("../../target.yo");
 evaluate_yo_process_functions :: (
   fn(
@@ -86,4 +92,52 @@ evaluate_yo_process_functions :: (
     )
   )
 });
-export(evaluate_yo_process_functions);
+/// The components `link_bundled` knows: C sources shipped beside std/ in the
+/// release bundle and the source checkout (`vendor/`).
+_LINK_BUNDLED_KNOWN :: "mimalloc";
+/// `link_bundled(name);` at a module's top level: every program that imports
+/// the module links the bundled C component `name` (its sources, include
+/// directory and defines), as `--allocator mimalloc` links mimalloc today
+/// (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1). E0965 for a name the
+/// compiler does not bundle, for mimalloc on a wasm target (§7.1 error 4),
+/// and inside a function. A missing `vendor/` is the link step's error,
+/// which names the path.
+evaluate_link_bundled :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  tok := ast_expr_token(expr);
+  if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&tok, &String.from("`link_bundled` is a declaration of a module's top level, not a call inside a function"), Option(String).Some(String.from("move it to the module's top level"))), E_LINK_BUNDLED)))));
+  });
+  arg := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => cond((args.len() == usize(1)) => args.get(usize(0)).cloned(), true => Option(AstExpr).None), _ => Option(AstExpr).None);
+  name := match(
+    arg,
+    .Some(a) => {
+      done := try(evaluate_expression_raw(&a, env, ctx));
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&done)),
+        .Some(ai) => match(ai.value(), .Some(Rc(.StrLit(raw))) => if(raw.len() >= usize(2), Option(String).Some(raw.substring(usize(1), raw.len() - usize(1))), Option(String).None), _ => Option(String).None),
+        .None => Option(String).None
+      )
+    },
+    .None => Option(String).None
+  );
+  bundle := match(
+    name,
+    .Some(n) => n,
+    .None => {
+      return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&tok, &String.from("`link_bundled` takes one compile-time string, the name of a bundled component"), Option(String).Some(`write \`link_bundled("${_LINK_BUNDLED_KNOWN}")\``)), E_LINK_BUNDLED)))));
+    }
+  );
+  if(bundle != _LINK_BUNDLED_KNOWN, {
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&tok, &`\`link_bundled\`: no bundled component is named "${bundle}"`, Option(String).Some(`the bundled components are: ${_LINK_BUNDLED_KNOWN}`)), E_LINK_BUNDLED)))));
+  });
+  tgt := get_current_target();
+  if(is_target_wasm(&tgt), {
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&tok, &`\`link_bundled("mimalloc")\`: mimalloc is not available on wasm targets (${tgt.triple})`, Option(String).Some(String.from("use the system allocator on wasm: `global_allocator :: System;` from `std/heap/system`"))), E_LINK_BUNDLED)))));
+  });
+  add_linked_bundle(&bundle);
+  info := new_expr_info(env, t_unit());
+  info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
+  .Ok(Rc.clone(expr.*))
+});
+export(evaluate_yo_process_functions, evaluate_link_bundled);
