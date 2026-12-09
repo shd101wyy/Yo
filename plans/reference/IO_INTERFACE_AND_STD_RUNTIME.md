@@ -214,7 +214,8 @@ above `__YO_FUTURE_PREFIX`.
 | Bundle injection | `__yo_future_set_bundle` at `io.await(f, e)` / `io.spawn(f, e)` |
 | Waker token | `__yo_waker_token_t` and its ownership counter (the cross-thread inbox of `__yo_loop_t`) |
 | `IoFuture` | `__yo_io_future_t` = the prefix plus `int32_t result`, `cancel_fn` and `backend_link` |
-| Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park` (§2) |
+| Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park`, `yield` (§2). `sleep`, `park` and `yield` have two shapes, which the native table fills by the field's signature: the cell shape returns an `IoFuture` (`__yo_async_<op>_start`), the in-place shape takes the caller's `op : *IoOp` after `ctx` and returns nothing (`__yo_async_<op>_op`; AFA-8) |
+| Operation in place (AFA-8) | `IoOp` is `__yo_io_future_t`. A frame that starts an operation has one field for it, `__yo_op` (`__YO_IO_OP_SLOT_SIZE`: the extent and owner prefix of an allocator-placed cell, then the operation), placed by `__yo_io_op_place(slot, task)` with the header's tag bit and one reference (the awaiter's). Its owner is the task the frame runs in: the operation holds one reference to that task, released by its last release (`__yo_io_op_slot_free`). `__yo_io_op_new()` lowers to the placement in an `io.async` body and is a cell of its own anywhere else; `__yo_io_op_complete(op, r)` completes one at its start |
 
 **Guard rails from the allocation-free async plan** (decided 2026-11-25,
 VERDICTS-81; [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) §4). The plan
@@ -229,6 +230,19 @@ executor releases a task only through its header and never asks for its size;
 `spawn` and `run_until` in a Yo-written `Io` forward `fut` and never read,
 start, retain or free it, and `std/io/sim`'s operation decorators wait for
 that plan's AFA-8.
+
+**The lingering rule** (AFA-8, [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) §4).
+*An aborted task's block is released when its last in-flight operation
+retires.* An operation started in place holds a reference to its task's
+block, and a backend holds a reference to every operation it has not
+completed, so an operation the abort cannot take back (`cancel_fn` answers
+false, or there is none) keeps the block alive until its completion releases
+it. A cell operation (the cell shape, and every backend operation until
+AFA-9) follows the same rule through the task's await slot and the abort walk
+(VERDICTS-83 §3). An in-place join wait is taken back by unlinking it from
+the joined task's waiters, except while that task is Aborting (`-4`): then it
+cannot be, and the joiner lingers until the task has retired (VERDICTS-83 §3
+part 4).
 
 ## 4. Zig: what Yo follows and what it must not
 

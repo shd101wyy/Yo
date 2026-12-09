@@ -440,46 +440,34 @@ test("the native executor entries drive and leave tasks as the table promises", 
 // operations started in place, in the frame that awaits them. These are the
 // runtime entries the in-place `IoVTable` shape calls (`yield(ctx, op)`,
 // `sleep(ctx, op, ms)`, `park(ctx, op, token)`) and the in-place join wait;
-// the prelude and std move to them in Generation B.
-extern(
-  "Yo",
-  __yo_io_op_new : (fn() -> *(__yo_io_future_t)),
-  __yo_io_op_future : (fn(op : *(__yo_io_future_t)) -> IoFuture),
-  __yo_io_op_complete : (fn(op : *(__yo_io_future_t), result : i32) -> unit),
-  __yo_async_yield_op : (fn(op : *(__yo_io_future_t)) -> unit),
-  __yo_async_sleep_op : (fn(op : *(__yo_io_future_t), milliseconds : u64) -> unit),
-  __yo_async_park_op : (fn(op : *(__yo_io_future_t), token : *u8) -> unit),
-  __yo_waker_park_new : (fn() -> *u8),
-  __yo_waker_park_waker : (fn(token : *u8) -> *u8),
-  __yo_waker_park_drop : (fn(token : *u8) -> unit),
-  __yo_join_wait_op : (fn(op : *(__yo_io_future_t), task : *void) -> unit)
-);
+// the prelude and std move to them in Generation B (std/sys/externs.yo
+// declares them meanwhile).
 _op_yield :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    op := __yo_io_op_new();
-    __yo_async_yield_op(op);
-    io.await(__yo_io_op_future(op))
+    op := unsafe(_externs.__yo_io_op_new());
+    unsafe(_externs.__yo_async_yield_op(op));
+    io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_sleep :: (fn(ms : u64, io : Io) -> Impl(Future(i32)))(
   io.async({ ms }(io : Io) => {
-    op := __yo_io_op_new();
-    __yo_async_sleep_op(op, ms);
-    io.await(__yo_io_op_future(op))
+    op := unsafe(_externs.__yo_io_op_new());
+    unsafe(_externs.__yo_async_sleep_op(op, ms));
+    io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
   io.async({ token }(io : Io) => {
-    op := __yo_io_op_new();
-    __yo_async_park_op(op, token);
-    io.await(__yo_io_op_future(op))
+    op := unsafe(_externs.__yo_io_op_new());
+    unsafe(_externs.__yo_async_park_op(op, token));
+    io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_join :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
   io.async({ task }(io : Io) => {
-    op := __yo_io_op_new();
-    __yo_join_wait_op(op, task);
-    io.await(__yo_io_op_future(op))
+    op := unsafe(_externs.__yo_io_op_new());
+    unsafe(_externs.__yo_join_wait_op(op, task));
+    io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 test("in-place yields and sleeps resume their frame, one after another", {
@@ -490,7 +478,7 @@ test("in-place yields and sleeps resume their frame, one after another", {
     n = (n + i32(1));
   });
   assert(io.await(_op_sleep(u64(1), io)) == i32(8), "a sleep resolves to 8, the timer contract");
-  // Both operations awaited in one task body, the slot reused each time.
+  // Three operations awaited in one task body.
   t := io.async((io : Io) => {
     a := io.await(_op_yield(io));
     b := io.await(_op_sleep(u64(1), io));
@@ -501,41 +489,41 @@ test("in-place yields and sleeps resume their frame, one after another", {
   assert(n == i32(3), "every yield came back");
 });
 test("an operation started outside a frame is a cell of its own", {
-  op := __yo_io_op_new();
-  __yo_io_op_complete(op, i32(42));
-  assert(io.await(__yo_io_op_future(op)) == i32(42), "completed inline, awaited synchronously");
+  op := unsafe(_externs.__yo_io_op_new());
+  unsafe(_externs.__yo_io_op_complete(op, i32(42)));
+  assert(io.await(unsafe(_externs.__yo_io_op_future(op))) == i32(42), "completed inline, awaited synchronously");
 });
 test("an in-place park resumes on its waker, and a wake before the wait is kept", {
-  t := __yo_waker_park_new();
-  w := __yo_waker_park_waker(t);
+  t := unsafe(_externs.__yo_waker_park_new());
+  w := unsafe(_externs.__yo_waker_park_waker(t));
   h := io.spawn(_op_park(t, io));
   io.await(yield_now(io));
   assert(!h.is_finished(), "parked until the waker fires");
-  assert(!_externs.__yo_waker_is_woken(w), "not woken yet");
-  _externs.__yo_waker_wake(w);
-  assert(_externs.__yo_waker_is_woken(w), "the wake reached the waiting task");
+  assert(!unsafe(_externs.__yo_waker_is_woken(w)), "not woken yet");
+  unsafe(_externs.__yo_waker_wake(w));
+  assert(unsafe(_externs.__yo_waker_is_woken(w)), "the wake reached the waiting task");
   assert(h.await(io) == Option(i32).Some(i32(0)), "the park resolved");
-  _externs.__yo_waker_release(w);
-  __yo_waker_park_drop(t);
+  unsafe(_externs.__yo_waker_release(w));
+  unsafe(_externs.__yo_waker_park_drop(t));
   // Woken before the task waits: the wait completes at once.
-  t2 := __yo_waker_park_new();
-  w2 := __yo_waker_park_waker(t2);
-  _externs.__yo_waker_wake(w2);
+  t2 := unsafe(_externs.__yo_waker_park_new());
+  w2 := unsafe(_externs.__yo_waker_park_waker(t2));
+  unsafe(_externs.__yo_waker_wake(w2));
   assert(io.await(_op_park(t2, io)) == i32(0), "an early wake is not lost");
-  _externs.__yo_waker_release(w2);
-  __yo_waker_park_drop(t2);
+  unsafe(_externs.__yo_waker_release(w2));
+  unsafe(_externs.__yo_waker_park_drop(t2));
 });
 test("an aborted park reads not woken, so a waiter list passes the wake on", {
-  t := __yo_waker_park_new();
-  w := __yo_waker_park_waker(t);
+  t := unsafe(_externs.__yo_waker_park_new());
+  w := unsafe(_externs.__yo_waker_park_waker(t));
   h := io.spawn(_op_park(t, io));
   io.await(yield_now(io));
   h.abort();
-  _externs.__yo_waker_wake(w);
-  assert(!_externs.__yo_waker_is_woken(w), "the wake reached no live task");
+  unsafe(_externs.__yo_waker_wake(w));
+  assert(!unsafe(_externs.__yo_waker_is_woken(w)), "the wake reached no live task");
   assert(h.await(io).is_none(), "the parked task was aborted");
-  _externs.__yo_waker_release(w);
-  __yo_waker_park_drop(t);
+  unsafe(_externs.__yo_waker_release(w));
+  unsafe(_externs.__yo_waker_park_drop(t));
 });
 test("an in-place join wait resumes when the task ends, and an aborted joiner leaves it running", {
   f := io.spawn(
