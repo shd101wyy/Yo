@@ -310,7 +310,9 @@ against `--strict`). The gate:
   (DEFAULT_ON_VERIFICATION D11, §2.4):* the body-dropped probe lands as
   that plan's S2b; a `trivial` clause stays a warning in every mode and
   `--strict` denies it, as it denies `outside-subset`, another coverage
-  hole. No count ratchet on `std` before S3.
+  hole. No count ratchet on `std` before S3. *Amended 2026-12-09
+  (DEFAULT_ON_VERIFICATION D11a):* a `trivial` clause does not count as a
+  spec, and it becomes an error by default at that plan's S6c (v0.3.1).
 - **The ratchet**: the sweep records, per module, hypothesis-vacuous
   functions and vacuous-conclusion clauses alongside
   ok-with-obligations; both may only fall. A rise fails CI exactly like

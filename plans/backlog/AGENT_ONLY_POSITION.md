@@ -2,6 +2,8 @@
 
 **Status: Adopted 2026-12-09 (maintainer: the position and Q1–Q10 of §8 as recommended). Proposed by Fable the same day. Stage A1 (DC-1, DC-3, the RV-4 classification, the RV-6 audit, TD-1's run) starts in v0.2.87; §5's words land at v0.3.0's docs pass; A2–A4 are scheduled in §7.** Written at the maintainer's request of 2026-12-09: change Yo's position from "an LLM writes, a human reads and reviews" to "an LLM writes, an LLM reads and reviews, and no human is in the loop", and design the seven directions the coordinator proposed. This document keeps all seven, reorders them (§7), and overrules two sub-items: contracts required on every public function (§3.1) and ambient effects as types (§3.3). It schedules nothing and edits no ROADMAP row.
 
+**Amended 2026-12-09 (maintainer, D11a).** The first of those two overrulings is reversed the day it was adopted: written specs are mandatory, for every function with a body ([`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D11a and §2.4; mechanics and measurements in [`VERDICTS-104`](../verdicts/VERDICTS-104.md)). §3.1's ruling, recommendation 2, RV-1 to RV-3, FL-3, §7, Q2 and §9's first bullet are edited below; each says what it replaced.
+
 Fact base: `origin/develop` `13eb199ee` (seed v0.2.85), read only. A count is a `grep` or `wc` on that tree on 2026-12-09 unless a source is named. Labels: **measured** (counted or read today), **cited** (another plan's number), *Judgment* (an assessment).
 
 ## 1. The position
@@ -30,7 +32,7 @@ What it does not mean:
 | # | Recommendation | Confidence |
 | --- | --- | --- |
 | 1 | Adopt the position as the design target; people audit the spec | 75% |
-| 2 | Written specs stay graded (DEFAULT_ON_VERIFICATION D11); add a ratchet, do not make them mandatory | 80% |
+| 2 | Written specs are mandatory, for every function with a body (DEFAULT_ON_VERIFICATION D11a, maintainer 2026-12-09). *Replaces:* "stay graded (D11); add a ratchet, do not make them mandatory", 80% | 75% for D11a's mechanics |
 | 3 | Code outside the verifier's subset is checked by contract-derived property tests and mutants, before any claim that review is mechanical | 75% |
 | 4 | A decision registry with a `check` column, enforced in CI | 85% |
 | 5 | Ambient effects are a checked report and a per-package allow list, not types; a panic is declared by a `requires` | 75% |
@@ -65,14 +67,26 @@ Each table row is one item: what it is, its cost (S: days, M: one or two lane-we
 **Today.**
 
 - Verification is opt-in per module. Report by default (S6a) is planned for v0.2.90 behind G3, G5 and G6. Erase by default (S6b) is out of 0.3 ([`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D7, §4).
-- **Written specs were ruled on the day before this plan: graded, not mandatory** (D11, 2026-12-08, `issues/fixed/2026-12-08-should-every-function-carry-a-written-spec.md`). An exported function with no `ensures` is `unspecified`, an `ensures` that holds for any body is `trivial`, and `--strict` denies both.
+- **Written specs were ruled on the day before this plan: graded, not mandatory** (D11, 2026-12-08, `issues/fixed/2026-12-08-should-every-function-carry-a-written-spec.md`). An exported function with no `ensures` is `unspecified`, an `ensures` that holds for any body is `trivial`, and `--strict` denies both. **Superseded 2026-12-09 by D11a:** every function with a body owes a spec, and both are errors by default.
 - G4 (the subset covers real code) is unmet and has no number yet (§2).
 - A mutation gate is planned over `src/verifier` only ([`SELF_VERIFICATION`](SELF_VERIFICATION.md)). The tree has no property testing. One differential oracle exists: the borrow checker against rustc (`scripts/origins-diff-rustc.sh`).
 - A golden is approved by the model that recorded it (`AGENTS.md`: "read each GOLDEN-DIFF before `--record`").
 
 **What counts as independent.** A check is independent of the writer when the writer did not also write its oracle in the same change. The type checker, the solver, a differential oracle, generated inputs and mutants qualify. A test or a golden written with the code does not, and is trusted only as far as mutants show it can fail.
 
-**Ruling on "contracts are required on public functions": no; keep D11.** Its reason is stronger with no person in the loop: "a rule a model can meet with `ensures(true)` measures compliance, not correctness", and where the subset cannot state the property a mandatory rule produces `assumed()`, a trusted claim every caller builds on. What the position adds is a ratchet (RV-1) and checks that reach the code the solver does not (RV-2, RV-3).
+**Ruling on "contracts are required": yes, on every function with a body (D11a; maintainer, 2026-12-09).** *It replaces this plan's ruling of the same morning:* "no; keep D11. Its reason is stronger with no person in the loop: 'a rule a model can meet with `ensures(true)` measures compliance, not correctness', and where the subset cannot state the property a mandatory rule produces `assumed()`, a trusted claim every caller builds on."
+
+What changed (VERDICTS-104):
+
+- **The position itself.** D11 asked for a spec "where it changes an outcome". That is a judgment made case by case, and §1 removes the person who made it. A count nobody must lower does not fall.
+- **The trusted-claim argument was wrong for runnable clauses.** Measured: an `ensures` on a body the solver cannot walk is an assert at every return, and a caller whose proof used a false one stops inside the callee. Only a clause that cannot run is trusted, and D11a does not count it as a spec.
+- **The verifier needs a helper's contract.** A contracted callee is used through its contract only, and an uncontracted one that is not transparent puts its caller outside the subset: the first obstacle for 375 of the 2,035 std functions outside it.
+
+What D11a does not answer, and RV-2 and RV-3 must:
+
+- **The `trivial` probe and RV-3a reach code inside the subset,** which is 4.7% of the std functions the verifier walks. Outside it only tests run the asserts until RV-2 exists.
+- **A contract written from the body restates the body** and kills every mutant by construction. It is still the callee's meaning to its callers, a check on the next change, and RV-2's oracle. It is not evidence of intent.
+- **A spec written with the code shares its blind spot.** No rule can check that the spec was written first. `yo diff` classes a change that edits a function's contract and body together (FL-3), and a sweep writes each contract without the body in context.
 
 A written contract is already an executable oracle. In `runtime` mode this `ensures` is an assert at every return, so generated inputs test it whether or not the solver can prove it:
 
@@ -92,9 +106,9 @@ export(find);
 
 | Item | Proposal | Cost | Depends on | Decided by |
 | --- | --- | --- | --- | --- |
-| **RV-1** A ratchet on the verify summary | A package keeps a baseline of its counts (`unspecified`, `trivial`, `assumed`, `outside-subset`, vacuous). `yo build` fails when a count grows and the baseline was not edited in the same change. The baseline edit is one line that `yo diff` (FL-3) shows | S | S6a's JSON counts | Policy. Measure the false-failure rate on one release of `std/` |
-| **RV-2** `yo test --props` | For every function with a `requires` or `ensures`, whatever its verify outcome: generate inputs by type, keep those that meet `requires`, run, and let the `ensures` assert. It reaches exactly what the solver does not: `assumed()` bodies and functions outside the subset. Generators for integers, `bool`, arrays, `String`, `ArrayList` and structs and enums of them are built into the runner by type reflection. Any other type writes an impl; no new derive (REMOVE_MACROS D7) | M–L | [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) RF-1b (`Type.build`) for user types | Seeded contract violations in std's `assumed()` functions (10 `assumed()` lines) and the `tests/spec` valid fixtures: found per CPU-minute |
-| **RV-3a** Contract mutants | For an `ok` function, mutate the body (swap a comparison, a constant by one, drop a statement or an arm) and re-verify that function alone. A mutant that still proves marks the contract `weak`. D11's `trivial` probe is the mutant with the body dropped; this is the next one | M | S2b, S4's per-function cache | The share of `ok` functions in `std/collections` and `tests/spec` with a surviving mutant |
+| **RV-1** A ratchet on the verify summary | A package keeps a baseline. For `unspecified` it is D11a's list of function names, which may only shrink, and it lands with S6a. For `assumed`, `runtime-checked`, `unprobed`, `restated`, vacuous and waivers it is a count: `yo build` fails when one grows and the baseline was not edited in the same change. The baseline edit is one line that `yo diff` (FL-3) shows | S | S6a's JSON counts | Policy. Measure the false-failure rate on one release of `std/` |
+| **RV-2** `yo test --props` | For every function with a `requires` or `ensures`, whatever its verify outcome: generate inputs by type, keep those that meet `requires`, run, and let the `ensures` assert. It reaches exactly what the solver does not: `assumed()` bodies and functions outside the subset. Generators for integers, `bool`, arrays, `String`, `ArrayList` and structs and enums of them are built into the runner by type reflection. Any other type writes an impl; no new derive (REMOVE_MACROS D7) | M–L. **The first A3 item under D11a:** it is the only check on the quality of a contract outside the subset | [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) RF-1b (`Type.build`) for user types | Seeded contract violations in std's `assumed()` functions (10 `assumed()` lines) and the `tests/spec` valid fixtures: found per CPU-minute |
+| **RV-3a** Contract mutants | For an `ok` function, mutate the body (swap a comparison, a constant by one, drop a statement or an arm) and re-verify that function alone. A mutant that still proves marks the contract `weak`. D11's `trivial` probe is the mutant with the body dropped; this is the next one. Under D11a it skips a `restated` clause, which kills every mutant by construction, and reports a spec-transparent function whose mutants no caller's contract kills as `unobserved` | M | S2b, S4's per-function cache | The share of `ok` functions in `std/collections` and `tests/spec` with a surviving mutant |
 | **RV-3b** Test mutants | `yo test --mutants <path>`: the same operators, run against the tests that name the function; survivors are listed. A report first, a ratchet later | L | FL-2; the operators from SELF_VERIFICATION's mutation gate | Mutation score on `std/collections`; the share of survivors that are equivalent mutants |
 | **RV-4** An `expect` of the exit code and the diagnostic codes | *Demoted from M on 2026-12-09 by the A1 classification ([`AGENT_ONLY_A1_RESULTS`](AGENT_ONLY_A1_RESULTS.md) §1: 0 of 151 re-recorded cases changed an exit code or a diagnostic code, 26 of 31 span changes were churn).* A case gains an `expect` file that `--record` never writes: the exit code and the list of diagnostic codes, nothing else (no spans, no repair field). Bytes stay as the change detector. A re-record that changes an asserted field fails until `expect` is edited | S | `--error-format json` | Settled by the classification. Its one catch in the window is the case that printed `Type mismatch` beside `evaluator OK` with rc 0 (#2360) |
 | **RV-5** The spec page | `yo context --spec <package>`: exported signatures with their contracts, the `logic` functions and laws they use, and the capability summary of §3.3, in a stable order. It is what a person audits and what `yo diff` reports first. No new syntax | S–M | [`YO_CONTEXT`](../reference/YO_CONTEXT.md), the `spec/` convention | The maintainer reads the page for `std/collections` once and says whether it states the intent |
@@ -174,7 +188,7 @@ ambient = ["alloc"]
 | --- | --- | --- | --- | --- |
 | **FL-1** A resident checker behind the one-shot commands | `yo check`, `yo test` and `yo verify` reach a per-project process that holds the evaluated state (the `--watch` machinery), so each call is an incremental query. State stays in one process, which avoids the snapshot problem. The same process serves `yo mcp` | M–L | INCREMENTAL_COMPILATION phases B and C; YO_CONTEXT D6 | Replay a recorded agent session's edits: median CPU and wall per check, cold against resident. Target: a leaf edit in `src/` under 5 s |
 | **FL-2** Results keyed by function | Diagnostics, verify outcomes and "which tests reach this function" are stored per function. It makes RV-3b and test selection cheap | L | [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md), [`EVALUATOR_MEMORY_REDUCTION`](EVALUATOR_MEMORY_REDUCTION.md), S4 | FL-1's replay, per function |
-| **FL-3** `yo diff <rev>` | Three mechanical layers, text and JSON. **API:** exported names, signatures, contracts, capability and ambient summary, unsafe surface, verify outcome. **Behaviour:** the functions whose normalized emitted C changed; a refactor claims the empty set. **Checks:** tests, goldens, `expect` files and baselines added, removed or re-recorded | M (API), M (behaviour), S (checks) | `yo context`'s index, [`CHUNKED_C_EMISSION`](../reference/CHUNKED_C_EMISSION.md), RV-1, RV-4 | Twenty refactors with one seeded behaviour change each: a reviewing model's detection rate with the textual diff alone and with `yo diff` |
+| **FL-3** `yo diff <rev>` | Three mechanical layers, text and JSON. **API:** exported names, signatures, contracts, capability and ambient summary, unsafe surface, verify outcome. **Behaviour:** the functions whose normalized emitted C changed; a refactor claims the empty set. **Checks:** tests, goldens, `expect` files and baselines added, removed or re-recorded. Under D11a the API layer also classes a change that edits both the contract and the body of an existing function (`contract+body`): its body was not checked against a standing contract, so it is an intent change (Q6) | M (API), M (behaviour), S (checks) | `yo context`'s index, [`CHUNKED_C_EMISSION`](../reference/CHUNKED_C_EMISSION.md), RV-1, RV-4 | Twenty refactors with one seeded behaviour change each: a reviewing model's detection rate with the textual diff alone and with `yo diff` |
 | **FL-4** Repair tiers | `unique`, `candidate`, `placeholder` on a repair. `yo fix` applies `unique`; JSON carries the rest. E0003 gains a candidate: the grouping C's precedence gives | S–M | [`ERROR_DIAGNOSTICS_OVERHAUL`](../reference/ERROR_DIAGNOSTICS_OVERHAUL.md) | The share of first-attempt diagnostics in eval logs that carry a repair |
 | **FL-5** `yo gate` | One verdict for check, codegen and verify, naming the first failing stage | S | — | — |
 
@@ -278,14 +292,14 @@ Change them in one docs PR when the maintainer adopts §1. The earliest natural 
 
 ## 7. Staged order
 
-Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row changes. The directions are reordered by evidence: decisions as checks first (cheapest, and today's failure), then the loop, then review, with the grammar last.
+Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row changes. (D11a, 2026-12-09, does change rows: it edits S2b in v0.2.88 and S6a in v0.2.90, and adds S6c to v0.3.1.) The directions are reordered by evidence: decisions as checks first (cheapest, and today's failure), then the loop, then review, with the grammar last.
 
 | Stage | When | Items | Why then |
 | --- | --- | --- | --- |
 | **A0** Decide | Any time; a docs-only PR | The maintainer rules on §1 and §8. If adopted, §5's wording lands in v0.3.0's docs pass | It changes no code |
 | **A1** Early pieces | v0.2.87–v0.2.90, beside the lanes | DC-1 and DC-3 (a file and a script in `tree-hygiene`); TD-1's run (it uses a released compiler); RV-4's classification and RV-6's audit (reading only) | No compiler change, no golden churn, no lane touched |
-| **A2** Measure | v0.3.1–v0.3.2 | RV-1 (reads S6a's counts), SG-1 (FX6 step 2 is already "after 0.3"), SG-3, FL-4, FL-5, DM-2, DM-3, the evals corpus (BEND B4) | S6a has landed; lane A is on async generators, and these are lanes D and E |
-| **A3** Build | v0.3.x | FL-1, FL-3, RV-2, RV-3a, RV-4 (S, demoted), RV-5, TD-2, SG-2, SG-4, DC-2, DM-4, DM-5 | Each waits for an A2 number |
+| **A2** Measure | v0.3.1–v0.3.2 | RV-1's counts (its name baseline lands with S6a in v0.2.90, and D11a's default, S6c, in v0.3.1), SG-1 (FX6 step 2 is already "after 0.3"), SG-3, FL-4, FL-5, DM-2, DM-3, the evals corpus (BEND B4) | S6a has landed; lane A is on async generators, and these are lanes D and E |
+| **A3** Build | v0.3.x | RV-2 first (v0.3.2), FL-1, FL-3, RV-3a, RV-4 (S, demoted), RV-5, TD-2, SG-2, SG-4, DC-2, DM-4, DM-5 | Each waits for an A2 number |
 | **A4** Claim | v0.4.0 and after | FL-2, RV-3b, TD-3 if its thresholds are met; public sentences about verified code once S6b and G4 hold | v0.4.0's theme is already erase by default |
 
 ## 8. Open questions
@@ -293,7 +307,7 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 | # | Question | Recommendation |
 | --- | --- | --- |
 | Q1 | Adopt the position, and when do the words change? | Adopt it as the design target now. Change PHILOSOPHY and the slogan together at v0.3.0's docs pass |
-| Q2 | Does D11 stand, one day after it was decided? | Yes. RV-1 to RV-3 are what the position adds |
+| Q2 | Does D11 stand, one day after it was decided? | *Adopted as "Yes", then reversed by the maintainer the same day:* no. Written specs are mandatory for every function with a body (D11a). RV-1 to RV-3 are still what the position adds, and RV-2 moves first |
 | Q3 | Ambient effects: types, or a report and an allow list? | The report and the allow list (SG-1, SG-2). No optional per-function declaration until SG-2 shows that a package is too coarse |
 | Q4 | Where do RV-2's generators come from? | The runner, by reflection, for the shapes it knows; a written impl otherwise. Not an eighth derive |
 | Q5 | Does a reviewing model gate anything? | No. It reads `yo diff` and the spec page and reports. Whatever it would block on becomes a check |
@@ -305,7 +319,7 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 
 ## 9. What would change my mind
 
-- **Mandatory contracts (Q2).** An eval where models asked to specify every exported function write contracts that kill at least 80% of RV-3a's mutants. The rule would then not degrade into `ensures(true)`.
+- **Mandatory contracts (Q2).** *Decided without this evidence (D11a).* The bar I set was an eval where models asked to specify every exported function write contracts that kill at least 80% of RV-3a's mutants. It is now a measurement the rule reports, with the gates of VERDICTS-104: the default (S6c) waits if first-attempt pass falls more than ten points on the middle tier or more than half the clauses written are `restated` or `trivial`; the scope narrows if std's first 300 blind contracts find fewer than five real disagreements.
 - **Ambient types (Q3).** Seeded diffs in which a function gains an environment read: if a reviewing model catches it at least ten points more often from a changed signature than from `yo diff`'s summary.
 - **The grammar (TD-3).** TD-1 showing syntax-band codes (E0001–E0011) leading first-attempt failures on the middle tier with the pack loaded; or evidence that deployed agents do not load the pack, which makes the no-pack arm the real one.
 - **The loop first (§7).** FL-1's replay showing that agents already wait mostly on the model and not on `yo`.

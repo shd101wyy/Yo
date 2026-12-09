@@ -2,6 +2,8 @@
 
 **Kind:** design question. **Decided 2026-12-08 (maintainer, advisor verdict): (C) with five amendments, recorded as DEFAULT_ON_VERIFICATION D11 and §2.4.** Filed 2026-12-08 at the maintainer's request, to be settled before DEFAULT_ON_VERIFICATION S6a (report by default, v0.2.90 on `plans/ROADMAP.md`).
 
+**Superseded 2026-12-09 (maintainer): (A), for every function with a body, recorded as DEFAULT_ON_VERIFICATION D11a and §2.4; the mechanics are `plans/verdicts/VERDICTS-104.md`.** The project adopted `plans/backlog/AGENT_ONLY_POSITION.md` that day. The text below is the record of the first decision.
+
 ## The question
 
 Yo is written mostly by language models, and the case for verification on by default (`plans/backlog/DEFAULT_ON_VERIFICATION.md` §1) is that a model gains more from a compile-time counter-example than a human does. Should Yo go one step further and require every function to carry a written spec (`requires`/`ensures`)?
