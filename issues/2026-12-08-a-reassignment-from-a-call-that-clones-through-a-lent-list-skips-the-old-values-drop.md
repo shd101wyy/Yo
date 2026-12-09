@@ -32,7 +32,7 @@ One binary (a stage 1 of the P-1 tree) compiled `src/main.yo` from three trees:
 
 The assignment evaluator (`src/evaluator/exprs/assignment.yo`) makes no temp, and so no drop, when `lhs_consumed_by_rhs` is set. That flag is the target binding's `consumed_at_token`, read again after the right side is evaluated. So evaluating `_fv_restore_order_exprs(&runtime_arg_exprs, …)`, whose body consumes `list.get(bq)` with `.cloned()` (`self : Self`), leaves the caller's `runtime_arg_exprs` marked consumed. Later uses of `runtime_arg_exprs` (`pop`, the move into `set_runtime_arg_exprs_in_order`) are not reported as E0901, so the mark is not visible to them.
 
-The callee's `.None` arm is `return(out)`, a sibling of the arm that calls `.cloned()`. That is the shape of `issues/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`.
+The callee's `.None` arm is `return(out)`, a sibling of the arm that calls `.cloned()`. That is the shape of `issues/fixed/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`, fixed on develop after this was found; whether that fix also restores this drop has not been checked.
 
 ## What is not known
 
