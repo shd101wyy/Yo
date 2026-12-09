@@ -344,29 +344,31 @@ export(main);
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (a bare `str` there is E0619). A
   backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec, checked at
-  compile time (E0931), and `${x:?}` writes `Debug`.
+  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec (checked,
+  E0931), and `${x:?}` writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
   `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. The read
   API (`split`, `trim`, `parse`) is `str`'s.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with a real error enum (`derive(E, Error(...))`), never
-  `Result(_, String)`; an error type implements `Error` (a string does not).
-  std's I/O fails with `IoError`.
+  `Result(_, String)`; an error type implements `Error`. std's I/O fails
+  with `IoError`.
 - `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
   enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
   an `Option`, the `.Some` value or `return(.None)`. The body returns the same
   kind (E0934); not in `test(...)`. `opt.ok_or(err)` and `res.ok()` convert.
+- Errors of several enums: a variant holding each, and one
+  `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`, or use
-  `unwrap_or`, `map`, ... (`assert`/`panic` from `std/assert` are for bugs).
+  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs).
 
 ```yo
 { assert } :: import("std/assert");
 { Display } :: import("std/fmt"); // derive(Error) writes a Display impl
-{ Error } :: import("std/error"); // brings the Error derive rule
+{ Error } :: import("std/error");
 
 ParseError :: enum(Empty, BadDigit(at : usize));
 derive(

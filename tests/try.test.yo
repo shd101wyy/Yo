@@ -6,7 +6,8 @@
 //! it are dropped once, a local the operand moved is not dropped again, and a
 //! run-time `ensures` is checked on it (the failing check is the cli-case
 //! `contracts-runtime-try-early-return`; E0934 and E0935 are the cli-cases
-//! `try-operand-not-result-or-option` and `try-error-not-convertible`).
+//! `try-operand-not-result-or-option`, `try-error-not-convertible` and
+//! `try-error-not-convertible-prints-the-wrapper-impl`).
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
@@ -73,6 +74,36 @@ test("try converts the .Err through From by value when the error types differ", 
   assert(match(load(i32(4)), .Ok(v) => (v == i32(40)), .Err(_) => false), "Ok passes");
   assert(match(load(i32(-2)), .Err(.Bad(.Negative(n))) => (n == i32(-2)), _ => false), "Negative is wrapped in Bad");
   assert(match(load(i32(500)), .Err(.Bad(.TooBig)) => true, _ => false), "TooBig is wrapped in Bad");
+});
+
+/// Two sources, one statement: an enum with a variant holding each error and
+/// one `impl` listing both conversions (VERDICTS-103, the form
+/// `docs/*/ERROR_HANDLING.md` teaches and E0935 prints).
+LookupError :: enum(Absent(key : i32));
+AppError :: enum(Num(e : NumError), Lookup(e : LookupError), Timeout);
+impl(AppError, From(NumError)(from : (e -> .Num(e))), From(LookupError)(from : (e -> .Lookup(e))));
+lookup :: (fn(k : i32) -> Result(i32, LookupError))(
+  cond((k == i32(7)) => .Err(.Absent(key : k)), true => .Ok(k + i32(1)))
+);
+fetch_checked :: (fn(x : i32) -> Result(i32, AppError))({
+  v := try(checked(x));
+  w := try(lookup(v));
+  .Ok(w)
+});
+test("try converts two error enums through one impl statement", {
+  assert(match(fetch_checked(i32(4)), .Ok(v) => (v == i32(5)), .Err(_) => false), "Ok passes");
+  assert(match(fetch_checked(i32(-3)), .Err(.Num(.Negative(n))) => (n == i32(-3)), _ => false), "a NumError is wrapped in Num");
+  assert(match(fetch_checked(i32(7)), .Err(.Lookup(.Absent(key))) => (key == i32(7)), _ => false), "a LookupError is wrapped in Lookup");
+  // The exhaustive match a typed error keeps: every variant, no `_` arm.
+  name := match(
+    fetch_checked(i32(500)),
+    .Ok(_) => "ok",
+    .Err(.Num(.Negative(_))) => "negative",
+    .Err(.Num(.TooBig)) => "too big",
+    .Err(.Lookup(.Absent(_))) => "absent",
+    .Err(.Timeout) => "timeout"
+  );
+  assert(name == "too big", "TooBig through Num");
 });
 
 /// A closure's `try` returns from the closure: `outer` returns an `i32`, and

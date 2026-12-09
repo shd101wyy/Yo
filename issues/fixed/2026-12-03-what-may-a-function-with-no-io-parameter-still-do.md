@@ -2,6 +2,8 @@
 
 **Kind:** design question: an open decision, not a defect. Filed 2026-12-03 by the Effect-TS audit lane ([`plans/backlog/EFFECT_TS_ADOPTION_CANDIDATES.md`](../../plans/backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), FX6).
 
+**Decided 2026-12-09: the recommendation, A now and B after v0.3.0.** The maintainer adopted FX6 (with FX1) on 2026-12-09. A landed in v0.2.87 (lane `v87-fx`): `docs/en-US/CAPABILITIES.md` and `docs/zh-CN/CAPABILITIES.md` carry the ambient set as a closed table. B is adopted and scheduled after v0.3.0. See "Resolution" below.
+
 ## The question
 
 [`ERRORS_AS_VALUES`](../../plans/backlog/ERRORS_AS_VALUES.md) describes Yo's capabilities as "explicit interface values (`io : Io`, allocators by argument, no ambient authority, `yo effects`)". Its §7 plans a `CAPABILITIES.md` at E-5 that says "a callee cannot use what it was not handed", and a README line that says "I/O, allocation and failure are in every signature".
@@ -84,3 +86,10 @@ A at E-5, B after 0.3, never C or D.
 - D is the design Effect's own default services argue against.
 
 Decide before E-5 writes `CAPABILITIES.md` (v0.2.86).
+
+## Resolution
+
+Decided 2026-12-09 by the maintainer's adoption of FX6: option A in v0.2.87, option B after v0.3.0, never C or D.
+
+- **A, done.** `CAPABILITIES.md` (both languages) gains "What every function may do", a closed table of the operations any function may perform with no capability handed to it, each with the std names checked by grep on develop `666973058` and the reason it is ambient. Its opening sentence is now "a Yo function cannot use its caller's event loop, an explicit allocator or a capability the program defines unless it is handed one", and "a function with no `Io` parameter does no I/O" became "starts no operation on its caller's event loop". The table has every row of the list above, `Thread(T).spawn` included, and adds what the list missed: the terminal (`std/term`), signal handlers (`std/signal`), facts about the process and machine (`id`, `platform`, `arch`, `available_parallelism`, `thread_id`, `cpu_id`), `panic` and a failed `assert` beside `exit`, `ThreadPool.new`/`spawn`/`spawn_on` beside `Thread(T).spawn`, and allocation on the global allocator (every creation with no `alloc` argument, `Allocator.global()`). `unsafe` code and a module's own variables are named as outside the table. The `yo effects` section says the report reads signatures, so a function that prints or starts a thread reports `(none)`.
+- **B, adopted and scheduled after v0.3.0.** `yo effects` reporting ambient kinds per function, computed over bodies (FX6 step 2 in the plan). Not started.

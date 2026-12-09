@@ -57,7 +57,7 @@ result is a `Result`, an `Option` operand one whose result is an `Option`
 (E0934). Convert between them with `opt.ok_or(err)` and `res.ok()`. When the
 body's error type is not the operand's, the error is converted by value
 through the body's error type's `From` impl, as Rust's `?` does; without one
-it is E0935.
+it is E0935 ([One error enum over several](#one-error-enum-over-several)).
 
 ```yo
 { assert } :: import("std/assert");
@@ -160,6 +160,85 @@ Every error enum the standard library returns has its `From` impl into
 `AnyError`, so `try` passes it on from an `AnyError` body. `root_cause` and
 `error_chain` (`std/error`) walk an error's `source()` chain, and `Context`
 wraps an error with a message.
+
+## One error enum over several
+
+A function that calls functions failing with different error enums returns a
+third enum, with one variant per source that holds it, and one `From` per
+source. One `impl` statement lists the conversions, so it is also the list of
+what the enum absorbs:
+
+```yo
+{ assert } :: import("std/assert");
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+
+ParseError :: enum(Empty, NotADigit);
+impl(ParseError, Display(fmt : ((self, f) -> f.write(&match(self, .Empty => `empty input`, .NotADigit => `not a digit`)))));
+impl(ParseError, Error());
+NetError :: enum(Down);
+impl(NetError, Display(fmt : ((self, f) -> f.write(&match(self, .Down => `network down`)))));
+impl(NetError, Error());
+
+// One variant per source error, each holding it.
+AppError :: enum(Parse(e : ParseError), Net(e : NetError), Timeout);
+impl(
+  AppError,
+  Display(fmt : ((self, f) -> f.write(&match(self, .Parse(e) => `parse: ${e}`, .Net(e) => `net: ${e}`, .Timeout => `timed out`))))
+);
+impl(AppError, Error());
+// Every conversion `try` may make into `AppError`, in one statement.
+impl(AppError, From(ParseError)(from : (e -> .Parse(e))), From(NetError)(from : (e -> .Net(e))));
+
+digit :: (fn(s : &str) -> Result(i32, ParseError))(
+  cond(
+    (s.len() == usize(0)) => .Err(.Empty),
+    (s == "7") => .Ok(i32(7)),
+    true => .Err(.NotADigit)
+  )
+);
+fetch :: (fn(n : i32) -> Result(i32, NetError))(
+  cond((n > i32(7)) => .Err(.Down), true => .Ok(n * i32(2)))
+);
+
+run :: (fn(s : &str, limit : i32) -> Result(i32, AppError))({
+  n := try(digit(s));
+  m := try(fetch(n + limit));
+  .Ok(m)
+});
+
+// Handle one member, pass the rest on.
+run_or_zero :: (fn(s : &str) -> Result(i32, AppError))(
+  match(
+    run(s, i32(0)),
+    .Err(.Parse(.Empty)) => .Ok(i32(0)),
+    other => other
+  )
+);
+
+main :: (fn() -> unit)({
+  assert(match(run("7", i32(0)), .Ok(v) => (v == i32(14)), .Err(_) => false), "both succeed");
+  assert(match(run("x", i32(0)), .Err(.Parse(.NotADigit)) => true, _ => false), "a ParseError");
+  assert(match(run("7", i32(1)), .Err(.Net(.Down)) => true, _ => false), "a NetError");
+  assert(match(run_or_zero(""), .Ok(v) => (v == i32(0)), .Err(_) => false), "handled");
+  assert(match(run_or_zero("x"), .Err(e) => (`${e}` == "parse: not a digit"), .Ok(_) => false), "passed on");
+});
+export(main);
+```
+
+- **The conversion is checked.** A `from` that builds the wrong variant is a
+  type error at the constructor, and a variant that gains a field breaks the
+  line that builds it. A missing conversion is E0935 at the `try`, which
+  prints the line to add when one variant holds the operand's error:
+  `` impl(AppError, From(ParseError)(from : (e -> .Parse(e)))); ``.
+- **Handling stays a `match`.** A caller that handles one member and passes
+  the rest on matches that member and returns everything else as it came.
+- **A nested result flattens with one `try` per layer.** A timeout over a
+  fallible future is `Result(Result(T, E), TimeoutError)`. With `From(E)` and
+  `From(TimeoutError)` on the body's error type,
+  `try(try(io.await(timeout(f, d, io))))` passes either failure on.
+- When the set of sources is open, or a caller only reports the failure,
+  return `AnyError` instead and keep the typed enums underneath.
 
 ## One kind of exit
 

@@ -472,6 +472,58 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   evaluated := try(evaluate_expression_raw(&checked, env, ctx));
   .Ok(_expand_to(expr, &evaluated, ctx))
 });
+/// The variants of the enum `dst` whose payload is one field of type `src`
+/// (none when `dst` is not an enum).
+_variants_holding :: (fn(dst : &TypeValue, src : &TypeValue) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  match(
+    &_resolved(dst),
+    Rc(.EnumT({ variant_names : vns, variant_fields : vfs })) => {
+      (i : usize) = usize(0);
+      while(i < vns.len(), {
+        match(
+          vfs.get(i),
+          .Some(fields) => if((fields.len() == usize(1)) && match(fields.get(usize(0)), .Some(ft) => are_types_compatible_exact(src, &ft), .None => false), {
+            match(vns.get(i), .Some(n) => out.push(n), .None => ());
+          }),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    _ => ()
+  );
+  out
+});
+/// `dst` is the type the scope's `AnyError` names (std/error's
+/// `Box(Dyn(Error, Clone))`), so the repair can spell it by that name.
+_is_scope_any_error :: (fn(dst : &TypeValue, env : &Environment) -> bool)(
+  match(
+    get_variables_from_env(env, &String.from("AnyError")).last().cloned(),
+    .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => are_types_compatible_exact(dst, &t), _ => false),
+    .None => false
+  )
+);
+/// E0935's first repair (VERDICTS-103): the whole `impl` line when one is
+/// determined, the wrapper variant that holds `src` or the boxing into
+/// `AnyError`; otherwise the skeleton, and for an enum with no such variant
+/// the suggestion to add one.
+_from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String, env : &Environment) -> String)({
+  if(_is_scope_any_error(dst, env), {
+    return(`Implement it, \`impl(AnyError, From(${s})(from : (e -> dyn(Box.new(e)))));\``);
+  });
+  holders := _variants_holding(dst, src);
+  is_enum := match(&_resolved(dst), Rc(.EnumT(..)) => true, _ => false);
+  cond(
+    (holders.len() == usize(1)) => {
+      v := match(holders.get(usize(0)).cloned(), .Some(n) => n, .None => String.new());
+      `\`${d}.${v}\` holds a \`${s}\`: implement the conversion, \`impl(${d}, From(${s})(from : (e -> .${v}(e))));\` (one \`impl\` statement can list every \`From\` of \`${d}\`)`
+    },
+    (is_enum && (holders.len() == usize(0))) =>
+      `Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, give \`${d}\` a variant that holds a \`${s}\``,
+    true => `Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\``
+  )
+});
 /// E0935 unless `dst <: From(src)`. A type still open (a generic body's
 /// definition-time trial) is left to the specialization.
 _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
@@ -488,7 +540,7 @@ _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Env
       try(
         _throw_try(
           at,
-          `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, or convert at the call: \`try(x.map_err(e => …))\`.`,
+          `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. ${_from_repair(dst, src, &d, &s, env)}, or convert at the call: \`try(x.map_err(e => …))\`.`,
           E_TRY_ERROR_NOT_CONVERTIBLE
         )
       );
