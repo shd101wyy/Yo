@@ -4027,6 +4027,20 @@ GenericImplDocEntry :: struct(
   method_types : ArrayList(TypeValue)
 );
 derive(GenericImplDocEntry, Clone);
+/// Whether `entry` is an unbounded blanket impl: its receiver is a bare type
+/// parameter with no bound and the impl states no `where`, so it matches every
+/// type (the prelude's identity `impl(generic(T : Type), T, Equivalent(T)(...))`
+/// and `Comparable(T)`). Such an impl belongs to its trait, not to any one
+/// type: listing it per type put its methods on every type `yo doc`, `yo
+/// context` and LSP completion show
+/// (issues/fixed/2026-12-08-a-prelude-blanket-impl-over-every-type-is-listed-as-methods-of-every-documented-type.md).
+_is_unbounded_blanket_impl :: (fn(entry : &GenericImplEntry) -> bool)(
+  (entry.where_constraint_traits.len() == usize(0)) && match(
+    t_refine_inner(&entry.receiver_type_pattern),
+    Rc(.SomeT({ bounds })) => (bounds.required_len() == usize(0)),
+    _ => false
+  )
+);
 /// The receiver's base type id for docs: the constructor function id
 /// when the type carries one, else the type's own
 /// `id`; "" when it has neither.
@@ -4222,7 +4236,7 @@ get_generic_impl_doc_entries :: (
               matched = true;
             });
           });
-          if(matched, {
+          if(matched && !_is_unbounded_blanket_impl(&entry), {
             method_names := ArrayList(String).new();
             method_types := ArrayList(TypeValue).new();
             match(
