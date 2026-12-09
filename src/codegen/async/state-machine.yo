@@ -12,7 +12,7 @@
 { type_implements_future, extract_future_trait_from_type, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { lookup_macro_expansion, lookup_method_callee_value, some_resolution, scope_variables, scope_release_note_hard, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, AwaitPoint, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
-{ SuspensionCapturedVariable } :: import("../../evaluator/shared/suspension-analysis-types.yo");
+{ SuspensionCapturedVariable, SuspensionKind, SuspensionKindSet, SuspensionPoint } :: import("../../evaluator/shared/suspension-analysis-types.yo");
 { is_io_future_type, collect_branch_await_exprs, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_async_call, is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_COND, BK_MATCH, BK_WHILE, BK_BEGIN } :: import("../../expr.yo");
@@ -63,7 +63,14 @@ CrossBoundaryResult :: struct(
   variable_segments : HashMap(String, HashSet(usize)),
   /// The ids of match-arm pattern bindings. A binding's slot borrows its
   /// scrutinee's payload, so it never shares an owning slot.
-  pattern_binding_ids : HashSet(String)
+  pattern_binding_ids : HashSet(String),
+  /// For each id in `cross_boundary_ids`, the kinds of the suspension points
+  /// its live range crosses (plans/backlog/ASYNC_GENERATORS.md §5, K3). The
+  /// field layout and slot sharing use the union, `cross_boundary_ids`; a
+  /// rule about one kind (GENERATORS G6, G7) asks for that kind. A local
+  /// kept by the conservative fallback (a foreign node, a binding the walk
+  /// cannot place) crosses every kind the body has.
+  crossed_kinds : HashMap(String, SuspensionKindSet)
 );
 /// A body local's live range for the single-pass lowering, in source-position
 /// keys (`_lv_pos`): it holds a value from `def_end` (the end of its
@@ -102,11 +109,64 @@ _LiveWalk :: struct(
   names : HashMap(String, ArrayList(String))
 );
 /// A token's source position as one ordered key (row major).
+_source_key :: (fn(tok : &Token) -> u64)(
+  (u64(tok.*.*.row) * u64(1048576)) + u64(tok.*.*.column)
+);
+/// A token's source position as one ordered key; a token from another module
+/// makes the walk's positions incomparable.
 _lv_pos :: (fn(tok : &Token, w : &mut _LiveWalk) -> u64)({
   if(!(tok.*.*.module_path.* == w.module_path), {
     w.foreign = true;
   });
-  (u64(tok.*.*.row) * u64(1048576)) + u64(tok.*.*.column)
+  _source_key(tok)
+});
+/// A suspension's position in the live-range keys, and its kind.
+SuspensionSite :: struct(pos : u64, kind : SuspensionKind);
+derive(SuspensionSite, Copy, Clone);
+/// The suspensions of one body, in point order, and whether one of them sits
+/// in another module (a macro expansion), which makes positions incomparable.
+SuspensionSites :: struct(sites : ArrayList(SuspensionSite), foreign : bool);
+/// Every suspension of `points` (one walk's, of every kind) as a site. A
+/// merged cond/match representative stands for each of its branches'
+/// suspensions, each with its own branch's kind, and for itself.
+suspension_sites_of :: (fn(points : &ArrayList(SuspensionPoint), module_path : &String) -> SuspensionSites)({
+  sites := ArrayList(SuspensionSite).new();
+  (foreign : bool) = false;
+  for(points, p => {
+    match(
+      &p.cond_branch_suspension_exprs,
+      .Some(bes) => {
+        bks := match(&p.cond_branch_suspension_kinds, .Some(l) => l.clone(), .None => ArrayList(SuspensionKind).new());
+        (bj : usize) = usize(0);
+        while(bj < bes.len(), bj = (bj + usize(1)), {
+          btok := ast_expr_token(&bes(bj));
+          if(!(btok.*.module_path.* == module_path.*), {
+            foreign = true;
+          });
+          sites.push(SuspensionSite(pos : _source_key(&btok), kind : if(bj < bks.len(), bks(bj), p.kind)));
+        });
+      },
+      .None => ()
+    );
+    ptok := ast_expr_token(&p.expr);
+    if(!(ptok.*.module_path.* == module_path.*), {
+      foreign = true;
+    });
+    sites.push(SuspensionSite(pos : _source_key(&ptok), kind : p.kind));
+  });
+  SuspensionSites(sites : sites, foreign : foreign)
+});
+/// The kinds of the suspensions strictly after `def_end` and at or before
+/// `end`: the kinds a local live over that range crosses (K3). Empty when it
+/// crosses none, and then it needs no field.
+suspension_kinds_crossed :: (fn(def_end : u64, end : u64, sites : &ArrayList(SuspensionSite)) -> SuspensionKindSet)({
+  (crossed : SuspensionKindSet) = SuspensionKindSet.empty();
+  for(sites, site => {
+    if((site.pos > def_end) && (site.pos <= end), {
+      crossed = crossed.with(site.kind);
+    });
+  });
+  crossed
 });
 /// The last source position inside `e` (memoized by node id).
 _lv_span_end :: (fn(e : &AstExpr, w : &mut _LiveWalk) -> u64)({
@@ -584,11 +644,20 @@ compute_cross_boundary_variables :: (
   );
   body_end := _lv_span_end(body_expr.clone(), &mut w);
   _lv_walk(body_expr.clone(), body_end, body_end, &mut w, context);
-  // Suspension positions, and the future temps each await consumes.
-  sus := ArrayList(u64).new();
+  // Suspension positions and kinds, of every point of the body.
+  points := ArrayList(SuspensionPoint).new();
+  for(&analysis.await_points, ap => points.push(ap.base.clone()));
+  { sites : sus, foreign : sus_foreign } := suspension_sites_of(&points, &w.module_path);
+  if(sus_foreign, {
+    w.foreign = true;
+  });
+  (body_kinds : SuspensionKindSet) = SuspensionKindSet.empty();
+  for(&sus, site => {
+    body_kinds = body_kinds.with(site.kind);
+  });
+  // The future temps each await consumes.
   consumed_temps := HashSet(String).new();
-  note_await := (fn(ae : &AstExpr, sus : &mut ArrayList(u64), consumed : &mut HashSet(String), w : &mut _LiveWalk, context : &FunctionGenerationContext) -> unit)({
-    sus.push(_lv_pos(ast_expr_token(ae.clone()), w));
+  note_await := (fn(ae : &AstExpr, consumed : &mut HashSet(String), context : &FunctionGenerationContext) -> unit)({
     match(
       ae,
       Rc(.FnCall(_, _, Rc(aargs), _, _)) => match(
@@ -621,11 +690,11 @@ compute_cross_boundary_variables :: (
         .Some(bes) => {
           (bj : usize) = usize(0);
           while(bj < bes.len(), bj = (bj + usize(1)), {
-            match(bes.get(bj).cloned(), .Some(be) => note_await(&be, &mut sus, &mut consumed_temps, &mut w, context), .None => ());
+            match(bes.get(bj).cloned(), .Some(be) => note_await(&be, &mut consumed_temps, context), .None => ());
           });
-          note_await(&ap.base.expr, &mut sus, &mut consumed_temps, &mut w, context);
+          note_await(&ap.base.expr, &mut consumed_temps, context);
         },
-        .None => note_await(&ap.base.expr, &mut sus, &mut consumed_temps, &mut w, context)
+        .None => note_await(&ap.base.expr, &mut consumed_temps, context)
       ),
       .None => ()
     );
@@ -657,6 +726,7 @@ compute_cross_boundary_variables :: (
     });
   });
   all_ids := HashSet(String).new();
+  crossed_kinds := HashMap(String, SuspensionKindSet).new();
   segments := HashMap(String, HashSet(usize)).new();
   (ai : usize) = usize(0);
   while(ai < captured_variables.len(), ai = (ai + usize(1)), {
@@ -666,6 +736,7 @@ compute_cross_boundary_variables :: (
         cv.kind,
         .Local => if(!is_unit_type(&cv.base.ty), {
           id := cv.base.id.to_string();
+          (crossed : SuspensionKindSet) = body_kinds;
           crosses := cond(
             w.foreign => true,
             consumed_temps.contains(cv.base.name.clone()) => false,
@@ -676,19 +747,13 @@ compute_cross_boundary_variables :: (
               .None => true,
               .Some(lv) => {
                 end := if((lv.to_scope_end || type_contains_rc_cell_or_move_only(&cv.base.ty)) && (lv.scope_end > lv.last), lv.scope_end, lv.last);
-                (hit : bool) = false;
-                (si : usize) = usize(0);
-                while((si < sus.len()) && !hit, si = (si + usize(1)), {
-                  sp := match(sus.get(si).copied(), .Some(x) => x, .None => u64(0));
-                  if((sp > lv.def_end) && (sp <= end), {
-                    hit = true;
-                  });
-                });
-                hit
+                crossed = suspension_kinds_crossed(lv.def_end, end, &sus);
+                !crossed.is_empty()
               }
             )
           );
           if(crosses, {
+            crossed_kinds.insert(id.clone(), crossed);
             // Its live range, for slot sharing (`compute_overlapping_slots`
             // reads the min and max of the set).
             match(
@@ -714,7 +779,8 @@ compute_cross_boundary_variables :: (
     cross_boundary_ids : all_ids,
     await_future_temp_var_aliases : HashMap(String, String).new(),
     variable_segments : segments,
-    pattern_binding_ids : replace(&mut w.bindings, HashSet(String).new())
+    pattern_binding_ids : replace(&mut w.bindings, HashSet(String).new()),
+    crossed_kinds : crossed_kinds
   )
 });
 _SlotRange :: struct(min : usize, max : usize);
@@ -2404,6 +2470,10 @@ export(
   get_state_machine_field_name,
   CrossBoundaryResult,
   compute_cross_boundary_variables,
+  SuspensionSite,
+  SuspensionSites,
+  suspension_sites_of,
+  suspension_kinds_crossed,
   OverlappingSlot,
   OverlappingStorageResult,
   compute_overlapping_slots,

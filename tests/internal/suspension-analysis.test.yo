@@ -3,7 +3,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ SuspensionPoint, SuspensionAnalysisResult } :: import("../../src/evaluator/shared/suspension-analysis-types.yo");
+{ SuspensionKind, SuspensionPoint, SuspensionAnalysisResult } :: import("../../src/evaluator/shared/suspension-analysis-types.yo");
 { AstExpr, AstExprNode, ast_expr_is_fn_call_of } :: import("../../src/expr.yo");
 { TokenKind, Token, TokenData } :: import("../../src/token.yo");
 { ExprInfo, new_expr_info } :: import("../../src/expr-info.yo");
@@ -91,6 +91,7 @@ make_detect_all_detector :: (fn() -> SuspensionPointDetector)({
         mut(points) := ArrayList(SuspensionPoint).new();
         sp := SuspensionPoint(
           index : idx,
+          kind : SuspensionKind.Await,
           expr : expr.clone(),
           target_variable_id : Option(String).None,
           is_inside_cond : Option(bool).None,
@@ -101,7 +102,8 @@ make_detect_all_detector :: (fn() -> SuspensionPointDetector)({
           needs_own_cond_branch_field : Option(bool).None,
           enclosing_while_expr : Option(AstExpr).None,
           cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None,
-          cond_branch_suspension_in_while : Option(ArrayList(bool)).None
+          cond_branch_suspension_in_while : Option(ArrayList(bool)).None,
+          cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None
         );
         points.push(sp);
         points
@@ -141,7 +143,7 @@ test("analyze_suspension_points: atom body — no suspensions", {
   body := make_ident_expr("x");
   detector := make_noop_detector();
   result := analyze_suspension_points(&body, get_info_none, &detector);
-  assert(!result.has_suspensions, "no suspensions");
+  assert(result.kinds.is_empty(), "no suspensions");
   assert(result.suspension_points.len() == usize(0), "no suspension points");
   assert(result.captured_variables.len() == usize(0), "no captured vars");
 });
@@ -149,7 +151,7 @@ test("analyze_suspension_points: fncall body — noop detector → 0 points", {
   body := make_fncall_expr("some_call");
   detector := make_noop_detector();
   result := analyze_suspension_points(&body, get_info_none, &detector);
-  assert(!result.has_suspensions, "no suspensions");
+  assert(result.kinds.is_empty(), "no suspensions");
   assert(result.suspension_points.len() == usize(0), "noop detector adds nothing");
 });
 // ---------------------------------------------------------------------------
@@ -163,7 +165,7 @@ test("analyze_suspension_points: fncall body — detect_all detector → 1 point
   // detect is called for the FnCall itself AND for the func atom (because walk_expr_
   // recurses into args after detect). But the func is an Atom, so detect is only
   // triggered once (for the FnCall). The func Atom goes to the Atom branch.
-  assert(result.has_suspensions, "has suspensions");
+  assert(result.kinds.contains(SuspensionKind.Await), "has suspensions");
   assert(result.suspension_points.len() == usize(1), "one suspension point");
 });
 test("analyze_suspension_points: nested fncall — detect_all detects outer + inner", {
@@ -204,7 +206,7 @@ test("analyze_suspension_points: suspension point index is sequential", {
     result.suspension_points.get(usize(0)).cloned(),
     .None => {
       assert(false, "sp0 missing");
-      SuspensionPoint(index : usize(99), expr : make_ident_expr("?"), target_variable_id : Option(String).None, is_inside_cond : Option(bool).None, is_body_result : Option(bool).None, is_inside_while : Option(bool).None, while_nesting_depth : Option(usize).None, cond_branch_source_index : Option(usize).None, needs_own_cond_branch_field : Option(bool).None, enclosing_while_expr : Option(AstExpr).None, cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None, cond_branch_suspension_in_while : Option(ArrayList(bool)).None)
+      SuspensionPoint(index : usize(99), kind : SuspensionKind.Await, expr : make_ident_expr("?"), target_variable_id : Option(String).None, is_inside_cond : Option(bool).None, is_body_result : Option(bool).None, is_inside_while : Option(bool).None, while_nesting_depth : Option(usize).None, cond_branch_source_index : Option(usize).None, needs_own_cond_branch_field : Option(bool).None, enclosing_while_expr : Option(AstExpr).None, cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None, cond_branch_suspension_in_while : Option(ArrayList(bool)).None, cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None)
     },
     .Some(p) => p
   );
@@ -212,7 +214,7 @@ test("analyze_suspension_points: suspension point index is sequential", {
     result.suspension_points.get(usize(1)).cloned(),
     .None => {
       assert(false, "sp1 missing");
-      SuspensionPoint(index : usize(99), expr : make_ident_expr("?"), target_variable_id : Option(String).None, is_inside_cond : Option(bool).None, is_body_result : Option(bool).None, is_inside_while : Option(bool).None, while_nesting_depth : Option(usize).None, cond_branch_source_index : Option(usize).None, needs_own_cond_branch_field : Option(bool).None, enclosing_while_expr : Option(AstExpr).None, cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None, cond_branch_suspension_in_while : Option(ArrayList(bool)).None)
+      SuspensionPoint(index : usize(99), kind : SuspensionKind.Await, expr : make_ident_expr("?"), target_variable_id : Option(String).None, is_inside_cond : Option(bool).None, is_body_result : Option(bool).None, is_inside_while : Option(bool).None, while_nesting_depth : Option(usize).None, cond_branch_source_index : Option(usize).None, needs_own_cond_branch_field : Option(bool).None, enclosing_while_expr : Option(AstExpr).None, cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None, cond_branch_suspension_in_while : Option(ArrayList(bool)).None, cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None)
     },
     .Some(p) => p
   );

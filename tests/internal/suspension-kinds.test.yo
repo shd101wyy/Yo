@@ -1,0 +1,237 @@
+//! The suspension kind of the shared lowering (plans/backlog/GENERATORS.md
+//! §10, G-1a; plans/backlog/ASYNC_GENERATORS.md §5): a detector that tags two
+//! kinds in one body, so one walk numbers both kinds in one sequence (K1), the
+//! liveness answers per kind (K3), a body's facts are independent fields (K2),
+//! and the checker keeps one stack of suspendable bodies (K8). No language
+//! feature is needed: `await_k(...)` and `yield_k(...)` are plain calls this
+//! test's detector recognises.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{
+  SuspensionKind,
+  SuspensionKindSet,
+  SuspendableBodyFacts,
+  BodyValue,
+  StepWrapper,
+  BodyCompletion,
+  SuspensionPoint
+} :: import("../../src/evaluator/shared/suspension-analysis-types.yo");
+{ SuspensionPointDetector, analyze_suspension_points } :: import("../../src/evaluator/shared/suspension-analysis.yo");
+{ enter_io_async_body, enter_suspendable_body, leave_suspendable_body, innermost_suspendable_body_facts } :: import("../../src/evaluator/async/await-analysis.yo");
+{ suspension_sites_of, suspension_kinds_crossed } :: import("../../src/codegen/async/state-machine.yo");
+{ AstExpr, AstExprNode, ast_expr_is_fn_call_of } :: import("../../src/expr.yo");
+{ TokenKind, Token, TokenData } :: import("../../src/token.yo");
+{ ExprInfo } :: import("../../src/expr-info.yo");
+{ t_unit } :: import("../../src/types/creators.yo");
+{ TypeValue } :: import("../../src/types/definitions.yo");
+make_token :: (fn(v : &(str, static), row : u32, module_path : &(str, static)) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : Rc.new(String.from(v)),
+      row : row,
+      column : u32(0),
+      character : row,
+      module_path : Rc.new(String.from(module_path)),
+      input : Rc.new(String.from(""))
+    )
+  )
+);
+atom :: (fn(v : &(str, static), row : u32) -> AstExpr)(
+  Rc.new(AstExprNode.Atom(usize(0), make_token(v, row, "m.yo")))
+);
+/// `head(args...)` at `row` of `module_path`.
+call_in :: (fn(head : &(str, static), args : ArrayList(AstExpr), row : u32, module_path : &(str, static)) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(usize(0), Rc.new(AstExprNode.Atom(usize(0), make_token(head, row, module_path))), Rc.new(args), false, make_token(head, row, module_path)))
+);
+call :: (fn(head : &(str, static), args : ArrayList(AstExpr), row : u32) -> AstExpr)(
+  call_in(head, args, row, "m.yo")
+);
+no_args :: (fn() -> ArrayList(AstExpr))(ArrayList(AstExpr).new());
+/// `pat => body`, a `match` arm.
+arm :: (fn(pat : &(str, static), body : AstExpr, row : u32) -> AstExpr)({
+  mut(args) := ArrayList(AstExpr).new();
+  args.push(atom(pat, row));
+  args.push(body);
+  call("=>", args, row)
+});
+get_info_none :: (fn(e : &AstExpr) -> Option(ExprInfo))(Option(ExprInfo).None);
+point_of :: (fn(expr : &AstExpr, kind : SuspensionKind) -> SuspensionPoint)(
+  SuspensionPoint(
+    index : usize(0),
+    kind : kind,
+    expr : Rc.clone(expr.*),
+    target_variable_id : Option(String).None,
+    is_inside_cond : Option(bool).None,
+    is_body_result : Option(bool).None,
+    is_inside_while : Option(bool).None,
+    while_nesting_depth : Option(usize).None,
+    cond_branch_source_index : Option(usize).None,
+    needs_own_cond_branch_field : Option(bool).None,
+    enclosing_while_expr : Option(AstExpr).None,
+    cond_branch_suspension_exprs : Option(ArrayList(AstExpr)).None,
+    cond_branch_suspension_in_while : Option(ArrayList(bool)).None,
+    cond_branch_suspension_kinds : Option(ArrayList(SuspensionKind)).None
+  )
+);
+/// A detector that recognises two call heads: `await_k` is an await point,
+/// `yield_k` a yield point.
+two_kind_detector :: (fn() -> SuspensionPointDetector)(
+  SuspensionPointDetector(
+    detect : dyn(
+      Box.new((expr, parent_expr) => {
+        mut(found) := ArrayList(SuspensionPoint).new();
+        if(ast_expr_is_fn_call_of(expr.clone(), "await_k", Option(usize).None), {
+          found.push(point_of(expr, SuspensionKind.Await));
+        });
+        if(ast_expr_is_fn_call_of(expr.clone(), "yield_k", Option(usize).None), {
+          found.push(point_of(expr, SuspensionKind.Yield));
+        });
+        found
+      })
+    ),
+    should_skip_body : dyn(Box.new(expr => false)),
+    follow_macro_expansions : false
+  )
+);
+is_kind :: (fn(k : SuspensionKind, want : SuspensionKind) -> bool)(
+  match(k, .Await => match(want, .Await => true, .Yield => false), .Yield => match(want, .Await => false, .Yield => true))
+);
+/// `body(await_k() @2, yield_k() @4, await_k() @6)`.
+linear_body :: (fn() -> AstExpr)({
+  mut(stmts) := ArrayList(AstExpr).new();
+  stmts.push(call("await_k", no_args(), u32(2)));
+  stmts.push(call("yield_k", no_args(), u32(4)));
+  stmts.push(call("await_k", no_args(), u32(6)));
+  call("body", stmts, u32(1))
+});
+row_key :: (fn(row : u64) -> u64)(row * u64(1048576));
+test("one walk numbers the points of both kinds in one sequence", {
+  body := linear_body();
+  detector := two_kind_detector();
+  result := analyze_suspension_points(&body, get_info_none, &detector);
+  assert(result.suspension_points.len() == usize(3), "three points, of two kinds, from one walk");
+  (mut(i) : usize) = usize(0);
+  while(i < result.suspension_points.len(), i = (i + usize(1)), {
+    assert(result.suspension_points(i).index == i, "the index is the point's place in one sequence");
+  });
+  assert(is_kind(result.suspension_points(usize(0)).kind, SuspensionKind.Await), "point 0 is an await");
+  assert(is_kind(result.suspension_points(usize(1)).kind, SuspensionKind.Yield), "point 1 is a yield");
+  assert(is_kind(result.suspension_points(usize(2)).kind, SuspensionKind.Await), "point 2 is an await");
+  assert(result.kinds.contains(SuspensionKind.Await) && result.kinds.contains(SuspensionKind.Yield), "the body has both kinds");
+});
+test("a nested point is numbered after the point that contains it", {
+  mut(inner) := ArrayList(AstExpr).new();
+  inner.push(call("yield_k", no_args(), u32(3)));
+  body := call("await_k", inner, u32(2));
+  detector := two_kind_detector();
+  result := analyze_suspension_points(&body, get_info_none, &detector);
+  assert(result.suspension_points.len() == usize(2), "two points");
+  assert(is_kind(result.suspension_points(usize(0)).kind, SuspensionKind.Await) && (result.suspension_points(usize(0)).index == usize(0)), "the outer await is 0");
+  assert(is_kind(result.suspension_points(usize(1)).kind, SuspensionKind.Yield) && (result.suspension_points(usize(1)).index == usize(1)), "the inner yield is 1");
+});
+test("merged match arms keep each arm's kind and the numbering continues after them", {
+  // match(x, a => await_k() @3, b => yield_k() @4); yield_k() @6
+  mut(m_args) := ArrayList(AstExpr).new();
+  m_args.push(atom("x", u32(2)));
+  m_args.push(arm("a", call("await_k", no_args(), u32(3)), u32(3)));
+  m_args.push(arm("b", call("yield_k", no_args(), u32(4)), u32(4)));
+  mut(stmts) := ArrayList(AstExpr).new();
+  stmts.push(call("match", m_args, u32(2)));
+  stmts.push(call("yield_k", no_args(), u32(6)));
+  body := call("body", stmts, u32(1));
+  detector := two_kind_detector();
+  result := analyze_suspension_points(&body, get_info_none, &detector);
+  assert(result.suspension_points.len() == usize(2), "the arms merge into one point, then the trailing yield");
+  rep := result.suspension_points(usize(0)).clone();
+  assert(rep.index == usize(0), "the merged point is 0");
+  assert(result.suspension_points(usize(1)).index == usize(1), "the trailing yield is 1");
+  bks := match(&rep.cond_branch_suspension_kinds, .Some(l) => l.clone(), .None => ArrayList(SuspensionKind).new());
+  assert(bks.len() == usize(2), "one kind per merged arm");
+  assert(is_kind(bks(usize(0)), SuspensionKind.Await) && is_kind(bks(usize(1)), SuspensionKind.Yield), "each arm keeps its own kind");
+  assert(result.kinds.contains(SuspensionKind.Await) && result.kinds.contains(SuspensionKind.Yield), "a kind only one arm has is present");
+  // The liveness sees each arm's suspension with its own kind.
+  ss := suspension_sites_of(&result.suspension_points, &String.from("m.yo"));
+  only_await := suspension_kinds_crossed(row_key(u64(2)), row_key(u64(3)), &ss.sites);
+  assert(only_await.contains(SuspensionKind.Await) && !only_await.contains(SuspensionKind.Yield), "a range over the first arm crosses its await only");
+  only_yield := suspension_kinds_crossed(row_key(u64(3)), row_key(u64(4)), &ss.sites);
+  assert(only_yield.contains(SuspensionKind.Yield) && !only_yield.contains(SuspensionKind.Await), "a range over the second arm crosses its yield only");
+});
+test("the liveness answers which kinds a range crosses", {
+  body := linear_body();
+  detector := two_kind_detector();
+  result := analyze_suspension_points(&body, get_info_none, &detector);
+  ss := suspension_sites_of(&result.suspension_points, &String.from("m.yo"));
+  assert(!ss.foreign, "every point is in the body's module");
+  assert(ss.sites.len() == usize(3), "one site per point");
+  // A local defined at row 1 and last used at row 3 crosses the await at 2.
+  a := suspension_kinds_crossed(row_key(u64(1)), row_key(u64(3)), &ss.sites);
+  assert(a.contains(SuspensionKind.Await) && !a.contains(SuspensionKind.Yield), "rows 1..3: the await only");
+  // Rows 3..5: the yield at 4 only.
+  y := suspension_kinds_crossed(row_key(u64(3)), row_key(u64(5)), &ss.sites);
+  assert(y.contains(SuspensionKind.Yield) && !y.contains(SuspensionKind.Await), "rows 3..5: the yield only");
+  // Rows 1..7: both.
+  both := suspension_kinds_crossed(row_key(u64(1)), row_key(u64(7)), &ss.sites);
+  assert(both.contains(SuspensionKind.Await) && both.contains(SuspensionKind.Yield), "rows 1..7: both kinds");
+  // Defined at the yield itself and dead before the next await: none. The
+  // range is after its definition and up to its last use, inclusive.
+  none := suspension_kinds_crossed(row_key(u64(4)), row_key(u64(5)), &ss.sites);
+  assert(none.is_empty(), "rows 4..5: nothing");
+  last_use := suspension_kinds_crossed(row_key(u64(3)), row_key(u64(4)), &ss.sites);
+  assert(last_use.contains(SuspensionKind.Yield), "a last use at the yield crosses it");
+});
+test("a point from another module makes the positions incomparable", {
+  mut(stmts) := ArrayList(AstExpr).new();
+  stmts.push(call_in("await_k", no_args(), u32(2), "other.yo"));
+  body := call("body", stmts, u32(1));
+  detector := two_kind_detector();
+  result := analyze_suspension_points(&body, get_info_none, &detector);
+  ss := suspension_sites_of(&result.suspension_points, &String.from("m.yo"));
+  assert(ss.foreign, "foreign");
+});
+test("a body's facts are independent fields", {
+  // A body that admits yields only, yet is wrapped in a task and completes as
+  // a future: no field is derived from another.
+  facts := SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Captures,
+    wrapper : StepWrapper.Task,
+    completion : BodyCompletion.FutureReady
+  );
+  assert(facts.kinds.contains(SuspensionKind.Yield) && !facts.kinds.contains(SuspensionKind.Await), "kinds");
+  both := facts.kinds.with(SuspensionKind.Await);
+  assert(both.contains(SuspensionKind.Await) && both.contains(SuspensionKind.Yield), "with");
+  assert(SuspensionKindSet.empty().union(&both).contains(SuspensionKind.Await), "union");
+  assert(SuspensionKindSet.empty().is_empty(), "empty");
+});
+test("the checker keeps one stack of suspendable bodies", {
+  assert(innermost_suspendable_body_facts().is_none(), "outside every body");
+  outer := enter_io_async_body();
+  match(
+    innermost_suspendable_body_facts(),
+    .Some(f) => assert(f.kinds.contains(SuspensionKind.Await) && !f.kinds.contains(SuspensionKind.Yield), "an io.async body admits awaits only"),
+    .None => assert(false, "the io.async body is on the stack")
+  );
+  inner_facts := SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Captures,
+    wrapper : StepWrapper.Task,
+    completion : BodyCompletion.FutureReady
+  );
+  inner := enter_suspendable_body(inner_facts, &t_unit(), &t_unit(), &Option(TypeValue).None);
+  assert(inner == (outer + usize(1)), "the inner body is one deeper");
+  match(
+    innermost_suspendable_body_facts(),
+    .Some(f) => assert(f.kinds.contains(SuspensionKind.Yield) && !f.kinds.contains(SuspensionKind.Await), "the innermost body answers"),
+    .None => assert(false, "the inner body is on the stack")
+  );
+  leave_suspendable_body(inner, usize(0));
+  match(
+    innermost_suspendable_body_facts(),
+    .Some(f) => assert(f.kinds.contains(SuspensionKind.Await), "the outer body answers again"),
+    .None => assert(false, "the outer body is still on the stack")
+  );
+  leave_suspendable_body(outer, usize(0));
+  assert(innermost_suspendable_body_facts().is_none(), "outside every body again");
+});
