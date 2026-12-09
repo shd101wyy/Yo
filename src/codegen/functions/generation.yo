@@ -1095,20 +1095,23 @@ emit_io_native_definitions :: (fn(context : &mut CodeGenContext) -> unit)({
     match(
       fields.get(fi).cloned(),
       .Some(f) => {
-        callee := match(
-          native_io_entry_c_name(&f.label),
-          .Some(c) => c,
-          .None => {
-            codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` names no operation of the native Io (native_io_entry_c_name, src/codegen/async/runtime-core.yo)`);
-            return();
-          }
-        );
         pts := match(&f.ty, Rc(.Func({ param_types : fpt })) => Rc.clone(fpt), _ => no_types());
         if(pts.len() == usize(0), {
           codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` must be a function whose first parameter is the Io's \`ctx\``);
           return();
         });
         result_ty := match(&f.ty, Rc(.Func({ result : r })) => t_slot_pointee(&r.*), _ => t_unit());
+        // The in-place shape (AFA-8): the operation the caller owns after
+        // `ctx` (`op : *IoOp`), and no result.
+        in_place := (is_unit_type(&result_ty) && match(slot_pointee_at(&pts, usize(1)), .Some(op_t) => (get_type_string(&op_t, context) == "__yo_io_op_t*"), .None => false));
+        callee := match(
+          native_io_entry_c_name(&f.label, in_place),
+          .Some(c) => c,
+          .None => {
+            codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` names no operation of the native Io${if(in_place, String.from(" in the in-place shape"), String.new())} (native_io_entry_c_name, src/codegen/async/runtime-core.yo)`);
+            return();
+          }
+        );
         result_c := if(is_unit_type(&result_ty), String.from("void"), get_type_string(&result_ty, context));
         wrapper := `__yo_io_vt_${c_symbol_name(&f.label)}`;
         (params : String) = String.new();

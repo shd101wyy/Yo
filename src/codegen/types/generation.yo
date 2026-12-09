@@ -810,8 +810,9 @@ static inline void __yo_note_spawn(void) {
 //   io_cells                I/O, park, yield, join-wait and completed futures built
 //   cell_starts             cold futures started in their own cell: an await
 //                           site, a spawn, or a sync-context await
-//   embedded_starts         frames started inside their parent's block (no
-//                           lowering embeds a frame yet)
+//   embedded_starts         frames started inside their parent's block
+//   ops_in_place            operations started in the frame that awaits them
+//                           (AFA-8: an in-place IoVTable entry or a join wait)
 //   fused_awaits            await sites that ran a wrapper's body in the caller
 //   spawns / roots          tasks started by \`io.spawn\`, and by a sync-context await
 #ifdef YO_ASYNC_STATS
@@ -824,6 +825,7 @@ enum {
   __YO_AS_FUSED_AWAITS,
   __YO_AS_SPAWNS,
   __YO_AS_ROOTS,
+  __YO_AS_OPS_IN_PLACE,
   __YO_AS_COUNT
 };
 static int __yo_async_stats_on = 0;
@@ -837,7 +839,7 @@ static void __yo_async_stats_report(void) {
   for (int i = 0; i < __YO_AS_COUNT; i++) c[i] = atomic_load_explicit(&__yo_async_stats_counts[i], memory_order_relaxed);
   size_t cells = c[__YO_AS_SM_CELLS] + c[__YO_AS_SYNC_CELLS] + c[__YO_AS_IO_CELLS];
   size_t tasks = c[__YO_AS_SPAWNS] + c[__YO_AS_ROOTS];
-  fprintf(stderr, "yo: async-stats sm_cells=%zu sync_cells=%zu io_cells=%zu cell_starts=%zu embedded_starts=%zu fused_awaits=%zu spawns=%zu roots=%zu", c[__YO_AS_SM_CELLS], c[__YO_AS_SYNC_CELLS], c[__YO_AS_IO_CELLS], c[__YO_AS_CELL_STARTS], c[__YO_AS_EMBEDDED_STARTS], c[__YO_AS_FUSED_AWAITS], c[__YO_AS_SPAWNS], c[__YO_AS_ROOTS]);
+  fprintf(stderr, "yo: async-stats sm_cells=%zu sync_cells=%zu io_cells=%zu cell_starts=%zu embedded_starts=%zu fused_awaits=%zu spawns=%zu roots=%zu ops_in_place=%zu", c[__YO_AS_SM_CELLS], c[__YO_AS_SYNC_CELLS], c[__YO_AS_IO_CELLS], c[__YO_AS_CELL_STARTS], c[__YO_AS_EMBEDDED_STARTS], c[__YO_AS_FUSED_AWAITS], c[__YO_AS_SPAWNS], c[__YO_AS_ROOTS], c[__YO_AS_OPS_IN_PLACE]);
   if (tasks == 0) fprintf(stderr, " cells_per_task=n/a\\n");
   else fprintf(stderr, " cells_per_task=%.2f\\n", (double)cells / (double)tasks);
 }
@@ -1202,9 +1204,14 @@ ${alloc_in_fn}`
 //     cross-thread inbox of __yo_loop_t).
 //   * IoFuture: __yo_io_future_t = the prefix plus int32_t result, cancel_fn
 //     and backend_link.
-//   * Executor entries: IoVTable.spawn, run_until, now, sleep and park
-//     (__yo_io_spawn_task, __yo_io_run_until, __yo_io_now_ns,
-//     __yo_async_sleep_start, __yo_async_park_start in the native Io).
+//   * Executor entries: IoVTable.spawn, run_until, now, sleep, park and
+//     yield (__yo_io_spawn_task, __yo_io_run_until, __yo_io_now_ns, and
+//     __yo_async_<op>_start in the native Io). sleep, park and yield have a
+//     second, in-place shape the native fill picks by the field's signature
+//     (AFA-8): \`(ctx, op : *IoOp, ...) -> unit\`, __yo_async_<op>_op.
+//   * Operation in place: __yo_io_op_t (the prelude's IoOp), placed in a
+//     frame's __yo_op field (__YO_IO_OP_SLOT_SIZE) by __yo_io_op_place,
+//     holding one reference to the frame's task (the lingering rule).
 
 // The prefix EVERY future starts with: a state machine, a no-await
 // sync future, an I/O future, the erased \`Impl(Future)\` interface. The
@@ -1342,6 +1349,12 @@ _Static_assert(offsetof(__yo_io_future_t, state) == offsetof(__yo_future_header_
 _Static_assert(offsetof(__yo_io_future_t, vt) == offsetof(__yo_future_header_t, vt), "future prefix: vt");
 _Static_assert(offsetof(__yo_io_future_t, continuation_fn) == offsetof(__yo_future_header_t, continuation_fn), "future prefix: continuation_fn");
 _Static_assert(offsetof(__yo_io_future_t, continuation_sm) == offsetof(__yo_future_header_t, continuation_sm), "future prefix: continuation_sm");
+// A frame's operation field (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8):
+// an I/O future placed in the frame that awaits it, after the extent and the
+// owner prefix its release reads (__yo_io_op_place in the async runtime).
+#define __YO_IO_OP_SLOT_SIZE (__YO_SCOPED_SLOT_SPAN(_Alignof(__yo_io_future_t)) + sizeof(__yo_io_future_t))
+// The prelude's \`IoOp\`: an operation started in place is an I/O future.
+typedef __yo_io_future_t __yo_io_op_t;
 
 // Forward declarations will be added here if needed
 `

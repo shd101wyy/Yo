@@ -13,14 +13,14 @@
 # without them prints a note instead. The instruction table is always the plain
 # build, so the counters never enter it.
 #
-# Usage: YO=<yo-binary> YO_STD=<std-dir> [COUNT=100000] [MODES="chain select timeout spawn pingpong"] \
+# Usage: YO=<yo-binary> YO_STD=<std-dir> [COUNT=100000] [MODES="chain select timeout spawn pingpong yield mutex"] \
 #          scripts/bench-async-chain.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 YO="${YO:?set YO to the yo binary}"
 : "${YO_STD:?set YO_STD to the std directory}"
 COUNT="${COUNT:-100000}"
-MODES="${MODES:-chain select timeout spawn pingpong}"
+MODES="${MODES:-chain select timeout spawn pingpong yield mutex}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "${OUT}"' EXIT
 "${YO}" compile "${HERE}/bench/async-chain.yo" --std-path "${YO_STD}" --optimize 2 -o "${OUT}/bench" >/dev/null
@@ -62,15 +62,20 @@ if [ -z "$(stat chain 0 sm_cells)" ]; then
   echo "this compiler has no -D YO_ASYNC_STATS counters; the cells table is skipped"
   exit 0
 fi
+# ops_in_place (AFA-8): operations started in the frame that awaits them; a
+# compiler before AFA-8 has no such counter, and the column reads n/a.
+keys="sm_cells sync_cells io_cells cell_starts fused_awaits spawns"
+[ -n "$(stat chain 0 ops_in_place)" ] && keys="${keys} ops_in_place"
 echo
-printf '%-10s %10s %10s %10s %12s %10s %10s\n' mode sm_cells sync_cells io_cells cell_starts fused spawns
+printf '%-10s %10s %10s %10s %12s %10s %10s %10s\n' mode sm_cells sync_cells io_cells cell_starts fused spawns in_place
 for m in ${MODES}; do
   row=""
-  for k in sm_cells sync_cells io_cells cell_starts fused_awaits spawns; do
+  for k in ${keys}; do
     base=$(stat "${m}" 0 "${k}")
     full=$(stat "${m}" "${COUNT}" "${k}")
     row="${row} $(awk "BEGIN{printf \"%.2f\", (${full} - ${base}) / ${COUNT}}")"
   done
+  case "${keys}" in *ops_in_place) ;; *) row="${row} n/a" ;; esac
   # shellcheck disable=SC2086
-  printf '%-10s %10s %10s %10s %12s %10s %10s\n' "${m}" ${row}
+  printf '%-10s %10s %10s %10s %12s %10s %10s %10s\n' "${m}" ${row}
 done

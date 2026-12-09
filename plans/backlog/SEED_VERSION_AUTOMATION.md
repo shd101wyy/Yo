@@ -102,6 +102,28 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-09): the executor operations start in place (ALLOCATION_FREE_ASYNC AFA-8)
+
+**Generation A (v0.2.87):** the compiler places an operation in the frame that starts it (`__yo_io_op_new()` in an
+`io.async` body lowers to `__yo_io_op_place(sm->__yo_op, task)`), the runtime carries the in-place entries
+(`__yo_async_sleep_op`, `_park_op`, `_yield_op`, `__yo_join_wait_op`, the park token `__yo_waker_park_*`) on every
+backend beside the cell entries, and the native `IoVTable` fill takes either shape of `sleep`, `park` and `yield`
+by the field's signature (`(ctx, op : *IoOp, ...) -> unit` is the in-place one). The prelude declares `IoOp` but
+keeps the cell signatures: the v0.2.85 seed fills the native table by the field's label from its own runtime, so a
+changed signature or a std call of a new runtime extern breaks the stage-1 build.
+
+**Generation B (v0.2.88, once `SEED_VERSION` is v0.2.87):** rebase the parked branch `v0287/afa8-genb` on develop
+and gate it. The prelude's `sleep`, `park` and `yield` take `op : *IoOp` and return `unit`; `std/sys/future.yo`'s
+`park`, `yield` and `join_wait` and `std/sys/timer.yo`'s `sleep` start their operation in place; `std/async/waker`'s
+`Park` holds a park token; `JoinHandle.join` and the combinators wait in place. G-1b renames the entry `yield` in
+the same release, so only one of the two PRs edits that field: whichever merges second rebases its spelling.
+Acceptance: channel ping-pong, `Mutex.lock` and a `yield` loop cost 0 cells per operation (`YO_ASYNC_STATS`).
+
+**Generation C (v0.2.89, once `SEED_VERSION` is v0.2.88):** delete the cell entries `__yo_async_sleep_start`,
+`_park_start` and `_yield_start`, `native_io_entry_c_name`'s cell branch, and the `std/sys/externs` declaration of
+`__yo_async_sleep_start` that Generation B keeps for the raw-timer cases of `tests/async/join-handle.test.yo` and
+`tests/sys/timer.test.yo`.
+
 ## Seed-gated follow-up (2026-12-08): the future's effect row is deleted (ERRORS_AS_VALUES E-6c-2)
 
 **Generation A (E-6c-1, v0.2.86):** codegen reads a future type's vtable `io_offset` from the body's parameter
