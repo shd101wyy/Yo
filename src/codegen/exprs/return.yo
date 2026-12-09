@@ -31,7 +31,7 @@
 _drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get(usize(0)).cloned(), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
     Rc(.Atom(_, _)) => Option(AstExpr).None
   )
 );
@@ -43,7 +43,7 @@ _get_deferred_drop_target_variable :: (fn(drop_expr : &AstExpr, context : &Funct
       context.base.get_expr_info(&atom),
       .Some(aei) => {
         vars := scope_variables(ast_expr_id(&atom), &aei.env(), ast_expr_token(&atom).*.value.*);
-        if(vars.len() == usize(0), Option(Variable).None, vars.last_cloned())
+        if(vars.len() == usize(0), Option(Variable).None, vars.last().cloned())
       },
       .None => Option(Variable).None
     ),
@@ -96,7 +96,7 @@ _max_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Token)
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             acc = recur(&a, reference, &acc);
           },
@@ -160,14 +160,14 @@ _consumption_is_ordered_against_cleanup_point :: (fn(v : &Variable, cleanup_expr
 _resolve_drop_target_in_scope :: (fn(drop_expr : &AstExpr, variables : &ArrayList(Variable), cleanup_token : &Token, context : &FunctionGenerationContext) -> Option(Variable))(
   match(
     _get_deferred_drop_target_variable(drop_expr, context),
-    .None => if(variables.len() == usize(0), Option(Variable).None, variables.last_cloned()),
+    .None => if(variables.len() == usize(0), Option(Variable).None, variables.last().cloned()),
     .Some(tv) => {
       n := variables.len();
       (mut(i) : usize) = usize(0);
       (mut(by_id) : Option(Variable)) = Option(Variable).None;
       while(i < n, {
         match(
-          variables.get_cloned(i),
+          variables.get(i).cloned(),
           .Some(v) => if(v.*.id() == tv.*.id(), {
             by_id = Option(Variable).Some(v);
           }),
@@ -180,7 +180,7 @@ _resolve_drop_target_in_scope :: (fn(drop_expr : &AstExpr, variables : &ArrayLis
         .Some(v) => Option(Variable).Some(Rc.clone(v)),
         .None => {
           decl_token := match(tv.*.initialized_at_token(), .Some(t) => t, .None => Rc.clone(tv.*.token));
-          if(_tokens_are_comparable(&decl_token, cleanup_token) && (decl_token.*.character > cleanup_token.*.*.character), Option(Variable).None, if(variables.len() == usize(0), Option(Variable).None, variables.last_cloned()))
+          if(_tokens_are_comparable(&decl_token, cleanup_token) && (decl_token.*.character > cleanup_token.*.*.character), Option(Variable).None, if(variables.len() == usize(0), Option(Variable).None, variables.last().cloned()))
         }
       )
     }
@@ -223,7 +223,7 @@ _drop_target_is_state_machine_field :: (fn(v : &Variable, var_name : &String, co
   match(
     &context.variable_id_remapping,
     .Some(rm) => match(
-      rm.get_cloned(var_id.clone()),
+      rm.get(var_id.clone()).cloned(),
       .Some(mapped) => {
         var_id = mapped;
       },
@@ -231,7 +231,7 @@ _drop_target_is_state_machine_field :: (fn(v : &Variable, var_name : &String, co
     ),
     .None => ()
   );
-  match(&context.state_machine_variables, .Some(smv) => match(smv.get_cloned(&var_id), .Some(cv) => match(cv.kind, .Local => true, .Outer => false), .None => false), .None => false)
+  match(&context.state_machine_variables, .Some(smv) => match(smv.get(&var_id).cloned(), .Some(cv) => match(cv.kind, .Local => true, .Outer => false), .None => false), .None => false)
 });
 _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &HashSet(String), additional_skip : &Option(HashSet(String)), use_env : bool, context : &FunctionGenerationContext) -> bool)({
   var_name := match(get_deferred_drop_target_atom_name(drop_expr), .Some(vn) => vn, .None => return(false));
@@ -368,7 +368,7 @@ _pending_drops_to_emit :: (fn(expr : &AstExpr, already : &HashSet(String), addit
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          pending.get_cloned(i),
+          pending.get(i).cloned(),
           // Emitted-once guard, the same contract as the scope-end flushes
           // (begin.yo's _emit_deferred_drops, drop-dup.yo's
           // generate_deferred_drop_expressions): a drop whose C has ALREADY
@@ -409,7 +409,7 @@ _drops_released_at_return :: (fn(expr : &AstExpr, additional_skip : &Option(Hash
         (mut(di) : usize) = usize(0);
         while(di < nd, {
           match(
-            drops.get_cloned(di),
+            drops.get(di).cloned(),
             .Some(d) => {
               released.push(d.clone());
               match(
@@ -437,7 +437,7 @@ _drops_released_at_return :: (fn(expr : &AstExpr, additional_skip : &Option(Hash
   (mut(si) : usize) = usize(0);
   while(si < ns, {
     match(
-      selected.get_cloned(si),
+      selected.get(si).cloned(),
       .Some(de) => {
         released.push(de);
       },
@@ -463,7 +463,7 @@ generate_pending_deferred_drops :: (fn(indent : &String, context : &mut Function
             (mut(di) : usize) = usize(0);
             while(di < nd, {
               match(
-                drops.get_cloned(di),
+                drops.get(di).cloned(),
                 .Some(d) => match(
                   get_deferred_drop_target_atom_name(&d),
                   .Some(vn) => {
@@ -490,7 +490,7 @@ generate_pending_deferred_drops :: (fn(indent : &String, context : &mut Function
         (mut(j) : usize) = usize(0);
         while(j < m, {
           match(
-            drops_to_emit.get_cloned(j),
+            drops_to_emit.get(j).cloned(),
             .Some(de) => {
               code := _call_generate_expr(&de, indent.clone(), context);
               if(code.len() > usize(0), {
@@ -534,7 +534,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("return expression missing metadata"))));
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   match(
-    args.get_cloned(usize(0)),
+    args.get(usize(0)).cloned(),
     .Some(arg) => {
       is_unit := is_unit_type(&ei.ty());
       no_temp := match(&ei.variable_name(), .Some(_) => false, .None => true);
@@ -656,7 +656,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
             ra_vars := scope_variables(ast_expr_id(&arg), &ra_ei.env(), ast_expr_token(&arg).*.value.*);
             if(ra_vars.len() > usize(0), {
               match(
-                ra_vars.last_cloned(),
+                ra_vars.last().cloned(),
                 .Some(rav) => if(rav.*.is_ref(), {
                   arg_is_ref_atom = true;
                 }),
@@ -766,7 +766,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
                 vars.len() == usize(0),
                 Option(HashSet(String)).None,
                 match(
-                  vars.last_cloned(),
+                  vars.last().cloned(),
                   .Some(v) => if(v.*.is_owning_the_rc_value(), {
                     s := HashSet(String).new();
                     s.insert(name);

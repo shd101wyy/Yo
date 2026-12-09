@@ -102,7 +102,7 @@ _is_dot_access :: (fn(expr : &AstExpr, obj_name : &(str, static), method_name : 
             (dot_tok.*.*.kind != TokenKind.Dot) => false,
             true => {
               obj_ok := match(
-                dot_args.get_cloned(usize(0)),
+                dot_args.get(usize(0)).cloned(),
                 .None => false,
                 .Some(oe) => match(
                   oe,
@@ -122,7 +122,7 @@ _is_dot_access :: (fn(expr : &AstExpr, obj_name : &(str, static), method_name : 
                       Rc(.Atom(_, inner_tok)) => cond(
                         (inner_tok.*.kind != TokenKind.Dot) => false,
                         true => match(
-                          inner_args.get_cloned(usize(1)),
+                          inner_args.get(usize(1)).cloned(),
                           .None => false,
                           .Some(Rc(.FnCall(_, _, _, _, _))) => false,
                           .Some(Rc(.Atom(_, itok))) => (itok.*.value.* == obj_name)
@@ -136,7 +136,7 @@ _is_dot_access :: (fn(expr : &AstExpr, obj_name : &(str, static), method_name : 
               cond(
                 (obj_ok == false) => false,
                 true => match(
-                  dot_args.get_cloned(usize(1)),
+                  dot_args.get(usize(1)).cloned(),
                   .None => false,
                   .Some(Rc(.FnCall(_, _, _, _, _))) => false,
                   .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == method_name)
@@ -230,7 +230,7 @@ is_join_handle_await_call :: (fn(expr : &AstExpr) -> bool)({
           Rc(.Atom(_, dot_tok)) => cond(
             (dot_tok.*.*.kind != TokenKind.Dot) => false,
             true => match(
-              dot_args.get_cloned(usize(1)),
+              dot_args.get(usize(1)).cloned(),
               .None => false,
               .Some(Rc(.FnCall(_, _, _, _, _))) => false,
               .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == "await")
@@ -283,7 +283,7 @@ get_future_variable_id_ :: (
     return(Option(String).None);
   });
   last_var := match(
-    vars.get_cloned(n - usize(1)),
+    vars.get(n - usize(1)).cloned(),
     .None => {
       return(Option(String).None);
     },
@@ -327,7 +327,7 @@ detect_await_expr_ :: (
       // call-site marker (`io.await(w, io)`; decision 33).
       args := ast_call_args_unmarked(&expr_for_sp);
       await_arg := match(
-        args.get_cloned(usize(0)),
+        args.get(usize(0)).cloned(),
         .None => {
           return(());
         },
@@ -496,7 +496,7 @@ analyze_await_points :: (
           Rc.clone(tail),
           Rc(.FnCall(_, _, Rc(a), _, _)) => if(a.len() > usize(0), {
             match(
-              a.last_cloned(),
+              a.last().cloned(),
               .Some(last) => {
                 tail = last;
               },
@@ -533,7 +533,7 @@ analyze_await_points :: (
   (pi : usize) = usize(0);
   while(pi < n_pts, {
     sp := match(
-      result.suspension_points.get_cloned(pi),
+      result.suspension_points.get(pi).cloned(),
       .None => {
         break;
       },
@@ -541,7 +541,7 @@ analyze_await_points :: (
     );
     expr_char_key := usize(ast_expr_token(sp.expr.clone()).*.character).to_string();
     match(
-      await_extras.*.with({ &expr_char_key }(extras) => extras.get_cloned(expr_char_key.clone())),
+      await_extras.*.with({ &expr_char_key }(extras) => extras.get(expr_char_key.clone()).cloned()),
       .None => (),
       // should not happen: every SP was registered via detect_await_expr_
       .Some(extra) => {
@@ -563,7 +563,7 @@ analyze_await_points :: (
   (ci : usize) = usize(0);
   while(ci < n_cv, {
     sv := match(
-      result.captured_variables.get_cloned(ci),
+      result.captured_variables.get(ci).cloned(),
       .None => {
         break;
       },
@@ -623,7 +623,7 @@ collect_variable_bindings_ :: (
         )
       );
       if(func_is_binding && (args.len() >= usize(2)), {
-        name_arg_opt := args.get_cloned(usize(0));
+        name_arg_opt := args.get(usize(0)).cloned();
         match(
           name_arg_opt,
           .None => (),
@@ -637,7 +637,7 @@ collect_variable_bindings_ :: (
                   var_name := name_tok.*.value.*.clone();
                   // Get the type from the second argument (the value being bound)
                   match(
-                    args.get_cloned(usize(1)),
+                    args.get(usize(1)).cloned(),
                     .None => (),
                     .Some(val_arg) => {
                       match(
@@ -658,7 +658,7 @@ collect_variable_bindings_ :: (
                               n_vars := vars.len();
                               if(n_vars > usize(0), {
                                 match(
-                                  vars.get_cloned(n_vars - usize(1)),
+                                  vars.get(n_vars - usize(1)).cloned(),
                                   .None => (),
                                   .Some(variable) => {
                                     match(
@@ -707,7 +707,7 @@ collect_variable_bindings_ :: (
       (ai : usize) = usize(0);
       while(ai < n_args, {
         arg := match(
-          args.get_cloned(ai),
+          args.get(ai).cloned(),
           .None => {
             break;
           },
@@ -767,7 +767,7 @@ register_closure_await_analysis :: (fn(func_id : &String, result : &AwaitAnalysi
 });
 /// The await analysis recorded for `func_id`, if any.
 get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
-  g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id.clone()))
+  g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 // ---------------------------------------------------------------------------
 // The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, §3; AFA-1)
@@ -906,7 +906,7 @@ await_graph_instance_of :: (fn(t : &TypeValue) -> Option(String))({
     match(
       &cur,
       Rc(.SomeT({ id : sid })) => match(
-        g_ag_instance_of.with({ sid : &sid.* }(m) => m.get_cloned(sid.clone())),
+        g_ag_instance_of.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()),
         .Some(k) => return(Option(String).Some(k)),
         .None => ()
       ),
@@ -942,7 +942,7 @@ future_slot_identity :: (fn(t : &TypeValue) -> Option(String))({
       &cur,
       Rc(.SomeT({ id : sid })) => {
         match(
-          g_ag_instance_of.with({ sid : &sid.* }(m) => m.get_cloned(sid.clone())),
+          g_ag_instance_of.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()),
           .Some(k) => return(Option(String).Some(`instance:${k}`)),
           .None => ()
         );
@@ -1088,7 +1088,7 @@ await_graph_note_binding :: (fn(var_id : usize, rhs : &AstExpr) -> unit)({
 });
 /// The call the local future binding `var_id` was initialized from.
 await_graph_binding_rhs :: (fn(var_id : usize) -> Option(AstExpr))(
-  g_ag_binding_rhs.with({ &var_id }(m) => m.get_cloned(var_id))
+  g_ag_binding_rhs.with({ &var_id }(m) => m.get(var_id).cloned())
 );
 /// The instance an await awaits: its operand's, or else its callee's.
 _ag_site_instance :: (fn(a : &AwaitGraphSite) -> Option(String))(
@@ -1099,7 +1099,7 @@ _ag_site_instance :: (fn(a : &AwaitGraphSite) -> Option(String))(
       a.callee.len() == usize(0),
       Option(String).None,
       match(
-        g_ag_fn_body.with({ f : &a.callee }(m) => m.get_cloned(f.clone())),
+        g_ag_fn_body.with({ f : &a.callee }(m) => m.get(f.clone()).cloned()),
         .Some(bt) => await_graph_instance_of(&bt),
         .None => Option(String).None
       )
@@ -1135,7 +1135,7 @@ _ag_site_kinds :: (fn(sites : &ArrayList(AwaitGraphSite), kinds : &mut HashMap(S
   while(i < sites.len(), i = (i + usize(1)), {
     a := sites(i).clone();
     k := _ag_operand_kind(&a);
-    prev := kinds.get_cloned(a.site.clone());
+    prev := kinds.get(a.site.clone()).cloned();
     better := (!a.scoped && match(prev, .Some(p) => (k < p), .None => true));
     if(better, {
       kinds.insert(a.site.clone(), k);
@@ -1179,30 +1179,30 @@ _ag_strongconnect :: (fn(v : &String, edges : &HashMap(String, ArrayList(String)
   st.next_index = (st.next_index + usize(1));
   st.stack.push(v.clone());
   st.on_stack.insert(v.clone());
-  children := match(edges.get_cloned(v.clone()), .Some(c) => c, .None => ArrayList(String).new());
+  children := match(edges.get(v.clone()).cloned(), .Some(c) => c, .None => ArrayList(String).new());
   (i : usize) = usize(0);
   while(i < children.len(), i = (i + usize(1)), {
     w := children(i).clone();
     match(
-      st.index_of.get_cloned(w.clone()),
+      st.index_of.get(w.clone()).cloned(),
       .None => {
         _ag_strongconnect(&w, edges, st);
-        wl := match(st.low_of.get_cloned(w.clone()), .Some(x) => x, .None => usize(0));
-        vl := match(st.low_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+        wl := match(st.low_of.get(w.clone()).cloned(), .Some(x) => x, .None => usize(0));
+        vl := match(st.low_of.get(v.clone()).cloned(), .Some(x) => x, .None => usize(0));
         if(wl < vl, {
           st.low_of.insert(v.clone(), wl);
         });
       },
       .Some(wi) => if(st.on_stack.contains(w.clone()), {
-        vl := match(st.low_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+        vl := match(st.low_of.get(v.clone()).cloned(), .Some(x) => x, .None => usize(0));
         if(wi < vl, {
           st.low_of.insert(v.clone(), wi);
         });
       })
     );
   });
-  vi := match(st.index_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
-  vl := match(st.low_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+  vi := match(st.index_of.get(v.clone()).cloned(), .Some(x) => x, .None => usize(0));
+  vl := match(st.low_of.get(v.clone()).cloned(), .Some(x) => x, .None => usize(0));
   if(vi == vl, {
     scc := ArrayList(String).new();
     (more : bool) = true;
@@ -1242,7 +1242,7 @@ await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
   (j : usize) = usize(0);
   while(j < st.sccs.len(), j = (j + usize(1)), {
     scc := st.sccs(j).clone();
-    self_loop := ((scc.len() == usize(1)) && match(edges.get_cloned(scc(usize(0)).clone()), .Some(cs) => cs.contains(&scc(usize(0))), .None => false));
+    self_loop := ((scc.len() == usize(1)) && match(edges.get(scc(usize(0)).clone()).cloned(), .Some(cs) => cs.contains(&scc(usize(0))), .None => false));
     if((scc.len() > usize(1)) || self_loop, {
       out.push(scc);
     });
@@ -1323,7 +1323,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
     (ki : usize) = usize(0);
     while(ki < scc.len(), ki = (ki + usize(1)), {
       match(
-        nodes.get_cloned(scc(ki).clone()),
+        nodes.get(scc(ki).clone()).cloned(),
         .Some(n) => match(
           _ag_edge_into(&n, &members),
           .Some(e) => {
@@ -1350,7 +1350,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
           (cur : Option(String)) = _ag_site_instance(&e);
           (steps : usize) = usize(0);
           while((steps < scc.len()) && match(&cur, .Some(c) => (c.* != from), .None => false), steps = (steps + usize(1)), {
-            next := match(&cur, .Some(c) => match(nodes.get_cloned(c.clone()), .Some(n) => _ag_edge_into(&n, &members), .None => Option(AwaitGraphSite).None), .None => Option(AwaitGraphSite).None);
+            next := match(&cur, .Some(c) => match(nodes.get(c.clone()).cloned(), .Some(n) => _ag_edge_into(&n, &members), .None => Option(AwaitGraphSite).None), .None => Option(AwaitGraphSite).None);
             match(
               next,
               .Some(ne) => {
@@ -1414,7 +1414,7 @@ print_await_graph_if_requested :: (fn() -> unit)({
   for(&all_kinds, (s, k) => {
     ki := usize(k.*);
     match(
-      task_kinds.get_cloned(s.clone()),
+      task_kinds.get(s.clone()).cloned(),
       .Some(tk) => {
         t_counts(usize(tk)) = (t_counts(usize(tk)) + usize(1));
       },
@@ -1439,7 +1439,7 @@ print_await_graph_if_requested :: (fn() -> unit)({
     sites := ArrayList(String).new();
     (si : usize) = usize(0);
     while(si < scc.len(), si = (si + usize(1)), {
-      sites.push(match(nodes.get_cloned(scc(si).clone()), .Some(n) => n.site.clone(), .None => scc(si).clone()));
+      sites.push(match(nodes.get(scc(si).clone()).cloned(), .Some(n) => n.site.clone(), .None => scc(si).clone()));
     });
     sites.sort();
     line := String.from("yo: await-graph cycle:");
@@ -1461,7 +1461,7 @@ print_await_graph_if_requested :: (fn() -> unit)({
       if(k.* != u8(0), {
         where := if(task_kinds.contains_key(s), "task", "sync");
         what := if(k.* == u8(1), "io", "other");
-        op := match(all_ops.get_cloned(s.clone()), .Some(t) => type_to_string(&t), .None => String.from("?"));
+        op := match(all_ops.get(s.clone()).cloned(), .Some(t) => type_to_string(&t), .None => String.from("?"));
         site_lines.push(`yo: await-graph ${where} ${what} ${s.clone()}: ${op}`);
       });
     });

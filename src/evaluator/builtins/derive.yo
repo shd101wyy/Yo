@@ -73,7 +73,7 @@ pragma(Pragma.AllowUnsafe);
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_first_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.get_cloned(usize(0)));
+_c_first_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.get(usize(0)).cloned());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -217,7 +217,7 @@ _derive_eval_impl :: (
       )
     );
   });
-  evaled_result := match(impl_out.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+  evaled_result := match(impl_out.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   result_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_result)),
     .Some(i) => i,
@@ -280,7 +280,7 @@ _derive_bind_opt :: (
   _e := try(evaluate_expression_raw(try(generate_expr_from_code(&opt_code)), env, ctx));
   tmp_vars := get_variables_from_env(env, tmp.clone());
   match(
-    tmp_vars.last_cloned(),
+    tmp_vars.last().cloned(),
     .Some(v) => match(
       v.*.value().get(usize(0)),
       .Some(ov) => add_comptime_var(env, var_name.clone(), &variable_value_type(&v), &ov),
@@ -323,7 +323,7 @@ call_registered_derive_rule :: (
       (ti : usize) = usize(0);
       while(ti < ta_args.len(), {
         match(
-          ta_args.get_cloned(ti),
+          ta_args.get(ti).cloned(),
           .Some(ta) => {
             trait_params.push(ta);
           },
@@ -377,7 +377,7 @@ call_registered_derive_rule :: (
     (tpi : usize) = usize(0);
     while(tpi < trait_params.len(), {
       pv := `__derive_tp_${generate_variable_id(&caller_env.module_path().*, String.from("dtp"))}`;
-      pexpr := match(trait_params.get_cloned(tpi), .Some(p) => p, .None => make_err_expr());
+      pexpr := match(trait_params.get(tpi).cloned(), .Some(p) => p, .None => make_err_expr());
       add_comptime_var(caller_env, pv.clone(), t_expr_t(), Rc.new(EvalValueNode.ExprVal(pexpr.clone())));
       param_names.push(pv);
       tpi = (tpi + usize(1));
@@ -388,7 +388,7 @@ call_registered_derive_rule :: (
       if(ji > usize(0), {
         joined = (joined.clone() + String.from(", "));
       });
-      joined = (joined.clone() + match(param_names.get_cloned(ji), .Some(n) => n, .None => String.from("")));
+      joined = (joined.clone() + match(param_names.get(ji).cloned(), .Some(n) => n, .None => String.from("")));
       ji = (ji + usize(1));
     });
     list_code := `comptime_list(${joined})`;
@@ -428,7 +428,7 @@ call_registered_derive_rule :: (
       )
     );
   });
-  call_result := match(call_out.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+  call_result := match(call_out.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   call_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&call_result)),
     .Some(i) => i,
@@ -480,7 +480,7 @@ _check_derive_trait_constructor_applied :: (
     return(.Ok(()));
   });
   params := match(
-    get_variables_from_env(env, key).last_cloned(),
+    get_variables_from_env(env, key).last().cloned(),
     .Some(v) => match(trait_constructor_params_of(&v.*.value().get(usize(0)), &variable_value_type(&v)), .Some(ps) => ps, .None => return(.Ok(()))),
     .None => return(.Ok(()))
   );
@@ -946,7 +946,7 @@ _derive_prelude_env :: (fn(env : &Environment, std_path : &String) -> Option(Env
 );
 /// The value `name` is bound to in `env`, if any.
 _derive_bound_value :: (fn(env : &Environment, name : &String) -> Option(EvalValue))(
-  match(get_variables_from_env(env, name).last_cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
+  match(get_variables_from_env(env, name).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
 );
 /// Bind every std name `trait`'s body uses under its hidden name in `env`,
 /// valued from the prelude's own binding.
@@ -958,7 +958,7 @@ _derive_bind_std_names :: (fn(which : _DeriveTrait, env : &Environment, std_path
     if(get_variables_from_env(env, &hidden).is_empty(), {
       prelude_var := match(
         _derive_prelude_env(env, std_path),
-        .Some(pe) => get_variables_from_env(&pe, &names(i)).last_cloned(),
+        .Some(pe) => get_variables_from_env(&pe, &names(i)).last().cloned(),
         .None => Option(Variable).None
       );
       match(
@@ -1059,7 +1059,7 @@ _derive_place_nodes :: (fn(template : &AstExpr, head : &ArrayList(AstExpr), trai
         new_args.push(Rc.clone(head(i)));
         i = (i + usize(1));
       });
-      last := args.last_cloned();
+      last := args.last().cloned();
       new_args.push(
         match(
           &last,
@@ -1372,7 +1372,7 @@ evaluate_derive :: (
   ctx.is_analyzing_ctfe_capability = old_analyzing;
   ctx.is_executing = old_executing;
   match(
-    out.get_cloned(usize(0)),
+    out.get(usize(0)).cloned(),
     .Some(done) => .Ok(done),
     .None => {
       if(g_derive_eval_err.with(_c_len_1) > err_mark, {
@@ -1424,12 +1424,12 @@ _evaluate_derive_executing :: (
   (where_arg_opt : Option(AstExpr)) = Option(AstExpr).None;
   // Check for optional generic(...).
   is_forall := match(
-    args.get_cloned(arg_idx),
+    args.get(arg_idx).cloned(),
     .Some(a) => ast_expr_is_fn_call_of(&a, BK_GENERIC, .None),
     .None => false
   );
   if(is_forall, {
-    forall_arg_opt = match(args.get_cloned(arg_idx), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
+    forall_arg_opt = match(args.get(arg_idx).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
     arg_idx = (arg_idx + usize(1));
     // Introduce generic type variables into env so that target type expressions
     // like Pair(T) can be evaluated.
@@ -1442,7 +1442,7 @@ _evaluate_derive_executing :: (
     _fr := env.push_frame(false);
     (fpi : usize) = usize(0);
     while(fpi < forall_params.len(), {
-      fp := match(forall_params.get_cloned(fpi), .Some(a) => a, .None => make_err_expr());
+      fp := match(forall_params.get(fpi).cloned(), .Some(a) => a, .None => make_err_expr());
       // Handle both `T` (Atom) and `T : Type` (FnCall(":", [T, Type])) forms.
       fp_name := match(
         Rc.clone(fp),
@@ -1451,7 +1451,7 @@ _evaluate_derive_executing :: (
           func_b,
           Rc(.Atom(_, op_tok)) => cond(
             (op_tok.*.value.* == ":") => match(
-              fa2.get_cloned(usize(0)),
+              fa2.get(usize(0)).cloned(),
               .Some(na) => match(na, Rc(.Atom(_, ntok)) => ntok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
               .None => String.from("")
             ),
@@ -1473,7 +1473,7 @@ _evaluate_derive_executing :: (
             func_b,
             Rc(.Atom(_, op_tok3)) => cond(
               (op_tok3.*.value.* == ":") => match(
-                fa3.*.get_cloned(usize(1)),
+                fa3.*.get(usize(1)).cloned(),
                 .Some(ka) => (ast_expr_is_atom(&ka) && (ast_expr_token(&ka).*.value.* == "Origin")),
                 .None => false
               ),
@@ -1503,7 +1503,7 @@ _evaluate_derive_executing :: (
           fp_kind := if(
             match(
               fp,
-              Rc(.FnCall(_, _, fa4, _, _)) => match(fa4.*.get_cloned(usize(1)), .Some(ka4) => is_maybe_sized_kind_spelling(&ka4), .None => false),
+              Rc(.FnCall(_, _, fa4, _, _)) => match(fa4.*.get(usize(1)).cloned(), .Some(ka4) => is_maybe_sized_kind_spelling(&ka4), .None => false),
               Rc(.Atom(_, _)) => false
             ),
             t_maybe_sized_kind(),
@@ -1528,18 +1528,18 @@ _evaluate_derive_executing :: (
   });
   // Check for optional where(...) before target type.
   is_where_pre := match(
-    args.get_cloned(arg_idx),
+    args.get(arg_idx).cloned(),
     .Some(a) => ast_expr_is_fn_call_of(&a, BK_WHERE, .None),
     .None => false
   );
   if(is_where_pre, {
-    where_arg_opt = match(args.get_cloned(arg_idx), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
+    where_arg_opt = match(args.get(arg_idx).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
     match(&where_arg_opt, .Some(w) => try(check_where_clause_form(w)), .None => ());
     arg_idx = (arg_idx + usize(1));
   });
   // Evaluate the target type.
   target_expr := match(
-    args.get_cloned(arg_idx),
+    args.get(arg_idx).cloned(),
     .Some(a) => a,
     .None => {
       return(
@@ -1634,14 +1634,14 @@ _evaluate_derive_executing :: (
   arg_idx = (arg_idx + usize(1));
   // Check for optional where(...) after target type (only when generic is present).
   is_where_post := match(
-    args.get_cloned(arg_idx),
+    args.get(arg_idx).cloned(),
     .Some(a) => ast_expr_is_fn_call_of(&a, BK_WHERE, .None),
     .None => false
   );
   if(is_where_post && forall_arg_opt.is_some(), {
-    match(args.get_cloned(arg_idx), .Some(w) => try(check_where_clause_form(&w)), .None => ());
+    match(args.get(arg_idx).cloned(), .Some(w) => try(check_where_clause_form(&w)), .None => ());
     if(where_arg_opt.is_none(), {
-      where_arg_opt = match(args.get_cloned(arg_idx), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
+      where_arg_opt = match(args.get(arg_idx).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
     });
     arg_idx = (arg_idx + usize(1));
   });
@@ -1672,7 +1672,7 @@ _evaluate_derive_executing :: (
   trait_args := ArrayList(AstExpr).new();
   copy_args := ArrayList(AstExpr).new();
   while(arg_idx < n_args, {
-    trait_arg := match(args.get_cloned(arg_idx), .Some(a) => a, .None => make_err_expr());
+    trait_arg := match(args.get(arg_idx).cloned(), .Some(a) => a, .None => make_err_expr());
     cond(
       _derive_arg_is_copy(&trait_arg, &result_env, ctx) => copy_args.push(trait_arg),
       true => trait_args.push(trait_arg)
@@ -1689,7 +1689,7 @@ _evaluate_derive_executing :: (
   while(ta_i < trait_args.len(), {
     result_env = try(
       process_trait_arg(
-        match(trait_args.get_cloned(ta_i), .Some(a) => a, .None => make_err_expr()),
+        match(trait_args.get(ta_i).cloned(), .Some(a) => a, .None => make_err_expr()),
         &target_type,
         &target_type_expr,
         &result_env,

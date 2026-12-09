@@ -120,7 +120,7 @@ _find_misplaced_invariant :: (fn(expr : &AstExpr) -> Option(AstExpr))({
   (wi : usize) = usize(0);
   while((wi < args.len()) && found.is_none(), {
     match(
-      args.get_cloned(wi),
+      args.get(wi).cloned(),
       .Some(sub) => {
         found = recur(&sub);
       },
@@ -150,7 +150,7 @@ _enforce_loop_invariant_placement :: (fn(body_expr : &AstExpr) -> Option(Invaria
   );
   (si : usize) = usize(0);
   while(si < stmts.len(), {
-    stmt := match(stmts.get_cloned(si), .Some(s) => s, .None => make_err_expr());
+    stmt := match(stmts.get(si).cloned(), .Some(s) => s, .None => make_err_expr());
     idx := si;
     si = (si + usize(1));
     is_inv := ast_expr_is_fn_call_of(&stmt, BF_INVARIANT, Option(usize).None);
@@ -242,7 +242,7 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
     .Some(si) => match(
       &si.variable_name(),
       .Some(tname) => match(
-        get_variables_from_env(&si.env(), &tname.*).last_cloned(),
+        get_variables_from_env(&si.env(), &tname.*).last().cloned(),
         .Some(tv) => if(tv.*.is_owning_the_rc_value() && type_needs_drop(&variable_value_type(&tv)) && tv.*.consumed_at_token().is_none(), {
           // Once per step: the loop simulation evaluates the step once per
           // iteration, the begin epilogue rebuilds this list each time, and
@@ -255,11 +255,11 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
               (di : usize) = usize(0);
               while((di < ds.len()) && !already, {
                 match(
-                  ds.get_cloned(di),
+                  ds.get(di).cloned(),
                   .Some(d) => match(
                     Rc.clone(d),
                     Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(
-                      dargs.get_cloned(usize(0)),
+                      dargs.get(usize(0)).cloned(),
                       .Some(dtok_arg) => {
                         if((ast_expr_token(&d).*.value.* == BF_DROP) && (ast_expr_token(&dtok_arg).*.value.* == tname.*), {
                           already = true;
@@ -341,10 +341,10 @@ evaluate_while :: (
   });
   // Extract body and optional step expressions.
   body_idx := cond((n_args == usize(3)) => usize(2), true => usize(1));
-  body_expr := match(all_args.get_cloned(body_idx), .Some(e) => e, .None => make_err_expr());
+  body_expr := match(all_args.get(body_idx).cloned(), .Some(e) => e, .None => make_err_expr());
   (step_expr_opt : Option(AstExpr)) = Option(AstExpr).None;
   if(n_args == usize(3), {
-    step_opt_inner := match(all_args.get_cloned(usize(1)), .Some(e) => e, .None => make_err_expr());
+    step_opt_inner := match(all_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
     step_expr_opt = Option(AstExpr).Some(step_opt_inner);
   });
   // Phase 0 invariant-placement rule: inside a `while(...)` body,
@@ -364,12 +364,12 @@ evaluate_while :: (
   );
   // Detect comptime() modifier on the condition.
   // Re-detected on each recursive call so the AST stays clean across evaluations.
-  raw_cond_expr := match(all_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+  raw_cond_expr := match(all_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   is_comptime_modifier := ast_expr_is_fn_call_of(&raw_cond_expr, BK_COMPTIME, .Some(usize(1)));
   inner_cond_expr := cond(
     is_comptime_modifier => match(
       raw_cond_expr,
-      Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr()),
+      Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr()),
       Rc(.Atom(_, _)) => make_err_expr()
     ),
     true => raw_cond_expr
@@ -479,7 +479,7 @@ evaluate_while :: (
           Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
         );
         if(inner_args_lb.len() == usize(1), {
-          first_lb := match(inner_args_lb.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+          first_lb := match(inner_args_lb.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
           if(ast_expr_is_atom_of(&first_lb, "true") || ast_expr_is_atom_of(&first_lb, "false"), {
             is_literal_bool = true;
           });
@@ -730,7 +730,7 @@ evaluate_while :: (
             Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
           );
           if(inner_args_lt.len() == usize(1), {
-            first_lt := match(inner_args_lt.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+            first_lt := match(inner_args_lt.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
             if(ast_expr_is_atom_of(&first_lt, "true"), {
               is_cond_literal_true = true;
             });

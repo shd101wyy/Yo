@@ -438,7 +438,7 @@ prefer_entry_std_root :: (fn(entries : &ArrayList(String)) -> unit)({
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     entry := match(
-      entries.get_cloned(ei),
+      entries.get(ei).cloned(),
       .Some(e) => e.clone(),
       .None => String.new()
     );
@@ -559,7 +559,7 @@ _open_doc_index :: (fn(fs_path : &String) -> Option(usize))({
   n := g_open_doc_paths.with(_c_len_2);
   while(i < n, {
     match(
-      g_open_doc_paths.with(xs => xs.get_cloned(i)),
+      g_open_doc_paths.with(xs => xs.get(i).cloned()),
       .Some(p) => if(p == fs_path.*, {
         return(Option(usize).Some(i));
       }),
@@ -602,7 +602,7 @@ mm_forget_open_document :: (fn(fs_path : &String) -> unit)({
 _open_doc_text :: (fn(fs_path : &String) -> Option(String))(
   match(
     _open_doc_index(fs_path.clone()),
-    .Some(i) => g_open_doc_texts.with(xs => xs.get_cloned(i)),
+    .Some(i) => g_open_doc_texts.with(xs => xs.get(i).cloned()),
     .None => Option(String).None
   )
 );
@@ -663,7 +663,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   read_out := ArrayList(ArrayList(u8)).new();
   _read_source_capturing_error(fs_path.clone(), &mut read_out);
   src_bytes := match(
-    read_out.get_cloned(usize(0)),
+    read_out.get(usize(0)).cloned(),
     .Some(b) => b,
     .None => {
       _take_load_error();
@@ -681,7 +681,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   parse_out := ArrayList(ArrayList(AstExpr)).new();
   _parse_capturing_error(&src, walk_key.clone(), &mut parse_out);
   mod_exprs := match(
-    parse_out.get_cloned(usize(0)),
+    parse_out.get(usize(0)).cloned(),
     .Some(es) => es,
     .None => {
       _take_load_error();
@@ -695,7 +695,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   n := mod_exprs.len();
   while(i < n, {
     match(
-      mod_exprs.get_cloned(i),
+      mod_exprs.get(i).cloned(),
       .Some(e) => match(
         classify_pending_def(&e, i),
         .None => {
@@ -726,7 +726,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   (j : usize) = usize(0);
   while(j < n, {
     match(
-      mod_exprs.get_cloned(j),
+      mod_exprs.get(j).cloned(),
       .Some(e) => match(
         classify_pending_def(&e, j),
         .Some(d) => {
@@ -798,7 +798,7 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
   (i : usize) = usize(0);
   while(i < removed.len(), {
     match(
-      removed.get_cloned(i),
+      removed.get(i).cloned(),
       .Some(owner) => {
         purge_type_trait_methods_owned_by(owner.clone());
         purge_trait_impl_sites_owned_by(owner.clone());
@@ -861,7 +861,7 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
 _def_rhs :: (fn(def : &PendingDef) -> Option(AstExpr))(
   match(
     def.*.*.expr(),
-    Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get_cloned(usize(1)),
+    Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(1)).cloned(),
     Rc(.Atom(_, _)) => Option(AstExpr).None
   )
 );
@@ -945,7 +945,7 @@ _expr_mentions :: (fn(e : &AstExpr, names : &ArrayList(String)) -> bool)(
       (ai : usize) = usize(0);
       while((ai < args.len()) && !hit, {
         match(
-          args.get_cloned(ai),
+          args.get(ai).cloned(),
           .Some(a) => if(_expr_mentions(&a, names), {
             hit = true;
           }),
@@ -965,7 +965,7 @@ _ordered_stmts_mention :: (fn(exprs : &ArrayList(AstExpr), names : &ArrayList(St
   (i : usize) = usize(0);
   while((i < exprs.len()) && !hit, {
     match(
-      exprs.get_cloned(i),
+      exprs.get(i).cloned(),
       .Some(e) => if(
         classify_pending_def(&e, i).is_none() && !ast_expr_is_fn_call_of(&e, BK_EXPORT, .None),
         if(_expr_mentions(&e, names), {
@@ -985,7 +985,7 @@ _export_aliases_name :: (fn(exprs : &ArrayList(AstExpr), name : &String) -> bool
   (i : usize) = usize(0);
   while((i < exprs.len()) && !hit, {
     match(
-      exprs.get_cloned(i),
+      exprs.get(i).cloned(),
       .Some(e) => if(ast_expr_is_fn_call_of(&e, BK_EXPORT, .None), {
         match(
           e,
@@ -993,12 +993,12 @@ _export_aliases_name :: (fn(exprs : &ArrayList(AstExpr), name : &String) -> bool
             (ai : usize) = usize(0);
             while((ai < eargs.len()) && !hit, {
               match(
-                eargs.get_cloned(ai),
+                eargs.get(ai).cloned(),
                 .Some(arg) => if(ast_expr_is_fn_call_of(&arg, BK_COLON, .Some(usize(2))), {
                   match(
                     arg,
                     Rc(.FnCall(_, _, Rc(pair), _, _)) => match(
-                      pair.get_cloned(usize(1)),
+                      pair.get(usize(1)).cloned(),
                       .Some(orig) => if(ast_expr_is_atom(&orig) && (ast_expr_token(&orig).*.value.* == name.*), {
                         hit = true;
                       }),
@@ -1027,7 +1027,7 @@ _list_contains :: (fn(list : &ArrayList(String), item : &String) -> bool)({
   (i : usize) = usize(0);
   while((i < list.len()) && !found, {
     match(
-      list.get_cloned(i),
+      list.get(i).cloned(),
       .Some(x) => if(x == item.*, {
         found = true;
       }),
@@ -1040,7 +1040,7 @@ _list_contains :: (fn(list : &ArrayList(String), item : &String) -> bool)({
 /// Add `index` to `module`'s list in the apply-side grouping map.
 _rev_add_index :: (fn(indexes_by_module : &mut HashMap(String, ArrayList(usize)), module : &String, index : usize) -> unit)({
   list := match(
-    indexes_by_module.get_cloned(module.clone()),
+    indexes_by_module.get(module.clone()).cloned(),
     .Some(existing) => existing,
     .None => ArrayList(usize).new()
   );
@@ -1056,7 +1056,7 @@ _rev_add_module :: (fn(modules : &mut ArrayList(String), excluded : &HashSet(Str
     (mi : usize) = usize(0);
     while((mi < modules.len()) && !skip, {
       match(
-        modules.get_cloned(mi),
+        modules.get(mi).cloned(),
         .Some(m) => if(m == module.*, {
           skip = true;
         }),
@@ -1144,7 +1144,7 @@ _admit_closure_key :: (
     }
   );
   d := match(
-    w.*.by_index.get_cloned(&index),
+    w.*.by_index.get(&index).cloned(),
     .Some(found) => found,
     .None => {
       fallbacks.push(module);
@@ -1156,7 +1156,7 @@ _admit_closure_key :: (
     return(false);
   });
   names := match(
-    names_by_module.get_cloned(module.clone()),
+    names_by_module.get(module.clone()).cloned(),
     .Some(ns) => ns,
     .None => ArrayList(String).new()
   );
@@ -1218,7 +1218,7 @@ _defs_mentioning :: (fn(module : &String, names : &ArrayList(String)) -> ArrayLi
       (i : usize) = usize(0);
       while(i < w.*.defs.len(), {
         match(
-          w.*.defs.get_cloned(i),
+          w.*.defs.get(i).cloned(),
           .Some(d) => if(_expr_mentions(&d.*.expr(), names), {
             out.push(def_key(module.clone(), d.*.index, d.*.name.clone()));
           }),
@@ -1248,7 +1248,7 @@ _revalidation_closure :: (fn(seeds : &ArrayList(String)) -> ArrayList(String))({
   (fi : usize) = usize(0);
   while(fi < first.len(), {
     match(
-      first.get_cloned(fi),
+      first.get(fi).cloned(),
       .Some(k) => if(!seen.contains(k.clone()), {
         seen.insert(k.clone());
         out.push(k.clone());
@@ -1264,7 +1264,7 @@ _revalidation_closure :: (fn(seeds : &ArrayList(String)) -> ArrayList(String))({
     names_by_module := HashMap(String, ArrayList(String)).new();
     while(scanned < out.len(), {
       match(
-        out.get_cloned(scanned),
+        out.get(scanned).cloned(),
         .Some(key) => {
           module := def_key_module(key.clone());
           match(
@@ -1272,10 +1272,10 @@ _revalidation_closure :: (fn(seeds : &ArrayList(String)) -> ArrayList(String))({
             .Some(ix) => match(
               finished_walk_for(module.clone()),
               .Some(w) => match(
-                w.*.by_index.get_cloned(&ix),
+                w.*.by_index.get(&ix).cloned(),
                 .Some(d) => {
                   names := match(
-                    names_by_module.get_cloned(module.clone()),
+                    names_by_module.get(module.clone()).cloned(),
                     .Some(ns) => ns,
                     .None => {
                       modules.push(module.clone());
@@ -1302,15 +1302,15 @@ _revalidation_closure :: (fn(seeds : &ArrayList(String)) -> ArrayList(String))({
     (mi : usize) = usize(0);
     while(mi < modules.len(), {
       match(
-        modules.get_cloned(mi),
+        modules.get(mi).cloned(),
         .Some(m) => match(
-          names_by_module.get_cloned(m.clone()),
+          names_by_module.get(m.clone()).cloned(),
           .Some(names) => {
             mentioning := _defs_mentioning(m.clone(), &names);
             (ki : usize) = usize(0);
             while(ki < mentioning.len(), {
               match(
-                mentioning.get_cloned(ki),
+                mentioning.get(ki).cloned(),
                 .Some(k) => if(!seen.contains(k.clone()), {
                   fresh.push(k.clone());
                 }),
@@ -1330,7 +1330,7 @@ _revalidation_closure :: (fn(seeds : &ArrayList(String)) -> ArrayList(String))({
       (xi : usize) = usize(0);
       while(xi < more.len(), {
         match(
-          more.get_cloned(xi),
+          more.get(xi).cloned(),
           .Some(k) => if(!seen.contains(k.clone()), {
             seen.insert(k.clone());
             out.push(k.clone());
@@ -1368,13 +1368,13 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
   (ci : usize) = usize(0);
   while((ci < diff.changed.len()) && allowed, {
     match(
-      diff.changed.get_cloned(ci),
+      diff.changed.get(ci).cloned(),
       .Some(fresh) => {
         changed_names.push(fresh.*.name.clone());
         match(
           &walk,
           .Some(w) => match(
-            w.*.*.by_index.get_cloned(&fresh.*.index),
+            w.*.*.by_index.get(&fresh.*.index).cloned(),
             .Some(old_) => {
               if(!_def_is_per_def_able(&old_, &fresh), {
                 allowed = false;
@@ -1408,7 +1408,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
   (si : usize) = usize(0);
   while(si < diff.changed.len(), {
     match(
-      diff.changed.get_cloned(si),
+      diff.changed.get(si).cloned(),
       .Some(d) => seeds.push(def_key(diff.module_key.clone(), d.*.index, d.*.name.clone())),
       .None => ()
     );
@@ -1427,7 +1427,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
   (ki : usize) = usize(0);
   while(ki < closure.len(), {
     match(
-      closure.get_cloned(ki),
+      closure.get(ki).cloned(),
       .Some(key) => if(!_list_contains(&seeds, key.clone()), {
         module := def_key_module(key.clone());
         index := def_key_index(key.clone());
@@ -1436,7 +1436,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
           match(
             finished_walk_for(module.clone()),
             .Some(w) => match(
-              w.*.by_index.get_cloned(match(index, .Some(ix) => ix, .None => usize(0))),
+              w.*.by_index.get(match(index, .Some(ix) => ix, .None => usize(0))).cloned(),
               .Some(d) => {
                 // A walk that released its evaluation context (only the watch
                 // modes retain every walk; the LSP retains OPEN documents',
@@ -1445,7 +1445,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
                 def_ok = (!d.*.is_impl && w.*.has_ctx());
                 if(def_ok, {
                   names := match(
-                    names_by_module.get_cloned(module.clone()),
+                    names_by_module.get(module.clone()).cloned(),
                     .Some(ns) => ns,
                     .None => ArrayList(String).new()
                   );
@@ -1475,14 +1475,14 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
   // The changed defs' own names join their module's group (they are
   // revalidated too, and their ordered readers must fall back).
   cn := match(
-    names_by_module.get_cloned(diff.module_key.clone()),
+    names_by_module.get(diff.module_key.clone()).cloned(),
     .Some(ns) => ns,
     .None => ArrayList(String).new()
   );
   (cni : usize) = usize(0);
   while(cni < changed_names.len(), {
     match(
-      changed_names.get_cloned(cni),
+      changed_names.get(cni).cloned(),
       .Some(n) => cn.push(n.clone()),
       .None => ()
     );
@@ -1499,7 +1499,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
       match(
         kopt_dbg,
         .Some(mk_dbg) => match(
-          names_by_module.get_cloned(mk_dbg.clone()),
+          names_by_module.get(mk_dbg.clone()).cloned(),
           .Some(ns_dbg) => {
             readers_dbg := ordered_readers_of(mk_dbg.clone(), ns_dbg.clone());
             eprintln(`[p3read] target=${mk_dbg.clone()} names=${ns_dbg.len().to_string()} readers=${readers_dbg.len().to_string()}`);
@@ -1517,13 +1517,13 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
     match(
       mopt,
       .Some(module) => match(
-        names_by_module.get_cloned(module.clone()),
+        names_by_module.get(module.clone()).cloned(),
         .Some(names) => {
           readers := ordered_readers_of(module.clone(), names.clone());
           (ri : usize) = usize(0);
           while(ri < readers.len(), {
             match(
-              readers.get_cloned(ri),
+              readers.get(ri).cloned(),
               .Some(importer) => if(_reader_rebindable(importer.clone(), names.clone()), {
                 // Phase 3 (§6): re-point the importer's own bindings at the
                 // re-forced definitions and re-force the importer's
@@ -1577,7 +1577,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
   (rsi : usize) = usize(0);
   while(rsi < rebind_seeds.len(), {
     match(
-      rebind_seeds.get_cloned(rsi),
+      rebind_seeds.get(rsi).cloned(),
       .Some(entry) => {
         mentioning := _defs_mentioning(entry.reader_module.clone(), entry.names.clone());
         extra := _revalidation_closure(mentioning.clone());
@@ -1585,7 +1585,7 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
         (xi : usize) = usize(0);
         while(xi < extra.len(), {
           match(
-            extra.get_cloned(xi),
+            extra.get(xi).cloned(),
             .Some(key) => if(
               !(_list_contains(&seeds, key.clone()) || _list_contains(&closure_keys, key.clone())),
               if(!_admit_closure_key(key.clone(), &mut closure_keys, &mut fallbacks, &mut names2_by_module), {
@@ -1616,13 +1616,13 @@ mm_revalidate_plan :: (fn(fs_path : &String) -> Option(RevalPlan))({
     match(
       m2opt,
       .Some(module2) => match(
-        names2_by_module.get_cloned(module2.clone()),
+        names2_by_module.get(module2.clone()).cloned(),
         .Some(names2) => {
           readers2 := ordered_readers_of(module2.clone(), names2.clone());
           (r2i : usize) = usize(0);
           while(r2i < readers2.len(), {
             match(
-              readers2.get_cloned(r2i),
+              readers2.get(r2i).cloned(),
               .Some(importer2) => if(!_rebinds_contain(&rebinds, importer2.clone()), {
                 fallbacks.push(importer2.clone());
               }),
@@ -1684,7 +1684,7 @@ mm_revalidate_apply :: (
   (ki : usize) = usize(0);
   while(ki < plan.closure_keys.len(), {
     match(
-      plan.closure_keys.get_cloned(ki),
+      plan.closure_keys.get(ki).cloned(),
       .Some(key) => match(
         def_key_index(key.clone()),
         .Some(ix) => _rev_add_index(&mut indexes_by_module, def_key_module(key.clone()), ix),
@@ -1697,7 +1697,7 @@ mm_revalidate_apply :: (
   (ci : usize) = usize(0);
   while(ci < plan.changed.len(), {
     match(
-      plan.changed.get_cloned(ci),
+      plan.changed.get(ci).cloned(),
       .Some(d) => _rev_add_index(&mut indexes_by_module, plan.module_key.clone(), d.*.index),
       .None => ()
     );
@@ -1710,7 +1710,7 @@ mm_revalidate_apply :: (
   (li : usize) = usize(0);
   while(li < plan.closure_keys.len(), {
     match(
-      plan.closure_keys.get_cloned(li),
+      plan.closure_keys.get(li).cloned(),
       .Some(key) => _rev_add_module(&mut modules, excluded, def_key_module(key.clone())),
       .None => ()
     );
@@ -1727,16 +1727,16 @@ mm_revalidate_apply :: (
     (mi : usize) = usize(0);
     while((mi < modules.len()) && !progressed, {
       match(
-        modules.get_cloned(mi),
+        modules.get(mi).cloned(),
         .Some(m) => if(!settled.contains(m.clone()), {
           (blocked : bool) = false;
           match(
-            indexes_by_module.get_cloned(m.clone()),
+            indexes_by_module.get(m.clone()).cloned(),
             .Some(idxs) => {
               (ii : usize) = usize(0);
               while((ii < idxs.len()) && !blocked, {
                 match(
-                  idxs.get(ii),
+                  idxs.get(ii).copied(),
                   .Some(ix) => match(
                     def_key_dependees(
                       def_key(
@@ -1745,7 +1745,7 @@ mm_revalidate_apply :: (
                         match(
                           finished_walk_for(m.clone()),
                           .Some(w) => match(
-                            w.*.by_index.get_cloned(&ix),
+                            w.*.by_index.get(&ix).cloned(),
                             .Some(d) => d.*.name.clone(),
                             .None => String.new()
                           ),
@@ -1760,7 +1760,7 @@ mm_revalidate_apply :: (
                         (xi : usize) = usize(0);
                         while((xi < modules.len()) && !involved, {
                           match(
-                            modules.get_cloned(xi),
+                            modules.get(xi).cloned(),
                             .Some(x) => if((x == dep_mod) && !settled.contains(&dep_mod), {
                               involved = true;
                             }),
@@ -1799,7 +1799,7 @@ mm_revalidate_apply :: (
       (advanced : bool) = false;
       while((mi2 < modules.len()) && !advanced, {
         match(
-          modules.get_cloned(mi2),
+          modules.get(mi2).cloned(),
           .Some(m) => if(!settled.contains(m.clone()), {
             _ := settled.insert(m.clone());
             ordered.push(m.clone());
@@ -1815,19 +1815,19 @@ mm_revalidate_apply :: (
   (oi : usize) = usize(0);
   while(oi < ordered.len(), {
     match(
-      ordered.get_cloned(oi),
+      ordered.get(oi).cloned(),
       .Some(module) => match(
         finished_walk_for(module.clone()),
         .Some(walk) => match(
-          indexes_by_module.get_cloned(module.clone()),
+          indexes_by_module.get(module.clone()).cloned(),
           .Some(idxs) => {
             defs := ArrayList(PendingDef).new();
             (pick : usize) = usize(0);
             while(pick < idxs.len(), {
               match(
-                idxs.get(pick),
+                idxs.get(pick).copied(),
                 .Some(ix) => match(
-                  walk.*.by_index.get_cloned(&ix),
+                  walk.*.by_index.get(&ix).cloned(),
                   .Some(d) => defs.push(d),
                   .None => ()
                 ),
@@ -1846,10 +1846,10 @@ mm_revalidate_apply :: (
             (gi : usize) = usize(0);
             while(gi < plan.changed.len(), {
               match(
-                plan.changed.get_cloned(gi),
+                plan.changed.get(gi).cloned(),
                 .Some(fresh) => if(module == plan.module_key, {
                   match(
-                    walk.*.by_index.get_cloned(&fresh.*.index),
+                    walk.*.by_index.get(&fresh.*.index).cloned(),
                     .Some(d) => graft_pending_def(&walk, &d, &fresh),
                     .None => ()
                   );
@@ -1862,7 +1862,7 @@ mm_revalidate_apply :: (
             (ci3 : usize) = usize(0);
             while(ci3 < plan.changed.len(), {
               match(
-                plan.changed.get_cloned(ci3),
+                plan.changed.get(ci3).cloned(),
                 .Some(fresh) => if(module == plan.module_key, {
                   _ := changed_indexes.insert(fresh.*.index);
                 }),
@@ -1873,7 +1873,7 @@ mm_revalidate_apply :: (
             (di2 : usize) = usize(0);
             while(di2 < defs.len(), {
               match(
-                defs.get_cloned(di2),
+                defs.get(di2).cloned(),
                 .Some(d) => if(!((module == plan.module_key) && changed_indexes.contains(&d.*.index)), {
                   cloned := clone_expr_fresh_ids(&d.*.expr());
                   d.*.set_expr(cloned.clone());
@@ -1886,7 +1886,7 @@ mm_revalidate_apply :: (
             (ri : usize) = usize(0);
             while(ri < defs.len(), {
               match(
-                defs.get_cloned(ri),
+                defs.get(ri).cloned(),
                 .Some(d) => reset_pending_def(&walk, &d),
                 .None => ()
               );
@@ -1908,7 +1908,7 @@ mm_revalidate_apply :: (
                   _push_non_generic_fn_values(_walk_def_values(&defs), &mut reval_values);
                   (rmi : usize) = usize(0);
                   while(rmi < reval_minted.len(), {
-                    match(reval_minted.get_cloned(rmi), .Some(v) => reval_values.push(v), .None => ());
+                    match(reval_minted.get(rmi).cloned(), .Some(v) => reval_values.push(v), .None => ());
                     rmi = (rmi + usize(1));
                   });
                   summarize_function_bodies(&reval_values, &wtable, &walk.*.env);
@@ -1919,7 +1919,7 @@ mm_revalidate_apply :: (
             (fi : usize) = usize(0);
             while(fi < mod_failures.len(), {
               match(
-                mod_failures.get_cloned(fi),
+                mod_failures.get(fi).cloned(),
                 .Some(msg) => failures.push(msg.clone()),
                 .None => ()
               );
@@ -1933,7 +1933,7 @@ mm_revalidate_apply :: (
             (bi : usize) = usize(0);
             while(bi < defs.len(), {
               match(
-                defs.get_cloned(bi),
+                defs.get(bi).cloned(),
                 .Some(d) => if(
                   !d.*.is_impl && match(d.*.state(), .Done => true, _ => false),
                   match(
@@ -1969,18 +1969,18 @@ mm_revalidate_apply :: (
             (rbi : usize) = usize(0);
             while(rbi < plan.rebinds.len(), {
               match(
-                plan.rebinds.get_cloned(rbi),
+                plan.rebinds.get(rbi).cloned(),
                 .Some(entry) => if(entry.target_module == module, {
                   (rni : usize) = usize(0);
                   while(rni < entry.names.len(), {
                     match(
-                      entry.names.get_cloned(rni),
+                      entry.names.get(rni).cloned(),
                       .Some(nm) => {
                         (found : bool) = false;
                         (fdi : usize) = usize(0);
                         while(fdi < defs.len(), {
                           match(
-                            defs.get_cloned(fdi),
+                            defs.get(fdi).cloned(),
                             .Some(d) => if(d.*.name == nm, {
                               match(
                                 d.*.variable(),
@@ -2291,7 +2291,7 @@ _record_static_import_edges :: (
   (i : usize) = usize(0);
   while(i < exprs.len(), {
     match(
-      exprs.get_cloned(i),
+      exprs.get(i).cloned(),
       .Some(e) => _scan_import_literals(&e, importer.clone(), current_dir.clone(), std_path.clone()),
       .None => ()
     );
@@ -2308,7 +2308,7 @@ _scan_import_literals :: (
       is_import := match(func, Rc(.Atom(_, ft)) => (ft.*.*.value.* == BK_IMPORT), _ => false);
       if(is_import && (args.len() == usize(1)), {
         match(
-          args.get_cloned(usize(0)),
+          args.get(usize(0)).cloned(),
           .Some(arg) => match(
             arg,
             Rc(.Atom(_, at)) => {
@@ -2331,7 +2331,7 @@ _scan_import_literals :: (
       (ai : usize) = usize(0);
       while(ai < args.len(), {
         match(
-          args.get_cloned(ai),
+          args.get(ai).cloned(),
           .Some(a) => _scan_import_literals(&a, importer.clone(), current_dir.clone(), std_path.clone()),
           .None => ()
         );
@@ -2366,7 +2366,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   read_out := ArrayList(ArrayList(u8)).new();
   _read_source_capturing_error(fs_path.clone(), &mut read_out);
   src_bytes := match(
-    read_out.get_cloned(usize(0)),
+    read_out.get(usize(0)).cloned(),
     .Some(b) => b,
     .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to read module "${abs}"`)))
   );
@@ -2398,7 +2398,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   parse_out := ArrayList(ArrayList(AstExpr)).new();
   _parse_capturing_error(&src, abs.clone(), &mut parse_out);
   mod_exprs := match(
-    parse_out.get_cloned(usize(0)),
+    parse_out.get(usize(0)).cloned(),
     .Some(es) => es,
     .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to parse module "${abs}"`)))
   );
@@ -2446,9 +2446,9 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   g_prof_child_load_ns = (prof_saved_child + prof_t0.elapsed().as_nanos());
   profile_record_module(fs_path.clone(), prof_parse_ns, prof_eval_ns);
   match(
-    out_vals.get_cloned(usize(0)),
+    out_vals.get(usize(0)).cloned(),
     .Some(mv) => {
-      reg_ty := match(out_tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+      reg_ty := match(out_tys.get(usize(0)).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
       register_module(abs.clone(), &mv, &reg_ty);
       module_load_end(abs, touch_mark);
       Option(String).None
@@ -2480,7 +2480,7 @@ _summarize_module_bodies :: (fn(abs : &String, minted : &ArrayList(EvalValue), e
   );
   (mi : usize) = usize(0);
   while(mi < minted.len(), {
-    match(minted.get_cloned(mi), .Some(v) => values.push(v), .None => ());
+    match(minted.get(mi).cloned(), .Some(v) => values.push(v), .None => ());
     mi = (mi + usize(1));
   });
   summarize_function_bodies(&values, table, env);
@@ -2491,7 +2491,7 @@ _walk_def_values :: (fn(defs : &ArrayList(PendingDef)) -> ArrayList(EvalValue))(
   (di : usize) = usize(0);
   while(di < defs.len(), {
     match(
-      defs.get_cloned(di),
+      defs.get(di).cloned(),
       .Some(d) => match(
         d.*.variable(),
         .Some(var) => match(var.*.value().get(usize(0)), .Some(v) => out.push(v), .None => ()),
@@ -2507,7 +2507,7 @@ _push_non_generic_fn_values :: (fn(src : &ArrayList(EvalValue), dst : &mut Array
   (i : usize) = usize(0);
   while(i < src.len(), {
     match(
-      src.get_cloned(i),
+      src.get(i).cloned(),
       .Some(v) => match(
         Rc.clone(v),
         Rc(.FuncVal(fvd, _)) => if(fvd.*.forall_names.len() == usize(0), {
@@ -2657,7 +2657,7 @@ mm_load_prelude_file :: (
     );
     (pmi : usize) = usize(0);
     while(pmi < prelude_minted.len(), {
-      match(prelude_minted.get_cloned(pmi), .Some(v) => prelude_values.push(v), .None => ());
+      match(prelude_minted.get(pmi).cloned(), .Some(v) => prelude_values.push(v), .None => ());
       pmi = (pmi + usize(1));
     });
     summarize_function_bodies(&prelude_values, &prelude_ctx.expr_info_table, &prelude_env);
@@ -2903,7 +2903,7 @@ mm_eval_entry_exprs :: (
   // issues/fixed/yo-self-dir-check-state-corruption-after-failure.md).
   unregister_loading(entry_abs.clone());
   match(
-    out_vals.get_cloned(usize(0)),
+    out_vals.get(usize(0)).cloned(),
     .Some(mv) => {
       try(_reject_non_unit_main(&mv));
       try(_reject_unboxed_await_cycle());
@@ -2911,7 +2911,7 @@ mm_eval_entry_exprs :: (
         ModuleLoadOutcome(
           ok : true,
           module_value : mv,
-          module_type : match(out_tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
+          module_type : match(out_tys.get(usize(0)).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
           env : env,
           ctx : ctx
         )

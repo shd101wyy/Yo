@@ -82,14 +82,14 @@ _array_wrapper_names_sorted :: (fn(context : &CodeGenContext) -> ArrayList(Strin
     (min_i : usize) = usize(0);
     (ci : usize) = usize(1);
     while(ci < keys.len(), {
-      cand := match(keys.get_cloned(ci), .Some(s) => s, .None => String.new());
-      cur_min := match(keys.get_cloned(min_i), .Some(s) => s, .None => String.new());
+      cand := match(keys.get(ci).cloned(), .Some(s) => s, .None => String.new());
+      cur_min := match(keys.get(min_i).cloned(), .Some(s) => s, .None => String.new());
       if(_array_wrapper_name_lt(&cand, &cur_min), {
         min_i = ci;
       });
       ci = (ci + usize(1));
     });
-    picked := match(keys.get_cloned(min_i), .Some(s) => s, .None => String.new());
+    picked := match(keys.get(min_i).cloned(), .Some(s) => s, .None => String.new());
     sorted_keys.push(picked);
     keys.drain(min_i .. (min_i + usize(1)));
   });
@@ -107,7 +107,7 @@ _emit_zst_dummy :: (fn(context : &mut CodeGenContext) -> unit)(
 /// Emit one array-wrapper typedef.
 _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> unit)({
   match(
-    context.array_struct_types.get_cloned(name.clone()),
+    context.array_struct_types.get(name.clone()).cloned(),
     .Some(info) => {
       context.emitter.emit_declaration_line("typedef struct { // Array wrapper struct");
       // `Array(unit, N)`: the element is zero-sized, so there is no `data`
@@ -140,9 +140,9 @@ _drain_ready_array_wrappers :: (
     progress = false;
     (i : usize) = usize(0);
     while(i < pending.len(), {
-      name := match(pending.get_cloned(i), .Some(k) => k, .None => String.from(""));
+      name := match(pending.get(i).cloned(), .Some(k) => k, .None => String.from(""));
       child := match(
-        context.array_struct_types.get_cloned(name.clone()),
+        context.array_struct_types.get(name.clone()).cloned(),
         .Some(info) => info.child_type.clone(),
         .None => String.from("")
       );
@@ -206,7 +206,7 @@ _prewarm_runtime_field_types :: (fn(fields : &ArrayList(RuntimeStructField), con
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       .Some(field) => if(!is_unit_type(&field.ty), {
         get_type_string(&field.ty, context);
         // A future value field names its struct by value.
@@ -223,7 +223,7 @@ _emit_runtime_fields :: (fn(fields : &ArrayList(RuntimeStructField), context : &
   (emitted : bool) = false;
   while(i < n, {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       // A `unit` field is a zero-sized type and emits NO member — C struct
       // members are accessed by name, so erasing one shifts nothing. Every
       // consumer of the layout skips the same fields: the `__yo_new_` ctor's
@@ -404,13 +404,13 @@ _emit_enum_tags :: (fn(c_name : &String, variant_names : &ArrayList(String), var
   n := variant_names.len();
   (i : usize) = usize(0);
   while(i < n, {
-    vname := match(variant_names.get_cloned(i), .Some(v) => v, .None => String.from(""));
+    vname := match(variant_names.get(i).cloned(), .Some(v) => v, .None => String.from(""));
     clean := if(vname.starts_with("."), vname.substring(usize(1), vname.len()), vname.clone());
     tag := c_name.to_uppercase();
     tag.push_str("_");
     tag.push_str(clean.to_uppercase().as_str());
     comma := if(i < (n - usize(1)), ",", "");
-    disc := match(variant_discriminants.get(i), .Some(d) => d, .None => i64(i));
+    disc := match(variant_discriminants.get(i).copied(), .Some(d) => d, .None => i64(i));
     context.emitter.emit_declaration_string_line(`  ${tag} = ${disc.to_string()}${comma}`);
     i = (i + usize(1));
   });
@@ -1470,7 +1470,7 @@ _walk_pointee_newtype :: (fn(ft : &TypeValue) -> Option(TypeValue))(
 _walk_add_dep :: (fn(deps_set : &mut HashSet(String), dep_ty : &TypeValue, self_type_id : &String, cname_to_typeid : &HashMap(String, String), context : &mut CodeGenContext) -> unit)({
   dep_cname := get_type_string(dep_ty, context);
   match(
-    cname_to_typeid.get_cloned(&dep_cname),
+    cname_to_typeid.get(&dep_cname).cloned(),
     .Some(dep_tid) => if(!(dep_tid == self_type_id.*), {
       deps_set.insert(dep_tid.clone());
     }),
@@ -1624,9 +1624,9 @@ generate_dyn_forward_declarations :: (fn(context : &mut CodeGenContext) -> unit)
   n := keys.len();
   (i : usize) = usize(0);
   while(i < n, {
-    key := match(keys.get_cloned(i), .Some(k) => k, .None => String.from(""));
+    key := match(keys.get(i).cloned(), .Some(k) => k, .None => String.from(""));
     match(
-      context.types.get_cloned(key.clone()),
+      context.types.get(key.clone()).cloned(),
       .Some(entry) => if(is_dyn_type(&entry.ty), {
         if(!has_any, {
           context.emitter.emit_declaration_line("");
@@ -1761,10 +1761,10 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
               nf := field_labels.len();
               (fi : usize) = usize(0);
               while(fi < nf, {
-                flabel := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
+                flabel := match(field_labels.get(fi).cloned(), .Some(l) => l, .None => String.from(""));
                 // The slot's member type under the bound's `Item := T`
                 // bindings: the impls' wrappers return the bound type.
-                fty := trait_member_type_under_bindings(&tt, &match(field_types.get_cloned(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
+                fty := trait_member_type_under_bindings(&tt, &match(field_types.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
                 if(!is_destructor_trait_member(&tt, &flabel), {
                   match(
                     _dyn_vtable_method_line(&flabel, &fty, &mut processed, context),
@@ -1791,7 +1791,7 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
   (ui : usize) = usize(0);
   while(ui < up_targets.len(), {
     match(
-      up_targets.get_cloned(ui),
+      up_targets.get(ui).cloned(),
       .Some(ut) => {
         ut_c := get_type_string(ut.clone(), context);
         members.push(`  const ${ut_c}_vtable* __yo_up_${ut_c}; // upcast to ${type_to_string(&ut)}`);
@@ -1815,7 +1815,7 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
   context.emitter.emit_declaration_line("  void* (*__yo_clone)(void*); // independent payload copy for a Dyn with Clone; NULL otherwise");
   (mi : usize) = usize(0);
   while(mi < members.len(), {
-    match(members.get_cloned(mi), .Some(line) => context.emitter.emit_declaration_string_line(&line), .None => ());
+    match(members.get(mi).cloned(), .Some(line) => context.emitter.emit_declaration_string_line(&line), .None => ());
     mi = (mi + usize(1));
   });
   context.emitter.emit_declaration_string_line(`} ${vtable_name};`);
@@ -1839,9 +1839,9 @@ generate_dyn_box_types :: (fn(context : &mut CodeGenContext) -> unit)({
   n := keys.len();
   (i : usize) = usize(0);
   while(i < n, {
-    key := match(keys.get_cloned(i), .Some(k) => k, .None => String.from(""));
+    key := match(keys.get(i).cloned(), .Some(k) => k, .None => String.from(""));
     match(
-      context.dyn_impls.get_cloned(key.clone()),
+      context.dyn_impls.get(key.clone()).cloned(),
       .Some(impl_entry) => {
         // A SomeT with a resolved concrete falls through
         // to that concrete (the expr_info resolved-concrete side-table
@@ -1916,7 +1916,7 @@ _deferred_decl_cnames :: (
   (wi : usize) = usize(0);
   while(wi < wrapper_names.len(), {
     match(
-      wrapper_names.get_cloned(wi),
+      wrapper_names.get(wi).cloned(),
       .Some(w) => {
         out.insert(w);
       },
@@ -2104,7 +2104,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   (ei : usize) = usize(0);
   while(ei < ne, {
     match(
-      entries.get_cloned(ei),
+      entries.get(ei).cloned(),
       .Some(e) => {
         dset := HashSet(String).new();
         cond(
@@ -2114,7 +2114,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
             (fi : usize) = usize(0);
             while(fi < nf, {
               match(
-                rfs.get_cloned(fi),
+                rfs.get(fi).cloned(),
                 .Some(field) => {
                   ft := Rc.clone(field.ty);
                   match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
@@ -2184,7 +2184,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   (di : usize) = usize(0);
   while(di < ne, {
     match(
-      entries.get_cloned(di),
+      entries.get(di).cloned(),
       // The dependency set is read in place (a value since B9).
       .Some(e) => cond(
         deps.contains_key(&e.type_id) => {
@@ -2202,9 +2202,9 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   (qi : usize) = usize(0);
   while(qi < ne, {
     match(
-      entries.get_cloned(qi),
+      entries.get(qi).cloned(),
       .Some(e) => match(
-        in_degree.get(e.type_id.clone()),
+        in_degree.get(e.type_id.clone()).copied(),
         .Some(d) => if(d == usize(0), {
           queue.push(e.type_id.clone());
         }),
@@ -2217,18 +2217,18 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   sorted_ids := ArrayList(String).new();
   (head : usize) = usize(0);
   while(head < queue.len(), {
-    tid := match(queue.get_cloned(head), .Some(t) => t, .None => String.from(""));
+    tid := match(queue.get(head).cloned(), .Some(t) => t, .None => String.from(""));
     head = (head + usize(1));
     sorted_ids.push(tid.clone());
     // Decrement in-degree of every node that depends on tid.
     (oi : usize) = usize(0);
     while(oi < ne, {
       match(
-        entries.get_cloned(oi),
+        entries.get(oi).cloned(),
         // The dependency set is read in place (a value since B9).
         .Some(other) => cond(
           deps.contains_key(&other.type_id) => if(deps(other.type_id.clone()).contains(tid.clone()), {
-            cur := match(in_degree.get(other.type_id.clone()), .Some(d) => d, .None => usize(1));
+            cur := match(in_degree.get(other.type_id.clone()).copied(), .Some(d) => d, .None => usize(1));
             nd := if(cur > usize(0), cur - usize(1), usize(0));
             in_degree.insert(other.type_id.clone(), nd);
             if(nd == usize(0), {
@@ -2247,14 +2247,14 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
     (ci : usize) = usize(0);
     while(ci < ne, {
       match(
-        entries.get_cloned(ci),
+        entries.get(ci).cloned(),
         .Some(e) => {
           (seen : bool) = false;
           (si : usize) = usize(0);
           ns := sorted_ids.len();
           while((si < ns) && !seen, {
             match(
-              sorted_ids.get_cloned(si),
+              sorted_ids.get(si).cloned(),
               .Some(s) => if(s == e.type_id, {
                 seen = true;
               }),
@@ -2277,13 +2277,13 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   (xi : usize) = usize(0);
   nx := sorted_ids.len();
   while(xi < nx, {
-    sid := match(sorted_ids.get_cloned(xi), .Some(s) => s, .None => String.from(""));
+    sid := match(sorted_ids.get(xi).cloned(), .Some(s) => s, .None => String.from(""));
     // Find the matching entry (small N).
     (yi : usize) = usize(0);
     (found : bool) = false;
     while((yi < ne) && !found, {
       match(
-        entries.get_cloned(yi),
+        entries.get(yi).cloned(),
         .Some(e) => if(e.type_id == sid, {
           found = true;
           if(
@@ -2315,7 +2315,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   _flush_i := usize(0);
   while(_flush_i < array_pending.len(), {
     match(
-      array_pending.get_cloned(_flush_i),
+      array_pending.get(_flush_i).cloned(),
       .Some(pn) => _emit_array_wrapper(context, &pn),
       .None => ()
     );
@@ -2328,7 +2328,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
     (ni : usize) = usize(0);
     while(ni < nkeys.len(), {
       match(
-        nkeys.get_cloned(ni),
+        nkeys.get(ni).cloned(),
         .Some(tid) => match(
           context.get_type_entry(tid.clone()),
           .Some(entry) => {
@@ -2356,7 +2356,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
     (oi : usize) = usize(0);
     while(oi < okeys.len(), {
       match(
-        okeys.get_cloned(oi),
+        okeys.get(oi).cloned(),
         .Some(tid) => match(
           context.get_type_entry(tid.clone()),
           .Some(entry) => {
@@ -2393,7 +2393,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       fwd_keys.next(),
       .Some(fcn) => if(!pass5_futures.contains(fcn.clone()) && !context.on_demand_body_cnames.contains(fcn.clone()), {
         match(
-          context.on_demand_fwd_only.get_cloned(fcn.clone()),
+          context.on_demand_fwd_only.get(fcn.clone()).cloned(),
           .Some(fty) => {
             context.on_demand_body_cnames.insert(fcn.clone());
             generate_future_trait_declaration(&fty, fcn.clone(), context);

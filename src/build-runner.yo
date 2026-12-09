@@ -357,7 +357,7 @@ _import_lines :: (fn() -> ArrayList(String))({
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < g_import_lines.with(_c_len_1), {
-    match(g_import_lines.with(xs => xs.get_cloned(i)), .Some(l) => out.push(l), .None => ());
+    match(g_import_lines.with(xs => xs.get(i).cloned()), .Some(l) => out.push(l), .None => ());
     i = (i + usize(1));
   });
   out
@@ -573,7 +573,7 @@ _namespaced_defines :: (fn(dep_name : &String, defines : &HashMap(String, String
       .Some(k) => {
         if(k.starts_with(prefix.clone()), {
           match(
-            defines.get_cloned(k.clone()),
+            defines.get(k.clone()).cloned(),
             .Some(v) => {
               out.insert(k.substring(prefix.len(), k.len()), v);
             },
@@ -1031,7 +1031,7 @@ _dfs_cycle :: (
 )({
   color.insert(name.clone(), _COLOR_GRAY);
   match(
-    node_map.get_cloned(name),
+    node_map.get(name).cloned(),
     .None => {
       color.insert(name.clone(), _COLOR_BLACK);
       return(Option(String).None);
@@ -1049,7 +1049,7 @@ _dfs_cycle :: (
           i = (i + usize(1));
           continue;
         });
-        dep_color := color.get(&dep).unwrap_or(_COLOR_WHITE);
+        dep_color := color.get(&dep).copied().unwrap_or(_COLOR_WHITE);
         if(dep_color == _COLOR_GRAY, return(Option(String).Some(dep)));
         if(dep_color == _COLOR_WHITE, {
           res := recur(node_map, color, &dep);
@@ -1087,7 +1087,7 @@ detect_cycle :: (fn(dag : &ArrayList(DAGNode)) -> Option(String))({
   i = usize(0);
   while(i < n, {
     node_name := dag(i).name.clone();
-    if(color.get(&node_name).unwrap_or(_COLOR_WHITE) == _COLOR_WHITE, {
+    if(color.get(&node_name).copied().unwrap_or(_COLOR_WHITE) == _COLOR_WHITE, {
       result := _dfs_cycle(&node_map, &mut color, &node_name);
       match(
         result,
@@ -1286,7 +1286,7 @@ _push_unique_string :: (fn(out : &mut ArrayList(String), v : &String) -> unit)({
   (i : usize) = usize(0);
   while(i < out.len(), {
     match(
-      out.get_cloned(i),
+      out.get(i).cloned(),
       .Some(seen) => if(seen == v.*, {
         return(());
       }),
@@ -1316,7 +1316,7 @@ _cache_collect_yo_files :: (
       (i : usize) = usize(0);
       while(i < entries.len(), {
         match(
-          entries.get_cloned(i),
+          entries.get(i).cloned(),
           .Some(en) => {
             names.push(en.file_name.clone());
           },
@@ -1608,7 +1608,7 @@ artifact_input_stamp :: (
     reads := env_reads();
     (ei : usize) = usize(0);
     while(ei < reads.len(), {
-      match(reads.get_cloned(ei), .Some(r) => _stamp_push_str(&mut acc, `env ${r}`), .None => ());
+      match(reads.get(ei).cloned(), .Some(r) => _stamp_push_str(&mut acc, `env ${r}`), .None => ());
       ei = (ei + usize(1));
     });
     // RECORD pass: the child just wrote the depfile, and its hashes are the
@@ -2486,7 +2486,7 @@ run_test_suite :: (
     (exi : usize) = usize(0);
     while(exi < suite.exclude.len(), {
       match(
-        suite.exclude.get_cloned(exi),
+        suite.exclude.get(exi).cloned(),
         .Some(ex) => {
           cmd = cmd.arg("--exclude");
           cmd = cmd.arg(Path.new(ctx.*.project_dir.clone()).join(Path.new(ex.clone())).to_string().as_str());
@@ -2534,7 +2534,7 @@ _push_all_strings :: (fn(dst : &mut ArrayList(String), src : &ArrayList(String))
   (pa_i : usize) = usize(0);
   while(pa_i < src.len(), {
     match(
-      src.get_cloned(pa_i),
+      src.get(pa_i).cloned(),
       .Some(s) => {
         dst.push(s.clone());
       },
@@ -2725,7 +2725,7 @@ _dependency_failed :: (fn(node : &DAGNode, results : &HashMap(String, StepResult
   (i : usize) = usize(0);
   while(i < node.depends_on.len(), {
     match(
-      results.get_cloned(&node.depends_on(i)),
+      results.get(&node.depends_on(i)).cloned(),
       .Some(r) => if(!r.success, {
         return(true);
       }),
@@ -2812,7 +2812,7 @@ _execute_batch :: (
     while(i < owned_batch.len(), {
       node := owned_batch(i).clone();
       result := match(
-        outs.get_cloned(i),
+        outs.get(i).cloned(),
         .Some(.Some(.Ok(r))) => r,
         // A failing step's error ends the build as its throw did, after the
         // batch's other tasks have finished.
@@ -2873,7 +2873,7 @@ execute_dag :: (
           k = (k + usize(1));
         });
         if(dep_in_dag, {
-          cur := in_degree.get(&node.name).unwrap_or(i32(0));
+          cur := in_degree.get(&node.name).copied().unwrap_or(i32(0));
           in_degree.insert(node.name.clone(), cur + i32(1));
         });
         j = (j + usize(1));
@@ -2886,7 +2886,7 @@ execute_dag :: (
       i = usize(0);
       while(i < n, {
         node := owned_dag(i).clone();
-        if(!completed.contains_key(&node.name) && (in_degree.get(&node.name).unwrap_or(i32(0)) == i32(0)), {
+        if(!completed.contains_key(&node.name) && (in_degree.get(&node.name).copied().unwrap_or(i32(0)) == i32(0)), {
           ready.push(node);
         });
         i = (i + usize(1));
@@ -2933,7 +2933,7 @@ execute_dag :: (
             while(j < nd, {
               dep := other.depends_on(j).clone();
               if(dep == completed_name, {
-                cur := in_degree.get(&other.name).unwrap_or(i32(1));
+                cur := in_degree.get(&other.name).copied().unwrap_or(i32(1));
                 in_degree.insert(other.name.clone(), cur - i32(1));
               });
               j = (j + usize(1));
@@ -2961,19 +2961,19 @@ _print_summary_node :: (
   ) -> unit
 )({
   status_str := match(
-    results.get_cloned(&node.name),
+    results.get(&node.name).cloned(),
     .None => String.from("skipped"),
     .Some(r) => if(r.success, String.from("ok"), String.from("FAILED"))
   );
   desc := match(
-    results.get_cloned(&node.name),
+    results.get(&node.name).cloned(),
     .None => node.name.clone(),
     .Some(r) => r.description.clone()
   );
   // The duration is part of what the summary promises; a node that never ran
   // (skipped) has none to show.
   timing := match(
-    results.get_cloned(&node.name),
+    results.get(&node.name).cloned(),
     .None => String.new(),
     .Some(r) => ` (${r.duration_ms.to_string()} ms)`
   );
@@ -2987,7 +2987,7 @@ _print_summary_node :: (
   while(i < nd, {
     dep_name := node.depends_on(i).clone();
     match(
-      node_map.get_cloned(&dep_name),
+      node_map.get(&dep_name).cloned(),
       .None => (),
       .Some(child) => {
         is_last := (i == (nd - usize(1)));
@@ -3019,7 +3019,7 @@ print_build_summary :: (
   i := usize(0);
   while(i < n, {
     match(
-      results.get_cloned(&dag(i).name),
+      results.get(&dag(i).name).cloned(),
       .None => (),
       .Some(r) => {
         if(r.success, {
@@ -3154,7 +3154,7 @@ execute_step :: (
     (ri : usize) = usize(0);
     while(ri < dag.len(), {
       match(
-        results.get_cloned(&dag(ri).name),
+        results.get(&dag(ri).name).cloned(),
         .Some(r) => if(!r.success, {
           any_failed = true;
         }),
@@ -3208,9 +3208,9 @@ print_options :: (fn(registry : &BuildRegistry) -> unit)({
     name := names(i).clone();
     i = (i + usize(1));
     match(
-      registry.declared_options.get_cloned(name.clone()),
+      registry.declared_options.get(name.clone()).cloned(),
       .Some(opt) => {
-        value := match(registry.cli_options.get_cloned(name.clone()), .Some(v) => v, .None => opt.default_value.clone());
+        value := match(registry.cli_options.get(name.clone()).cloned(), .Some(v) => v, .None => opt.default_value.clone());
         println(`  -D${name}=<value>\t${opt.description} (default: "${opt.default_value}", now: "${value}")`);
       },
       .None => ()

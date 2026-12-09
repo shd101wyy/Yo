@@ -38,7 +38,7 @@ test("derive Clone for struct with ArrayList field", {
   c := orig.clone();
   assert(c.tag == i32(99), "tag cloned");
   assert(c.items.len() == usize(3), "list length cloned");
-  first := c.items.get(usize(0));
+  first := c.items.get(usize(0)).copied();
   match(first, .Some(v) => assert(v == i32(10), "first item"), .None => assert(false, "missing item"));
 });
 // ===== 4. Struct with Option(T) field =====
@@ -74,7 +74,7 @@ test("derive Clone for struct with HashMap field", {
   m.insert(`key`, i32(100));
   orig := WithMap(data : m);
   c := orig.clone();
-  got := c.data.get(`key`);
+  got := c.data.get(`key`).copied();
   match(got, .Some(v) => assert(v == i32(100), "map entry cloned"), .None => assert(false, "missing"));
 });
 // ===== 7. Enum with data variants =====
@@ -126,7 +126,7 @@ test("derive Clone for enum with ArrayList variant", {
     c,
     .WithList(items) => {
       assert(items.len() == usize(2), "list len");
-      first := items.get_cloned(usize(0));
+      first := items.get(usize(0)).cloned();
       match(first, .Some(v) => assert(v == `x`, "first"), .None => assert(false, "missing"));
     },
     _ => assert(false, "wrong variant")
@@ -229,7 +229,7 @@ test("derive Clone for struct with multiple RC fields", {
   assert(c.name == `compound`, "name");
   assert(c.count == usize(2), "count");
   assert(c.tags.len() == usize(2), "tags len");
-  t0 := c.tags.get_cloned(usize(0));
+  t0 := c.tags.get(usize(0)).cloned();
   match(t0, .Some(v) => assert(v == `alpha`, "first tag"), .None => assert(false, "missing tag"));
 });
 // ===== 12. Recursive enum folded to a nullable pointer =====
@@ -262,9 +262,9 @@ test("derive Clone for a nullable-pointer recursive enum over ArrayList(Self)", 
 test("Option of a nullable-pointer recursive enum, read out of its ArrayList", {
   mut(xs) := ArrayList(FoldTree).new();
   xs.push(FoldTree.Leaf);
-  r := match(xs.get_cloned(usize(0)), .Some(_) => i32(1), .None => i32(-1));
+  r := match(xs.get(usize(0)).cloned(), .Some(_) => i32(1), .None => i32(-1));
   assert(r == i32(1), "get found the element");
-  assert(xs.get_cloned(usize(1)).is_none(), "past the end is None");
+  assert(xs.get(usize(1)).cloned().is_none(), "past the end is None");
 });
 FoldObj :: enum(Null, Obj(m : HashMap(String, Self)));
 derive(FoldObj, Clone);
@@ -275,7 +275,7 @@ test("derive Clone for a nullable-pointer recursive enum over HashMap(String, Se
   c := orig.clone();
   r := match(
     c,
-    .Obj(mm) => match(mm.get_cloned(`a`), .Some(_) => i32(1), .None => i32(-1)),
+    .Obj(mm) => match(mm.get(`a`).cloned(), .Some(_) => i32(1), .None => i32(-1)),
     .Null => i32(0)
   );
   assert(r == i32(1), "the clone's map holds the key");

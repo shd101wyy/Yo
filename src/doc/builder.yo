@@ -78,8 +78,8 @@ extract_doc_sections :: (fn(doc : &Option(String)) -> DocSections)(
     .Some(text) => {
       parsed := parse_doc_comment(&text.*);
       DocSections(
-        deprecated : parsed.sections.get_cloned(String.from("deprecated")),
-        examples : parsed.sections.get_cloned(String.from("examples"))
+        deprecated : parsed.sections.get(String.from("deprecated")).cloned(),
+        examples : parsed.sections.get(String.from("examples")).cloned()
       )
     }
   )
@@ -99,7 +99,7 @@ module_stability :: (fn(doc : &Option(String)) -> Option(String))(
     doc,
     .None => Option(String).None,
     .Some(text) => match(
-      parse_doc_comment(&text.*).sections.get_cloned(String.from("stability")),
+      parse_doc_comment(&text.*).sections.get(String.from("stability")).cloned(),
       .None => Option(String).None,
       .Some(sec) => {
         (collapsed : String) = String.from("");
@@ -108,7 +108,7 @@ module_stability :: (fn(doc : &Option(String)) -> Option(String))(
         n := lines.len();
         while(i < n, {
           match(
-            lines.get_cloned(i),
+            lines.get(i).cloned(),
             .Some(line) => {
               piece := line.trim();
               if(piece.len() > usize(0), {
@@ -133,7 +133,7 @@ build_doc_lookup :: (fn(extraction : &DocExtractionResult) -> HashMap(String, St
   n := extraction.declarations.len();
   while(i < n, {
     match(
-      extraction.declarations.get_cloned(i),
+      extraction.declarations.get(i).cloned(),
       .Some(assoc) => if(assoc.declaration_name.len() > usize(0), {
         lookup.insert(assoc.declaration_name.clone(), assoc.comment.content.clone());
       }),
@@ -158,9 +158,9 @@ _method_doc :: (
   fn(doc_lookup : &HashMap(String, String), receiver : &String, member : &String) -> Option(String)
 )(
   match(
-    doc_lookup.get_cloned(_member_doc_key(receiver, member)),
+    doc_lookup.get(_member_doc_key(receiver, member)).cloned(),
     .Some(content) => Option(String).Some(content),
-    .None => doc_lookup.get_cloned(member.clone())
+    .None => doc_lookup.get(member.clone()).cloned()
   )
 );
 // ---------------------------------------------------------------------------
@@ -176,7 +176,7 @@ merge_methods :: (
   (i : usize) = usize(0);
   while(i < primary.len(), {
     match(
-      primary.get_cloned(i),
+      primary.get(i).cloned(),
       .Some(m) => {
         seen.push(m.name.clone());
         merged.push(m);
@@ -188,7 +188,7 @@ merge_methods :: (
   (j : usize) = usize(0);
   while(j < secondary.len(), {
     match(
-      secondary.get_cloned(j),
+      secondary.get(j).cloned(),
       .Some(m) => if(!seen.contains(&m.name), {
         seen.push(m.name.clone());
         merged.push(m);
@@ -207,7 +207,7 @@ merge_trait_impl_names :: (
   (i : usize) = usize(0);
   while(i < primary.len(), {
     match(
-      primary.get_cloned(i),
+      primary.get(i).cloned(),
       .Some(n) => if(!merged.contains(&n), {
         merged.push(n.clone());
       }),
@@ -218,7 +218,7 @@ merge_trait_impl_names :: (
   (j : usize) = usize(0);
   while(j < secondary.len(), {
     match(
-      secondary.get_cloned(j),
+      secondary.get(j).cloned(),
       .Some(n) => if(!merged.contains(&n), {
         merged.push(n.clone());
       }),
@@ -237,7 +237,7 @@ _is_trivia_token :: (fn(token : &Token) -> bool)(
 /// Skip past balanced parentheses starting at `(`. Returns index after `)`.
 _skip_balanced_parens :: (fn(toks : &ArrayList(Token), start : usize) -> usize)({
   at_lparen := match(
-    toks.get_cloned(start),
+    toks.get(start).cloned(),
     .Some(t) => (t.*.kind == TokenKind.LParen),
     .None => false
   );
@@ -248,7 +248,7 @@ _skip_balanced_parens :: (fn(toks : &ArrayList(Token), start : usize) -> usize)(
   (j : usize) = (start + usize(1));
   while((j < toks.len()) && (depth > usize(0)), {
     match(
-      toks.get_cloned(j),
+      toks.get(j).cloned(),
       .Some(t) => {
         if(t.*.kind == TokenKind.LParen, {
           depth = (depth + usize(1));
@@ -272,14 +272,14 @@ _slice_token_text :: (
     return(String.new());
   });
   start_tok := match(
-    toks.get_cloned(start_index),
+    toks.get(start_index).cloned(),
     .Some(t) => t,
     .None => {
       return(String.new());
     }
   );
   end_tok := match(
-    toks.get_cloned(end_index),
+    toks.get(end_index).cloned(),
     .Some(t) => t,
     .None => {
       return(String.new());
@@ -306,7 +306,7 @@ _skip_delimited_argument :: (fn(toks : &ArrayList(Token), start : usize) -> usiz
   (done : bool) = false;
   while((index < toks.len()) && !done, {
     token := match(
-      toks.get_cloned(index),
+      toks.get(index).cloned(),
       .Some(t) => t,
       .None => {
         done = true;
@@ -354,7 +354,7 @@ _extract_receiver_type_name :: (
   (i : usize) = start;
   while(i <= end, {
     match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => if(t.*.kind == TokenKind.Identifier, {
         return(t.*.value.*.clone());
       }),
@@ -426,7 +426,7 @@ _render_token_span :: (
   (k : usize) = start;
   while((k <= end_index) && (k < toks.len()), {
     t := match(
-      toks.get_cloned(k),
+      toks.get(k).cloned(),
       .Some(tok) => tok,
       .None => {
         k = (k + usize(1));
@@ -434,7 +434,7 @@ _render_token_span :: (
       }
     );
     if(k > start, {
-      prev := match(toks.get_cloned(k - usize(1)), .Some(pt) => pt, .None => Rc.clone(t));
+      prev := match(toks.get(k - usize(1)).cloned(), .Some(pt) => pt, .None => Rc.clone(t));
       // `Token.character` is a RUNE offset, so the token width added to one
       // has to be a rune count (plans/archive/STD_API_AUDIT_D4_PLAN.md §5.2 S11).
       adjacent := ((usize(prev.*.character) + prev.*.value.*.chars().count()) == usize(t.*.character));
@@ -467,7 +467,7 @@ _parse_source_param :: (
   (found_default : bool) = false;
   while((q <= end_index) && !found_default, {
     t := match(
-      toks.get_cloned(q),
+      toks.get(q).cloned(),
       .Some(tok) => tok,
       .None => {
         q = (q + usize(1));
@@ -502,7 +502,7 @@ _parse_source_param :: (
   // Unwrap a paren around the whole core: `(msg : T) ?= default`.
   (core_start : usize) = start;
   starts_with_paren := match(
-    toks.get_cloned(core_start),
+    toks.get(core_start).cloned(),
     .Some(t) => (t.*.kind == TokenKind.LParen),
     .None => false
   );
@@ -516,7 +516,7 @@ _parse_source_param :: (
   // The name: either a bare identifier, or a wrapper like `comptime(x)` /
   // `sink(x)` whose first inner identifier is the name.
   head := match(
-    toks.get_cloned(core_start),
+    toks.get(core_start).cloned(),
     .Some(t) => t,
     .None => {
       return(Option(DocParam).None);
@@ -529,7 +529,7 @@ _parse_source_param :: (
   (is_comptime : bool) = false;
   (after_name : usize) = (core_start + usize(1));
   wrapper_paren := match(
-    toks.get_cloned(core_start + usize(1)),
+    toks.get(core_start + usize(1)).cloned(),
     .Some(t) => (((core_start + usize(1)) <= core_end) && (t.*.kind == TokenKind.LParen)),
     .None => false
   );
@@ -549,7 +549,7 @@ _parse_source_param :: (
     return(Option(DocParam).None);
   });
   colon_ok := match(
-    toks.get_cloned(after_name),
+    toks.get(after_name).cloned(),
     .Some(t) => ((t.*.kind == TokenKind.Operator) && (t.*.value.* == `:`)),
     .None => false
   );
@@ -570,8 +570,8 @@ _parse_source_param :: (
 /// True when `toks(i)` opens a `where(...)` or `duck(...)` signature clause
 /// (the word followed by `(`; a member named `duck : ...` is not one).
 _is_signature_clause_at :: (fn(toks : &ArrayList(Token), i : usize) -> bool)({
-  is_word := match(toks.get_cloned(i), .Some(t) => ((t.*.kind == TokenKind.Identifier) && ((t.*.value.* == `where`) || (t.*.value.* == `duck`))), .None => false);
-  is_word && match(toks.get_cloned(i + usize(1)), .Some(t) => (t.*.kind == TokenKind.LParen), .None => false)
+  is_word := match(toks.get(i).cloned(), .Some(t) => ((t.*.kind == TokenKind.Identifier) && ((t.*.value.* == `where`) || (t.*.value.* == `duck`))), .None => false);
+  is_word && match(toks.get(i + usize(1)).cloned(), .Some(t) => (t.*.kind == TokenKind.LParen), .None => false)
 });
 /// Parse a `(fn(...) -> Ret)` type-paren group starting at `type_start` (the
 /// `(` before `fn`) into a SourceSignatureInfo.
@@ -591,7 +591,7 @@ _parse_source_fn_signature :: (
   });
   param_list_start := (type_start + usize(2));
   param_list_ok := match(
-    toks.get_cloned(param_list_start),
+    toks.get(param_list_start).cloned(),
     .Some(t) => ((param_list_start < (fn_paren_end - usize(1))) && (t.*.kind == TokenKind.LParen)),
     .None => false
   );
@@ -606,7 +606,7 @@ _parse_source_fn_signature :: (
   while(p < (param_end - usize(1)), {
     arg_end := _skip_delimited_argument(toks, p);
     first := match(
-      toks.get_cloned(p),
+      toks.get(p).cloned(),
       .Some(t) => t,
       .None => {
         p = (p + usize(1));
@@ -614,7 +614,7 @@ _parse_source_fn_signature :: (
       }
     );
     second_is_lparen := match(
-      toks.get_cloned(p + usize(1)),
+      toks.get(p + usize(1)).cloned(),
       .Some(t) => (((p + usize(1)) < arg_end) && (t.*.kind == TokenKind.LParen)),
       .None => false
     );
@@ -626,7 +626,7 @@ _parse_source_fn_signature :: (
         while(g < (gen_end - usize(1)), {
           g_end := _skip_delimited_argument(toks, g);
           g_tok := match(
-            toks.get_cloned(g),
+            toks.get(g).cloned(),
             .Some(t) => t,
             .None => {
               g = (g + usize(1));
@@ -635,7 +635,7 @@ _parse_source_fn_signature :: (
           );
           if(g_tok.*.kind == TokenKind.Identifier, {
             has_constraint := match(
-              toks.get_cloned(g + usize(1)),
+              toks.get(g + usize(1)).cloned(),
               .Some(t) => (((g + usize(1)) < g_end) && (t.*.kind == TokenKind.Operator) && (t.*.value.* == `:`)),
               .None => false
             );
@@ -654,7 +654,7 @@ _parse_source_fn_signature :: (
           });
           g = g_end;
           g_is_comma := match(
-            toks.get_cloned(g),
+            toks.get(g).cloned(),
             .Some(t) => ((g < (gen_end - usize(1))) && (t.*.kind == TokenKind.Comma)),
             .None => false
           );
@@ -679,7 +679,7 @@ _parse_source_fn_signature :: (
     );
     p = arg_end;
     p_is_comma := match(
-      toks.get_cloned(p),
+      toks.get(p).cloned(),
       .Some(t) => ((p < (param_end - usize(1))) && (t.*.kind == TokenKind.Comma)),
       .None => false
     );
@@ -695,7 +695,7 @@ _parse_source_fn_signature :: (
   (found_arrow : bool) = false;
   while((q < (fn_paren_end - usize(1))) && !found_arrow, {
     t := match(
-      toks.get_cloned(q),
+      toks.get(q).cloned(),
       .Some(tok) => tok,
       .None => {
         q = (q + usize(1));
@@ -743,7 +743,7 @@ _extract_top_level_fn_signatures :: (
   (fi : usize) = usize(0);
   while(fi < tokens.len(), {
     match(
-      tokens.get_cloned(fi),
+      tokens.get(fi).cloned(),
       .Some(t) => if(!_is_trivia_token(&t), {
         toks.push(t);
       }),
@@ -754,7 +754,7 @@ _extract_top_level_fn_signatures :: (
   (i : usize) = usize(0);
   while(i < toks.len(), {
     token := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => t,
       .None => {
         i = (i + usize(1));
@@ -763,17 +763,17 @@ _extract_top_level_fn_signatures :: (
     );
     is_decl := if((token.*.kind == TokenKind.Identifier) && ((i + usize(3)) < toks.len()), {
       t1_ok := match(
-        toks.get_cloned(i + usize(1)),
+        toks.get(i + usize(1)).cloned(),
         .Some(t) => ((t.*.kind == TokenKind.Operator) && (t.*.value.* == `::`)),
         .None => false
       );
       t2_ok := match(
-        toks.get_cloned(i + usize(2)),
+        toks.get(i + usize(2)).cloned(),
         .Some(t) => (t.*.kind == TokenKind.LParen),
         .None => false
       );
       t3_ok := match(
-        toks.get_cloned(i + usize(3)),
+        toks.get(i + usize(3)).cloned(),
         .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `fn`)),
         .None => false
       );
@@ -784,7 +784,7 @@ _extract_top_level_fn_signatures :: (
         _parse_source_fn_signature(&toks, i + usize(2)),
         .Some(info) => {
           already := match(
-            result.get_cloned(token.*.value.*.clone()),
+            result.get(token.*.value.*.clone()).cloned(),
             .Some(_) => true,
             .None => false
           );
@@ -813,7 +813,7 @@ _with_param_docs :: (
   (i : usize) = usize(0);
   while(i < params.len(), {
     p := match(
-      params.get_cloned(i),
+      params.get(i).cloned(),
       .Some(x) => x,
       .None => {
         i = (i + usize(1));
@@ -824,7 +824,7 @@ _with_param_docs :: (
     match(
       doc_lookup,
       .Some(lookup) => {
-        d = lookup.get_cloned(p.name.clone());
+        d = lookup.get(p.name.clone()).cloned();
       },
       .None => ()
     );
@@ -850,11 +850,11 @@ _paren_contains_trait_body :: (fn(toks : &ArrayList(Token), l_paren_index : usiz
   (i : usize) = (l_paren_index + usize(1));
   while((i + usize(1)) < (end - usize(1)), {
     is_pair := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => if(
         t.*.kind == TokenKind.Identifier,
         match(
-          toks.get_cloned(i + usize(1)),
+          toks.get(i + usize(1)).cloned(),
           .Some(t2) => ((t2.*.kind == TokenKind.Operator) && (t2.*.value.* == `:`)),
           .None => false
         ),
@@ -899,7 +899,7 @@ _strip_doc_block_comment :: (fn(text : &String) -> String)({
   out_lines := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < lines.len(), {
-    line := match(lines.get_cloned(i), .Some(l) => l, .None => String.new());
+    line := match(lines.get(i).cloned(), .Some(l) => l, .None => String.new());
     // `^\s*\*\s?` — only rewrite lines that HAVE a `*` gutter.
     stripped := line.trim_start();
     if(stripped.starts_with(`*`), {
@@ -932,7 +932,7 @@ _collect_doc_comment_before :: (
   (found : bool) = false;
   while((i < full_tokens.len()) && !found, {
     match(
-      full_tokens.get_cloned(i),
+      full_tokens.get(i).cloned(),
       .Some(t) => if((usize(t.*.row) > row) || ((usize(t.*.row) == row) && (usize(t.*.character) >= character)), {
         idx = isize(i);
         found = true;
@@ -951,7 +951,7 @@ _collect_doc_comment_before :: (
   (stop : bool) = false;
   while((bi >= isize(0)) && !stop, {
     match(
-      full_tokens.get_cloned(usize(bi)),
+      full_tokens.get(usize(bi)).cloned(),
       .Some(t) => cond(
         (t.*.kind == TokenKind.Whitespace) => (),
         (t.*.kind == TokenKind.DocLineComment) => {
@@ -1000,7 +1000,7 @@ extract_trait_impls_from_tokens :: (
   (fi : usize) = usize(0);
   while(fi < tokens.len(), {
     match(
-      tokens.get_cloned(fi),
+      tokens.get(fi).cloned(),
       .Some(t) => if(!_is_trivia_token(&t), {
         toks.push(t);
       }),
@@ -1011,7 +1011,7 @@ extract_trait_impls_from_tokens :: (
   (i : usize) = usize(0);
   while(i < toks.len(), {
     tok := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => t,
       .None => {
         i = (i + usize(1));
@@ -1022,7 +1022,7 @@ extract_trait_impls_from_tokens :: (
       (tok.*.kind == TokenKind.Identifier) && ((tok.*.value.* == `impl`) || (tok.*.value.* == `derive`))
     );
     has_lparen := match(
-      toks.get_cloned(i + usize(1)),
+      toks.get(i + usize(1)).cloned(),
       .Some(t) => (t.*.kind == TokenKind.LParen),
       .None => false
     );
@@ -1034,14 +1034,14 @@ extract_trait_impls_from_tokens :: (
     (j : usize) = (i + usize(2));
     // Skip `generic(...)` if present.
     is_generic := match(
-      toks.get_cloned(j),
+      toks.get(j).cloned(),
       .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `generic`)),
       .None => false
     );
     if(is_generic, {
       j = _skip_balanced_parens(&toks, j + usize(1));
       match(
-        toks.get_cloned(j),
+        toks.get(j).cloned(),
         .Some(t) => if(t.*.kind == TokenKind.Comma, {
           j = (j + usize(1));
         }),
@@ -1052,7 +1052,7 @@ extract_trait_impls_from_tokens :: (
     while(_is_signature_clause_at(&toks, j), {
       j = _skip_balanced_parens(&toks, j + usize(1));
       match(
-        toks.get_cloned(j),
+        toks.get(j).cloned(),
         .Some(t) => if(t.*.kind == TokenKind.Comma, {
           j = (j + usize(1));
         }),
@@ -1061,7 +1061,7 @@ extract_trait_impls_from_tokens :: (
     });
     // The receiver type name.
     type_name := match(
-      toks.get_cloned(j),
+      toks.get(j).cloned(),
       .Some(t) => if(t.*.kind == TokenKind.Identifier, t.*.value.*.clone(), String.new()),
       .None => String.new()
     );
@@ -1072,7 +1072,7 @@ extract_trait_impls_from_tokens :: (
     j = (j + usize(1));
     // Skip type parameters like `(T)` after the type name.
     is_lp := match(
-      toks.get_cloned(j),
+      toks.get(j).cloned(),
       .Some(t) => (t.*.kind == TokenKind.LParen),
       .None => false
     );
@@ -1081,7 +1081,7 @@ extract_trait_impls_from_tokens :: (
     });
     // If next is comma, the item after is the trait name.
     is_comma := match(
-      toks.get_cloned(j),
+      toks.get(j).cloned(),
       .Some(t) => (t.*.kind == TokenKind.Comma),
       .None => false
     );
@@ -1091,7 +1091,7 @@ extract_trait_impls_from_tokens :: (
     });
     j = (j + usize(1));
     trait_name := match(
-      toks.get_cloned(j),
+      toks.get(j).cloned(),
       .Some(t) => if(t.*.kind == TokenKind.Identifier, t.*.value.*.clone(), String.new()),
       .None => String.new()
     );
@@ -1101,7 +1101,7 @@ extract_trait_impls_from_tokens :: (
     });
     // Verify it's followed by `(` to confirm it's a trait (not another arg).
     trait_lp := match(
-      toks.get_cloned(j + usize(1)),
+      toks.get(j + usize(1)).cloned(),
       .Some(t) => (t.*.kind == TokenKind.LParen),
       .None => false
     );
@@ -1110,7 +1110,7 @@ extract_trait_impls_from_tokens :: (
       continue;
     });
     existing := match(
-      result.get_cloned(type_name.clone()),
+      result.get(type_name.clone()).cloned(),
       .Some(l) => l,
       .None => ArrayList(String).new()
     );
@@ -1140,13 +1140,13 @@ _extract_trait_body_members :: (
   (i : usize) = (l_paren_index + usize(1));
   while(i < (end - usize(1)), {
     is_pair := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => if(
         t.*.kind == TokenKind.Identifier,
         if(
           (i + usize(1)) < (end - usize(1)),
           match(
-            toks.get_cloned(i + usize(1)),
+            toks.get(i + usize(1)).cloned(),
             .Some(t2) => ((t2.*.kind == TokenKind.Operator) && (t2.*.value.* == `:`)),
             .None => false
           ),
@@ -1158,7 +1158,7 @@ _extract_trait_body_members :: (
     );
     if(is_pair, {
       name_tok := match(
-        toks.get_cloned(i),
+        toks.get(i).cloned(),
         .Some(t) => t,
         .None => {
           i = (i + usize(1));
@@ -1176,13 +1176,13 @@ _extract_trait_body_members :: (
       type_start := (i + usize(2));
       if(type_start < (end - usize(1)), {
         type_tok_is_lparen := match(
-          toks.get_cloned(type_start),
+          toks.get(type_start).cloned(),
           .Some(t) => (t.*.kind == TokenKind.LParen),
           .None => false
         );
         is_fn_type := (
           type_tok_is_lparen && ((type_start + usize(1)) < (end - usize(1))) && match(
-            toks.get_cloned(type_start + usize(1)),
+            toks.get(type_start + usize(1)).cloned(),
             .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `fn`)),
             .None => false
           )
@@ -1197,7 +1197,7 @@ _extract_trait_body_members :: (
           params := ArrayList(DocParam).new();
           param_start := (type_start + usize(2));
           param_start_is_lp := match(
-            toks.get_cloned(param_start),
+            toks.get(param_start).cloned(),
             .Some(t) => (t.*.kind == TokenKind.LParen),
             .None => false
           );
@@ -1206,7 +1206,7 @@ _extract_trait_body_members :: (
             (p : usize) = (param_start + usize(1));
             while(p < (param_end - usize(1)), {
               param_name := match(
-                toks.get_cloned(p),
+                toks.get(p).cloned(),
                 .Some(t) => if(t.*.kind == TokenKind.Identifier, t.*.value.*.clone(), String.new()),
                 .None => String.new()
               );
@@ -1216,7 +1216,7 @@ _extract_trait_body_members :: (
                 if((param_name != `self`) || (params.len() == usize(0)), {
                   has_colon := (
                     ((p + usize(1)) < (param_end - usize(1))) && match(
-                      toks.get_cloned(p + usize(1)),
+                      toks.get(p + usize(1)).cloned(),
                       .Some(t) => ((t.*.kind == TokenKind.Operator) && (t.*.value.* == `:`)),
                       .None => false
                     )
@@ -1240,7 +1240,7 @@ _extract_trait_body_members :: (
                     p = type_arg_end;
                     comma_next := (
                       (p < (param_end - usize(1))) && match(
-                        toks.get_cloned(p),
+                        toks.get(p).cloned(),
                         .Some(t) => (t.*.kind == TokenKind.Comma),
                         .None => false
                       )
@@ -1294,7 +1294,7 @@ _extract_trait_body_members :: (
     });
     // Skip balanced nested parens to avoid false matches inside type exprs.
     at_lp := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => (t.*.kind == TokenKind.LParen),
       .None => false
     );
@@ -1323,7 +1323,7 @@ extract_impl_info_from_tokens :: (
   (fi : usize) = usize(0);
   while(fi < tokens.len(), {
     match(
-      tokens.get_cloned(fi),
+      tokens.get(fi).cloned(),
       .Some(t) => if(!_is_trivia_token(&t), {
         toks.push(t);
       }),
@@ -1334,7 +1334,7 @@ extract_impl_info_from_tokens :: (
   (i : usize) = usize(0);
   while(i < toks.len(), {
     tok := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => t,
       .None => {
         i = (i + usize(1));
@@ -1343,7 +1343,7 @@ extract_impl_info_from_tokens :: (
     );
     is_impl := ((tok.*.kind == TokenKind.Identifier) && (tok.*.value.* == `impl`));
     has_lparen := match(
-      toks.get_cloned(i + usize(1)),
+      toks.get(i + usize(1)).cloned(),
       .Some(t) => (t.*.kind == TokenKind.LParen),
       .None => false
     );
@@ -1356,7 +1356,7 @@ extract_impl_info_from_tokens :: (
     signature_parts := ArrayList(String).new();
     // `generic(...)` prefix.
     is_generic := match(
-      toks.get_cloned(current),
+      toks.get(current).cloned(),
       .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `generic`)),
       .None => false
     );
@@ -1365,7 +1365,7 @@ extract_impl_info_from_tokens :: (
       signature_parts.push(_slice_token_text(&toks, current, forall_end - usize(1)));
       current = forall_end;
       match(
-        toks.get_cloned(current),
+        toks.get(current).cloned(),
         .Some(t) => if(t.*.kind == TokenKind.Comma, {
           current = (current + usize(1));
         }),
@@ -1378,7 +1378,7 @@ extract_impl_info_from_tokens :: (
       signature_parts.push(_slice_token_text(&toks, current, where_end - usize(1)));
       current = where_end;
       match(
-        toks.get_cloned(current),
+        toks.get(current).cloned(),
         .Some(t) => if(t.*.kind == TokenKind.Comma, {
           current = (current + usize(1));
         }),
@@ -1396,7 +1396,7 @@ extract_impl_info_from_tokens :: (
     signature_parts.push(_slice_token_text(&toks, receiver_start, receiver_end - usize(1)));
     current = receiver_end;
     match(
-      toks.get_cloned(current),
+      toks.get(current).cloned(),
       .Some(t) => if(t.*.kind == TokenKind.Comma, {
         current = (current + usize(1));
       }),
@@ -1411,7 +1411,7 @@ extract_impl_info_from_tokens :: (
       signature_parts.push(receiver_part);
       current = where_end;
       match(
-        toks.get_cloned(current),
+        toks.get(current).cloned(),
         .Some(t) => if(t.*.kind == TokenKind.Comma, {
           current = (current + usize(1));
         }),
@@ -1419,7 +1419,7 @@ extract_impl_info_from_tokens :: (
       );
     });
     entry := match(
-      result.get_cloned(receiver_type_name.clone()),
+      result.get(receiver_type_name.clone()).cloned(),
       .Some(e) => e,
       .None => TokenImplInfo(
         trait_impls : ArrayList(String).new(),
@@ -1432,7 +1432,7 @@ extract_impl_info_from_tokens :: (
       arg_start := current;
       arg_end := _skip_delimited_argument(&toks, arg_start);
       first := match(
-        toks.get_cloned(arg_start),
+        toks.get(arg_start).cloned(),
         .Some(t) => t,
         .None => {
           current = (arg_end + usize(1));
@@ -1440,7 +1440,7 @@ extract_impl_info_from_tokens :: (
         }
       );
       second_is_colon := match(
-        toks.get_cloned(arg_start + usize(1)),
+        toks.get(arg_start + usize(1)).cloned(),
         .Some(t) => ((t.*.kind == TokenKind.Operator) && (t.*.value.* == `:`)),
         .None => false
       );
@@ -1450,7 +1450,7 @@ extract_impl_info_from_tokens :: (
         anonymous_method_names.push(method_name.clone());
         type_start := (arg_start + usize(2));
         type_start_is_lp := match(
-          toks.get_cloned(type_start),
+          toks.get(type_start).cloned(),
           .Some(t) => (t.*.kind == TokenKind.LParen),
           .None => false
         );
@@ -1465,7 +1465,7 @@ extract_impl_info_from_tokens :: (
         member_doc := match(
           _collect_doc_comment_before(tokens, usize(first.*.row), usize(first.*.character)),
           .Some(content) => Option(String).Some(content),
-          .None => doc_lookup.get_cloned(method_name.clone())
+          .None => doc_lookup.get(method_name.clone()).cloned()
         );
         // Record the receiver-qualified key for the evaluator-side lookups
         // (`_extract_methods`, `_extract_generic_impl_info`), which see no
@@ -1507,7 +1507,7 @@ extract_impl_info_from_tokens :: (
           (trait_assoc_types : ArrayList(DocImplAssocType)) = ArrayList(DocImplAssocType).new();
           (trait_methods : ArrayList(DocFunction)) = ArrayList(DocFunction).new();
           next_is_lp := match(
-            toks.get_cloned(arg_start + usize(1)),
+            toks.get(arg_start + usize(1)).cloned(),
             .Some(t) => (t.*.kind == TokenKind.LParen),
             .None => false
           );
@@ -1515,7 +1515,7 @@ extract_impl_info_from_tokens :: (
             first_paren_end := _skip_balanced_parens(&toks, arg_start + usize(1));
             first_has_body := _paren_contains_trait_body(&toks, arg_start + usize(1));
             second_is_lp := match(
-              toks.get_cloned(first_paren_end),
+              toks.get(first_paren_end).cloned(),
               .Some(t) => (t.*.kind == TokenKind.LParen),
               .None => false
             );
@@ -1548,7 +1548,7 @@ extract_impl_info_from_tokens :: (
           (tmi : usize) = usize(0);
           while(tmi < trait_methods.len(), {
             match(
-              trait_methods.get_cloned(tmi),
+              trait_methods.get(tmi).cloned(),
               .Some(m) => {
                 // Same receiver-qualified record as anonymous members, so the
                 // evaluator-side lookups cannot cross these between types
@@ -1591,7 +1591,7 @@ extract_impl_info_from_tokens :: (
           (spi : usize) = usize(0);
           while(spi < signature_parts.len(), {
             match(
-              signature_parts.get_cloned(spi),
+              signature_parts.get(spi).cloned(),
               .Some(p) => {
                 full_parts.push(p.clone());
               },
@@ -1616,7 +1616,7 @@ extract_impl_info_from_tokens :: (
       });
       current = arg_end;
       match(
-        toks.get_cloned(current),
+        toks.get(current).cloned(),
         .Some(t) => if(t.*.kind == TokenKind.Comma, {
           current = (current + usize(1));
         }),
@@ -1704,7 +1704,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
   (fi : usize) = usize(0);
   while(fi < tokens.len(), {
     match(
-      tokens.get_cloned(fi),
+      tokens.get(fi).cloned(),
       .Some(t) => if(!_is_trivia_token(&t), {
         toks.push(t);
       }),
@@ -1727,7 +1727,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
   (i : usize) = usize(0);
   while(i < toks.len(), {
     tok := match(
-      toks.get_cloned(i),
+      toks.get(i).cloned(),
       .Some(t) => t,
       .None => {
         i = (i + usize(1));
@@ -1738,7 +1738,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
       head := match(
         // A leading LParen can only be a parenthesized statement in a file
         // with no imports/pragmas; there is no identifier before it then.
-        if(i > usize(0), toks.get_cloned(i - usize(1)), Option(Token).None),
+        if(i > usize(0), toks.get(i - usize(1)).cloned(), Option(Token).None),
         .Some(prev) => if(prev.*.kind == TokenKind.Identifier, prev.*.value.*.clone(), String.new()),
         .None => String.new()
       );
@@ -1766,7 +1766,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
       continue;
     });
     next := match(
-      toks.get_cloned(i + usize(1)),
+      toks.get(i + usize(1)).cloned(),
       .Some(t) => t,
       .None => {
         i = (i + usize(1));
@@ -1792,7 +1792,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
         (depth : usize) = usize(1);
         while((j < toks.len()) && (depth > usize(0)), {
           inner := match(
-            toks.get_cloned(j),
+            toks.get(j).cloned(),
             .Some(t) => t,
             .None => {
               j = (j + usize(1));
@@ -1822,7 +1822,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
     // its parens open at depth 1 and do not start with `fn`, unlike a fn
     // TYPE's parameter list — still names a top-level binding.
     outer := match(
-      frames.get_cloned(frames.len() - usize(1)),
+      frames.get(frames.len() - usize(1)).cloned(),
       .Some(f) => f,
       .None => _TokenGroupFrame(
         head : String.new(),
@@ -1835,7 +1835,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
       && (outer.head.len() == usize(0))
       && is_binding
       && match(
-        toks.get_cloned(outer.open_index + usize(1)),
+        toks.get(outer.open_index + usize(1)).cloned(),
         .Some(first) => !((first.*.kind == TokenKind.Identifier) && (first.*.value.* == `fn`)),
         .None => false
       )
@@ -1854,7 +1854,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
     (k : isize) = (isize(frames.len()) - isize(1));
     while(k >= isize(0), {
       frame := match(
-        frames.get_cloned(usize(k)),
+        frames.get(usize(k)).cloned(),
         .Some(f) => f,
         .None => {
           break;
@@ -1899,7 +1899,7 @@ _classify_token_declarations :: (fn(tokens : &ArrayList(Token)) -> TokenDeclStru
 /// use (the write-back pattern `build_cross_references` uses for traits).
 _attach_token_field :: (fn(types : &mut ArrayList(DocType), idx : usize, field : &DocField) -> unit)({
   t := match(
-    types.get_cloned(idx),
+    types.get(idx).cloned(),
     .Some(x) => x,
     .None => {
       return(());
@@ -1930,7 +1930,7 @@ _attach_token_field :: (fn(types : &mut ArrayList(DocType), idx : usize, field :
 /// first use.
 _attach_token_variant :: (fn(types : &mut ArrayList(DocType), idx : usize, variant : &DocVariant) -> unit)({
   t := match(
-    types.get_cloned(idx),
+    types.get(idx).cloned(),
     .Some(x) => x,
     .None => {
       return(());
@@ -1992,7 +1992,7 @@ build_doc_module_from_tokens :: (
   (i : usize) = usize(0);
   while(i < extraction.declarations.len(), {
     assoc := match(
-      extraction.declarations.get_cloned(i),
+      extraction.declarations.get(i).cloned(),
       .Some(a) => a,
       .None => {
         i = (i + usize(1));
@@ -2010,7 +2010,7 @@ build_doc_module_from_tokens :: (
       .Some(pos) => `${pos.row}:${pos.column}`,
       .None => String.new()
     );
-    body_kind := structure.body_kinds.get_cloned(decl_name.clone());
+    body_kind := structure.body_kinds.get(decl_name.clone()).cloned();
     if(structure.top_level_positions.contains(key.clone()), {
       // A top-level declaration — and only an EXPORTED one is an item: the
       // evaluated path documents the module's exports, and a module with no
@@ -2029,7 +2029,7 @@ build_doc_module_from_tokens :: (
       if(body_kind == Option(String).Some(`trait`), {
         (trait_methods : ArrayList(DocFunction)) = ArrayList(DocFunction).new();
         match(
-          structure.trait_body_lparens.get(decl_name.clone()),
+          structure.trait_body_lparens.get(decl_name.clone()).copied(),
           .Some(lp) => {
             extracted := _extract_trait_body_members(&structure.toks, lp, tokens);
             trait_methods = extracted.methods.clone();
@@ -2055,7 +2055,7 @@ build_doc_module_from_tokens :: (
         // TYPE; every other top-level declaration is a constant, exactly the
         // split the evaluator's classification would make.
         is_type_entry := (
-          body_kind.is_some() || trait_impl_map.get_cloned(decl_name.clone()).is_some()
+          body_kind.is_some() || trait_impl_map.get(decl_name.clone()).cloned().is_some()
         );
         if(is_type_entry, {
           item_kind := cond(
@@ -2066,14 +2066,14 @@ build_doc_module_from_tokens :: (
           (methods : ArrayList(DocFunction)) = ArrayList(DocFunction).new();
           (trait_impls : ArrayList(String)) = ArrayList(String).new();
           match(
-            impl_info_map.get_cloned(decl_name.clone()),
+            impl_info_map.get(decl_name.clone()).cloned(),
             .Some(info) => {
               methods = info.methods.clone();
             },
             .None => ()
           );
           match(
-            trait_impl_map.get_cloned(decl_name.clone()),
+            trait_impl_map.get(decl_name.clone()).cloned(),
             .Some(ti) => {
               trait_impls = ti;
             },
@@ -2111,14 +2111,14 @@ build_doc_module_from_tokens :: (
       });
     }, {
       match(
-        structure.member_kinds.get_cloned(key.clone()),
+        structure.member_kinds.get(key.clone()).cloned(),
         .Some(kind) => {
           // A trait-declared method is covered by the trait body extraction
           // in the top-level arm above; attaching it again would synthesize
           // a bogus TYPE named after the trait.
           if(kind != `trait`, {
             owner := match(
-              structure.member_owners.get_cloned(key.clone()),
+              structure.member_owners.get(key.clone()).cloned(),
               .Some(o) => o,
               .None => {
                 i = (i + usize(1));
@@ -2135,7 +2135,7 @@ build_doc_module_from_tokens :: (
             // means the type is undocumented: synthesize the entry so the
             // member's doc survives on it.
             idx := match(
-              type_index.get(owner.clone()),
+              type_index.get(owner.clone()).copied(),
               .Some(ix) => ix,
               .None => {
                 owner_kind := cond(
@@ -2163,7 +2163,7 @@ build_doc_module_from_tokens :: (
             );
             if((kind == `struct`) || (kind == `union`), {
               field_type := match(
-                structure.member_field_types.get_cloned(key.clone()),
+                structure.member_field_types.get(key.clone()).cloned(),
                 .Some(t) => t,
                 .None => String.from("(unknown)")
               );
@@ -2215,7 +2215,7 @@ build_doc_module_from_tokens :: (
   (oi : usize) = usize(0);
   while(oi < orphan_receivers.len(), {
     receiver := match(
-      orphan_receivers.get_cloned(oi),
+      orphan_receivers.get(oi).cloned(),
       .Some(r) => r,
       .None => {
         oi = (oi + usize(1));
@@ -2225,14 +2225,14 @@ build_doc_module_from_tokens :: (
     (methods : ArrayList(DocFunction)) = ArrayList(DocFunction).new();
     (trait_impls : ArrayList(String)) = ArrayList(String).new();
     match(
-      impl_info_map.get_cloned(receiver.clone()),
+      impl_info_map.get(receiver.clone()).cloned(),
       .Some(info) => {
         methods = info.methods.clone();
       },
       .None => ()
     );
     match(
-      trait_impl_map.get_cloned(receiver.clone()),
+      trait_impl_map.get(receiver.clone()).cloned(),
       .Some(ti) => {
         trait_impls = ti;
       },
@@ -2278,7 +2278,7 @@ build_cross_references :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
   (mi : usize) = usize(0);
   while(mi < modules.len(), {
     m := match(
-      modules.get_cloned(mi),
+      modules.get(mi).cloned(),
       .Some(x) => x,
       .None => {
         mi = (mi + usize(1));
@@ -2288,7 +2288,7 @@ build_cross_references :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
     (ti : usize) = usize(0);
     while(ti < m.types.len(), {
       t := match(
-        m.types.get_cloned(ti),
+        m.types.get(ti).cloned(),
         .Some(x) => x,
         .None => {
           ti = (ti + usize(1));
@@ -2297,13 +2297,13 @@ build_cross_references :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
       );
       (tri : usize) = usize(0);
       while(tri < t.trait_impls.len(), {
-        trait_name := match(t.trait_impls.get_cloned(tri), .Some(n) => n, .None => String.new());
+        trait_name := match(t.trait_impls.get(tri).cloned(), .Some(n) => n, .None => String.new());
         if(trait_name.len() > usize(0), {
           idx := trait_names.index_of(&trait_name);
           match(
             idx,
             .Some(existing_idx) => {
-              mut(lst) := match(trait_implementors.get_cloned(existing_idx), .Some(l) => l, .None => ArrayList(String).new());
+              mut(lst) := match(trait_implementors.get(existing_idx).cloned(), .Some(l) => l, .None => ArrayList(String).new());
               if(!lst.contains(&t.name), {
                 lst.push(t.name.clone());
                 trait_implementors(existing_idx) = lst;
@@ -2329,7 +2329,7 @@ build_cross_references :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
     // A copy: the model's lists are values, so the entry is written back by
     // index once its writes are done.
     mut(m) := match(
-      modules.get_cloned(mj),
+      modules.get(mj).cloned(),
       .Some(x) => x,
       .None => {
         mj = (mj + usize(1));
@@ -2339,7 +2339,7 @@ build_cross_references :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
     (tj : usize) = usize(0);
     while(tj < m.traits.len(), {
       tr := match(
-        m.traits.get_cloned(tj),
+        m.traits.get(tj).cloned(),
         .Some(x) => x,
         .None => {
           tj = (tj + usize(1));
@@ -2349,12 +2349,12 @@ build_cross_references :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
       match(
         trait_names.index_of(&tr.name),
         .Some(found_idx) => {
-          impls := match(trait_implementors.get_cloned(found_idx), .Some(l) => l, .None => ArrayList(String).new());
+          impls := match(trait_implementors.get(found_idx).cloned(), .Some(l) => l, .None => ArrayList(String).new());
           sorted := ArrayList(String).new();
           (si : usize) = usize(0);
           while(si < impls.len(), {
             match(
-              impls.get_cloned(si),
+              impls.get(si).cloned(),
               .Some(s) => {
                 sorted.push(s.clone());
               },
@@ -2423,7 +2423,7 @@ _fill_re_exported_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
   (mi : usize) = usize(0);
   while(mi < modules.len(), {
     m := match(
-      modules.get_cloned(mi),
+      modules.get(mi).cloned(),
       .Some(x) => x,
       .None => {
         mi = (mi + usize(1));
@@ -2433,7 +2433,7 @@ _fill_re_exported_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
     (ti : usize) = usize(0);
     while(ti < m.types.len(), {
       match(
-        m.types.get_cloned(ti),
+        m.types.get(ti).cloned(),
         .Some(t) => {
           score := _doc_type_doc_count(&t);
           if(score > usize(0), {
@@ -2446,7 +2446,7 @@ _fill_re_exported_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
               // — and registering that would let it claim the key and block the
               // declaring module's fully documented entry. Module walk order is
               // not something to depend on either way.
-              .Some(di) => if(score > _doc_type_doc_count(match(d_types.get_cloned(di), .Some(x) => x, .None => t.clone())), {
+              .Some(di) => if(score > _doc_type_doc_count(match(d_types.get(di).cloned(), .Some(x) => x, .None => t.clone())), {
                 d_types(di) = t;
               }),
               .None => {
@@ -2468,7 +2468,7 @@ _fill_re_exported_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
     // A copy: the model's lists are values, so the entry is written back by
     // index once its writes are done.
     mut(m2) := match(
-      modules.get_cloned(mj),
+      modules.get(mj).cloned(),
       .Some(x) => x,
       .None => {
         mj = (mj + usize(1));
@@ -2478,7 +2478,7 @@ _fill_re_exported_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
     (tj : usize) = usize(0);
     while(tj < m2.types.len(), {
       mut(t2) := match(
-        m2.types.get_cloned(tj),
+        m2.types.get(tj).cloned(),
         .Some(x) => x,
         .None => {
           tj = (tj + usize(1));
@@ -2488,7 +2488,7 @@ _fill_re_exported_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)({
       match(
         d_keys.index_of(`${t2.name}|${t2.signature}`),
         .Some(di) => match(
-          d_types.get_cloned(di),
+          d_types.get(di).cloned(),
           .Some(donor) => {
             _fill_doc_methods_from(&mut t2, &donor);
             _fill_doc_fields_from(&mut t2, &donor);
@@ -2532,7 +2532,7 @@ _doc_type_doc_count :: (fn(t : &DocType) -> usize)({
   (i : usize) = usize(0);
   while(i < t.methods.len(), {
     match(
-      t.methods.get_cloned(i),
+      t.methods.get(i).cloned(),
       .Some(f) => if(f.doc.is_some(), {
         n = (n + usize(1));
       }),
@@ -2546,7 +2546,7 @@ _doc_type_doc_count :: (fn(t : &DocType) -> usize)({
       (fi : usize) = usize(0);
       while(fi < fs.len(), {
         match(
-          fs.get_cloned(fi),
+          fs.get(fi).cloned(),
           .Some(f2) => if(f2.doc.is_some(), {
             n = (n + usize(1));
           }),
@@ -2563,7 +2563,7 @@ _doc_type_doc_count :: (fn(t : &DocType) -> usize)({
       (vi : usize) = usize(0);
       while(vi < vs.len(), {
         match(
-          vs.get_cloned(vi),
+          vs.get(vi).cloned(),
           .Some(v) => if(v.doc.is_some(), {
             n = (n + usize(1));
           }),
@@ -2581,14 +2581,14 @@ _fill_doc_methods_from :: (fn(dst : &mut DocType, src : &DocType) -> unit)({
   (i : usize) = usize(0);
   while(i < dst.methods.len(), {
     match(
-      dst.methods.get_cloned(i),
+      dst.methods.get(i).cloned(),
       .Some(dm) => if(dm.doc.is_none(), {
         (found : Option(String)) = Option(String).None;
         (found_from : Option(String)) = Option(String).None;
         (j : usize) = usize(0);
         while(j < src.methods.len(), {
           match(
-            src.methods.get_cloned(j),
+            src.methods.get(j).cloned(),
             .Some(sm) => if((sm.name == dm.name) && sm.doc.is_some(), {
               found = sm.doc.clone();
               found_from = sm.inherited_from.clone();
@@ -2629,12 +2629,12 @@ _fill_doc_fields_from :: (fn(dst : &mut DocType, src : &DocType) -> unit)({
   (i : usize) = usize(0);
   while(i < dfs.len(), {
     match(
-      dfs.get_cloned(i),
+      dfs.get(i).cloned(),
       .Some(df) => if(df.doc.is_none(), {
         (j : usize) = usize(0);
         while(j < sfs.len(), {
           match(
-            sfs.get_cloned(j),
+            sfs.get(j).cloned(),
             .Some(sf) => if((sf.name == df.name) && sf.doc.is_some(), {
               dfs(i) = DocField(name : df.name.clone(), type_ : df.type_.clone(), doc : sf.doc.clone(), default_value : df.default_value.clone());
               j = sfs.len();
@@ -2657,12 +2657,12 @@ _fill_doc_variants_from :: (fn(dst : &mut DocType, src : &DocType) -> unit)({
   (i : usize) = usize(0);
   while(i < dvs.len(), {
     match(
-      dvs.get_cloned(i),
+      dvs.get(i).cloned(),
       .Some(dv) => if(dv.doc.is_none(), {
         (j : usize) = usize(0);
         while(j < svs.len(), {
           match(
-            svs.get_cloned(j),
+            svs.get(j).cloned(),
             .Some(sv) => if((sv.name == dv.name) && sv.doc.is_some(), {
               dvs(i) = DocVariant(name : dv.name.clone(), fields : dv.fields.clone(), doc : sv.doc.clone(), discriminant : dv.discriminant.clone());
               j = svs.len();
@@ -2713,7 +2713,7 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
   (mi : usize) = usize(0);
   while(mi < modules.len(), {
     m := match(
-      modules.get_cloned(mi),
+      modules.get(mi).cloned(),
       .Some(x) => x,
       .None => {
         mi = (mi + usize(1));
@@ -2723,7 +2723,7 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
     (ti : usize) = usize(0);
     while(ti < m.traits.len(), {
       tr := match(
-        m.traits.get_cloned(ti),
+        m.traits.get(ti).cloned(),
         .Some(x) => x,
         .None => {
           ti = (ti + usize(1));
@@ -2735,7 +2735,7 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
       (fi : usize) = usize(0);
       while(fi < tr.methods.len(), {
         match(
-          tr.methods.get_cloned(fi),
+          tr.methods.get(fi).cloned(),
           .Some(fnc) => match(
             &fnc.doc,
             .Some(d) => if(d.len() > usize(0), {
@@ -2765,7 +2765,7 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
     // A copy: the model's lists are values, so the entry is written back by
     // index once its writes are done.
     mut(m2) := match(
-      modules.get_cloned(mj),
+      modules.get(mj).cloned(),
       .Some(x) => x,
       .None => {
         mj = (mj + usize(1));
@@ -2775,7 +2775,7 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
     (tj : usize) = usize(0);
     while(tj < m2.types.len(), {
       mut(ty) := match(
-        m2.types.get_cloned(tj),
+        m2.types.get(tj).cloned(),
         .Some(x) => x,
         .None => {
           tj = (tj + usize(1));
@@ -2785,7 +2785,7 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
       (fj : usize) = usize(0);
       while(fj < ty.methods.len(), {
         mm := match(
-          ty.methods.get_cloned(fj),
+          ty.methods.get(fj).cloned(),
           .Some(x) => x,
           .None => {
             fj = (fj + usize(1));
@@ -2798,17 +2798,17 @@ _inherit_trait_method_docs :: (fn(modules : &mut ArrayList(DocModule)) -> unit)(
           (found_trait : Option(String)) = Option(String).None;
           (ii : usize) = usize(0);
           while((ii < ty.trait_impls.len()) && found_doc.is_none(), {
-            tn := match(ty.trait_impls.get_cloned(ii), .Some(x) => x, .None => String.new());
+            tn := match(ty.trait_impls.get(ii).cloned(), .Some(x) => x, .None => String.new());
             match(
               t_names.index_of(tn.clone()),
               .Some(k) => {
-                names := match(t_method_names.get_cloned(k), .Some(x) => x, .None => ArrayList(String).new());
+                names := match(t_method_names.get(k).cloned(), .Some(x) => x, .None => ArrayList(String).new());
                 match(
                   names.index_of(mm.name.clone()),
                   .Some(di) => {
-                    docs := match(t_method_docs.get_cloned(k), .Some(x) => x, .None => ArrayList(String).new());
+                    docs := match(t_method_docs.get(k).cloned(), .Some(x) => x, .None => ArrayList(String).new());
                     match(
-                      docs.get_cloned(di),
+                      docs.get(di).cloned(),
                       .Some(d2) => {
                         found_doc = Option(String).Some(d2.clone());
                         found_trait = Option(String).Some(tn.clone());
@@ -2915,10 +2915,10 @@ _function_params_to_doc_params :: (
             continue;
           }
         );
-        is_ct := match(comptime_flags.get(i), .Some(b) => b, .None => false);
+        is_ct := match(comptime_flags.get(i).copied(), .Some(b) => b, .None => false);
         (default_str : Option(String)) = Option(String).None;
         match(
-          defaults.get_cloned(i),
+          defaults.get(i).cloned(),
           .Some(.Some(v)) => {
             default_str = Option(String).Some(value_to_string(&v));
           },
@@ -2929,7 +2929,7 @@ _function_params_to_doc_params :: (
         match(
           doc_lookup,
           .Some(dl) => {
-            doc = dl.get_cloned(label.clone());
+            doc = dl.get(label.clone()).cloned();
           },
           .None => ()
         );
@@ -2975,7 +2975,7 @@ _forall_params_to_doc_params :: (
         match(
           doc_lookup,
           .Some(dl) => {
-            doc = dl.get_cloned(label.clone());
+            doc = dl.get(label.clone()).cloned();
           },
           .None => ()
         );
@@ -3032,10 +3032,10 @@ build_doc_function :: (
     doc,
     .Some(text) => {
       parsed := parse_doc_comment(&text.*);
-      returns = parsed.sections.get_cloned(String.from("returns"));
-      errors = parsed.sections.get_cloned(String.from("errors"));
-      deprecated = parsed.sections.get_cloned(String.from("deprecated"));
-      examples = parsed.sections.get_cloned(String.from("examples"));
+      returns = parsed.sections.get(String.from("returns")).cloned();
+      errors = parsed.sections.get(String.from("errors")).cloned();
+      deprecated = parsed.sections.get(String.from("deprecated")).cloned();
+      examples = parsed.sections.get(String.from("examples")).cloned();
     },
     .None => ()
   );
@@ -3107,7 +3107,7 @@ _extract_methods :: (
   (i : usize) = usize(0);
   while(i < entries.len(), {
     entry := match(
-      entries.get_cloned(i),
+      entries.get(i).cloned(),
       .Some(e) => e,
       .None => {
         i = (i + usize(1));
@@ -3163,7 +3163,7 @@ _extract_generic_impl_info :: (
   (i : usize) = usize(0);
   while(i < entries.len(), {
     entry := match(
-      entries.get_cloned(i),
+      entries.get(i).cloned(),
       .Some(e) => e,
       .None => {
         i = (i + usize(1));
@@ -3179,9 +3179,9 @@ _extract_generic_impl_info :: (
     );
     (mi : usize) = usize(0);
     while((mi < entry.method_names.len()) && (mi < entry.method_types.len()), {
-      m_name := match(entry.method_names.get_cloned(mi), .Some(n) => n, .None => String.new());
+      m_name := match(entry.method_names.get(mi).cloned(), .Some(n) => n, .None => String.new());
       m_type := match(
-        entry.method_types.get_cloned(mi),
+        entry.method_types.get(mi).cloned(),
         .Some(t) => t,
         .None => {
           mi = (mi + usize(1));
@@ -3253,9 +3253,9 @@ _type_fields_to_doc_fields :: (
   out := ArrayList(DocField).new();
   (i : usize) = usize(0);
   while((i < field_labels.len()) && (i < field_types.len()), {
-    label := match(field_labels.get_cloned(i), .Some(l) => l, .None => String.new());
+    label := match(field_labels.get(i).cloned(), .Some(l) => l, .None => String.new());
     ty := match(
-      field_types.get_cloned(i),
+      field_types.get(i).cloned(),
       .Some(t) => t,
       .None => {
         i = (i + usize(1));
@@ -3266,7 +3266,7 @@ _type_fields_to_doc_fields :: (
       DocField(
         name : label.clone(),
         type_ : type_to_string(&ty),
-        doc : doc_lookup.get_cloned(label.clone()),
+        doc : doc_lookup.get(label.clone()).cloned(),
         default_value : Option(String).None
       )
     );
@@ -3306,7 +3306,7 @@ _enum_variants_to_doc_variants :: (
           DocVariant(
             name : v_name.clone(),
             fields : fields_opt,
-            doc : doc_lookup.get_cloned(v_name.clone()),
+            doc : doc_lookup.get(v_name.clone()).cloned(),
             discriminant : disc
           )
         );
@@ -3337,7 +3337,7 @@ _get_type_constructor_params :: (fn(field_type : &TypeValue) -> Option(ArrayList
   (i : usize) = usize(0);
   while(i < all_params.len(), {
     match(
-      all_params.get_cloned(i),
+      all_params.get(i).cloned(),
       .Some(p) => if(p.is_comptime, {
         comptime_params.push(p);
       }),
@@ -3449,7 +3449,7 @@ build_doc_module :: (
       }
     );
     value := match(value_list.get(i), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
-    doc := doc_lookup.get_cloned(field_name.clone());
+    doc := doc_lookup.get(field_name.clone()).cloned();
     // Skip empty-label fields (anonymous impl blocks) and compiler-internal
     // names.
     if(is_compiler_internal_field_name(field_name.clone()), {
@@ -3471,7 +3471,7 @@ build_doc_module :: (
             (token_trait_impls : ArrayList(String)) = ArrayList(String).new();
             (token_impls : ArrayList(DocImpl)) = ArrayList(DocImpl).new();
             match(
-              token_impl_info_map.get_cloned(field_name.clone()),
+              token_impl_info_map.get(field_name.clone()).cloned(),
               .Some(tii) => {
                 token_methods = tii.methods.clone();
                 token_trait_impls = tii.trait_impls.clone();
@@ -3483,7 +3483,7 @@ build_doc_module :: (
             (gi : usize) = usize(0);
             while(gi < generic_impl_info.impls.len(), {
               match(
-                generic_impl_info.impls.get_cloned(gi),
+                generic_impl_info.impls.get(gi).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3494,7 +3494,7 @@ build_doc_module :: (
             (ti2 : usize) = usize(0);
             while(ti2 < token_impls.len(), {
               match(
-                token_impls.get_cloned(ti2),
+                token_impls.get(ti2).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3511,7 +3511,7 @@ build_doc_module :: (
               _ => ()
             );
             base_trait_impls := match(
-              trait_impl_map.get_cloned(field_name.clone()),
+              trait_impl_map.get(field_name.clone()).cloned(),
               .Some(l) => l,
               .None => ArrayList(String).new()
             );
@@ -3539,7 +3539,7 @@ build_doc_module :: (
             (token_trait_impls : ArrayList(String)) = ArrayList(String).new();
             (token_impls : ArrayList(DocImpl)) = ArrayList(DocImpl).new();
             match(
-              token_impl_info_map.get_cloned(field_name.clone()),
+              token_impl_info_map.get(field_name.clone()).cloned(),
               .Some(tii) => {
                 token_methods = tii.methods.clone();
                 token_trait_impls = tii.trait_impls.clone();
@@ -3551,7 +3551,7 @@ build_doc_module :: (
             (gi : usize) = usize(0);
             while(gi < generic_impl_info.impls.len(), {
               match(
-                generic_impl_info.impls.get_cloned(gi),
+                generic_impl_info.impls.get(gi).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3562,7 +3562,7 @@ build_doc_module :: (
             (ti2 : usize) = usize(0);
             while(ti2 < token_impls.len(), {
               match(
-                token_impls.get_cloned(ti2),
+                token_impls.get(ti2).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3571,7 +3571,7 @@ build_doc_module :: (
               ti2 = (ti2 + usize(1));
             });
             base_trait_impls := match(
-              trait_impl_map.get_cloned(field_name.clone()),
+              trait_impl_map.get(field_name.clone()).cloned(),
               .Some(l) => l,
               .None => ArrayList(String).new()
             );
@@ -3598,7 +3598,7 @@ build_doc_module :: (
             (token_trait_impls : ArrayList(String)) = ArrayList(String).new();
             (token_impls : ArrayList(DocImpl)) = ArrayList(DocImpl).new();
             match(
-              token_impl_info_map.get_cloned(field_name.clone()),
+              token_impl_info_map.get(field_name.clone()).cloned(),
               .Some(tii) => {
                 token_methods = tii.methods.clone();
                 token_trait_impls = tii.trait_impls.clone();
@@ -3610,7 +3610,7 @@ build_doc_module :: (
             (gi : usize) = usize(0);
             while(gi < generic_impl_info.impls.len(), {
               match(
-                generic_impl_info.impls.get_cloned(gi),
+                generic_impl_info.impls.get(gi).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3621,7 +3621,7 @@ build_doc_module :: (
             (ti2 : usize) = usize(0);
             while(ti2 < token_impls.len(), {
               match(
-                token_impls.get_cloned(ti2),
+                token_impls.get(ti2).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3638,7 +3638,7 @@ build_doc_module :: (
               _ => ()
             );
             base_trait_impls := match(
-              trait_impl_map.get_cloned(field_name.clone()),
+              trait_impl_map.get(field_name.clone()).cloned(),
               .Some(l) => l,
               .None => ArrayList(String).new()
             );
@@ -3670,9 +3670,9 @@ build_doc_module :: (
                 tft := assoc_type_names_body.field_types();
                 (fi : usize) = usize(0);
                 while((fi < tfl.len()) && (fi < tft.len()), {
-                  t_label := match(tfl.get_cloned(fi), .Some(l) => l, .None => String.new());
+                  t_label := match(tfl.get(fi).cloned(), .Some(l) => l, .None => String.new());
                   t_type := match(
-                    tft.get_cloned(fi),
+                    tft.get(fi).cloned(),
                     .Some(t) => t,
                     .None => {
                       fi = (fi + usize(1));
@@ -3683,7 +3683,7 @@ build_doc_module :: (
                     associated_types.push(
                       DocAssociatedType(
                         name : t_label.clone(),
-                        doc : doc_lookup.get_cloned(t_label.clone()),
+                        doc : doc_lookup.get(t_label.clone()).cloned(),
                         constraint : Option(String).Some(type_to_string(&t_type))
                       )
                     );
@@ -3693,7 +3693,7 @@ build_doc_module :: (
                         build_doc_function(
                           t_label.clone(),
                           &t_type,
-                          doc_lookup.get_cloned(t_label.clone()),
+                          doc_lookup.get(t_label.clone()).cloned(),
                           true,
                           Option(String).Some(field_name.clone()),
                           Option(HashMap(String, String)).Some(doc_lookup.clone()),
@@ -3748,7 +3748,7 @@ build_doc_module :: (
                       build_doc_function(
                         m_label.clone(),
                         &m_type,
-                        doc_lookup.get_cloned(m_label.clone()),
+                        doc_lookup.get(m_label.clone()).cloned(),
                         true,
                         Option(String).Some(field_name.clone()),
                         Option(HashMap(String, String)).Some(doc_lookup.clone()),
@@ -3780,7 +3780,7 @@ build_doc_module :: (
           true => {
             // Other TypeValue — document as a type alias.
             base_trait_impls := match(
-              trait_impl_map.get_cloned(field_name.clone()),
+              trait_impl_map.get(field_name.clone()).cloned(),
               .Some(l) => l,
               .None => ArrayList(String).new()
             );
@@ -3822,7 +3822,7 @@ build_doc_module :: (
             (token_trait_impls : ArrayList(String)) = ArrayList(String).new();
             (token_impls : ArrayList(DocImpl)) = ArrayList(DocImpl).new();
             match(
-              token_impl_info_map.get_cloned(field_name.clone()),
+              token_impl_info_map.get(field_name.clone()).cloned(),
               .Some(tii) => {
                 token_methods = tii.methods.clone();
                 token_trait_impls = tii.trait_impls.clone();
@@ -3834,7 +3834,7 @@ build_doc_module :: (
             (gi : usize) = usize(0);
             while(gi < generic_impl_info.impls.len(), {
               match(
-                generic_impl_info.impls.get_cloned(gi),
+                generic_impl_info.impls.get(gi).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3845,7 +3845,7 @@ build_doc_module :: (
             (ti2 : usize) = usize(0);
             while(ti2 < token_impls.len(), {
               match(
-                token_impls.get_cloned(ti2),
+                token_impls.get(ti2).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3862,7 +3862,7 @@ build_doc_module :: (
               _ => ()
             );
             base_trait_impls := match(
-              trait_impl_map.get_cloned(field_name.clone()),
+              trait_impl_map.get(field_name.clone()).cloned(),
               .Some(l) => l,
               .None => ArrayList(String).new()
             );
@@ -3890,7 +3890,7 @@ build_doc_module :: (
             (token_trait_impls : ArrayList(String)) = ArrayList(String).new();
             (token_impls : ArrayList(DocImpl)) = ArrayList(DocImpl).new();
             match(
-              token_impl_info_map.get_cloned(field_name.clone()),
+              token_impl_info_map.get(field_name.clone()).cloned(),
               .Some(tii) => {
                 token_methods = tii.methods.clone();
                 token_trait_impls = tii.trait_impls.clone();
@@ -3902,7 +3902,7 @@ build_doc_module :: (
             (gi : usize) = usize(0);
             while(gi < generic_impl_info.impls.len(), {
               match(
-                generic_impl_info.impls.get_cloned(gi),
+                generic_impl_info.impls.get(gi).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3913,7 +3913,7 @@ build_doc_module :: (
             (ti2 : usize) = usize(0);
             while(ti2 < token_impls.len(), {
               match(
-                token_impls.get_cloned(ti2),
+                token_impls.get(ti2).cloned(),
                 .Some(im) => {
                   all_impls.push(im);
                 },
@@ -3922,7 +3922,7 @@ build_doc_module :: (
               ti2 = (ti2 + usize(1));
             });
             base_trait_impls := match(
-              trait_impl_map.get_cloned(field_name.clone()),
+              trait_impl_map.get(field_name.clone()).cloned(),
               .Some(l) => l,
               .None => ArrayList(String).new()
             );
@@ -3954,9 +3954,9 @@ build_doc_module :: (
                 tft := assoc_type_names_body3.field_types();
                 (fi : usize) = usize(0);
                 while((fi < tfl.len()) && (fi < tft.len()), {
-                  t_label := match(tfl.get_cloned(fi), .Some(l) => l, .None => String.new());
+                  t_label := match(tfl.get(fi).cloned(), .Some(l) => l, .None => String.new());
                   t_type := match(
-                    tft.get_cloned(fi),
+                    tft.get(fi).cloned(),
                     .Some(t) => t,
                     .None => {
                       fi = (fi + usize(1));
@@ -3967,7 +3967,7 @@ build_doc_module :: (
                     associated_types.push(
                       DocAssociatedType(
                         name : t_label.clone(),
-                        doc : doc_lookup.get_cloned(t_label.clone()),
+                        doc : doc_lookup.get(t_label.clone()).cloned(),
                         constraint : Option(String).Some(type_to_string(&t_type))
                       )
                     );
@@ -3977,7 +3977,7 @@ build_doc_module :: (
                         build_doc_function(
                           t_label.clone(),
                           &t_type,
-                          doc_lookup.get_cloned(t_label.clone()),
+                          doc_lookup.get(t_label.clone()).cloned(),
                           true,
                           Option(String).Some(field_name.clone()),
                           Option(HashMap(String, String)).Some(doc_lookup.clone()),
@@ -4032,7 +4032,7 @@ build_doc_module :: (
                       build_doc_function(
                         m_label.clone(),
                         &m_type,
-                        doc_lookup.get_cloned(m_label.clone()),
+                        doc_lookup.get(m_label.clone()).cloned(),
                         true,
                         Option(String).Some(field_name.clone()),
                         Option(HashMap(String, String)).Some(doc_lookup.clone()),
@@ -4092,7 +4092,7 @@ build_doc_module :: (
               (token_trait_impls : ArrayList(String)) = ArrayList(String).new();
               (token_impls : ArrayList(DocImpl)) = ArrayList(DocImpl).new();
               match(
-                token_impl_info_map.get_cloned(field_name.clone()),
+                token_impl_info_map.get(field_name.clone()).cloned(),
                 .Some(tii) => {
                   token_methods = tii.methods.clone();
                   token_trait_impls = tii.trait_impls.clone();
@@ -4104,7 +4104,7 @@ build_doc_module :: (
               (gi : usize) = usize(0);
               while(gi < generic_impl_info.impls.len(), {
                 match(
-                  generic_impl_info.impls.get_cloned(gi),
+                  generic_impl_info.impls.get(gi).cloned(),
                   .Some(im) => {
                     all_impls.push(im);
                   },
@@ -4115,7 +4115,7 @@ build_doc_module :: (
               (ti2 : usize) = usize(0);
               while(ti2 < token_impls.len(), {
                 match(
-                  token_impls.get_cloned(ti2),
+                  token_impls.get(ti2).cloned(),
                   .Some(im) => {
                     all_impls.push(im);
                   },
@@ -4124,7 +4124,7 @@ build_doc_module :: (
                 ti2 = (ti2 + usize(1));
               });
               base_trait_impls := match(
-                trait_impl_map.get_cloned(field_name.clone()),
+                trait_impl_map.get(field_name.clone()).cloned(),
                 .Some(l) => l,
                 .None => ArrayList(String).new()
               );
@@ -4160,7 +4160,7 @@ build_doc_module :: (
           Option(String).None,
           Option(HashMap(String, String)).Some(doc_lookup.clone()),
           String.new(),
-          source_fn_signatures.get_cloned(field_name.clone())
+          source_fn_signatures.get(field_name.clone()).cloned()
         )
       );
       i = (i + usize(1));

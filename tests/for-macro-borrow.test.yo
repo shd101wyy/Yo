@@ -91,8 +91,8 @@ test("String elements mutate in place through the inout binding", {
   for(&mut names, s => {
     s.push_str("!");
   });
-  assert(match(names.get_cloned(usize(0)), .Some(s) => (s == "a!"), .None => false), "first mutated in place");
-  assert(match(names.get_cloned(usize(1)), .Some(s) => (s == "b!"), .None => false), "second mutated in place");
+  assert(match(names.get(usize(0)).cloned(), .Some(s) => (s == "a!"), .None => false), "first mutated in place");
+  assert(match(names.get(usize(1)).cloned(), .Some(s) => (s == "b!"), .None => false), "second mutated in place");
 });
 test("for(s.bytes(), (b) => body) on String iterates and reads bytes", {
   s := `xyz`;
@@ -136,8 +136,8 @@ test("range-copy index writes stay in the copy", {
     i = (i + usize(1));
   });
   assert(arr(usize(1)) == i32(2), "source untouched");
-  assert(match(s.get(usize(0)), .Some(v) => (v == i32(20)), .None => false), "copy 2 -> 20");
-  assert(match(s.get(usize(2)), .Some(v) => (v == i32(40)), .None => false), "copy 4 -> 40");
+  assert(match(s.get(usize(0)).copied(), .Some(v) => (v == i32(20)), .None => false), "copy 2 -> 20");
+  assert(match(s.get(usize(2)).copied(), .Some(v) => (v == i32(40)), .None => false), "copy 4 -> 40");
 });
 test("break inside for(arr, (x) => body) exits the loop", {
   arr := [i32(10), i32(20), i32(30), i32(40), i32(50)];
@@ -391,8 +391,8 @@ test("for(map, (k, inout(v)) => body): key read-only, value borrowed", {
     v.* = (v.* + i32(10));
     keys.push(k.clone());
   });
-  assert(scores.get(String.from("a")) == Option(i32).Some(i32(11)), "a bumped in place");
-  assert(scores.get(String.from("b")) == Option(i32).Some(i32(12)), "b bumped in place");
+  assert(scores.get(String.from("a")).copied() == Option(i32).Some(i32(11)), "a bumped in place");
+  assert(scores.get(String.from("b")).copied() == Option(i32).Some(i32(12)), "b bumped in place");
   assert(keys.len() == usize(2), "both keys visited");
   scores.insert(String.from("c"), i32(3)); // guard released
   assert(scores.len() == usize(3), "insert after the loop");
@@ -411,13 +411,13 @@ test("borrowed for over Deque, BTreeMap and OrderedMap", {
   for(&mut bt, (k, v) => {
     v.* = (v.* + k.*);
   });
-  assert(bt.get(i32(2)) == Option(i32).Some(i32(22)), "btree value mutated in place");
+  assert(bt.get(i32(2)).copied() == Option(i32).Some(i32(22)), "btree value mutated in place");
   mut(om) := OrderedMap(i32, i32).new();
   om.insert(i32(7), i32(1));
   for(&mut om, (k, v) => {
     v.* = (v.* + k.*);
   });
-  assert(om.get(i32(7)) == Option(i32).Some(i32(8)), "ordered-map value mutated in place");
+  assert(om.get(i32(7)).copied() == Option(i32).Some(i32(8)), "ordered-map value mutated in place");
 });
 // The element binding is an `inout` local: it cannot be captured by a
 // closure (the existing second-class-reference gate).
@@ -755,7 +755,7 @@ test("borrowed for: read-only and fresh-storage methods on a copy do not trip th
     total = (total + (x.* * i32(ys.len())));
     assert(ys.contains(x), "contains reads");
     match(
-      ys.get(usize(0)),
+      ys.get(usize(0)).copied(),
       .Some(first) => {
         total = (total + first);
       },

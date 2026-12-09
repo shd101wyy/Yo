@@ -72,7 +72,7 @@
 { get_type_string, can_optimize_as_simple_enum, _checked_index_expr, _checked_fixed_array_subscript, _idx_c_string_literal, _is_decimal_literal, _parse_decimal, fat_address_member } :: import("../utils/index.yo");
 /// Argument code at index `i` (empty if absent).
 _a :: (fn(args : &ArrayList(String), i : usize) -> String)(
-  match(args.get_cloned(i), .Some(s) => s, .None => String.from(""))
+  match(args.get(i).cloned(), .Some(s) => s, .None => String.from(""))
 );
 /// `((a) <op> (b))`.
 _binop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
@@ -300,7 +300,7 @@ _as_saturating_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context :
   sty := match(
     expr,
     Rc(.FnCall(_, _, Rc(ua), _, _)) => match(
-      ua.get_cloned(usize(0)),
+      ua.get(usize(0)).cloned(),
       .Some(a0) => match(context.base.get_expr_info(&a0), .Some(aei) => Option(TypeValue).Some(Rc.clone(aei.ty())), .None => Option(TypeValue).None),
       .None => Option(TypeValue).None
     ),
@@ -384,7 +384,7 @@ _unary_operand_c_type :: (fn(expr : &AstExpr, context : &mut FunctionGenerationC
   match(
     expr,
     Rc(.FnCall(_, _, Rc(ua), _, _)) => match(
-      ua.get_cloned(usize(0)),
+      ua.get(usize(0)).cloned(),
       .Some(u0) => match(
         context.base.get_expr_info(&u0),
         .Some(uei) => if(
@@ -455,7 +455,7 @@ ei_ty :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> TypeValue
 /// annotates the place under it.
 _arg_is_unit :: (fn(expr : &AstExpr, i : usize, context : &FunctionGenerationContext) -> bool)(
   match(
-    ast_call_args_unmarked(expr).get_cloned(i),
+    ast_call_args_unmarked(expr).get(i).cloned(),
     .Some(a) => match(context.base.get_expr_info(&a), .Some(aei) => is_unit_type(&aei.ty()), .None => false),
     .None => false
   )
@@ -491,7 +491,7 @@ _void_effects :: (fn(args : &ArrayList(String)) -> String)({
 });
 /// Whether `__yo_as`'s source operand is a tagged (non-simple) enum.
 _as_source_is_tagged_enum :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> bool)(
-  match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(a0) => match(context.base.get_expr_info(&a0), .Some(aei) => (is_enum_type(&aei.ty()) && !can_optimize_as_simple_enum(&aei.ty())), .None => false), .None => false), Rc(.Atom(_, _)) => false)
+  match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(a0) => match(context.base.get_expr_info(&a0), .Some(aei) => (is_enum_type(&aei.ty()) && !can_optimize_as_simple_enum(&aei.ty())), .None => false), .None => false), Rc(.Atom(_, _)) => false)
 );
 /// Generate a Yo operator / inline-builtin function call.
 generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, indent : &String) -> String)(
@@ -551,7 +551,7 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
         target_c_type := get_type_string(ei_ty(expr, context), &mut context.base);
         // A fat pointer source (decision 49): to the same fat type it is
         // itself, and to a thin type it is its address word.
-        src_ty := match(expr, Rc(.FnCall(_, _, Rc(sa), _, _)) => match(sa.get_cloned(usize(0)), .Some(sa0) => match(context.base.get_expr_info(&sa0), .Some(sei) => Option(TypeValue).Some(Rc.clone(sei.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None), Rc(.Atom(_, _)) => Option(TypeValue).None);
+        src_ty := match(expr, Rc(.FnCall(_, _, Rc(sa), _, _)) => match(sa.get(usize(0)).cloned(), .Some(sa0) => match(context.base.get_expr_info(&sa0), .Some(sei) => Option(TypeValue).Some(Rc.clone(sei.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None), Rc(.Atom(_, _)) => Option(TypeValue).None);
         src_fat := match(&src_ty, .Some(st) => fat_address_member(st), .None => Option(String).None);
         if(src_fat.is_some() && match(&src_ty, .Some(st) => (get_type_string(st, &mut context.base) == target_c_type), .None => false), {
           return(`(${_a(args, usize(0))})`);
@@ -741,7 +741,7 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
       // Safe mode Phase 1: the fixed-array subscript is bounds-checked; the
       // first argument's ExprInfo names the concrete Array(T, N) whose N is
       // the bound (plans/backlog/SAFE_MODE.md §4, closes H1).
-      arr_expr_opt := match(expr, Rc(.FnCall(_, _, Rc(ua), _, _)) => ua.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None);
+      arr_expr_opt := match(expr, Rc(.FnCall(_, _, Rc(ua), _, _)) => ua.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
       arr_idx := match(
         arr_expr_opt,
         .Some(ae) => match(

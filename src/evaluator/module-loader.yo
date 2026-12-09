@@ -61,7 +61,7 @@
 _sync_registration_owner :: (fn() -> unit)({
   n := g_loading_keys.with(_c_len_1);
   owner := cond(
-    (n > usize(0)) => match(g_loading_keys.with(xs => xs.get_cloned(n - usize(1))), .Some(k) => k, .None => String.new()),
+    (n > usize(0)) => match(g_loading_keys.with(xs => xs.get(n - usize(1)).cloned()), .Some(k) => k, .None => String.new()),
     true => String.new()
   );
   set_registration_owner(&owner);
@@ -85,7 +85,7 @@ register_loading :: (fn(path : &String, env : &Environment) -> unit)({
 /// `.None` for a module never loaded through this loader.
 loading_key_for_module :: (fn(module : &String) -> Option(String))({
   canon := _canonical(module);
-  g_loading_key_by_canonical.with(m => m.get_cloned(&canon.*))
+  g_loading_key_by_canonical.with(m => m.get(&canon.*).cloned())
 });
 /// Remove the most-recent loading entry for `path` (LIFO — nested loads).
 unregister_loading :: (fn(path : &String) -> unit)({
@@ -93,7 +93,7 @@ unregister_loading :: (fn(path : &String) -> unit)({
   while(i > usize(0), {
     i = (i - usize(1));
     match(
-      g_loading_keys.with(xs => xs.get_cloned(i)),
+      g_loading_keys.with(xs => xs.get(i).cloned()),
       .Some(k) => if(k == path.*, {
         g_loading_keys.with_mut(xs => xs.drain(i .. (i + usize(1))));
         g_loading_envs.with_mut(xs => xs.drain(i .. (i + usize(1))));
@@ -119,9 +119,9 @@ loading_env :: (fn(path : &String) -> Option(Environment))({
   while(i > usize(0), {
     i = (i - usize(1));
     match(
-      g_loading_keys.with(xs => xs.get_cloned(i)),
+      g_loading_keys.with(xs => xs.get(i).cloned()),
       .Some(k) => if(k == path.*, {
-        return(g_loading_envs.with(xs => xs.get_cloned(i)));
+        return(g_loading_envs.with(xs => xs.get(i).cloned()));
       }),
       .None => ()
     );
@@ -146,7 +146,7 @@ loading_env :: (fn(path : &String) -> Option(Environment))({
 /// touches every edge endpoint).
 _canonical :: (fn(p : &String) -> Rc(String))(
   match(
-    _canonical_memo.with({ p : &p.* }(m) => m.get_cloned(p)),
+    _canonical_memo.with({ p : &p.* }(m) => m.get(p).cloned()),
     .Some(c) => c,
     .None => {
       c := Rc.new(canonical_module_path(p));
@@ -179,7 +179,7 @@ mark_owner_always_visible :: (fn(module : &String) -> unit)({
 import_closure_of :: (fn(module : &String) -> Rc(HashSet(String)))({
   start := _canonical(module);
   match(
-    g_import_closure_memo.with({ &start }(m) => m.get_cloned(start.as_ref())),
+    g_import_closure_memo.with({ &start }(m) => m.get(start.as_ref()).cloned()),
     .Some(s) => {
       return(s);
     },
@@ -190,7 +190,7 @@ import_closure_of :: (fn(module : &String) -> Rc(HashSet(String)))({
   (ai : usize) = usize(0);
   while(ai < g_always_visible_owners.with(_c_len_1), {
     match(
-      g_always_visible_owners.with({ ai }(xs) => xs.get_cloned(ai)),
+      g_always_visible_owners.with({ ai }(xs) => xs.get(ai).cloned()),
       .Some(o) => {
         _ := seen.insert(o);
       },
@@ -205,10 +205,10 @@ import_closure_of :: (fn(module : &String) -> Rc(HashSet(String)))({
     n := g_import_edge_importers.with(_c_len_1);
     (i : usize) = usize(0);
     while(i < n, {
-      from_p := match(g_import_edge_importers.with(xs => xs.get_cloned(i)), .Some(a) => (_canonical(&a).* == p), .None => false);
+      from_p := match(g_import_edge_importers.with(xs => xs.get(i).cloned()), .Some(a) => (_canonical(&a).* == p), .None => false);
       if(from_p, {
         match(
-          g_import_edge_imports.with(xs => xs.get_cloned(i)),
+          g_import_edge_imports.with(xs => xs.get(i).cloned()),
           .Some(t) => {
             tc := _canonical(&t);
             if(seen.insert(tc.*.clone()), {
@@ -232,8 +232,8 @@ record_import_edge :: (fn(importer : &String, imported : &String) -> unit)({
   n := g_import_edge_importers.with(_c_len_1);
   while(i < n, {
     same := (
-      match(g_import_edge_importers.with({ i }(xs) => xs.get_cloned(i)), .Some(a) => (a == importer.*), .None => false) &&
-        match(g_import_edge_imports.with(xs => xs.get_cloned(i)), .Some(b) => (b == imported.*), .None => false)
+      match(g_import_edge_importers.with({ i }(xs) => xs.get(i).cloned()), .Some(a) => (a == importer.*), .None => false) &&
+        match(g_import_edge_imports.with(xs => xs.get(i).cloned()), .Some(b) => (b == imported.*), .None => false)
     );
     if(same, {
       return(());
@@ -253,7 +253,7 @@ _drop_edges_from :: (fn(importer : &String) -> unit)({
   (i : usize) = g_import_edge_importers.with(_c_len_1);
   while(i > usize(0), {
     i = (i - usize(1));
-    same := match(g_import_edge_importers.with({ i }(xs) => xs.get_cloned(i)), .Some(a) => (a == importer.*), .None => false);
+    same := match(g_import_edge_importers.with({ i }(xs) => xs.get(i).cloned()), .Some(a) => (a == importer.*), .None => false);
     if(same, {
       g_import_edge_importers.with_mut(xs => xs.drain(i .. (i + usize(1))));
       g_import_edge_imports.with_mut(xs => xs.drain(i .. (i + usize(1))));
@@ -280,7 +280,7 @@ _module_cache_index :: (fn(path : &String) -> Option(usize))({
   n := g_module_cache_keys.with(_c_len_1);
   while((i < n) && idx.is_none(), {
     match(
-      g_module_cache_keys.with(xs => xs.get_cloned(i)),
+      g_module_cache_keys.with(xs => xs.get(i).cloned()),
       .Some(k) => if(k == path.*, {
         idx = Option(usize).Some(i);
       }),
@@ -307,7 +307,7 @@ module_cache_has :: (fn(path : &String) -> bool)(
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last_cloned());
+_c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last().cloned());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -335,12 +335,12 @@ load_module_from_cache :: (fn(path : &String) -> LoadModuleResult)(
     _module_cache_index(path.clone()),
     .Some(i) => LoadModuleResult(
       module_value : match(
-        g_module_cache_vals.with(xs => xs.get_cloned(i)),
+        g_module_cache_vals.with(xs => xs.get(i).cloned()),
         .Some(v) => v,
         .None => Rc.new(EvalValueNode.UnitVal)
       ),
       module_type : match(
-        g_module_cache_types.with(xs => xs.get_cloned(i)),
+        g_module_cache_types.with(xs => xs.get(i).cloned()),
         .Some(t) => t,
         .None => Rc.new(TypeValueNode.Unit)
       ),
@@ -416,7 +416,7 @@ update_module_cache_slot :: (fn(path : &String, name : &String, var : &Variable)
     .Some(i) => {
       (patched : bool) = false;
       match(
-        g_module_cache_vals.with(xs => xs.get_cloned(i)),
+        g_module_cache_vals.with(xs => xs.get(i).cloned()),
         .Some(mv) =>
           match(
             mv,
@@ -453,7 +453,7 @@ update_module_cache_slot :: (fn(path : &String, name : &String, var : &Variable)
       // rebuilt module type, and every later load reads that one.
       if(patched, {
         match(
-          g_module_cache_types.with(xs => xs.get_cloned(i)),
+          g_module_cache_types.with(xs => xs.get(i).cloned()),
           .Some(mt) => match(
             _module_type_with_field(&mt, name, &variable_value_type(var)),
             .Some(rebuilt) => {
@@ -506,7 +506,7 @@ invalidate_module :: (fn(path : &String) -> ArrayList(String))({
     (ri : usize) = usize(0);
     while(ri < removed.len(), {
       match(
-        removed.get_cloned(ri),
+        removed.get(ri).cloned(),
         .Some(r) => if(r == p, {
           already = true;
         }),
@@ -521,10 +521,10 @@ invalidate_module :: (fn(path : &String) -> ArrayList(String))({
       // obvious anyway).
       (ei : usize) = usize(0);
       while(ei < g_import_edge_imports.with(_c_len_1), {
-        hits := match(g_import_edge_imports.with(xs => xs.get_cloned(ei)), .Some(t) => (t == p), .None => false);
+        hits := match(g_import_edge_imports.with(xs => xs.get(ei).cloned()), .Some(t) => (t == p), .None => false);
         if(hits, {
           match(
-            g_import_edge_importers.with(xs => xs.get_cloned(ei)),
+            g_import_edge_importers.with(xs => xs.get(ei).cloned()),
             .Some(dep) => {
               worklist.push(dep);
             },

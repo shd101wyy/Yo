@@ -45,7 +45,7 @@ _ca_is_ident_byte :: (fn(b : u8) -> bool)(
 );
 /// Byte at `i`, or 0 past the end.
 _ca_bget :: (fn(bytes : &ArrayList(u8), i : usize) -> u8)(
-  match(bytes.get(i), .Some(b) => b, .None => u8(0))
+  match(bytes.get(i).copied(), .Some(b) => b, .None => u8(0))
 );
 /// True iff `bytes[pos..]` starts with `pat`'s bytes.
 _ca_matches :: (fn(bytes : &ArrayList(u8), pos : usize, pat : &String) -> bool)({
@@ -560,7 +560,7 @@ _ca_patch_chunk_markers :: (fn(body : &String, chunk_file : &String) -> Option(S
     (has_nl : bool) = false;
     while((le < n) && !has_nl, {
       match(
-        bytes.get(le),
+        bytes.get(le).copied(),
         .Some(b) => if(b == u8(10), {
           has_nl = true;
         }, {
@@ -644,8 +644,8 @@ _ca_merge_ranges :: (
   (i : usize) = usize(0);
   (j : usize) = usize(0);
   while((i < a.len()) || (j < b.len()), {
-    ai := a.get_cloned(i);
-    bj := b.get_cloned(j);
+    ai := a.get(i).cloned();
+    bj := b.get(j).cloned();
     match(
       ai,
       .Some(ra) => match(
@@ -707,7 +707,7 @@ assemble_chunks :: (
   (hi : usize) = usize(0);
   while(hi < header_ranges.len(), {
     match(
-      header_ranges.get_cloned(hi),
+      header_ranges.get(hi).cloned(),
       .Some(hr) => _ca_collect_static_def_names(_ca_slice(&code_bytes, hr.start_b, hr.end_b), &mut header_defined),
       .None => ()
     );
@@ -716,7 +716,7 @@ assemble_chunks :: (
   (ri : usize) = usize(0);
   while(ri < fn_ranges.len(), {
     match(
-      fn_ranges.get_cloned(ri),
+      fn_ranges.get(ri).cloned(),
       .Some(fr) => if(_ca_is_rc_helper(fr.c_name.clone()), {
         header_defined.insert(fr.c_name.clone());
         ()
@@ -735,7 +735,7 @@ assemble_chunks :: (
   (ai : usize) = usize(0);
   while(ai < all_ranges.len(), {
     match(
-      all_ranges.get_cloned(ai),
+      all_ranges.get(ai).cloned(),
       .Some(rr) => {
         (ci : usize) = prev_end;
         while(ci < rr.start_b, {
@@ -765,7 +765,7 @@ assemble_chunks :: (
   (fi : usize) = usize(0);
   while(fi < fn_ranges.len(), {
     match(
-      fn_ranges.get_cloned(fi),
+      fn_ranges.get(fi).cloned(),
       .Some(fr) => if(_ca_is_rc_helper(fr.c_name.clone()), {
         assigned.push(n);
       }, {
@@ -785,9 +785,9 @@ assemble_chunks :: (
     body.push_str("\n");
     (gi : usize) = usize(0);
     while(gi < fn_ranges.len(), {
-      if(match(assigned.get_cloned(gi), .Some(x) => (x == mi), .None => false), {
+      if(match(assigned.get(gi).cloned(), .Some(x) => (x == mi), .None => false), {
         match(
-          fn_ranges.get_cloned(gi),
+          fn_ranges.get(gi).cloned(),
           .Some(fr) => body.push_str(_ca_dequalify_statics(_ca_slice(&code_bytes, fr.start_b, fr.end_b), &header_defined).as_str()),
           .None => ()
         );
@@ -808,7 +808,7 @@ assemble_chunks :: (
   (sx : usize) = usize(0);
   while(sx < fns_texts.len(), {
     match(
-      fns_texts.get_cloned(sx),
+      fns_texts.get(sx).cloned(),
       .Some(ft) => _ca_collect_yo_refs(&ft, &mut referenced),
       .None => ()
     );
@@ -817,7 +817,7 @@ assemble_chunks :: (
   (sh : usize) = usize(0);
   while(sh < header_ranges.len(), {
     match(
-      header_ranges.get_cloned(sh),
+      header_ranges.get(sh).cloned(),
       .Some(hr) => _ca_collect_yo_refs(_ca_slice(&code_bytes, hr.start_b, hr.end_b), &mut referenced),
       .None => ()
     );
@@ -827,10 +827,10 @@ assemble_chunks :: (
   (pn : usize) = usize(0);
   while(pn < proto_names.len(), {
     match(
-      proto_names.get_cloned(pn),
+      proto_names.get(pn).cloned(),
       .Some(pname) => if(referenced.contains(pname.clone()), {
         match(
-          proto_map.get_cloned(&pname),
+          proto_map.get(&pname).cloned(),
           .Some(sig) => {
             protos.push_str(sig.as_str());
             protos.push_str(";\n");
@@ -857,7 +857,7 @@ assemble_chunks :: (
   (h2 : usize) = usize(0);
   while(h2 < header_ranges.len(), {
     match(
-      header_ranges.get_cloned(h2),
+      header_ranges.get(h2).cloned(),
       .Some(hr) => header_text.push_str(_ca_slice(&code_bytes, hr.start_b, hr.end_b).as_str()),
       .None => ()
     );
@@ -866,7 +866,7 @@ assemble_chunks :: (
   (r2 : usize) = usize(0);
   while(r2 < fn_ranges.len(), {
     match(
-      fn_ranges.get_cloned(r2),
+      fn_ranges.get(r2).cloned(),
       .Some(fr) => if(_ca_is_rc_helper(fr.c_name.clone()), {
         header_text.push_str(_ca_slice(&code_bytes, fr.start_b, fr.end_b).as_str());
       }),
@@ -891,7 +891,7 @@ assemble_chunks :: (
       body.push_str(decl_split.moved_part.as_str());
     });
     match(
-      fns_texts.get_cloned(ci2),
+      fns_texts.get(ci2).cloned(),
       .Some(ft) => body.push_str(ft.as_str()),
       .None => ()
     );

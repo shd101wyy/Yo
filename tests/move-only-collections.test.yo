@@ -123,7 +123,7 @@ test("HashMap of a move-only key with a copyable value: get copies the value onl
   mut(m) := HashMap(_McTok, i32).new();
   m.insert(_McTok(id : i32(1)), i32(10));
   m.insert(_McTok(id : i32(2)), i32(20));
-  assert(m.get(&_McTok(id : i32(2))).unwrap_or(i32(0)) == i32(20), "get reads the value without copying the key");
+  assert(m.get(&_McTok(id : i32(2))).copied().unwrap_or(i32(0)) == i32(20), "get reads the value without copying the key");
   match(m.insert(_McTok(id : i32(2)), i32(21)), .Some(old_) => assert(old_ == i32(20), "the old value"), .None => assert(false, "present"));
   assert(m.remove(&_McTok(id : i32(1))).unwrap_or(i32(0)) == i32(10), "remove drops the stored key");
   assert(m.len() == usize(1), "one key left");
@@ -194,7 +194,7 @@ test("BTreeMap of a move-only key", {
   m.insert(_McTok(id : i32(2)), i32(20));
   m.insert(_McTok(id : i32(1)), i32(10));
   m.insert(_McTok(id : i32(3)), i32(30));
-  assert(m.get(&_McTok(id : i32(2))).unwrap_or(i32(0)) == i32(20), "found by binary search, compared in place");
+  assert(m.get(&_McTok(id : i32(2))).copied().unwrap_or(i32(0)) == i32(20), "found by binary search, compared in place");
   match(m.insert(_McTok(id : i32(2)), i32(21)), .Some(old_) => assert(old_ == i32(20), "the old value"), .None => assert(false, "present"));
   assert(m.remove(&_McTok(id : i32(1))).unwrap_or(i32(0)) == i32(10), "removed");
   match(m.pop_first(), .Some(e) => assert(e.0.id == i32(2), "the order holds"), .None => assert(false, "non-empty"));
@@ -377,12 +377,12 @@ test("OrderedMap of a Drop key: insert, overwrite, remove, swap_remove, index_of
     assert(m.len() == usize(4), "four entries");
     assert(g_mc_kdropped == before, "inserting a new key drops nothing");
     assert(m.contains_key(&k2), "contains compares in place");
-    assert(m.get(&k3).unwrap() == i32(30), "get");
+    assert(m.get(&k3).copied().unwrap() == i32(30), "get");
     assert(m.index_of(&k3).unwrap() == usize(2), "index_of");
     // An overwrite moves only the value: the new key drops, the stored one stays.
     match(m.insert(_McKd(id : i32(2)), i32(200)), .Some(old_) => assert(old_ == i32(20), "the old value moves out"), .None => assert(false, "present"));
     assert(g_mc_kdropped == (before + i32(1)), "the overwritten insert's argument key dropped once");
-    assert(m.get(&k2).unwrap() == i32(200), "the new value is stored");
+    assert(m.get(&k2).copied().unwrap() == i32(200), "the new value is stored");
     // remove shifts the tail and fixes the position records.
     match(m.remove(&k1), .Some(v) => assert(v == i32(10), "the removed value moves out"), .None => assert(false, "present"));
     assert(g_mc_kdropped == (before + i32(2)), "remove dropped the stored key once");
@@ -392,8 +392,8 @@ test("OrderedMap of a Drop key: insert, overwrite, remove, swap_remove, index_of
     match(m.swap_remove(&k2), .Some(v) => assert(v == i32(200), "the swap-removed value moves out"), .None => assert(false, "present"));
     assert(g_mc_kdropped == (before + i32(3)), "swap_remove dropped the stored key once");
     assert(m.len() == usize(2), "two entries left");
-    assert(m.get(&k3).unwrap() == i32(30), "k3 still there");
-    assert(m.get(&_McKd(id : i32(4))).unwrap() == i32(40), "the last entry moved up");
+    assert(m.get(&k3).copied().unwrap() == i32(30), "k3 still there");
+    assert(m.get(&_McKd(id : i32(4))).copied().unwrap() == i32(40), "the last entry moved up");
     (mut(seen) : i32) = i32(0);
     for(&mut m, (k, _v) => {
       seen = (seen + k.id);

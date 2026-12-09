@@ -246,8 +246,8 @@ _push_variant :: (
     (sparts : String) = String.new();
     (i : usize) = usize(0);
     while(i < fields.len(), {
-      ft := match(fields.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-      flabel := match(labels.get_cloned(i), .Some(l) => l, .None => String.new());
+      ft := match(fields.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+      flabel := match(labels.get(i).cloned(), .Some(l) => l, .None => String.new());
       ph := cond(
         (flabel.len() > usize(0)) => flabel.clone(),
         true => type_to_string(&ft)
@@ -324,8 +324,8 @@ _type_member_items :: (
       t_types := t_labels_body.field_types();
       (i : usize) = usize(0);
       while(i < t_labels.len(), {
-        label := match(t_labels.get_cloned(i), .Some(l) => l, .None => String.new());
-        fty := match(t_types.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        label := match(t_labels.get(i).cloned(), .Some(l) => l, .None => String.new());
+        fty := match(t_types.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         keep := ((label.len() > usize(0)) && _is_ident_name(label.clone()));
         if(keep && !_hidden_name(label.clone()) && !seen.contains(label.clone()), {
           seen.insert(label.clone());
@@ -365,7 +365,7 @@ _push_registry_methods :: (
     (i : usize) = usize(0);
     while(i < entries.len(), {
       match(
-        entries.get_cloned(i),
+        entries.get(i).cloned(),
         .Some(en) => _push_method(en.label.clone(), &en.ty, out, seen),
         .None => ()
       );
@@ -396,12 +396,12 @@ _add_methods :: (
   (gi : usize) = usize(0);
   while(gi < gentries.len(), {
     match(
-      gentries.get_cloned(gi),
+      gentries.get(gi).cloned(),
       .Some(ge) => {
         (mi : usize) = usize(0);
         while(mi < ge.method_names.len(), {
-          mname := match(ge.method_names.get_cloned(mi), .Some(n) => n, .None => String.new());
-          mty := match(ge.method_types.get_cloned(mi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          mname := match(ge.method_names.get(mi).cloned(), .Some(n) => n, .None => String.new());
+          mty := match(ge.method_types.get(mi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
           if(mname.len() > usize(0), {
             _push_method(&mname, &mty, out, seen);
           });
@@ -432,7 +432,7 @@ _receiver_at :: (
   (ei : usize) = usize(0);
   while(ei < exprs.len(), {
     match(
-      exprs.get_cloned(ei),
+      exprs.get(ei).cloned(),
       .Some(e) => _collect_candidates(&e, target, &mut cands),
       .None => ()
     );
@@ -579,7 +579,7 @@ _expr_near_line :: (fn(e : &AstExpr, line : usize) -> bool)(
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => if(recur(&a, line), {
             return(true);
           }),
@@ -611,19 +611,19 @@ _expected_enum_at :: (
         // defines it to nothing), and user locals keep their names in the
         // emitted C, so `if (near)` became `if ()` on the windows target.
         near_cursor := (
-          match(args.get_cloned(usize(1)), .Some(r) => _expr_near_line(&r, line), .None => false) ||
-            match(args.get_cloned(usize(0)), .Some(l) => _expr_near_line(&l, line), .None => false)
+          match(args.get(usize(1)).cloned(), .Some(r) => _expr_near_line(&r, line), .None => false) ||
+            match(args.get(usize(0)).cloned(), .Some(l) => _expr_near_line(&l, line), .None => false)
         );
         if(near_cursor, {
           match(
-            args.get_cloned(usize(0)),
+            args.get(usize(0)).cloned(),
             .Some(lhs) => match(
               lhs,
               Rc(.FnCall(_, lhs_func, Rc(lhs_args), _, _)) => {
                 lhs_head := match(lhs_func, Rc(.Atom(_, lt)) => lt.*.value.*.clone(), _ => String.new());
                 if((lhs_head == ":") && (lhs_args.len() >= usize(2)), {
                   match(
-                    lhs_args.get_cloned(usize(1)),
+                    lhs_args.get(usize(1)).cloned(),
                     .Some(ty_expr) => match(
                       expr_info_table_get(info_table, ast_expr_id(&ty_expr)),
                       .Some(tinfo) => {
@@ -661,7 +661,7 @@ _expected_enum_at :: (
         (branch_near : bool) = false;
         while(bi < args.len(), {
           match(
-            args.get_cloned(bi),
+            args.get(bi).cloned(),
             .Some(b) => if(_expr_near_line(&b, line), {
               branch_near = true;
             }),
@@ -671,7 +671,7 @@ _expected_enum_at :: (
         });
         if(branch_near, {
           match(
-            args.get_cloned(usize(0)),
+            args.get(usize(0)).cloned(),
             .Some(subject) => match(
               expr_info_table_get(info_table, ast_expr_id(&subject)),
               .Some(sinfo) => match(
@@ -691,7 +691,7 @@ _expected_enum_at :: (
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => recur(&a, info_table, line, out),
           .None => ()
         );
@@ -727,7 +727,7 @@ _scan_idents :: (
         expr_info_table_get(info_table, ast_expr_id(e)),
         .Some(info) => if(at_or_before, {
           depth := info.env().frames_len();
-          best := match(env_depth.get(usize(0)), .Some(d) => d, .None => usize(0));
+          best := match(env_depth.get(usize(0)).copied(), .Some(d) => d, .None => usize(0));
           if((env_holder.len() == usize(0)) || (depth >= best), {
             if(env_holder.len() == usize(0), {
               env_holder.push(info.env());
@@ -744,10 +744,10 @@ _scan_idents :: (
       if((tok.*.*.kind == TokenKind.Identifier) && before, {
         name := tok.*.*.value.*.clone();
         match(
-          name_index.get(name.clone()),
+          name_index.get(name.clone()).copied(),
           .Some(idx) => {
-            old_row := match(name_rows.get(idx), .Some(r) => r, .None => usize(0));
-            old_col := match(name_cols.get(idx), .Some(c) => c, .None => usize(0));
+            old_row := match(name_rows.get(idx).copied(), .Some(r) => r, .None => usize(0));
+            old_col := match(name_cols.get(idx).copied(), .Some(c) => c, .None => usize(0));
             later := ((usize(tok.*.*.row) > old_row) || ((usize(tok.*.*.row) == old_row) && (usize(tok.*.*.column) > old_col)));
             if(later, {
               name_rows(idx) = usize(tok.*.*.row);
@@ -770,7 +770,7 @@ _scan_idents :: (
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => recur(&a, info_table, line, character, names, name_rows, name_cols, name_expr_ids, name_index, env_holder, env_depth),
           .None => ()
         );
@@ -866,7 +866,7 @@ _import_items :: (
   (i : usize) = usize(0);
   while(i < entries.len(), {
     match(
-      entries.get_cloned(i),
+      entries.get(i).cloned(),
       .Some(en) => {
         names.push(en.file_name.clone());
         match(
@@ -1113,7 +1113,7 @@ handle_completion :: (
 )({
   items := ArrayList(JsonValue).new();
   lines := text.split(String.from("\n"));
-  line_text := match(lines.get_cloned(line), .Some(l) => l, .None => String.new());
+  line_text := match(lines.get(line).cloned(), .Some(l) => l, .None => String.new());
   bytes := line_text.clone();
   // `character` is a RUNE column (what this server serves and receives — see
   // `rune_col_to_byte_offset`), while `bytes` and `line_text` are BYTE
@@ -1173,7 +1173,7 @@ handle_completion :: (
     (ti : usize) = usize(0);
     while(ti < tokens.len(), {
       t := match(
-        tokens.get_cloned(ti),
+        tokens.get(ti).cloned(),
         .Some(x) => x,
         .None => {
           return(JsonValue.Array(items : items));
@@ -1239,7 +1239,7 @@ handle_completion :: (
           (xi : usize) = usize(0);
           while(xi < exprs.len(), {
             match(
-              exprs.get_cloned(xi),
+              exprs.get(xi).cloned(),
               .Some(e) => _expected_enum_at(&e, info_table, line, &mut expected),
               .None => ()
             );
@@ -1283,7 +1283,7 @@ handle_completion :: (
   (si : usize) = usize(0);
   while(si < exprs.len(), {
     match(
-      exprs.get_cloned(si),
+      exprs.get(si).cloned(),
       .Some(e) => _scan_idents(&e, info_table, line, character, &mut names, &mut name_rows, &mut name_cols, &mut name_expr_ids, &mut name_index, &mut env_holder, &mut env_depth),
       .None => ()
     );
@@ -1297,7 +1297,7 @@ handle_completion :: (
       emitted.insert(name.clone());
       (detail : String) = String.new();
       (kind : usize) = K_VARIABLE;
-      eid := match(name_expr_ids.get(ni), .Some(x) => x, .None => usize(0));
+      eid := match(name_expr_ids.get(ni).copied(), .Some(x) => x, .None => usize(0));
       match(
         expr_info_table_get(info_table, eid),
         .Some(info) => {

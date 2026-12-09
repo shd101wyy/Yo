@@ -152,7 +152,7 @@ evaluate_identifier_and_operator :: (
   // E0408, before a miss forces a pending module-level definition: in a `fn`
   // definition's body, a name of the enclosing function's run-time scope is
   // neither a miss nor its module-level namesake.
-  if(try(raise_fn_definition_capture(&identifier_string, &found_variable, found_frame_idx_out.get(usize(0)), &token, env, ctx)), {
+  if(try(raise_fn_definition_capture(&identifier_string, &found_variable, found_frame_idx_out.get(usize(0)).copied(), &token, env, ctx)), {
     return(.Ok(Rc.clone(expr.*)));
   });
   variable := match(
@@ -244,13 +244,13 @@ evaluate_identifier_and_operator :: (
         std_exporters := lookup_std_exporters(&identifier_string);
         (mut(import_repair) : Option(String)) = Option(String).None;
         if(std_exporters.len() > usize(0), {
-          first_spec := match(std_exporters.get_cloned(usize(0)), .Some(s0) => s0, .None => String.new());
+          first_spec := match(std_exporters.get(usize(0)).cloned(), .Some(s0) => s0, .None => String.new());
           import_line := `{ ${identifier_string} } :: import("${first_spec}");`;
           (mut(spec_list) : String) = String.new();
           (mut(sxi) : usize) = usize(0);
           while(sxi < std_exporters.len(), {
             match(
-              std_exporters.get_cloned(sxi),
+              std_exporters.get(sxi).cloned(),
               .Some(sx) => {
                 if(sxi > usize(0), {
                   spec_list.push_str(", ");
@@ -581,14 +581,14 @@ evaluate_identifier_and_operator :: (
               // String == calls the #2 entry).
               (mut(cap_is_inner) : bool) = false;
               match(
-                found_frame_idx_out.get(usize(0)),
+                found_frame_idx_out.get(usize(0)).copied(),
                 .Some(cap_found_fi) => if(cap_found_fi >= closure_frame_level, {
                   cap_is_inner = true;
                 }),
                 .None => ()
               );
               if(debug_knob(`YO_DEBUG_CAPTURE`).is_some(), {
-                cap_dbg_fi := match(found_frame_idx_out.get(usize(0)), .Some(v) => v.to_string(), .None => `?`.to_string());
+                cap_dbg_fi := match(found_frame_idx_out.get(usize(0)).copied(), .Some(v) => v.to_string(), .None => `?`.to_string());
                 cap_dbg_ev_top := match(sub_env.frame_at(closure_frame_level - usize(1)), .Some(fr) => fr.id().to_string(), .None => `?`.to_string());
                 cap_dbg_cur_top := match(env.last_frame(), .Some(fr2) => fr2.id().to_string(), .None => `?`.to_string());
                 eprintln(`[cap-fb] name=${variable.*.name} found_fi=${cap_dbg_fi} closure_fl=${closure_frame_level.to_string()} var_fl=${variable.*.frame_level.to_string()} inner=${cap_is_inner.to_string()} ev_top=${cap_dbg_ev_top} cur_frames=${env.frames_len().to_string()} cur_top=${cap_dbg_cur_top}`);
@@ -645,7 +645,7 @@ evaluate_identifier_and_operator :: (
               // construction).
               (mut(ab_is_inner) : bool) = false;
               match(
-                found_frame_idx_out.get(usize(0)),
+                found_frame_idx_out.get(usize(0)).copied(),
                 .Some(ab_found_fi) => if(ab_found_fi >= async_frame_level, {
                   ab_is_inner = true;
                 }),
@@ -717,7 +717,7 @@ _first_code_row :: (fn(source : &String) -> usize)({
   lines := source.split(String.from("\n"));
   (mut(r) : usize) = usize(0);
   while(r < lines.len(), {
-    t := match(lines.get_cloned(r), .Some(l) => l.trim(), .None => String.new());
+    t := match(lines.get(r).cloned(), .Some(l) => l.trim(), .None => String.new());
     if((t.len() > usize(0)) && !t.starts_with(String.from("//")), {
       return(r);
     });

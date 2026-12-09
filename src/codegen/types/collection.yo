@@ -84,7 +84,7 @@ _intern_type_c_name_fresh :: (fn(key : &String) -> String)({
     // The probe borrows `id` only for the call (`with`'s callback is an
     // `FnMut`): the loop reassigns `id` below, which an implicit capture
     // would move and a lasting borrow would freeze.
-    prev_owner := _g_type_c_name_intern_r.with({ &id }(m) => m.get_cloned(id));
+    prev_owner := _g_type_c_name_intern_r.with({ &id }(m) => m.get(id).cloned());
     match(
       prev_owner,
       .Some(owner) => {
@@ -110,7 +110,7 @@ _intern_type_c_name_fresh :: (fn(key : &String) -> String)({
 });
 _intern_type_c_name :: (fn(key : &String) -> String)(
   match(
-    _g_type_c_name_intern.with({ key : &key.* }(m) => m.get_cloned(key)),
+    _g_type_c_name_intern.with({ key : &key.* }(m) => m.get(key).cloned()),
     .Some(existing) => existing,
     .None => _intern_type_c_name_fresh(key)
   )
@@ -335,7 +335,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
     stable := stable_type_identity(&type);
     (mut(aliased) : bool) = false;
     match(
-      g_stable_to_key.with({ &stable }(m) => m.get_cloned(stable.clone())),
+      g_stable_to_key.with({ &stable }(m) => m.get(stable.clone()).cloned()),
       .Some(prev_key) => if(!(prev_key == tk), {
         // Same type, EVOLVED key render: alias to the first registration
         // instead of adding (and later emitting) a second entry. Do NOT skip
@@ -390,7 +390,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         (mut(i) : usize) = usize(0);
         while(i < n, {
           match(
-            runtime_fields.get_cloned(i),
+            runtime_fields.get(i).cloned(),
             .Some(rf) => if(!is_function_type(&rf.ty), {
               recur(&rf.ty, context);
             }),
@@ -471,7 +471,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         (mut(i) : usize) = usize(0);
         while(i < n, {
           match(
-            field_types.get_cloned(i),
+            field_types.get(i).cloned(),
             .Some(ft) => match(
               &ft,
               Rc(.Func({ param_types : __mpt, result : __mres })) => {
@@ -556,13 +556,13 @@ collect_pointer_pointees :: (fn(context : &mut CodeGenContext) -> unit)({
     (mut(i) : usize) = usize(0);
     while(i < n, {
       match(
-        snapshot.get_cloned(i),
+        snapshot.get(i).cloned(),
         .Some(t) => {
           rfs := get_runtime_struct_fields(&t);
           nf := rfs.len();
           (mut(fi) : usize) = usize(0);
           while(fi < nf, {
-            match(rfs.get_cloned(fi), .Some(rf) => _collect_field_pointees(&rf.ty, context), .None => ());
+            match(rfs.get(fi).cloned(), .Some(rf) => _collect_field_pointees(&rf.ty, context), .None => ());
             fi = (fi + usize(1));
           });
         },
@@ -647,7 +647,7 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
           nd := drops.len();
           (di : usize) = usize(0);
           while(di < nd, {
-            match(drops.get_cloned(di), .Some(de) => collect_types_from_expr(&de, context, info), .None => ());
+            match(drops.get(di).cloned(), .Some(de) => collect_types_from_expr(&de, context, info), .None => ());
             di = (di + usize(1));
           });
         },
@@ -675,7 +675,7 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
           nr := rds.len();
           (ri : usize) = usize(0);
           while(ri < nr, {
-            match(rds.get_cloned(ri), .Some(rd) => collect_type(&rd.ty, context), .None => ());
+            match(rds.get(ri).cloned(), .Some(rd) => collect_type(&rd.ty, context), .None => ());
             ri = (ri + usize(1));
           });
         },
@@ -693,7 +693,7 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
           .Some(cinits) => {
             (cii : usize) = usize(0);
             while(cii < cinits.len(), {
-              match(cinits.get_cloned(cii), .Some(cfi) => collect_types_from_expr(&cfi.init, context, info), .None => ());
+              match(cinits.get(cii).cloned(), .Some(cfi) => collect_types_from_expr(&cfi.init, context, info), .None => ());
               cii = (cii + usize(1));
             });
           },
@@ -714,7 +714,7 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
       n := args.len();
       (i : usize) = usize(0);
       while(i < n, {
-        match(args.get_cloned(i), .Some(a) => collect_types_from_expr(&a, context, info), .None => ());
+        match(args.get(i).cloned(), .Some(a) => collect_types_from_expr(&a, context, info), .None => ());
         i = (i + usize(1));
       });
     },
@@ -772,7 +772,7 @@ collect_required_types :: (fn(module_value : &EvalValue, context : &mut CodeGenC
   (mli : usize) = usize(0);
   while(mli < mlv_inits.len(), {
     match(
-      mlv_inits.get_cloned(mli),
+      mlv_inits.get(mli).cloned(),
       .Some(ie) => collect_types_from_expr(&ie, context, info),
       .None => ()
     );
@@ -808,7 +808,7 @@ collect_types_of_registered_functions :: (fn(context : &mut CodeGenContext, info
     nk := keys.len();
     (ki : usize) = usize(0);
     while(ki < nk, {
-      key := match(keys.get_cloned(ki), .Some(k) => k, .None => String.from(""));
+      key := match(keys.get(ki).cloned(), .Some(k) => k, .None => String.from(""));
       if(!processed.contains(key.clone()), {
         processed.insert(key.clone());
         found_new = true;

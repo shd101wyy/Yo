@@ -39,7 +39,7 @@ _borrowed_match_site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.
 borrowed_match_scrutinee_kind :: (fn(tok : &Token) -> u8)(
   cond(
     (g_borrowed_match_sites.with(_c_len_1) == usize(0)) => u8(0),
-    true => match(g_borrowed_match_sites.with({ tok : &tok.* }(m) => m.get(_borrowed_match_site_key(tok))), .Some(k) => k, .None => u8(0))
+    true => match(g_borrowed_match_sites.with({ tok : &tok.* }(m) => m.get(_borrowed_match_site_key(tok)).copied()), .Some(k) => k, .None => u8(0))
   )
 );
 export(borrowed_match_scrutinee_kind);
@@ -103,7 +103,7 @@ brace_block_field :: (fn(tok : &Token) -> Option(String))({
     return(Option(String).None);
   });
   key := _brace_block_key(tok);
-  g_brace_blocks.with({ key }(m) => m.get_cloned(&key))
+  g_brace_blocks.with({ key }(m) => m.get(&key).cloned())
 });
 export(note_brace_block, brace_block_field);
 /// The Yo builtin keyword strings used by the parser.
@@ -779,7 +779,7 @@ owner_deref_object :: (fn(e : &AstExpr) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
-    Rc(.FnCall(od_id, _, _, _, _)) => g_owner_deref_objects.with(m => m.get_cloned(&od_id.*))
+    Rc(.FnCall(od_id, _, _, _, _)) => g_owner_deref_objects.with(m => m.get(&od_id.*).cloned())
   )
 );
 /// The projection call an owner's `.*` reads: `object.deref()`, or
@@ -799,7 +799,7 @@ _recorded_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
-    Rc(.FnCall(rn_id, _, _, _, _)) => g_rewritten_nodes.with(m => m.get_cloned(&rn_id.*))
+    Rc(.FnCall(rn_id, _, _, _, _)) => g_rewritten_nodes.with(m => m.get(&rn_id.*).cloned())
   )
 );
 /// Whether the evaluator recorded a rewrite of `e` (`note_rewritten_node`).
@@ -841,7 +841,7 @@ _view_children :: (fn(base : &AstExpr) -> AstExpr)(
       (i : usize) = usize(0);
       while(i < rv_args.len(), i = (i + usize(1)), {
         match(
-          rv_args.get_cloned(i),
+          rv_args.get(i).cloned(),
           .Some(a) => match(
             _recorded_rewrite(&a),
             .Some(ar) => {
@@ -888,7 +888,7 @@ clone_expr_fresh_ids :: (fn(e : &AstExpr) -> AstExpr)({
       n := args.len();
       while(ci < n, {
         match(
-          args.get_cloned(ci),
+          args.get(ci).cloned(),
           .Some(a) => {
             new_args.push(recur(&a));
           },
@@ -1025,8 +1025,8 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
           func_tok_val := ast_expr_text(&func_box.*).*.clone();
           cond(
             (n == usize(1)) => {
-              arg0_str := recur(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()));
-              is_fc := ast_expr_is_fn_call(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()));
+              arg0_str := recur(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()));
+              is_fc := ast_expr_is_fn_call(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()));
               cond(
                 (func_tok_val == ".") => cond(
                   is_fc => `${func_tok_val}(${arg0_str})`,
@@ -1036,20 +1036,20 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
               )
             },
             ((n == usize(2)) && is_infix.*) => {
-              lhs0 := recur(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()));
-              rhs0 := recur(match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
+              lhs0 := recur(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()));
+              rhs0 := recur(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
               lhs := cond(
-                (ast_expr_is_infix_op_fn_call(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr())) || ast_expr_is_atom_and_operator(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()))) => `(${lhs0})`,
+                (ast_expr_is_infix_op_fn_call(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr())) || ast_expr_is_atom_and_operator(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()))) => `(${lhs0})`,
                 true => lhs0
               );
               rhs := cond(
-                (ast_expr_is_infix_op_fn_call(match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr())) || ast_expr_is_atom_and_operator(match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()))) => `(${rhs0})`,
+                (ast_expr_is_infix_op_fn_call(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr())) || ast_expr_is_atom_and_operator(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()))) => `(${rhs0})`,
                 true => rhs0
               );
               cond(
                 (func_tok_val == ".") => {
                   rhs_final := cond(
-                    ast_expr_is_fn_call(match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr())) => `(${rhs})`,
+                    ast_expr_is_fn_call(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr())) => `(${rhs})`,
                     true => rhs
                   );
                   `(${lhs}.${rhs_final})`
@@ -1065,7 +1065,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
                 if(i > usize(0), {
                   sb.write_str(", ");
                 });
-                arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+                arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
                 sb.write_str(recur(&arg).as_str());
                 i = (i + usize(1));
               });
@@ -1080,7 +1080,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
             if(i > usize(0), {
               sb.write_str(", ");
             });
-            arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+            arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
             sb.write_str(recur(&arg).as_str());
             i = (i + usize(1));
           });
@@ -1114,7 +1114,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
             if((i == usize(0)) && (scr_marker == u8(2)), {
               sb.write_str("&mut ");
             });
-            arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+            arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
             sb.write_str(recur(&arg).as_str());
             i = (i + usize(1));
           });
@@ -1148,7 +1148,7 @@ collect_minted_yo_names :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> un
       collect_minted_yo_names(&func_box.*, out);
       (i : usize) = usize(0);
       while(i < args.len(), {
-        match(args.get_cloned(i), .Some(a) => collect_minted_yo_names(&a, out), .None => ());
+        match(args.get(i).cloned(), .Some(a) => collect_minted_yo_names(&a, out), .None => ());
         i = (i + usize(1));
       });
     }
@@ -1193,7 +1193,7 @@ _mark_member :: (fn(a : &AstExpr, roles : &mut AtomRoles) -> unit)({
       (i : usize) = usize(0);
       while(i < cargs.len(), {
         match(
-          cargs.get_cloned(i),
+          cargs.get(i).cloned(),
           .Some(ca) => _classify_roles(&ca, roles),
           .None => ()
         );
@@ -1219,7 +1219,7 @@ _classify_roles :: (fn(e : &AstExpr, roles : &mut AtomRoles) -> unit)({
           (start : usize) = usize(0);
           if(is_infix.*, {
             match(
-              args.get_cloned(usize(0)),
+              args.get(usize(0)).cloned(),
               .Some(receiver) => recur(&receiver, roles),
               .None => ()
             );
@@ -1228,7 +1228,7 @@ _classify_roles :: (fn(e : &AstExpr, roles : &mut AtomRoles) -> unit)({
           (i : usize) = start;
           while(i < args.len(), {
             match(
-              args.get_cloned(i),
+              args.get(i).cloned(),
               .Some(a) => _mark_member(&a, roles),
               .None => ()
             );
@@ -1241,7 +1241,7 @@ _classify_roles :: (fn(e : &AstExpr, roles : &mut AtomRoles) -> unit)({
           (j : usize) = usize(0);
           while(j < args.len(), {
             match(
-              args.get_cloned(j),
+              args.get(j).cloned(),
               .Some(a) => {
                 (handled : bool) = false;
                 if(!declaring, {
@@ -1252,7 +1252,7 @@ _classify_roles :: (fn(e : &AstExpr, roles : &mut AtomRoles) -> unit)({
                       if(is_pair && (pair_args.len() == usize(2)), {
                         handled = true;
                         match(
-                          pair_args.get_cloned(usize(0)),
+                          pair_args.get(usize(0)).cloned(),
                           .Some(lhs) => match(
                             Rc.clone(lhs),
                             Rc(.Atom(lid, _)) => {
@@ -1263,7 +1263,7 @@ _classify_roles :: (fn(e : &AstExpr, roles : &mut AtomRoles) -> unit)({
                           .None => ()
                         );
                         match(
-                          pair_args.get_cloned(usize(1)),
+                          pair_args.get(usize(1)).cloned(),
                           .Some(rhs) => recur(&rhs, roles),
                           .None => ()
                         );
@@ -1291,7 +1291,7 @@ classify_atom_roles :: (fn(exprs : &ArrayList(AstExpr)) -> AtomRoles)({
   (i : usize) = usize(0);
   while(i < exprs.len(), {
     match(
-      exprs.get_cloned(i),
+      exprs.get(i).cloned(),
       .Some(e) => _classify_roles(&e, &mut roles),
       .None => ()
     );
@@ -1520,7 +1520,7 @@ ast_expr_is_atom_of_any :: (fn(e : &AstExpr, values : &ArrayList(&(str, static))
       n := values.len();
       i := usize(0);
       while(i < n, {
-        v := match(values.get(i), .Some(s) => s, .None => "~unreachable~");
+        v := match(values.get(i).copied(), .Some(s) => s, .None => "~unreachable~");
         if(tok.*.*.value.* == v, {
           return(true);
         });
@@ -1627,7 +1627,7 @@ reject_old_mode_spelling :: (fn(e : &AstExpr) -> Result(unit, AnyError))(
 ast_expr_is_capture_mode_entry :: (fn(e : &AstExpr) -> bool)(
   (ast_expr_is_fn_call_of(e, BK_IMM, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_MUT, Option(usize).Some(usize(1)))) && match(
     e,
-    Rc(.FnCall(_, _, Rc(ce_args), ce_infix, _)) => (!ce_infix.* && match(ce_args.get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false)),
+    Rc(.FnCall(_, _, Rc(ce_args), ce_infix, _)) => (!ce_infix.* && match(ce_args.get(usize(0)).cloned(), .Some(a) => ast_expr_is_atom(&a), .None => false)),
     Rc(.Atom(_, _)) => false
   )
 );
@@ -1673,7 +1673,7 @@ ast_expr_strip_borrow_marker :: (fn(e : &AstExpr) -> AstExpr)(
   cond(
     (ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1)))) => match(
       e,
-      Rc(.FnCall(_, _, Rc(sm_args), _, _)) => match(sm_args.get_cloned(usize(0)), .Some(sm_a) => sm_a, .None => Rc.clone(e.*)),
+      Rc(.FnCall(_, _, Rc(sm_args), _, _)) => match(sm_args.get(usize(0)).cloned(), .Some(sm_a) => sm_a, .None => Rc.clone(e.*)),
       Rc(.Atom(_, _)) => Rc.clone(e.*)
     ),
     true => Rc.clone(e.*)
@@ -1719,7 +1719,7 @@ note_io_call_alloc :: (fn(call : &AstExpr, alloc : &AstExpr) -> unit)({
 /// The evaluated `alloc : a` argument of the io builtin `call` (`note_io_call_alloc`).
 io_call_alloc_arg :: (fn(call : &AstExpr) -> Option(AstExpr))({
   sa_id := ast_expr_id(call);
-  g_io_call_allocs.with({ sa_id }(m) => m.get_cloned(&sa_id))
+  g_io_call_allocs.with({ sa_id }(m) => m.get(&sa_id).cloned())
 });
 /// A place as the user writes it, for diagnostics: `x`, `self.*.buf`,
 /// `xs(i).name`. `ast_expr_to_string` parenthesizes every operator node
@@ -1732,9 +1732,9 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
     Rc(.Atom(_, _)) => ast_expr_text(e).*.clone(),
     Rc(.FnCall(_, pf, Rc(pargs), _, _)) => cond(
       ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => {
-        base := recur(match(pargs.get_cloned(usize(0)), .Some(b) => b, .None => make_err_expr()));
+        base := recur(match(pargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()));
         field := match(
-          pargs.get_cloned(usize(1)),
+          pargs.get(usize(1)).cloned(),
           .Some(Rc(.Atom(_, ft))) => ft.*.value.*.clone(),
           .Some(f) => recur(&f),
           .None => String.new()
@@ -1755,7 +1755,7 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
           if(pi > usize(0), {
             out.push_str(", ");
           });
-          out.push_str(ast_expr_to_string(match(pargs.get_cloned(pi), .Some(a) => a, .None => make_err_expr())).as_str());
+          out.push_str(ast_expr_to_string(match(pargs.get(pi).cloned(), .Some(a) => a, .None => make_err_expr())).as_str());
         });
         out.push_str(")");
         out
@@ -1778,7 +1778,7 @@ ast_expr_is_fn_call_of_any :: (fn(e : &AstExpr, func_names : &ArrayList(&(str, s
           i := usize(0);
           found := false;
           while(i < n, {
-            v := match(func_names.get(i), .Some(s) => s, .None => "~unreachable~");
+            v := match(func_names.get(i).copied(), .Some(s) => s, .None => "~unreachable~");
             if(tok.*.*.value.* == v, {
               found = true;
               return(found);
@@ -1828,8 +1828,8 @@ exprs_are_equal :: (fn(e1 : &AstExpr, e2 : &AstExpr) -> bool)(
         });
         i := usize(0);
         while(i < n1, {
-          a1 := match(args1.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-          a2 := match(args2.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+          a1 := match(args1.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
+          a2 := match(args2.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
           if(!recur(&a1, &a2), {
             return(false);
           });
@@ -2098,13 +2098,13 @@ _unwrap_if_label :: (fn(arg : &AstExpr, label : &(str, static)) -> Option(AstExp
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   label_matches := match(
-    pair_args.get_cloned(usize(0)),
+    pair_args.get(usize(0)).cloned(),
     .Some(Rc(.Atom(_, ltok))) => (ltok.*.value.* == label),
     _ => false
   );
   cond(
     label_matches => match(
-      pair_args.get_cloned(usize(1)),
+      pair_args.get(usize(1)).cloned(),
       .Some(v) => Option(AstExpr).Some(v),
       .None => Option(AstExpr).None
     ),
@@ -2180,7 +2180,7 @@ _borrow_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
         sf,
         Rc(.Atom(_, sft)) => cond(
           ((sft.*.*.value.* == BK_BORROW_MUT) || (sft.*.*.value.* == BF_ADDRESS_OF)) => Option(_BorrowSigil).Some(
-            _BorrowSigil(is_mut : (sft.*.*.value.* == BK_BORROW_MUT), inner : match(sargs.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()), tok : Rc.clone(sft.*))
+            _BorrowSigil(is_mut : (sft.*.*.value.* == BK_BORROW_MUT), inner : match(sargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()), tok : Rc.clone(sft.*))
           ),
           true => Option(_BorrowSigil).None
         ),
@@ -2207,7 +2207,7 @@ _bs_infix_pair :: (fn(e : &AstExpr, op : &(str, static)) -> Option(_BsPair))(
     e,
     Rc(.FnCall(_, pf, Rc(pargs), p_infix, _)) => cond(
       (p_infix.* && (pargs.len() == usize(2)) && ast_expr_is_atom_of(&pf.*, op)) => Option(_BsPair).Some(
-        _BsPair(lhs : match(pargs.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()), rhs : match(pargs.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()))
+        _BsPair(lhs : match(pargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()), rhs : match(pargs.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()))
       ),
       true => Option(_BsPair).None
     ),
@@ -2257,7 +2257,7 @@ _bs_wrap_label :: (fn(label : &AstExpr, s : &_BorrowSigil) -> AstExpr)(
   cond(
     (ast_expr_is_fn_call_of(label, BK_COMPTIME, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(label, "sink", Option(usize).Some(usize(1)))) => {
       inner := ArrayList(AstExpr).new();
-      inner.push(_borrow_mode_call1(s.is_mut, match(_bs_args(label).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()), &s.tok));
+      inner.push(_borrow_mode_call1(s.is_mut, match(_bs_args(label).get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()), &s.tok));
       _bs_with_args(label, &inner)
     },
     true => _borrow_mode_call1(s.is_mut, label, &s.tok)
@@ -2273,7 +2273,7 @@ _bs_label_is_mode :: (fn(label : &AstExpr) -> bool)(
   cond(
     (ast_expr_is_fn_call_of(label, BK_IMM, Option(usize).None) || ast_expr_is_fn_call_of(label, BK_MUT, Option(usize).None)) => true,
     (ast_expr_is_fn_call_of(label, BK_COMPTIME, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(label, "sink", Option(usize).Some(usize(1)))) => match(
-      _bs_args(label).get_cloned(usize(0)),
+      _bs_args(label).get(usize(0)).cloned(),
       .Some(inner) => (ast_expr_is_fn_call_of(&inner, BK_IMM, Option(usize).None) || ast_expr_is_fn_call_of(&inner, BK_MUT, Option(usize).None)),
       .None => false
     ),
@@ -2308,7 +2308,7 @@ _bs_params :: (fn(args : &ArrayList(AstExpr)) -> Option(ArrayList(AstExpr)))({
   (changed : bool) = false;
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
-    a := match(args.get_cloned(i), .Some(x) => x, .None => make_err_expr());
+    a := match(args.get(i).cloned(), .Some(x) => x, .None => make_err_expr());
     match(
       _bs_param(&a),
       .Some(na) => {
@@ -2362,7 +2362,7 @@ _bs_closure_lhs :: (fn(lhs : &AstExpr) -> Option(AstExpr))(
         new_entries := ArrayList(AstExpr).new();
         (ei : usize) = usize(0);
         while(ei < entries.len(), ei = (ei + usize(1)), {
-          en := match(entries.get_cloned(ei), .Some(x) => x, .None => make_err_expr());
+          en := match(entries.get(ei).cloned(), .Some(x) => x, .None => make_err_expr());
           match(
             _bs_capture_entry(&en),
             .Some(ne) => {
@@ -2399,11 +2399,11 @@ _bs_for_handle :: (fn(is_mut : bool, h : &AstExpr, at : &Token) -> AstExpr)(
     _bs_infix_pair(h, "=>"),
     .Some(hp) => cond(
       _bs_is_name(&hp.lhs) => _bs_with_operands(h, _borrow_mode_call1(is_mut, &hp.lhs, at), &hp.rhs),
-      (ast_expr_is_fn_call_of(&hp.lhs, BK_TUPLE, Option(usize).Some(usize(2))) && _bs_is_name(match(_bs_args(&hp.lhs).get_cloned(usize(1)), .Some(v) => v, .None => make_err_expr()))) => {
+      (ast_expr_is_fn_call_of(&hp.lhs, BK_TUPLE, Option(usize).Some(usize(2))) && _bs_is_name(match(_bs_args(&hp.lhs).get(usize(1)).cloned(), .Some(v) => v, .None => make_err_expr()))) => {
         kv := _bs_args(&hp.lhs);
         nkv := ArrayList(AstExpr).new();
-        nkv.push(match(kv.get_cloned(usize(0)), .Some(k) => k, .None => make_err_expr()));
-        nkv.push(_borrow_mode_call1(is_mut, match(kv.get_cloned(usize(1)), .Some(v) => v, .None => make_err_expr()), at));
+        nkv.push(match(kv.get(usize(0)).cloned(), .Some(k) => k, .None => make_err_expr()));
+        nkv.push(_borrow_mode_call1(is_mut, match(kv.get(usize(1)).cloned(), .Some(v) => v, .None => make_err_expr()), at));
         _bs_with_operands(h, _bs_with_args(&hp.lhs, &nkv), &hp.rhs)
       },
       true => Rc.clone(h.*)
@@ -2421,7 +2421,7 @@ _bs_is_origin_sigil :: (fn(e : &AstExpr) -> bool)(
   match(e, Rc(.FnCall(_, f, Rc(a), infix, _)) => (!infix.* && (a.len() == usize(2)) && (ast_expr_is_atom_of(&f.*, BF_ADDRESS_OF) || ast_expr_is_atom_of(&f.*, BK_BORROW_MUT))), Rc(.Atom(_, _)) => false)
 );
 _bs_arg :: (fn(e : &AstExpr, i : usize) -> AstExpr)(
-  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(i), .Some(x) => x, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr())
+  match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(i).cloned(), .Some(x) => x, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr())
 );
 _bs_is_infix_of :: (fn(e : &AstExpr, op : &(str, static)) -> bool)(
   match(e, Rc(.FnCall(_, f, Rc(a), infix, _)) => (infix.* && (a.len() == usize(2)) && ast_expr_is_atom_of(&f.*, op)), Rc(.Atom(_, _)) => false)
@@ -2437,7 +2437,7 @@ _bs_param_is_target :: (fn(p : &AstExpr) -> bool)(
 _bs_any_param_is_target :: (fn(args : &ArrayList(AstExpr)) -> bool)({
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
-    if(match(args.get_cloned(i), .Some(a) => _bs_param_is_target(&a), .None => false), {
+    if(match(args.get(i).cloned(), .Some(a) => _bs_param_is_target(&a), .None => false), {
       return(true);
     });
   });
@@ -2483,7 +2483,7 @@ _bs_any_local_borrow_stmt :: (fn(stmts : &ArrayList(AstExpr)) -> bool)({
   (i : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
     hit := match(
-      stmts.get_cloned(i),
+      stmts.get(i).cloned(),
       .Some(a) => (_bs_is_infix_of(&a, BK_INIT_ASSIGN) && _bs_is_sigil(_bs_arg(&a, usize(1))) && _bs_local_borrow_name(_bs_arg(&a, usize(0)), false).is_some()),
       .None => false
     );
@@ -2511,7 +2511,7 @@ _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
             (hit : bool) = _bs_any_param_is_target(_bs_args(&lhs));
             (ci : usize) = usize(0);
             while(!hit && (ci < entries.len()), ci = (ci + usize(1)), {
-              en := match(entries.get_cloned(ci), .Some(x) => x, .None => make_err_expr());
+              en := match(entries.get(ci).cloned(), .Some(x) => x, .None => make_err_expr());
               hit = cond(
                 _bs_is_infix_of(&en, BK_COLON) => (_bs_is_name(_bs_arg(&en, usize(0))) && _bs_is_sigil(_bs_arg(&en, usize(1)))),
                 true => (_bs_is_sigil(&en) && _bs_is_name(_bs_arg(&en, usize(0))))
@@ -2587,7 +2587,7 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
     (i : usize) = usize(0);
     while(i < src.len(), i = (i + usize(1)), {
       match(
-        src.get_cloned(i),
+        src.get(i).cloned(),
         .Some(a) => match(
           _bs_local_borrow_stmt(&a, true),
           .Some(na) => {
@@ -2630,8 +2630,8 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
               &ap.rhs,
               Rc(.FnCall(_, oq_f, Rc(oq_args), oq_infix, _)) => cond(
                 (!oq_infix.* && (oq_args.len() == usize(2)) && (ast_expr_is_atom_of(&oq_f.*, BK_BORROW_MUT) || ast_expr_is_atom_of(&oq_f.*, BF_ADDRESS_OF))) => {
-                  ann_origin = Option(AstExpr).Some(match(oq_args.get_cloned(usize(1)), .Some(o) => o, .None => make_err_expr()));
-                  Option(_BorrowSigil).Some(_BorrowSigil(is_mut : ast_expr_is_atom_of(&oq_f.*, BK_BORROW_MUT), inner : match(oq_args.get_cloned(usize(0)), .Some(t) => t, .None => make_err_expr()), tok : ast_expr_token(&oq_f.*).clone()))
+                  ann_origin = Option(AstExpr).Some(match(oq_args.get(usize(1)).cloned(), .Some(o) => o, .None => make_err_expr()));
+                  Option(_BorrowSigil).Some(_BorrowSigil(is_mut : ast_expr_is_atom_of(&oq_f.*, BK_BORROW_MUT), inner : match(oq_args.get(usize(0)).cloned(), .Some(t) => t, .None => make_err_expr()), tok : ast_expr_token(&oq_f.*).clone()))
                 },
                 true => Option(_BorrowSigil).None
               ),
@@ -2668,9 +2668,9 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
   if(ast_expr_is_fn_call_of(e, BK_FOR, Option(usize).Some(usize(2))), {
     fa := _bs_args(e);
     match(
-      _borrow_sigil_of(match(fa.get_cloned(usize(0)), .Some(c) => c, .None => make_err_expr())),
+      _borrow_sigil_of(match(fa.get(usize(0)).cloned(), .Some(c) => c, .None => make_err_expr())),
       .Some(s) => {
-        h := match(fa.get_cloned(usize(1)), .Some(x) => x, .None => make_err_expr());
+        h := match(fa.get(usize(1)).cloned(), .Some(x) => x, .None => make_err_expr());
         nfa := ArrayList(AstExpr).new();
         nfa.push(Rc.clone(s.inner));
         nfa.push(_bs_for_handle(s.is_mut, &h, &s.tok));
@@ -2687,7 +2687,7 @@ _is_borrowed_match_scrutinee :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, BK_MATCH, .None) && match(
     e,
     Rc(.FnCall(_, _, Rc(ms_args), _, _)) => match(
-      ms_args.get_cloned(usize(0)),
+      ms_args.get(usize(0)).cloned(),
       .Some(s0) => (ast_expr_is_fn_call_of(&s0, BK_BORROW_MUT, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&s0, BF_ADDRESS_OF, Option(usize).Some(usize(1)))),
       .None => false
     ),
@@ -2786,7 +2786,7 @@ _strip_destructuring_fields :: (fn(lhs : &AstExpr, reg : bool) -> Option(AstExpr
       (i : usize) = usize(0);
       while(i < fields.len(), i = (i + usize(1)), {
         match(
-          fields.get_cloned(i),
+          fields.get(i).cloned(),
           .Some(f) => {
             (nf : Option(AstExpr)) = match(
               _mut_marker_name(&f),
@@ -2829,7 +2829,7 @@ _strip_pattern_binders :: (fn(pat : &AstExpr, reg : bool) -> Option(AstExpr))(
       (pi : usize) = usize(0);
       while(pi < pargs.len(), pi = (pi + usize(1)), {
         match(
-          pargs.get_cloned(pi),
+          pargs.get(pi).cloned(),
           .Some(a) => {
             (na : Option(AstExpr)) = match(
               _mut_marker_name(&a),
@@ -2892,7 +2892,7 @@ _strip_mut_binders :: (fn(e : &AstExpr, reg : bool) -> Option(AstExpr))({
   (i : usize) = usize(0);
   while(i < src.len(), i = (i + usize(1)), {
     match(
-      src.get_cloned(i),
+      src.get(i).cloned(),
       .Some(a) => {
         (na : Option(AstExpr)) = cond(
           is_begin => _strip_statement_decl(&a, reg),
@@ -2959,7 +2959,7 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
       (ci : usize) = usize(0);
       while(ci < n_args, {
         match(
-          args.get_cloned(ci),
+          args.get(ci).cloned(),
           .Some(a) => if(recur(&a), {
             return(true);
           }),
@@ -2981,7 +2981,7 @@ _is_await_method_call :: (fn(e : &AstExpr) -> bool)(
     Rc(.FnCall(_, Rc(.FnCall(_, dot, Rc(dargs), is_infix, _)), _, _, _)) => (
       is_infix.* && (dargs.len() == usize(2)) &&
         match(dot, Rc(.Atom(_, dt)) => (dt.*.*.kind == TokenKind.Dot), Rc(.FnCall(_, _, _, _, _)) => false) && match(
-          dargs.get_cloned(usize(1)),
+          dargs.get(usize(1)).cloned(),
           .Some(m) => ast_expr_is_atom_of(&m, "await"),
           .None => false
         )
@@ -2996,7 +2996,7 @@ _is_return_of_await :: (fn(e : &AstExpr) -> bool)({
   });
   match(
     e,
-    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(arg) => _is_await_method_call(&arg), .None => false),
+    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(arg) => _is_await_method_call(&arg), .None => false),
     Rc(.Atom(_, _)) => false
   )
 });
@@ -3069,7 +3069,7 @@ _wrap_glob_destructure :: (fn(decl : &AstExpr) -> AstExpr)({
 for_desugar_site_of :: (fn(tok : &Token) -> Option(AstExpr))(
   cond(
     (g_for_desugar_sites.with(_c_len_4) == usize(0)) => Option(AstExpr).None,
-    true => g_for_desugar_sites.with({ tok : &tok.* }(m) => m.get_cloned(_borrowed_match_site_key(tok)))
+    true => g_for_desugar_sites.with({ tok : &tok.* }(m) => m.get(_borrowed_match_site_key(tok)).cloned())
   )
 );
 export(for_desugar_site_of, is_for_desugar_target);
@@ -3149,7 +3149,7 @@ _fd_block :: (fn(stmts : &ArrayList(AstExpr), trailing_unit : bool, at : &Token)
   all := ArrayList(AstExpr).new();
   (i : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
-    match(stmts.get_cloned(i), .Some(s) => all.push(s), .None => ());
+    match(stmts.get(i).cloned(), .Some(s) => all.push(s), .None => ());
   });
   if(trailing_unit, {
     all.push(_fd_call(BK_TUPLE, ArrayList(AstExpr).new(), at));
@@ -3196,7 +3196,7 @@ _fd_source_is_place :: (fn(e : &AstExpr) -> bool)(
     e,
     Rc(.Atom(_, _)) => true,
     Rc(.FnCall(_, f, Rc(args), _, _)) => cond(
-      ast_expr_is_atom_of(&f.*, ".") => match(args.get_cloned(usize(0)), .Some(a) => recur(&a), .None => false),
+      ast_expr_is_atom_of(&f.*, ".") => match(args.get(usize(0)).cloned(), .Some(a) => recur(&a), .None => false),
       true => false
     )
   )
@@ -3212,7 +3212,7 @@ _fd_invariant_split :: (fn(body : &AstExpr) -> Option(ArrayList(AstExpr)))({
   if(stmts.len() <= usize(1), {
     return(Option(ArrayList(AstExpr)).None);
   });
-  if(!ast_expr_is_fn_call_of(match(stmts.get_cloned(usize(0)), .Some(s) => s, .None => make_err_expr()), "invariant", Option(usize).None), {
+  if(!ast_expr_is_fn_call_of(match(stmts.get(usize(0)).cloned(), .Some(s) => s, .None => make_err_expr()), "invariant", Option(usize).None), {
     return(Option(ArrayList(AstExpr)).None);
   });
   Option(ArrayList(AstExpr)).Some(stmts)
@@ -3222,8 +3222,8 @@ _fd_invariant_split :: (fn(body : &AstExpr) -> Option(ArrayList(AstExpr)))({
 _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   tok := ast_expr_token(e);
   fargs := _bs_args(e);
-  coll := match(fargs.get_cloned(usize(0)), .Some(c) => c, .None => make_err_expr());
-  handle := match(fargs.get_cloned(usize(1)), .Some(h) => h, .None => make_err_expr());
+  coll := match(fargs.get(usize(0)).cloned(), .Some(c) => c, .None => make_err_expr());
+  handle := match(fargs.get(usize(1)).cloned(), .Some(h) => h, .None => make_err_expr());
   if(!ast_expr_is_fn_call_of(&handle, "=>", .None), {
     return(_fd_reject("`for` requires a function handle with `=>`", &tok));
   });
@@ -3231,8 +3231,8 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   if(hargs.len() != usize(2), {
     return(_fd_reject("`for` requires 2 arguments in the function handle", &tok));
   });
-  variable := match(hargs.get_cloned(usize(0)), .Some(v) => v, .None => make_err_expr());
-  body := match(hargs.get_cloned(usize(1)), .Some(b) => b, .None => make_err_expr());
+  variable := match(hargs.get(usize(0)).cloned(), .Some(v) => v, .None => make_err_expr());
+  body := match(hargs.get(usize(1)).cloned(), .Some(b) => b, .None => make_err_expr());
   if(_fd_is_deleted_mode_word(&variable), {
     return(_fd_reject("`for(coll, mut(x) => ...)` was deleted: the borrowed loop is spelled `for(&mut coll, x => ...)` (`for(&coll, x => ...)` to read).", &tok));
   });
@@ -3280,7 +3280,7 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
         )
       );
     });
-    elem := match(elem_args.get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr());
+    elem := match(elem_args.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr());
     walk_imm := ast_expr_is_fn_call_of(&elem_mode, BK_IMM, .None);
     src_var := _fd_hidden("for_src", ordinal);
     src_is_place := _fd_source_is_place(&coll);
@@ -3308,11 +3308,11 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   match(
     inv_split,
     .Some(stmts) => {
-      loop_stmts.push(match(stmts.get_cloned(usize(0)), .Some(s) => s, .None => make_err_expr()));
+      loop_stmts.push(match(stmts.get(usize(0)).cloned(), .Some(s) => s, .None => make_err_expr()));
       rest := ArrayList(AstExpr).new();
       (ri : usize) = usize(1);
       while(ri < stmts.len(), ri = (ri + usize(1)), {
-        rest.push(match(stmts.get_cloned(ri), .Some(s) => s, .None => make_err_expr()));
+        rest.push(match(stmts.get(ri).cloned(), .Some(s) => s, .None => make_err_expr()));
       });
       some_body = _fd_block(&rest, true, &tok);
     },
@@ -3387,16 +3387,16 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       });
       n_args := args.len();
       if(ast_expr_is_fn_call_of(e, BK_IF, .None) && ((n_args == usize(2)) || (n_args == usize(3))), {
-        cond_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+        cond_arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
         then_opt := _unwrap_if_label(
-          match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()),
+          match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
           "then"
         );
         (else_opt : Option(AstExpr)) = Option(AstExpr).None;
         (labels_ok : bool) = then_opt.is_some();
         if(n_args == usize(3), {
           else_opt = _unwrap_if_label(
-            match(args.get_cloned(usize(2)), .Some(a) => a, .None => make_err_expr()),
+            match(args.get(usize(2)).cloned(), .Some(a) => a, .None => make_err_expr()),
             "else"
           );
           labels_ok = (labels_ok && else_opt.is_some());
@@ -3466,7 +3466,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       // as an equivalence. The temp is a compiler-minted `__yo_` name, unique
       // per node.
       if(_is_return_of_await(e), {
-        awaited := recur(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()));
+        awaited := recur(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()));
         tmp_name := String.from("__yo_return_await_");
         tmp_name.push_str(alloc_global_expr_id().to_string().as_str());
         tmp_cell := Rc.new(tmp_name);
@@ -3508,14 +3508,14 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       // a raw pointer `&x` (the address-of is `addr_of(x)`), so peeling is
       // unambiguous.
       if(_is_borrowed_match_scrutinee(e), {
-        bm_kind := match(args.get_cloned(usize(0)), .Some(s0) => if(ast_expr_is_fn_call_of(&s0, BK_BORROW_MUT, Option(usize).Some(usize(1))), u8(2), u8(1)), .None => u8(1));
+        bm_kind := match(args.get(usize(0)).cloned(), .Some(s0) => if(ast_expr_is_fn_call_of(&s0, BK_BORROW_MUT, Option(usize).Some(usize(1))), u8(2), u8(1)), .None => u8(1));
         bm_key := _borrowed_match_site_key(&tok.*);
         _bm_old := g_borrowed_match_sites.with_mut({ bm_key, bm_kind }(m) => m.insert(bm_key, bm_kind));
         bm_args := ArrayList(AstExpr).new();
         (bm_i : usize) = usize(0);
         while(bm_i < n_args, {
           match(
-            args.get_cloned(bm_i),
+            args.get(bm_i).cloned(),
             .Some(a) => {
               bm_args.push(recur(if(bm_i == usize(0), ast_expr_strip_borrow_marker(&a), a)));
             },
@@ -3533,7 +3533,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       dn := args.len();
       while(di < dn, {
         match(
-          args.get_cloned(di),
+          args.get(di).cloned(),
           .Some(a) => {
             da := recur(&a);
             new_args.push(if(is_begin && _is_extern_decl_call(&a), _wrap_glob_destructure(&da), da));
@@ -3558,7 +3558,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
   pn := program.len();
   while(pi < pn, {
     match(
-      program.get_cloned(pi),
+      program.get(pi).cloned(),
       .Some(s) => {
         // A module-level `(mut(G) : T);` statement (decision 47).
         ds := desugar_if_calls(match(_strip_statement_decl(&s, true), .Some(sd) => sd, .None => s.clone()));
@@ -3699,10 +3699,10 @@ projection_tail_diag_token :: (fn(e : &AstExpr) -> Token)(
     e,
     Rc(.FnCall(_, _, Rc(pd_args), _, pd_tok)) => cond(
       projection_tail_is_read(e) => match(
-        pd_args.get_cloned(usize(0)),
+        pd_args.get(usize(0)).cloned(),
         .Some(pd_deref) => match(
           &pd_deref,
-          Rc(.FnCall(_, _, Rc(pd_dargs), _, _)) => match(pd_dargs.get_cloned(usize(0)), .Some(pd_name) => ast_expr_token(&pd_name), .None => Rc.clone(pd_tok.*)),
+          Rc(.FnCall(_, _, Rc(pd_dargs), _, _)) => match(pd_dargs.get(usize(0)).cloned(), .Some(pd_name) => ast_expr_token(&pd_name), .None => Rc.clone(pd_tok.*)),
           Rc(.Atom(_, _)) => Rc.clone(pd_tok.*)
         ),
         .None => Rc.clone(pd_tok.*)
@@ -3912,7 +3912,7 @@ export(PROJECTION_REF_TAIL_PATH, PROJECTION_MUT_TAIL_PATH, PROJECTION_REF_READ_P
 is_maybe_sized_kind_spelling :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, "?", Option(usize).Some(usize(1))) && match(
     e,
-    Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get_cloned(usize(0)), .Some(mk_a) => ast_expr_is_atom_of(&mk_a, "Sized"), .None => false),
+    Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get(usize(0)).cloned(), .Some(mk_a) => ast_expr_is_atom_of(&mk_a, "Sized"), .None => false),
     Rc(.Atom(_, _)) => false
   )
 );
@@ -3935,7 +3935,7 @@ note_try_returns :: (fn(e : &AstExpr) -> unit)(
       recur(&f.*);
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        match(args.get_cloned(i), .Some(a) => recur(&a), .None => ());
+        match(args.get(i).cloned(), .Some(a) => recur(&a), .None => ());
       });
     },
     Rc(.Atom(_, _)) => ()

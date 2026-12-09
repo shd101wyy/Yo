@@ -98,7 +98,7 @@ register_struct_fields :: (fn(id : &String, fields : &ArrayList(TypeField)) -> u
   g_struct_field_registry.with_mut({ key_own, fields_own }(m) => m.insert(key_own, fields_own));
 });
 get_struct_fields :: (fn(id : &String) -> Option(ArrayList(TypeField)))(
-  g_struct_field_registry.with({ id : &id.* }(m) => m.get_cloned(id))
+  g_struct_field_registry.with({ id : &id.* }(m) => m.get(id).cloned())
 );
 /// The bindings a closure capture struct's fields hold, by declaration site:
 /// `<struct id>|<label>|<decl site>` per field, and every struct id with a
@@ -165,8 +165,8 @@ evaluate_type_field :: (
   // --- Check for default value: `x ?= default` ---
   if(ast_expr_is_fn_call_of(&expr_, "?=", Option(usize).Some(usize(2))), {
     args := match(expr_, Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
-    default_value_expr = Option(AstExpr).Some(match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
-    expr_ = match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+    default_value_expr = Option(AstExpr).Some(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
+    expr_ = match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   });
   // --- Check for assigned value: `x = val` or `x :: val` ---
   if(ast_expr_is_fn_call_of(&expr_, BK_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&expr_, BK_CONST, Option(usize).Some(usize(2))), {
@@ -174,7 +174,7 @@ evaluate_type_field :: (
     if(is_const, {
       is_comptime = true;
       args := match(Rc.clone(expr_), Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
-      lhs_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+      lhs_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
       if(!is_valid_variable_name(&lhs_expr), {
         return(
           .Err(
@@ -193,8 +193,8 @@ evaluate_type_field :: (
       label = Option(String).Some(ast_expr_text(&lhs_expr).*.clone());
     });
     args2 := match(expr_, Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
-    assigned_value_expr = Option(AstExpr).Some(match(args2.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
-    expr_ = match(args2.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+    assigned_value_expr = Option(AstExpr).Some(match(args2.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
+    expr_ = match(args2.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   });
   // Cannot have both default value and assigned value
   if(default_value_expr.is_some() && assigned_value_expr.is_some(), {
@@ -214,8 +214,8 @@ evaluate_type_field :: (
   // --- Parse the lhs expr: `x: T`, `comptime(x): T`, or just `comptime(x)` ---
   if(ast_expr_is_fn_call_of(&expr_, ":", Option(usize).Some(usize(2))), {
     colon_args := match(Rc.clone(expr_), Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
-    (lhs_ : AstExpr) = match(colon_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-    rhs := match(colon_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+    (lhs_ : AstExpr) = match(colon_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+    rhs := match(colon_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
     type_expr = Option(AstExpr).Some(rhs);
     // Check if it's `comptime(x): T`
     if(ast_expr_is_fn_call_of(&lhs_, BK_COMPTIME, Option(usize).Some(usize(1))), {
@@ -235,7 +235,7 @@ evaluate_type_field :: (
       });
       is_comptime = true;
       ct_args := match(lhs_, Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
-      lhs_ = match(ct_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+      lhs_ = match(ct_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     });
     if(!ast_expr_is_atom(&lhs_) || !is_valid_variable_name(&lhs_), {
       return(
@@ -270,7 +270,7 @@ evaluate_type_field :: (
     });
     is_comptime = true;
     ct_args := match(Rc.clone(expr_), Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
-    lhs_ := match(ct_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+    lhs_ := match(ct_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     if(!ast_expr_is_atom(&lhs_) || !is_valid_variable_name(&lhs_), {
       return(
         .Err(
@@ -302,7 +302,7 @@ evaluate_type_field :: (
         Rc(.Struct({ field_types : types })) => types.get(tuple_field_index),
         Rc(.TraitT(_, types_body, _, _, _, _)) => {
           types := types_body.field_types();
-          types.get_cloned(tuple_field_index)
+          types.get(tuple_field_index).cloned()
         },
         _ => Option(TypeValue).None
       );
@@ -671,7 +671,7 @@ evaluate_type_field :: (
     doc_key := doc_comment_lookup_key_from_token(ast_expr_token(&le));
     field_doc_comment := match(
       &ctx.doc_comment_lookup,
-      .Some(lookup) => lookup.get_cloned(&doc_key),
+      .Some(lookup) => lookup.get(&doc_key).cloned(),
       .None => Option(String).None
     );
     le_val := match(
@@ -737,7 +737,7 @@ evaluate_type_field :: (
       doc_key := doc_comment_lookup_key_from_token(ast_expr_token(&le));
       match(
         &ctx.doc_comment_lookup,
-        .Some(lookup) => lookup.get_cloned(&doc_key),
+        .Some(lookup) => lookup.get(&doc_key).cloned(),
         .None => Option(String).None
       )
     },

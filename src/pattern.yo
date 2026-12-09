@@ -202,14 +202,14 @@ register_match_arms :: (fn(match_id : usize, arms : &ArrayList(Arm)) -> unit)({
   _old := g_match_arms.with_mut({ arms_owned, match_id }(m) => m.insert(match_id, arms_owned));
   record_owned_expr_id(match_id);
 });
-lookup_match_arms :: (fn(match_id : usize) -> Option(ArrayList(Arm)))(g_match_arms.with(m => m.get_cloned(&match_id)));
+lookup_match_arms :: (fn(match_id : usize) -> Option(ArrayList(Arm)))(g_match_arms.with(m => m.get(&match_id).cloned()));
 /// Drop the compiled arms of the given match ids (a removed module's
 /// `take_owned_expr_ids`).
 purge_match_arms :: (fn(ids : &ArrayList(usize)) -> unit)({
   (mut(i) : usize) = usize(0);
   while(i < ids.len(), {
     match(
-      ids.get(i),
+      ids.get(i).copied(),
       .Some(id) => {
         _r := g_match_arms.with_mut(m => m.remove(&id));
         _rm := g_match_modes.with_mut(m => m.remove(&id));
@@ -259,7 +259,7 @@ register_match_mode :: (fn(match_id : usize, mode : u8) -> unit)({
   _old := g_match_modes.with_mut(m => m.insert(match_id, mode));
   record_owned_expr_id(match_id);
 });
-lookup_match_mode :: (fn(match_id : usize) -> u8)(match(g_match_modes.with(m => m.get(&match_id)), .Some(m) => m, .None => MATCH_MODE_BORROW));
+lookup_match_mode :: (fn(match_id : usize) -> u8)(match(g_match_modes.with(m => m.get(&match_id).copied()), .Some(m) => m, .None => MATCH_MODE_BORROW));
 register_arm_entry_drops :: (fn(arm_id : usize, drops : &ArrayList(AstExpr)) -> unit)({
   if(!codegen_tables_enabled(), {
     return(());
@@ -271,7 +271,7 @@ register_arm_entry_drops :: (fn(arm_id : usize, drops : &ArrayList(AstExpr)) -> 
   _old := g_arm_entry_drops.with_mut({ drops_owned, arm_id }(m) => m.insert(arm_id, drops_owned));
   record_owned_expr_id(arm_id);
 });
-lookup_arm_entry_drops :: (fn(arm_id : usize) -> Option(ArrayList(AstExpr)))(g_arm_entry_drops.with(m => m.get_cloned(&arm_id)));
+lookup_arm_entry_drops :: (fn(arm_id : usize) -> Option(ArrayList(AstExpr)))(g_arm_entry_drops.with(m => m.get(&arm_id).cloned()));
 register_destructure_lends :: (fn(bind_id : usize, binds : &ArrayList(AstExpr)) -> unit)({
   if(!codegen_tables_enabled(), {
     return(());
@@ -280,7 +280,7 @@ register_destructure_lends :: (fn(bind_id : usize, binds : &ArrayList(AstExpr)) 
   _old := g_destructure_lends.with_mut({ binds_owned, bind_id }(m) => m.insert(bind_id, binds_owned));
   record_owned_expr_id(bind_id);
 });
-lookup_destructure_lends :: (fn(bind_id : usize) -> Option(ArrayList(AstExpr)))(g_destructure_lends.with(m => m.get_cloned(&bind_id)));
+lookup_destructure_lends :: (fn(bind_id : usize) -> Option(ArrayList(AstExpr)))(g_destructure_lends.with(m => m.get(&bind_id).cloned()));
 /// A position whose parts are reached through a reference cell or a raw
 /// pointer: a consuming or `mut` match does not take them (other handles
 /// may share the cell), so its bindings below borrow.
@@ -347,15 +347,15 @@ gadt_branch_reachable :: (fn(enum_id : &String, variant_idx : usize) -> bool)({
       tca_opt,
       .None => true,
       .Some(tca) => {
-        gra := match(all_vargs.get_cloned(variant_idx), .Some(g) => g, .None => ArrayList(TypeValue).new());
+        gra := match(all_vargs.get(variant_idx).cloned(), .Some(g) => g, .None => ArrayList(TypeValue).new());
         if(gra.len() == usize(0), {
           return(true);
         });
         (mut(reachable) : bool) = true;
         (mut(k) : usize) = usize(0);
         while((k < tca.len()) && reachable, {
-          tk := gadt_resolve_tca_entry(match(tca.get_cloned(k), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
-          gk := match(gra.get_cloned(k), .Some(g) => g, .None => Rc.new(TypeValueNode.Unit));
+          tk := gadt_resolve_tca_entry(match(tca.get(k).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
+          gk := match(gra.get(k).cloned(), .Some(g) => g, .None => Rc.new(TypeValueNode.Unit));
           if(!is_some_type(&tk), {
             if(!are_types_compatible(&tk, &gk), {
               reachable = false;
@@ -394,7 +394,7 @@ norm_position_type :: (fn(t : &TypeValue) -> TypeValue)({
 /// True when the struct's single field is labeled `*` (the Rc shape).
 _box_shaped :: (fn(fls : &ArrayList(String), fts : &ArrayList(TypeValue)) -> bool)(
   (fls.len() == usize(1)) && (fts.len() == usize(1)) && match(
-    fls.get_cloned(usize(0)),
+    fls.get(usize(0)).cloned(),
     .Some(l) => (l == "*"),
     .None => false
   )
@@ -616,7 +616,7 @@ pattern_to_string :: (fn(p : &Pattern) -> String)(
           (mut(sub_str) : String) = String.from("_");
           (mut(si) : usize) = usize(0);
           while(si < field_idx.len(), {
-            if(match(field_idx.get(si), .Some(k) => (k == fi), .None => false) && (si < subs.len()), {
+            if(match(field_idx.get(si).copied(), .Some(k) => (k == fi), .None => false) && (si < subs.len()), {
               sub_str = recur(&subs(si));
             });
             si = (si + usize(1));
@@ -681,7 +681,7 @@ pattern_to_string :: (fn(p : &Pattern) -> String)(
         (mut(sub_str) : String) = String.from("_");
         (mut(si) : usize) = usize(0);
         while(si < field_idx.len(), {
-          if(match(field_idx.get(si), .Some(k) => (k == fi), .None => false) && (si < subs.len()), {
+          if(match(field_idx.get(si).copied(), .Some(k) => (k == fi), .None => false) && (si < subs.len()), {
             sub_str = recur(&subs(si));
           });
           si = (si + usize(1));
@@ -711,7 +711,7 @@ _variant_full_subs :: (fn(field_idx : &ArrayList(usize), subs : &ArrayList(Patte
     (mut(chosen) : Option(usize)) = Option(usize).None;
     (mut(si) : usize) = usize(0);
     while(si < field_idx.len(), {
-      if(match(field_idx.get(si), .Some(k) => (k == fi), .None => false) && (si < subs.len()), {
+      if(match(field_idx.get(si).copied(), .Some(k) => (k == fi), .None => false) && (si < subs.len()), {
         chosen = Option(usize).Some(si);
       });
       si = (si + usize(1));
@@ -746,7 +746,7 @@ _concat_types :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue)) -> Ar
   (mut(i) : usize) = usize(0);
   while(i < a.len(), {
     match(
-      a.get_cloned(i),
+      a.get(i).cloned(),
       .Some(t) => {
         out.push(t);
       },
@@ -757,7 +757,7 @@ _concat_types :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue)) -> Ar
   (mut(j) : usize) = usize(0);
   while(j < b.len(), {
     match(
-      b.get_cloned(j),
+      b.get(j).cloned(),
       .Some(t) => {
         out.push(t);
       },
@@ -773,7 +773,7 @@ _tail_types :: (fn(v : &ArrayList(TypeValue)) -> ArrayList(TypeValue))({
   (mut(i) : usize) = usize(1);
   while(i < v.len(), {
     match(
-      v.get_cloned(i),
+      v.get(i).cloned(),
       .Some(t) => {
         out.push(t);
       },
@@ -790,7 +790,7 @@ _expand_row_heads :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> ArrayList(Arr
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), {
     match(
-      rows.get_cloned(i),
+      rows.get(i).cloned(),
       .Some(row) => {
         if(row.len() == usize(0), {
           out.push(row);
@@ -818,7 +818,7 @@ _expand_row_head :: (fn(head : &Pattern, row : &ArrayList(Pattern), out : &mut A
       (mut(k) : usize) = usize(0);
       while(k < expanded.len(), {
         match(
-          expanded.get_cloned(k),
+          expanded.get(k).cloned(),
           .Some(r2) => {
             out.push(r2);
           },
@@ -838,7 +838,7 @@ _expand_row_head :: (fn(head : &Pattern, row : &ArrayList(Pattern), out : &mut A
         (mut(k) : usize) = usize(0);
         while(k < expanded.len(), {
           match(
-            expanded.get_cloned(k),
+            expanded.get(k).cloned(),
             .Some(r2) => {
               out.push(r2);
             },
@@ -879,7 +879,7 @@ _head_is_wild :: (fn(p : &Pattern) -> bool)(
 _column_has_aggregate :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> bool)({
   (mut(ri) : usize) = usize(0);
   while(ri < rows.len(), {
-    if(match(rows.get_cloned(ri), .Some(row) => ((row.len() > usize(0)) && _is_aggregate_pattern(&row(usize(0)))), .None => false), {
+    if(match(rows.get(ri).cloned(), .Some(row) => ((row.len() > usize(0)) && _is_aggregate_pattern(&row(usize(0)))), .None => false), {
       return(true);
     });
     ri = (ri + usize(1));
@@ -893,7 +893,7 @@ _specialize_variant :: (fn(rows : &ArrayList(ArrayList(Pattern)), name : &String
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), {
     match(
-      rows.get_cloned(i),
+      rows.get(i).cloned(),
       .Some(row) => {
         if(row.len() > usize(0), {
           _specialize_variant_row(&row(usize(0)), &row, name, arity, &mut out);
@@ -932,7 +932,7 @@ _specialize_aggregate :: (fn(rows : &ArrayList(ArrayList(Pattern)), n : usize) -
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), {
     match(
-      rows.get_cloned(i),
+      rows.get(i).cloned(),
       .Some(row) => {
         if(row.len() > usize(0), {
           _specialize_aggregate_row(&row(usize(0)), &row, n, &mut out);
@@ -969,7 +969,7 @@ _specialize_const :: (fn(rows : &ArrayList(ArrayList(Pattern)), key : &String) -
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), {
     match(
-      rows.get_cloned(i),
+      rows.get(i).cloned(),
       .Some(row) => {
         if((row.len() > usize(0)) && _head_matches_const(&row(usize(0)), key), {
           out.push(_tail_patterns(&row));
@@ -996,7 +996,7 @@ _default_matrix :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> ArrayList(Array
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), {
     match(
-      rows.get_cloned(i),
+      rows.get(i).cloned(),
       .Some(row) => {
         if((row.len() > usize(0)) && _head_is_wild(&row(usize(0))), {
           out.push(_tail_patterns(&row));
@@ -1015,7 +1015,7 @@ _cons_str :: (fn(head : &String, rest : &ArrayList(String)) -> ArrayList(String)
   (mut(i) : usize) = usize(0);
   while(i < rest.len(), {
     match(
-      rest.get_cloned(i),
+      rest.get(i).cloned(),
       .Some(s) => {
         out.push(s);
       },
@@ -1040,7 +1040,7 @@ _render_variant_witness :: (fn(name : &String, arity : usize, w : &ArrayList(Str
         head.push_str(", ");
       });
       match(
-        w.get_cloned(j),
+        w.get(j).cloned(),
         .Some(s) => {
           head.push_str(s.as_str());
         },
@@ -1054,7 +1054,7 @@ _render_variant_witness :: (fn(name : &String, arity : usize, w : &ArrayList(Str
   (mut(k) : usize) = arity;
   while(k < w.len(), {
     match(
-      w.get_cloned(k),
+      w.get(k).cloned(),
       .Some(s) => {
         rest.push(s);
       },
@@ -1074,7 +1074,7 @@ _render_tuple_witness :: (fn(w : &ArrayList(String), n : usize) -> ArrayList(Str
       head.push_str(", ");
     });
     match(
-      w.get_cloned(j),
+      w.get(j).cloned(),
       .Some(s) => {
         head.push_str(s.as_str());
       },
@@ -1087,7 +1087,7 @@ _render_tuple_witness :: (fn(w : &ArrayList(String), n : usize) -> ArrayList(Str
   (mut(k) : usize) = n;
   while(k < w.len(), {
     match(
-      w.get_cloned(k),
+      w.get(k).cloned(),
       .Some(s) => {
         rest.push(s);
       },
@@ -1117,7 +1117,7 @@ _render_struct_witness :: (fn(struct_ty : &TypeValue, w : &ArrayList(String), n 
     );
     head.push_str(" : ");
     match(
-      w.get_cloned(j),
+      w.get(j).cloned(),
       .Some(s) => {
         head.push_str(s.as_str());
       },
@@ -1130,7 +1130,7 @@ _render_struct_witness :: (fn(struct_ty : &TypeValue, w : &ArrayList(String), n 
   (mut(k) : usize) = n;
   while(k < w.len(), {
     match(
-      w.get_cloned(k),
+      w.get(k).cloned(),
       .Some(s) => {
         rest.push(s);
       },
@@ -1156,7 +1156,7 @@ _missing_variants :: (fn(rows : &ArrayList(ArrayList(Pattern)), enum_ty : &TypeV
       (mut(present) : bool) = false;
       (mut(ri) : usize) = usize(0);
       while((ri < rows.len()) && !present, {
-        if(match(rows.get_cloned(ri), .Some(row) => ((row.len() > usize(0)) && match(_head_variant_name(&row(usize(0))), .Some(hn) => (hn == vname), .None => false)), .None => false), {
+        if(match(rows.get(ri).cloned(), .Some(row) => ((row.len() > usize(0)) && match(_head_variant_name(&row(usize(0))), .Some(hn) => (hn == vname), .None => false)), .None => false), {
           present = true;
         });
         ri = (ri + usize(1));
@@ -1177,7 +1177,7 @@ _missing_bools :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> ArrayList(String
   (mut(ri) : usize) = usize(0);
   while(ri < rows.len(), {
     match(
-      rows.get_cloned(ri),
+      rows.get(ri).cloned(),
       .Some(row) => {
         if(row.len() > usize(0), {
           match(
@@ -1226,7 +1226,7 @@ _present_variants :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> ArrayList(_Pr
   (mut(ri) : usize) = usize(0);
   while(ri < rows.len(), {
     match(
-      rows.get_cloned(ri),
+      rows.get(ri).cloned(),
       .Some(row) => {
         if(row.len() > usize(0), {
           match(
@@ -1235,7 +1235,7 @@ _present_variants :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> ArrayList(_Pr
               (mut(dup) : bool) = false;
               (mut(si) : usize) = usize(0);
               while((si < seen.len()) && !dup, {
-                if(match(seen.get_cloned(si), .Some(s) => (s == pv.name), .None => false), {
+                if(match(seen.get(si).cloned(), .Some(s) => (s == pv.name), .None => false), {
                   dup = true;
                 });
                 si = (si + usize(1));
@@ -1274,14 +1274,14 @@ _present_bool_consts :: (fn(rows : &ArrayList(ArrayList(Pattern))) -> ArrayList(
   (mut(ri) : usize) = usize(0);
   while(ri < rows.len(), {
     match(
-      rows.get_cloned(ri),
+      rows.get(ri).cloned(),
       .Some(row) => {
         if((row.len() > usize(0)) && _head_is_const(&row(usize(0))), {
           k := _const_key(&row(usize(0)));
           (mut(dup) : bool) = false;
           (mut(si) : usize) = usize(0);
           while((si < seen.len()) && !dup, {
-            if(match(seen.get_cloned(si), .Some(s) => (s == k), .None => false), {
+            if(match(seen.get(si).cloned(), .Some(s) => (s == k), .None => false), {
               dup = true;
             });
             si = (si + usize(1));
@@ -1392,7 +1392,7 @@ _int_column_ok :: (fn(rows : &ArrayList(ArrayList(Pattern)), head : &Pattern, d 
   (mut(ri) : usize) = usize(0);
   while(ri < rows.len(), {
     match(
-      rows.get_cloned(ri),
+      rows.get(ri).cloned(),
       .Some(row) => {
         if(row.len() > usize(0), {
           if(!_head_is_wild(&row(usize(0))) && match(_iv_head(&row(usize(0)), d), .NotInt => true, _ => false), {
@@ -1414,7 +1414,7 @@ _add_cut :: (fn(cuts : &mut ArrayList(u64), k : u64, lo : u64, hi : u64) -> unit
   });
   (mut(i) : usize) = usize(0);
   while(i < cuts.len(), {
-    c := match(cuts.get(i), .Some(x) => x, .None => k);
+    c := match(cuts.get(i).copied(), .Some(x) => x, .None => k);
     if(c == k, {
       return(());
     });
@@ -1433,7 +1433,7 @@ _specialize_key :: (fn(rows : &ArrayList(ArrayList(Pattern)), k : u64, d : _IntD
   (mut(i) : usize) = usize(0);
   while(i < rows.len(), {
     match(
-      rows.get_cloned(i),
+      rows.get(i).cloned(),
       .Some(row) => {
         if((row.len() > usize(0)) && _head_holds_key(&row(usize(0)), k, d), {
           out.push(_tail_patterns(&row));
@@ -1497,7 +1497,7 @@ _useful_int :: (
   (ri : usize) = usize(0);
   while(ri < rows.len(), {
     match(
-      rows.get_cloned(ri),
+      rows.get(ri).cloned(),
       .Some(row) => {
         if(row.len() > usize(0), {
           match(
@@ -1520,7 +1520,7 @@ _useful_int :: (
   (ci : usize) = usize(0);
   (done : bool) = false;
   while(!done, {
-    seg_hi := match(cuts.get(ci), .Some(c) => (c - u64(1)), .None => q_hi);
+    seg_hi := match(cuts.get(ci).copied(), .Some(c) => (c - u64(1)), .None => q_hi);
     match(
       _useful(_specialize_key(rows, seg_lo, d), q_rest, tys_rest, gadt_exact),
       .Some(w) => {
@@ -1529,7 +1529,7 @@ _useful_int :: (
       .None => ()
     );
     match(
-      cuts.get(ci),
+      cuts.get(ci).copied(),
       .Some(c) => {
         seg_lo = c;
         ci = (ci + usize(1));
@@ -1564,7 +1564,7 @@ _useful :: (
   ) -> Option(ArrayList(String))
 )({
   w_opt := _useful_at(rows_in, q, tys, gadt_exact);
-  cell := match(tys.get_cloned(usize(0)), .Some(t0) => _witness_cell_name(&t0), .None => Option(String).None);
+  cell := match(tys.get(usize(0)).cloned(), .Some(t0) => _witness_cell_name(&t0), .None => Option(String).None);
   match(
     w_opt,
     .Some(w) => match(
@@ -1594,7 +1594,7 @@ _wrap_witness_head :: (fn(w : &ArrayList(String), cell : &String) -> ArrayList(S
   (i : usize) = usize(0);
   while(i < w.len(), i = (i + usize(1)), {
     match(
-      w.get_cloned(i),
+      w.get(i).cloned(),
       .Some(s) => {
         if((i == usize(0)) && (s != "_"), {
           out.push(`${cell}(${s})`);
@@ -1638,7 +1638,7 @@ _useful_head :: (
   rows := _expand_row_heads(rows_in);
   q_rest := _tail_patterns(q);
   tys_rest := _tail_types(tys);
-  ty0 := norm_position_type(match(tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
+  ty0 := norm_position_type(match(tys.get(usize(0)).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
   // An integer column: intervals decide it exactly.
   if(match(
     head0,
@@ -1767,7 +1767,7 @@ _useful_head :: (
           (pi : usize) = usize(0);
           while(pi < present.len(), {
             match(
-              present.get_cloned(pi),
+              present.get(pi).cloned(),
               .Some(cp) => {
                 if(!gadt_exact || gadt_branch_reachable(eid.clone(), cp.idx), {
                   spec := _specialize_variant(&rows, cp.name.clone(), cp.arity);
@@ -1792,7 +1792,7 @@ _useful_head :: (
           _useful(_default_matrix(&rows), &q_rest, &tys_rest, gadt_exact),
           .Some(w) => {
             vns := _enum_variant_names(&ty0);
-            first_missing := match(missing.get(usize(0)), .Some(m) => m, .None => usize(0));
+            first_missing := match(missing.get(usize(0)).copied(), .Some(m) => m, .None => usize(0));
             mname := match(vns.get(first_missing), .Some(n) => n, .None => String.from("_"));
             marity := variant_field_types(&ty0, first_missing).len();
             wild_w := ArrayList(String).new();
@@ -1804,7 +1804,7 @@ _useful_head :: (
             (k : usize) = usize(0);
             while(k < w.len(), {
               match(
-                w.get_cloned(k),
+                w.get(k).cloned(),
                 .Some(s) => {
                   wild_w.push(s);
                 },
@@ -1840,7 +1840,7 @@ _useful_head :: (
         match(
           _useful(_default_matrix(&rows), &q_rest, &tys_rest, gadt_exact),
           .Some(w) => {
-            mb := match(missing_b.get_cloned(usize(0)), .Some(s) => s, .None => String.from("_"));
+            mb := match(missing_b.get(usize(0)).cloned(), .Some(s) => s, .None => String.from("_"));
             return(Option(ArrayList(String)).Some(_cons_str(&mb, &w)));
           },
           .None => {
@@ -1953,7 +1953,7 @@ _coverage_rows :: (fn(arms : &ArrayList(Arm), upto : usize, count_guarded : bool
   (i : usize) = usize(0);
   while(i < upto, {
     match(
-      arms.get_cloned(i),
+      arms.get(i).cloned(),
       .Some(a) => {
         if(count_guarded || a.guard.is_none(), {
           rows.push(_row_of(&a.pattern));
@@ -1975,7 +1975,7 @@ match_missing_witness :: (fn(arms : &ArrayList(Arm), scrutinee_ty : &TypeValue, 
   tys.push(Rc.clone(scrutinee_ty));
   match(
     _useful(&rows, _row_of(Pattern.Wildcard), &tys, true),
-    .Some(w) => match(w.get_cloned(usize(0)), .Some(s) => Option(String).Some(s), .None => Option(String).Some(String.from("_"))),
+    .Some(w) => match(w.get(usize(0)).cloned(), .Some(s) => Option(String).Some(s), .None => Option(String).Some(String.from("_"))),
     .None => Option(String).None
   )
 });
@@ -2025,7 +2025,7 @@ _part_reach :: (fn(part : &Pattern, whole : bool, rows : &ArrayList(ArrayList(Pa
   (j : usize) = usize(0);
   while(j < rows.len(), {
     match(
-      rows.get_cloned(j),
+      rows.get(j).cloned(),
       .Some(r) => {
         one := ArrayList(ArrayList(Pattern)).new();
         one.push(r);
@@ -2058,7 +2058,7 @@ _part_reach :: (fn(part : &Pattern, whole : bool, rows : &ArrayList(ArrayList(Pa
 /// index is the instantiation's, and an arm for a variant this instantiation
 /// excludes still serves the others.
 arm_reachability :: (fn(arms : &ArrayList(Arm), i : usize, scrutinee_ty : &TypeValue, gadt_exact : bool) -> ArmReach)({
-  arm := match(arms.get_cloned(i), .Some(a) => a, .None => return(ArmReach.Reachable));
+  arm := match(arms.get(i).cloned(), .Some(a) => a, .None => return(ArmReach.Reachable));
   if(((i + usize(1)) == arms.len()) && arm.guard.is_none(), {
     if(_head_is_wild(&arm.pattern), {
       return(ArmReach.Reachable);

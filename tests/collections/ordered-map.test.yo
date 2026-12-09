@@ -8,7 +8,7 @@ test("OrderedMap empty new", {
   assert(m.len() == usize(0), "new map should be empty");
   assert(m.is_empty(), "is_empty true");
   assert(!m.contains_key(`x`), "contains_key false");
-  assert(m.get(`x`).is_none(), "get returns None");
+  assert(m.get(`x`).copied().is_none(), "get returns None");
 });
 test("OrderedMap set and get", {
   mut(m) := OrderedMap(String, i32).new();
@@ -18,8 +18,8 @@ test("OrderedMap set and get", {
   assert(m.len() == usize(2), "len 2");
   assert(m.contains_key(`a`), "has a");
   assert(m.contains_key(`b`), "has b");
-  assert(m.get(`a`).unwrap() == i32(1), "a is 1");
-  assert(m.get(`b`).unwrap() == i32(2), "b is 2");
+  assert(m.get(`a`).copied().unwrap() == i32(1), "a is 1");
+  assert(m.get(`b`).copied().unwrap() == i32(2), "b is 2");
 });
 test("try_insert is the allocator-aware form (D9)", {
   mut(m) := OrderedMap(String, i32).new();
@@ -40,7 +40,7 @@ test("OrderedMap update existing key preserves order", {
   assert(r4.is_some(), "should have old value");
   assert(r4.unwrap() == i32(2), "old was 2");
   assert(m.len() == usize(3), "len still 3");
-  assert(m.get(`beta`).unwrap() == i32(20), "new value");
+  assert(m.get(`beta`).copied().unwrap() == i32(20), "new value");
   // Iteration order should still be alpha, beta, gamma
   mut(it) := m.into_keys();
   k1 := it.next().unwrap();
@@ -110,8 +110,8 @@ test("OrderedMap iter_raw pointers alias the map — writing through one updates
   for(m.iter_raw(), ptr => {
     ptr.*.1 = (ptr.*.1 + i32(100));
   });
-  assert(m.get(`a`).unwrap() == i32(101), "a updated in place");
-  assert(m.get(`b`).unwrap() == i32(102), "b updated in place");
+  assert(m.get(`a`).copied().unwrap() == i32(101), "a updated in place");
+  assert(m.get(`b`).copied().unwrap() == i32(102), "b updated in place");
 });
 test("OrderedMap into_iter yields entries BY VALUE in insertion order", {
   mut(m) := OrderedMap(String, i32).new();
@@ -175,7 +175,7 @@ test("OrderedMap re-insert after remove appends to end", {
   assert(k1 == `b`, "b first");
   assert(k2 == `c`, "c second");
   assert(k3 == `a`, "a last (re-inserted)");
-  assert(m.get(`a`).unwrap() == i32(99), "a is 99");
+  assert(m.get(`a`).copied().unwrap() == i32(99), "a is 99");
 });
 test("OrderedMap many entries preserves order", {
   mut(m) := OrderedMap(String, i32).new();
@@ -244,9 +244,9 @@ test("OrderedMap swap_remove returns the value and moves the last key in", {
   assert(ks(usize(1)) == `d`, "the LAST key moved into the removed slot");
   assert(ks(usize(2)) == `c`, "and c did not move");
   // Every surviving key is still reachable by value.
-  assert(m.get(`a`).unwrap() == i32(1), "a");
-  assert(m.get(`c`).unwrap() == i32(3), "c");
-  assert(m.get(`d`).unwrap() == i32(4), "d");
+  assert(m.get(`a`).copied().unwrap() == i32(1), "a");
+  assert(m.get(`c`).copied().unwrap() == i32(3), "c");
+  assert(m.get(`d`).copied().unwrap() == i32(4), "d");
 });
 test("OrderedMap swap_remove of the last key does not disturb the order", {
   mut(m) := OrderedMap(String, i32).new();
@@ -263,7 +263,7 @@ test("OrderedMap swap_remove of a missing key is None and changes nothing", {
   m.insert(`a`, i32(1));
   assert(m.swap_remove(`zzz`).is_none(), "a missing key is .None");
   assert(m.len() == usize(1), "nothing was removed");
-  assert(m.get(`a`).unwrap() == i32(1), "and a survives");
+  assert(m.get(`a`).copied().unwrap() == i32(1), "and a survives");
 });
 // The side index must stay in step with `_order` across EVERY mutator, which
 // is the part a naive swap_remove gets wrong: after a swap the moved key's
@@ -287,7 +287,7 @@ test("OrderedMap swap_remove keeps its position index in step", {
   (mut(j) : usize) = usize(0);
   while(j < ks.len(), j = (j + usize(1)), {
     k := ks(j).clone();
-    v := m.get(&k);
+    v := m.get(&k).copied();
     assert(v.is_some(), `${k} is still present`);
   });
   // And a fresh insert lands at the end with a correct position.
@@ -308,8 +308,8 @@ test("OrderedMap remove still preserves order after a swap_remove", {
   ks := _keys(&m);
   assert(ks.len() == usize(2), "two keys");
   assert((ks(usize(0)) == `d`) && (ks(usize(1)) == `c`), "remove keeps the remaining order");
-  assert(m.get(`d`).unwrap() == i32(4), "d");
-  assert(m.get(`c`).unwrap() == i32(3), "c");
+  assert(m.get(`d`).copied().unwrap() == i32(4), "d");
+  assert(m.get(`c`).copied().unwrap() == i32(3), "c");
 });
 test("OrderedMap clear resets the position index too", {
   mut(m) := OrderedMap(String, i32).new();
@@ -378,7 +378,7 @@ test("OrderedMap keys sharing one hash: every insert lands in the shared positio
   while(i < i32(5), i = (i + i32(1)), {
     k := _OmSameHash(id : i);
     assert(m.contains_key(&k), `key ${i.to_string()} is found`);
-    assert(m.get(&k).unwrap() == (i * i32(10)), `key ${i.to_string()} has its own value`);
+    assert(m.get(&k).copied().unwrap() == (i * i32(10)), `key ${i.to_string()} has its own value`);
     assert(m.index_of(&k).unwrap() == usize(i), `key ${i.to_string()} is at its insertion position`);
   });
   absent := _OmSameHash(id : i32(99));
@@ -401,12 +401,12 @@ test("OrderedMap keys sharing one hash: remove drops and shifts the shared posit
   while(j < usize(4), j = (j + usize(1)), {
     k := _OmSameHash(id : ids(j));
     assert(m.index_of(&k).unwrap() == j, `key ${ids(j).to_string()} is at ${j.to_string()}`);
-    assert(m.get(&k).unwrap() == (ids(j) * i32(10)), `key ${ids(j).to_string()} keeps its value`);
+    assert(m.get(&k).copied().unwrap() == (ids(j) * i32(10)), `key ${ids(j).to_string()} keeps its value`);
   });
   // A re-insert appends to the shared list again.
   m.insert(k1, i32(11));
   assert(m.index_of(&k1).unwrap() == usize(4), "the re-inserted key goes to the end");
-  assert(m.get(&k1).unwrap() == i32(11), "with its new value");
+  assert(m.get(&k1).copied().unwrap() == i32(11), "with its new value");
   // Removing the LAST entry shifts nothing, so only the drop forgets its
   // position: a position left behind would point past the end, at the slot
   // the entry was moved out of.
@@ -421,7 +421,7 @@ test("OrderedMap keys sharing one hash: swap_remove moves the last position", {
   assert(!m.contains_key(&k0), "the removed key is gone");
   k4 := _OmSameHash(id : i32(4));
   assert(m.index_of(&k4).unwrap() == usize(0), "the last key moved into the hole");
-  assert(m.get(&k4).unwrap() == i32(40), "and is still found by key");
+  assert(m.get(&k4).copied().unwrap() == i32(40), "and is still found by key");
   (mut(i) : i32) = i32(1);
   while(i < i32(4), i = (i + i32(1)), {
     k := _OmSameHash(id : i);
@@ -439,17 +439,17 @@ test("OrderedMap keys sharing one hash: swap_remove moves the last position", {
   });
   m.insert(k0, i32(5));
   assert(m.index_of(&k0).unwrap() == usize(0), "a refilled map starts at position 0");
-  assert(m.get(&k0).unwrap() == i32(5), "with the new value");
+  assert(m.get(&k0).copied().unwrap() == i32(5), "with the new value");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
 test("get_cloned and get_index_cloned clone in place", {
   mut(m) := OrderedMap(String, String).new();
   m.insert(`a`, `1`);
   m.insert(`b`, `2`);
-  mut(c) := m.get_cloned(&`b`).unwrap();
+  mut(c) := m.get(&`b`).cloned().unwrap();
   c.push_str("!");
-  assert(m.get_cloned(&`b`) == .Some(`2`), "the clone is independent");
-  assert(m.get_cloned(&`z`).is_none(), "absent: none");
+  assert(m.get(&`b`).cloned() == .Some(`2`), "the clone is independent");
+  assert(m.get(&`z`).cloned().is_none(), "absent: none");
   e := m.get_index_cloned(usize(0)).unwrap();
   assert((e.0 == `a`) && (e.1 == `1`), "the pair at position 0");
   assert(m.get_index_cloned(usize(2)).is_none(), "out of range: none");
@@ -464,9 +464,9 @@ test("clone is a deep copy: the clone's writes never reach the source (B10)", {
   c.insert(`c`, i32(3));
   _ := c.swap_remove(`a`);
   assert(m.len() == usize(2), "the source keeps its own length");
-  assert(m.get(`b`).unwrap() == i32(2), "and its own value for a replaced key");
+  assert(m.get(`b`).copied().unwrap() == i32(2), "and its own value for a replaced key");
   assert(m.contains_key(`a`), "the source never saw the removal");
-  assert((c.len() == usize(2)) && (c.get(`b`).unwrap() == i32(20)), "the clone saw every write");
+  assert((c.len() == usize(2)) && (c.get(`b`).copied().unwrap() == i32(20)), "the clone saw every write");
 });
 test("OrderedMap keys, values and iter lend in insertion order; values_mut writes", {
   mut(m) := OrderedMap(String, i32).new();
@@ -499,7 +499,7 @@ test("OrderedMap.get_mut writes a value in place and is None for a missing key",
       assert(false, "key b is present");
     }
   );
-  assert(m.get(`b`).unwrap() == i32(42), "the write reached the map");
-  assert(m.get(`a`).unwrap() == i32(1), "other values are untouched");
+  assert(m.get(`b`).copied().unwrap() == i32(42), "the write reached the map");
+  assert(m.get(`a`).copied().unwrap() == i32(1), "other values are untouched");
   assert(m.get_mut(&`z`).is_none(), "an absent key is None");
 });

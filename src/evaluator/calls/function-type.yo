@@ -119,8 +119,8 @@ pragma(Pragma.AllowUnsafe);
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_first_cloned_diag :: (fn(xs : &ArrayList(Diagnostic)) -> Option(Diagnostic))(xs.get_cloned(usize(0)));
-_c_first_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.get_cloned(usize(0)));
+_c_first_cloned_diag :: (fn(xs : &ArrayList(Diagnostic)) -> Option(Diagnostic))(xs.get(usize(0)).cloned());
+_c_first_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.get(usize(0)).cloned());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -145,7 +145,7 @@ _evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &m
         Rc(.FnCall(_, _, Rc(comps), _, _)) => {
           (mci : usize) = usize(0);
           while(mci < comps.len(), {
-            _ := try(evaluated_for_verify(comps.get_cloned(mci).unwrap(), env, ctx));
+            _ := try(evaluated_for_verify(comps.get(mci).cloned().unwrap(), env, ctx));
             mci = (mci + usize(1));
           });
         },
@@ -295,7 +295,7 @@ _flag_trial_swallow_diags :: (fn(err : &AnyError) -> unit)({
     .Some(ye) => {
       (dgi : usize) = usize(0);
       while(dgi < ye.diagnostics.len(), {
-        match(ye.diagnostics.get_cloned(dgi), .Some(d) => g_trial_swallow_diags.with_mut({ d }(xs) => xs.push(d)), .None => ());
+        match(ye.diagnostics.get(dgi).cloned(), .Some(d) => g_trial_swallow_diags.with_mut({ d }(xs) => xs.push(d)), .None => ());
         dgi = (dgi + usize(1));
       });
     },
@@ -329,7 +329,7 @@ _trial_swallow_diagnostics :: (fn() -> Option(ArrayList(Diagnostic)))(
       tsd_out := ArrayList(Diagnostic).new();
       (tsd_i : usize) = usize(0);
       while(tsd_i < g_trial_swallow_diags.with(_c_len_2), {
-        match(g_trial_swallow_diags.with({ tsd_i }(xs) => xs.get_cloned(tsd_i)), .Some(tsd_d) => tsd_out.push(tsd_d), .None => ());
+        match(g_trial_swallow_diags.with({ tsd_i }(xs) => xs.get(tsd_i).cloned()), .Some(tsd_d) => tsd_out.push(tsd_d), .None => ());
         tsd_i = (tsd_i + usize(1));
       });
       Option(ArrayList(Diagnostic)).Some(tsd_out)
@@ -350,7 +350,7 @@ generic_trial_independent_error :: (fn(fv_was : bool) -> Option(YoError))({
   if(!fv_was, {
     match(
       flow_violation_error(),
-      .Some(fv_err) => if(match(fv_err.diagnostics.get_cloned(usize(0)), .Some(d) => d.generic_independent, .None => false), {
+      .Some(fv_err) => if(match(fv_err.diagnostics.get(usize(0)).cloned(), .Some(d) => d.generic_independent, .None => false), {
         return(Option(YoError).Some(fv_err));
       }),
       .None => ()
@@ -450,7 +450,7 @@ _type_binder_env_value :: (
   (smi : usize) = usize(0);
   while((smi < sig_some_ts.len()) && sig_match.is_none(), {
     match(
-      sig_some_ts.get_cloned(smi),
+      sig_some_ts.get(smi).cloned(),
       .Some(st) => match(
         &st,
         Rc(.SomeT(_, st_name, _, _, _, _, _)) => if(st_name.* == name.*, {
@@ -478,7 +478,7 @@ _type_binder_env_value :: (
       (we_i : usize) = usize(0);
       while(we_i < where_entries.len(), {
         we := match(
-          where_entries.get_cloned(we_i),
+          where_entries.get(we_i).cloned(),
           .Some(e) => e,
           .None => {
             we_i = (we_i + usize(1));
@@ -519,7 +519,7 @@ _ctor_binder_some_ids :: (
   ids := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < labels.len(), {
-    lbl := match(labels.get_cloned(i), .Some(l) => l, .None => String.from(""));
+    lbl := match(labels.get(i).cloned(), .Some(l) => l, .None => String.from(""));
     ids.push(
       match(
         find_variable_in_env(env, &lbl),
@@ -536,7 +536,7 @@ _ctor_binder_some_ids :: (
 _stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   (i : usize) = usize(0);
   while(i < clauses.len(), {
-    match(clauses.get_cloned(i), .Some(c) => try(prepare_callsite_contracts(&c, env, ctx)), .None => ());
+    match(clauses.get(i).cloned(), .Some(c) => try(prepare_callsite_contracts(&c, env, ctx)), .None => ());
     i = (i + usize(1));
   });
   .Ok(())
@@ -555,7 +555,7 @@ _record_ctor_phantom_positions :: (
   fn(fn_id : &String, binder_ids : &ArrayList(String), out : &ArrayList(AstExpr), ctx : &EvalContext) -> unit
 )({
   body_ty := match(
-    out.get_cloned(usize(0)),
+    out.get(usize(0)).cloned(),
     .Some(b) => match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&b)),
       .Some(bi) => match(bi.value(), .Some(Rc(.TypeVal(t))) => resolve_enum_shell(&t), _ => Rc.new(TypeValueNode.Unit)),
@@ -574,12 +574,12 @@ _record_ctor_phantom_positions :: (
   flags := ArrayList(bool).new();
   (i : usize) = usize(0);
   while(i < binder_ids.len(), {
-    bid := match(binder_ids.get_cloned(i), .Some(x) => x, .None => String.from(""));
+    bid := match(binder_ids.get(i).cloned(), .Some(x) => x, .None => String.from(""));
     (in_payload : bool) = false;
     (j : usize) = usize(0);
     while((j < payload_somes.len()) && !in_payload, {
       match(
-        payload_somes.get_cloned(j),
+        payload_somes.get(j).cloned(),
         .Some(Rc(.SomeT({ id : pid }))) => if(pid == bid, {
           in_payload = true;
         }),
@@ -594,7 +594,7 @@ _record_ctor_phantom_positions :: (
     (fs : String) = String.from("");
     (k : usize) = usize(0);
     while(k < flags.len(), {
-      fs.push_str(if(match(flags.get(k), .Some(b) => b, .None => false), "1", "0"));
+      fs.push_str(if(match(flags.get(k).copied(), .Some(b) => b, .None => false), "1", "0"));
       k = (k + usize(1));
     });
     eprintln(`[phantom] fid=${fn_id} flags=${fs}`);
@@ -709,7 +709,7 @@ _fn_literal_param_tokens :: (fn(fn_literal : &AstExpr) -> ArrayList(Token))({
   });
   decls := match(
     ft,
-    Rc(.FnCall(_, _, Rc(ft_args), _, _)) => match(ft_args.get_cloned(usize(0)), .Some(Rc(.FnCall(_, _, Rc(head_args), _, _))) => head_args.clone(), _ => return(out)),
+    Rc(.FnCall(_, _, Rc(ft_args), _, _)) => match(ft_args.get(usize(0)).cloned(), .Some(Rc(.FnCall(_, _, Rc(head_args), _, _))) => head_args.clone(), _ => return(out)),
     Rc(.Atom(_, _)) => return(out)
   );
   (di : usize) = usize(0);
@@ -878,7 +878,7 @@ _build_def_time_body_env :: (
               (rk_at : Option(usize)) = Option(usize).None;
               (rk_si : usize) = usize(0);
               while(rk_si < rk_names.len(), {
-                if(match(rk_names.get_cloned(rk_si), .Some(n) => (n == rv.*.name), .None => false), {
+                if(match(rk_names.get(rk_si).cloned(), .Some(n) => (n == rv.*.name), .None => false), {
                   rk_at = Option(usize).Some(rk_si);
                 });
                 rk_si = (rk_si + usize(1));
@@ -922,13 +922,13 @@ _build_def_time_body_env :: (
   (rk_bi : usize) = usize(0);
   while(rk_bi < rk_names.len(), {
     match(
-      rk_tys.get_cloned(rk_bi),
+      rk_tys.get(rk_bi).cloned(),
       .Some(rk_o) => match(
         rk_o,
         .Some(rk_bty) => {
-          rk_n := match(rk_names.get_cloned(rk_bi), .Some(n) => n, .None => String.from(""));
-          rk_r := match(rk_reassign.get(rk_bi), .Some(b) => b, .None => false);
-          rk_ml := match(rk_module_level.get(rk_bi), .Some(b) => b, .None => false);
+          rk_n := match(rk_names.get(rk_bi).cloned(), .Some(n) => n, .None => String.from(""));
+          rk_r := match(rk_reassign.get(rk_bi).copied(), .Some(b) => b, .None => false);
+          rk_ml := match(rk_module_level.get(rk_bi).copied(), .Some(b) => b, .None => false);
           rk_var_opt := add_variable_to_env(
             &fresh_env,
             rk_n.clone(),
@@ -963,12 +963,12 @@ _build_def_time_body_env :: (
   {
     (sci : usize) = usize(0);
     while(sci < param_types.len(), {
-      spt := match(param_types.get_cloned(sci), .Some(t) => t_slot_pointee(&t), .None => t_unit());
+      spt := match(param_types.get(sci).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit());
       found := get_all_some_types(&spt);
       (sfi : usize) = usize(0);
       while(sfi < found.len(), {
         match(
-          found.get_cloned(sfi),
+          found.get(sfi).cloned(),
           .Some(st) => {
             sig_some_ts.push(st);
           },
@@ -982,7 +982,7 @@ _build_def_time_body_env :: (
     (sri : usize) = usize(0);
     while(sri < found_r.len(), {
       match(
-        found_r.get_cloned(sri),
+        found_r.get(sri).cloned(),
         .Some(st) => {
           sig_some_ts.push(st);
         },
@@ -1019,7 +1019,7 @@ _build_def_time_body_env :: (
         (fp_i : usize) = usize(0);
         (fp_hit : bool) = false;
         while((fp_i < param_labels.len()) && !fp_hit, {
-          if(match(param_labels.get_cloned(fp_i), .Some(l) => (l == fa_name), .None => false), {
+          if(match(param_labels.get(fp_i).cloned(), .Some(l) => (l == fa_name), .None => false), {
             fp_hit = true;
           });
           fp_i = (fp_i + usize(1));
@@ -1090,10 +1090,10 @@ _build_def_time_body_env :: (
   };
   (pi : usize) = usize(0);
   while(pi < param_labels.len(), {
-    pn := match(param_labels.get_cloned(pi), .Some(n) => n, .None => String.from(""));
-    pt := match(param_types.get_cloned(pi), .Some(t) => t_slot_pointee(&t), .None => t_unit());
-    p_ref := match(param_types.get_cloned(pi), .Some(t) => t_slot_is_mut_ref(&t), .None => false);
-    p_own := match(param_types.get_cloned(pi), .Some(t) => t_slot_is_by_value(&t), .None => false);
+    pn := match(param_labels.get(pi).cloned(), .Some(n) => n, .None => String.from(""));
+    pt := match(param_types.get(pi).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit());
+    p_ref := match(param_types.get(pi).cloned(), .Some(t) => t_slot_is_mut_ref(&t), .None => false);
+    p_own := match(param_types.get(pi).cloned(), .Some(t) => t_slot_is_by_value(&t), .None => false);
     // A comptime TYPE parameter (`comptime(T) : Type`) must be bound as a
     // `TypeVal(SomeT(name))` type value — NOT `create_unknown_val(Type)` (an
     // unknown VALUE) — so the body can use it as a type (e.g. a type-constructor
@@ -1104,7 +1104,7 @@ _build_def_time_body_env :: (
     // Runtime params bind with NO value.
     // Binding them to `Some(UnknownVal)` would make every body read of a
     // param look like a compile-time value.
-    p_ct := match(param_is_comptime.get(pi), .Some(b) => b, .None => false);
+    p_ct := match(param_is_comptime.get(pi).copied(), .Some(b) => b, .None => false);
     pv := if(
       is_type_kind(&pt),
       _type_binder_env_value(pn.clone(), &sig_some_ts, where_entries, pf_level),
@@ -1118,8 +1118,8 @@ _build_def_time_body_env :: (
     // `inout` and `own` flags.
     // A `&(str, static)` parameter (`is_static_view_slot`) binds as the
     // static view it is.
-    p_view := (!p_ct && match(param_types.get_cloned(pi), .Some(t) => is_static_view_slot(&t), .None => false));
-    p_bind_ty := if(p_view, match(param_types.get_cloned(pi), .Some(t) => t, .None => Rc.clone(pt)), Rc.clone(pt));
+    p_view := (!p_ct && match(param_types.get(pi).cloned(), .Some(t) => is_static_view_slot(&t), .None => false));
+    p_bind_ty := if(p_view, match(param_types.get(pi).cloned(), .Some(t) => t, .None => Rc.clone(pt)), Rc.clone(pt));
     bind_parameter(&fresh_env, &pn, &p_bind_ty, &pv, p_ct || is_type_kind(&pt), p_ref, p_own || p_view, _param_decl_token(param_decl_tokens, &pn, &caller_env.module_path().*), fn_param_is_ptr_borrow(fn_type_for_foralls, pi) && !p_view);
     pi = (pi + usize(1));
   });
@@ -1141,7 +1141,7 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
   (rp_i : usize) = usize(0);
   while(rp_i < g_pending_def_evals.with(_c_len_3), {
     match(
-      g_pending_def_evals.with({ rp_i }(xs) => xs.get_cloned(rp_i)),
+      g_pending_def_evals.with({ rp_i }(xs) => xs.get(rp_i).cloned()),
       .Some(pd) => {
         rp_env := _build_def_time_body_env(
           caller_env,
@@ -1191,7 +1191,7 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
         (rp_fi : usize) = usize(0);
         while(rp_fi < pd.fwd_vars.len(), {
           match(
-            pd.fwd_vars.get_cloned(rp_fi),
+            pd.fwd_vars.get(rp_fi).cloned(),
             .Some(fv) => if(match(fv.*.value().get(usize(0)), .Some(fvv) => is_unknown_val(&fvv), .None => true), {
               rp_all_filled = false;
             }),
@@ -1311,7 +1311,7 @@ try_to_implement_function_by_function_type :: (
       });
       body_expr_unprojected := match(
         expr,
-        Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(b) => b, .None => make_err_expr()),
+        Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()),
         Rc(.Atom(_, _)) => make_err_expr()
       );
       // The literal's body node: a `logic(...)` or `lemma(...)` being defined
@@ -1326,7 +1326,7 @@ try_to_implement_function_by_function_type :: (
         proj_mismatches := ArrayList(Token).new();
         rewritten := rewrite_projection_tails(&body_expr_unprojected, result_is_mut_ref, &mut proj_mismatches);
         match(
-          proj_mismatches.get_cloned(usize(0)),
+          proj_mismatches.get(usize(0)).cloned(),
           .Some(mt) => {
             return(
               .Err(
@@ -1379,7 +1379,7 @@ try_to_implement_function_by_function_type :: (
       ck_requires_checkable := ArrayList(bool).new();
       (ckr_i : usize) = usize(0);
       while(ckr_i < ck_requires.len(), {
-        ck_requires_checkable.push(match(ck_requires.get_cloned(ckr_i), .Some(ckp) => requires_is_runtime_checkable(&ckp, &ctx.expr_info_table), .None => false));
+        ck_requires_checkable.push(match(ck_requires.get(ckr_i).cloned(), .Some(ckp) => requires_is_runtime_checkable(&ckp, &ctx.expr_info_table), .None => false));
         ckr_i = (ckr_i + usize(1));
       });
       ck_ensures := get_func_ensures_exprs(contract_key.clone());
@@ -1581,7 +1581,7 @@ try_to_implement_function_by_function_type :: (
               .None => false
             );
             match(
-              ct_flags_ft.get(ct_fi),
+              ct_flags_ft.get(ct_fi).copied(),
               .Some(cf) => if(cf && !ct_is_typeuni, {
                 ft_has_ct_param = true;
               }),
@@ -1753,7 +1753,7 @@ try_to_implement_function_by_function_type :: (
           (vr : usize) = usize(0);
           while(vr < raw_reqs.len(), {
             match(
-              raw_reqs.get_cloned(vr),
+              raw_reqs.get(vr).cloned(),
               .Some(rp) => {
                 if(should_defer_ft, {
                   match(
@@ -1779,7 +1779,7 @@ try_to_implement_function_by_function_type :: (
           (ve : usize) = usize(0);
           while(ve < raw_enss.len(), {
             match(
-              raw_enss.get_cloned(ve),
+              raw_enss.get(ve).cloned(),
               .Some(ep) => {
                 if(should_defer_ft, {
                   match(
@@ -1980,7 +1980,7 @@ try_to_implement_function_by_function_type :: (
             (fwi : usize) = usize(0);
             while(fwi < def_where_entries.len(), {
               match(
-                def_where_entries.get_cloned(fwi),
+                def_where_entries.get(fwi).cloned(),
                 .Some(fwe) => {
                   fwe_id := match(&fwe.trait_ty, Rc(.TraitT(_, _, fwe_tid, _, _, _)) => fwe_tid.clone(), _ => String.from(""));
                   if(fwe_id != "", {
@@ -2174,7 +2174,7 @@ try_to_implement_function_by_function_type :: (
           // a `Type`-kinded result (type constructors) is judged by its own
           // machinery. issues/fixed/concrete-fn-body-result-type-not-checked.md
           match(
-            flow_out.get_cloned(usize(0)),
+            flow_out.get(usize(0)).cloned(),
             .Some(ub_body) => match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ub_body)),
               .Some(ub_info) => {
@@ -2319,7 +2319,7 @@ try_to_implement_function_by_function_type :: (
           if(type_representation_contains_raw_ptr(&result_box) && !result_is_comptime_only
           && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&fb).*.module_path.*.clone())), {
             seb := match(
-              flow_out.get_cloned(usize(0)),
+              flow_out.get(usize(0)).cloned(),
               .Some(e) => e,
               .None => Rc.clone(fb)
             );
@@ -2358,7 +2358,7 @@ try_to_implement_function_by_function_type :: (
             Rc(.SomeT({ id : _ })) => if(
               some_resolution(&result_box).is_none(),
               match(
-                flow_out.get_cloned(usize(0)),
+                flow_out.get(usize(0)).cloned(),
                 .Some(dts_body) => match(
                   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&dts_body)),
                   .Some(dts_binfo) => {
@@ -2475,7 +2475,7 @@ try_to_implement_function_by_function_type :: (
               (dgw_i : usize) = usize(0);
               while(dgw_i < dg_where.len(), {
                 match(
-                  dg_where.get_cloned(dgw_i),
+                  dg_where.get(dgw_i).cloned(),
                   .Some(dgw_e) => {
                     dgw_id := match(&dgw_e.trait_ty, Rc(.TraitT(_, _, dgw_tid, _, _, _)) => dgw_tid.clone(), _ => String.from(""));
                     if(dgw_id != "", {
@@ -2571,7 +2571,7 @@ try_to_implement_function_by_function_type :: (
               (dgcv_i : usize) = usize(0);
               while(dgcv_i < dg_ct_flags.len(), {
                 dgcv_typeuni := match(slot_pointee_at(&param_types.*, dgcv_i), .Some(dgcv_pt) => match(dgcv_pt, Rc(.TypeUni(_)) => true, _ => false), .None => false);
-                if(match(dg_ct_flags.get(dgcv_i), .Some(b) => b, .None => false) && !dgcv_typeuni, {
+                if(match(dg_ct_flags.get(dgcv_i).copied(), .Some(b) => b, .None => false) && !dgcv_typeuni, {
                   dg_has_ct_value = true;
                 });
                 dgcv_i = (dgcv_i + usize(1));
@@ -2614,7 +2614,7 @@ try_to_implement_function_by_function_type :: (
             });
             if(dg_check_result, {
               match(
-                dg_out.get_cloned(usize(0)),
+                dg_out.get(usize(0)).cloned(),
                 .Some(dg_body) => match(
                   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&dg_body)),
                   .Some(dg_info) => {

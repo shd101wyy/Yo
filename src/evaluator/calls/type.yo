@@ -132,7 +132,7 @@ try_to_call_type_with_arguments :: (
   (o_fi : usize) = usize(0);
   while(o_fi < n_fields, {
     match(
-      type_fields.get_cloned(o_fi),
+      type_fields.get(o_fi).cloned(),
       .Some(o_f) => if(origin_beyond_n2b(&o_f.ty) && !is_std_module_path(&ast_expr_token(function_callee_expr).*.module_path.*, ctx.std_path.clone()), {
         o_shown := match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(function_callee_expr)),
@@ -164,12 +164,12 @@ try_to_call_type_with_arguments :: (
   // Process each provided argument.
   (i : usize) = usize(0);
   while(i < n_args, {
-    arg_expr_opt := arg_exprs.get_cloned(i);
+    arg_expr_opt := arg_exprs.get(i).cloned();
     if(arg_expr_opt.is_none(), {
       i = (i + usize(1));
     });
     arg_expr := match(arg_expr_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(function_callee_expr.*));
-    field_opt := type_fields.get_cloned(i);
+    field_opt := type_fields.get(i).cloned();
     member_element := match(
       field_opt,
       .Some(f) => f.clone(),
@@ -194,8 +194,8 @@ try_to_call_type_with_arguments :: (
     label_match := ast_expr_is_fn_call_of(&arg_expr, ":", .Some(usize(2)));
     if(label_match, {
       // Extract the label and value sub-exprs.
-      label_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)), _ => Option(AstExpr).None);
-      value_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(1)), _ => Option(AstExpr).None);
+      label_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), _ => Option(AstExpr).None);
+      value_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(1)).cloned(), _ => Option(AstExpr).None);
       label_sub := match(
         label_sub_opt,
         .Some(s) => Rc.clone(s),
@@ -230,7 +230,7 @@ try_to_call_type_with_arguments :: (
       (search_i : usize) = usize(0);
       while(search_i < n_fields, {
         match(
-          type_fields.get_cloned(search_i),
+          type_fields.get(search_i).cloned(),
           .Some(f) => {
             if(f.label == label_tok, {
               found_idx = .Some(search_i);
@@ -248,7 +248,7 @@ try_to_call_type_with_arguments :: (
           // old `.None => member_element` fallback copied the loop-carried
           // TypeField out of a previous iteration.
           match(
-            type_fields.get_cloned(idx),
+            type_fields.get(idx).cloned(),
             .Some(found_field) => {
               // Cannot label an already-assigned field.
               if(found_field.assigned_value.is_some(), {
@@ -289,7 +289,7 @@ try_to_call_type_with_arguments :: (
       );
     });
     // Check for duplicate labels.
-    if(match(checked_indices.get(&member_element_position_index), .Some(_) => true, .None => false), {
+    if(match(checked_indices.get(&member_element_position_index).copied(), .Some(_) => true, .None => false), {
       return(
         .Err(
           dyn(
@@ -456,7 +456,7 @@ try_to_call_type_with_arguments :: (
     // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
     if(t_slot_is_mut_ref(&member_element.ty) && ast_expr_is_atom(&evaluated_arg) && is_reference_read(ast_expr_id(&evaluated_arg)), {
       match(
-        get_variables_from_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()).last_cloned(),
+        get_variables_from_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()).last().cloned(),
         .Some(srb_v) => if(is_shared_reborrow_binding(srb_v.*.id()), {
           try(
             raise_flow_violation(
@@ -563,9 +563,9 @@ try_to_call_type_with_arguments :: (
   if(!is_union_type, {
     (ci : usize) = usize(0);
     while(ci < n_fields, {
-      already_checked := match(checked_indices.get(&ci), .Some(_) => true, .None => false);
+      already_checked := match(checked_indices.get(&ci).copied(), .Some(_) => true, .None => false);
       if(!already_checked, {
-        field_opt2 := type_fields.get_cloned(ci);
+        field_opt2 := type_fields.get(ci).cloned();
         match(
           field_opt2,
           .Some(field) => {

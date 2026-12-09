@@ -114,7 +114,7 @@ expr_contains_unknown_value :: (fn(expr : &AstExpr, info : &ExprInfoTable) -> bo
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(arg) => {
             arg_is_unit := match(
               expr_info_table_get(info, ast_expr_id(&arg)),
@@ -160,7 +160,7 @@ expr_contains_unknown_value :: (fn(expr : &AstExpr, info : &ExprInfoTable) -> bo
           (ri : usize) = usize(0);
           while(ri < nr, {
             match(
-              drops.get_cloned(ri),
+              drops.get(ri).cloned(),
               .Some(re) => if(recur(&re, info), {
                 return(true);
               }),
@@ -310,7 +310,7 @@ _register_extern_fn_callee :: (
 _add_all_c_includes :: (fn(headers : &ArrayList(String), context : &mut CodeGenContext) -> unit)({
   (i : usize) = usize(0);
   while(i < headers.len(), {
-    match(headers.get_cloned(i), .Some(h) => context.add_c_include(&h), .None => ());
+    match(headers.get(i).cloned(), .Some(h) => context.add_c_include(&h), .None => ());
     i = (i + usize(1));
   });
 });
@@ -324,7 +324,7 @@ _register_extern_global_header :: (
   vs := scope_variables(key, &ei.env(), name.clone());
   n := vs.len();
   resolved_ty := cond(
-    (n > usize(0)) => match(vs.get_cloned(n - usize(1)), .Some(x) => variable_value_type(&x), .None => return(())),
+    (n > usize(0)) => match(vs.get(n - usize(1)).cloned(), .Some(x) => variable_value_type(&x), .None => return(())),
     match(ei.is_accessing_property(), .Some(b) => b, .None => false) => Rc.clone(ei.ty()),
     true => return(())
   );
@@ -357,7 +357,7 @@ _is_generic_unspecialized_func :: (fn(v : &EvalValue) -> bool)({
   (ct_i : usize) = usize(0);
   while(ct_i < ct_flags.len(), {
     match(
-      ct_flags.get(ct_i),
+      ct_flags.get(ct_i).copied(),
       .Some(f) => if(f, {
         has_ct_param = true;
       }),
@@ -562,7 +562,7 @@ collect_module_level_init_functions :: (fn(context : &mut CodeGenContext, info :
   (i : usize) = usize(0);
   while(i < inits.len(), {
     match(
-      inits.get_cloned(i),
+      inits.get(i).cloned(),
       .Some(ie) => find_function_calls_in_expr(&ie, context, info),
       .None => ()
     );
@@ -599,7 +599,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
     match(
       &ei_opt,
       .Some(uei) => match(
-        match(expr, Rc(.FnCall(_, _, Rc(uargs), _, _)) => uargs.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None),
+        match(expr, Rc(.FnCall(_, _, Rc(uargs), _, _)) => uargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None),
         .Some(usrc) => match(
           expr_info_table_get(info, ast_expr_id(&usrc)),
           .Some(usei) => {
@@ -719,15 +719,15 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
       // trait-value methods).
       if(ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))), {
         cdot_args := match(Rc.clone(callee), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-        recv_ty := match(cdot_args.get_cloned(usize(0)), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => Rc.clone(ri.ty()), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
-        cmname := match(cdot_args.get_cloned(usize(1)), .Some(m) => if(ast_expr_is_atom(&m), ast_expr_text(&m).*.clone(), String.from("")), .None => String.from(""));
+        recv_ty := match(cdot_args.get(usize(0)).cloned(), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => Rc.clone(ri.ty()), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
+        cmname := match(cdot_args.get(usize(1)).cloned(), .Some(m) => if(ast_expr_is_atom(&m), ast_expr_text(&m).*.clone(), String.from("")), .None => String.from(""));
         // A STATIC receiver (`Self.method` / `P.method`, no instance — e.g. a
         // forward-referenced `Self.callee`) evaluates to a TypeValue, so recv_ty
         // is the metatype `Type`, not the receiver type P — `type_id_or_empty`
         // on it misses P's static methods in the registry, leaving the callee
         // uncollected ("call to undeclared function"). Prefer the WRAPPED type's
         // id from the receiver's TypeVal value.
-        recv_static_id := match(cdot_args.get_cloned(usize(0)), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => match(ri.value(), .Some(rv) => match(rv, Rc(.TypeVal(t)) => type_id_or_empty(&t), _ => String.from("")), .None => String.from("")), .None => String.from("")), .None => String.from(""));
+        recv_static_id := match(cdot_args.get(usize(0)).cloned(), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => match(ri.value(), .Some(rv) => match(rv, Rc(.TypeVal(t)) => type_id_or_empty(&t), _ => String.from("")), .None => String.from("")), .None => String.from("")), .None => String.from(""));
         // A POINTER receiver (`self : *(Self)`) carries its methods on the
         // POINTEE type. `type_id_or_empty` has no Pointer case, so it returns ""
         // for `*(P)`, skipping the registry lookup below. That lookup is the ONLY
@@ -747,7 +747,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           (mmi : usize) = usize(0);
           while(mmi < nme, {
             match(
-              ments.get_cloned(mmi),
+              ments.get(mmi).cloned(),
               .Some(me) => match(
                 me.value.clone(),
                 .Some(mv) => if(is_func_val(&mv), {
@@ -771,7 +771,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
         // FuncVal from the receiver's module StructVal by label and register
         // it as a regular function, before the receiver walk.
         if(cmname.len() > usize(0), {
-          recv_mod_val := match(cdot_args.get_cloned(usize(0)), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => ri.value(), .None => Option(EvalValue).None), .None => Option(EvalValue).None);
+          recv_mod_val := match(cdot_args.get(usize(0)).cloned(), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => ri.value(), .None => Option(EvalValue).None), .None => Option(EvalValue).None);
           match(
             recv_mod_val,
             .Some(rmv) => match(
@@ -863,7 +863,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
       na := args.len();
       (ai : usize) = usize(0);
       while(ai < na, {
-        match(args.get_cloned(ai), .Some(a) => find_function_calls_in_expr(&a, context, info), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => find_function_calls_in_expr(&a, context, info), .None => ());
         ai = (ai + usize(1));
       });
     },
@@ -907,7 +907,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           nr := drops.len();
           (ri : usize) = usize(0);
           while(ri < nr, {
-            match(drops.get_cloned(ri), .Some(re) => find_function_calls_in_expr(&re, context, info), .None => ());
+            match(drops.get(ri).cloned(), .Some(re) => find_function_calls_in_expr(&re, context, info), .None => ());
             ri = (ri + usize(1));
           });
         },
@@ -922,7 +922,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           .Some(cinits) => {
             (cii : usize) = usize(0);
             while(cii < cinits.len(), {
-              match(cinits.get_cloned(cii), .Some(cfi) => find_function_calls_in_expr(&cfi.init, context, info), .None => ());
+              match(cinits.get(cii).cloned(), .Some(cfi) => find_function_calls_in_expr(&cfi.init, context, info), .None => ());
               cii = (cii + usize(1));
             });
           },
@@ -935,7 +935,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
           nt := tvs.len();
           (ti : usize) = usize(0);
           while(ti < nt, {
-            match(tvs.get_cloned(ti), .Some(tv) => collect_required_functions(&tv, context, info, false), .None => ());
+            match(tvs.get(ti).cloned(), .Some(tv) => collect_required_functions(&tv, context, info, false), .None => ());
             ti = (ti + usize(1));
           });
           // Register the dyn impl during collection so __yo_dyn_box_<concrete>
@@ -981,8 +981,8 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
             // to the source arg for non-auto-boxed dyns.
             varg_opt := match(
               &ei.runtime_arg_exprs_in_order(),
-              .Some(ra) => match(ra.get_cloned(usize(0)), .Some(p) => Option(AstExpr).Some(p), .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None)),
-              .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None)
+              .Some(ra) => match(ra.get(usize(0)).cloned(), .Some(p) => Option(AstExpr).Some(p), .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)),
+              .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)
             );
             match(
               varg_opt,
@@ -1161,7 +1161,7 @@ _destructor_method_name :: (fn(ct : &TypeValue, module_env : &Environment) -> St
       (gi : usize) = usize(0);
       while(gi < gm.len(), gi = (gi + usize(1)), {
         match(
-          gm.get_cloned(gi),
+          gm.get(gi).cloned(),
           .Some(c) => if((c.source_trait_id == dk) || (c.source_trait_id == dbk), {
             return(String.from("drop"));
           }),
@@ -1172,7 +1172,7 @@ _destructor_method_name :: (fn(ct : &TypeValue, module_env : &Environment) -> St
       (ci : usize) = usize(0);
       while(ci < cm.len(), ci = (ci + usize(1)), {
         match(
-          cm.get_cloned(ci),
+          cm.get(ci).cloned(),
           .Some(m) => if((m.source_trait_id == dk) || (m.source_trait_id == dbk), {
             return(String.from("drop"));
           }),
@@ -1231,7 +1231,7 @@ _synthesize_and_register_dispose :: (
     (mi : usize) = usize(0);
     while(mi < existing.len(), {
       match(
-        existing.get_cloned(mi),
+        existing.get(mi).cloned(),
         .Some(m) => match(
           m.value.clone(),
           .Some(mfv) => if(is_func_val(&mfv), {
@@ -1339,7 +1339,7 @@ _synthesize_and_register_enum_dispose :: (
     (mi : usize) = usize(0);
     while(mi < existing_e.len(), {
       match(
-        existing_e.get_cloned(mi),
+        existing_e.get(mi).cloned(),
         .Some(m) => match(
           m.value.clone(),
           .Some(mfv) => if(is_func_val(&mfv), {
@@ -1466,7 +1466,7 @@ _synthesize_and_register_value_dispose :: (
     (mi : usize) = usize(0);
     while(mi < existing.len(), {
       match(
-        existing.get_cloned(mi),
+        existing.get(mi).cloned(),
         .Some(m) => match(
           m.value.clone(),
           .Some(mfv) => match(
@@ -1544,7 +1544,7 @@ collect_dispose_methods :: (
   nt := type_list.len();
   (ti : usize) = usize(0);
   while(ti < nt, {
-    ct := match(type_list.get_cloned(ti), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+    ct := match(type_list.get(ti).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     cond(
       is_value_nominal_type(&ct) => try(_synthesize_and_register_value_dispose(base, ctx, module_env, info, &ct)),
       is_reference_enum_type(&ct) => try(_synthesize_and_register_enum_dispose(base, ctx, module_env, info, &ct)),

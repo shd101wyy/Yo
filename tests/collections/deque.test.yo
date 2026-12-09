@@ -150,11 +150,11 @@ test("Deque.get returns element at valid index", {
 test("Deque.get returns None for out of bounds index", {
   mut(d) := Deque(i32).new();
   d.push_back(i32(10));
-  assert(d.get(usize(5)).is_none(), "should return None for out of bounds");
+  assert(d.get(usize(5)).copied().is_none(), "should return None for out of bounds");
 });
 test("Deque.get returns None for empty deque", {
   d := Deque(i32).new();
-  assert(d.get(usize(0)).is_none(), "should return None for empty deque");
+  assert(d.get(usize(0)).copied().is_none(), "should return None for empty deque");
 });
 // ===== Wrap-around Tests =====
 test("Deque handles wrap-around correctly", {
@@ -417,22 +417,22 @@ test("Deque iter_raw - mutate through pointer", {
 });
 test("front/back peek the ends without removing", {
   e := Deque(i32).new();
-  assert(match(e.front(), .Some(_) => false, .None => true), "empty front is None");
-  assert(match(e.back(), .Some(_) => false, .None => true), "empty back is None");
+  assert(match(e.front().copied(), .Some(_) => false, .None => true), "empty front is None");
+  assert(match(e.back().copied(), .Some(_) => false, .None => true), "empty back is None");
   mut(d) := Deque(i32).new();
   d.push_back(i32(1));
   d.push_back(i32(2));
   d.push_back(i32(3));
-  assert(match(d.front(), .Some(v) => (v == i32(1)), .None => false), "front is 1");
-  assert(match(d.back(), .Some(v) => (v == i32(3)), .None => false), "back is 3");
+  assert(match(d.front().copied(), .Some(v) => (v == i32(1)), .None => false), "front is 1");
+  assert(match(d.back().copied(), .Some(v) => (v == i32(3)), .None => false), "back is 3");
   assert(d.len() == usize(3), "peeking does not remove");
   d.push_front(i32(0));
-  assert(match(d.front(), .Some(v) => (v == i32(0)), .None => false), "push_front changes front");
-  assert(match(d.back(), .Some(v) => (v == i32(3)), .None => false), "back unchanged");
+  assert(match(d.front().copied(), .Some(v) => (v == i32(0)), .None => false), "push_front changes front");
+  assert(match(d.back().copied(), .Some(v) => (v == i32(3)), .None => false), "back unchanged");
   mut(one) := Deque(i32).new();
   one.push_back(i32(9));
-  assert(match(one.front(), .Some(v) => (v == i32(9)), .None => false), "single front");
-  assert(match(one.back(), .Some(v) => (v == i32(9)), .None => false), "single back is the same");
+  assert(match(one.front().copied(), .Some(v) => (v == i32(9)), .None => false), "single front");
+  assert(match(one.back().copied(), .Some(v) => (v == i32(9)), .None => false), "single back is the same");
 });
 test("Deque Default is the empty deque", {
   mut(d) := Deque(i32).default();
@@ -488,8 +488,8 @@ test("Deque.new(alloc : .Some(a)) keeps its ring in its allocator through growth
       i = (i + i32(1));
     });
     assert(d.len() == usize(200), "len");
-    assert(d.front().unwrap() == i32(-99), "front");
-    assert(d.back().unwrap() == i32(99), "back");
+    assert(d.front().copied().unwrap() == i32(-99), "front");
+    assert(d.back().copied().unwrap() == i32(99), "back");
     assert(d.allocator().unwrap().same(a), "the ring is the allocator's");
     assert(counts.live == usize(1), "growth frees the old ring into its allocator");
   };
@@ -498,15 +498,15 @@ test("Deque.new(alloc : .Some(a)) keeps its ring in its allocator through growth
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
 test("get_cloned, front_cloned and back_cloned clone the element in place", {
   mut(d) := Deque(String).new();
-  assert(d.front_cloned().is_none() && d.back_cloned().is_none(), "empty: none");
+  assert(d.front().cloned().is_none() && d.back().cloned().is_none(), "empty: none");
   d.push_back(`b`);
   d.push_front(`a`);
-  mut(c) := d.get_cloned(usize(1)).unwrap();
+  mut(c) := d.get(usize(1)).cloned().unwrap();
   c.push_str("!");
   assert(d(usize(1)) == `b`, "the clone is independent");
-  assert(d.front_cloned() == .Some(`a`), "front");
-  assert(d.back_cloned() == .Some(`b`), "back");
-  assert(d.get_cloned(usize(2)).is_none(), "out of range: none");
+  assert(d.front().cloned() == .Some(`a`), "front");
+  assert(d.back().cloned() == .Some(`b`), "back");
+  assert(d.get(usize(2)).cloned().is_none(), "out of range: none");
 });
 test("with, take and swap work on the ring in place, wrapped around too", {
   mut(d) := Deque(String).new();
@@ -549,9 +549,9 @@ test("clone is a deep copy: the clone's writes never reach the source (B10)", {
   c.push_back(`b`);
   _ := c.pop_front();
   assert(d.len() == usize(2), "the source keeps its own length");
-  assert((d.front_cloned() == .Some(`z`)) && (d.back_cloned() == .Some(`a`)), "and its own elements");
+  assert((d.front().cloned() == .Some(`z`)) && (d.back().cloned() == .Some(`a`)), "and its own elements");
   assert(c.len() == usize(2), "the clone saw both writes");
-  assert((c.front_cloned() == .Some(`a`)) && (c.back_cloned() == .Some(`b`)), "front pop and back push both landed");
+  assert((c.front().cloned() == .Some(`a`)) && (c.back().cloned() == .Some(`b`)), "front pop and back push both landed");
 });
 test("A cloned deque lives in its source's allocator; a plain deque's clone stays global (B10)", {
   counts := _counts();
@@ -562,7 +562,7 @@ test("A cloned deque lives in its source's allocator; a plain deque's clone stay
     d.push_back(i32(2));
     mut(c) := d.clone();
     assert(c.allocator().unwrap().same(a), "the clone's ring is the allocator's");
-    assert(c.back().unwrap() == i32(2), "and the clone carries the elements");
+    assert(c.back().copied().unwrap() == i32(2), "and the clone carries the elements");
     mut(plain) := Deque(i32).new();
     plain.push_back(i32(7));
     assert(plain.clone().allocator().is_none(), "a global deque clones onto the global allocator");

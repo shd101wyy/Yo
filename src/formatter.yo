@@ -269,7 +269,7 @@ previous_meaningful_token :: (fn(tokens : &ArrayList(Token), index : usize) -> O
   (done : bool) = false;
   while(!done, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => {
         done = true;
       },
@@ -300,7 +300,7 @@ next_meaningful_token :: (fn(tokens : &ArrayList(Token), index : usize, end_excl
   (done : bool) = false;
   while((i < end_exclusive) && !done, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => {
         done = true;
       },
@@ -320,8 +320,8 @@ next_meaningful_token :: (fn(tokens : &ArrayList(Token), index : usize, end_excl
 /// dot written right before a `{`. Layout treats the pair as the brace.
 is_record_dot_at :: (fn(tokens : &ArrayList(Token), index : usize) -> bool)(
   match(
-    tokens.get_cloned(index),
-    .Some(d) => ((d.*.kind == TokenKind.Dot) && match(tokens.get_cloned(index + usize(1)), .Some(c) => ((c.*.kind == TokenKind.LCurlyBracket) && (c.*.byte_offset == (d.*.byte_offset + u32(1)))), .None => false)),
+    tokens.get(index).cloned(),
+    .Some(d) => ((d.*.kind == TokenKind.Dot) && match(tokens.get(index + usize(1)).cloned(), .Some(c) => ((c.*.kind == TokenKind.LCurlyBracket) && (c.*.byte_offset == (d.*.byte_offset + u32(1)))), .None => false)),
     .None => false
   )
 );
@@ -331,7 +331,7 @@ token_range_has_comment :: (fn(tokens : &ArrayList(Token), start_inclusive : usi
   (found : bool) = false;
   while((i < end_exclusive) && !found, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => if(is_comment_token(t.*.kind), {
         found = true;
@@ -348,7 +348,7 @@ has_any_token :: (fn(tokens : &ArrayList(Token), left_index : usize, right_index
   (found : bool) = false;
   while((i < right_index) && !found, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => if(t.*.kind == kind, {
         found = true;
@@ -369,7 +369,7 @@ has_top_level_token :: (fn(tokens : &ArrayList(Token), left_index : usize, right
   (found : bool) = false;
   while((i < right_index) && !found, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         is_comment_token(t.*.kind) => (),
@@ -415,7 +415,7 @@ next_token :: (fn(tokens : &ArrayList(Token), skipped_indices : &HashSet(usize),
     cond(
       skipped_indices.contains(&next_index) => (),
       true => {
-        result = tokens.get_cloned(next_index);
+        result = tokens.get(next_index).cloned();
         done = true;
       }
     );
@@ -431,7 +431,7 @@ find_matching_paren_indices :: (fn(tokens : &ArrayList(Token)) -> HashMap(usize,
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         (t.*.kind == TokenKind.LParen) => {
@@ -439,7 +439,7 @@ find_matching_paren_indices :: (fn(tokens : &ArrayList(Token)) -> HashMap(usize,
         },
         (t.*.kind == TokenKind.RParen) => {
           if(stack.len() > usize(0), {
-            left := match(stack.last(), .Some(x) => x, .None => usize(0));
+            left := match(stack.last().copied(), .Some(x) => x, .None => usize(0));
             _r := stack.pop();
             pairs.insert(left, i);
           });
@@ -460,12 +460,12 @@ find_parent_paren_indices :: (fn(tokens : &ArrayList(Token)) -> HashMap(usize, u
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         (t.*.kind == TokenKind.LParen) => {
           if(stack.len() > usize(0), {
-            parent := match(stack.last(), .Some(x) => x, .None => usize(0));
+            parent := match(stack.last().copied(), .Some(x) => x, .None => usize(0));
             parents.insert(i, parent);
           });
           stack.push(i);
@@ -499,7 +499,7 @@ find_inline_curly_indices :: (fn(tokens : &ArrayList(Token)) -> HashSet(usize))(
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         (t.*.kind == TokenKind.LCurlyBracket) => {
@@ -511,8 +511,8 @@ find_inline_curly_indices :: (fn(tokens : &ArrayList(Token)) -> HashSet(usize))(
         (t.*.kind == TokenKind.Semicolon) => {
           if(stack_indices.len() > usize(0), {
             top := (stack_indices.len() - usize(1));
-            frame_paren := match(stack_paren_depths.get(top), .Some(x) => x, .None => usize(0));
-            frame_bracket := match(stack_bracket_depths.get(top), .Some(x) => x, .None => usize(0));
+            frame_paren := match(stack_paren_depths.get(top).copied(), .Some(x) => x, .None => usize(0));
+            frame_bracket := match(stack_bracket_depths.get(top).copied(), .Some(x) => x, .None => usize(0));
             if((frame_paren == paren_depth) && (frame_bracket == bracket_depth), {
               // pop+push to update top-of-stack (ArrayList has no set-at-index)
               _p := stack_has_top_level_semi.pop();
@@ -523,8 +523,8 @@ find_inline_curly_indices :: (fn(tokens : &ArrayList(Token)) -> HashSet(usize))(
         (t.*.kind == TokenKind.RCurlyBracket) => {
           if(stack_indices.len() > usize(0), {
             top := (stack_indices.len() - usize(1));
-            left_idx := match(stack_indices.get(top), .Some(x) => x, .None => usize(0));
-            has_semi := match(stack_has_top_level_semi.get(top), .Some(x) => x, .None => false);
+            left_idx := match(stack_indices.get(top).copied(), .Some(x) => x, .None => usize(0));
+            has_semi := match(stack_has_top_level_semi.get(top).copied(), .Some(x) => x, .None => false);
             _p1 := stack_indices.pop();
             _p2 := stack_paren_depths.pop();
             _p3 := stack_bracket_depths.pop();
@@ -563,7 +563,7 @@ find_multiline_bracket_indices :: (fn(tokens : &ArrayList(Token)) -> HashSet(usi
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         (t.*.kind == TokenKind.LBracket) => {
@@ -571,9 +571,9 @@ find_multiline_bracket_indices :: (fn(tokens : &ArrayList(Token)) -> HashSet(usi
         },
         (t.*.kind == TokenKind.RBracket) => {
           if(stack.len() > usize(0), {
-            left_idx := match(stack.last(), .Some(x) => x, .None => usize(0));
+            left_idx := match(stack.last().copied(), .Some(x) => x, .None => usize(0));
             _p := stack.pop();
-            left_tok := match(tokens.get_cloned(left_idx), .Some(lt) => lt, .None => Rc.clone(t));
+            left_tok := match(tokens.get(left_idx).cloned(), .Some(lt) => lt, .None => Rc.clone(t));
             if(t.*.row > left_tok.*.row, {
               multiline_indices.insert(left_idx);
               multiline_indices.insert(i);
@@ -597,7 +597,7 @@ find_multiline_inline_curly_indices :: (fn(tokens : &ArrayList(Token), inline_cu
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         (t.*.kind == TokenKind.LCurlyBracket) => {
@@ -605,9 +605,9 @@ find_multiline_inline_curly_indices :: (fn(tokens : &ArrayList(Token), inline_cu
         },
         (t.*.kind == TokenKind.RCurlyBracket) => {
           if(stack.len() > usize(0), {
-            left_idx := match(stack.last(), .Some(x) => x, .None => usize(0));
+            left_idx := match(stack.last().copied(), .Some(x) => x, .None => usize(0));
             _p := stack.pop();
-            left_tok := match(tokens.get_cloned(left_idx), .Some(lt) => lt, .None => Rc.clone(t));
+            left_tok := match(tokens.get(left_idx).cloned(), .Some(lt) => lt, .None => Rc.clone(t));
             if(inline_curly_indices.contains(&left_idx) && (t.*.row > left_tok.*.row), {
               multiline_indices.insert(left_idx);
               multiline_indices.insert(i);
@@ -671,7 +671,7 @@ has_top_level_curly_argument :: (
   (i : usize) = (left_index + usize(1));
   while((i < right_index) && !found, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         is_comment_token(t.*.kind) => (),
@@ -732,7 +732,7 @@ has_top_level_field_block :: (
   (i : usize) = (left_index + usize(1));
   while((i < right_index) && !found, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         is_comment_token(t.*.kind) => (),
@@ -806,7 +806,7 @@ has_direct_top_level_closure_argument :: (
       (i : usize) = (left_index + usize(1));
       while((i < right_index) && !found, {
         match(
-          tokens.get_cloned(i),
+          tokens.get(i).cloned(),
           .None => (),
           .Some(t) => cond(
             is_comment_token(t.*.kind) => (),
@@ -872,7 +872,7 @@ is_parenthesized_dot_deref :: (
   (i : usize) = (left_index + usize(1));
   while((i < right_index) && !early_exit, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         is_comment_token(t.*.kind) => (),
@@ -955,7 +955,7 @@ classify_group_content :: (
   (i : usize) = (left_index + usize(1));
   while((i < right_index) && !bad, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => cond(
         is_comment_token(t.*.kind) => (),
@@ -1025,7 +1025,7 @@ previous_meaningful_token_index :: (fn(tokens : &ArrayList(Token), before : usiz
   while((i > usize(0)) && !done, {
     i = (i - usize(1));
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => if(!is_comment_token(t.*.kind), {
         result = Option(usize).Some(i);
@@ -1079,7 +1079,7 @@ is_left_same_operator_flatten_group :: (
                 (i : usize) = (left_index + usize(1));
                 while((i < right_index) && !mismatch, {
                   match(
-                    tokens.get_cloned(i),
+                    tokens.get(i).cloned(),
                     .None => (),
                     .Some(t) => cond(
                       is_comment_token(t.*.kind) => (),
@@ -1163,7 +1163,7 @@ next_meaningful_token_index :: (
   (done : bool) = false;
   while((i < end_exclusive) && !done, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => {
         done = true;
       },
@@ -1192,7 +1192,7 @@ first_inner_group_has_top_level_comma :: (
     .None => false,
     .Some(fi) =>
       match(
-        tokens.get_cloned(fi),
+        tokens.get(fi).cloned(),
         .None => false,
         .Some(t) => cond(
           (t.*.kind != TokenKind.LParen) => false,
@@ -1203,7 +1203,7 @@ first_inner_group_has_top_level_comma :: (
             (i : usize) = (fi + usize(1));
             while((i < right_index) && !done, {
               match(
-                tokens.get_cloned(i),
+                tokens.get(i).cloned(),
                 .None => {
                   done = true;
                 },
@@ -1254,7 +1254,7 @@ single_inner_group_not_atom_like :: (
     .None => false,
     .Some(fi) =>
       match(
-        tokens.get_cloned(fi),
+        tokens.get(fi).cloned(),
         .None => false,
         .Some(t) => cond(
           (t.*.kind != TokenKind.LParen) => false,
@@ -1267,7 +1267,7 @@ single_inner_group_not_atom_like :: (
             (i : usize) = (fi + usize(1));
             while((i < right_index) && !found_end, {
               match(
-                tokens.get_cloned(i),
+                tokens.get(i).cloned(),
                 .None => {
                   found_end = true;
                 },
@@ -1330,13 +1330,13 @@ prefix_call_paren_shape :: (
         .None => false,
         .Some(oi) =>
           match(
-            tokens.get_cloned(oi),
+            tokens.get(oi).cloned(),
             .None => false,
             .Some(op) => cond(
               !is_prefix_capable_operator(&op) => false,
               true =>
                 match(
-                  tokens.get_cloned(left_index),
+                  tokens.get(left_index).cloned(),
                   .None => false,
                   .Some(lp) => cond(
                     // The call form is exactly adjacency: `(` starts where the
@@ -1347,7 +1347,7 @@ prefix_call_paren_shape :: (
                       // makes it the infix spelling (`f -(x)`).
                       before_op := match(
                         previous_meaningful_token_index(tokens, oi),
-                        .Some(bi) => tokens.get_cloned(bi),
+                        .Some(bi) => tokens.get(bi).cloned(),
                         .None => Option(Token).None
                       );
                       cond(
@@ -1446,7 +1446,7 @@ is_callee_prefix_call_paren :: (
           (nx.*.kind != TokenKind.LParen) => false,
           true =>
             match(
-              tokens.get_cloned(right_index),
+              tokens.get(right_index).cloned(),
               .None => false,
               .Some(r) => ((usize(r.*.byte_offset) + r.*.value.*.len()) == usize(nx.*.byte_offset))
             )
@@ -1481,7 +1481,7 @@ is_non_prefix_operator_call_paren :: (
     .None => false,
     .Some(oi) =>
       match(
-        tokens.get_cloned(oi),
+        tokens.get(oi).cloned(),
         .None => false,
         .Some(op) => cond(
           ((op.*.kind != TokenKind.Operator) || is_prefix_capable_operator(&op)) => false,
@@ -1491,7 +1491,7 @@ is_non_prefix_operator_call_paren :: (
             // operator's RHS operand, not its call.
             before_op := match(
               previous_meaningful_token_index(tokens, oi),
-              .Some(bi) => tokens.get_cloned(bi),
+              .Some(bi) => tokens.get(bi).cloned(),
               .None => Option(Token).None
             );
             !paren_is_call_delimiter(&before_op)
@@ -1628,7 +1628,7 @@ paren_removal_would_expose_operator_rhs_infix :: (
     previous,
     .None => {
       // Walk up the parent chain
-      parent_left_opt := parent_parens.get(&left_index);
+      parent_left_opt := parent_parens.get(&left_index).copied();
       match(
         parent_left_opt,
         .None => false,
@@ -1645,7 +1645,7 @@ paren_removal_would_expose_operator_rhs_infix :: (
     .Some(prev) => cond(
       (prev.*.kind == TokenKind.Operator) => exposes,
       true => {
-        parent_left_opt := parent_parens.get(&left_index);
+        parent_left_opt := parent_parens.get(&left_index).copied();
         match(
           parent_left_opt,
           .None => false,
@@ -1674,10 +1674,10 @@ find_redundant_grouping_paren_indices :: (fn(tokens : &ArrayList(Token)) -> Hash
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => if((t.*.kind == TokenKind.LParen) && matching_parens.contains_key(&i), {
-        right_idx := match(matching_parens.get(&i), .Some(x) => x, .None => i);
+        right_idx := match(matching_parens.get(&i).copied(), .Some(x) => x, .None => i);
         if(is_redundant_grouping_paren(tokens, i, right_idx) ||
           is_left_same_operator_flatten_group(tokens, i, right_idx) ||
             is_elidable_prefix_call_paren(tokens, i, right_idx), {
@@ -1693,7 +1693,7 @@ find_redundant_grouping_paren_indices :: (fn(tokens : &ArrayList(Token)) -> Hash
   (j : usize) = usize(0);
   while(j < n, {
     if(candidate_left_indices.contains(&j), {
-      right_idx := match(matching_parens.get(&j), .Some(x) => x, .None => j);
+      right_idx := match(matching_parens.get(&j).copied(), .Some(x) => x, .None => j);
       // A D2 same-operator flatten bypasses the exposure filter: its own
       // same-op + left-position conditions prove the splice is safe even
       // inside a retained R1 group (`y := ((1 + 2) + 3)` → `y := (1 + 2 + 3)`),
@@ -1743,10 +1743,10 @@ canonicalize_callee_prefix_calls :: (fn(tokens : &ArrayList(Token)) -> ArrayList
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => if((t.*.kind == TokenKind.LParen) && matching_parens.contains_key(&i), {
-        right_idx := match(matching_parens.get(&i), .Some(x) => x, .None => i);
+        right_idx := match(matching_parens.get(&i).copied(), .Some(x) => x, .None => i);
         if(is_callee_prefix_call_paren(tokens, i, right_idx), {
           op_idx := match(
             previous_meaningful_token_index(tokens, i),
@@ -1774,7 +1774,7 @@ canonicalize_callee_prefix_calls :: (fn(tokens : &ArrayList(Token)) -> ArrayList
       while(k < n, {
         if(close_before_indices.contains(&k), {
           match(
-            tokens.get_cloned(k),
+            tokens.get(k).cloned(),
             .None => (),
             .Some(anchor) => {
               out.push(
@@ -1799,7 +1799,7 @@ canonicalize_callee_prefix_calls :: (fn(tokens : &ArrayList(Token)) -> ArrayList
           true => {
             if(open_before_indices.contains(&k), {
               match(
-                tokens.get_cloned(k),
+                tokens.get(k).cloned(),
                 .None => (),
                 .Some(anchor_o) => {
                   out.push(
@@ -1820,7 +1820,7 @@ canonicalize_callee_prefix_calls :: (fn(tokens : &ArrayList(Token)) -> ArrayList
               );
             });
             match(
-              tokens.get_cloned(k),
+              tokens.get(k).cloned(),
               .None => (),
               .Some(tk) => {
                 out.push(tk);
@@ -1857,12 +1857,12 @@ find_multiline_paren_indices :: (
   (pi : usize) = usize(0);
   while(pi < n, pi = (pi + usize(1)), {
     opens_multirow := match(
-      tokens.get_cloned(pi),
+      tokens.get(pi).cloned(),
       .None => false,
       .Some(pt) => cond(
         (pt.*.kind == TokenKind.LCurlyBracket) => !inline_curlies.contains(&pi),
         ((pt.*.kind == TokenKind.LParen) && matching_parens.contains_key(&pi)) => {
-          pr := match(matching_parens.get(&pi), .Some(x) => x, .None => pi);
+          pr := match(matching_parens.get(&pi).copied(), .Some(x) => x, .None => pi);
           pprev := previous_meaningful_token(tokens, pi);
           !skipped_indices.contains(&pi) && !skipped_indices.contains(&pr) && (
             should_force_control_flow_multiline(tokens, pi, pr, &pprev) ||
@@ -1872,16 +1872,16 @@ find_multiline_paren_indices :: (
         true => false
       )
     );
-    last := match(renders_multirow_prefix.last(), .Some(x) => x, .None => usize(0));
+    last := match(renders_multirow_prefix.last().copied(), .Some(x) => x, .None => usize(0));
     renders_multirow_prefix.push(cond(opens_multirow => (last + usize(1)), true => last));
   });
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .None => (),
       .Some(t) => if((t.*.kind == TokenKind.LParen) && matching_parens.contains_key(&i), {
-        right_idx := match(matching_parens.get(&i), .Some(x) => x, .None => i);
+        right_idx := match(matching_parens.get(&i).copied(), .Some(x) => x, .None => i);
         cond(
           (skipped_indices.contains(&i) || skipped_indices.contains(&right_idx)) => (),
           true => {
@@ -1894,10 +1894,10 @@ find_multiline_paren_indices :: (
             // Token row check: the source spans rows, or something strictly
             // inside will render on several rows.
             left_tok := t;
-            right_tok := match(tokens.get_cloned(right_idx), .Some(rt) => rt, .None => Rc.clone(left_tok));
+            right_tok := match(tokens.get(right_idx).cloned(), .Some(rt) => rt, .None => Rc.clone(left_tok));
             inner_multirow := (
-              match(renders_multirow_prefix.get(right_idx), .Some(x) => x, .None => usize(0))
-              > match(renders_multirow_prefix.get(i + usize(1)), .Some(x) => x, .None => usize(0))
+              match(renders_multirow_prefix.get(right_idx).copied(), .Some(x) => x, .None => usize(0))
+              > match(renders_multirow_prefix.get(i + usize(1)).copied(), .Some(x) => x, .None => usize(0))
             );
             spans_rows := ((right_tok.*.row > left_tok.*.row) || inner_multirow);
             cond(
@@ -1905,7 +1905,7 @@ find_multiline_paren_indices :: (
               true => {
                 first_inner := next_meaningful_token(tokens, i, right_idx);
                 (fi_idx : usize) = (i + usize(1));
-                while((fi_idx < right_idx) && match(tokens.get_cloned(fi_idx), .Some(fc) => is_comment_token(fc.*.kind), .None => false), fi_idx = (fi_idx + usize(1)), ());
+                while((fi_idx < right_idx) && match(tokens.get(fi_idx).cloned(), .Some(fc) => is_comment_token(fc.*.kind), .None => false), fi_idx = (fi_idx + usize(1)), ());
                 first_is_curly := (
                   match(
                     first_inner,
@@ -2136,7 +2136,7 @@ normalize_multiline_block_comment :: (fn(raw : &String) -> ArrayList(String))({
       (li : usize) = usize(1);
       while(li < n_lines, {
         match(
-          lines.get_cloned(li),
+          lines.get(li).cloned(),
           .None => (),
           .Some(line) => {
             // Skip blank lines
@@ -2179,7 +2179,7 @@ normalize_multiline_block_comment :: (fn(raw : &String) -> ArrayList(String))({
             // Build new list: keep lines[0], strip ci from lines[1..]
             out := ArrayList(String).new();
             match(
-              lines.get_cloned(usize(0)),
+              lines.get(usize(0)).cloned(),
               .Some(first) => {
                 out.push(first);
               },
@@ -2188,7 +2188,7 @@ normalize_multiline_block_comment :: (fn(raw : &String) -> ArrayList(String))({
             (oi : usize) = usize(1);
             while(oi < n_lines, {
               match(
-                lines.get_cloned(oi),
+                lines.get(oi).cloned(),
                 .None => (),
                 .Some(line) => {
                   ll_bytes := line;
@@ -2298,7 +2298,7 @@ read_raw_template_string :: (fn(input : &String, start : usize) -> String)({
 /// this re-reads from `input` (the lexer normalises template-string `value`s).
 raw_token_value :: (fn(input : &String, tokens : &ArrayList(Token), index : usize) -> String)(
   match(
-    tokens.get_cloned(index),
+    tokens.get(index).cloned(),
     .None => String.new(),
     .Some(t) => cond(
       (t.*.kind == TokenKind.TemplateString) => read_raw_template_string(input, usize(t.*.byte_offset)),
@@ -2354,7 +2354,7 @@ _format_yo_source_impl :: (
         (ti : usize) = usize(0);
         while(ti < nt, {
           match(
-            all_tokens.get_cloned(ti),
+            all_tokens.get(ti).cloned(),
             .Some(t) => if(t.*.kind != TokenKind.Whitespace, {
               significant_tokens.push(t);
             }),
@@ -2430,7 +2430,7 @@ _format_yo_source_impl :: (
           },
           true => {
             token := match(
-              significant_tokens.get_cloned(index),
+              significant_tokens.get(index).cloned(),
               .Some(t) => t,
               .None => {
                 index = (index + usize(1));
@@ -2439,7 +2439,7 @@ _format_yo_source_impl :: (
             );
             previous := previous_token.clone();
             next := next_token(&significant_tokens, &skipped_paren_indices, index);
-            raw := match(raw_values.get_cloned(index), .Some(s) => s, .None => String.new());
+            raw := match(raw_values.get(index).cloned(), .Some(s) => s, .None => String.new());
             // ---- Comment handling ----
             cond(
               is_comment_token(token.*.kind) => {
@@ -2538,7 +2538,7 @@ _format_yo_source_impl :: (
                         cn := comment_lines.len();
                         while(cli < cn, {
                           match(
-                            comment_lines.get_cloned(cli),
+                            comment_lines.get(cli).cloned(),
                             .Some(line) => {
                               if(at_line_start, {
                                 (sp2 : usize) = usize(0);
@@ -2675,11 +2675,11 @@ _format_yo_source_impl :: (
                   (token.*.kind == TokenKind.RCurlyBracket) => {
                     // Pop frame
                     cur_inline := cond(
-                      (curly_stack_inline.len() > usize(0)) => match(curly_stack_inline.last(), .Some(x) => x, .None => false),
+                      (curly_stack_inline.len() > usize(0)) => match(curly_stack_inline.last().copied(), .Some(x) => x, .None => false),
                       true => false
                     );
                     cur_multiline := cond(
-                      (curly_stack_multiline.len() > usize(0)) => match(curly_stack_multiline.last(), .Some(x) => x, .None => false),
+                      (curly_stack_multiline.len() > usize(0)) => match(curly_stack_multiline.last().copied(), .Some(x) => x, .None => false),
                       true => false
                     );
                     if(curly_stack_inline.len() > usize(0), {
@@ -2819,9 +2819,9 @@ _format_yo_source_impl :: (
                     (closing_done : bool) = false;
                     while((continuation_paren.len() > usize(0)) && !closing_done, {
                       top_idx := (continuation_paren.len() - usize(1));
-                      top_p := match(continuation_paren.get(top_idx), .Some(x) => x, .None => usize(0));
-                      top_b := match(continuation_bracket.get(top_idx), .Some(x) => x, .None => usize(0));
-                      top_c := match(continuation_curly.get(top_idx), .Some(x) => x, .None => usize(0));
+                      top_p := match(continuation_paren.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                      top_b := match(continuation_bracket.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                      top_c := match(continuation_curly.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
                       cond(
                         ((paren_depth > top_p) || (bracket_depth > top_b) || (curly_depth > top_c)) => {
                           closing_done = true;
@@ -2837,7 +2837,7 @@ _format_yo_source_impl :: (
                       );
                     });
                     is_multiline := cond(
-                      (paren_stack_multiline.len() > usize(0)) => match(paren_stack_multiline.last(), .Some(x) => x, .None => false),
+                      (paren_stack_multiline.len() > usize(0)) => match(paren_stack_multiline.last().copied(), .Some(x) => x, .None => false),
                       true => false
                     );
                     if(paren_stack_multiline.len() > usize(0), {
@@ -2889,9 +2889,9 @@ _format_yo_source_impl :: (
                     (closing_done2 : bool) = false;
                     while((continuation_paren.len() > usize(0)) && !closing_done2, {
                       top_idx := (continuation_paren.len() - usize(1));
-                      top_p := match(continuation_paren.get(top_idx), .Some(x) => x, .None => usize(0));
-                      top_b := match(continuation_bracket.get(top_idx), .Some(x) => x, .None => usize(0));
-                      top_c := match(continuation_curly.get(top_idx), .Some(x) => x, .None => usize(0));
+                      top_p := match(continuation_paren.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                      top_b := match(continuation_bracket.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                      top_c := match(continuation_curly.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
                       cond(
                         ((paren_depth > top_p) || (bracket_depth > top_b) || (curly_depth > top_c)) => {
                           closing_done2 = true;
@@ -2907,7 +2907,7 @@ _format_yo_source_impl :: (
                       );
                     });
                     is_multiline_b := cond(
-                      (bracket_stack_multiline.len() > usize(0)) => match(bracket_stack_multiline.last(), .Some(x) => x, .None => false),
+                      (bracket_stack_multiline.len() > usize(0)) => match(bracket_stack_multiline.last().copied(), .Some(x) => x, .None => false),
                       true => false
                     );
                     if(bracket_stack_multiline.len() > usize(0), {
@@ -2960,9 +2960,9 @@ _format_yo_source_impl :: (
                     (closing_done3 : bool) = false;
                     while((continuation_paren.len() > usize(0)) && !closing_done3, {
                       top_idx := (continuation_paren.len() - usize(1));
-                      top_p := match(continuation_paren.get(top_idx), .Some(x) => x, .None => usize(0));
-                      top_b := match(continuation_bracket.get(top_idx), .Some(x) => x, .None => usize(0));
-                      top_c := match(continuation_curly.get(top_idx), .Some(x) => x, .None => usize(0));
+                      top_p := match(continuation_paren.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                      top_b := match(continuation_bracket.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                      top_c := match(continuation_curly.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
                       cond(
                         ((paren_depth > top_p) || (bracket_depth > top_b) || (curly_depth > top_c)) => {
                           closing_done3 = true;
@@ -3006,19 +3006,19 @@ _format_yo_source_impl :: (
                     );
                     if(!next_is_closer && (!next_is_trailing_comment && match(next, .None => false, .Some(_) => true)), {
                       cur_bracket_ml := cond(
-                        (bracket_stack_multiline.len() > usize(0)) => match(bracket_stack_multiline.last(), .Some(x) => x, .None => false),
+                        (bracket_stack_multiline.len() > usize(0)) => match(bracket_stack_multiline.last().copied(), .Some(x) => x, .None => false),
                         true => false
                       );
                       cur_curly_inline := cond(
-                        (curly_stack_inline.len() > usize(0)) => match(curly_stack_inline.last(), .Some(x) => x, .None => false),
+                        (curly_stack_inline.len() > usize(0)) => match(curly_stack_inline.last().copied(), .Some(x) => x, .None => false),
                         true => false
                       );
                       cur_curly_ml := cond(
-                        (curly_stack_multiline.len() > usize(0)) => match(curly_stack_multiline.last(), .Some(x) => x, .None => false),
+                        (curly_stack_multiline.len() > usize(0)) => match(curly_stack_multiline.last().copied(), .Some(x) => x, .None => false),
                         true => false
                       );
                       cur_paren_ml := cond(
-                        (paren_stack_multiline.len() > usize(0)) => match(paren_stack_multiline.last(), .Some(x) => x, .None => false),
+                        (paren_stack_multiline.len() > usize(0)) => match(paren_stack_multiline.last().copied(), .Some(x) => x, .None => false),
                         true => false
                       );
                       // Frame ownership: does the comma sit DIRECTLY at the
@@ -3032,7 +3032,7 @@ _format_yo_source_impl :: (
                       // (issues/fixed/fmt-not-idempotent-call-wrapped-match-in-block.md).
                       bracket_frame_paren := cond(
                         (bracket_stack_paren_depths.len() > usize(0)) => match(
-                          bracket_stack_paren_depths.last(),
+                          bracket_stack_paren_depths.last().copied(),
                           .Some(x) => x,
                           .None => usize(0)
                         ),
@@ -3040,7 +3040,7 @@ _format_yo_source_impl :: (
                       );
                       bracket_frame_curly := cond(
                         (bracket_stack_curly_depths.len() > usize(0)) => match(
-                          bracket_stack_curly_depths.last(),
+                          bracket_stack_curly_depths.last().copied(),
                           .Some(x) => x,
                           .None => usize(0)
                         ),
@@ -3052,7 +3052,7 @@ _format_yo_source_impl :: (
                       );
                       curly_frame_paren := cond(
                         (curly_stack_paren_depths.len() > usize(0)) => match(
-                          curly_stack_paren_depths.last(),
+                          curly_stack_paren_depths.last().copied(),
                           .Some(x) => x,
                           .None => usize(0)
                         ),
@@ -3060,7 +3060,7 @@ _format_yo_source_impl :: (
                       );
                       curly_frame_bracket := cond(
                         (curly_stack_bracket_depths.len() > usize(0)) => match(
-                          curly_stack_bracket_depths.last(),
+                          curly_stack_bracket_depths.last().copied(),
                           .Some(x) => x,
                           .None => usize(0)
                         ),
@@ -3138,9 +3138,9 @@ _format_yo_source_impl :: (
                         (closing_done4 : bool) = false;
                         while((continuation_paren.len() > usize(0)) && !closing_done4, {
                           top_idx := (continuation_paren.len() - usize(1));
-                          top_p := match(continuation_paren.get(top_idx), .Some(x) => x, .None => usize(0));
-                          top_b := match(continuation_bracket.get(top_idx), .Some(x) => x, .None => usize(0));
-                          top_c := match(continuation_curly.get(top_idx), .Some(x) => x, .None => usize(0));
+                          top_p := match(continuation_paren.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                          top_b := match(continuation_bracket.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
+                          top_c := match(continuation_curly.get(top_idx).copied(), .Some(x) => x, .None => usize(0));
                           cond(
                             ((paren_depth > top_p) || (bracket_depth > top_b) || (curly_depth > top_c)) => {
                               closing_done4 = true;
@@ -3375,11 +3375,11 @@ _formatted_parses_identically :: (
       (i : usize) = usize(0);
       while((i < before.len()) && all, {
         match(
-          before.get_cloned(i),
+          before.get(i).cloned(),
           .None => (),
           .Some(b) =>
             match(
-              after.get_cloned(i),
+              after.get(i).cloned(),
               .None => {
                 all = false;
               },
@@ -3475,7 +3475,7 @@ collect_yo_files :: (
         (ei : usize) = usize(0);
         while(ei < en, {
           match(
-            entries.get_cloned(ei),
+            entries.get(ei).cloned(),
             .None => (),
             .Some(entry) => {
               entry_name := entry.file_name.clone();
@@ -3527,7 +3527,7 @@ find_yo_format_files :: (
   (pi : usize) = usize(0);
   while(pi < pn, {
     match(
-      paths_to_format.get_cloned(pi),
+      paths_to_format.get(pi).cloned(),
       .None => (),
       .Some(p) => {
         path_obj := cond(
@@ -3549,13 +3549,13 @@ find_yo_format_files :: (
   (fi2 : usize) = usize(0);
   while(fi2 < fn2, {
     match(
-      files.get_cloned(fi2),
+      files.get(fi2).cloned(),
       .None => (),
       .Some(f) => {
         is_dup := cond(
           (deduped.len() == usize(0)) => false,
           true => match(
-            deduped.last_cloned(),
+            deduped.last().cloned(),
             .Some(last) => (last == f),
             .None => false
           )
@@ -3605,14 +3605,14 @@ _fence_prefix :: (fn(line : &String, in_comment : bool) -> Option(String))({
 /// `yo ignore` block (left as written), `.None` any other language.
 _yo_fence_info :: (fn(info : &String) -> Option(bool))({
   words := info.trim().split(" ");
-  first := match(words.get_cloned(usize(0)), .Some(w) => w, .None => String.new());
+  first := match(words.get(usize(0)).cloned(), .Some(w) => w, .None => String.new());
   if(first != "yo", {
     return(Option(bool).None);
   });
   (ignore : bool) = false;
   (wi : usize) = usize(1);
   while(wi < words.len(), wi = (wi + usize(1)), {
-    if(match(words.get_cloned(wi), .Some(w) => (w == "ignore"), .None => false), {
+    if(match(words.get(wi).cloned(), .Some(w) => (w == "ignore"), .None => false), {
       ignore = true;
     });
   });
@@ -3629,7 +3629,7 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < lines.len(), {
-    line := match(lines.get_cloned(i), .Some(l) => l, .None => String.new());
+    line := match(lines.get(i).cloned(), .Some(l) => l, .None => String.new());
     (handled : bool) = false;
     match(
       _fence_prefix(&line, in_comment),
@@ -3646,7 +3646,7 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
               (close : Option(usize)) = Option(usize).None;
               (consistent : bool) = true;
               while((j < lines.len()) && close.is_none(), j = (j + usize(1)), {
-                lj := match(lines.get_cloned(j), .Some(l) => l, .None => String.new());
+                lj := match(lines.get(j).cloned(), .Some(l) => l, .None => String.new());
                 (lj_rest : Option(String)) = cond(
                   lj.starts_with(pre.clone()) => Option(String).Some(lj.substring(pre.len(), lj.len())),
                   (lj.trim_end() == base) => Option(String).Some(String.new()),
@@ -3669,7 +3669,7 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                   body := ArrayList(String).new();
                   (k : usize) = (i + usize(1));
                   while(k < cj, k = (k + usize(1)), {
-                    lk := match(lines.get_cloned(k), .Some(l) => l, .None => String.new());
+                    lk := match(lines.get(k).cloned(), .Some(l) => l, .None => String.new());
                     body.push(
                       cond(
                         lk.starts_with(pre.clone()) => lk.substring(pre.len(), lk.len()),
@@ -3683,7 +3683,7 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                   fl := formatted.split("\n");
                   (fi : usize) = usize(0);
                   while(fi < fl.len(), fi = (fi + usize(1)), {
-                    f := match(fl.get_cloned(fi), .Some(x) => x, .None => String.new());
+                    f := match(fl.get(fi).cloned(), .Some(x) => x, .None => String.new());
                     out.push(
                       cond(
                         (f.len() == usize(0)) => base.clone(),
@@ -3691,7 +3691,7 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                       )
                     );
                   });
-                  out.push(match(lines.get_cloned(cj), .Some(l) => l, .None => String.new()));
+                  out.push(match(lines.get(cj).cloned(), .Some(l) => l, .None => String.new()));
                   i = (cj + usize(1));
                   handled = true;
                 }),
@@ -3727,7 +3727,7 @@ format_yo_files :: (
   (fi : usize) = usize(0);
   while(fi < fn, {
     match(
-      files.get_cloned(fi),
+      files.get(fi).cloned(),
       .None => (),
       .Some(file) => {
         bytes := try(io.await(read(Path.new(file.clone()), io)));

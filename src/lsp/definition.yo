@@ -118,15 +118,15 @@ _binding_value :: (fn(exprs : &ArrayList(AstExpr), head : &String) -> Option(Ast
   (i : usize) = usize(0);
   while(i < exprs.len(), {
     match(
-      exprs.get_cloned(i),
+      exprs.get(i).cloned(),
       .Some(e) => {
         if(ast_expr_is_fn_call_of(&e, "::", .Some(usize(2))), {
           match(
             e,
             Rc(.FnCall(_, _, Rc(args), _, _)) => {
-              lhs_is_head := match(args.get_cloned(usize(0)), .Some(l) => _atom_is(&l, head.clone()), .None => false);
+              lhs_is_head := match(args.get(usize(0)).cloned(), .Some(l) => _atom_is(&l, head.clone()), .None => false);
               if(lhs_is_head, {
-                return(args.get_cloned(usize(1)));
+                return(args.get(usize(1)).cloned());
               });
             },
             Rc(.Atom(_, _)) => ()
@@ -144,13 +144,13 @@ _binding_name_token :: (fn(exprs : &ArrayList(AstExpr), head : &String) -> Optio
   (i : usize) = usize(0);
   while(i < exprs.len(), {
     match(
-      exprs.get_cloned(i),
+      exprs.get(i).cloned(),
       .Some(e) => {
         if(ast_expr_is_fn_call_of(&e, "::", .Some(usize(2))), {
           match(
             e,
             Rc(.FnCall(_, _, Rc(args), _, _)) => match(
-              args.get_cloned(usize(0)),
+              args.get(usize(0)).cloned(),
               .Some(l) => if(_atom_is(&l, head.clone()), {
                 return(Option(Token).Some(ast_expr_token(&l)));
               }),
@@ -183,13 +183,13 @@ _find_field_label :: (fn(e : &AstExpr, member : &String, out : &mut ArrayList(To
         (i : usize) = usize(0);
         while(i < args.len(), {
           match(
-            args.get_cloned(i),
+            args.get(i).cloned(),
             .Some(a) => {
               if(ast_expr_is_fn_call_of(&a, ":", .Some(usize(2))), {
                 match(
                   a,
                   Rc(.FnCall(_, _, Rc(pair), _, _)) => match(
-                    pair.get_cloned(usize(0)),
+                    pair.get(usize(0)).cloned(),
                     .Some(lhs) => if(_atom_is(&lhs, member.clone()), {
                       out.push(ast_expr_token(&lhs));
                     }),
@@ -208,7 +208,7 @@ _find_field_label :: (fn(e : &AstExpr, member : &String, out : &mut ArrayList(To
       (j : usize) = usize(0);
       while(j < args.len(), {
         match(
-          args.get_cloned(j),
+          args.get(j).cloned(),
           .Some(a2) => recur(&a2, member, out),
           .None => ()
         );
@@ -228,7 +228,7 @@ _find_variant_decl :: (fn(e : &AstExpr, variant : &String, out : &mut ArrayList(
         (i : usize) = usize(0);
         while(i < args.len(), {
           match(
-            args.get_cloned(i),
+            args.get(i).cloned(),
             .Some(Rc(.Atom(_, at))) => if(at.*.value.* == variant.*, {
               out.push(Rc.clone(at));
             }),
@@ -244,7 +244,7 @@ _find_variant_decl :: (fn(e : &AstExpr, variant : &String, out : &mut ArrayList(
       (j : usize) = usize(0);
       while(j < args.len(), {
         match(
-          args.get_cloned(j),
+          args.get(j).cloned(),
           .Some(a2) => recur(&a2, variant, out),
           .None => ()
         );
@@ -269,7 +269,7 @@ _subtree_has_position :: (fn(e : &AstExpr, at : &Token) -> bool)({
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => if(recur(&a, at), {
             return(true);
           }),
@@ -292,11 +292,11 @@ _find_method_label :: (
     Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, ":", .Some(usize(2))), {
-        lhs_ok := match(args.get_cloned(usize(0)), .Some(l) => _atom_is(&l, member.clone()), .None => false);
-        rhs_ok := match(args.get_cloned(usize(1)), .Some(r) => _subtree_has_position(&r, body_at), .None => false);
+        lhs_ok := match(args.get(usize(0)).cloned(), .Some(l) => _atom_is(&l, member.clone()), .None => false);
+        rhs_ok := match(args.get(usize(1)).cloned(), .Some(r) => _subtree_has_position(&r, body_at), .None => false);
         if(lhs_ok && rhs_ok, {
           match(
-            args.get_cloned(usize(0)),
+            args.get(usize(0)).cloned(),
             .Some(l2) => {
               out.push(ast_expr_token(&l2));
             },
@@ -308,7 +308,7 @@ _find_method_label :: (
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => recur(&a, member, body_at, out),
           .None => ()
         );
@@ -360,7 +360,7 @@ _type_decl_token :: (fn(env : &Environment, head : &String) -> Option(Token))({
   (i : usize) = usize(0);
   while(i < vars.len(), {
     match(
-      vars.get_cloned(i),
+      vars.get(i).cloned(),
       .Some(v) => match(
         v.*.initialized_at_token(),
         .Some(t) => {
@@ -410,7 +410,7 @@ _owner_member_decl :: (
     Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => _find_variant_decl(&value, member, &mut found),
     _ => _find_field_label(&value, member, &mut found)
   );
-  found.get_cloned(usize(0))
+  found.get(usize(0)).cloned()
 });
 /// The `impl` pair declaring method `member` on `owner` (or its pointer
 /// target): the registry's `FuncVal` body token pins the declaring module and
@@ -435,7 +435,7 @@ _method_decl :: (
     (ei : usize) = usize(0);
     while((ei < entries.len()) && value.is_none(), {
       match(
-        entries.get_cloned(ei),
+        entries.get(ei).cloned(),
         .Some(en) => if(en.label == member.*, {
           value = en.value.clone();
         }),
@@ -463,14 +463,14 @@ _method_decl :: (
   (i : usize) = usize(0);
   while(i < module_exprs.len(), {
     match(
-      module_exprs.get_cloned(i),
+      module_exprs.get(i).cloned(),
       .Some(e) => _find_method_label(&e, member, &body_tok, &mut found),
       .None => ()
     );
     i = (i + usize(1));
   });
   match(
-    found.get_cloned(usize(0)),
+    found.get(usize(0)).cloned(),
     .Some(t) => Option(Token).Some(t),
     // The pair was not found (a synthesized method): the body itself.
     .None => Option(Token).Some(body_tok)
@@ -491,7 +491,7 @@ _import_path_of_binding :: (fn(exprs : &ArrayList(AstExpr), name : &String) -> O
   match(
     value,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(
-      args.get_cloned(usize(0)),
+      args.get(usize(0)).cloned(),
       .Some(a) => match(
         a,
         Rc(.Atom(_, t)) => cond(
@@ -554,13 +554,13 @@ _find_label_call :: (fn(e : &AstExpr, target : &Token, out : &mut ArrayList(AstE
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             if(ast_expr_is_fn_call_of(&a, ":", .Some(usize(2))), {
               match(
                 Rc.clone(a),
                 Rc(.FnCall(_, _, Rc(pair), _, _)) => match(
-                  pair.get_cloned(usize(0)),
+                  pair.get(usize(0)).cloned(),
                   .Some(lhs) => {
                     lt := ast_expr_token(&lhs);
                     if((lt.*.row == target.*.*.row) && (lt.*.column == target.*.*.column) && (lt.*.value.* == target.*.*.value.*), {
@@ -598,14 +598,14 @@ _member_definition :: (
   (ai : usize) = usize(0);
   while(ai < exprs.len(), {
     match(
-      exprs.get_cloned(ai),
+      exprs.get(ai).cloned(),
       .Some(e) => _find_member_access(&e, target, &mut accesses),
       .None => ()
     );
     ai = (ai + usize(1));
   });
   match(
-    accesses.get_cloned(usize(0)),
+    accesses.get(usize(0)).cloned(),
     .Some(acc) => match(
       Rc.clone(acc),
       Rc(.FnCall(_, _, Rc(acc_args), acc_infix, _)) => {
@@ -615,7 +615,7 @@ _member_definition :: (
         (receiver_name : String) = String.new();
         if(acc_infix, {
           match(
-            acc_args.get_cloned(usize(0)),
+            acc_args.get(usize(0)).cloned(),
             .Some(receiver) => match(
               Rc.clone(receiver),
               Rc(.Atom(_, rt)) => {
@@ -732,14 +732,14 @@ _member_definition :: (
   (ci : usize) = usize(0);
   while(ci < exprs.len(), {
     match(
-      exprs.get_cloned(ci),
+      exprs.get(ci).cloned(),
       .Some(e) => _find_label_call(&e, target, &mut calls),
       .None => ()
     );
     ci = (ci + usize(1));
   });
   match(
-    calls.get_cloned(usize(0)),
+    calls.get(usize(0)).cloned(),
     .Some(call) => match(
       expr_info_table_get(info_table, ast_expr_id(&call)),
       .Some(cinfo) => _owner_member_decl(&cinfo.ty(), target.*.*.value.*.clone(), &cinfo.env(), doc_abs, exprs),
@@ -775,7 +775,7 @@ handle_definition :: (
   (ei : usize) = usize(0);
   while(ei < exprs.len(), {
     match(
-      exprs.get_cloned(ei),
+      exprs.get(ei).cloned(),
       .Some(e) => _collect_candidates(&e, &target, &mut cands),
       .None => ()
     );
@@ -859,7 +859,7 @@ handle_type_definition :: (
   (ei : usize) = usize(0);
   while(ei < exprs.len(), {
     match(
-      exprs.get_cloned(ei),
+      exprs.get(ei).cloned(),
       .Some(e) => _collect_candidates(&e, &target, &mut cands),
       .None => ()
     );
@@ -885,7 +885,7 @@ handle_type_definition :: (
     (ai : usize) = usize(0);
     while(ai < exprs.len(), {
       match(
-        exprs.get_cloned(ai),
+        exprs.get(ai).cloned(),
         .Some(e) => _find_member_access(&e, &target, &mut accesses),
         .None => ()
       );
@@ -894,7 +894,7 @@ handle_type_definition :: (
     (mi : usize) = usize(0);
     while(mi < accesses.len(), {
       match(
-        accesses.get_cloned(mi),
+        accesses.get(mi).cloned(),
         .Some(acc) => match(
           expr_info_table_get(info_table, ast_expr_id(&acc)),
           .Some(acc_info) => {
@@ -965,7 +965,7 @@ handle_document_links :: (
   (i : usize) = usize(0);
   while(i < tokens.len(), {
     t := match(
-      tokens.get_cloned(i),
+      tokens.get(i).cloned(),
       .Some(x) => x,
       .None => {
         return(JsonValue.Array(items : out));
@@ -1041,7 +1041,7 @@ _tok_before :: (fn(tokens : &ArrayList(Token), i : usize) -> _TokAt)({
   while(j > usize(0), {
     j = (j - usize(1));
     match(
-      tokens.get_cloned(j),
+      tokens.get(j).cloned(),
       .Some(t) => {
         if(t.*.kind != TokenKind.Whitespace, {
           return(_TokAt(tok : t, idx : j));
@@ -1058,7 +1058,7 @@ _tok_after :: (fn(tokens : &ArrayList(Token), i : usize) -> _TokAt)({
   (j : usize) = (i + usize(1));
   while(j < tokens.len(), {
     match(
-      tokens.get_cloned(j),
+      tokens.get(j).cloned(),
       .Some(t) => {
         if(t.*.kind != TokenKind.Whitespace, {
           return(_TokAt(tok : t, idx : j));

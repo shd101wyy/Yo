@@ -75,10 +75,10 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 _lookup_or_register_enum_sig :: (fn(bare : &String, decl : &String, full_key : &String) -> String)(
   cond(
     (decl.len() == usize(0)) => match(
-      g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get_cloned(bare)),
+      g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
       .Some(k) => k.clone(),
       .None => match(
-        g_enum_bare_unclaimed.with({ bare : &bare.* }(m) => m.get_cloned(bare)),
+        g_enum_bare_unclaimed.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
         .Some(k) => k.clone(),
         .None => {
           full_key_owned := full_key.clone();
@@ -92,16 +92,16 @@ _lookup_or_register_enum_sig :: (fn(bare : &String, decl : &String, full_key : &
     true => {
       sig := `${bare}@${decl}`;
       match(
-        g_enum_sig_keys.with({ &sig }(m) => m.get_cloned(sig)),
+        g_enum_sig_keys.with({ &sig }(m) => m.get(sig).cloned()),
         .Some(k) => k.clone(),
         .None => {
           canonical := cond(
             !is_prelude_enum_decl(decl) => full_key.clone(),
             true => match(
-              g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get_cloned(bare)),
+              g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
               .Some(_) => full_key.clone(),
               .None => {
-                adopted := match(g_enum_bare_unclaimed.with({ bare : &bare.*, full_key : &full_key.* }(m) => m.get_cloned(bare)), .Some(k) => k.clone(), .None => full_key.clone());
+                adopted := match(g_enum_bare_unclaimed.with({ bare : &bare.*, full_key : &full_key.* }(m) => m.get(bare).cloned()), .Some(k) => k.clone(), .None => full_key.clone());
                 bare_owned2 := bare.clone();
                 adopted_owned := adopted.clone();
                 g_enum_bare_claims.with_mut({ bare_owned2, adopted_owned }(m) => m.insert(bare_owned2.clone(), adopted_owned));
@@ -174,7 +174,7 @@ _tk_resolve_arg_slot :: (fn(t_in : &TypeValue) -> TypeValue)({
         (ri : usize) = usize(0);
         while(ri < seen.len(), {
           match(
-            seen.get_cloned(ri),
+            seen.get(ri).cloned(),
             .Some(rs) => if(rs == ras_id, {
               revisit = true;
             }),
@@ -210,7 +210,7 @@ _tk_somes_have_id :: (fn(somes : &ArrayList(TypeValue), id : &String) -> bool)({
   (found : bool) = false;
   (i : usize) = usize(0);
   while((i < somes.len()) && !found, {
-    found = match(somes.get_cloned(i), .Some(Rc(.SomeT({ id : sid }))) => (sid == id.*), _ => false);
+    found = match(somes.get(i).cloned(), .Some(Rc(.SomeT({ id : sid }))) => (sid == id.*), _ => false);
     i = (i + usize(1));
   });
   found
@@ -309,7 +309,7 @@ _tk_enum_targs :: (fn(eid : &String, etas : &SharedList(TypeValue)) -> SharedLis
 /// declaration renders as the id.
 _tk_enum_cut :: (fn(eid : &String, cut_tas : &SharedList(TypeValue), depth : usize) -> String)({
   out := match(
-    g_tk_cut_heads.with({ eid : &eid.* }(m) => m.get_cloned(eid)),
+    g_tk_cut_heads.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
     .Some(h) => h,
     .None => match(
       enum_decl_identity(eid),
@@ -409,7 +409,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       });
       if((sid.len() > usize(0)) && _tk_seen(&tk_node), {
         cyc_inner := match(
-          g_struct_cfid_keys.with({ &sid }(m) => m.get_cloned(sid)),
+          g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned()),
           // A POISONED slot ("!AMBIG" — multiple instantiations share this
           // sid) must NOT leak the sentinel as a key: two different nested
           // types would both render "!AMBIG" and collide (the sentinel
@@ -496,7 +496,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           // with registration order deciding the winner per emit.
           if(sid.len() > usize(0), {
             match(
-              g_struct_cfid_keys.with({ &sid }(m) => m.get_cloned(sid)),
+              g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned()),
               .Some(prev) => if(!((prev == key) || (prev == "!AMBIG")), {
                 sid_owned := sid.clone();
                 g_struct_cfid_keys.with_mut({ sid_owned }(m) => m.insert(sid_owned.clone(), String.from("!AMBIG")));
@@ -526,7 +526,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // must get its own visit fn. Unpoisoned REGISTERED sids
         // (.Some non-poison) behave exactly as before.
         (sid.len() > usize(0)) => {
-          slot := g_struct_cfid_keys.with({ &sid }(m) => m.get_cloned(sid));
+          slot := g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned());
           need_structural := match(
             &slot,
             .Some(k) => (k.* == "!AMBIG"),
@@ -710,7 +710,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           (pti : usize) = usize(0);
           while(pti < e_targs.len(), {
             pt := match(e_targs.get(pti), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
-            pt_masked := match(e_mask.get(pti), .Some(b) => b, .None => false);
+            pt_masked := match(e_mask.get(pti).copied(), .Some(b) => b, .None => false);
             pt_free_var := match(
               &pt,
               Rc(.SomeT({ id : pt_id, resolution : pt_res })) => (pt_res.is_none() && _tk_somes_have_id(&e_some_phantoms, &pt_id.*)),
@@ -948,7 +948,7 @@ type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue) -> u
   (hi : usize) = handles.len();
   while(lo < hi, {
     mid := (lo + ((hi - lo) / usize(2)));
-    if(match(handles.get_cloned(mid), .Some(h) => __yo_ptr_lt(&h, ty), .None => false), {
+    if(match(handles.get(mid).cloned(), .Some(h) => __yo_ptr_lt(&h, ty), .None => false), {
       lo = (mid + usize(1));
     }, {
       hi = mid;
@@ -958,7 +958,7 @@ type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue) -> u
 });
 /// Whether `handles(slot)` is the handle `ty` itself.
 type_identity_slot_holds :: (fn(handles : &ArrayList(TypeValue), slot : usize, ty : &TypeValue) -> bool)(
-  match(handles.get_cloned(slot), .Some(h) => __yo_ptr_eq(&h, ty), .None => false)
+  match(handles.get(slot).cloned(), .Some(h) => __yo_ptr_eq(&h, ty), .None => false)
 );
 /// `type_identity_cacheable`'s own identity memo: handles sorted by address,
 /// whether each mentions no type variable, and the epoch they were judged in.
@@ -977,7 +977,7 @@ type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
   });
   (slot : usize) = g_tk_cacheable_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(g_tk_cacheable_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
-    return(match(g_tk_cacheable_answers.with(xs => xs.get(slot)), .Some(a) => a, .None => false));
+    return(match(g_tk_cacheable_answers.with(xs => xs.get(slot).copied()), .Some(a) => a, .None => false));
   });
   key_epoch := type_key_epoch();
   answer := !type_mentions_some_type(ty);

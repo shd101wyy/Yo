@@ -50,7 +50,7 @@ _is_in_used :: (fn(used : &ArrayList(usize), idx : usize) -> bool)({
   i := usize(0);
   n := used.len();
   while(i < n, {
-    ui := match(used.get(i), .Some(v) => v, .None => usize(999999));
+    ui := match(used.get(i).copied(), .Some(v) => v, .None => usize(999999));
     if(ui == idx, {
       return(true);
     });
@@ -74,7 +74,7 @@ _bound_mentions_some :: (fn(req : &TypeValue, self_var : &TypeValue) -> bool)({
       fts := fts_body.field_types();
       (i : usize) = usize(0);
       while(i < fts.len(), {
-        match(fts.get_cloned(i), .Some(t) => parts.push(t), .None => ());
+        match(fts.get(i).cloned(), .Some(t) => parts.push(t), .None => ());
         i = (i + usize(1));
       });
       (j : usize) = usize(0);
@@ -95,11 +95,11 @@ _bound_mentions_some :: (fn(req : &TypeValue, self_var : &TypeValue) -> bool)({
   );
   (p : usize) = usize(0);
   while(p < parts.len(), {
-    somes := get_all_some_types(match(parts.get_cloned(p), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
+    somes := get_all_some_types(match(parts.get(p).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
     p = (p + usize(1));
     (k : usize) = usize(0);
     while(k < somes.len(), {
-      hit := match(somes.get_cloned(k), .Some(st) => match(st, Rc(.SomeT({ name : n, frame_level : l })) => ((n == sv_n) && (l == sv_l)), _ => false), .None => false);
+      hit := match(somes.get(k).cloned(), .Some(st) => match(st, Rc(.SomeT({ name : n, frame_level : l })) => ((n == sv_n) && (l == sv_l)), _ => false), .None => false);
       if(hit, {
         return(true);
       });
@@ -135,7 +135,7 @@ _wrapper_carrier_args_concrete :: (fn(rtts : &ArrayList(TypeValue)) -> bool)({
   (ok : bool) = true;
   (i : usize) = usize(0);
   while((i < rtts.len()) && ok, {
-    rtt := match(rtts.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+    rtt := match(rtts.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     match(
       rtt,
       Rc(.FnTraitT(call_param_types : cc_pts, call_result : cc_cr)) => {
@@ -211,13 +211,13 @@ _alpha_pair_active :: (fn(a_name : &String, a_level : usize, e_name : &String, e
 _binder_level :: (fn(types : &ArrayList(TypeValue), label : &String) -> Option(usize))({
   (i : usize) = usize(0);
   while(i < types.len(), {
-    t := match(types.get_cloned(i), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
+    t := match(types.get(i).cloned(), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
     somes := get_all_some_types(&t);
     match(&t, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(t)), _ => ());
     (j : usize) = usize(0);
     while(j < somes.len(), {
       match(
-        somes.get_cloned(j),
+        somes.get(j).cloned(),
         .Some(Rc(.SomeT({ name : nm, frame_level : lv }))) => if(nm == label.*, {
           return(Option(usize).Some(lv));
         }),
@@ -239,8 +239,8 @@ _push_alpha_pairs :: (fn(a_labels : &ArrayList(String), a_types : &ArrayList(Typ
   (pushed : usize) = usize(0);
   (i : usize) = usize(0);
   while(i < a_labels.len(), {
-    an := match(a_labels.get_cloned(i), .Some(l) => l, .None => String.new());
-    en := match(e_labels.get_cloned(i), .Some(l) => l, .None => String.new());
+    an := match(a_labels.get(i).cloned(), .Some(l) => l, .None => String.new());
+    en := match(e_labels.get(i).cloned(), .Some(l) => l, .None => String.new());
     match(
       _binder_level(a_types, an.clone()),
       .Some(al) => match(
@@ -301,7 +301,7 @@ _future_trait_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
       rtt := rtt_bnd.required();
       (i : usize) = usize(0);
       while(i < rtt.len(), i = (i + usize(1)), {
-        match(rtt.get_cloned(i), .Some(Rc(.FutureTraitT(base_name : _))) => return(rtt.get_cloned(i)), _ => ());
+        match(rtt.get(i).cloned(), .Some(Rc(.FutureTraitT(base_name : _))) => return(rtt.get(i).cloned()), _ => ());
       });
       Option(TypeValue).None
     },
@@ -361,7 +361,7 @@ _future_view_bundles :: (fn(actual : &TypeValue) -> ArrayList(TypeValue))({
 /// bundle-less `Future(T)` means row `Io` (E-6a), so that view is accepted.
 future_view_drops_only_io :: (fn(actual : &TypeValue) -> bool)({
   bundles := _future_view_bundles(actual);
-  (bundles.len() == usize(1)) && match(bundles.get_cloned(usize(0)), .Some(b) => is_prelude_io_struct(&b), .None => false)
+  (bundles.len() == usize(1)) && match(bundles.get(usize(0)).cloned(), .Some(b) => is_prelude_io_struct(&b), .None => false)
 });
 /// What a rejected future view (`future_view_drops_a_bundle`) adds to its
 /// diagnostic (E0605): what the body reads from the bundle, why the view
@@ -369,7 +369,7 @@ future_view_drops_only_io :: (fn(actual : &TypeValue) -> bool)({
 future_view_explanation :: (fn(actual : &TypeValue, expected : &TypeValue) -> String)({
   out_s := match(_future_trait_of(expected), .Some(Rc(.FutureTraitT(output : eo))) => type_to_string(&eo), _ => String.from("T"));
   bundles := _future_view_bundles(actual);
-  bundle_s := match(bundles.get_cloned(usize(0)), .Some(b) => type_to_string(&b), .None => String.from("E"));
+  bundle_s := match(bundles.get(usize(0)).cloned(), .Some(b) => type_to_string(&b), .None => String.from("E"));
   `The future's body takes its effects (\`${bundle_s}\`) from the effect bundle, and \`Future(${out_s})\` names no bundle: an await or spawn through it would inject only an \`Io\`. Name the bundle: \`Impl(Future(${out_s}, ${bundle_s}))\`.`
 });
 /// How an `Impl(...)` static-dispatch error (E0902) ends: `dyn_hint` names
@@ -514,7 +514,7 @@ _compat_impl :: (
     );
     i := usize(0);
     while(i < artt.len(), {
-      req := match(artt.get_cloned(i), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
+      req := match(artt.get(i).cloned(), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
       satisfied := false;
       j := usize(0);
       while(j < drtt.len(), {
@@ -556,7 +556,7 @@ _compat_impl :: (
     );
     i := usize(0);
     while(i < erts.len(), {
-      req := match(erts.get_cloned(i), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
+      req := match(erts.get(i).cloned(), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
       satisfied := false;
       j := usize(0);
       while(j < adrtt.len(), {
@@ -644,7 +644,7 @@ _compat_impl :: (
         (all_ok : bool) = true;
         (ri2 : usize) = usize(0);
         while((ri2 < erts2.len()) && all_ok, {
-          req2 := match(erts2.get_cloned(ri2), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
+          req2 := match(erts2.get(ri2).cloned(), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
           if(!_bound_mentions_some(&req2, expected) && !impl_check(actual, &req2), {
             all_ok = false;
           });
@@ -704,7 +704,7 @@ _compat_impl :: (
                 (a_all_ok : bool) = true;
                 (a_ri : usize) = usize(0);
                 while((a_ri < a_reqs.len()) && a_all_ok, {
-                  a_req := match(a_reqs.get_cloned(a_ri), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
+                  a_req := match(a_reqs.get(a_ri).cloned(), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
                   if(!_bound_mentions_some(&a_req, actual) && !a_impl_check(expected, &a_req), {
                     a_all_ok = false;
                   });
@@ -1541,8 +1541,8 @@ _compat_impl :: (
 
               (xw_i : usize) = usize(0);
               while((xw_i < artt.len()) && xw_ok, {
-                xa := match(artt.get_cloned(xw_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                xe := match(ertt.get_cloned(xw_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                xa := match(artt.get(xw_i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                xe := match(ertt.get(xw_i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
                 if(!recur(&xa, &xe, mode, visited), {
                   xw_ok = false;
                 });

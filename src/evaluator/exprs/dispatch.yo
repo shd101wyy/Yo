@@ -409,7 +409,7 @@ ast_expr_get_arg0 :: (fn(e : &AstExpr) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, _)) => make_err_expr(),
-    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr())
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr())
   )
 );
 /// True if `e` is a FnCall whose function name starts with a comptime numeric prefix.
@@ -588,7 +588,7 @@ _origin_reference_position_message :: (fn(e : &AstExpr) -> String)(
 _origin_reference_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)(
   match(
     e,
-    Rc(.FnCall(_, _, Rc(oa_args), _, _)) => match(oa_args.get_cloned(usize(0)), .Some(a0) => _borrow_operand_is_type(&a0, env, ctx), .None => false),
+    Rc(.FnCall(_, _, Rc(oa_args), _, _)) => match(oa_args.get(usize(0)).cloned(), .Some(a0) => _borrow_operand_is_type(&a0, env, ctx), .None => false),
     Rc(.Atom(_, _)) => false
   )
 );
@@ -1257,7 +1257,7 @@ _evaluate_expression :: (
           (bca_i : usize) = usize(0);
           while(bca_i < build_call_args.len(), {
             match(
-              build_call_args.get_cloned(bca_i),
+              build_call_args.get(bca_i).cloned(),
               .Some(ba) => {
                 build_call_args(bca_i) = try(recur(&ba, env, ctx));
               },
@@ -1433,7 +1433,7 @@ _is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
     projection_tail_mode(e).is_some() => true,
     ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
       e,
-      Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last_cloned(), .Some(t) => _is_projection_result_value(&t, ctx), .None => false),
+      Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => _is_projection_result_value(&t, ctx), .None => false),
       Rc(.Atom(_, _)) => false
     ),
     (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)) => match(
@@ -1446,7 +1446,7 @@ _is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
           a := Rc.clone(pr_args(k));
           if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
             any_arm = true;
-            arm_body := match(Rc.clone(a), Rc(.FnCall(_, _, Rc(ab_args), _, _)) => match(ab_args.get_cloned(usize(1)), .Some(b) => b, .None => Rc.clone(a)), Rc(.Atom(_, _)) => Rc.clone(a));
+            arm_body := match(Rc.clone(a), Rc(.FnCall(_, _, Rc(ab_args), _, _)) => match(ab_args.get(usize(1)).cloned(), .Some(b) => b, .None => Rc.clone(a)), Rc(.Atom(_, _)) => Rc.clone(a));
             arm_never := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arm_body)), .Some(ai) => is_never_type(&ai.ty()), .None => false);
             if(!arm_never && !_is_projection_result_value(&arm_body, ctx), {
               all_arms = false;

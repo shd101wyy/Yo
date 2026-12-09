@@ -132,7 +132,7 @@ encode_fun_decl :: (fn(d : &VcFunDecl) -> String)({
     if(ai > usize(0), {
       sb.write_byte(u8(0x20));
     });
-    sb.write_str(encode_sort(d.args.get_cloned(ai).unwrap()).as_str());
+    sb.write_str(encode_sort(d.args.get(ai).cloned().unwrap()).as_str());
     ai = (ai + usize(1));
   });
   sb.write_str(`) ${encode_sort(&d.result)})`.as_str());
@@ -166,7 +166,7 @@ _encode_ctor_app :: (fn(name : &String, args : &ArrayList(VcTerm)) -> String)({
   (ci : usize) = usize(0);
   while(ci < args.len(), {
     match(
-      args.get_cloned(ci),
+      args.get(ci).cloned(),
       .Some(a) => {
         sb.write_byte(u8(0x20));
         sb.write_str(encode_term(&a).as_str());
@@ -208,7 +208,7 @@ encode_term :: (fn(t : &VcTerm) -> String)(
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             sb.write_byte(u8(0x20));
             sb.write_str(encode_term(&a).as_str());
@@ -248,9 +248,9 @@ encode_term :: (fn(t : &VcTerm) -> String)(
       sb.write_str(" (");
       (i : usize) = usize(0);
       while(i < names.len(), {
-        n := match(names.get_cloned(i), .Some(x) => x, .None => String.from("_"));
+        n := match(names.get(i).cloned(), .Some(x) => x, .None => String.from("_"));
         s := match(
-          sorts.get_cloned(i),
+          sorts.get(i).cloned(),
           .Some(x) => encode_sort(&x),
           .None => String.from("Bool")
         );
@@ -279,7 +279,7 @@ encode_term :: (fn(t : &VcTerm) -> String)(
         (ti : usize) = usize(0);
         while(ti < triggers.len(), {
           match(
-            triggers.get_cloned(ti),
+            triggers.get(ti).cloned(),
             .Some(tr) => {
               sb.write_str(" :pattern (");
               sb.write_str(encode_term(&tr).as_str());
@@ -309,7 +309,7 @@ _sorted_lines :: (fn(xs : &ArrayList(String)) -> ArrayList(String))({
   (i : usize) = usize(0);
   while(i < xs.len(), {
     match(
-      xs.get_cloned(i),
+      xs.get(i).cloned(),
       .Some(x) => {
         out.push(x.clone());
       },
@@ -398,7 +398,7 @@ _wrap_ctor_segments :: (fn(ctors : &String) -> String)({
     if(j > usize(0), {
       sb.write_byte(u8(0x20));
     });
-    sb.write_str(parts.get_cloned(j).unwrap().as_str());
+    sb.write_str(parts.get(j).cloned().unwrap().as_str());
     j = (j + usize(1));
   });
   sb.to_string()
@@ -470,7 +470,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
   (fi : usize) = usize(0);
   while(fi < q.fundecls.len(), {
     match(
-      q.fundecls.get_cloned(fi),
+      q.fundecls.get(fi).cloned(),
       .Some(fs) => {
         body.write_str(`${encode_fundecl(&fs)}\n`.as_str());
       },
@@ -481,7 +481,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
   (ufi : usize) = usize(0);
   while(ufi < q.fun_decls.len(), {
     match(
-      q.fun_decls.get_cloned(ufi),
+      q.fun_decls.get(ufi).cloned(),
       .Some(ufd) => {
         body.write_str(`${encode_fun_decl(&ufd)}\n`.as_str());
       },
@@ -492,7 +492,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
   (xi : usize) = usize(0);
   while(xi < q.axioms.len(), {
     match(
-      q.axioms.get_cloned(xi),
+      q.axioms.get(xi).cloned(),
       .Some(ax) => {
         body.write_str(`(assert ${encode_term(&ax)})\n`.as_str());
       },
@@ -503,7 +503,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
   (ai : usize) = usize(0);
   while(ai < q.assumptions.len(), {
     match(
-      q.assumptions.get_cloned(ai),
+      q.assumptions.get(ai).cloned(),
       .Some(a) => {
         match(
           &a.name,
@@ -555,7 +555,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
   (si : usize) = usize(0);
   while(si < sort_entries.len(), {
     match(
-      sort_entries.get_cloned(si),
+      sort_entries.get(si).cloned(),
       .Some(name) => {
         if(names.contains(&name), {
           sb.write_str("(declare-sort ");
@@ -581,7 +581,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
     (ti : usize) = usize(0);
     while(ti < dt_entries.len(), {
       match(
-        dt_entries.get_cloned(ti),
+        dt_entries.get(ti).cloned(),
         .Some(entry) => {
           // Each entry is "<name>|<ctors...>": split at the first '|'.
           bar := entry.find(String.from("|"));
@@ -600,7 +600,7 @@ encode_content :: (fn(q : &VcQuery) -> String)({
     (tj : usize) = usize(0);
     while(tj < dt_entries.len(), {
       match(
-        dt_entries.get_cloned(tj),
+        dt_entries.get(tj).cloned(),
         .Some(entry) => {
           bar := entry.find(String.from("|"));
           ctors := match(
@@ -688,7 +688,7 @@ canonicalize_smt_names :: (fn(text : &String, ren : &mut SmtRenaming) -> String)
         run := text.substring(start, i);
         if(run.contains("__yo_"), {
           renamed := match(
-            ren.canonical.get_cloned(run.clone()),
+            ren.canonical.get(run.clone()).cloned(),
             .Some(c) => c,
             .None => {
               c := `__yo_c${ren.canonical.len().to_string()}`;
@@ -728,7 +728,7 @@ restore_smt_names :: (fn(text : &String, ren : &SmtRenaming) -> String)({
       });
       run := text.substring(start, i);
       match(
-        ren.original.get_cloned(run.clone()),
+        ren.original.get(run.clone()).cloned(),
         .Some(o) => {
           sb.write_str(o.as_str());
         },

@@ -208,7 +208,7 @@ _check_keyword_position :: (
     return(.Ok(()));
   });
   last_idx := (n_args - usize(1));
-  last_arg := match(begin_args.get_cloned(last_idx), .Some(a) => a, .None => make_err_expr());
+  last_arg := match(begin_args.get(last_idx).cloned(), .Some(a) => a, .None => make_err_expr());
   last_is_unit := is_unit_value_expression(&last_arg);
   is_last := (loop_i == last_idx);
   is_second_last := ((n_args >= usize(2)) && (loop_i == (n_args - usize(2))));
@@ -298,7 +298,7 @@ _m3_max_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Tok
       (i : usize) = usize(0);
       while(i < n, {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             acc = recur(&a, reference, &acc);
           },
@@ -327,7 +327,7 @@ _m3_min_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Tok
       (i : usize) = usize(0);
       while(i < n, {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             acc = recur(&a, reference, &acc);
           },
@@ -371,12 +371,12 @@ _m3_consumed_for_arm :: (fn(args : &ArrayList(AstExpr), i : usize, variable : &V
   (j : usize) = usize(0);
   while(j < i, {
     match(
-      args.get_cloned(j),
+      args.get(j).cloned(),
       .Some(arm) => if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
         match(
           arm,
           Rc(.FnCall(_, _, Rc(bargs), _, _)) => match(
-            bargs.get_cloned(usize(1)),
+            bargs.get(usize(1)).cloned(),
             .Some(body) => if(_m3_span_contains(&body, &ct), {
               return(Option(Token).None);
             }),
@@ -398,7 +398,7 @@ _m3_is_flow_logged_move :: (fn(variable : &Variable, t : &Token) -> bool)({
   (k : usize) = usize(0);
   while(k < moves.len(), {
     match(
-      moves.get_cloned(k),
+      moves.get(k).cloned(),
       .Some(m) => if(!m.arm_drop && _m3_tokens_comparable(&m.moved_at, t) && (m.moved_at.*.character == t.*.*.character), {
         return(true);
       }),
@@ -435,7 +435,7 @@ _m3_consumed_for_call_arg :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), i 
 _m3_arg_moves_variable :: (fn(a : &AstExpr, variable : &Variable, ct : &Token) -> bool)(
   _m3_operand_moves_variable(a, variable, ct) || match(
     a,
-    Rc(.FnCall(_, _, Rc(la), _, _)) => (ast_expr_is_fn_call_of(a, BK_COLON, Option(usize).Some(usize(2))) && match(la.get_cloned(usize(1)), .Some(v) => _m3_operand_moves_variable(&v, variable, ct), .None => false)),
+    Rc(.FnCall(_, _, Rc(la), _, _)) => (ast_expr_is_fn_call_of(a, BK_COLON, Option(usize).Some(usize(2))) && match(la.get(usize(1)).cloned(), .Some(v) => _m3_operand_moves_variable(&v, variable, ct), .None => false)),
     Rc(.Atom(_, _)) => false
   )
 );
@@ -456,7 +456,7 @@ _m3_first_arg_after_move :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), var
     Rc(.FnCall(_, func, _, _, _)) => (
       ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))) && match(
         func,
-        Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get_cloned(usize(0)), .Some(r) => _m3_arg_moves_variable(&r, variable, ct), .None => false),
+        Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get(usize(0)).cloned(), .Some(r) => _m3_arg_moves_variable(&r, variable, ct), .None => false),
         Rc(.Atom(_, _)) => false
       )
     ),
@@ -468,7 +468,7 @@ _m3_first_arg_after_move :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), var
   (mut(j) : usize) = usize(0);
   while(j < args.len(), {
     match(
-      args.get_cloned(j),
+      args.get(j).cloned(),
       .Some(a) => if(_m3_arg_moves_variable(&a, variable, ct), {
         return(Option(usize).Some(j + usize(1)));
       }),
@@ -503,7 +503,7 @@ _m3_note_arg_move_region :: (fn(expr : &AstExpr, variable : &Variable, ct : &Tok
         match(
           _m3_first_arg_after_move(expr, &args.*, variable, ct),
           .Some(k) => match(
-            args.get_cloned(k),
+            args.get(k).cloned(),
             .Some(later) => {
               first := ast_comparable_token_bounds(&later, ct);
               whole := ast_comparable_token_bounds(expr, ct);
@@ -521,7 +521,7 @@ _m3_note_arg_move_region :: (fn(expr : &AstExpr, variable : &Variable, ct : &Tok
       (mut(ai) : usize) = usize(0);
       while(ai < args.len(), {
         match(
-          args.get_cloned(ai),
+          args.get(ai).cloned(),
           .Some(a) => if(recur(&a, variable, ct, ctx), {
             return(true);
           }),
@@ -539,7 +539,7 @@ _m3_note_arg_move_region_in :: (fn(stmts : &ArrayList(AstExpr), variable : &Vari
   (mut(si) : usize) = usize(0);
   while(si < stmts.len(), {
     match(
-      stmts.get_cloned(si),
+      stmts.get(si).cloned(),
       .Some(st) => if(_m3_note_arg_move_region(&st, variable, &ct, ctx), {
         return(());
       }),
@@ -559,7 +559,7 @@ _m3_is_binding_statement_at :: (fn(stmt : &AstExpr, init_tok : &Token) -> bool)(
     stmt,
     Rc(.FnCall(_, _, Rc(sargs), _, _)) => (
       (ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(stmt, BK_ASSIGN, Option(usize).Some(usize(2))))
-      && match(sargs.get_cloned(usize(0)), .Some(lhs) => _m3_has_token_at(&lhs, init_tok), .None => false)
+      && match(sargs.get(usize(0)).cloned(), .Some(lhs) => _m3_has_token_at(&lhs, init_tok), .None => false)
     ),
     Rc(.Atom(_, _)) => false
   )
@@ -577,7 +577,7 @@ _m3_has_token_at :: (fn(node : &AstExpr, t : &Token) -> bool)({
       });
       (i : usize) = usize(0);
       while(i < args.len(), {
-        if(match(args.get_cloned(i), .Some(a) => recur(&a, t), .None => false), {
+        if(match(args.get(i).cloned(), .Some(a) => recur(&a, t), .None => false), {
           return(true);
         });
         i = (i + usize(1));
@@ -606,7 +606,7 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
       &ai.variable_name(),
       .None => .Ok(()),
       .Some(tname) => match(
-        get_variables_from_env(env, tname.clone()).last_cloned(),
+        get_variables_from_env(env, tname.clone()).last().cloned(),
         .Some(tv) => {
           if(tv.*.is_owning_the_rc_value() && tv.*.consumed_at_token().is_none() && type_requires_explicit_copy(&variable_value_type(&tv)), {
             drop_expr := try(synthesized_drop_expr(tname));
@@ -690,7 +690,7 @@ _is_fn_signature_head :: (fn(e : &AstExpr) -> bool)(
 _is_fn_signature_with_result :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) && match(
     e,
-    Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => match(arrow_args.get_cloned(usize(0)), .Some(lhs) => _is_fn_signature_head(&lhs), .None => false),
+    Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => match(arrow_args.get(usize(0)).cloned(), .Some(lhs) => _is_fn_signature_head(&lhs), .None => false),
     Rc(.Atom(_, _)) => false
   )
 );
@@ -713,7 +713,7 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
       if(vars.len() == usize(0), {
         return(());
       });
-      latest := match(vars.last_cloned(), .Some(v) => v, .None => return(()));
+      latest := match(vars.last().cloned(), .Some(v) => v, .None => return(()));
       match(latest.*.initialized_at_token(), .None => return(()), .Some(_) => ());
       // A parameter is initialized at the function's entry, before every
       // statement of its body; its binding token is synthetic and spells the
@@ -732,7 +732,7 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
         (fi : usize) = usize(0);
         while(fi < existing.len(), {
           match(
-            existing.get_cloned(fi),
+            existing.get(fi).cloned(),
             .Some(e) => if(ast_expr_id(&e) == ast_expr_id(drop_expr), {
               found = true;
             }),
@@ -755,7 +755,7 @@ _flush_unjoined_exits :: (fn(ctx : &EvalContext) -> Result(unit, AnyError))({
     return(.Ok(()));
   });
   xs := g_unjoined_exits.with_mut(xs => replace(xs, ArrayList(_UnjoinedExit).new()));
-  match(xs.get_cloned(usize(0)), .Some(u) => try(reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx)), .None => ());
+  match(xs.get(usize(0)).cloned(), .Some(u) => try(reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx)), .None => ());
   .Ok(())
 });
 /// Recursively attach `drop_expr` (for `variable`) to every return in
@@ -797,7 +797,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         (ci : usize) = usize(0);
         while(ci < args.len(), {
           match(
-            args.get_cloned(ci),
+            args.get(ci).cloned(),
             .Some(arg) => if(ast_expr_is_fn_call(&arg) && ast_expr_is_fn_call_of(&arg, "=>", Option(usize).None), {
               arm_consumed := _m3_consumed_for_arm(&args.*, ci, variable, consumed);
               match(
@@ -805,7 +805,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
                 Rc(.FnCall(_, _, Rc(bargs), _, _)) => {
                   (bj : usize) = usize(0);
                   while(bj < bargs.len(), {
-                    match(bargs.get_cloned(bj), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, ctx), .None => ());
+                    match(bargs.get(bj).cloned(), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, ctx), .None => ());
                     bj = (bj + usize(1));
                   });
                 },
@@ -827,7 +827,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
       (ai : usize) = usize(0);
       while(ai < args.len(), {
         arg_consumed := _m3_consumed_for_call_arg(expr, &args.*, ai, variable, consumed);
-        match(args.get_cloned(ai), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, ctx), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, ctx), .None => ());
         ai = (ai + usize(1));
       });
     },
@@ -882,7 +882,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
         (ci : usize) = usize(0);
         while(ci < args.len(), {
           match(
-            args.get_cloned(ci),
+            args.get(ci).cloned(),
             .Some(arg) => if(ast_expr_is_fn_call_of(&arg, "=>", Option(usize).None), {
               arm_consumed := _m3_consumed_for_arm(&args.*, ci, variable, consumed);
               match(
@@ -890,7 +890,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
                 Rc(.FnCall(_, _, Rc(bargs), _, _)) => {
                   (bj : usize) = usize(0);
                   while(bj < bargs.len(), {
-                    match(bargs.get_cloned(bj), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, ctx), .None => ());
+                    match(bargs.get(bj).cloned(), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, ctx), .None => ());
                     bj = (bj + usize(1));
                   });
                 },
@@ -909,7 +909,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
       (ai : usize) = usize(0);
       while(ai < args.len(), {
         arg_consumed := _m3_consumed_for_call_arg(expr, &args.*, ai, variable, consumed);
-        match(args.get_cloned(ai), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, ctx), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, ctx), .None => ());
         ai = (ai + usize(1));
       });
     },
@@ -934,7 +934,7 @@ _subtree_assigns_variable :: (fn(e : &AstExpr, name : &String, ctx : &EvalContex
     ) => {
       if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))), {
         match(
-          fargs.get_cloned(usize(0)),
+          fargs.get(usize(0)).cloned(),
           .Some(lhs) => if(ast_expr_is_atom(&lhs) && (ast_expr_token(&lhs).*.value.* == name.*), {
             return(true);
           }),
@@ -943,7 +943,7 @@ _subtree_assigns_variable :: (fn(e : &AstExpr, name : &String, ctx : &EvalContex
       });
       if(ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
         match(
-          fargs.get_cloned(usize(0)),
+          fargs.get(usize(0)).cloned(),
           .Some(lent) => if(ast_expr_is_atom(&lent) && (ast_expr_token(&lent).*.value.* == name.*), {
             return(true);
           }),
@@ -971,7 +971,7 @@ _subtree_assigns_variable :: (fn(e : &AstExpr, name : &String, ctx : &EvalContex
       (found : bool) = false;
       while((ai < fargs.len()) && !found, {
         match(
-          fargs.get_cloned(ai),
+          fargs.get(ai).cloned(),
           .Some(a) => if(recur(&a, name.clone(), ctx), {
             found = true;
           }),
@@ -1011,13 +1011,13 @@ _call_lends_receiver_mut :: (fn(e : &AstExpr, f : &AstExpr, fargs : &ArrayList(A
   if(!receiver_is_mut, {
     return(false);
   });
-  recv := match(f, Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get_cloned(usize(0)), .Some(r) => r, .None => return(false)), Rc(.Atom(_, _)) => return(false));
+  recv := match(f, Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(r) => r, .None => return(false)), Rc(.Atom(_, _)) => return(false));
   recv_is_type := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)),
     .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(_))) => true, .Some(Rc(.FuncVal(_, _))) => true, _ => false),
     .None => false
   );
-  self_arg := if(recv_is_type, match(fargs.get_cloned(usize(0)), .Some(a0) => ast_expr_strip_borrow_marker(&a0), .None => return(false)), recv);
+  self_arg := if(recv_is_type, match(fargs.get(usize(0)).cloned(), .Some(a0) => ast_expr_strip_borrow_marker(&a0), .None => return(false)), recv);
   ast_expr_is_atom(&self_arg) && (ast_expr_token(&self_arg).*.value.* == name.*)
 });
 // ---------------------------------------------------------------------------
@@ -1101,8 +1101,8 @@ _ic_jump_kind :: (fn(e : &AstExpr) -> Option(bool))(
 /// least once.
 _ic_while_runs_body :: (fn(args : &ArrayList(AstExpr)) -> bool)(
   match(
-    args.get_cloned(usize(0)),
-    .Some(c) => (ast_expr_is_atom_of(&c, "true") || (ast_expr_is_fn_call_of(&c, "runtime", Option(usize).Some(usize(1))) && match(c, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get_cloned(usize(0)), .Some(c0) => ast_expr_is_atom_of(&c0, "true"), .None => false), Rc(.Atom(_, _)) => false))),
+    args.get(usize(0)).cloned(),
+    .Some(c) => (ast_expr_is_atom_of(&c, "true") || (ast_expr_is_fn_call_of(&c, "runtime", Option(usize).Some(usize(1))) && match(c, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(c0) => ast_expr_is_atom_of(&c0, "true"), .None => false), Rc(.Atom(_, _)) => false))),
     .None => false
   )
 );
@@ -1154,7 +1154,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
       match(
         ei_opt,
         .Some(aei) => match(
-          get_variables_from_env(&aei.env(), v.*.*.name.clone()).last_cloned(),
+          get_variables_from_env(&aei.env(), v.*.*.name.clone()).last().cloned(),
           .Some(rv) => if(rv.*.id() == v.*.*.id(), {
             _ic_read(&atok.*, site, acc);
           }),
@@ -1167,8 +1167,8 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
       if(ast_expr_is_fn_call_of(e, BF_DROP, Option(usize).None), {
         return(());
       });
-      first := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-      second := match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+      first := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+      second := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
       if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
         recur(&first, v, site, acc, ctx);
         return(());
@@ -1193,13 +1193,13 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
         (taken : bool) = false;
         (bi : usize) = usize(0);
         while((bi < args.len()) && !(acc.later || acc.done || taken), bi = (bi + usize(1)), {
-          arm := match(args.get_cloned(bi), .Some(a) => a, .None => make_err_expr());
+          arm := match(args.get(bi).cloned(), .Some(a) => a, .None => make_err_expr());
           if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
             match(
               arm,
               Rc(.FnCall(_, _, Rc(arm_args), _, _)) => {
-                arm_head := match(arm_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-                arm_body := match(arm_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+                arm_head := match(arm_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+                arm_body := match(arm_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
                 if(ast_expr_is_atom_of(&arm_head, "true"), {
                   exhaustive = true;
                 });
@@ -1240,7 +1240,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
         recur(&f.*, v, site, acc, ctx);
         (aj : usize) = usize(0);
         while((aj < args.len()) && !(acc.later || acc.done), {
-          match(args.get_cloned(aj), .Some(a) => recur(&a, v, site, acc, ctx), .None => ());
+          match(args.get(aj).cloned(), .Some(a) => recur(&a, v, site, acc, ctx), .None => ());
           aj = (aj + usize(1));
         });
         return(());
@@ -1250,7 +1250,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
       _ic_scan(&f.*, v, site, &mut scan, ctx);
       (ai : usize) = usize(0);
       while((ai < args.len()) && !(scan.later || scan.done), {
-        match(args.get_cloned(ai), .Some(a) => _ic_scan(&a, v, site, &mut scan, ctx), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => _ic_scan(&a, v, site, &mut scan, ctx), .None => ());
         ai = (ai + usize(1));
       });
       if(is_exit, {
@@ -1288,19 +1288,19 @@ _audit_judge_implicit_copies :: (fn(frame : &Frame, begin_args : &ArrayList(AstE
   (i : usize) = usize(0);
   while(i < fvars.len(), {
     match(
-      fvars.get_cloned(i),
+      fvars.get(i).cloned(),
       .Some(v) => match(
         audit_take_implicit_copy_pending(v.*.id()),
         .Some(sites) => {
           (si : usize) = usize(0);
           while(si < sites.len(), {
             match(
-              sites.get_cloned(si),
+              sites.get(si).cloned(),
               .Some(site) => {
                 acc := _ic_new_scan();
                 (ci : usize) = usize(0);
                 while((ci < begin_args.len()) && !acc.later, {
-                  match(begin_args.get_cloned(ci), .Some(c) => _ic_scan(&c, &v, &site, &mut acc, ctx), .None => ());
+                  match(begin_args.get(ci).cloned(), .Some(c) => _ic_scan(&c, &v, &site, &mut acc, ctx), .None => ());
                   ci = (ci + usize(1));
                 });
                 if(acc.later, {
@@ -1335,13 +1335,13 @@ audit_commit_arm_copies :: (fn(frame : &Frame) -> unit)({
   (i : usize) = usize(0);
   while(i < fvars.len(), i = (i + usize(1)), {
     match(
-      fvars.get_cloned(i),
+      fvars.get(i).cloned(),
       .Some(v) => match(
         audit_take_implicit_copy_pending(v.*.id()),
         .Some(sites) => {
           (si : usize) = usize(0);
           while(si < sites.len(), si = (si + usize(1)), {
-            match(sites.get_cloned(si), .Some(site) => audit_print_implicit_copy(&site.line), .None => ());
+            match(sites.get(si).cloned(), .Some(site) => audit_print_implicit_copy(&site.line), .None => ());
           });
         },
         .None => ()
@@ -1449,7 +1449,7 @@ _schedule_scope_end_drops :: (
   (vi : usize) = usize(0);
   while(vi < nv, {
     match(
-      fvars.get_cloned(vi),
+      fvars.get(vi).cloned(),
       .Some(v) => {
         if(_scope_end_drop_eligible(&v, params_only, result_var_name, &tail_atom_name), {
           to_drop.push(v);
@@ -1476,7 +1476,7 @@ _schedule_scope_end_drops :: (
   while(di > usize(0), {
     di = (di - usize(1));
     match(
-      to_drop.get_cloned(di),
+      to_drop.get(di).cloned(),
       .Some(v) => {
         // The AFA-4c ruling's D3: a scoped task's handle is joined, never
         // dropped at a block's end. An unbound temporary ends with its
@@ -1497,7 +1497,7 @@ _is_bare_variant_literal :: (fn(e : &AstExpr) -> bool)({
   head_ok := (fn(h : &AstExpr) -> bool)(
     ast_expr_is_fn_call_of(h, BF_DOT, Option(usize).Some(usize(1))) && match(
       h,
-      Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false),
+      Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get(usize(0)).cloned(), .Some(a) => ast_expr_is_atom(&a), .None => false),
       Rc(.Atom(_, _)) => false
     )
   );
@@ -1516,7 +1516,7 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
     is_it := match(
       e,
       Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(
-        rargs.get_cloned(usize(0)),
+        rargs.get(usize(0)).cloned(),
         .Some(a) => (ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == name.*)),
         .None => false
       ),
@@ -1535,7 +1535,7 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             if(recur(&a, name.clone()), {
               return(true);
@@ -1614,8 +1614,8 @@ _variant_local_hint :: (
     return(Option(ExpectedTypeCtx).None);
   });
   sargs := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-  lhs := match(sargs.get_cloned(usize(0)), .Some(a) => a, .None => return(Option(ExpectedTypeCtx).None));
-  rhs := match(sargs.get_cloned(usize(1)), .Some(a) => a, .None => return(Option(ExpectedTypeCtx).None));
+  lhs := match(sargs.get(usize(0)).cloned(), .Some(a) => a, .None => return(Option(ExpectedTypeCtx).None));
+  rhs := match(sargs.get(usize(1)).cloned(), .Some(a) => a, .None => return(Option(ExpectedTypeCtx).None));
   rhs_is_async := is_io_async_call(&rhs);
   if(!ast_expr_is_atom(&lhs) || !(_is_bare_variant_literal(&rhs) || rhs_is_async), {
     return(Option(ExpectedTypeCtx).None);
@@ -1637,7 +1637,7 @@ _variant_local_hint :: (
   (k : usize) = (idx + usize(1));
   while((k < n) && !found, {
     match(
-      begin_args.get_cloned(k),
+      begin_args.get(k).cloned(),
       .Some(later) => {
         if(_contains_return_of(&later, name.clone()), {
           found = true;
@@ -1904,7 +1904,7 @@ _evaluate_begin_expression_impl :: (
   (vi : usize) = usize(0);
   while(vi < variables_to_add.len(), {
     v := match(
-      variables_to_add.get_cloned(vi),
+      variables_to_add.get(vi).cloned(),
       .Some(x) => x,
       .None => {
         vi = variables_to_add.len();
@@ -1930,7 +1930,7 @@ _evaluate_begin_expression_impl :: (
   // `last_expr` tracks the expression that will determine the begin block's
   // type and value.  Initialised to the final child; updated on control flow.
   (last_expr : AstExpr) = match(
-    begin_args.get_cloned(n_args - usize(1)),
+    begin_args.get(n_args - usize(1)).cloned(),
     .Some(a) => a,
     .None => make_err_expr()
   );
@@ -1940,7 +1940,7 @@ _evaluate_begin_expression_impl :: (
   (loop_i : usize) = usize(0);
   while((loop_i < n_args) && !done, {
     (expr_to_eval : AstExpr) = match(
-      begin_args.get_cloned(loop_i),
+      begin_args.get(loop_i).cloned(),
       .Some(a) => a,
       .None => make_err_expr()
     );
@@ -2002,7 +2002,7 @@ _evaluate_begin_expression_impl :: (
           // `return(val)` — evaluate the argument.
           ret_arg := match(
             Rc.clone(expr_to_eval),
-            Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()),
+            Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
             Rc(.Atom(_, _)) => make_err_expr()
           );
           // Decision 18 rule 1 (decision 38 A): a local borrow is
@@ -2204,7 +2204,7 @@ _evaluate_begin_expression_impl :: (
               .Some(ir_list) => {
                 if(ir_list.len() > usize(0), {
                   match(
-                    ir_list.get_cloned(usize(0)),
+                    ir_list.get(usize(0)).cloned(),
                     .Some(ir_first) => {
                       // Two `return`s of one function give it two
                       // different futures (rejection 2 of
@@ -2597,7 +2597,7 @@ _evaluate_begin_expression_impl :: (
                     if(!rb_is_ref, {
                       match(
                         Rc.clone(last_expr),
-                        Rc(.FnCall(_, _, Rc(rv_args), _, _)) => match(rv_args.get_cloned(usize(0)), .Some(rv_value) => try(reject_bare_callable_into_dyn_fn(&expected_ret, &return_type, &rv_value, String.from("the result"), ctx)), .None => ()),
+                        Rc(.FnCall(_, _, Rc(rv_args), _, _)) => match(rv_args.get(usize(0)).cloned(), .Some(rv_value) => try(reject_bare_callable_into_dyn_fn(&expected_ret, &return_type, &rv_value, String.from("the result"), ctx)), .None => ()),
                         Rc(.Atom(_, _)) => ()
                       );
                     });
@@ -2672,7 +2672,7 @@ _evaluate_begin_expression_impl :: (
   check_expr := cond(
     is_return_with_arg => match(
       Rc.clone(re_base),
-      Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(re_base)),
+      Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(re_base)),
       Rc(.Atom(_, _)) => Rc.clone(re_base)
     ),
     true => re_base
@@ -2713,7 +2713,7 @@ _evaluate_begin_expression_impl :: (
     match(
       Rc.clone(last_expr),
       Rc(.FnCall(_, _, Rc(ret_args), _, _)) => match(
-        ret_args.get_cloned(usize(0)),
+        ret_args.get(usize(0)).cloned(),
         .Some(ra) => {
           return_value_expr = ra;
         },
@@ -2745,7 +2745,7 @@ _evaluate_begin_expression_impl :: (
       });
       if(nrv > usize(0), {
         match(
-          rv_vars.get_cloned(nrv - usize(1)),
+          rv_vars.get(nrv - usize(1)).cloned(),
           .None => (),
           .Some(rv) => {
             ty_ok := match(
@@ -2855,7 +2855,7 @@ _evaluate_begin_expression_impl :: (
             (pd_i : usize) = usize(0);
             while(pd_i < pd_list.len(), {
               match(
-                pd_list.get_cloned(pd_i),
+                pd_list.get(pd_i).cloned(),
                 .Some(pd) => {
                   merged.push(pd);
                 },
@@ -2898,7 +2898,7 @@ _evaluate_begin_expression_impl :: (
               (cd_i : usize) = usize(0);
               while(cd_i < cd_list.len(), {
                 match(
-                  cd_list.get_cloned(cd_i),
+                  cd_list.get(cd_i).cloned(),
                   .Some(cd) => {
                     mark_fnonce_capture_drop(ast_expr_id(&cd));
                     merged_caps.push(cd);
@@ -2924,7 +2924,7 @@ _evaluate_begin_expression_impl :: (
                 mark_fnonce_capture_drop(ast_expr_id(&c_drop));
                 (cdai : usize) = usize(0);
                 while(cdai < begin_args.len(), {
-                  match(begin_args.get_cloned(cdai), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, ctx), .None => ());
+                  match(begin_args.get(cdai).cloned(), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, ctx), .None => ());
                   cdai = (cdai + usize(1));
                 });
                 try(_flush_unjoined_exits(ctx));
@@ -2987,7 +2987,7 @@ _evaluate_begin_expression_impl :: (
               ev_init := match(ev.*.initialized_at_token(), .Some(it) => it, .None => Rc.clone(begin_tok));
               while(dai < begin_args.len(), {
                 match(
-                  begin_args.get_cloned(dai),
+                  begin_args.get(dai).cloned(),
                   .Some(arg) => if(!_m3_is_binding_statement_at(&arg, &ev_init), {
                     _attach_early_return_only_drop_to_returns(&arg, &ev, &evaluated, ctx);
                     _attach_consumed_drop_to_loop_exits(&arg, &ev, &evaluated, ctx);
@@ -3033,7 +3033,7 @@ _evaluate_begin_expression_impl :: (
                 // (issues/fixed/an-early-return-skips-the-drop-of-an-owned-parameter.md).
                 (pdai : usize) = usize(0);
                 while(pdai < begin_args.len(), {
-                  match(begin_args.get_cloned(pdai), .Some(parg) => _attach_early_return_only_drop_to_returns(&parg, &pev, &p_evaluated, ctx), .None => ());
+                  match(begin_args.get(pdai).cloned(), .Some(parg) => _attach_early_return_only_drop_to_returns(&parg, &pev, &p_evaluated, ctx), .None => ());
                   pdai = (pdai + usize(1));
                 });
                 try(_flush_unjoined_exits(ctx));
@@ -3098,7 +3098,7 @@ _evaluate_begin_expression_impl :: (
                 );
                 wlines := wv.*.token.*.input.*.split(String.from("\n"));
                 wsource_line := match(
-                  wlines.get_cloned(usize(wv.*.token.*.row)),
+                  wlines.get(usize(wv.*.token.*.row)).cloned(),
                   .Some(l) => l,
                   .None => String.new()
                 );
@@ -3200,7 +3200,7 @@ _evaluate_begin_expression_impl :: (
           (s0_di : usize) = usize(0);
           while(s0_di < tail_drops.len(), {
             match(
-              tail_drops.get_cloned(s0_di),
+              tail_drops.get(s0_di).cloned(),
               .Some(s0_td) => {
                 merged_drop_list.push(s0_td);
               },
