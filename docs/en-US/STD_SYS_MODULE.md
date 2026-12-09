@@ -93,12 +93,12 @@ timer :: import("std/sys/timer");
 ```
 
 **Every operation takes the `Io`.** An operation (`openat`, `read`, `accept`,
-`sleep`, …) takes the `Io` it runs on as its last argument and calls that
-`Io`'s table (`io.vtable.*.read(io.ctx, …)`, the prelude's `IoVTable`). The
-watch registrations in `events.yo` (`poll_*`, `fs_event_*`) take it too. An
-operation is a cold future (`Impl(Future(i32))`): it is submitted when it is
-awaited, so one that is made and never awaited does nothing. Await it where
-you make it:
+`sleep`, …) takes an `Io` as its last argument. It is a cold future
+(`Impl(Future(i32))`): it is submitted when it is awaited, through the
+awaiting task's `Io` table (`e.vtable.*.read(e.ctx, …)`, the prelude's
+`IoVTable`), so one that is made and never awaited does nothing. The watch
+registrations in `events.yo` (`poll_*`, `fs_event_*`) take the `Io` too and
+call its table at once. Await an operation where you make it:
 
 ```yo
 pragma(Pragma.AllowUnsafe);

@@ -92,10 +92,10 @@ tcp :: import("std/sys/tcp");
 timer :: import("std/sys/timer");
 ```
 
-**每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把它运行所在的
-`Io` 作为最后一个参数，并调用该 `Io` 的表（`io.vtable.*.read(io.ctx, …)`，即 prelude 的
-`IoVTable`）。`events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收它。操作是冷 future
-（`Impl(Future(i32))`）：在被 await 时才提交，创建后从未 await 的操作什么也不做。在创建操作的地方就 await 它：
+**每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把一个 `Io` 作为最后
+一个参数。操作是冷 future（`Impl(Future(i32))`）：在被 await 时才通过 await 它的任务的 `Io`
+表提交（`e.vtable.*.read(e.ctx, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
+`events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收 `Io`，并立即调用它的表。在创建操作的地方就 await 它：
 
 ```yo
 pragma(Pragma.AllowUnsafe);

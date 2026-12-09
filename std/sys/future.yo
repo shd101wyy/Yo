@@ -4,10 +4,11 @@
 //! was submitted when the entry was called. Every `std/sys` operation is a
 //! cold future around one (`Impl(Future(i32))`): it calls the entry when it
 //! is awaited, and `io.await` turns it into an `i32`, so an operation that is
-//! made and never awaited is never submitted. Every operation takes the `Io`
-//! it runs on as its last argument and calls that `Io`'s table
-//! (`io.vtable.*.<op>(io.ctx, …)`, `IoVTable` in the prelude), so the `Io` a
-//! caller passes decides which event loop and reactor the operation goes to
+//! made and never awaited is never submitted. Every operation takes an `Io`
+//! as its last argument, and the await that submits it calls the awaiting
+//! task's `Io` table (`e.vtable.*.<op>(e.ctx, …)`, `IoVTable` in the
+//! prelude), so the `Io` of the task that awaits decides which event loop and
+//! reactor the operation goes to
 //! (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2). This module holds the
 //! executor's operations (`park`, `yield`) and `completed`; the file, socket,
 //! process, DNS, timer and watch operations live beside it in `std/sys`.
@@ -48,7 +49,7 @@ park :: (fn(io : Io) -> IoFuture)(
 /// never an already-completed future, because an await takes the inline fast
 /// path for one of those and the task would never leave the C stack.
 yield :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(io.vtable.*.yield(io.ctx)))
+  io.async((e : Io) => e.await(e.vtable.*.yield(e.ctx)))
 );
 /// A future born completed with `result`: what an `Io` whose answer is known
 /// at once returns from an operation. An await of it takes the inline fast
