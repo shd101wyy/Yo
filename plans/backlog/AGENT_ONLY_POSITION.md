@@ -1,6 +1,6 @@
 # The agent-only position: a model writes, the machine checks, a model reviews
 
-**Status: Adopted 2026-12-09 (maintainer: the position and Q1–Q10 of §8 as recommended). Proposed by Fable the same day. Stage A1 (DC-1, DC-3, the RV-4 classification, the RV-6 audit, TD-1's run) starts in v0.2.87; §5's words land at v0.3.0's docs pass; A2–A4 are scheduled in §7.** Written at the maintainer's request of 2026-12-09: change Yo's position from "an LLM writes, a human reads and reviews" to "an LLM writes, an LLM reads and reviews, and no human is in the loop", and design the seven directions the coordinator proposed. This document keeps all seven, reorders them (§7), and overrules two sub-items: contracts required on every public function (§3.1) and ambient effects as types (§3.3). It schedules nothing and edits no ROADMAP row.
+**Status: Adopted 2026-12-09 (maintainer: the position and Q1–Q10 of §8 as recommended). Proposed by Fable the same day. Stage A1 (DC-1, DC-3, the RV-4 classification, the RV-6 audit, TD-1's run) starts in v0.2.87; DC-1 and DC-3 landed there (§3.2); §5's words land at v0.3.0's docs pass; A2–A4 are scheduled in §7.** Written at the maintainer's request of 2026-12-09: change Yo's position from "an LLM writes, a human reads and reviews" to "an LLM writes, an LLM reads and reviews, and no human is in the loop", and design the seven directions the coordinator proposed. This document keeps all seven, reorders them (§7), and overrules two sub-items: contracts required on every public function (§3.1) and ambient effects as types (§3.3). It schedules nothing and edits no ROADMAP row.
 
 **Amended 2026-12-09 (maintainer, D11a).** The first of those two overrulings is reversed the day it was adopted: written specs are mandatory, for every function with a body ([`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D11a and §2.4; mechanics and measurements in [`VERDICTS-104`](../verdicts/VERDICTS-104.md)). §3.1's ruling, recommendation 2, RV-1 to RV-3, FL-3, §7, Q2 and §9's first bullet are edited below; each says what it replaced.
 
@@ -140,6 +140,31 @@ REMOVE_MACROS.D7 | decided | derive | The derivable list is closed: Copy, Clone,
 ```
 
 `plans/` then holds the reasons, and the registry and its checks hold the rules.
+
+**DC-1 and DC-3 as landed (v0.2.87).** `plans/DECISIONS.tsv` holds 162 rows. They are backfilled from the starting set: `reference/` language policy, VALUES_AND_OWNERSHIP §10's index and the verdicts its sections cite, REMOVE_MACROS D1–D15 with VERDICTS-99, DEFAULT_ON_VERIFICATION D1–D11, ERRORS_AS_VALUES, FX1 with VERDICTS-103, and AGENTS.md's "Design decisions" bullets. After the first replay they also take the binding rules of `.github/instructions/` (yo-design's naming table, error style, strings, hashing, indexing, allocators, safe-mode traps, parallelism D1–D8, std layout; yo-syntax's coded rules). 31 `decided` rows have `check: none`, the count in `plans/DECISIONS.none-baseline`. `scripts/check-decisions.sh` runs in `tree-hygiene` with its self-test; `scripts/decisions-for.sh <tag>…` prints the rows, and `--tags` lists the vocabulary.
+
+The replay, over the last ten verdicts that corrected a recommendation (measured 2026-12-09):
+
+| Verdict | It corrected | The decision that was missed | Query | Returned |
+| --- | --- | --- | --- | --- |
+| VERDICTS-103 | FX1's `derive(E, From(A, B))` | REMOVE_MACROS.D7, D6 | `derive` | yes |
+| VERDICTS-102 | the trait name `AsPath` | `as_` is a free view and `to_` allocates (STD_API_AUDIT.D2-conversions) | `naming` | yes, second pass |
+| VERDICTS-99 | M2's ten traits; RF-2 | VALUES_AND_OWNERSHIP.36: a `Copy` type needs `derive`, a written `Clone` beside it is rejected | `derive` | yes |
+| VERDICTS-96 | VERDICTS-95's "keep" | none: the maintainer re-weighed | — | n/a |
+| VERDICTS-95 | VERDICTS-94's "delete" | none: a new goal from the maintainer | — | n/a |
+| VERDICTS-93 | VERDICTS-82 §3.1's by-value callback slot | VALUES_AND_OWNERSHIP.37 as VERDICTS-28 Q1 rewrote it | `closures` | yes |
+| VERDICTS-92 | VERDICTS-91's `spec_fn` | the reserved builtin names (RESERVED_BUILTIN_NAMES.binders) | `naming` | yes, first pass |
+| VERDICTS-89 | a lane's option 1 for a generic-resume `ctl` | the 2026-10-01 ruling that such a handler only diverges (EXCEPTION_HANDLER_RESUME.diverges, superseded since E-5b) | `handlers` | yes, second pass |
+| VERDICTS-88 | a lane's bare `.V` sweep | none: a new rule (now a row) | — | n/a |
+| VERDICTS-83 | a lane's scoped wait | none: a cost and seed argument | — | n/a |
+
+Six of the ten missed a decision. Over those six, a tag query returns it:
+
+- 3 of 6 (50%) from the starting set alone;
+- 4 of 6 (67%) after the first pass, which added the reserved builtin names and VERDICTS-28;
+- 6 of 6 now, after the second pass took the instruction files' rules and the superseded `issues/fixed/` ruling.
+
+The two that the first pass missed were rulings kept outside `plans/`: a table in an instruction file and a decided question in `issues/fixed/`. Those places are part of the registry's source set from now on. The second pass's rows were written knowing which decisions the replay needed, so 6 of 6 measures coverage of these cases, not retrieval on unseen ones; the next correcting verdict is the real test.
 
 ### 3.3 What a function does is in its signature (SG)
 
