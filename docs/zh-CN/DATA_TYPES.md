@@ -195,9 +195,10 @@ Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后�
   带有 `s` 的来源（origin）的 `&str`，因此它不能比 `s` 所借用的东西活得更久；
   字符串字面量的区间是 `&(str, static)`。`String` 的区间、`s.as_str()` 与 `&s.*`
   都是借用该字符串的 `&str`。
-- **元素访问只交出值，从不交出内部指针** —— `xs.get(i)` 返回元素
-  （`Copy` 类型返回拷贝，用 `xs(i) = v` 写回；其余用
-  `xs.get_cloned(i)`，`Rc` 元素得到第二个句柄，容器增长后依然有效），见
+- **元素访问借出引用，从不交出裸指针** —— `xs.get(i)` 返回 `Option(&T)`，
+  引用存活期间列表被冻结（`xs.get(i).copied()` 拷出 `Copy` 元素，
+  `xs.get(i).cloned()` 克隆其余元素，`Rc` 元素得到第二个句柄，容器增长后依然有效；
+  写入用 `xs(i) = v`），见
   [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#元素访问与迭代)。
 
 ### 使用 `..` 的区间
@@ -534,7 +535,7 @@ printf("Length: %zu\n", list.length());
 printf("Capacity: %zu\n", list.capacity());
 
 // 通过索引获取元素
-first := list.get(usize(0));
+first := list.get(usize(0)).copied();
 match(
   first,
   .Some(value) => printf("First element: %d\n", value),
@@ -583,7 +584,7 @@ match(
 );
 
 // 获取值
-value_opt := map.get(i32(1));
+value_opt := map.get(&i32(1)).copied();
 match(
   value_opt,
   .Some(v) => printf("Value: %d\n", v),

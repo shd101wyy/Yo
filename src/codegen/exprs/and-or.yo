@@ -68,14 +68,14 @@ _close_short_circuit_if :: (
   (k : usize) = first;
   while(k < runtime_args.len(), {
     match(
-      runtime_args.get_cloned(k),
+      runtime_args.get(k).cloned(),
       .Some(arg) => match(
         _skipped_operand_drops(&arg),
         .Some(ds) => {
           (di : usize) = usize(0);
           while(di < ds.len(), {
             match(
-              ds.get_cloned(di),
+              ds.get(di).cloned(),
               .Some(d) => if(!is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
                 skip_drops.push(d);
               }),
@@ -102,7 +102,7 @@ _close_short_circuit_if :: (
   (si : usize) = usize(0);
   while(si < skip_drops.len(), {
     match(
-      skip_drops.get_cloned(si),
+      skip_drops.get(si).cloned(),
       .Some(d) => {
         // `_call_generate_expr` may write a multi-line drop (an enum/Option
         // `switch`) to the emitter itself and return "".
@@ -141,7 +141,7 @@ _expr_may_have_side_effects :: (fn(expr : &AstExpr, context : &FunctionGeneratio
       (i : usize) = usize(0);
       while(i < n, {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(arg) => if(recur(&arg, context), {
             return(true);
           }),
@@ -177,13 +177,13 @@ _collect_created_var_names_from_expr :: (fn(expr : &AstExpr, result : &mut HashS
       is_nested := (ast_expr_is_fn_call_of(expr, BK_OP_AND, Option(usize).None) || ast_expr_is_fn_call_of(expr, BK_OP_OR, Option(usize).None));
       if(is_nested, {
         if(args.len() > usize(0), {
-          match(args.get_cloned(usize(0)), .Some(a0) => recur(&a0, result, context), .None => ());
+          match(args.get(usize(0)).cloned(), .Some(a0) => recur(&a0, result, context), .None => ());
         });
       }, {
         n := args.len();
         (i : usize) = usize(0);
         while(i < n, {
-          match(args.get_cloned(i), .Some(arg) => recur(&arg, result, context), .None => ());
+          match(args.get(i).cloned(), .Some(arg) => recur(&arg, result, context), .None => ());
           i = (i + usize(1));
         });
         recur(&func.*, result, context);
@@ -227,7 +227,7 @@ _emit_node_list_drops :: (
         (j : usize) = usize(0);
         while(j < nd2, {
           match(
-            node_drops.get_cloned(j),
+            node_drops.get(j).cloned(),
             .Some(nd_drop) => match(
               get_deferred_drop_target_atom_name(&nd_drop),
               .Some(ntarget) => if(var_names.contains(ntarget.clone()), {
@@ -324,7 +324,7 @@ _emit_drops_for_conditional_branch :: (
         (i : usize) = usize(0);
         while(i < n, {
           match(
-            pending_drops.get_cloned(i),
+            pending_drops.get(i).cloned(),
             .Some(drop_expr) => match(
               get_deferred_drop_target_atom_name(&drop_expr),
               .Some(target) => if(var_names.contains(target.clone()), {
@@ -392,7 +392,7 @@ _emit_drops_for_conditional_branch :: (
 generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   if(args.len() == usize(1), {
-    return(_call_generate_expr(match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
+    return(_call_generate_expr(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
   });
   // Fold compile-time operands: a `false` short-circuits, a `true` is dropped.
   // A short circuit AFTER a runtime operand still runs that operand, so the
@@ -403,7 +403,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(arg) => match(
         _comptime_bool(&arg, context),
         .Some(b) => if(!b, {
@@ -426,7 +426,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   });
   rn := runtime_args.len();
   if(rn == usize(1), {
-    return(_call_generate_expr(match(runtime_args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
+    return(_call_generate_expr(match(runtime_args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
   });
   // Does any arg beyond the first need an if-chain? One whose skipping must
   // drop what it moves does, even when it emits no statement of its own.
@@ -434,7 +434,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   (k : usize) = usize(1);
   while(k < rn, {
     match(
-      runtime_args.get_cloned(k),
+      runtime_args.get(k).cloned(),
       .Some(arg) => if(_expr_may_have_side_effects(&arg, context) || _skipped_operand_drops(&arg).is_some(), {
         needs = true;
       }),
@@ -447,7 +447,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
     (m : usize) = usize(0);
     while(m < rn, {
       match(
-        runtime_args.get_cloned(m),
+        runtime_args.get(m).cloned(),
         .Some(arg) => {
           if(m > usize(0), {
             out.push_str(" && ");
@@ -487,7 +487,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   while(i2 < rn, {
     ci := _indent_n(indent.clone(), level);
     match(
-      runtime_args.get_cloned(i2),
+      runtime_args.get(i2).cloned(),
       .Some(arg) => {
         arg_code := _call_generate_expr(&arg, ci.clone(), context);
         if(i2 < (rn - usize(1)), {
@@ -512,7 +512,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   });
   (c : usize) = depth;
   while(c > usize(0), {
-    conditional_arg := match(runtime_args.get_cloned(c), .Some(a) => a, .None => Rc.clone(expr.*));
+    conditional_arg := match(runtime_args.get(c).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
     var_names := HashSet(String).new();
     _collect_created_var_names_from_expr(&conditional_arg, &mut var_names, context);
     drops_indent := _indent_n(indent.clone(), level);
@@ -538,7 +538,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   // issues/fixed/parser-multibyte-spec-tests-leak-under-linux-asan.md) and
   // the whole-fn-body shape (node source,
   // issues/fixed/short-circuit-bare-fn-body-operand-temps-leak.md).
-  first_arg := match(runtime_args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
+  first_arg := match(runtime_args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
   first_var_names := HashSet(String).new();
   _collect_created_var_names_from_expr(&first_arg, &mut first_var_names, context);
   _emit_drops_for_conditional_branch(&first_var_names, indent.clone(), context, Option(AstExpr).Some(Rc.clone(expr.*)));
@@ -549,7 +549,7 @@ generate_op_and :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
 generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   if(args.len() == usize(1), {
-    return(_call_generate_expr(match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
+    return(_call_generate_expr(match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
   });
   // Fold compile-time operands: a `true` short-circuits, a `false` is dropped.
   // A short circuit after a runtime operand stays the last operand (see `&&`).
@@ -558,7 +558,7 @@ generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(arg) => match(
         _comptime_bool(&arg, context),
         .Some(b) => if(b, {
@@ -581,13 +581,13 @@ generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   });
   rn := runtime_args.len();
   if(rn == usize(1), {
-    return(_call_generate_expr(match(runtime_args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
+    return(_call_generate_expr(match(runtime_args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*)), indent.clone(), context));
   });
   (needs : bool) = false;
   (k : usize) = usize(1);
   while(k < rn, {
     match(
-      runtime_args.get_cloned(k),
+      runtime_args.get(k).cloned(),
       .Some(arg) => if(_expr_may_have_side_effects(&arg, context) || _skipped_operand_drops(&arg).is_some(), {
         needs = true;
       }),
@@ -600,7 +600,7 @@ generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     (m : usize) = usize(0);
     while(m < rn, {
       match(
-        runtime_args.get_cloned(m),
+        runtime_args.get(m).cloned(),
         .Some(arg) => {
           if(m > usize(0), {
             out.push_str(" || ");
@@ -640,7 +640,7 @@ generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   while(i2 < rn, {
     ci := _indent_n(indent.clone(), level);
     match(
-      runtime_args.get_cloned(i2),
+      runtime_args.get(i2).cloned(),
       .Some(arg) => {
         arg_code := _call_generate_expr(&arg, ci.clone(), context);
         if(i2 < (rn - usize(1)), {
@@ -665,7 +665,7 @@ generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   });
   (c : usize) = depth;
   while(c > usize(0), {
-    conditional_arg := match(runtime_args.get_cloned(c), .Some(a) => a, .None => Rc.clone(expr.*));
+    conditional_arg := match(runtime_args.get(c).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
     var_names := HashSet(String).new();
     _collect_created_var_names_from_expr(&conditional_arg, &mut var_names, context);
     drops_indent := _indent_n(indent.clone(), level);
@@ -678,7 +678,7 @@ generate_op_or :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   });
   // Same first-operand fall-through drop emission as generate_op_and — the
   // unconditional operand's temps have no in-branch point and no later flush.
-  first_arg := match(runtime_args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
+  first_arg := match(runtime_args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
   first_var_names := HashSet(String).new();
   _collect_created_var_names_from_expr(&first_arg, &mut first_var_names, context);
   _emit_drops_for_conditional_branch(&first_var_names, indent.clone(), context, Option(AstExpr).Some(Rc.clone(expr.*)));

@@ -342,9 +342,9 @@ A copy out of storage that cannot give the value away (a field or element, a der
 module-level binding, a `&mut` borrow, a `&T` parameter, a closure's capture) is rejected where it
 is made. The note says which fix applies: `d.clone()` when the `Dyn` lists `Clone`; otherwise
 moving the value, lending it, adding `Clone` to the trait list, or sharing it through
-`Rc(Dyn(...))`. A copying accessor on a collection of a non-`Clone` owned `Dyn` (`xs.get(i)`,
-`xs.last()`) is E0901 at the call: read the element through the subscript (`xs(i).m()`) or move
-it out (`xs.pop()`).
+`Rc(Dyn(...))`. A collection of a non-`Clone` owned `Dyn` lends its elements (`xs.get(i)`, `xs.last()` return
+`Option(&Dyn(...))`) and `.cloned()` on them is E0601 (no `Clone`): read the element through the
+subscript (`xs(i).m()`) or the lend, or move it out (`xs.pop()`).
 
 **`Send` and `Sync` come from the trait list.** `Box(Dyn(T, Send))` may move to another thread.
 `Arc(Dyn(...))` needs a list that says `Send, Sync`. `Rc(Dyn(...))` is neither.

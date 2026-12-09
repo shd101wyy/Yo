@@ -54,7 +54,7 @@ get_dispose_function_for_type :: (fn(type : &TypeValue, context : &FunctionGener
   });
   methods := get_type_trait_methods_by_name(type_key(type), String.from(DROP_GLUE_METHOD_LABEL));
   match(
-    methods.get_cloned(usize(0)),
+    methods.get(usize(0)).cloned(),
     .Some(entry) => match(
       entry.value.clone(),
       .Some(v) => match(
@@ -80,8 +80,8 @@ get_dispose_function_for_type :: (fn(type : &TypeValue, context : &FunctionGener
 /// (a field taken out, set to `.None`) is what the field drops then read.
 dispose_function_takes_pointer :: (fn(type : &TypeValue) -> bool)(
   match(
-    get_type_trait_methods_by_name(type_key(type), String.from(DROP_GLUE_METHOD_LABEL)).get_cloned(usize(0)),
-    .Some(entry) => match(fn_abi_param_is_ptr(&entry.ty).get(usize(0)), .Some(b) => b, .None => false),
+    get_type_trait_methods_by_name(type_key(type), String.from(DROP_GLUE_METHOD_LABEL)).get(usize(0)).cloned(),
+    .Some(entry) => match(fn_abi_param_is_ptr(&entry.ty).get(usize(0)).copied(), .Some(b) => b, .None => false),
     .None => false
   )
 );
@@ -253,7 +253,7 @@ _value_enum_rc_fn :: (fn(concrete_type : &TypeValue, context : &mut FunctionGene
   (mut(bi) : usize) = usize(0);
   while(bi < body_lines.len(), {
     match(
-      body_lines.get_cloned(bi),
+      body_lines.get(bi).cloned(),
       .Some(bl) => if(bl.len() > usize(0), {
         def.push_str("  ");
         def.push_str(bl.as_str());
@@ -449,7 +449,7 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
     is_newtype_type(&concrete_type) => {
       nt_rfs := get_runtime_struct_fields(&concrete_type);
       match(
-        nt_rfs.get_cloned(usize(0)),
+        nt_rfs.get(usize(0)).cloned(),
         .Some(nt_f) => cond(
           type_contains_rc_cell_or_move_only(&nt_f.ty) => recur(value_code.clone(), &nt_f.ty, context),
           true => String.from("")
@@ -467,7 +467,7 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       (mut(vs_fi) : usize) = usize(0);
       while(vs_fi < vs_rfs.len(), {
         match(
-          vs_rfs.get_cloned(vs_fi),
+          vs_rfs.get(vs_fi).cloned(),
           .Some(vs_f) => if(type_contains_rc_cell_or_move_only(&vs_f.ty), {
             mut(fref) := String.from("(");
             fref.push_str(value_code.as_str());
@@ -508,7 +508,7 @@ counted_handle_retain_code :: (fn(value_code : &String, handle_type : &TypeValue
 _dd_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get(usize(0)).cloned(), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
     Rc(.Atom(_, _)) => Option(AstExpr).None
   )
 );
@@ -535,7 +535,7 @@ _drop_target_is_parameter :: (fn(drop_expr : &AstExpr, context : &FunctionGenera
         context.base.get_expr_info(&atom),
         .Some(aei) => {
           vars := scope_variables(ast_expr_id(&atom), &aei.env(), ast_expr_token(&atom).*.value.*);
-          if(vars.len() == usize(0), false, match(vars.last_cloned(), .Some(v) => v.*.is_parameter(), .None => false))
+          if(vars.len() == usize(0), false, match(vars.last().cloned(), .Some(v) => v.*.is_parameter(), .None => false))
         },
         .None => false
       ),
@@ -600,7 +600,7 @@ has_pending_emittable_drop :: (fn(expr : &AstExpr, context : &FunctionGeneration
         (i : usize) = usize(0);
         while((i < drops.len()) && !found, {
           match(
-            drops.get_cloned(i),
+            drops.get(i).cloned(),
             .Some(d) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
               emittable := if(
                 _drop_target_is_parameter(&d, context),
@@ -652,7 +652,7 @@ generate_deferred_drop_expressions :: (
         (i : usize) = usize(0);
         while(i < n, {
           match(
-            drops.get_cloned(i),
+            drops.get(i).cloned(),
             .Some(drop_expr) => {
               if(g_debug_scope_drops, {
                 eprintln(`[sd-fl] carrier=${ast_expr_to_string(expr)} target=${match(get_deferred_drop_target_atom_name(&drop_expr), .Some(n) => n, .None => String.from("-"))}`);
@@ -763,7 +763,7 @@ _releases_a_released_value :: (fn(drop_expr : &AstExpr, released : &ArrayList(As
   (i : usize) = usize(0);
   while((i < released.len()) && !found, {
     match(
-      released.get_cloned(i),
+      released.get(i).cloned(),
       .Some(other) => {
         other_name := get_deferred_drop_target_atom_name(&other);
         by_name := _same_drop_name(&own_name, &other_name);
@@ -808,7 +808,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
         (i : usize) = usize(0);
         while(i < early_drops.len(), {
           match(
-            early_drops.get_cloned(i),
+            early_drops.get(i).cloned(),
             .Some(drop_expr) => if(!is_deferred_drop_for_closure_capture(&drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
               // Gate: the drop target's C declaration must have been emitted AND
               // its enclosing C block must still be open at this exact point

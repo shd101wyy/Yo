@@ -63,7 +63,7 @@ evaluate_comptime_expect_error :: (
   arg_expr := match(
     expr,
     Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(
-      fargs.get_cloned(usize(0)),
+      fargs.get(usize(0)).cloned(),
       .Some(a) => a,
       .None => {
         return(.Ok(Rc.clone(expr.*)));
@@ -295,7 +295,7 @@ evaluate_comptime_expect_error :: (
     (rf_i : usize) = env.frames_len();
     while(rf_i < saved_frames_len, {
       match(
-        saved_frames.get_cloned(rf_i),
+        saved_frames.get(rf_i).cloned(),
         .Some(rf) => {
           env_frames_for_write(env);
           env.*.*.with_mut({ rf : Rc.clone(rf) }(d) => {
@@ -312,7 +312,7 @@ evaluate_comptime_expect_error :: (
   {
     (rfv_i : usize) = usize(0);
     while(rfv_i < env.frames_len(), {
-      rfv_saved := match(saved_frame_var_counts.get(rfv_i), .Some(n) => n, .None => usize(0));
+      rfv_saved := match(saved_frame_var_counts.get(rfv_i).copied(), .Some(n) => n, .None => usize(0));
       match(
         env.frame_at(rfv_i),
         .Some(rfv_f) => {
@@ -333,8 +333,8 @@ evaluate_comptime_expect_error :: (
   {
     (rfc_i : usize) = usize(0);
     while(rfc_i < env.frames_len(), {
-      rfc_marks := match(saved_frame_consumed.get_cloned(rfc_i), .Some(m) => m, .None => ArrayList(Option(Token)).new());
-      rfc_count := match(saved_frame_var_counts.get(rfc_i), .Some(c) => c, .None => usize(0));
+      rfc_marks := match(saved_frame_consumed.get(rfc_i).cloned(), .Some(m) => m, .None => ArrayList(Option(Token)).new());
+      rfc_count := match(saved_frame_var_counts.get(rfc_i).copied(), .Some(c) => c, .None => usize(0));
       match(
         env.frame_at(rfc_i),
         .Some(rfc_f) => {
@@ -343,7 +343,7 @@ evaluate_comptime_expect_error :: (
             match(
               rfc_f.variable_at(rfc_j),
               .Some(rfc_v) => match(
-                rfc_marks.get_cloned(rfc_j),
+                rfc_marks.get(rfc_j).cloned(),
                 .Some(rfc_mark) => {
                   rfc_v.*.set_consumed_at_token(rfc_mark);
                 },
@@ -375,7 +375,7 @@ evaluate_comptime_expect_error :: (
       }
     );
     match(
-      args.get_cloned(usize(1)),
+      args.get(usize(1)).cloned(),
       .Some(want_expr) => {
         want_eval := try(evaluate_expression_raw(&want_expr, env, ctx));
         want_text := match(
@@ -386,13 +386,13 @@ evaluate_comptime_expect_error :: (
         (matched : bool) = (want_text.len() == usize(0));
         (mi : usize) = usize(0);
         while((mi < observed_msgs.len()) && !matched, {
-          if(match(observed_msgs.get_cloned(mi), .Some(m) => m.contains(want_text.clone()), .None => false), {
+          if(match(observed_msgs.get(mi).cloned(), .Some(m) => m.contains(want_text.clone()), .None => false), {
             matched = true;
           });
           mi = (mi + usize(1));
         });
         if(!matched, {
-          got := match(observed_msgs.get_cloned(usize(0)), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
+          got := match(observed_msgs.get(usize(0)).cloned(), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
           return(
             .Err(
               dyn(
@@ -418,7 +418,7 @@ evaluate_comptime_expect_error :: (
   match(
     match(
       expr,
-      Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.get_cloned(usize(1)),
+      Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.get(usize(1)).cloned(),
       _ => Option(AstExpr).None
     ),
     .Some(msg_expr) => {

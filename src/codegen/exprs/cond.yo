@@ -164,7 +164,7 @@ _concat_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(Array
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          cd.get_cloned(i),
+          cd.get(i).cloned(),
           .Some(e) => {
             out.push(e);
           },
@@ -182,7 +182,7 @@ _concat_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(Array
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          pp.get_cloned(i),
+          pp.get(i).cloned(),
           .Some(e) => {
             out.push(e);
           },
@@ -296,7 +296,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
     (mut(stop) : bool) = false;
     while((j < (n - usize(1))) && !stop, {
       match(
-        begin_args.get_cloned(j),
+        begin_args.get(j).cloned(),
         .Some(barg) => match(
           context.base.get_expr_info(&barg),
           .Some(bei) => {
@@ -311,7 +311,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
             // A non-final statement's LENT temporaries drop here, at the
             // statement's end (the final expression's drop at the arm's end
             // IS its statement end).
-            nxt := begin_args.get_cloned(j + usize(1));
+            nxt := begin_args.get(j + usize(1)).cloned();
             _flush_stmt_lent_temp_drops(&barg, &nxt, &cur_drops, &bei, &value_indent.*, context);
             if(has_any_control_flow(bei.control_flow()), {
               stop = true;
@@ -325,7 +325,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
     });
     // Final expression → cond temp (or emit directly if control flow).
     match(
-      begin_args.get_cloned(n - usize(1)),
+      begin_args.get(n - usize(1)).cloned(),
       .Some(final_expr) => match(
         context.base.get_expr_info(&final_expr),
         .Some(fei) => {
@@ -413,11 +413,11 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
   (mut(i) : usize) = usize(0);
   while((i < nargs) && !found_nf, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(arg) => if(ast_expr_is_fn_call_of(&arg, "=>", Option(usize).Some(usize(2))), {
         cargs := _arg_args(&arg);
         match(
-          cargs.get_cloned(usize(0)),
+          cargs.get(usize(0)).cloned(),
           .Some(condition) => {
             is_false := match(_cond_bool(&condition, context), .Some(b) => !b, .None => false);
             if(!is_false, {
@@ -437,11 +437,11 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
   (mut(can_opt) : bool) = false;
   if(found_nf, {
     match(
-      args.get_cloned(first_nf),
+      args.get(first_nf).cloned(),
       .Some(first_arg) => if(ast_expr_is_fn_call_of(&first_arg, "=>", Option(usize).Some(usize(2))), {
         fcargs := _arg_args(&first_arg);
         match(
-          fcargs.get_cloned(usize(0)),
+          fcargs.get(usize(0)).cloned(),
           .Some(fc) => match(
             _cond_bool(&fc, context),
             .Some(b) => if(b, {
@@ -481,11 +481,11 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
   // Direct value generation.
   if(can_opt && found_nf, {
     match(
-      args.get_cloned(first_nf),
+      args.get(first_nf).cloned(),
       .Some(arg) => if(ast_expr_is_fn_call_of(&arg, "=>", Option(usize).Some(usize(2))), {
         vargs := _arg_args(&arg);
         match(
-          vargs.get_cloned(usize(1)),
+          vargs.get(usize(1)).cloned(),
           .Some(value) => {
             value_code := _call_generate_expr(&value, indent.clone(), context);
             // A control-flow arm value must be EMITTED even when the cond is
@@ -571,9 +571,9 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
     );
     // The collapsed arm's value node drops (see `_emit_value_arm`).
     match(
-      args.get_cloned(first_nf),
+      args.get(first_nf).cloned(),
       .Some(arg) => match(
-        _arg_args(&arg).get_cloned(usize(1)),
+        _arg_args(&arg).get(usize(1)).cloned(),
         .Some(cv) => if(has_pending_emittable_drop(&cv, context), {
           generate_deferred_drop_expressions(&cv, indent.clone(), context);
         }),
@@ -598,13 +598,13 @@ generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mu
   (mut(i2) : usize) = usize(0);
   while((i2 < nargs) && !ct_true_emitted, {
     match(
-      args.get_cloned(i2),
+      args.get(i2).cloned(),
       .Some(arg) => if(ast_expr_is_fn_call_of(&arg, "=>", Option(usize).Some(usize(2))), {
         pargs := _arg_args(&arg);
         match(
-          pargs.get_cloned(usize(0)),
+          pargs.get(usize(0)).cloned(),
           .Some(condition) => match(
-            pargs.get_cloned(usize(1)),
+            pargs.get(usize(1)).cloned(),
             .Some(value) => {
               cbool := _cond_bool(&condition, context);
               is_false := match(cbool, .Some(b) => !b, .None => false);

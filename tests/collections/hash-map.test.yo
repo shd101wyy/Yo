@@ -35,7 +35,7 @@ test("HashMap.with_capacity with small capacity uses default", {
 test("HashMap.new allocates nothing until the first insert", {
   mut(map) := HashMap(i32, i32).new();
   assert(map.capacity == usize(0), "new() allocates no buckets");
-  assert(map.get(i32(1)).is_none(), "get on an unallocated map");
+  assert(map.get(i32(1)).copied().is_none(), "get on an unallocated map");
   assert(!map.contains_key(i32(1)), "contains_key on an unallocated map");
   assert(map.remove(i32(1)).is_none(), "remove on an unallocated map");
   map.clear();
@@ -51,14 +51,14 @@ test("HashMap.new allocates nothing until the first insert", {
   assert(map.capacity == usize(0), "none of the above allocated");
   map.insert(i32(7), i32(70));
   assert(map.capacity == usize(16), "the first insert grows to DEFAULT_CAPACITY");
-  assert(map.get(i32(7)) == Option(i32).Some(i32(70)));
+  assert(map.get(i32(7)).copied() == Option(i32).Some(i32(70)));
   mut(entry_map) := HashMap(i32, i32).new();
   assert(entry_map.get_or_insert(i32(3), i32(30)).* == i32(30), "entry API on an unallocated map inserts");
   assert(entry_map.len() == usize(1));
   mut(keyed) := HashMap(i32, i32).with_keys(u64(1), u64(2));
   assert(keyed.capacity == usize(0), "with_keys is lazy too");
   keyed.insert(i32(1), i32(2));
-  assert(keyed.get(i32(1)) == Option(i32).Some(i32(2)));
+  assert(keyed.get(i32(1)).copied() == Option(i32).Some(i32(2)));
 });
 // Growing from capacity 0 goes through `_resize`'s unallocated branch; the
 // rehash-drop loop in there once leaked one reference per RC entry
@@ -124,19 +124,19 @@ test("HashMap.insert handles many insertions and triggers resize", {
 test("HashMap.get returns value for existing key", {
   mut(map) := HashMap(i32, i32).new();
   map.insert(i32(42), i32(100));
-  result := map.get(i32(42));
+  result := map.get(i32(42)).copied();
   assert(result.is_some());
   assert(result.unwrap() == i32(100));
 });
 test("HashMap.get returns None for non-existing key", {
   mut(map) := HashMap(i32, i32).new();
   map.insert(i32(10), i32(100));
-  result := map.get(i32(99));
+  result := map.get(i32(99)).copied();
   assert(result.is_none());
 });
 test("HashMap.get returns None for empty map", {
   map := HashMap(i32, i32).new();
-  result := map.get(i32(42));
+  result := map.get(i32(42)).copied();
   assert(result.is_none());
 });
 test("HashMap.get retrieves correct values for multiple keys", {
@@ -152,7 +152,7 @@ test("HashMap.get after update returns new value", {
   mut(map) := HashMap(i32, i32).new();
   map.insert(i32(10), i32(100));
   map.insert(i32(10), i32(999));
-  result := map.get(i32(10));
+  result := map.get(i32(10)).copied();
   assert(result.is_some());
   assert(result.unwrap() == i32(999));
 });
@@ -208,7 +208,7 @@ test("HashMap.remove and verify key no longer exists", {
   map.insert(i32(10), i32(100));
   map.remove(i32(10));
   assert(!map.contains_key(i32(10)));
-  assert(map.get(i32(10)).is_none());
+  assert(map.get(i32(10)).copied().is_none());
 });
 test("HashMap.remove preserves other entries", {
   mut(map) := HashMap(i32, i32).new();
@@ -309,7 +309,7 @@ test("HashMap handles hash collisions", {
   // Verify all elements are retrievable
   i = usize(0);
   while(i < usize(10), i = (i + usize(1)), {
-    result := map.get(i32(i));
+    result := map.get(i32(i)).copied();
     assert(result.is_some());
     assert(result.unwrap() == i32(i * usize(100)));
   });
@@ -749,7 +749,7 @@ test("get_or_insert's result is a place in the map", {
   mut(m) := HashMap(String, i32).new();
   c := m.get_or_insert(`hits`.to_string(), i32(0));
   c.* = (c.* + i32(1));
-  assert(m.get(`hits`.to_string()).unwrap() == i32(1), "the write landed in the map");
+  assert(m.get(`hits`.to_string()).copied().unwrap() == i32(1), "the write landed in the map");
   comptime_expect_error({
     d := m.get_or_insert(`hits`.to_string(), i32(0));
     _n := m.len();
@@ -768,7 +768,7 @@ test("update_with maps present values only", {
   m.insert(`n`.to_string(), i32(10));
   did := m.update_with(`n`.to_string(), v => (v.* + i32(5)));
   assert(did, "updated");
-  assert(match(m.get(`n`.to_string()), .Some(v) => (v == i32(15)), .None => false), "value mapped");
+  assert(match(m.get(`n`.to_string()).copied(), .Some(v) => (v == i32(15)), .None => false), "value mapped");
   did2 := m.update_with(`absent`.to_string(), v => v.*);
   assert(!did2, "absent is a no-op");
   assert(m.len() == usize(1), "no phantom insert");
@@ -805,19 +805,19 @@ test("HashMap insert/remove churn keeps live + tombstones under the load thresho
   assert(map.capacity == cap0, "a table that is mostly tombstones is rehashed in place, not doubled");
   (mut(c) : i32) = i32(20000);
   while(c < i32(22000), c = (c + i32(1)), {
-    assert(map.get(&c).unwrap() == (c * i32(3)), "every live key is reachable with its value");
+    assert(map.get(&c).copied().unwrap() == (c * i32(3)), "every live key is reachable with its value");
   });
   (mut(r) : i32) = i32(0);
   while(r < i32(20000), r = (r + i32(1)), {
-    assert(map.get(&r).is_none(), "every retired key is gone");
+    assert(map.get(&r).copied().is_none(), "every retired key is gone");
   });
 });
 test("get_key_value returns the STORED key beside the value", {
   mut(m) := HashMap(i32, i32).new();
   m.insert(i32(1), i32(10));
   m.insert(i32(2), i32(20));
-  assert(match(m.get_key_value(i32(1)), .Some(e) => ((e.0 == i32(1)) && (e.1 == i32(10))), .None => false), "present key");
-  assert(match(m.get_key_value(i32(2)), .Some(e) => (e.1 == i32(20)), .None => false), "other key");
+  assert(match(m.get_key_value(i32(1)), .Some(e) => ((e.0.* == i32(1)) && (e.1.* == i32(10))), .None => false), "present key");
+  assert(match(m.get_key_value(i32(2)), .Some(e) => (e.1.* == i32(20)), .None => false), "other key");
   assert(match(m.get_key_value(i32(99)), .Some(_) => false, .None => true), "absent key is None");
   assert(m.len() == usize(2), "lookup does not mutate");
 });
@@ -853,7 +853,7 @@ test("entry.or_insert returns the stored value and inserts only when vacant", {
   assert(m.len() == usize(1), "and grew the map");
   assert(m.entry(i32(1), e => e.or_insert(i32(99))) == i32(10), "occupied keeps the stored value");
   assert(m.len() == usize(1), "and did not grow the map");
-  assert(m.get(i32(1)).unwrap() == i32(10), "the stored value is untouched");
+  assert(m.get(i32(1)).copied().unwrap() == i32(10), "the stored value is untouched");
 });
 // The recorder is a `ref` object: a closure captures a list by VALUE since B8
 // (a capture would move it), while a `ref` handle is shared.
@@ -899,7 +899,7 @@ test("entry's body is an FnOnce: it moves a capture out of its body", {
     e.or_insert(&n)
   });
   assert(r == usize(5), "the body consumed its captured String");
-  assert(m.get(i32(1)).unwrap() == usize(5), "the map holds the inserted value");
+  assert(m.get(i32(1)).copied().unwrap() == usize(5), "the map holds the inserted value");
 });
 test("entry.and_modify updates in place and or_insert covers the first sighting", {
   mut(m) := HashMap(i32, i32).new();
@@ -907,7 +907,7 @@ test("entry.and_modify updates in place and or_insert covers the first sighting"
     e.and_modify(n => (n.* + i32(1)));
     e.or_insert(i32(1));
   });
-  assert(m.get(i32(1)).unwrap() == i32(1), "first sighting inserts");
+  assert(m.get(i32(1)).copied().unwrap() == i32(1), "first sighting inserts");
   m.entry(i32(1), e => {
     e.and_modify(n => (n.* + i32(1)));
     e.or_insert(i32(1));
@@ -916,7 +916,7 @@ test("entry.and_modify updates in place and or_insert covers the first sighting"
     e.and_modify(n => (n.* + i32(1)));
     e.or_insert(i32(1));
   });
-  assert(m.get(i32(1)).unwrap() == i32(3), "later sightings increment");
+  assert(m.get(i32(1)).copied().unwrap() == i32(3), "later sightings increment");
   assert(m.len() == usize(1), "the counter idiom keeps one entry");
 });
 test("entry stays coherent after its own or_insert flips the slot", {
@@ -928,7 +928,7 @@ test("entry stays coherent after its own or_insert flips the slot", {
     e.and_modify(n => (n.* + i32(1)));
     assert(match(e.value(), .Some(v) => (v == i32(51)), .None => false), "value reflects and_modify");
   });
-  assert(m.get(i32(5)).unwrap() == i32(51), "the map agrees");
+  assert(m.get(i32(5)).copied().unwrap() == i32(51), "the map agrees");
 });
 test("entry.remove takes the entry out of the map", {
   mut(m) := HashMap(i32, i32).new();
@@ -948,7 +948,7 @@ test("entry inserts correctly across the resize its own insert triggers", {
   assert(m.len() == usize(64), "every key landed");
   (mut(j) : i32) = i32(0);
   while(j < i32(64), j = (j + i32(1)), {
-    assert(m.get(&j).unwrap() == (j * i32(2)), "and is reachable after the rehashes");
+    assert(m.get(&j).copied().unwrap() == (j * i32(2)), "and is reachable after the rehashes");
   });
 });
 test("entry reuses a tombstone rather than lengthening the chain", {
@@ -963,12 +963,12 @@ test("entry reuses a tombstone rather than lengthening the chain", {
     e.or_insert(i32(22));
     ()
   });
-  assert(m.get(i32(2)).unwrap() == i32(22), "the key came back");
+  assert(m.get(i32(2)).copied().unwrap() == i32(22), "the key came back");
   assert(m.tombstones() <= before, "reusing the slot did not add a tombstone");
   assert(m.capacity == cap, "and did not force a resize");
   assert(m.len() == usize(3), "with the other two intact");
-  assert(m.get(i32(1)).unwrap() == i32(10), "key 1 survived");
-  assert(m.get(i32(3)).unwrap() == i32(30), "key 3 survived");
+  assert(m.get(i32(1)).copied().unwrap() == i32(10), "key 1 survived");
+  assert(m.get(i32(3)).copied().unwrap() == i32(30), "key 3 survived");
 });
 test("entry works with an RC key and value type", {
   mut(m) := HashMap(String, String).new();
@@ -977,12 +977,12 @@ test("entry works with an RC key and value type", {
     ()
   });
   m.entry(`a`, e => e.and_modify(s => (s.clone() + `!`)));
-  assert(m.get_cloned(`a`).unwrap() == `one!`, "and_modify replaced the value");
+  assert(m.get(`a`).cloned().unwrap() == `one!`, "and_modify replaced the value");
   m.entry(`b`, e => {
     e.or_insert_with(() => `two`);
     ()
   });
-  assert(m.get_cloned(`b`).unwrap() == `two`, "or_insert_with stored its value");
+  assert(m.get(`b`).cloned().unwrap() == `two`, "or_insert_with stored its value");
   assert(m.len() == usize(2), "two entries");
   assert(match(m.entry(`a`, e => e.remove()), .Some(s) => (s == `one!`), .None => false), "remove hands the value back");
   assert(m.len() == usize(1), "one entry left");
@@ -1000,10 +1000,10 @@ test("retain keeps exactly the entries the predicate accepts", {
   while(j < i32(20), j = (j + i32(1)), {
     cond(
       ((j % i32(2)) == i32(0)) => {
-        assert(m.get(&j).unwrap() == (j * i32(10)), "an even key kept its value");
+        assert(m.get(&j).copied().unwrap() == (j * i32(10)), "an even key kept its value");
       },
       true => {
-        assert(m.get(&j).is_none(), "an odd key is gone");
+        assert(m.get(&j).copied().is_none(), "an odd key is gone");
       }
     );
   });
@@ -1018,7 +1018,7 @@ test("retain can see the value and can empty the map", {
   m.retain((_k, _v) => false);
   assert(m.is_empty() == true, "rejecting everything empties the map");
   m.insert(i32(3), i32(30));
-  assert(m.get(i32(3)).unwrap() == i32(30), "and the map is still usable");
+  assert(m.get(i32(3)).copied().unwrap() == i32(30), "and the map is still usable");
 });
 test("retain over an RC-typed map", {
   mut(m) := HashMap(String, String).new();
@@ -1026,8 +1026,8 @@ test("retain over an RC-typed map", {
   m.insert(`drop`, `no`);
   m.retain((k, _v) => (k.* == `keep`));
   assert(m.len() == usize(1), "one survivor");
-  assert(m.get_cloned(`keep`).unwrap() == `yes`, "with its value");
-  assert(m.get_cloned(`drop`).is_none(), "the other is gone");
+  assert(m.get(`keep`).cloned().unwrap() == `yes`, "with its value");
+  assert(m.get(`drop`).cloned().is_none(), "the other is gone");
 });
 test("extend merges another map, overwriting on duplicates", {
   mut(a) := HashMap(i32, i32).new();
@@ -1038,9 +1038,9 @@ test("extend merges another map, overwriting on duplicates", {
   b.insert(i32(3), i32(30));
   a.extend(b.clone());
   assert(a.len() == usize(3), "the union of the key sets");
-  assert(a.get(i32(1)).unwrap() == i32(10), "an untouched key");
-  assert(a.get(i32(2)).unwrap() == i32(99), "a duplicate takes the other map's value");
-  assert(a.get(i32(3)).unwrap() == i32(30), "a new key arrives");
+  assert(a.get(i32(1)).copied().unwrap() == i32(10), "an untouched key");
+  assert(a.get(i32(2)).copied().unwrap() == i32(99), "a duplicate takes the other map's value");
+  assert(a.get(i32(3)).copied().unwrap() == i32(30), "a new key arrives");
   assert(b.len() == usize(2), "the source map is unchanged");
 });
 test("extend accepts any IntoIterator over entries, not just a map", {
@@ -1051,15 +1051,15 @@ test("extend accepts any IntoIterator over entries, not just a map", {
   entries.push((i32(1), i32(99)));
   a.extend(entries);
   assert(a.len() == usize(2), "the list's entries arrived");
-  assert(a.get(i32(2)).unwrap() == i32(20), "a new key");
-  assert(a.get(i32(1)).unwrap() == i32(99), "and a duplicate overwrote");
+  assert(a.get(i32(2)).copied().unwrap() == i32(20), "a new key");
+  assert(a.get(i32(1)).copied().unwrap() == i32(99), "and a duplicate overwrote");
 });
 test("extend from an empty map is a no-op", {
   mut(a) := HashMap(i32, i32).new();
   a.insert(i32(1), i32(10));
   a.extend(HashMap(i32, i32).new());
   assert(a.len() == usize(1), "nothing changed");
-  assert(a.get(i32(1)).unwrap() == i32(10), "value intact");
+  assert(a.get(i32(1)).copied().unwrap() == i32(10), "value intact");
 });
 test("collect builds a HashMap through FromIterator", {
   mut(src) := HashMap(i32, i32).new();
@@ -1067,8 +1067,8 @@ test("collect builds a HashMap through FromIterator", {
   src.insert(i32(2), i32(20));
   out := src.into_iter().collect(HashMap(i32, i32));
   assert(out.len() == usize(2), "both entries arrived");
-  assert(out.get(i32(1)).unwrap() == i32(10), "first entry");
-  assert(out.get(i32(2)).unwrap() == i32(20), "second entry");
+  assert(out.get(i32(1)).copied().unwrap() == i32(10), "first entry");
+  assert(out.get(i32(2)).copied().unwrap() == i32(20), "second entry");
 });
 test("HashMap Default is the empty map", {
   mut(m) := HashMap(String, i32).default();
@@ -1124,7 +1124,7 @@ test("HashMap.new(alloc : .Some(a)) keeps both tables in its allocator through r
       i = (i + i32(1));
     });
     assert(m.len() == usize(500), "len");
-    assert(m.get(i32(499)).unwrap() == i32(998), "lookup after resizes");
+    assert(m.get(i32(499)).copied().unwrap() == i32(998), "lookup after resizes");
     assert(m.allocator().unwrap().same(a), "the tables are the allocator's");
     assert(counts.live == usize(2), "a resize frees the old tables into its allocator");
     assert(m.tombstones() == usize(0), "tombstones() never reports the tag bit");
@@ -1142,16 +1142,17 @@ test("A default HashMap stays on the global allocator", {
   assert(m.allocator().is_none(), "global");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
-test("get_cloned and get_key_value_cloned clone in place", {
+test("get(k).cloned() clones in place; get_key_value lends the stored pair", {
   mut(m) := HashMap(String, String).new();
-  assert(m.get_cloned(&`k`).is_none() && m.get_key_value_cloned(&`k`).is_none(), "empty: none");
+  assert(m.get(&`k`).cloned().is_none() && m.get_key_value(&`k`).is_none(), "empty: none");
   m.insert(`k`, `v`);
-  mut(c) := m.get_cloned(&`k`).unwrap();
+  mut(c) := m.get(&`k`).cloned().unwrap();
   c.push_str("!");
   assert(m(`k`) == `v`, "the clone is independent");
-  assert(m.get_cloned(&`absent`).is_none(), "absent: none");
-  e := m.get_key_value_cloned(&`k`).unwrap();
-  assert((e.0 == `k`) && (e.1 == `v`), "the stored pair");
+  assert(m.get(&`absent`).cloned().is_none(), "absent: none");
+  key := `k`;
+  e := m.get_key_value(&key).unwrap();
+  assert((e.0.* == `k`) && (e.1.* == `v`), "the stored pair");
 });
 test("keys and values lend a borrowed map; cloned() collects a snapshot", {
   mut(m) := HashMap(String, String).new();
@@ -1165,7 +1166,7 @@ test("keys and values lend a borrowed map; cloned() collects a snapshot", {
   // Bucket order is the order `keys()`/`values()` yield, pairwise aligned.
   (mut(i) : usize) = usize(0);
   while(i < ks.len(), {
-    assert(m.get_cloned(&ks(i)).unwrap() == vs(i), "keys and values align");
+    assert(m.get(&ks(i)).cloned().unwrap() == vs(i), "keys and values align");
     i = (i + usize(1));
   });
   (mut(n) : usize) = usize(0);
@@ -1212,8 +1213,8 @@ test("HashMap.get_mut writes a value in place and is None for a missing key", {
       assert(false, "key 1 is present");
     }
   );
-  assert(m.get(&i32(1)).unwrap() == i32(11), "the write reached the map");
-  assert(m.get(&i32(2)).unwrap() == i32(20), "other values are untouched");
+  assert(m.get(&i32(1)).copied().unwrap() == i32(11), "the write reached the map");
+  assert(m.get(&i32(2)).copied().unwrap() == i32(20), "other values are untouched");
   assert(m.get_mut(&i32(9)).is_none(), "an absent key is None");
 });
 test("HashMap.get_mut writes a non-Copy value in place", {
@@ -1235,10 +1236,10 @@ test("A HashMap(String, V) is looked up by a &str: get, get_mut, contains_key, r
   m.insert(`alpha`, i32(1));
   m.insert(`beta`, i32(2));
   m.insert(`gamma`, i32(3));
-  assert(m.get("alpha") == .Some(i32(1)), "get takes a literal");
+  assert(m.get("alpha").copied() == .Some(i32(1)), "get takes a literal");
   key := String.from("beta");
-  assert(m.get(key.as_str()) == .Some(i32(2)), "get takes a String's as_str()");
-  assert(m.get(&key) == .Some(i32(2)), "get still takes a &String (the identity)");
+  assert(m.get(key.as_str()).copied() == .Some(i32(2)), "get takes a String's as_str()");
+  assert(m.get(&key).copied() == .Some(i32(2)), "get still takes a &String (the identity)");
   assert(m.contains_key("gamma"), "contains_key takes a literal");
   assert(!m.contains_key("delta"), "a missing &str key");
   match(
@@ -1248,11 +1249,11 @@ test("A HashMap(String, V) is looked up by a &str: get, get_mut, contains_key, r
     },
     .None => assert(false, "get_mut found alpha")
   );
-  assert(m.get("alpha") == .Some(i32(10)), "get_mut wrote through the &str lookup");
+  assert(m.get("alpha").copied() == .Some(i32(10)), "get_mut wrote through the &str lookup");
   assert(m.remove("beta") == .Some(i32(2)), "remove takes a literal");
   assert(m.remove_entry("gamma").is_some(), "remove_entry takes a literal");
   assert(m.len() == usize(1), "one entry left");
   mut(n) := HashMap(i64, i32).new();
   n.insert(i64(7), i32(70));
-  assert(n.get(&i64(7)) == .Some(i32(70)), "a non-string key looks itself up");
+  assert(n.get(&i64(7)).copied() == .Some(i32(70)), "a non-string key looks itself up");
 });

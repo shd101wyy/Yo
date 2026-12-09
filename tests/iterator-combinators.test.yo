@@ -312,13 +312,13 @@ test("iter.filter_map maps and filters in one pass", {
 });
 test("iter.peekable peeks without consuming", {
   mut(it) := my_range(i32(1), i32(4)).peekable();
-  assert(it.peek().unwrap() == i32(1), "peek sees 1");
-  assert(it.peek().unwrap() == i32(1), "peek again still 1");
+  assert(it.peek().copied().unwrap() == i32(1), "peek sees 1");
+  assert(it.peek().copied().unwrap() == i32(1), "peek again still 1");
   assert(it.next().unwrap() == i32(1), "next consumes the peeked 1");
   assert(it.next().unwrap() == i32(2), "next continues");
-  assert(it.peek().unwrap() == i32(3), "peek after next");
+  assert(it.peek().copied().unwrap() == i32(3), "peek after next");
   assert(it.next().unwrap() == i32(3), "consume 3");
-  assert(it.peek().is_none(), "peek at end");
+  assert(it.peek().copied().is_none(), "peek at end");
   assert(it.next().is_none(), "next at end");
 });
 // --- peekable Clone ----------------------------------------------------------
@@ -366,7 +366,7 @@ impl(
 tagged_range :: (fn(start : i32, end_ : i32) -> TaggedRange)(TaggedRange(start, end_, `tag`));
 test("iter.peekable clones a Copy element and inner iterator", {
   mut(p) := my_range(i32(1), i32(4)).peekable();
-  assert(p.peek().unwrap() == i32(1), "peek fills the slot");
+  assert(p.peek().copied().unwrap() == i32(1), "peek fills the slot");
   mut(q) := p.clone();
   assert(q.next().unwrap() == i32(1), "clone sees the peeked 1");
   assert(p.next().unwrap() == i32(1), "original keeps its own 1");
@@ -375,7 +375,7 @@ test("iter.peekable clones a Copy element and inner iterator", {
 });
 test("iter.peekable clones a Clone-but-not-Copy element (Option(A) field)", {
   mut(p) := ElemIter(i32(1), i32(3)).peekable();
-  first := p.peek_cloned().unwrap();
+  first := p.peek().cloned().unwrap();
   assert(first.v == i32(1), "peeked the first element");
   mut(q) := p.clone();
   a := q.next().unwrap();
@@ -387,7 +387,7 @@ test("iter.peekable clones a Clone-but-not-Copy element (Option(A) field)", {
 });
 test("iter.peekable clones a Clone-but-not-Copy inner iterator", {
   mut(p) := tagged_range(i32(1), i32(4)).peekable();
-  assert(p.peek().unwrap() == i32(1), "peek fills the slot");
+  assert(p.peek().copied().unwrap() == i32(1), "peek fills the slot");
   mut(q) := p.clone();
   assert(q.next().unwrap() == i32(1), "clone sees the peeked 1");
   assert(p.next().unwrap() == i32(1), "original keeps its own 1");
@@ -403,7 +403,7 @@ test("iter.peekable is Copy exactly when its inner iterator and element are", {
   comptime_assert(!Type.impls(IterPeekable(ElemIter, PeekElem), Copy), "a Clone-but-not-Copy element");
   comptime_assert(!Type.impls(IterPeekable(TaggedRange, i32), Copy), "a Clone-but-not-Copy inner iterator");
   mut(p) := my_range(i32(1), i32(4)).peekable();
-  assert(p.peek().unwrap() == i32(1), "peek fills the slot");
+  assert(p.peek().copied().unwrap() == i32(1), "peek fills the slot");
   mut(q) := p;
   assert(q.next().unwrap() == i32(1), "the copy sees the peeked 1");
   assert(p.next().unwrap() == i32(1), "the original keeps its own 1");

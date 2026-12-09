@@ -165,7 +165,7 @@ _collect_place_names :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, out :
       ftys := match(resolve_enum_shell(&enum_ty.*), Rc(.EnumT({ variant_fields : vfs })) => match(vfs.get(vidx.*), .Some(f) => f, .None => no_types()), _ => no_types());
       (mut(i) : usize) = usize(0);
       while(i < subs.len(), {
-        fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
+        fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         recur(&subs(i), &fty, cell, out);
         i = (i + usize(1));
@@ -177,7 +177,7 @@ _collect_place_names :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, out :
       cell := (in_cell || is_pointer_type(ty));
       (mut(i) : usize) = usize(0);
       while(i < subs.len(), {
-        ety := match(elem_tys.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        ety := match(elem_tys.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         recur(&subs(i), &ety, cell, out);
         i = (i + usize(1));
       });
@@ -187,7 +187,7 @@ _collect_place_names :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, out :
       ftys := _struct_pattern_field_tys(&struct_ty.*);
       (mut(i) : usize) = usize(0);
       while(i < subs.len(), {
-        fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
+        fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         recur(&subs(i), &fty, cell, out);
         i = (i + usize(1));
@@ -199,7 +199,7 @@ _collect_place_names :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, out :
 _list_has :: (fn(xs : &ArrayList(String), x : &String) -> bool)({
   (mut(i) : usize) = usize(0);
   while(i < xs.len(), {
-    if(match(xs.get_cloned(i), .Some(y) => (y == x.*), .None => false), {
+    if(match(xs.get(i).cloned(), .Some(y) => (y == x.*), .None => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -313,14 +313,14 @@ _flatten_or_pattern :: (fn(expr : &AstExpr) -> ArrayList(AstExpr))(
     args := _args(expr);
     mut(out) := ArrayList(AstExpr).new();
     match(
-      args.get_cloned(usize(0)),
+      args.get(usize(0)).cloned(),
       .Some(left) => {
         l := recur(&left);
         nl := l.len();
         (mut(i) : usize) = usize(0);
         while(i < nl, {
           match(
-            l.get_cloned(i),
+            l.get(i).cloned(),
             .Some(e) => {
               out.push(e);
             },
@@ -332,14 +332,14 @@ _flatten_or_pattern :: (fn(expr : &AstExpr) -> ArrayList(AstExpr))(
       .None => ()
     );
     match(
-      args.get_cloned(usize(1)),
+      args.get(usize(1)).cloned(),
       .Some(right) => {
         r := recur(&right);
         nr := r.len();
         (mut(j) : usize) = usize(0);
         while(j < nr, {
           match(
-            r.get_cloned(j),
+            r.get(j).cloned(),
             .Some(e) => {
               out.push(e);
             },
@@ -367,7 +367,7 @@ _concat_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(Array
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          cd.get_cloned(i),
+          cd.get(i).cloned(),
           .Some(e) => {
             out.push(e);
           },
@@ -385,7 +385,7 @@ _concat_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(Array
       (mut(i) : usize) = usize(0);
       while(i < n, {
         match(
-          pp.get_cloned(i),
+          pp.get(i).cloned(),
           .Some(e) => {
             out.push(e);
           },
@@ -429,7 +429,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       (mut(stop) : bool) = false;
       while((j < (n - usize(1))) && !stop, {
         match(
-          begin_args.get_cloned(j),
+          begin_args.get(j).cloned(),
           .Some(arg) => {
             note_line_position(&mut context.base.emitter, &arg);
             arg_code := _call_generate_expr(&arg, indent.clone(), context);
@@ -455,7 +455,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
             match(
               context.base.get_expr_info(&arg),
               .Some(aei_flush) => {
-                nxt := begin_args.get_cloned(j + usize(1));
+                nxt := begin_args.get(j + usize(1)).cloned();
                 _flush_stmt_lent_temp_drops(&arg, &nxt, &cur_drops, &aei_flush, &indent.*, context);
               },
               .None => ()
@@ -476,12 +476,12 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     // Final expression.
     if(n > usize(0), {
       match(
-        begin_args.get_cloned(n - usize(1)),
+        begin_args.get(n - usize(1)).cloned(),
         .Some(final_expr0) => note_line_position(&mut context.base.emitter, &final_expr0),
         .None => ()
       );
     });
-    final_code0 := if(n > usize(0), match(begin_args.get_cloned(n - usize(1)), .Some(final_expr) => chain_leaf_pointer_code(&final_expr, _call_generate_expr(&final_expr, indent.clone(), context), context), .None => String.from("")), String.from(""));
+    final_code0 := if(n > usize(0), match(begin_args.get(n - usize(1)).cloned(), .Some(final_expr) => chain_leaf_pointer_code(&final_expr, _call_generate_expr(&final_expr, indent.clone(), context), context), .None => String.from("")), String.from(""));
     // The block's drops run after its value is taken: a value read from a
     // local the block drops (`{ …; a.n }` with `a` dropped at the end, a
     // consuming `match` arm's binding) is materialized first, as the bare
@@ -508,7 +508,7 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
     // before the exit (a consuming arm's binding freed twice:
     // issues/fixed/2026-12-04-a-match-arm-block-ending-in-return-drops-its-bindings-twice.md,
     // issues/fixed/2026-12-09-a-match-arm-block-ending-in-break-drops-its-bindings-twice.md).
-    tail_exits := ((n > usize(0)) && match(begin_args.get_cloned(n - usize(1)), .Some(fe) => _tail_exit_released_drops(&fe, context), .None => false));
+    tail_exits := ((n > usize(0)) && match(begin_args.get(n - usize(1)).cloned(), .Some(fe) => _tail_exit_released_drops(&fe, context), .None => false));
     if(!tail_exits, {
       generate_deferred_drop_expressions(body_expr, indent.clone(), context);
     });
@@ -652,11 +652,11 @@ _generate_float_primitive_match :: (fn(expr : &AstExpr, indent : &String, contex
   (mut(emitted_any) : bool) = false;
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(case_expr) => if(ast_expr_is_fn_call_of(&case_expr, "=>", Option(usize).Some(usize(2))), {
         cargs := _args(&case_expr);
-        case_value := match(cargs.get_cloned(usize(0)), .Some(cv) => cv, .None => Rc.clone(case_expr));
-        case_body := match(cargs.get_cloned(usize(1)), .Some(cb) => cb, .None => case_expr);
+        case_value := match(cargs.get(usize(0)).cloned(), .Some(cv) => cv, .None => Rc.clone(case_expr));
+        case_body := match(cargs.get(usize(1)).cloned(), .Some(cb) => cb, .None => case_expr);
         executed := match(
           context.base.get_expr_info(&case_value),
           .Some(cei) => match(expr_info_case_executed(&cei), .Some(b) => b, .None => false),
@@ -691,7 +691,7 @@ _generate_float_primitive_match :: (fn(expr : &AstExpr, indent : &String, contex
                   (mut(pi) : usize) = usize(0);
                   while(pi < pvs.len(), {
                     match(
-                      pvs.get_cloned(pi),
+                      pvs.get(pi).cloned(),
                       .Some(vopt) => match(
                         vopt,
                         .Some(v) => {
@@ -768,11 +768,11 @@ generate_primitive_match_expression :: (fn(expr : &AstExpr, indent : &String, co
   (mut(i) : usize) = usize(1);
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(case_expr) => if(ast_expr_is_fn_call_of(&case_expr, "=>", Option(usize).Some(usize(2))), {
         cargs := _args(&case_expr);
-        case_value := match(cargs.get_cloned(usize(0)), .Some(cv) => cv, .None => Rc.clone(case_expr));
-        case_body := match(cargs.get_cloned(usize(1)), .Some(cb) => cb, .None => case_expr);
+        case_value := match(cargs.get(usize(0)).cloned(), .Some(cv) => cv, .None => Rc.clone(case_expr));
+        case_body := match(cargs.get(usize(1)).cloned(), .Some(cb) => cb, .None => case_expr);
         executed := match(context.base.get_expr_info(&case_value), .Some(cei) => match(expr_info_case_executed(&cei), .Some(b) => b, .None => false), .None => false);
         if(executed, {
           is_wildcard := (ast_expr_is_atom(&case_value) && (ast_expr_token(&case_value).*.value.* == "_"));
@@ -795,7 +795,7 @@ generate_primitive_match_expression :: (fn(expr : &AstExpr, indent : &String, co
                   (mut(pi) : usize) = usize(0);
                   while(pi < np, {
                     match(
-                      pvs.get_cloned(pi),
+                      pvs.get(pi).cloned(),
                       .Some(vopt) => match(
                         vopt,
                         .Some(v) => match(
@@ -828,7 +828,7 @@ generate_primitive_match_expression :: (fn(expr : &AstExpr, indent : &String, co
               (mut(fi) : usize) = usize(0);
               while(fi < nf, {
                 match(
-                  flat.get_cloned(fi),
+                  flat.get(fi).cloned(),
                   .Some(pe) => match(
                     context.base.get_expr_info(&pe),
                     .Some(pei) => match(
@@ -880,7 +880,7 @@ _case_executed :: (fn(case_value : &AstExpr, context : &FunctionGenerationContex
 );
 /// The variant name of a `.Variant(...)` / `.Variant` pattern (its first arg's token).
 _variant_name :: (fn(case_value : &AstExpr) -> String)(
-  match(case_value, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(v) => ast_expr_text(&v).*.clone(), .None => String.from("")), Rc(.Atom(_, _)) => String.from(""))
+  match(case_value, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(v) => ast_expr_text(&v).*.clone(), .None => String.from("")), Rc(.Atom(_, _)) => String.from(""))
 );
 /// Nullable-pointer-optimized enum match → if/else (null vs pointer case).
 /// Add a name to the function's local-shadowed-variables set (creating it if
@@ -923,7 +923,7 @@ _inline_binding_sm_field :: (fn(tok : &Token, context : &mut FunctionGenerationC
         Option(String).Some(
           match(
             &context.state_machine_field_aliases,
-            .Some(al) => match(al.get_cloned(k.clone()), .Some(af) => af, .None => sm_local_field_name(k.clone())),
+            .Some(al) => match(al.get(k.clone()).cloned(), .Some(af) => af, .None => sm_local_field_name(k.clone())),
             .None => sm_local_field_name(k.clone())
           )
         )
@@ -1040,13 +1040,13 @@ _gen_nullable_ptr_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
   (mut(i) : usize) = usize(1);
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(ce) => if(ast_expr_is_fn_call_of(&ce, "=>", Option(usize).Some(usize(2))), {
         cargs := _args(&ce);
         match(
-          cargs.get_cloned(usize(0)),
+          cargs.get(usize(0)).cloned(),
           .Some(cv) => match(
-            cargs.get_cloned(usize(1)),
+            cargs.get(usize(1)).cloned(),
             .Some(cb) => if(_case_executed(&cv, context), {
               // First match wins, as in the tagged lowering: `.None` (the case
               // value is itself a `.` call) takes the null case, `.Some(v)` the
@@ -1159,7 +1159,7 @@ _gen_nullable_ptr_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
                 smb_vars := scope_variables(ast_expr_id(&dvar), &smb_bei.env(), ast_expr_token(&dvar).*.value.*.to_string());
                 if(smb_vars.len() > usize(0), {
                   match(
-                    smb_vars.last_cloned(),
+                    smb_vars.last().cloned(),
                     .Some(smb_var) => {
                       smb_env_resolved = true;
                       smb_id = match(
@@ -1170,7 +1170,7 @@ _gen_nullable_ptr_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
                       match(
                         &context.variable_id_remapping,
                         .Some(rm) => match(
-                          rm.get_cloned(smb_id.clone()),
+                          rm.get(smb_id.clone()).cloned(),
                           .Some(mapped) => {
                             smb_id = mapped;
                           },
@@ -1210,7 +1210,7 @@ _gen_nullable_ptr_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
               smb_field := match(
                 &context.state_machine_field_aliases,
                 .Some(al) => match(
-                  al.get_cloned(smb_id.clone()),
+                  al.get(smb_id.clone()).cloned(),
                   .Some(af) => af,
                   .None => sm_local_field_name(smb_id.clone())
                 ),
@@ -1345,13 +1345,13 @@ _gen_simple_enum_match :: (fn(expr : &AstExpr, indent : &String, context : &mut 
   (mut(i) : usize) = usize(1);
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(ce) => if(ast_expr_is_fn_call_of(&ce, "=>", Option(usize).Some(usize(2))), {
         cargs := _args(&ce);
         match(
-          cargs.get_cloned(usize(0)),
+          cargs.get(usize(0)).cloned(),
           .Some(cv) => match(
-            cargs.get_cloned(usize(1)),
+            cargs.get(usize(1)).cloned(),
             .Some(cb) => if(_case_executed(&cv, context), {
               if(ast_expr_is_atom(&cv) && (ast_expr_token(&cv).*.value.* == "_"), {
                 mut(d) := indent.clone();
@@ -1396,15 +1396,15 @@ _gen_simple_enum_match :: (fn(expr : &AstExpr, indent : &String, context : &mut 
 _remove_arm_shadows :: (fn(params : &ArrayList(AstExpr), context : &mut FunctionGenerationContext) -> unit)({
   // Mirror the curly unwrap in _emit_destructure_binds so curly-bound vars are
   // also un-shadowed.
-  is_curly := ((params.len() == usize(1)) && match(params.get_cloned(usize(0)), .Some(p0) => ast_expr_is_fn_call_of(&p0, "_", Option(usize).None), .None => false));
-  dparams := if(is_curly, match(params.get_cloned(usize(0)), .Some(p0) => _args(&p0), .None => params.clone()), params.clone());
+  is_curly := ((params.len() == usize(1)) && match(params.get(usize(0)).cloned(), .Some(p0) => ast_expr_is_fn_call_of(&p0, "_", Option(usize).None), .None => false));
+  dparams := if(is_curly, match(params.get(usize(0)).cloned(), .Some(p0) => _args(&p0), .None => params.clone()), params.clone());
   np := dparams.len();
   (mut(pi) : usize) = usize(0);
   while(pi < np, {
     match(
-      dparams.get_cloned(pi),
+      dparams.get(pi).cloned(),
       .Some(p) => {
-        var_atom := if(ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))), match(_args(&p).get_cloned(usize(1)), .Some(v) => v, .None => p), p);
+        var_atom := if(ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))), match(_args(&p).get(usize(1)).cloned(), .Some(v) => v, .None => p), p);
         if(ast_expr_is_atom(&var_atom) && !(ast_expr_token(&var_atom).*.value.* == "_"), {
           _shadow_remove(context, sanitize_for_c_identifier(ast_expr_token(&var_atom).*.value.*, false));
         });
@@ -1453,15 +1453,15 @@ _emit_destructure_binds :: (fn(enum_type : &TypeValue, variant_name : &String, p
         // atoms bind positionally to the field at that index — correct when the
         // curly fields are in declaration order; `{a : alias}` `:` pairs bind by
         // label.)
-        is_curly := ((params.len() == usize(1)) && match(params.get_cloned(usize(0)), .Some(p0) => ast_expr_is_fn_call_of(&p0, "_", Option(usize).None), .None => false));
-        dparams := if(is_curly, match(params.get_cloned(usize(0)), .Some(p0) => _args(&p0), .None => params.clone()), params.clone());
+        is_curly := ((params.len() == usize(1)) && match(params.get(usize(0)).cloned(), .Some(p0) => ast_expr_is_fn_call_of(&p0, "_", Option(usize).None), .None => false));
+        dparams := if(is_curly, match(params.get(usize(0)).cloned(), .Some(p0) => _args(&p0), .None => params.clone()), params.clone());
         // Labeled if any param is a `:`(2) pair.
         (mut(has_labeled) : bool) = false;
         np := dparams.len();
         (mut(pk) : usize) = usize(0);
         while(pk < np, {
           match(
-            dparams.get_cloned(pk),
+            dparams.get(pk).cloned(),
             .Some(p) => if(ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))), {
               has_labeled = true;
             }),
@@ -1473,12 +1473,12 @@ _emit_destructure_binds :: (fn(enum_type : &TypeValue, variant_name : &String, p
           (mut(pi) : usize) = usize(0);
           while(pi < np, {
             match(
-              dparams.get_cloned(pi),
+              dparams.get(pi).cloned(),
               .Some(param) => if(ast_expr_is_fn_call_of(&param, ":", Option(usize).Some(usize(2))), {
                 pargs := _args(&param);
-                label := match(pargs.get_cloned(usize(0)), .Some(le) => if(ast_expr_is_atom(&le), ast_expr_text(&le).*.clone(), String.from("")), .None => String.from(""));
+                label := match(pargs.get(usize(0)).cloned(), .Some(le) => if(ast_expr_is_atom(&le), ast_expr_text(&le).*.clone(), String.from("")), .None => String.from(""));
                 match(
-                  pargs.get_cloned(usize(1)),
+                  pargs.get(usize(1)).cloned(),
                   .Some(var_expr) => if(ast_expr_is_atom(&var_expr) && !(ast_expr_token(&var_expr).*.value.* == "_") && (label.len() > usize(0)), {
                     // Find the field index for this label.
                     (mut(fi) : usize) = labels.len();
@@ -1523,7 +1523,7 @@ _emit_destructure_binds :: (fn(enum_type : &TypeValue, variant_name : &String, p
           (mut(fi) : usize) = usize(0);
           while(fi < limit, {
             match(
-              dparams.get_cloned(fi),
+              dparams.get(fi).cloned(),
               .Some(var_expr) => if(ast_expr_is_atom(&var_expr) && !(ast_expr_token(&var_expr).*.value.* == "_") && !pattern_param_is_literal(&var_expr), {
                 field_label := match(labels.get_cloned(fi), .Some(fl) => fl, .None => String.from(""));
                 ftype := match(types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
@@ -1607,7 +1607,7 @@ _emit_variant_arm_body :: (
 /// shape under one `Rc` cell; `_case_executed` still reads the outer node.
 _unwrap_rc_pattern :: (fn(cv : &AstExpr) -> AstExpr)(
   cond(
-    ast_expr_is_fn_call_of(cv, "Rc", Option(usize).Some(usize(1))) => match(_args(cv).get_cloned(usize(0)), .Some(x) => x, .None => cv.clone()),
+    ast_expr_is_fn_call_of(cv, "Rc", Option(usize).Some(usize(1))) => match(_args(cv).get(usize(0)).cloned(), .Some(x) => x, .None => cv.clone()),
     true => cv.clone()
   )
 );
@@ -1646,9 +1646,9 @@ _gen_tagged_union_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
   (gi : usize) = usize(1);
   while(gi < n, {
     match(
-      args.get_cloned(gi),
+      args.get(gi).cloned(),
       .Some(ce) => if(ast_expr_is_fn_call_of(&ce, "=>", Option(usize).Some(usize(2))), {
-        cv_g := match(_args(&ce).get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr());
+        cv_g := match(_args(&ce).get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr());
         if(_case_executed(&cv_g, context), {
           match(
             arm_variant_name(&_unwrap_rc_pattern(&cv_g)),
@@ -1657,7 +1657,7 @@ _gen_tagged_union_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
               (si : usize) = usize(0);
               while((si < group_variant_names.len()) && found_at.is_none(), {
                 match(
-                  group_variant_names.get_cloned(si),
+                  group_variant_names.get(si).cloned(),
                   .Some(gv) => if(gv == vname, {
                     found_at = Option(usize).Some(si);
                   }),
@@ -1701,13 +1701,13 @@ _gen_tagged_union_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
   (i : usize) = usize(1);
   while(i < n, {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(ce) => if(ast_expr_is_fn_call_of(&ce, "=>", Option(usize).Some(usize(2))), {
         cargs := _args(&ce);
         match(
-          cargs.get_cloned(usize(0)),
+          cargs.get(usize(0)).cloned(),
           .Some(cv) => match(
-            cargs.get_cloned(usize(1)),
+            cargs.get(usize(1)).cloned(),
             .Some(cb0) => if(_case_executed(&cv, context), {
               if(ast_expr_is_atom(&cv) && (ast_expr_token(&cv).*.value.* == "_"), {
                 d := indent.clone();
@@ -1725,7 +1725,7 @@ _gen_tagged_union_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
                   (si2 : usize) = usize(0);
                   while((si2 < group_variant_names.len()) && group_idx.is_none(), {
                     match(
-                      group_variant_names.get_cloned(si2),
+                      group_variant_names.get(si2).cloned(),
                       .Some(gv) => if(gv == variant_name, {
                         group_idx = Option(usize).Some(si2);
                       }),
@@ -1737,9 +1737,9 @@ _gen_tagged_union_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
                     group_idx,
                     .Some(g) => {
                       match(
-                        group_arm_indices.get_cloned(g),
+                        group_arm_indices.get(g).cloned(),
                         .Some(arm_list) => {
-                          first_idx := match(arm_list.get(usize(0)), .Some(x) => x, .None => usize(0));
+                          first_idx := match(arm_list.get(usize(0)).copied(), .Some(x) => x, .None => usize(0));
                           if(first_idx == i, {
                             // Open the case once; emit every arm of the group.
                             variant_tag := get_enum_variant_c_name(enum_type, variant_name.clone(), &context.base);
@@ -1751,14 +1751,14 @@ _gen_tagged_union_match :: (fn(expr : &AstExpr, indent : &String, context : &mut
                             (ai : usize) = usize(0);
                             while(ai < arm_list.len(), {
                               match(
-                                arm_list.get(ai),
+                                arm_list.get(ai).copied(),
                                 .Some(arm_i) => {
                                   match(
-                                    args.get_cloned(arm_i),
+                                    args.get(arm_i).cloned(),
                                     .Some(arm_ce) => if(ast_expr_is_fn_call_of(&arm_ce, "=>", Option(usize).Some(usize(2))), {
                                       arm_cargs := _args(&arm_ce);
-                                      arm_cv := match(arm_cargs.get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr());
-                                      arm_cb := match(arm_cargs.get_cloned(usize(1)), .Some(x) => x, .None => make_err_expr());
+                                      arm_cv := match(arm_cargs.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr());
+                                      arm_cb := match(arm_cargs.get(usize(1)).cloned(), .Some(x) => x, .None => make_err_expr());
                                       arm_ps := arm_params(&_unwrap_rc_pattern(&arm_cv));
                                       guards := pattern_literal_arm_guards(enum_type, &variant_name, &arm_ps, matched_value_code.clone(), access);
                                       _emit_variant_arm_body(&arm_cb, &arm_ps, &variant_name, &guards, enum_type, matched_value_code.clone(), access, indent.clone(), body_indent.clone(), temp_var_opt, is_unit, match_mode_binds_refs(lookup_match_mode(ast_expr_id(expr))), context);
@@ -1954,7 +1954,7 @@ _collect_bind_decls :: (fn(p : &Pattern, ty : &TypeValue, names : &mut ArrayList
       ftys := match(enum_ty, Rc(.EnumT({ variant_fields : vfs })) => match(vfs.get(vidx.*), .Some(f) => f, .None => no_types()), _ => no_types());
       (i : usize) = usize(0);
       while(i < subs.len(), {
-        fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
+        fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         recur(&subs(i), &fty, names, types);
         i = (i + usize(1));
@@ -1976,7 +1976,7 @@ _collect_bind_decls :: (fn(p : &Pattern, ty : &TypeValue, names : &mut ArrayList
     .Tuple(subs, elem_tys) => {
       (i : usize) = usize(0);
       while(i < subs.len(), {
-        ety := match(elem_tys.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        ety := match(elem_tys.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         recur(&subs(i), &ety, names, types);
         i = (i + usize(1));
       });
@@ -1985,7 +1985,7 @@ _collect_bind_decls :: (fn(p : &Pattern, ty : &TypeValue, names : &mut ArrayList
       ftys := _struct_pattern_field_tys(&struct_ty.*);
       (i : usize) = usize(0);
       while(i < subs.len(), {
-        fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
+        fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         recur(&subs(i), &fty, names, types);
         i = (i + usize(1));
@@ -2106,7 +2106,7 @@ _emit_pattern_chain :: (
       v_cell := (in_cell || pattern_position_is_cell(ty));
       (i : usize) = usize(0);
       while(i < subs.len(), {
-        fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
+        fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         flabel := match(labels_v.get_cloned(fi), .Some(l) => l, .None => String.from(""));
         fcode := _variant_field_code(&enum_ty, vname.clone(), &flabel, path.clone(), ptrish, is_raw_ptr);
@@ -2134,7 +2134,7 @@ _emit_pattern_chain :: (
               (ai0 : usize) = usize(0);
               while(ai0 < alt_atoms.len(), ai0 = (ai0 + usize(1)), {
                 match(
-                  alt_atoms.get_cloned(ai0),
+                  alt_atoms.get(ai0).cloned(),
                   .Some(aa) => if(!_binds_by_ref(true, &aa), by_value.push(ast_expr_token(&aa).*.value.*.clone())),
                   .None => ()
                 );
@@ -2143,9 +2143,9 @@ _emit_pattern_chain :: (
             (rni : usize) = usize(0);
             while(rni < names.len(), rni = (rni + usize(1)), {
               match(
-                types.get_cloned(rni),
+                types.get(rni).cloned(),
                 .Some(rt) => if(!t_slot_is_borrow(&rt), {
-                  rn := match(names.get_cloned(rni), .Some(n) => n, .None => String.from(""));
+                  rn := match(names.get(rni).cloned(), .Some(n) => n, .None => String.from(""));
                   if(!_list_has(&by_value, rn.clone()), place_names.push(rn));
                 }),
                 .None => ()
@@ -2157,8 +2157,8 @@ _emit_pattern_chain :: (
         );
         (ni : usize) = usize(0);
         while(ni < names.len(), {
-          nm := match(names.get_cloned(ni), .Some(n) => n, .None => String.from(""));
-          nt := match(types.get_cloned(ni), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          nm := match(names.get(ni).cloned(), .Some(n) => n, .None => String.from(""));
+          nt := match(types.get(ni).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
           if(!is_unit_type(&nt), {
             // The alternatives assign this declaration (`shadow_binding_c_name`):
             // it is shadowed from here to the arm's end, like every binding.
@@ -2266,7 +2266,7 @@ _emit_pattern_chain :: (
       fcode := if(is_unique_box_type(&box_ty.*), box_payload_place_code(&box_ty.*, &base, &mut context.base), {
         fields := get_runtime_struct_fields(&_through_box_cell_type(&box_ty.*));
         label := match(
-          fields.get_cloned(usize(0)),
+          fields.get(usize(0)).cloned(),
           .Some(f) => sanitize_for_c_identifier(f.label.clone(), false),
           .None => String.from("_u42_")
         );
@@ -2289,7 +2289,7 @@ _emit_pattern_chain :: (
       });
       (i : usize) = usize(0);
       while(i < subs.len(), {
-        ety := match(elem_tys.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        ety := match(elem_tys.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         fcode := base.clone();
         fcode.push_str("._");
         fcode.push_str(i.to_string().as_str());
@@ -2309,7 +2309,7 @@ _emit_pattern_chain :: (
       ftys := _struct_pattern_field_tys(&struct_ty.*);
       (i : usize) = usize(0);
       while(i < subs.len(), {
-        fi := match(field_idx.get(i), .Some(k) => k, .None => usize(0));
+        fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         flabel := match(flabels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         fcode := cond(
@@ -2349,7 +2349,7 @@ _lookthrough_switch_cell :: (fn(arms : &ArrayList(Arm)) -> Option(TypeValue))({
   (cell_key : String) = String.new();
   (i : usize) = usize(0);
   while(i < arms.len(), i = (i + usize(1)), {
-    arm := match(arms.get_cloned(i), .Some(a) => a, .None => return(.None));
+    arm := match(arms.get(i).cloned(), .Some(a) => a, .None => return(.None));
     if(arm.guard.is_some(), {
       return(.None);
     });
@@ -2402,7 +2402,7 @@ _arms_all_classic :: (fn(arms : &ArrayList(Arm)) -> bool)({
   (ok : bool) = true;
   (i : usize) = usize(0);
   while((i < arms.len()) && ok, {
-    ok = match(arms.get_cloned(i), .Some(a) => a.classic, .None => false);
+    ok = match(arms.get(i).cloned(), .Some(a) => a.classic, .None => false);
     i = (i + usize(1));
   });
   ok
@@ -2427,7 +2427,7 @@ _gen_general_match :: (fn(expr : &AstExpr, arms : &ArrayList(Arm), indent : &Str
   (k : usize) = usize(0);
   while(k < n, {
     match(
-      arms.get_cloned(k),
+      arms.get(k).cloned(),
       .Some(arm) => {
         if(_case_executed(&arm.pattern_expr, context), {
           fail_label := cond(
@@ -2473,7 +2473,7 @@ _gen_general_match :: (fn(expr : &AstExpr, arms : &ArrayList(Arm), indent : &Str
               (edi : usize) = usize(0);
               while(edi < eds.len(), {
                 match(
-                  eds.get_cloned(edi),
+                  eds.get(edi).cloned(),
                   .Some(ed) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&ed)), {
                     context.emitted_deferred_drop_ids.insert(ast_expr_id(&ed));
                     ed_code := _call_generate_expr(&ed, body_indent.clone(), context);
@@ -2497,7 +2497,7 @@ _gen_general_match :: (fn(expr : &AstExpr, arms : &ArrayList(Arm), indent : &Str
           (si : usize) = usize(0);
           while(si < shadows.len(), {
             match(
-              shadows.get_cloned(si),
+              shadows.get(si).cloned(),
               .Some(sn) => {
                 _shadow_remove(context, &sn);
               },
@@ -2542,7 +2542,7 @@ _gen_general_match :: (fn(expr : &AstExpr, arms : &ArrayList(Arm), indent : &Str
 /// or an arm releases what is live, and they are flushed after the construct
 /// unless the body released them right after the subject (emitted-once).
 generate_match_expression :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  subject_opt := _args(expr).get_cloned(usize(0));
+  subject_opt := _args(expr).get(usize(0)).cloned();
   subj_drops := match(subject_opt.clone(), .Some(sj) => match(context.base.get_expr_info(&sj), .Some(sj_ei) => sj_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None), .None => Option(ArrayList(AstExpr)).None);
   subj_prev := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&subj_drops, &subj_prev));
@@ -2612,7 +2612,7 @@ _generate_match_expression_body :: (fn(expr : &AstExpr, indent : &String, contex
     )
   );
   args := _args(expr);
-  subject := match(args.get_cloned(usize(0)), .Some(s) => s, .None => return(codegen_fatal_expr(String.from("\"match\" expression requires a subject"))));
+  subject := match(args.get(usize(0)).cloned(), .Some(s) => s, .None => return(codegen_fatal_expr(String.from("\"match\" expression requires a subject"))));
   subject_ei := match(context.base.get_expr_info(&subject), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("\"match\" expression requires a valid type"))));
   (match_value_type : TypeValue) = Rc.clone(subject_ei.ty());
   (matched_value_code : String) = _call_generate_expr(&subject, indent.clone(), context);
@@ -2731,7 +2731,7 @@ _generate_match_expression_body :: (fn(expr : &AstExpr, indent : &String, contex
           cell_base := if(is_pointer_type(&match_value_type), `(*${matched_value_code})`, matched_value_code.clone());
           fields := get_runtime_struct_fields(&_through_box_cell_type(&cell_ty));
           match(
-            fields.get_cloned(usize(0)),
+            fields.get(usize(0)).cloned(),
             .Some(f) => {
               payload_ty := resolve_enum_shell(&f.ty);
               // Only the tagged-union switch reads through a wrapper arm. Any

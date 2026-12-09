@@ -300,7 +300,7 @@ _gb_apply :: (fn(src : &String, edits : &mut ArrayList(_GbEdit)) -> String)({
 /// The first line of `message`.
 _gb_first_line :: (fn(message : &String) -> String)({
   lines := message.split(String.from("\n"));
-  match(lines.get_cloned(usize(0)), .Some(l) => l, .None => String.new())
+  match(lines.get(usize(0)).cloned(), .Some(l) => l, .None => String.new())
 });
 /// `yo fix --generic-bounds`: write the bounds E0634 asks for in `files`.
 /// Returns the files it rewrote (the caller formats them), or throws after
@@ -342,9 +342,9 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
   while(si < fixes.len(), si = (si + usize(1)), {
     f := fixes(si).clone();
     site_file := _gb_canon(&f.site_path, &std_path);
-    site_shown := match(shown.get_cloned(&site_file), .Some(sh) => sh, .None => site_file.clone());
+    site_shown := match(shown.get(&site_file).cloned(), .Some(sh) => sh, .None => site_file.clone());
     site_text := `${site_shown}:${(f.site_row + u32(1)).to_string()}:${(f.site_col + u32(1)).to_string()}`;
-    if(by_file.get_cloned(&site_file).is_some(), {
+    if(by_file.get(&site_file).cloned().is_some(), {
       if((f.bound.is_empty() && !f.duck) || f.decl_path.is_empty(), {
         reports.push(`fix: generic-bounds: ${site_text}: ${_gb_first_line(&f.message)}; no bound is known to provide it: write one, or list \`${f.binder}\` in \`duck(...)\`, by hand`);
       }, {
@@ -373,7 +373,7 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
   (wi : usize) = usize(0);
   while(wi < files.len(), wi = (wi + usize(1)), {
     abs := _gb_canon(&files(wi), &std_path);
-    file_fixes := match(by_file.get_cloned(&abs), .Some(l) => l, .None => ArrayList(GenericBoundFix).new());
+    file_fixes := match(by_file.get(&abs).cloned(), .Some(l) => l, .None => ArrayList(GenericBoundFix).new());
     if(file_fixes.len() > usize(0), {
       src := String.from_bytes(try(io.await(read(Path.new(abs.clone()), io))));
       toks := match(_gb_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs} does not lex`)))));

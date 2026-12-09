@@ -70,7 +70,7 @@ UnicodeEscape :: enum(
 scan_unicode_escape :: (fn(runes : &ArrayList(rune), at : usize) -> UnicodeEscape)({
   n := runes.len();
   nul := rune(u32(0));
-  opener := match(runes.get(at + usize(1)), .Some(r) => r, .None => nul);
+  opener := match(runes.get(at + usize(1)).copied(), .Some(r) => r, .None => nul);
   cond(
     (opener.char == u32(0x7B)) => {
       // `\u{...}` — Rust's form.
@@ -80,7 +80,7 @@ scan_unicode_escape :: (fn(runes : &ArrayList(rune), at : usize) -> UnicodeEscap
       (bad : Option(String)) = Option(String).None;
       (closed : bool) = false;
       while((j < n) && bad.is_none() && !closed, {
-        r := match(runes.get(j), .Some(rr) => rr, .None => nul);
+        r := match(runes.get(j).copied(), .Some(rr) => rr, .None => nul);
         cond(
           (r.char == u32(0x7D)) => {
             closed = true;
@@ -136,7 +136,7 @@ scan_unicode_escape :: (fn(runes : &ArrayList(rune), at : usize) -> UnicodeEscap
       (ok : bool) = true;
       (j : usize) = usize(0);
       while((j < usize(4)) && ok, {
-        r := match(runes.get(at + usize(1) + j), .Some(rr) => rr, .None => nul);
+        r := match(runes.get(at + usize(1) + j).copied(), .Some(rr) => rr, .None => nul);
         match(
           hex_digit_value(r),
           .Some(d) => {
@@ -213,7 +213,7 @@ _stable_id_module_stem :: (fn(module_path : &String) -> String)({
       if(out.len() > usize(0), {
         out.push_str("__");
       });
-      seg := match(segments.get_cloned(si), .Some(s) => s, .None => String.new());
+      seg := match(segments.get(si).cloned(), .Some(s) => s, .None => String.new());
       bytes := seg;
       (bi : usize) = usize(0);
       while(bi < bytes.len(), {
@@ -289,7 +289,7 @@ emission_occurrence_key :: (fn(key : &String) -> usize)(
 /// `emission_occurrence_key` for a caller that already hashed its key.
 emission_occurrence_hashed :: (fn(h : u64) -> usize)({
   next := match(
-    g_emission_occurrence.with(m => m.get(&h)),
+    g_emission_occurrence.with(m => m.get(&h).copied()),
     .Some(n) => n,
     .None => usize(0)
   );
@@ -303,7 +303,7 @@ emission_occurrence_reset :: (fn() -> unit)({
 });
 stable_occurrence_key :: (fn(key : &String) -> usize)({
   next := match(
-    g_stable_occurrence.with({ key : &key.* }(m) => m.get(key)),
+    g_stable_occurrence.with({ key : &key.* }(m) => m.get(key).copied()),
     .Some(n) => n,
     .None => usize(0)
   );
@@ -352,14 +352,14 @@ _anchored_position :: (fn(module_path : &String, row : usize, column : usize) ->
   // may pass the other (AGENTS.md), and both must find the same anchors.
   owner := _stable_type_id_owner_key(module_path);
   match(
-    g_top_level_anchors.with(m => m.get_cloned(&owner.*)),
+    g_top_level_anchors.with(m => m.get(&owner.*).cloned()),
     .Some(list) => {
       (lo : usize) = usize(0);
       (hi : usize) = list.*.len();
       while(lo < hi, {
         mid := ((lo + hi) / usize(2));
         at_or_before := match(
-          list.*.get_cloned(mid),
+          list.*.get(mid).cloned(),
           .Some(a) => ((a.row < row) || ((a.row == row) && (a.column <= column))),
           .None => false
         );
@@ -370,7 +370,7 @@ _anchored_position :: (fn(module_path : &String, row : usize, column : usize) ->
         });
       });
       match(
-        if(lo > usize(0), list.*.get_cloned(lo - usize(1)), Option(TopLevelAnchor).None),
+        if(lo > usize(0), list.*.get(lo - usize(1)).cloned(), Option(TopLevelAnchor).None),
         .Some(a) => {
           drow := (row - a.row);
           (`@${a.label}:${drow.to_string()}:${column.to_string()}`, `_${a.label}_r${drow.to_string()}c${column.to_string()}`)
@@ -440,7 +440,7 @@ stable_type_id :: (
     // `FnMut` now, whose implicit capture would MOVE `candidate` into the
     // closure (and a `{ &candidate }` borrow freezes it against the loop's
     // reassignment below), so the probe borrows it only for the call.
-    prev := g_stable_type_id_owner.with({ &candidate }(m) => m.get_cloned(candidate));
+    prev := g_stable_type_id_owner.with({ &candidate }(m) => m.get(candidate).cloned());
     match(
       prev,
       .Some(prev_owner) => {
@@ -467,11 +467,11 @@ stable_type_id :: (
 /// `id` (`stable_type_id`), if one did. `derive` reads it to tell std's
 /// `Debug` from a user trait of the same name (REMOVE_MACROS D8).
 stable_type_id_owner :: (fn(id : &String) -> Option(String))(
-  match(g_stable_type_id_owner.with({ id : &id.* }(m) => m.get_cloned(id)), .Some(o) => Option(String).Some(o.*.clone()), .None => Option(String).None)
+  match(g_stable_type_id_owner.with({ id : &id.* }(m) => m.get(id).cloned()), .Some(o) => Option(String).Some(o.*.clone()), .None => Option(String).None)
 );
 _stable_type_id_owner_key :: (fn(module_path : &String) -> Rc(String))(
   match(
-    g_stable_type_id_owner_memo.with({ module_path : &module_path.* }(m) => m.get_cloned(module_path)),
+    g_stable_type_id_owner_memo.with({ module_path : &module_path.* }(m) => m.get(module_path).cloned()),
     .Some(c) => c,
     .None => {
       c := Rc.new(canonical_module_path(module_path));
@@ -501,7 +501,7 @@ stable_position_id :: (
   while(true, {
     // As in `stable_type_id`: the probe borrows `candidate` only for the
     // call, so the loop below can reassign it.
-    prev := g_stable_id_owner.with({ &candidate }(m) => m.get_cloned(candidate));
+    prev := g_stable_id_owner.with({ &candidate }(m) => m.get(candidate).cloned());
     match(
       prev,
       .Some(owner) => {
@@ -531,11 +531,11 @@ stable_position_id :: (
 /// three or two `:` segments.
 stable_id_module_path :: (fn(id : &String) -> Option(String))(
   match(
-    g_stable_id_owner.with({ id : &id.* }(m) => m.get_cloned(id)),
+    g_stable_id_owner.with({ id : &id.* }(m) => m.get(id).cloned()),
     .Some(key) => {
       segs := key.split(":");
       n := segs.len();
-      anchored := ((n >= usize(4)) && match(segs.get_cloned(n - usize(3)), .Some(s) => s.starts_with("@"), .None => false));
+      anchored := ((n >= usize(4)) && match(segs.get(n - usize(3)).cloned(), .Some(s) => s.starts_with("@"), .None => false));
       keep := cond(anchored => (n - usize(3)), (n >= usize(3)) => (n - usize(2)), true => usize(0));
       if(keep == usize(0), {
         return(Option(String).None);
@@ -543,7 +543,7 @@ stable_id_module_path :: (fn(id : &String) -> Option(String))(
       head := ArrayList(String).new();
       (si : usize) = usize(0);
       while(si < keep, {
-        match(segs.get_cloned(si), .Some(s) => head.push(s), .None => ());
+        match(segs.get(si).cloned(), .Some(s) => head.push(s), .None => ());
         si = (si + usize(1));
       });
       Option(String).Some(head.join(":"))
@@ -719,7 +719,7 @@ profile_memory_mark :: (fn(label : &(str, static)) -> unit)({
 });
 profile_mark_count :: (fn() -> usize)(g_prof_mark_labels.with(_c_len_1));
 profile_mark_line_at :: (fn(i : usize) -> String)(
-  `profile: mark ${match(g_prof_mark_labels.with(xs => xs.get_cloned(i)), .Some(l) => l, .None => String.new())} rss=${match(g_prof_mark_rss_mb.with(xs => xs.get(i)), .Some(n) => n, .None => usize(0)).to_string()}MB peak=${match(g_prof_mark_peak_mb.with(xs => xs.get(i)), .Some(n) => n, .None => usize(0)).to_string()}MB`
+  `profile: mark ${match(g_prof_mark_labels.with(xs => xs.get(i).cloned()), .Some(l) => l, .None => String.new())} rss=${match(g_prof_mark_rss_mb.with(xs => xs.get(i).copied()), .Some(n) => n, .None => usize(0)).to_string()}MB peak=${match(g_prof_mark_peak_mb.with(xs => xs.get(i).copied()), .Some(n) => n, .None => usize(0)).to_string()}MB`
 );
 _prof_sample :: (fn(probe : Option((fn() -> usize))) -> usize)(
   match(probe, .Some(f) => f(), .None => usize(0))
@@ -759,23 +759,23 @@ profile_record_phase :: (fn(name : &String, nanos : i64) -> unit)({
 profile_phase_count :: (fn() -> usize)(g_prof_phase_names.with(_c_len_1));
 profile_phase_name_at :: (fn(i : usize) -> String)(
   match(
-    g_prof_phase_names.with(xs => xs.get_cloned(i)),
+    g_prof_phase_names.with(xs => xs.get(i).cloned()),
     .Some(n) => n.clone(),
     .None => String.new()
   )
 );
 profile_phase_nanos_at :: (fn(i : usize) -> i64)(
   match(
-    g_prof_phase_nanos.with(xs => xs.get(i)),
+    g_prof_phase_nanos.with(xs => xs.get(i).copied()),
     .Some(n) => n,
     .None => i64(0)
   )
 );
 profile_phase_rss_mb_at :: (fn(i : usize) -> usize)(
-  match(g_prof_phase_rss_mb.with(xs => xs.get(i)), .Some(n) => n, .None => usize(0))
+  match(g_prof_phase_rss_mb.with(xs => xs.get(i).copied()), .Some(n) => n, .None => usize(0))
 );
 profile_phase_table_entries_at :: (fn(i : usize) -> usize)(
-  match(g_prof_phase_table_entries.with(xs => xs.get(i)), .Some(n) => n, .None => usize(0))
+  match(g_prof_phase_table_entries.with(xs => xs.get(i).copied()), .Some(n) => n, .None => usize(0))
 );
 /// Per-module read+parse and evaluation times, keyed by ABSOLUTE module path.
 /// Rows are EXCLUSIVE — the wall a module's evaluation spends demand-loading
@@ -813,21 +813,21 @@ profile_record_module :: (fn(path : &String, parse_ns : i64, eval_ns : i64) -> u
 profile_module_count :: (fn() -> usize)(g_prof_mod_paths.with(_c_len_1));
 profile_module_path_at :: (fn(i : usize) -> String)(
   match(
-    g_prof_mod_paths.with(xs => xs.get_cloned(i)),
+    g_prof_mod_paths.with(xs => xs.get(i).cloned()),
     .Some(p) => p.clone(),
     .None => String.new()
   )
 );
 profile_module_parse_ns_at :: (fn(i : usize) -> i64)(
   match(
-    g_prof_mod_parse_ns.with(xs => xs.get(i)),
+    g_prof_mod_parse_ns.with(xs => xs.get(i).copied()),
     .Some(n) => n,
     .None => i64(0)
   )
 );
 profile_module_eval_ns_at :: (fn(i : usize) -> i64)(
   match(
-    g_prof_mod_eval_ns.with(xs => xs.get(i)),
+    g_prof_mod_eval_ns.with(xs => xs.get(i).copied()),
     .Some(n) => n,
     .None => i64(0)
   )
@@ -1033,7 +1033,7 @@ export(str_lit_unquote_bytes);
 /// The value of the `YO_DEBUG_*` knob `name`, read from the environment once.
 debug_knob :: (fn(name : &String) -> Option(String))(
   match(
-    g_debug_knobs.with({ name : &name.* }(m) => m.get_cloned(name)),
+    g_debug_knobs.with({ name : &name.* }(m) => m.get(name).cloned()),
     .Some(cached) => cached,
     .None => {
       fresh := env.var(name.as_str()).ok();

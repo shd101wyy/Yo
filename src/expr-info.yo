@@ -61,9 +61,9 @@ pragma(Pragma.AllowUnsafe);
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last_cloned());
-_c_last_cloned_str_lists :: (fn(xs : &ArrayList(ArrayList(String))) -> Option(ArrayList(String)))(xs.last_cloned());
-_c_last_cloned_usize_lists :: (fn(xs : &ArrayList(ArrayList(usize))) -> Option(ArrayList(usize)))(xs.last_cloned());
+_c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last().cloned());
+_c_last_cloned_str_lists :: (fn(xs : &ArrayList(ArrayList(String))) -> Option(ArrayList(String)))(xs.last().cloned());
+_c_last_cloned_usize_lists :: (fn(xs : &ArrayList(ArrayList(usize))) -> Option(ArrayList(usize)))(xs.last().cloned());
 _c_clone_exprs :: (fn(xs : &ArrayList(AstExpr)) -> ArrayList(AstExpr))(xs.clone());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -145,8 +145,8 @@ path_contains_path :: (fn(path1 : &ArrayList(String), path2 : &ArrayList(String)
   });
   i := usize(0);
   while(i < n2, {
-    s1 := match(path1.get_cloned(i), .Some(s) => s, .None => String.from(""));
-    s2 := match(path2.get_cloned(i), .Some(s) => s, .None => String.from("~"));
+    s1 := match(path1.get(i).cloned(), .Some(s) => s, .None => String.from(""));
+    s2 := match(path2.get(i).cloned(), .Some(s) => s, .None => String.from("~"));
     if(s1 != s2, {
       return(false);
     });
@@ -173,10 +173,10 @@ path_collection_conflicts_with_path_collection :: (
   n2 := c2.len();
   i := usize(0);
   while(i < n1, {
-    p1 := match(c1.get_cloned(i), .Some(p) => p, .None => ArrayList(String).new());
+    p1 := match(c1.get(i).cloned(), .Some(p) => p, .None => ArrayList(String).new());
     j := usize(0);
     while(j < n2, {
-      p2 := match(c2.get_cloned(j), .Some(p) => p, .None => ArrayList(String).new());
+      p2 := match(c2.get(j).cloned(), .Some(p) => p, .None => ArrayList(String).new());
       if(path_conflicts_with_path(&p1, &p2), {
         return(true);
       });
@@ -274,7 +274,7 @@ merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowF
   i := usize(0);
   while(i < n, {
     cf := match(
-      flows.get(i),
+      flows.get(i).copied(),
       .Some(f) => f,
       .None => ControlFlowFlags(return_flag : false, break_flag : false, continue_flag : false)
     );
@@ -1279,7 +1279,7 @@ emitted_block_statements :: (fn(stmts : ArrayList(AstExpr)) -> ArrayList(AstExpr
   (i : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
     match(
-      stmts.get_cloned(i),
+      stmts.get(i).cloned(),
       .Some(st) => {
         if(!is_stripped_statement(ast_expr_id(&st)), {
           kept.push(st);
@@ -1389,7 +1389,7 @@ scope_release_note_binding :: (fn(key : ExprId, env : &Environment, name : &Stri
 scope_release_note_hard :: (fn(kind : &String, key : ExprId) -> unit)(
   if(g_scope_mode == usize(1), {
     k := if(g_scope_husks.with({ &key }(m) => m.contains_key(key)), `hard-released/${kind}`, `hard-kept/${kind}`);
-    mp := match(g_scope_mm_kinds.with({ &k }(m) => m.get(k.clone())), .Some(c) => c, .None => usize(0));
+    mp := match(g_scope_mm_kinds.with({ &k }(m) => m.get(k.clone()).copied()), .Some(c) => c, .None => usize(0));
     smmk_key := k.clone();
     g_scope_mm_kinds.with_mut({ smmk_key, mp }(m) => m.insert(smmk_key, mp + usize(1)));
   })
@@ -1409,7 +1409,7 @@ scope_release_mode :: (fn() -> usize)(g_scope_mode);
 /// reports a decision that differs from the env's.
 scope_release_note_mismatch :: (fn(kind : &String) -> unit)({
   g_scope_mismatch = (g_scope_mismatch + usize(1));
-  mp := match(g_scope_mm_kinds.with({ kind : &kind.* }(m) => m.get(kind.clone())), .Some(c) => c, .None => usize(0));
+  mp := match(g_scope_mm_kinds.with({ kind : &kind.* }(m) => m.get(kind.clone()).copied()), .Some(c) => c, .None => usize(0));
   kind_owned := kind.clone();
   g_scope_mm_kinds.with_mut({ kind_owned, mp : mp.clone() }(m) => m.insert(kind_owned.clone(), mp + usize(1)));
 });
@@ -1437,10 +1437,10 @@ _drop_target_atom_of :: (fn(d : &AstExpr) -> Option(AstExpr))(
     Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
       (args.len() == usize(0)) => match(
         func,
-        Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get_cloned(usize(0)), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None),
+        Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get(usize(0)).cloned(), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None),
         Rc(.Atom(_, _)) => Option(AstExpr).None
       ),
-      true => match(args.get_cloned(usize(0)), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None)
+      true => match(args.get(usize(0)).cloned(), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None)
     )
   )
 );
@@ -1450,7 +1450,7 @@ _scope_target_names :: (fn(lst : &Option(ArrayList(AstExpr)), out : &mut ArrayLi
     .Some(l) => {
       (k : usize) = usize(0);
       while(k < l.len(), {
-        match(l.get_cloned(k), .Some(d) => match(_drop_target_atom_of(&d), .Some(at) => match(at, Rc(.Atom(_, tok)) => out.push(tok.*.value.*.clone()), _ => ()), .None => ()), .None => ());
+        match(l.get(k).cloned(), .Some(d) => match(_drop_target_atom_of(&d), .Some(at) => match(at, Rc(.Atom(_, tok)) => out.push(tok.*.value.*.clone()), _ => ()), .None => ()), .None => ());
         k = (k + usize(1));
       });
     },
@@ -1464,7 +1464,7 @@ _scope_same_ids :: (fn(a : &ArrayList(Variable), b : &ArrayList(Variable)) -> bo
   (i : usize) = usize(0);
   (same : bool) = true;
   while(same && (i < a.len()), {
-    same = (a.get_cloned(i).unwrap().*.id() == b.get_cloned(i).unwrap().*.id());
+    same = (a.get(i).cloned().unwrap().*.id() == b.get(i).cloned().unwrap().*.id());
     i = (i + usize(1));
   });
   same
@@ -1475,8 +1475,8 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
   husk := make_environment(frames : Rc.new(copy_env_frames(entry)), module_path : Rc.clone(entry.module_path()), function_declaration_frame_level : Option(usize).Some(SCOPE_HUSK_MARK), frozen : true);
   (i : usize) = mark;
   while(i < g_scope_log_ids.with(_c_len_2), {
-    id := g_scope_log_ids.with(xs => xs.get(i)).unwrap();
-    info := g_scope_log_infos.with(xs => xs.get_cloned(i)).unwrap();
+    id := g_scope_log_ids.with(xs => xs.get(i).copied()).unwrap();
+    info := g_scope_log_infos.with(xs => xs.get(i).cloned()).unwrap();
     // An env that shares no frame with the husk (a module-level binding
     // forced inside the body, a nested evaluation's own env) has nothing the
     // husk can stand in for: kept. A partial share records its length.
@@ -1495,7 +1495,7 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
     shares_husk := ((k > usize(0)) || capture_shaped);
     already := cond(
       (g_scope_mode == usize(2)) => _is_scope_husk(&info.env()),
-      true => match(g_scope_shadow_objs.with(m => m.get_cloned(&id)), .Some(o) => unsafe(__yo_ptr_eq(&o, &info)), .None => false)
+      true => match(g_scope_shadow_objs.with(m => m.get(&id).cloned()), .Some(o) => unsafe(__yo_ptr_eq(&o, &info)), .None => false)
     );
     if(already, {
       // This info object was released by an earlier body (logged again
@@ -1523,7 +1523,7 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
         info.source_variable(),
         .Some(sv) => {
           av := get_variables_from_env(&info.env(), sv.*.name.clone());
-          ok := ((av.len() == usize(1)) && (av.get_cloned(usize(0)).unwrap().*.id() == sv.*.id()));
+          ok := ((av.len() == usize(1)) && (av.get(usize(0)).cloned().unwrap().*.id() == sv.*.id()));
           if(!ok, {
             g_scope_atom_exc.with_mut(m => m.insert(id, av.clone()));
           });
@@ -1565,7 +1565,7 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
           bvars := get_variables_from_env(&br.env, &br.name);
           (bi : usize) = usize(0);
           while(bi < bvars.len(), {
-            bv := bvars.get_cloned(bi).unwrap();
+            bv := bvars.get(bi).cloned().unwrap();
             if(!_scope_has_id(&shared, bv.*.id()) && !_scope_has_id(&inner, bv.*.id()), {
               inner.push(bv);
             });
@@ -1577,7 +1577,7 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
       seen := ArrayList(String).new();
       (ni : usize) = usize(0);
       while(ni < names.len(), {
-        nm := names.get_cloned(ni).unwrap();
+        nm := names.get(ni).cloned().unwrap();
         if(!(nm == sv_name) && (!(nm == bound_name) && !seen.contains(nm.clone())), {
           seen.push(nm.clone());
           _scope_push_new(&mut inner, get_variables_from_env_after(&info.env(), inner_from, &nm));
@@ -1586,7 +1586,7 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
       });
       cond(
         (inner.len() == usize(1)) => {
-          g_scope_one.with_mut(m => m.insert(id, inner.get_cloned(usize(0)).unwrap()));
+          g_scope_one.with_mut(m => m.insert(id, inner.get(usize(0)).cloned().unwrap()));
         },
         (inner.len() > usize(1)) => {
           g_scope_inner.with_mut(m => m.insert(id, inner.clone()));
@@ -1615,7 +1615,7 @@ _scope_take_inner :: (fn(id : ExprId) -> ArrayList(Variable))({
 _scope_push_new :: (fn(into : &mut ArrayList(Variable), vs : &ArrayList(Variable)) -> unit)({
   (i : usize) = usize(0);
   while(i < vs.len(), {
-    v := vs.get_cloned(i).unwrap();
+    v := vs.get(i).cloned().unwrap();
     if(!_scope_has_id(into, v.*.id()), {
       into.push(v);
     });
@@ -1625,7 +1625,7 @@ _scope_push_new :: (fn(into : &mut ArrayList(Variable), vs : &ArrayList(Variable
 _scope_has_id :: (fn(vs : &ArrayList(Variable), id : usize) -> bool)({
   (i : usize) = usize(0);
   while(i < vs.len(), {
-    if(vs.get_cloned(i).unwrap().*.id() == id, {
+    if(vs.get(i).cloned().unwrap().*.id() == id, {
       return(true);
     });
     i = (i + usize(1));
@@ -1634,7 +1634,7 @@ _scope_has_id :: (fn(vs : &ArrayList(Variable), id : usize) -> bool)({
 });
 /// What the records say for (`key`, `name`); `husk` is the body's entry env.
 _scope_record_answer :: (fn(key : ExprId, husk : &Environment, name : &String) -> ArrayList(Variable))({
-  info_opt := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get_cloned(&key)), .None => Option(ExprInfo).None);
+  info_opt := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get(&key).cloned()), .None => Option(ExprInfo).None);
   match(
     info_opt,
     .Some(info) => match(
@@ -1642,7 +1642,7 @@ _scope_record_answer :: (fn(key : ExprId, husk : &Environment, name : &String) -
       .Some(sv) => if(sv.*.name == name.*, {
         return(
           match(
-            g_scope_atom_exc.with(m => m.get_cloned(&key)),
+            g_scope_atom_exc.with(m => m.get(&key).cloned()),
             .Some(exc) => exc,
             .None => {
               one := ArrayList(Variable).new();
@@ -1657,11 +1657,11 @@ _scope_record_answer :: (fn(key : ExprId, husk : &Environment, name : &String) -
     .None => ()
   );
   match(
-    g_scope_names.get_cloned(&key),
+    g_scope_names.get(&key).cloned(),
     .Some(recs) => {
       (ri : usize) = usize(0);
       while(ri < recs.len(), {
-        rec := recs.get_cloned(ri).unwrap();
+        rec := recs.get(ri).cloned().unwrap();
         if(rec.name == name.*, {
           g_scope_path = usize(3);
           return(rec.vars.clone());
@@ -1672,9 +1672,9 @@ _scope_record_answer :: (fn(key : ExprId, husk : &Environment, name : &String) -
     .None => ()
   );
   g_scope_path = usize(4);
-  base := match(g_scope_klen.with({ &key }(m) => m.get(key)), .Some(k) => get_variables_from_env_before(husk, k, name), .None => get_variables_from_env(husk, name));
+  base := match(g_scope_klen.with({ &key }(m) => m.get(key).copied()), .Some(k) => get_variables_from_env_before(husk, k, name), .None => get_variables_from_env(husk, name));
   match(
-    g_scope_one.with(m => m.get_cloned(&key)),
+    g_scope_one.with(m => m.get(&key).cloned()),
     .Some(v) => if((v.*.name == name.*) && !_scope_has_id(&base, v.*.id()), {
       g_scope_path = usize(3);
       base.push(v);
@@ -1682,11 +1682,11 @@ _scope_record_answer :: (fn(key : ExprId, husk : &Environment, name : &String) -
     .None => ()
   );
   match(
-    g_scope_inner.with(m => m.get_cloned(&key)),
+    g_scope_inner.with(m => m.get(&key).cloned()),
     .Some(vs) => {
       (vi : usize) = usize(0);
       while(vi < vs.len(), {
-        v := vs.get_cloned(vi).unwrap();
+        v := vs.get(vi).cloned().unwrap();
         if((v.*.name == name.*) && !_scope_has_id(&base, v.*.id()), {
           g_scope_path = usize(3);
           base.push(v);
@@ -1707,9 +1707,9 @@ _scope_shadow_lookup :: (fn(key : ExprId, env : &Environment, name : &String) ->
   // Released only while the table still holds the object that was released:
   // a later unlogged write replaces it with an info that keeps its env (as
   // release mode would read it).
-  cur_info := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get_cloned(&key)), .None => Option(ExprInfo).None);
+  cur_info := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get(&key).cloned()), .None => Option(ExprInfo).None);
   still_released := match(
-    g_scope_shadow_objs.with(m => m.get_cloned(&key)),
+    g_scope_shadow_objs.with(m => m.get(&key).cloned()),
     .Some(o) => match(cur_info, .Some(ci) => unsafe(__yo_ptr_eq(&o, &ci)), .None => false),
     .None => false
   );
@@ -1725,7 +1725,7 @@ _scope_shadow_lookup :: (fn(key : ExprId, env : &Environment, name : &String) ->
     });
   });
   match(
-    g_scope_husks.with(m => m.get_cloned(&key)),
+    g_scope_husks.with(m => m.get(&key).cloned()),
     .Some(husk) => {
       g_scope_checked = (g_scope_checked + usize(1));
       rec := _scope_record_answer(key, &husk, name);
@@ -1733,14 +1733,14 @@ _scope_shadow_lookup :: (fn(key : ExprId, env : &Environment, name : &String) ->
         g_scope_mismatch = (g_scope_mismatch + usize(1));
         pk := match(g_scope_path, usize(1) => "sv", usize(2) => "exc", usize(3) => "rec", _ => "fallback");
         tk := if(name.starts_with(String.from("_file_")), "temp", "named");
-        kinfo := match(g_scope_table.with({ &key }(st) => st.clone()), .Some(t) => t.data.*.with(m => m.get_cloned(&key)), .None => Option(ExprInfo).None);
+        kinfo := match(g_scope_table.with({ &key }(st) => st.clone()), .Some(t) => t.data.*.with(m => m.get(&key).cloned()), .None => Option(ExprInfo).None);
         has_cf := match(&kinfo, .Some(ki) => has_any_control_flow(ki.control_flow()), .None => false);
         has_vn := match(&kinfo, .Some(ki) => ki.variable_name().is_some(), .None => false);
         has_pc := match(&kinfo, .Some(ki) => (ki.path_collection().len() > usize(0)), .None => false);
         has_dd := match(&kinfo, .Some(ki) => ki.deferred_drop_expressions().is_some(), .None => false);
         tstr := type_to_string_short(&kinfo);
         mk := `${pk}/${tk}/cf=${has_cf.to_string()}/vn=${has_vn.to_string()}/pc=${has_pc.to_string()}/dd=${has_dd.to_string()}/ty=${tstr}`;
-        mp := match(g_scope_mm_kinds.with({ &mk }(m) => m.get(mk.clone())), .Some(c) => c, .None => usize(0));
+        mp := match(g_scope_mm_kinds.with({ &mk }(m) => m.get(mk.clone()).copied()), .Some(c) => c, .None => usize(0));
         smmk2_key := mk.clone();
         g_scope_mm_kinds.with_mut({ smmk2_key, mp }(m) => m.insert(smmk2_key, mp + usize(1)));
         if((g_scope_samples.with(_c_len_3) < usize(80)) && ((g_scope_mismatch % usize(1000)) == usize(1)), {
@@ -1775,7 +1775,7 @@ scope_release_report :: (fn() -> unit)(
       match(
         kit.next(),
         .Some(kk) => {
-          vv := g_scope_mm_kinds.with({ &kk }(m) => m.get_cloned(kk));
+          vv := g_scope_mm_kinds.with({ &kk }(m) => m.get(kk).cloned());
           eprintln(`[scope-release-kind] ${match(vv, .Some(v) => v.to_string(), .None => String.new())} ${kk}`);
         },
         .None => break
@@ -1783,7 +1783,7 @@ scope_release_report :: (fn() -> unit)(
     });
     (i : usize) = usize(0);
     while(i < g_scope_samples.with(_c_len_3), {
-      eprintln(`[scope-release-sample] ${g_scope_samples.with({ i }(xs) => xs.get_cloned(i)).unwrap()}`);
+      eprintln(`[scope-release-sample] ${g_scope_samples.with({ i }(xs) => xs.get(i).cloned()).unwrap()}`);
       i = (i + usize(1));
     });
   })
@@ -1837,7 +1837,7 @@ path_collection_of_name :: (fn(name : &String) -> PathCollection)(
     !g_share_name_paths,
     _fresh_name_path_collection(name),
     match(
-      g_name_path_collections.with({ name : &name.* }(xs) => xs.get_cloned(name)),
+      g_name_path_collections.with({ name : &name.* }(xs) => xs.get(name).cloned()),
       .Some(pc) => pc,
       .None => {
         pc := _fresh_name_path_collection(name);
@@ -1883,7 +1883,7 @@ codegen_read_log_set :: (fn(on : bool) -> unit)({
 codegen_read_keys :: (fn() -> HashSet(usize))(g_codegen_read_keys.take());
 _logged_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprInfo))({
   _i := g_codegen_read_keys.with_mut(s => s.insert(id));
-  table.data.*.with({ &id }(m) => m.get_cloned(&id.*))
+  table.data.*.with({ &id }(m) => m.get(&id.*).cloned())
 });
 /// Retrieve the ExprInfo for the given expression id, or None. Stays
 /// expression-bodied: a block body on this hot accessor's shape is what
@@ -1891,7 +1891,7 @@ _logged_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprInfo
 expr_info_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprInfo))(
   cond(
     g_codegen_read_log_on => _logged_table_get(table, id),
-    true => table.data.*.with({ &id }(m) => m.get_cloned(&id.*))
+    true => table.data.*.with({ &id }(m) => m.get(&id.*).cloned())
   )
 );
 /// Drop every entry whose key `keep` does not hold; returns how many went.
@@ -1930,7 +1930,7 @@ record_method_callee_type :: (fn(call_id : ExprId, ty : &TypeValue) -> unit)({
 });
 /// Look up the resolved method `Func` type for a method-call expr id, if any.
 lookup_method_callee_type :: (fn(call_id : ExprId) -> Option(TypeValue))(
-  g_method_callee_types.with(m => m.get_cloned(&call_id))
+  g_method_callee_types.with(m => m.get(&call_id).cloned())
 );
 /// The DECLARED (generic) `Func` type of a call whose callee was specialized
 /// for it (`pick(rx, ry)` over `pick :: fn(generic(T : Type), a : T, b : T) ->
@@ -1946,7 +1946,7 @@ record_generic_callee_type :: (fn(call_id : ExprId, ty : &TypeValue) -> unit)({
   ()
 });
 lookup_generic_callee_type :: (fn(call_id : ExprId) -> Option(TypeValue))(
-  g_generic_callee_types.with(m => m.get_cloned(&call_id))
+  g_generic_callee_types.with(m => m.get(&call_id).cloned())
 );
 // ---------------------------------------------------------------------------
 // Io-builtin marker side-table.
@@ -1968,7 +1968,7 @@ record_io_builtin_call :: (fn(call_id : ExprId, marker : &String) -> unit)({
 });
 /// Look up the io-builtin marker for a call expr id, if any.
 lookup_io_builtin_call :: (fn(call_id : ExprId) -> Option(String))(
-  g_io_builtin_calls.with(m => m.get_cloned(&call_id))
+  g_io_builtin_calls.with(m => m.get(&call_id).cloned())
 );
 // ---------------------------------------------------------------------------
 // `yo fix --future-io-row` sites (the E-6 ruling, step E-6a).
@@ -2023,7 +2023,7 @@ record_future_io_row_site :: (fn(call : &AstExpr, site : Option(FutureIoRowSite)
   // The call was evaluated, so it is reached: forget the note that said otherwise.
   _gone := g_future_io_row_unreached.with_mut({ key : key.clone() }(um) => um.remove(&key));
   g_future_io_row_sites.with_mut({ key, site }(m) => {
-    vetoed := match(m.get_cloned(&key), .Some(prev) => prev.is_none(), .None => false);
+    vetoed := match(m.get(&key).cloned(), .Some(prev) => prev.is_none(), .None => false);
     if(!vetoed, {
       _old := m.insert(key.clone(), site.clone());
     });
@@ -2036,7 +2036,7 @@ future_io_row_sites :: (fn() -> ArrayList(FutureIoRowSite))(
     all := m.values().cloned().collect(ArrayList(Option(FutureIoRowSite)));
     (i : usize) = usize(0);
     while(i < all.len(), i = (i + usize(1)), {
-      match(all.get_cloned(i), .Some(.Some(s)) => out.push(s), _ => ());
+      match(all.get(i).cloned(), .Some(.Some(s)) => out.push(s), _ => ());
     });
     out
   })
@@ -2101,7 +2101,7 @@ record_immediate_old_value_drop :: (fn(assign_id : ExprId, drop_expr : &AstExpr)
   ()
 });
 lookup_immediate_old_value_drop :: (fn(assign_id : ExprId) -> Option(AstExpr))(
-  g_immediate_old_value_drops.with(m => m.get_cloned(&assign_id))
+  g_immediate_old_value_drops.with(m => m.get(&assign_id).cloned())
 );
 /// Operand node id of `&&` / `||` → the `__yo_drop(name)`s of the values that
 /// operand moves, which codegen emits on the path that SKIPS the operand
@@ -2122,7 +2122,7 @@ clear_skipped_operand_drops :: (fn(operand_id : ExprId) -> unit)({
   _d := g_skipped_operand_drops.with_mut(m => m.remove(&operand_id));
 });
 lookup_skipped_operand_drops :: (fn(operand_id : ExprId) -> Option(ArrayList(AstExpr)))(
-  g_skipped_operand_drops.with(m => m.get_cloned(&operand_id))
+  g_skipped_operand_drops.with(m => m.get(&operand_id).cloned())
 );
 /// The source tokens of expressions a statement creates only to LEND them —
 /// a temporary passed to a `&T`/`&mut T` parameter (`show(&make())`, the
@@ -2211,7 +2211,7 @@ record_method_callee_value :: (fn(call_id : ExprId, v : &EvalValue) -> unit)({
 });
 /// Look up the resolved/specialized method FuncVal for a method-call expr id.
 lookup_method_callee_value :: (fn(call_id : ExprId) -> Option(EvalValue))(
-  g_method_callee_values.with(m => m.get_cloned(&call_id))
+  g_method_callee_values.with(m => m.get(&call_id).cloned())
 );
 /// Record the step pin of the local borrow bound by the `imm(y)`/`mut(y)`
 /// node `lhs_id`: codegen declares it (null) beside the binding, each re-point
@@ -2224,7 +2224,7 @@ record_local_borrow_step_pin :: (fn(lhs_id : ExprId, pin : &Variable) -> unit)({
   ()
 });
 lookup_local_borrow_step_pin :: (fn(lhs_id : ExprId) -> Option(Variable))(
-  g_local_borrow_step_pins.with(m => m.get_cloned(&lhs_id))
+  g_local_borrow_step_pins.with(m => m.get(&lhs_id).cloned())
 );
 // Names of extern-C GLOBAL symbols declared via `c_include` (e.g. `stdout`,
 // `stderr`, `stdin`). `is_extern` is modelled only on the `Func` TypeValue
@@ -2286,17 +2286,17 @@ register_extern_c_global_alias :: (fn(yo_name : &String, c_name : &String, ty : 
 /// Returns a CLONE (never the registry's own String — a caller that appends
 /// to it in place would corrupt the stored name).
 extern_c_global_c_name :: (fn(yo_name : &String) -> String)(
-  match(g_extern_c_global_c_names.with({ yo_name : &yo_name.* }(m) => m.get_cloned(yo_name.clone())), .Some(c) => c.clone(), .None => yo_name.clone())
+  match(g_extern_c_global_c_names.with({ yo_name : &yo_name.* }(m) => m.get(yo_name.clone()).cloned()), .Some(c) => c.clone(), .None => yo_name.clone())
 );
 /// Every declared type recorded for the extern-C global `name` (empty when
 /// the name was never declared). Consumers match a resolved binding against
 /// this list by `type_key`.
 get_extern_c_global_types :: (fn(name : &String) -> ArrayList(TypeValue))(
-  match(g_extern_c_globals.with({ name : &name.* }(m) => m.get_cloned(name)), .Some(l) => l, .None => ArrayList(TypeValue).new())
+  match(g_extern_c_globals.with({ name : &name.* }(m) => m.get(name).cloned()), .Some(l) => l, .None => ArrayList(TypeValue).new())
 );
 /// True if `name` is a c_include'd extern-C global symbol (name-only check).
 is_extern_c_global :: (fn(name : &String) -> bool)(
-  g_extern_c_globals.with({ name : &name.* }(m) => m.get_cloned(name)).is_some()
+  g_extern_c_globals.with({ name : &name.* }(m) => m.get(name).cloned()).is_some()
 );
 /// Record `sns_id` as the id of a `c_include(...)` module value.
 register_extern_c_module_id :: (fn(sns_id : &String) -> unit)({
@@ -2425,7 +2425,7 @@ rollback_module_level_globals_to :: (fn(mark : usize) -> unit)({
 });
 register_module_level_global :: (fn(module_path : &String, name : &String) -> unit)({
   mg_key := `${_mg_canon(module_path)}|#|${name}`;
-  if((g_mg_recording_depth > usize(0)) && g_module_level_globals.with({ &mg_key }(m) => m.get(mg_key.clone())).is_none(), {
+  if((g_mg_recording_depth > usize(0)) && g_module_level_globals.with({ &mg_key }(m) => m.get(mg_key.clone()).copied()).is_none(), {
     // Owned captures (`with_mut`'s callback is a sink parameter).
     rk := mg_key.clone();
     g_mg_recorded_keys.with_mut({ rk }(xs) => xs.push(rk));
@@ -2465,7 +2465,7 @@ is_mut_global :: (fn(module_path : &String, name : &String) -> bool)(
 );
 /// True if module `module_path` declared `name` as a thread-local.
 is_thread_local :: (fn(module_path : &String, name : &String) -> bool)(
-  g_thread_locals.with({ module_path : &module_path.*, name : &name.* }(m) => m.get(`${_mg_canon(module_path)}|#|${name}`)).is_some()
+  g_thread_locals.with({ module_path : &module_path.*, name : &name.* }(m) => m.get(`${_mg_canon(module_path)}|#|${name}`).copied()).is_some()
 );
 /// A SomeT's resolution: the one it carries on the value (`SomeT.resolution`,
 /// immutable since #940). Every reader goes through here. The id-keyed
@@ -2591,7 +2591,7 @@ record_branch_consume :: (fn(var_id : usize, token : &Token, before_init : &Opti
   record_flow_event(var_id, Rc.new(TypeValueNode.Unit), Option(TypeValue).None, FlowEventKind.Consume, token.clone(), before_init.clone(), before_consumed, before_init, Option(Token).Some(Rc.clone(token.*)))
 );
 branch_init_log_len :: (fn() -> usize)(g_branch_init_log.with(_vh_branch_init_log_len));
-get_branch_init_record :: (fn(i : usize) -> Option(BranchInitRecord))(g_branch_init_log.with(xs => xs.get_cloned(i)));
+get_branch_init_record :: (fn(i : usize) -> Option(BranchInitRecord))(g_branch_init_log.with(xs => xs.get(i).cloned()));
 /// A branching construct's arm windows: flat `[arm_body_id, start, end]`
 /// triples, one per evaluated arm, each a `[start, end)` window into the log.
 /// Local to the `cond` / `match` evaluation that fills it and hands it to
@@ -2612,7 +2612,7 @@ arm_init_range_in :: (fn(ranges : &ArrayList(usize), arm_expr_id : usize) -> Opt
   (k : usize) = ranges.len();
   while((k >= usize(3)) && found.is_none(), {
     k = (k - usize(3));
-    if(match(ranges.get_cloned(k), .Some(x) => (x == arm_expr_id), .None => false), {
+    if(match(ranges.get(k).cloned(), .Some(x) => (x == arm_expr_id), .None => false), {
       found = Option(usize).Some(k);
     });
   });
@@ -2642,7 +2642,7 @@ begin_branch_group_arm :: (fn() -> unit)({
     g_branch_group_stack.with_mut(xs => xs.pop()),
     .Some(old_entry) => {
       entry := ArrayList(usize).new();
-      entry.push(match(old_entry.get(usize(0)), .Some(x) => x, .None => usize(0)));
+      entry.push(match(old_entry.get(usize(0)).copied(), .Some(x) => x, .None => usize(0)));
       entry.push(g_branch_init_log.with(_c_len_5));
       g_branch_group_stack.with_mut(xs => xs.push(entry.clone()));
     },
@@ -2708,20 +2708,20 @@ restore_active_where_trait_ids :: (fn(saved : &ArrayList(ArrayList(String))) -> 
 has_dominating_branch_init :: (fn(var_id : usize) -> bool)({
   (found : bool) = false;
   match(
-    g_branch_init_by_var.with(m => m.get_cloned(&var_id)),
+    g_branch_init_by_var.with(m => m.get(&var_id).cloned()),
     .Some(idxs) => {
       (ii : usize) = usize(0);
       while(ii < idxs.len(), {
-        i := match(idxs.get(ii), .Some(x) => x, .None => usize(0));
+        i := match(idxs.get(ii).copied(), .Some(x) => x, .None => usize(0));
         // Only assignments dominate (moves and joins are not inits).
         (excluded : bool) = g_branch_init_log.with(xs => cond((i < xs.len()) => match(xs(i).kind, .Assign => false, _ => true), true => true));
         (gi : usize) = usize(0);
         while(gi < g_branch_group_stack.with(_c_len_6), {
           match(
-            g_branch_group_stack.with(xs => xs.get_cloned(gi)),
+            g_branch_group_stack.with(xs => xs.get(gi).cloned()),
             .Some(g) => {
-              gs := match(g.get(usize(0)), .Some(x) => x, .None => usize(0));
-              ga := match(g.get(usize(1)), .Some(x) => x, .None => usize(0));
+              gs := match(g.get(usize(0)).copied(), .Some(x) => x, .None => usize(0));
+              ga := match(g.get(usize(1)).copied(), .Some(x) => x, .None => usize(0));
               if((gs <= i) && (i < ga), {
                 excluded = true;
               });
@@ -2741,7 +2741,7 @@ has_dominating_branch_init :: (fn(var_id : usize) -> bool)({
   found
 });
 /// The log indices of `var_id`'s assignment records, oldest first.
-branch_init_indices_for :: (fn(var_id : usize) -> Option(ArrayList(usize)))(g_branch_init_by_var.with(m => m.get_cloned(&var_id)));
+branch_init_indices_for :: (fn(var_id : usize) -> Option(ArrayList(usize)))(g_branch_init_by_var.with(m => m.get(&var_id).cloned()));
 /// The earliest record of each variable that a COMPLETED SIBLING arm of the
 /// innermost active group touched (records in `[group_start,
 /// current_arm_start)`). Its before-state is the state before the branch,
@@ -2751,8 +2751,8 @@ sibling_first_flow_records :: (fn() -> ArrayList(BranchInitRecord))({
   match(
     g_branch_group_stack.with(_c_last_cloned_usize_lists),
     .Some(g) => {
-      gs := match(g.get(usize(0)), .Some(x) => x, .None => usize(0));
-      ga := match(g.get(usize(1)), .Some(x) => x, .None => usize(0));
+      gs := match(g.get(usize(0)).copied(), .Some(x) => x, .None => usize(0));
+      ga := match(g.get(usize(1)).copied(), .Some(x) => x, .None => usize(0));
       out = first_flow_records_in(gs, ga);
     },
     .None => ()
@@ -2766,8 +2766,8 @@ first_flow_records_in :: (fn(start : usize, end : usize) -> ArrayList(BranchInit
   (ri : usize) = start;
   while(ri < end, {
     match(
-      g_branch_init_log.with(xs => xs.get_cloned(ri)),
-      .Some(r) => if(seen.get(&r.var_id).is_none(), {
+      g_branch_init_log.with(xs => xs.get(ri).cloned()),
+      .Some(r) => if(seen.get(&r.var_id).copied().is_none(), {
         seen.insert(r.var_id, true);
         out.push(r);
       }),
@@ -2782,14 +2782,14 @@ first_flow_records_in :: (fn(start : usize, end : usize) -> ArrayList(BranchInit
 last_flow_record_in :: (fn(var_id : usize, start : usize, end : usize) -> Option(BranchInitRecord))({
   (found : Option(BranchInitRecord)) = Option(BranchInitRecord).None;
   match(
-    g_branch_init_by_var.with(m => m.get_cloned(&var_id)),
+    g_branch_init_by_var.with(m => m.get(&var_id).cloned()),
     .Some(idxs) => {
       (k : usize) = idxs.len();
       while((k > usize(0)) && found.is_none(), {
         k = (k - usize(1));
-        ix := match(idxs.get(k), .Some(x) => x, .None => usize(0));
+        ix := match(idxs.get(k).copied(), .Some(x) => x, .None => usize(0));
         if((start <= ix) && (ix < end), {
-          found = g_branch_init_log.with(xs => xs.get_cloned(ix));
+          found = g_branch_init_log.with(xs => xs.get(ix).cloned());
         });
       });
     },
@@ -2802,13 +2802,13 @@ last_flow_record_in :: (fn(var_id : usize, start : usize, end : usize) -> Option
 first_flow_record_in :: (fn(var_id : usize, start : usize, end : usize) -> Option(BranchInitRecord))({
   (found : Option(BranchInitRecord)) = Option(BranchInitRecord).None;
   match(
-    g_branch_init_by_var.with(m => m.get_cloned(&var_id)),
+    g_branch_init_by_var.with(m => m.get(&var_id).cloned()),
     .Some(idxs) => {
       (k : usize) = usize(0);
       while((k < idxs.len()) && found.is_none(), {
-        ix := match(idxs.get(k), .Some(x) => x, .None => usize(0));
+        ix := match(idxs.get(k).copied(), .Some(x) => x, .None => usize(0));
         if((start <= ix) && (ix < end), {
-          found = g_branch_init_log.with(xs => xs.get_cloned(ix));
+          found = g_branch_init_log.with(xs => xs.get(ix).cloned());
         });
         k = (k + usize(1));
       });
@@ -2834,7 +2834,7 @@ register_struct_ctor_value :: (fn(ctor_fid : &String, value : &EvalValue) -> uni
   ()
 });
 lookup_struct_ctor_value :: (fn(ctor_fid : &String) -> Option(EvalValue))(
-  g_struct_ctor_values.with({ ctor_fid : &ctor_fid.* }(m) => m.get_cloned(ctor_fid))
+  g_struct_ctor_values.with({ ctor_fid : &ctor_fid.* }(m) => m.get(ctor_fid).cloned())
 );
 /// The `unsize(p)` calls whose result is a reference, by node id, with the
 /// reference's mode (`true` for `&mut`; plans/reference/VALUES_AND_OWNERSHIP.md decision
@@ -2848,7 +2848,7 @@ note_unsize_reference :: (fn(id : usize, is_mut : bool) -> unit)({
   _m := g_unsize_reference_modes.with_mut({ id, is_mut }(m) => m.insert(id, is_mut));
 });
 unsize_reference_mode :: (fn(id : usize) -> Option(bool))(
-  if(g_unsize_reference_modes.with(_vh_unsize_modes_len) == usize(0), Option(bool).None, g_unsize_reference_modes.with({ id }(m) => m.get(&id)))
+  if(g_unsize_reference_modes.with(_vh_unsize_modes_len) == usize(0), Option(bool).None, g_unsize_reference_modes.with({ id }(m) => m.get(&id).copied()))
 );
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
@@ -2860,7 +2860,7 @@ note_downcast_reference :: (fn(id : usize, is_mut : bool) -> unit)({
   _m := g_downcast_reference_modes.with_mut({ id, is_mut }(m) => m.insert(id, is_mut));
 });
 downcast_reference_mode :: (fn(id : usize) -> Option(bool))(
-  if(g_downcast_reference_modes.with(_vh_unsize_modes_len) == usize(0), Option(bool).None, g_downcast_reference_modes.with({ id }(m) => m.get(&id)))
+  if(g_downcast_reference_modes.with(_vh_unsize_modes_len) == usize(0), Option(bool).None, g_downcast_reference_modes.with({ id }(m) => m.get(&id).copied()))
 );
 /// The `.*` nodes that name a `Dyn` place (`b.*` over an owned `Box(Dyn(T))`
 /// or an `Rc`/`Arc` handle's cell): an unsized place that is lent or called
@@ -2872,7 +2872,7 @@ note_dyn_place :: (fn(id : usize) -> unit)({
   _m := g_dyn_places.with_mut({ id }(m) => m.insert(id, true));
 });
 is_dyn_place :: (fn(id : usize) -> bool)(
-  if(g_dyn_places.with(_vh_unsize_modes_len) == usize(0), false, g_dyn_places.with({ id }(m) => m.get(&id)).is_some())
+  if(g_dyn_places.with(_vh_unsize_modes_len) == usize(0), false, g_dyn_places.with({ id }(m) => m.get(&id).copied()).is_some())
 );
 /// The `(T <: CloneInto).clone_into` witness nodes evaluated at a `Dyn`
 /// receiver (decision 49 S2): a `Dyn` whose list names `Clone` implements
@@ -2883,11 +2883,11 @@ note_dyn_clone_into_witness :: (fn(id : usize) -> unit)({
   _m := g_dyn_clone_into_witnesses.with_mut({ id }(m) => m.insert(id, true));
 });
 is_dyn_clone_into_witness :: (fn(id : usize) -> bool)(
-  if(g_dyn_clone_into_witnesses.with(_vh_unsize_modes_len) == usize(0), false, g_dyn_clone_into_witnesses.with({ id }(m) => m.get(&id)).is_some())
+  if(g_dyn_clone_into_witnesses.with(_vh_unsize_modes_len) == usize(0), false, g_dyn_clone_into_witnesses.with({ id }(m) => m.get(&id).copied()).is_some())
 );
 /// The constructor funcId stamped for `struct_id`, if any.
 lookup_struct_ctor_fid :: (fn(struct_id : &String) -> Option(String))(
-  g_struct_ctor_fids.with({ struct_id : &struct_id.* }(m) => m.get_cloned(struct_id))
+  g_struct_ctor_fids.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned())
 );
 /// Trait counterpart of the struct ctor-fid table. The generic-impl
 /// registry keys parameterized traits by the trait constructor's funcId
@@ -2899,7 +2899,7 @@ lookup_struct_ctor_fid :: (fn(struct_id : &String) -> Option(String))(
 /// Record the constructor funcId for the trait with `trait_id` (first wins).
 register_trait_ctor_fid :: (fn(trait_id : &String, ctor_fid : &String) -> unit)({
   match(
-    g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get_cloned(trait_id.clone())),
+    g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get(trait_id.clone()).cloned()),
     .Some(_) => (),
     .None => {
       trait_id_owned := trait_id.clone();
@@ -2910,7 +2910,7 @@ register_trait_ctor_fid :: (fn(trait_id : &String, ctor_fid : &String) -> unit)(
 });
 /// The constructor funcId stamped for `trait_id`, if any.
 lookup_trait_ctor_fid :: (fn(trait_id : &String) -> Option(String))(
-  g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get_cloned(trait_id))
+  g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
 );
 /// The type arguments a parameterized trait was instantiated with, by trait
 /// id (the companion of `g_trait_ctor_fids` above). A constructor
@@ -2923,7 +2923,7 @@ lookup_trait_ctor_fid :: (fn(trait_id : &String) -> Option(String))(
 /// Record the instantiation arguments of the trait with `trait_id` (first wins).
 register_trait_type_args :: (fn(trait_id : &String, args : &ArrayList(TypeValue)) -> unit)({
   match(
-    g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get_cloned(trait_id.clone())),
+    g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id.clone()).cloned()),
     .Some(_) => (),
     .None => {
       trait_id_owned := trait_id.clone();
@@ -2935,7 +2935,7 @@ register_trait_type_args :: (fn(trait_id : &String, args : &ArrayList(TypeValue)
 /// The type arguments the trait with id `trait_id` was instantiated with
 /// (`register_trait_type_args`), when it is a parameterized trait's mint.
 lookup_trait_type_args :: (fn(trait_id : &String) -> Option(ArrayList(TypeValue)))(
-  g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get_cloned(trait_id))
+  g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
 );
 /// Forget every recorded instantiation. Called where a COLD compile resets
 /// the id counters (`stable_occurrence_reset`, `run_compile`): trait ids are
@@ -3057,14 +3057,14 @@ adopt_receiver_struct_instance :: (
 (g_fid_specs : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
 /// Count a runtime call dispatch for `fid`.
 record_fid_rtcall :: (fn(fid : &String) -> unit)({
-  n := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone())), .Some(v) => v, .None => usize(0));
+  n := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   fid_owned := fid.clone();
   g_fid_rtcalls.with_mut({ fid_owned, n : n.clone() }(m) => m.insert(fid_owned.clone(), n + usize(1)));
   ()
 });
 /// Count a successful call-site specialization of `fid`.
 record_fid_spec :: (fn(fid : &String) -> unit)({
-  n := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone())), .Some(v) => v, .None => usize(0));
+  n := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   fid_owned := fid.clone();
   g_fid_specs.with_mut({ fid_owned, n : n.clone() }(m) => m.insert(fid_owned.clone(), n + usize(1)));
   ()
@@ -3072,8 +3072,8 @@ record_fid_spec :: (fn(fid : &String) -> unit)({
 /// True when every counted runtime call of `fid` was specialized (and at
 /// least one was) — the original body is dead and must not be emitted.
 fid_fully_specialized :: (fn(fid : &String) -> bool)({
-  specs := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone())), .Some(v) => v, .None => usize(0));
-  calls := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone())), .Some(v) => v, .None => usize(0));
+  specs := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
+  calls := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   (specs > usize(0)) && (specs >= calls)
 });
 // Macro-expansion side-table: a macro CALL's expanded form (e.g. `if(c, t, e)` →
@@ -3113,7 +3113,7 @@ clear_hollow_body_error :: (fn(site : &String) -> unit)({
   });
   ()
 });
-lookup_hollow_body_error :: (fn(site : &String) -> Option(HollowBodyError))(g_hollow_body_errors.with({ site : &site.* }(m) => m.get_cloned(site)));
+lookup_hollow_body_error :: (fn(site : &String) -> Option(HollowBodyError))(g_hollow_body_errors.with({ site : &site.* }(m) => m.get(site).cloned()));
 /// The error a GENERIC body's definition-time trial swallowed and kept, keyed
 /// by the body's source position (`module:row:col`): the trial ran with the
 /// type variables abstract, so a call may still resolve it
@@ -3142,7 +3142,7 @@ clear_generic_trial_error :: (fn(site : &String) -> unit)({
   });
   ()
 });
-lookup_generic_trial_error :: (fn(site : &String) -> Option(HollowBodyError))(g_generic_trial_errors.with({ site : &site.* }(m) => m.get_cloned(site)));
+lookup_generic_trial_error :: (fn(site : &String) -> Option(HollowBodyError))(g_generic_trial_errors.with({ site : &site.* }(m) => m.get(site).cloned()));
 /// Where a specialization was first requested: the call's position and the
 /// instantiation it asked for (`twice` with T = bool). Keyed by the
 /// specialization's func id; written once, by the first call that minted it.
@@ -3150,7 +3150,7 @@ SpecInstantiation :: struct(call_token : Token, description : String);
 derive(SpecInstantiation, Clone);
 (g_spec_instantiations : RefCell(HashMap(String, SpecInstantiation))) = RefCell(HashMap(String, SpecInstantiation)).new(HashMap(String, SpecInstantiation).new());
 record_spec_instantiation :: (fn(spec_fid : &String, call_token : &Token, description : &String) -> unit)({
-  if(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get_cloned(spec_fid.clone())).is_none(), {
+  if(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get(spec_fid.clone()).cloned()).is_none(), {
     spec_fid_owned := spec_fid.clone();
     description_owned := description.clone();
     // `call_token` is a `ref` handle, cheap to capture; the rest are owned
@@ -3159,7 +3159,7 @@ record_spec_instantiation :: (fn(spec_fid : &String, call_token : &Token, descri
   });
   ()
 });
-lookup_spec_instantiation :: (fn(spec_fid : &String) -> Option(SpecInstantiation))(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get_cloned(spec_fid)));
+lookup_spec_instantiation :: (fn(spec_fid : &String) -> Option(SpecInstantiation))(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get(spec_fid).cloned()));
 (g_macro_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
 /// Record the expanded form for a macro-call expr id.
 record_macro_expansion :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
@@ -3170,7 +3170,7 @@ record_macro_expansion :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
 });
 /// Look up the expanded form for a macro-call expr id, if recorded.
 lookup_macro_expansion :: (fn(call_id : ExprId) -> Option(AstExpr))(
-  g_macro_expansions.with(m => m.get_cloned(&call_id))
+  g_macro_expansions.with(m => m.get(&call_id).cloned())
 );
 derive(SpecInstantiation, Clone);
 // Module-level mutable-variable init expressions, collected during module-body
@@ -3186,7 +3186,7 @@ derive(SpecInstantiation, Clone);
 /// Record a module-level `:=` / `(x : T) = v` init expression for codegen.
 record_module_level_init_expr :: (fn(e : &AstExpr) -> unit)({
   eid := ast_expr_id(e);
-  already := match(g_module_level_init_seen.with(m => m.get(&eid)), .Some(_) => true, .None => false);
+  already := match(g_module_level_init_seen.with(m => m.get(&eid).copied()), .Some(_) => true, .None => false);
   if(!already, {
     g_module_level_init_seen.with_mut(m => m.insert(eid, true));
     mi_expr := Rc.clone(e.*);
@@ -3374,7 +3374,7 @@ note_self_lend_operand :: (fn(id : usize, is_mut : bool) -> unit)({
 });
 /// `.Some(is_mut)` when `id` is a lend operand.
 self_lend_operand_mode :: (fn(id : usize) -> Option(bool))(
-  if(g_self_lend_operand_ids.with(_vh_usize_bool_map_len) == usize(0), Option(bool).None, g_self_lend_operand_ids.with({ id }(m) => m.get(&id)))
+  if(g_self_lend_operand_ids.with(_vh_usize_bool_map_len) == usize(0), Option(bool).None, g_self_lend_operand_ids.with({ id }(m) => m.get(&id).copied()))
 );
 /// A lend operand whose slot takes a reference to a REFERENCE (a `&A` /
 /// `&mut A` parameter with `A` a reference type): its `&r` lends `r` itself
@@ -3435,7 +3435,7 @@ record_node_eval :: (fn(id : usize, tok : &Token) -> unit)({
   if(!g_node_eval_counting, {
     return(());
   });
-  n := match(g_node_eval_counts.with(m => m.get(&id)), .Some(v) => v, .None => usize(0));
+  n := match(g_node_eval_counts.with(m => m.get(&id).copied()), .Some(v) => v, .None => usize(0));
   if(n == usize(0), {
     pl_label := `${tok.*.*.value.*}@${tok.*.*.module_path.*}:${(usize(tok.*.*.row) + usize(1)).to_string()}:${(usize(tok.*.*.column) + usize(1)).to_string()}`;
     _pl := g_node_eval_labels.with_mut({ id, pl_label }(m) => m.insert(id, pl_label));
@@ -3460,7 +3460,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
     match(
       ks.next(),
       .Some(fid) => {
-        n := match(g_fid_specs.with({ &fid }(m) => m.get(fid.clone())), .Some(v) => v, .None => usize(0));
+        n := match(g_fid_specs.with({ &fid }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
         total_specs = (total_specs + n);
         rows.push(fid.clone());
         counts.push(n);
@@ -3485,16 +3485,16 @@ print_spec_report_if_requested :: (fn() -> unit)({
     (best : usize) = usize(0);
     (bi : usize) = usize(0);
     while(bi < counts.len(), {
-      if(match(counts.get(bi), .Some(c) => c, .None => usize(0)) > match(counts.get(best), .Some(c) => c, .None => usize(0)), {
+      if(match(counts.get(bi).copied(), .Some(c) => c, .None => usize(0)) > match(counts.get(best).copied(), .Some(c) => c, .None => usize(0)), {
         best = bi;
       });
       bi = (bi + usize(1));
     });
-    bc := match(counts.get(best), .Some(c) => c, .None => usize(0));
+    bc := match(counts.get(best).copied(), .Some(c) => c, .None => usize(0));
     if(bc == usize(0), {
       shown = usize(40);
     }, {
-      eprintln(`[spec-report]   ${bc.to_string()}	${match(rows.get_cloned(best), .Some(r) => r, .None => String.from("?"))}`);
+      eprintln(`[spec-report]   ${bc.to_string()}	${match(rows.get(best).cloned(), .Some(r) => r, .None => String.from("?"))}`);
       counts(best) = usize(0);
       shown = (shown + usize(1));
     });
@@ -3509,7 +3509,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
     match(
       eks.next(),
       .Some(id) => {
-        c := match(g_node_eval_counts.with(m => m.get(&id)), .Some(v) => v, .None => usize(0));
+        c := match(g_node_eval_counts.with(m => m.get(&id).copied()), .Some(v) => v, .None => usize(0));
         total_evals = (total_evals + c);
         ids.push(id);
         ecounts.push(c);
@@ -3525,17 +3525,17 @@ print_spec_report_if_requested :: (fn() -> unit)({
     (ebest : usize) = usize(0);
     (ebi : usize) = usize(0);
     while(ebi < ecounts.len(), {
-      if(match(ecounts.get(ebi), .Some(c) => c, .None => usize(0)) > match(ecounts.get(ebest), .Some(c) => c, .None => usize(0)), {
+      if(match(ecounts.get(ebi).copied(), .Some(c) => c, .None => usize(0)) > match(ecounts.get(ebest).copied(), .Some(c) => c, .None => usize(0)), {
         ebest = ebi;
       });
       ebi = (ebi + usize(1));
     });
-    ebc := match(ecounts.get(ebest), .Some(c) => c, .None => usize(0));
+    ebc := match(ecounts.get(ebest).copied(), .Some(c) => c, .None => usize(0));
     if(ebc == usize(0), {
       eshown = usize(30);
     }, {
-      eid := match(ids.get(ebest), .Some(i) => i, .None => usize(0));
-      eprintln(`[spec-report]   evals=${ebc.to_string()} id=${eid.to_string()} ${match(g_node_eval_labels.with(m => m.get_cloned(&eid)), .Some(l) => l, .None => String.from("?"))}`);
+      eid := match(ids.get(ebest).copied(), .Some(i) => i, .None => usize(0));
+      eprintln(`[spec-report]   evals=${ebc.to_string()} id=${eid.to_string()} ${match(g_node_eval_labels.with(m => m.get(&eid).cloned()), .Some(l) => l, .None => String.from("?"))}`);
       ecounts(ebest) = usize(0);
       eshown = (eshown + usize(1));
     });
@@ -3556,7 +3556,7 @@ purge_expr_side_tables :: (fn(ids : &ArrayList(usize)) -> unit)({
   (i : usize) = usize(0);
   while(i < ids.len(), {
     match(
-      ids.get(i),
+      ids.get(i).copied(),
       .Some(id) => _purge_expr_side_tables_at(id),
       .None => ()
     );
@@ -3595,7 +3595,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
     return(());
   });
   defines_fn := match(
-    table.data.*.with({ &id }(m) => m.get_cloned(&id.*)),
+    table.data.*.with({ &id }(m) => m.get(&id.*).cloned()),
     .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.FuncVal(_, _)) => true, _ => false), .None => false),
     .None => false
   );
@@ -3610,7 +3610,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
       purge_executed_clone_metadata(table, &callee.*, lo, hi);
       (ai : usize) = usize(0);
       while(ai < args.len(), {
-        match(args.get_cloned(ai), .Some(a) => purge_executed_clone_metadata(table, &a, lo, hi), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => purge_executed_clone_metadata(table, &a, lo, hi), .None => ());
         ai = (ai + usize(1));
       });
     },
@@ -3659,7 +3659,7 @@ _amr_bounds :: (fn(node : &AstExpr, reference : &Token, lo : Token, hi : Token) 
       (mut(i) : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             acc = recur(&a, reference, Rc.clone(acc.0), Rc.clone(acc.1));
           },
@@ -3683,7 +3683,7 @@ ast_comparable_token_bounds :: (fn(node : &AstExpr, reference : &Token) -> Tuple
 /// `var_id` (`ArgMoveRegion`): there the call that moves it has not run yet.
 arg_move_region_holds :: (fn(var_id : usize, node : &AstExpr) -> bool)(
   match(
-    g_arg_move_regions.with({ var_id }(m) => m.get_cloned(&var_id)),
+    g_arg_move_regions.with({ var_id }(m) => m.get(&var_id).cloned()),
     .Some(r) => {
       b := ast_comparable_token_bounds(node, &r.start);
       _amr_comparable(&b.0, &r.start) && ((r.start.*.character <= b.0.*.character) && (b.1.*.character <= r.end.*.character))

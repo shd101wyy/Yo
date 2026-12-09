@@ -174,14 +174,14 @@ _fr_row_of :: (fn(src : &String, off : usize) -> usize)({
 /// next lines, and a report is one line.
 _fr_first_line :: (fn(message : &String) -> String)({
   lines := message.split(String.from("\n"));
-  match(lines.get_cloned(usize(0)), .Some(l) => l, .None => String.new())
+  match(lines.get(usize(0)).cloned(), .Some(l) => l, .None => String.new())
 });
 /// The edits of one site, or a report of why it is left as it is.
 _fr_site_edits :: (
   fn(src : &String, toks : &ArrayList(_FrTok), index : &HashMap(usize, usize), site : &FutureIoRowSite, path : &String, edits : &mut ArrayList(_FrEdit), reports : &mut ArrayList(String)) -> unit
 )({
   cut_off := _fr_ast_start(&site.cut);
-  cut_i := match(index.get_cloned(&cut_off), .Some(i) => i, .None => _FR_NONE);
+  cut_i := match(index.get(&cut_off).cloned(), .Some(i) => i, .None => _FR_NONE);
   if((cut_i == _FR_NONE) || (cut_i == usize(0)) || (toks((cut_i - usize(1))).kind != TokenKind.Comma), {
     row := if(cut_off == _FR_NONE, usize(0), _fr_row_of(src, cut_off));
     reports.push(`fix: future-io-row: ${path}:${row.to_string()}: the \`Io\` is not a written argument here; rewrite it by hand`);
@@ -194,9 +194,9 @@ _fr_site_edits :: (
     &site.method,
     .Some(m) => {
       m_off := usize(ast_expr_token(m).*.byte_offset);
-      m_i := match(index.get_cloned(&m_off), .Some(i) => i, .None => _FR_NONE);
+      m_i := match(index.get(&m_off).cloned(), .Some(i) => i, .None => _FR_NONE);
       recv_off := match(&site.receiver, .Some(r) => _fr_ast_start(r), .None => _FR_NONE);
-      recv_i := match(index.get_cloned(&recv_off), .Some(i) => i, .None => _FR_NONE);
+      recv_i := match(index.get(&recv_off).cloned(), .Some(i) => i, .None => _FR_NONE);
       if((m_i == _FR_NONE) || (recv_i == _FR_NONE) || (m_i < (recv_i + usize(2))) || (toks((m_i - usize(1))).kind != TokenKind.Dot), {
         reports.push(`fix: future-io-row: ${path}:${_fr_row_of(src, cut_off).to_string()}: the call's receiver is not written before \`.${ast_expr_token(m).*.value.*}\`; rewrite it by hand`);
         return(());
@@ -291,7 +291,7 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
     u := unreached(ui).clone();
     u_file := _fr_canon(&u.module, &std_path);
     match(
-      by_file.get_cloned(&u_file),
+      by_file.get(&u_file).cloned(),
       .Some(_) => reports.push(`fix: future-io-row: ${u_file}:${(u.row + u32(1)).to_string()}:${(u.column + u32(1)).to_string()}: an \`${u.method}\` inside an arm no evaluation reaches (a compile-time condition selects another arm, or this one is false at compile time); rewrite it by hand`),
       .None => ()
     );
@@ -306,7 +306,7 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
     bad_file := _fr_canon(&bad.module, &std_path);
     bad_message := _fr_first_line(&bad.message);
     match(
-      by_file.get_cloned(&bad_file),
+      by_file.get(&bad_file).cloned(),
       .Some(_) => reports.push(`fix: future-io-row: ${bad_file}:${(bad.row + u32(1)).to_string()}:${(bad.column + u32(1)).to_string()}: the trial evaluation of test ${bad.name} fails here (${bad_message}); nothing after that point is evaluated, so an await or spawn there is left as it is; rewrite it by hand`),
       .None => ()
     );
@@ -315,7 +315,7 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
   (wi : usize) = usize(0);
   while(wi < files.len(), wi = (wi + usize(1)), {
     abs := _fr_canon(&files(wi), &std_path);
-    file_sites := match(by_file.get_cloned(&abs), .Some(l) => l, .None => ArrayList(FutureIoRowSite).new());
+    file_sites := match(by_file.get(&abs).cloned(), .Some(l) => l, .None => ArrayList(FutureIoRowSite).new());
     if(file_sites.len() > usize(0), {
       src := String.from_bytes(try(io.await(read(Path.new(abs.clone()), io))));
       toks := match(_fr_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs} does not lex`)))));

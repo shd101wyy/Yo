@@ -103,7 +103,7 @@ _cfc_bucket_index :: (fn(fid : &String) -> Option(usize))(
 _cfc_bucket :: (fn(fid : &String) -> Option(ComptimeFnCacheEntry))(
   match(
     _cfc_bucket_index(fid),
-    .Some(bi) => g_comptime_fn_caches.with(xs => xs.get_cloned(bi)),
+    .Some(bi) => g_comptime_fn_caches.with(xs => xs.get(bi).cloned()),
     .None => Option(ComptimeFnCacheEntry).None
   )
 );
@@ -151,7 +151,7 @@ _has_abstract_some :: (fn(ty : &TypeValue) -> bool)({
   (found : bool) = false;
   while((i < somes.len()) && !found, {
     match(
-      somes.get_cloned(i),
+      somes.get(i).cloned(),
       .Some(Rc(.SomeT({ resolution : has_rc }))) => if(has_rc.is_none(), {
         found = true;
       }),
@@ -482,9 +482,9 @@ _arg_vals_equal :: (fn(a : &ArrayList(EvalValue), b : &ArrayList(EvalValue)) -> 
   n := a.len();
   while((i < n) && ok, {
     match(
-      a.get_cloned(i),
+      a.get(i).cloned(),
       .Some(av) => match(
-        b.get_cloned(i),
+        b.get(i).cloned(),
         .Some(bv) => {
           ok = _ctfe_args_equal(&av, &bv);
         },
@@ -688,7 +688,7 @@ _instance_type_args :: (fn(arg_vals : &ArrayList(EvalValue)) -> SharedList(TypeV
   (i : usize) = usize(0);
   while(i < arg_vals.len(), {
     match(
-      arg_vals.get_cloned(i),
+      arg_vals.get(i).cloned(),
       .Some(Rc(.TypeVal(t))) => out.push(Rc.clone(t)),
       .Some(_) => out.push(Rc.new(TypeValueNode.Unit)),
       .None => ()
@@ -708,8 +708,8 @@ _ctfe_origin_spellings_equal :: (fn(a : &ArrayList(EvalValue), b : &ArrayList(Ev
   while(i < a.len(), i = (i + usize(1)), {
     sa := ArrayList(String).new();
     sb := ArrayList(String).new();
-    match(a.get_cloned(i), .Some(Rc(.TypeVal(ta))) => _ctfe_origin_spelling_into(&ta, &mut sa, u32(0)), _ => ());
-    match(b.get_cloned(i), .Some(Rc(.TypeVal(tb))) => _ctfe_origin_spelling_into(&tb, &mut sb, u32(0)), _ => ());
+    match(a.get(i).cloned(), .Some(Rc(.TypeVal(ta))) => _ctfe_origin_spelling_into(&ta, &mut sa, u32(0)), _ => ());
+    match(b.get(i).cloned(), .Some(Rc(.TypeVal(tb))) => _ctfe_origin_spelling_into(&tb, &mut sb, u32(0)), _ => ());
     if(sa.len() != sb.len(), {
       return(false);
     });
@@ -784,7 +784,7 @@ _restamp_instance_origins :: (fn(v : EvalValue, arg_vals : &ArrayList(EvalValue)
   (carries : bool) = false;
   (i : usize) = usize(0);
   while((i < arg_vals.len()) && !carries, {
-    if(match(arg_vals.get_cloned(i), .Some(Rc(.TypeVal(t))) => type_carries_origin(&t), _ => false), {
+    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(t))) => type_carries_origin(&t), _ => false), {
       carries = true;
     });
     i = (i + usize(1));
@@ -971,7 +971,7 @@ evaluate_comptime_fn_call :: (
   (fai : usize) = usize(0);
   while((fai < n_fa) && collect_ok, {
     match(
-      arg_values.forall_args.get_cloned(fai),
+      arg_values.forall_args.get(fai).cloned(),
       .Some(e) => match(
         e.value.clone(),
         .Some(v) => {
@@ -991,7 +991,7 @@ evaluate_comptime_fn_call :: (
   (ai : usize) = usize(0);
   while((ai < n_a) && collect_ok, {
     match(
-      arg_values.args.get_cloned(ai),
+      arg_values.args.get(ai).cloned(),
       .Some(e) => match(
         e.value.clone(),
         .Some(v) => {
@@ -1011,7 +1011,7 @@ evaluate_comptime_fn_call :: (
   (vai : usize) = usize(0);
   while((vai < n_va) && collect_ok, {
     match(
-      arg_values.variadic_args.get_cloned(vai),
+      arg_values.variadic_args.get(vai).cloned(),
       .Some(e) => match(
         e.value.clone(),
         .Some(v) => {
@@ -1036,7 +1036,7 @@ evaluate_comptime_fn_call :: (
         .Some(gbc_ce) => {
           if((arg_values.args.len() == usize(1)), {
             match(
-              arg_values.args.get_cloned(usize(0)),
+              arg_values.args.get(usize(0)).cloned(),
               .Some(gbc_ae) => gbc_unary_op_site(gbc_ce, &gbc_ae.arg_type, caller_env, ctx),
               .None => ()
             )
@@ -1067,7 +1067,7 @@ evaluate_comptime_fn_call :: (
     (dbge_i : usize) = usize(0);
     while(dbge_i < all_arg_vals.len(), {
       match(
-        all_arg_vals.get_cloned(dbge_i),
+        all_arg_vals.get(dbge_i).cloned(),
         .Some(dv) => {
           dbge_args.push_str(value_to_string(&dv).as_str());
           dbge_args.push_str(" | ");
@@ -1096,7 +1096,7 @@ evaluate_comptime_fn_call :: (
     (uai : usize) = usize(0);
     while((uai < all_arg_vals.len()) && !any_arg_unknown, {
       match(
-        all_arg_vals.get_cloned(uai),
+        all_arg_vals.get(uai).cloned(),
         .Some(v) => if(is_unknown_val(&v), {
           any_arg_unknown = true;
         }),
@@ -1124,7 +1124,7 @@ evaluate_comptime_fn_call :: (
       (dbg_i : usize) = usize(0);
       while(dbg_i < all_arg_vals.len(), {
         match(
-          all_arg_vals.get_cloned(dbg_i),
+          all_arg_vals.get(dbg_i).cloned(),
           .Some(dv) => {
             dbg_args.push_str(value_to_string(&dv).as_str());
             dbg_args.push_str(" | ");
@@ -1173,7 +1173,7 @@ evaluate_comptime_fn_call :: (
       (cti : usize) = usize(0);
       while((cti < all_arg_vals.len()) && ok2, {
         match(
-          all_arg_vals.get_cloned(cti),
+          all_arg_vals.get(cti).cloned(),
           .Some(v) => if(!is_type_val(&v), {
             ok2 = false;
           }),
@@ -1203,7 +1203,7 @@ evaluate_comptime_fn_call :: (
     (sc_i : usize) = usize(0);
     while((sc_i < all_arg_vals.len()) && should_cache, {
       match(
-        all_arg_vals.get_cloned(sc_i),
+        all_arg_vals.get(sc_i).cloned(),
         .Some(sc_v) => match(
           sc_v,
           Rc(.TypeVal(sc_t)) => {
@@ -1267,7 +1267,7 @@ evaluate_comptime_fn_call :: (
   (cached_hit_args : Option(ArrayList(EvalValue))) = Option(ArrayList(EvalValue)).None;
   if(should_cache, {
     match(
-      g_comptime_fn_caches.with(xs => xs.get_cloned(the_entry_idx)),
+      g_comptime_fn_caches.with(xs => xs.get(the_entry_idx).cloned()),
       .Some(entry) => {
         for(&entry.caches, cache => {
           if(cached_result.is_none(), {
@@ -1277,9 +1277,9 @@ evaluate_comptime_fn_call :: (
               n_av := all_arg_vals.len();
               while((ami < n_av) && args_match, {
                 match(
-                  cache.arg_values.get_cloned(ami),
+                  cache.arg_values.get(ami).cloned(),
                   .Some(cached_av) => match(
-                    all_arg_vals.get_cloned(ami),
+                    all_arg_vals.get(ami).cloned(),
                     .Some(given_av) => {
                       args_match = _ctfe_args_equal(&cached_av, &given_av);
                     },
@@ -1355,7 +1355,7 @@ evaluate_comptime_fn_call :: (
   );
   _cfc_push(the_entry_idx, temp_cache);
   temp_cache_index := match(
-    g_comptime_fn_caches.with(xs => xs.get_cloned(the_entry_idx)),
+    g_comptime_fn_caches.with(xs => xs.get(the_entry_idx).cloned()),
     .Some(entry) => (entry.caches.len() - usize(1)),
     .None => usize(0)
   );
@@ -1505,7 +1505,7 @@ evaluate_comptime_fn_call :: (
   (tai : usize) = usize(0);
   while(tai < all_arg_vals.len(), {
     match(
-      all_arg_vals.get_cloned(tai),
+      all_arg_vals.get(tai).cloned(),
       .Some(av) => {
         match(
           av,
@@ -1554,7 +1554,7 @@ evaluate_comptime_fn_call :: (
       if(cni > usize(0), {
         nm.push_str(", ");
       });
-      match(all_arg_vals.get_cloned(cni), .Some(cav) => nm.push_str(value_to_string(&cav).as_str()), .None => ());
+      match(all_arg_vals.get(cni).cloned(), .Some(cav) => nm.push_str(value_to_string(&cav).as_str()), .None => ());
       cni = (cni + usize(1));
     });
     nm.push_str(")");
@@ -1575,7 +1575,7 @@ evaluate_comptime_fn_call :: (
       Rc(.Atom(_, ca_tok)) => ca_tok.*.*.value.*.clone(),
       Rc(.FnCall(_, ce_fn, Rc(ce_args), ce_infix, _)) => cond(
         (ce_infix.* && (ce_args.len() == usize(2)) && ast_expr_is_atom_of(&ce_fn.*, ".")) => match(
-          ce_args.get_cloned(usize(1)),
+          ce_args.get(usize(1)).cloned(),
           .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
           .None => String.from("")
         ),
@@ -1608,7 +1608,7 @@ evaluate_comptime_fn_call :: (
             if(dai > usize(0), {
               disp.push_str(", ");
             });
-            match(all_arg_vals.get_cloned(dai), .Some(dav) => disp.push_str(value_to_string(&dav).as_str()), .None => ());
+            match(all_arg_vals.get(dai).cloned(), .Some(dav) => disp.push_str(value_to_string(&dav).as_str()), .None => ());
             dai = (dai + usize(1));
           });
           disp.push_str(")");
@@ -1619,7 +1619,7 @@ evaluate_comptime_fn_call :: (
           (has_origin_arg : bool) = false;
           (hoi : usize) = usize(0);
           while(hoi < all_arg_vals.len(), {
-            if(match(all_arg_vals.get_cloned(hoi), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
+            if(match(all_arg_vals.get(hoi).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
               has_origin_arg = true;
             });
             hoi = (hoi + usize(1));
@@ -1634,7 +1634,7 @@ evaluate_comptime_fn_call :: (
                 tpl.push_str(", ");
               });
               match(
-                all_arg_vals.get_cloned(tpl_i),
+                all_arg_vals.get(tpl_i).cloned(),
                 .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => tpl.push_str(DISPLAY_ORIGIN_MARK),
                 .Some(tav) => tpl.push_str(value_to_string(&tav).as_str()),
                 .None => ()

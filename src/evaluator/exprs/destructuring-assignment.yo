@@ -78,7 +78,7 @@ _label_already_seen :: (fn(seen : &ArrayList(String), label : &String) -> bool)(
   (mut(found) : bool) = false;
   while((i < seen.len()) && !found, {
     match(
-      seen.get_cloned(i),
+      seen.get(i).cloned(),
       .Some(s) => {
         if(s == label.*, {
           found = true;
@@ -167,7 +167,7 @@ _reject_shadowing :: (fn(env : &Environment, var_name : &String, at : &Token, ct
     return(.Ok(()));
   });
   match(
-    existing.get_cloned(n - usize(1)),
+    existing.get(n - usize(1)).cloned(),
     .Some(shadow_var) => {
       mut(sh_entries) := ArrayList(TokenAndError).new();
       sh_entries.push(
@@ -252,7 +252,7 @@ _find_field_index :: (fn(field_labels : &ArrayList(String), label : &String) -> 
   (mut(result) : Option(usize)) = Option(usize).None;
   while((i < field_labels.len()) && match(result, .None => true, _ => false), {
     match(
-      field_labels.get_cloned(i),
+      field_labels.get(i).cloned(),
       .Some(s) => {
         if(s == label.*, {
           result = Option(usize).Some(i);
@@ -349,19 +349,19 @@ handle_member_destructuring :: (
     // mutable (per name); `desugar_if_calls` stripped the marker and recorded
     // the name (`is_mut_binding`). A malformed marker is rejected here.
     try(reject_malformed_mut_marker(lhs, i));
-    lhs_field := match(lhs_fields.get_cloned(i), .Some(f) => f, .None => make_err_expr());
+    lhs_field := match(lhs_fields.get(i).cloned(), .Some(f) => f, .None => make_err_expr());
     if(ast_expr_is_fn_call_of(&lhs_field, BK_COLON, Option(usize).Some(usize(2))), {
       try(reject_malformed_mut_marker(&lhs_field, usize(1)));
     });
     (mut(field_index) : usize) = i; // default: positional
     (mut(field_value_opt) : Option(EvalValue)) = Option(EvalValue).None;
     (mut(rhs_field_label) : String) = match(
-      rhs_field_labels.get_cloned(field_index),
+      rhs_field_labels.get(field_index).cloned(),
       .Some(l) => l,
       .None => String.from("")
     );
     (mut(rhs_field_type) : TypeValue) = match(
-      rhs_field_types.get_cloned(field_index),
+      rhs_field_types.get(field_index).cloned(),
       .Some(t) => t,
       .None => Rc.new(TypeValueNode.Unit)
     );
@@ -380,8 +380,8 @@ handle_member_destructuring :: (
           match(
             Rc.clone(lhs_field),
             Rc(.FnCall(_, _, Rc(args), _, _)) => (
-              match(args.get_cloned(usize(0)), .Some(a) => (ast_expr_token(&a).*.value.* == "..."), .None => false) &&
-                match(args.get_cloned(usize(1)), .Some(b) => (ast_expr_token(&b).*.value.* == "..."), .None => false)
+              match(args.get(usize(0)).cloned(), .Some(a) => (ast_expr_token(&a).*.value.* == "..."), .None => false) &&
+                match(args.get(usize(1)).cloned(), .Some(b) => (ast_expr_token(&b).*.value.* == "..."), .None => false)
             ),
             _ => false
           )
@@ -408,8 +408,8 @@ handle_member_destructuring :: (
       // Spread: destructure all rhs fields not yet seen.
       (mut(j) : usize) = usize(0);
       while(j < rhs_field_labels.len(), {
-        flab := match(rhs_field_labels.get_cloned(j), .Some(l) => l, .None => String.from(""));
-        fty := match(rhs_field_types.get_cloned(j), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        flab := match(rhs_field_labels.get(j).cloned(), .Some(l) => l, .None => String.from(""));
+        fty := match(rhs_field_types.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         if(!_label_already_seen(&seen_labels, flab.clone()), {
           {
             seen_labels.push(flab.clone());
@@ -485,12 +485,12 @@ handle_member_destructuring :: (
       if(is_labeled, {
         left_side_opt := match(
           Rc.clone(lhs_field),
-          Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)),
+          Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(),
           _ => Option(AstExpr).None
         );
         right_side_opt := match(
           Rc.clone(lhs_field),
-          Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(1)),
+          Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(1)).cloned(),
           _ => Option(AstExpr).None
         );
         left_side := match(left_side_opt, .Some(e) => Rc.clone(e), .None => make_err_expr());
@@ -519,8 +519,8 @@ handle_member_destructuring :: (
           },
           .Some(fi) => {
             field_index = fi;
-            rhs_field_label = match(rhs_field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-            rhs_field_type = match(rhs_field_types.get_cloned(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+            rhs_field_label = match(rhs_field_labels.get(fi).cloned(), .Some(l) => l, .None => String.from(""));
+            rhs_field_type = match(rhs_field_types.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
           }
         );
         // Get field value at the resolved index.
@@ -807,8 +807,8 @@ handle_member_destructuring :: (
     ltok := ast_expr_token(lhs);
     (fi : usize) = usize(0);
     while(fi < rhs_field_labels.len(), fi = (fi + usize(1)), {
-      flab := match(rhs_field_labels.get_cloned(fi), .Some(l) => l, .None => String.new());
-      fty := match(rhs_field_types.get_cloned(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+      flab := match(rhs_field_labels.get(fi).cloned(), .Some(l) => l, .None => String.new());
+      fty := match(rhs_field_types.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
       unbound := (!_label_already_seen(&seen_labels, flab.clone()) || _label_already_seen(&wild_labels, flab.clone()));
       is_ref_part := match(&fty, Rc(.Reference(_, _, _)) => true, _ => false);
       if(unbound && !is_ref_part && type_contains_rc_cell_or_move_only(&fty), {
@@ -893,7 +893,7 @@ destructure_type :: (
   // `&` reborrow
   // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
   through_shared := (
-    !consumes && !lends && !is_compile_time_only && !t_slot_is_mut_ref(rhs_type_in) && !(is_rhs_atom && match(get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last_cloned(), .Some(sv) => variable_is_mut_borrow(&sv), .None => false))
+    !consumes && !lends && !is_compile_time_only && !t_slot_is_mut_ref(rhs_type_in) && !(is_rhs_atom && match(get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last().cloned(), .Some(sv) => variable_is_mut_borrow(&sv), .None => false))
   );
   // -------------------------------------------------------------------
   // Struct / union / module destructuring

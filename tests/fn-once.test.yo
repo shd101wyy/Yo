@@ -231,7 +231,7 @@ test("FnOnce: a one-expression body reads its RC capture before dropping it", {
     mut(a) := ArrayList(i64).new();
     a.push(i64(42));
     r := _OnceRes(a : a);
-    (f : Impl(FnOnce() -> i64)) = ({ r }() => r.a.get(usize(0)).unwrap_or(i64(-1)));
+    (f : Impl(FnOnce() -> i64)) = ({ r }() => r.a.get(usize(0)).copied().unwrap_or(i64(-1)));
     assert(f() == i64(42), "the capture is read, then dropped");
   };
   assert(g_once_disposed == (before + i32(1)), "disposed once");
@@ -248,7 +248,7 @@ test("FnOnce: an RC capture of a binding that stays live is a counted copy", {
   mut(b) := ArrayList(i64).new();
   b.push(i64(99));
   assert(a.len() == usize(2), "the source list is intact after the call released the capture");
-  assert(a.get(usize(0)).unwrap_or(i64(-1)) == i64(11), "its buffer was not reused");
+  assert(a.get(usize(0)).copied().unwrap_or(i64(-1)) == i64(11), "its buffer was not reused");
   assert(b.len() == usize(1), "an unrelated list is unaffected");
 });
 test("FnOnce: a temporary callee releases its captures once", {
@@ -437,7 +437,7 @@ _once_eat_dyn_fn :: (fn(sink(g) : Box(Dyn(Fn(x : i32) -> i32))) -> i32)(g(i32(1)
 _OnceSum :: struct(n : i32);
 impl(_OnceSum, plus : (fn(self : &Self, k : i32) -> i32)(self.n + k));
 _once_eat_mk :: (fn(sink(mk) : Impl(Fn(x : i32) -> _OnceSum)) -> i32)(mk(i32(0)).n);
-_once_first :: (fn(sink(xs) : ArrayList(i32)) -> i32)(match(xs.get(usize(0)), .Some(v) => v, .None => i32(0)));
+_once_first :: (fn(sink(xs) : ArrayList(i32)) -> i32)(match(xs.get(usize(0)).copied(), .Some(v) => v, .None => i32(0)));
 test("FnOnce: a one-argument call of an FnOnce local is either operand of ==", {
   before := g_once_disposed;
   {

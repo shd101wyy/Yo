@@ -15,7 +15,7 @@ test("BTreeMap.insert inserts single entry", {
   m.insert(i32(10), i32(100));
   assert(m.len() == usize(1), "len should be 1");
   assert(!m.is_empty(), "should not be empty");
-  v := m.get(i32(10));
+  v := m.get(i32(10)).copied();
   assert(v.is_some(), "key 10 should exist");
   assert(v.unwrap() == i32(100), "value should be 100");
 });
@@ -62,12 +62,12 @@ test("BTreeMap.insert handles many entries", {
 test("BTreeMap.get returns None for missing key", {
   mut(m) := BTreeMap(i32, i32).new();
   m.insert(i32(1), i32(10));
-  r := m.get(i32(99));
+  r := m.get(i32(99)).copied();
   assert(r.is_none(), "key 99 should not exist");
 });
 test("BTreeMap.get returns None for empty map", {
   m := BTreeMap(i32, i32).new();
-  r := m.get(i32(1));
+  r := m.get(i32(1)).copied();
   assert(r.is_none(), "empty map should return None");
 });
 // ===== Remove Tests =====
@@ -80,7 +80,7 @@ test("BTreeMap.remove removes existing key", {
   assert(removed.is_some(), "should return removed value");
   assert(removed.unwrap() == i32(20), "removed value should be 20");
   assert(m.len() == usize(2), "len should be 2");
-  assert(m.get(i32(2)).is_none(), "key 2 should be gone");
+  assert(m.get(i32(2)).copied().is_none(), "key 2 should be gone");
 });
 test("BTreeMap.remove returns None for missing key", {
   mut(m) := BTreeMap(i32, i32).new();
@@ -117,8 +117,8 @@ test("BTreeMap.first_key_value returns smallest key entry", {
   m.insert(i32(20), i32(2));
   entry := m.first_key_value();
   assert(entry.is_some(), "min should exist");
-  assert(entry.unwrap().0 == i32(10), "min key should be 10");
-  assert(entry.unwrap().1 == i32(1), "min value should be 1");
+  assert(entry.unwrap().0.* == i32(10), "min key should be 10");
+  assert(entry.unwrap().1.* == i32(1), "min value should be 1");
 });
 test("BTreeMap.last_key_value returns largest key entry", {
   mut(m) := BTreeMap(i32, i32).new();
@@ -127,8 +127,8 @@ test("BTreeMap.last_key_value returns largest key entry", {
   m.insert(i32(20), i32(2));
   entry := m.last_key_value();
   assert(entry.is_some(), "max should exist");
-  assert(entry.unwrap().0 == i32(30), "max key should be 30");
-  assert(entry.unwrap().1 == i32(3), "max value should be 3");
+  assert(entry.unwrap().0.* == i32(30), "max key should be 30");
+  assert(entry.unwrap().1.* == i32(3), "max value should be 3");
 });
 test("BTreeMap.first_key_value returns None for empty map", {
   m := BTreeMap(i32, i32).new();
@@ -141,15 +141,15 @@ test("BTreeMap.last_key_value returns None for empty map", {
 test("BTreeMap.first_key_value and last_key_value same for single entry", {
   mut(m) := BTreeMap(i32, i32).new();
   m.insert(i32(42), i32(100));
-  assert(m.first_key_value().unwrap().0 == i32(42), "first_key_value key should be 42");
-  assert(m.last_key_value().unwrap().0 == i32(42), "last_key_value key should be 42");
+  assert(m.first_key_value().unwrap().0.* == i32(42), "first_key_value key should be 42");
+  assert(m.last_key_value().unwrap().0.* == i32(42), "last_key_value key should be 42");
 });
 // ===== Mixed Operations =====
 test("BTreeMap insert then remove then insert again", {
   mut(m) := BTreeMap(i32, i32).new();
   m.insert(i32(5), i32(50));
   m.remove(i32(5));
-  assert(m.get(i32(5)).is_none(), "key should be gone");
+  assert(m.get(i32(5)).copied().is_none(), "key should be gone");
   m.insert(i32(5), i32(99));
   assert(m(i32(5)) == i32(99), "re-inserted value should be 99");
   assert(m.len() == usize(1), "len should be 1");
@@ -164,8 +164,8 @@ test("BTreeMap ordering after mixed inserts and removes", {
   m.remove(i32(3));
   m.remove(i32(7));
   assert(m.len() == usize(3), "len should be 3");
-  assert(m.first_key_value().unwrap().0 == i32(1), "first_key_value should be 1");
-  assert(m.last_key_value().unwrap().0 == i32(9), "last_key_value should be 9");
+  assert(m.first_key_value().unwrap().0.* == i32(1), "first_key_value should be 1");
+  assert(m.last_key_value().unwrap().0.* == i32(9), "last_key_value should be 9");
 });
 // ---- Iterator Tests ----
 test("BTreeMap into_iter - empty map", {
@@ -243,7 +243,7 @@ test("BTreeMap.insert returns None for a new key and Some(old) when it replaces"
   assert(m.insert(i32(7), i32(70)).is_none(), "another new key");
   old_ := m.insert(i32(5), i32(55));
   assert(old_.is_some() && (old_.unwrap() == i32(50)), "the replaced value comes back");
-  assert(m.get(i32(5)).unwrap() == i32(55), "and the new value is stored");
+  assert(m.get(i32(5)).copied().unwrap() == i32(55), "and the new value is stored");
   assert(m.len() == usize(2), "replacing does not grow the map");
 });
 test("contains_key reports membership without cloning the value", {
@@ -363,31 +363,31 @@ test("collect builds a BTreeMap through FromIterator", {
   src.insert(i32(2), i32(20));
   mut(out) := src.into_iter().collect(BTreeMap(i32, i32));
   assert(out.len() == usize(3), "every entry arrived");
-  assert(out.get(i32(1)).unwrap() == i32(10), "first entry");
-  assert(out.get(i32(3)).unwrap() == i32(30), "last entry");
+  assert(out.get(i32(1)).copied().unwrap() == i32(10), "first entry");
+  assert(out.get(i32(3)).copied().unwrap() == i32(30), "last entry");
   assert(match(out.pop_first(), .Some(e) => (e.0 == i32(1)), .None => false), "and the collection is SORTED");
 });
 test("BTreeMap Default is the empty map", {
   mut(m) := BTreeMap(i32, i32).default();
   assert(m.len() == usize(0), "default map is empty");
   m.insert(i32(1), i32(10));
-  assert(m.get(i32(1)).unwrap() == i32(10), "the default map is a usable map");
+  assert(m.get(i32(1)).copied().unwrap() == i32(10), "the default map is a usable map");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
-test("get_cloned, first_key_value_cloned and last_key_value_cloned clone in place", {
+test("get(k).cloned() clones in place; first_key_value and last_key_value lend the pair", {
   mut(m) := BTreeMap(i32, ArrayList(i32)).new();
-  assert(m.first_key_value_cloned().is_none() && m.last_key_value_cloned().is_none(), "empty: none");
+  assert(m.first_key_value().is_none() && m.last_key_value().is_none(), "empty: none");
   mut(one) := ArrayList(i32).new();
   one.push(i32(1));
   m.insert(i32(2), one);
   m.insert(i32(1), ArrayList(i32).new());
-  mut(c) := m.get_cloned(&i32(2)).unwrap();
+  mut(c) := m.get(&i32(2)).cloned().unwrap();
   c.push(i32(9));
   assert(m(i32(2)).len() == usize(1), "the clone is independent");
-  assert(m.get_cloned(&i32(5)).is_none(), "absent: none");
-  assert(m.first_key_value_cloned().unwrap().0 == i32(1), "the smallest key");
-  last := m.last_key_value_cloned().unwrap();
-  assert((last.0 == i32(2)) && (last.1.len() == usize(1)), "the largest key");
+  assert(m.get(&i32(5)).cloned().is_none(), "absent: none");
+  assert(m.first_key_value().unwrap().0.* == i32(1), "the smallest key");
+  last := m.last_key_value().unwrap();
+  assert((last.0.* == i32(2)) && (last.1.len() == usize(1)), "the largest key");
 });
 // ===== B10: a map is a value (plans/archive/VALUES_BY_DEFAULT.md) =====
 test("clone is a deep copy: the clone's writes never reach the source (B10)", {
@@ -398,9 +398,9 @@ test("clone is a deep copy: the clone's writes never reach the source (B10)", {
   c.insert(`b`, i32(20));
   c.insert(`c`, i32(3));
   assert(m.len() == usize(2), "the source keeps its own length");
-  assert(m.get(`b`).unwrap() == i32(2), "and its own value for a replaced key");
-  assert(m.get(`c`).is_none(), "the source never saw the new key");
-  assert((c.len() == usize(3)) && (c.get(`b`).unwrap() == i32(20)), "the clone saw both writes");
+  assert(m.get(`b`).copied().unwrap() == i32(2), "and its own value for a replaced key");
+  assert(m.get(`c`).copied().is_none(), "the source never saw the new key");
+  assert((c.len() == usize(3)) && (c.get(`b`).copied().unwrap() == i32(20)), "the clone saw both writes");
 });
 test("clone clones every value in: a list value of the clone is its own (B10)", {
   mut(m) := BTreeMap(i32, ArrayList(i32)).new();
@@ -425,10 +425,10 @@ test("a NaN key is one key, ordered after every number, and aliases no other key
   m.insert(nan, i32(8));
   m.insert(f64(3.0), i32(3));
   assert(m.len() == usize(4), "four distinct keys under cmp");
-  assert(m.get(&f64(1.0)) == .Some(i32(1)), "1 keeps its value");
-  assert(m.get(&f64(2.0)) == .Some(i32(2)), "2 keeps its value");
-  assert(m.get(&f64(3.0)) == .Some(i32(3)), "3 keeps its value");
-  assert(m.get(&nan) == .Some(i32(8)), "the second NaN insert replaced the first");
+  assert(m.get(&f64(1.0)).copied() == .Some(i32(1)), "1 keeps its value");
+  assert(m.get(&f64(2.0)).copied() == .Some(i32(2)), "2 keeps its value");
+  assert(m.get(&f64(3.0)).copied() == .Some(i32(3)), "3 keeps its value");
+  assert(m.get(&nan).copied() == .Some(i32(8)), "the second NaN insert replaced the first");
   assert(match(m.pop_last(), .Some(e) => (e.0 != e.0), .None => false), "the NaN key is the last");
 });
 test("BTreeMap keys, values and iter lend in sorted order; values_mut writes", {
@@ -465,8 +465,8 @@ test("BTreeMap.get_mut writes a value in place and is None for a missing key", {
       assert(false, "key 1 is present");
     }
   );
-  assert(m.get(&i32(1)).unwrap() == i32(11), "the write reached the map");
-  assert(m.get(&i32(2)).unwrap() == i32(20), "other values are untouched");
+  assert(m.get(&i32(1)).copied().unwrap() == i32(11), "the write reached the map");
+  assert(m.get(&i32(2)).copied().unwrap() == i32(20), "other values are untouched");
   assert(m.get_mut(&i32(9)).is_none(), "an absent key is None");
 });
 test("A BTreeMap(String, V) is looked up by a &str: get, get_mut, contains_key, remove (Comparable)", {
@@ -474,9 +474,9 @@ test("A BTreeMap(String, V) is looked up by a &str: get, get_mut, contains_key, 
   m.insert(`b`, i32(2));
   m.insert(`a`, i32(1));
   m.insert(`c`, i32(3));
-  assert(m.get("a") == .Some(i32(1)), "get takes a literal");
+  assert(m.get("a").copied() == .Some(i32(1)), "get takes a literal");
   k := String.from("c");
-  assert(m.get(k.as_str()) == .Some(i32(3)), "get takes a String's as_str()");
+  assert(m.get(k.as_str()).copied() == .Some(i32(3)), "get takes a String's as_str()");
   assert(m.contains_key("b"), "contains_key takes a literal");
   assert(!m.contains_key("bb"), "a missing &str key between two keys");
   assert(!m.contains_key("0"), "a missing &str key before every key");
@@ -487,7 +487,7 @@ test("A BTreeMap(String, V) is looked up by a &str: get, get_mut, contains_key, 
     },
     .None => assert(false, "get_mut found b")
   );
-  assert(m.get("b") == .Some(i32(20)), "get_mut wrote through the &str lookup");
+  assert(m.get("b").copied() == .Some(i32(20)), "get_mut wrote through the &str lookup");
   assert(m.remove("a") == .Some(i32(1)), "remove takes a literal");
-  assert(m.get(&k) == .Some(i32(3)), "get still takes a &String (the identity)");
+  assert(m.get(&k).copied() == .Some(i32(3)), "get still takes a &String (the identity)");
 });

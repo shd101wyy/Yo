@@ -48,7 +48,7 @@ register_sm_captured_names :: (
   (i : usize) = usize(0);
   while(i < cvs.len(), {
     match(
-      cvs.get_cloned(i),
+      cvs.get(i).cloned(),
       .Some(v) => match(
         v.kind,
         .Local => if(v.base.decl_site.len() > usize(0), {
@@ -71,7 +71,7 @@ register_sm_captured_names :: (
 /// was empty).
 sm_local_field_name :: (fn(variable_id : &String) -> String)(
   match(
-    g_sm_local_field_names.with({ variable_id : &variable_id.* }(m) => m.get_cloned(variable_id.clone())),
+    g_sm_local_field_names.with({ variable_id : &variable_id.* }(m) => m.get(variable_id.clone()).cloned()),
     .Some(stable) => stable,
     .None => {
       pre := String.from("var_");
@@ -88,7 +88,7 @@ sm_local_field_name :: (fn(variable_id : &String) -> String)(
 get_state_machine_field_name :: (fn(variable_id : &String, aliases : &Option(HashMap(String, String))) -> String)({
   match(
     aliases,
-    .Some(a) => match(a.get_cloned(variable_id.clone()), .Some(al) => return(al), .None => ()),
+    .Some(a) => match(a.get(variable_id.clone()).cloned(), .Some(al) => return(al), .None => ()),
     .None => ()
   );
   sm_local_field_name(variable_id)
@@ -105,7 +105,7 @@ export(
 /// (a capture) is not a slot, and the local then has storage of its own.
 sm_storage_id :: (fn(v : &Variable, smv : &HashMap(String, CapturedVariable), remap : &Option(HashMap(String, String))) -> String)({
   canon := (fn(id : &String, remap : &Option(HashMap(String, String))) -> String)(
-    match(remap, .Some(rm) => match(rm.get_cloned(id.clone()), .Some(m) => m, .None => id.clone()), .None => id.clone())
+    match(remap, .Some(rm) => match(rm.get(id.clone()).cloned(), .Some(m) => m, .None => id.clone()), .None => id.clone())
   );
   own := canon(v.*.*.id().to_string(), remap);
   match(
@@ -113,7 +113,7 @@ sm_storage_id :: (fn(v : &Variable, smv : &HashMap(String, CapturedVariable), re
     .Some(ob) => {
       oid := canon(ob.*.id().to_string(), remap);
       match(
-        smv.get_cloned(oid.clone()),
+        smv.get(oid.clone()).cloned(),
         .Some(ocv) => match(ocv.kind, .Local => oid, .Outer => own),
         .None => own
       )
@@ -133,7 +133,7 @@ sm_slot_of :: (
   // Through node `key`'s recorded scope (scope-exit release,
   // plans/backlog/CODEGEN_MEMORY_REDUCTION.md §6.1).
   vs := scope_variables(key, env, name);
-  match(vs.last_cloned(), .Some(v) => sm_slot_of_variable(&v, smv, remap, aliases, capture_slot), .None => Option(String).None)
+  match(vs.last().cloned(), .Some(v) => sm_slot_of_variable(&v, smv, remap, aliases, capture_slot), .None => Option(String).None)
 });
 /// `sm_slot_of` for an already resolved binding. An outer (captured)
 /// variable's storage is its capture-struct field,
@@ -144,13 +144,13 @@ sm_slot_of_variable :: (
   fn(v : &Variable, smv : &HashMap(String, CapturedVariable), remap : &Option(HashMap(String, String)), aliases : &Option(HashMap(String, String)), capture_slot : &String) -> Option(String)
 )({
   id := sm_storage_id(v, smv, remap);
-  cv := match(smv.get_cloned(id.clone()), .Some(c) => c, .None => return(Option(String).None));
+  cv := match(smv.get(id.clone()).cloned(), .Some(c) => c, .None => return(Option(String).None));
   field := match(
     cv.kind,
     .Outer => `${capture_slot}.${sanitize_for_c_identifier(cv.base.name.clone(), false)}`,
     .Local => match(
       aliases,
-      .Some(al) => match(al.get_cloned(id.clone()), .Some(af) => af, .None => sm_local_field_name(id.clone())),
+      .Some(al) => match(al.get(id.clone()).cloned(), .Some(af) => af, .None => sm_local_field_name(id.clone())),
       .None => sm_local_field_name(id.clone())
     )
   );
@@ -214,7 +214,7 @@ sm_capture_move_flag_name :: (fn(label : String) -> String)(`__yo_mv___capture_$
 /// found as `_store_temp_var_to_state_machine_if_needed` finds it: by id key,
 /// then by the captured variable's name.
 sm_temp_slot_of :: (fn(temp_var : &String, smv : &HashMap(String, CapturedVariable)) -> Option(String))({
-  (found : Option(CapturedVariable)) = smv.get_cloned(temp_var.clone());
+  (found : Option(CapturedVariable)) = smv.get(temp_var.clone()).cloned();
   if(found.is_none(), {
     for(&smv, (_k, cv) => {
       if(cv.base.name == temp_var.*, {

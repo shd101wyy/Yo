@@ -124,7 +124,7 @@ _get_or_create_some_ty_for_trait :: (
     existing_vars := get_variables_from_env(env_mut, &var_name);
     if(existing_vars.len() > usize(0), {
       last_v := match(
-        existing_vars.last_cloned(),
+        existing_vars.last().cloned(),
         .Some(v) => v,
         .None => {
           return(
@@ -296,7 +296,7 @@ _apply_single_constraint_for_trait :: (
   if(ast_expr_is_fn_call_of(trait_expr, "!", .Some(usize(1))), {
     is_negated = true;
     unwrapped_te = match(
-      _fn_call_args(trait_expr).get_cloned(usize(0)),
+      _fn_call_args(trait_expr).get(usize(0)).cloned(),
       .Some(a) => a,
       .None => Rc.clone(trait_expr.*)
     );
@@ -384,7 +384,7 @@ _parse_trait_where_clauses :: (
   (ci : usize) = usize(0);
   while(ci < constraint_exprs.len(), {
     constraint_expr := match(
-      constraint_exprs.get_cloned(ci),
+      constraint_exprs.get(ci).cloned(),
       .Some(e) => e,
       .None => {
         ci = constraint_exprs.len();
@@ -407,8 +407,8 @@ _parse_trait_where_clauses :: (
       );
     });
     c_args := _fn_call_args(&constraint_expr);
-    lhs_expr := match(c_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-    rhs_expr := match(c_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+    lhs_expr := match(c_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+    rhs_expr := match(c_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
     // Resolve LHS — when `collect_pending` is set, an LHS that should wait
     // was collected as pending above, so the constraint is retried later
     // (e.g. `Self.Output <: Comptime` references the trait's own Output
@@ -429,7 +429,7 @@ _parse_trait_where_clauses :: (
       rhs_args := _fn_call_args(&rhs_expr);
       (ri : usize) = usize(0);
       while(ri < rhs_args.len(), {
-        rte := match(rhs_args.get_cloned(ri), .Some(a) => a, .None => make_err_expr());
+        rte := match(rhs_args.get(ri).cloned(), .Some(a) => a, .None => make_err_expr());
         rhs_trait_exprs.push(rte);
         ri = (ri + usize(1));
       });
@@ -439,7 +439,7 @@ _parse_trait_where_clauses :: (
     // Evaluate each trait expr and apply constraint
     (ti : usize) = usize(0);
     while(ti < rhs_trait_exprs.len(), {
-      trait_expr_item := match(rhs_trait_exprs.get_cloned(ti), .Some(a) => a, .None => make_err_expr());
+      trait_expr_item := match(rhs_trait_exprs.get(ti).cloned(), .Some(a) => a, .None => make_err_expr());
       ti = (ti + usize(1));
       // Check negation
       (is_neg : bool) = false;
@@ -447,7 +447,7 @@ _parse_trait_where_clauses :: (
       if(ast_expr_is_fn_call_of(&trait_expr_item, "!", .Some(usize(1))), {
         is_neg = true;
         unwrapped_te = match(
-          _fn_call_args(&trait_expr_item).get_cloned(usize(0)),
+          _fn_call_args(&trait_expr_item).get(usize(0)).cloned(),
           .Some(a) => a,
           .None => Rc.clone(trait_expr_item)
         );
@@ -617,8 +617,8 @@ _evaluate_trait_field :: (
   (expr_inner : AstExpr) = Rc.clone(expr.*);
   if(ast_expr_is_fn_call_of(expr, "?=", .Some(usize(2))), {
     inner_args := _fn_call_args(expr);
-    default_value_expr_opt = .Some(match(inner_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
-    expr_inner = match(inner_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+    default_value_expr_opt = .Some(match(inner_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
+    expr_inner = match(inner_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   });
   // Phase 2: detect `=` / `:=` / `::` assigned value
   if(ast_expr_is_fn_call_of(&expr_inner, BK_ASSIGN, .Some(usize(2))) ||
@@ -639,8 +639,8 @@ _evaluate_trait_field :: (
       );
     });
     av_args := _fn_call_args(&expr_inner);
-    assigned_value_expr_opt = .Some(match(av_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
-    expr_inner = match(av_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+    assigned_value_expr_opt = .Some(match(av_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
+    expr_inner = match(av_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   });
   // Cannot have both default and assigned
   if(default_value_expr_opt.is_some() && assigned_value_expr_opt.is_some(), {
@@ -664,8 +664,8 @@ _evaluate_trait_field :: (
   if(ast_expr_is_fn_call_of(&expr_inner, BK_COLON, .Some(usize(2))), {
     // `label : Type` form
     colon_args := _fn_call_args(&expr_inner);
-    lhs_label_expr := match(colon_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-    rhs_type_expr := match(colon_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+    lhs_label_expr := match(colon_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+    rhs_type_expr := match(colon_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
     // `comptime(label) : Type` is forbidden in traits
     if(ast_expr_is_fn_call_of(&lhs_label_expr, BK_COMPTIME, .Some(usize(1))), {
       return(
@@ -757,7 +757,7 @@ _evaluate_trait_field :: (
         Rc(.TraitT(_, fts_body, _, _, _, _)) => {
           fts := fts_body.field_types();
           match(
-            fts.get_cloned(trait_field_index),
+            fts.get(trait_field_index).cloned(),
             .Some(ft) => {
               expected_field_ty_opt = .Some(ft);
             },
@@ -899,7 +899,7 @@ _evaluate_trait_field :: (
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
       match(evaluated_av_gerr, .Some(evaluated_av_ge) => return(.Err(evaluated_av_ge)), .None => ());
-      evaluated_av := match(evaluated_av_gout.get_cloned(usize(0)), .Some(evaluated_av_g) => evaluated_av_g, .None => make_err_expr());
+      evaluated_av := match(evaluated_av_gout.get(usize(0)).cloned(), .Some(evaluated_av_g) => evaluated_av_g, .None => make_err_expr());
       av_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_av));
       av_info := match(
         av_info_opt,
@@ -1006,7 +1006,7 @@ _evaluate_trait_field :: (
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
       match(evaluated_dv_gerr, .Some(evaluated_dv_ge) => return(.Err(evaluated_dv_ge)), .None => ());
-      evaluated_dv := match(evaluated_dv_gout.get_cloned(usize(0)), .Some(evaluated_dv_g) => evaluated_dv_g, .None => make_err_expr());
+      evaluated_dv := match(evaluated_dv_gout.get(usize(0)).cloned(), .Some(evaluated_dv_g) => evaluated_dv_g, .None => make_err_expr());
       dv_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_dv));
       dv_info := match(
         dv_info_opt,
@@ -1116,7 +1116,7 @@ _evaluate_trait_field :: (
     (found_existing : bool) = false;
     if(existing_vars.len() > usize(0), {
       match(
-        existing_vars.last_cloned(),
+        existing_vars.last().cloned(),
         .Some(last_v) => {
           match(
             last_v.*.value().get(usize(0)),
@@ -1221,7 +1221,7 @@ evaluate_trait_type :: (
   // Find where clause exprs (last arg, if it's a where(...) call)
   (where_clause_exprs_opt : Option(ArrayList(AstExpr))) = Option(ArrayList(AstExpr)).None;
   if(args.len() > usize(0), {
-    last_arg := match(args.last_cloned(), .Some(a) => a, .None => make_err_expr());
+    last_arg := match(args.last().cloned(), .Some(a) => a, .None => make_err_expr());
     if(ast_expr_is_fn_call_of(&last_arg, BK_WHERE, .None), {
       w_args := _fn_call_args(&last_arg);
       if(w_args.len() == usize(0), {
@@ -1272,7 +1272,7 @@ evaluate_trait_type :: (
   (field_index : usize) = usize(0);
   (i : usize) = usize(0);
   while(i < args.len(), {
-    arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+    arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
     i = (i + usize(1));
     if(ast_expr_is_fn_call_of(&arg, BK_WHERE, .None), {
       if(i != args.len(), {
@@ -1350,7 +1350,7 @@ evaluate_trait_type :: (
           dyn(
             Box.new(
               format_error_message(
-                match(args.get_cloned(i - usize(1)), .Some(a) => ast_expr_token(&a), .None => ast_expr_token(expr)),
+                match(args.get(i - usize(1)).cloned(), .Some(a) => ast_expr_token(&a), .None => ast_expr_token(expr)),
                 `Duplicate label 3 "${field_result.label}" in trait`
               )
             )
@@ -1377,7 +1377,7 @@ evaluate_trait_type :: (
         (already_bound : bool) = false;
         if(existing_vars.len() > usize(0), {
           match(
-            existing_vars.last_cloned(),
+            existing_vars.last().cloned(),
             .Some(last_v) => {
               match(
                 last_v.*.value().get(usize(0)),
@@ -1433,7 +1433,7 @@ evaluate_trait_type :: (
     (pi : usize) = usize(0);
     while(pi < pending_constraints.len(), {
       match(
-        pending_constraints.get_cloned(pi),
+        pending_constraints.get(pi).cloned(),
         .Some(p) => {
           retry_list.push(Rc.clone(p.original_constraint_expr));
         },
@@ -1467,7 +1467,7 @@ evaluate_trait_type :: (
   field_labels := trait_body.field_labels();
   while(vf_i < field_types.len(), {
     vf_ty := match(
-      field_types.get_cloned(vf_i),
+      field_types.get(vf_i).cloned(),
       .Some(t) => t,
       .None => {
         vf_i = (vf_i + usize(1));
@@ -1488,7 +1488,7 @@ evaluate_trait_type :: (
             match(
               find_some_type_missing_comptime_constraint(&vf_ret, &env_mut),
               .Some(vf_missing) => {
-                vf_label := match(field_labels.get_cloned(vf_i), .Some(l) => l, .None => String.from("?"));
+                vf_label := match(field_labels.get(vf_i).cloned(), .Some(l) => l, .None => String.from("?"));
                 vf_missing_name := match(
                   &vf_missing,
                   Rc(.SomeT(id : _, name : vf_mn)) => vf_mn.clone(),

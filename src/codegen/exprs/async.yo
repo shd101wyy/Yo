@@ -182,7 +182,7 @@ _add_mapping :: (fn(mappings : &mut ArrayList(EffectFieldMapping), label : &Stri
   (mut(i) : usize) = usize(0);
   while((i < mappings.len()) && !exists, {
     match(
-      mappings.get_cloned(i),
+      mappings.get(i).cloned(),
       .Some(m) => if((m.effect_label == label.*) && (m.access_path == path.*), {
         exists = true;
       }),
@@ -295,7 +295,7 @@ _find_bundle_var_field :: (
       vid := sm_var.base.id.clone();
       alias_opt := match(
         state_machine_field_aliases,
-        .Some(al) => al.get_cloned(vid.clone()),
+        .Some(al) => al.get(vid.clone()).cloned(),
         .None => Option(String).None
       );
       match(
@@ -420,7 +420,7 @@ _first_struct_effect_type :: (fn(future_trait_type : &TypeValue) -> Option(TypeV
 /// function always meant.
 _capitalize_last_segment :: (fn(label : &String) -> String)({
   parts := label.split(".");
-  last := if(parts.len() > usize(0), match(parts.last_cloned(), .Some(p) => p, .None => label.clone()), label.clone());
+  last := if(parts.len() > usize(0), match(parts.last().cloned(), .Some(p) => p, .None => label.clone()), label.clone());
   if(last.len() == usize(0), {
     return(last);
   });
@@ -445,7 +445,7 @@ _bundle_io_field :: (fn(bundle : &TypeValue) -> Option(String))(
       });
       cond(
         io_labels.contains(&String.from("io")) => Option(String).Some(String.from("io")),
-        (io_labels.len() == usize(1)) => io_labels.get_cloned(usize(0)),
+        (io_labels.len() == usize(1)) => io_labels.get(usize(0)).cloned(),
         true => Option(String).None
       )
     },
@@ -542,12 +542,12 @@ generate_future_effect_setter :: (
     (mut(mi) : usize) = usize(0);
     while(mi < mappings.len(), {
       match(
-        mappings.get_cloned(mi),
+        mappings.get(mi).cloned(),
         .Some(m) => {
           keyword := if(first_case, String.from("if"), String.from("else if"));
           first_case = false;
           parts := m.effect_label.split(".");
-          last_seg := if(parts.len() > usize(0), match(parts.last_cloned(), .Some(p) => p, .None => m.effect_label.clone()), m.effect_label.clone());
+          last_seg := if(parts.len() > usize(0), match(parts.last().cloned(), .Some(p) => p, .None => m.effect_label.clone()), m.effect_label.clone());
           cap_last := _capitalize_last_segment(m.effect_label.clone());
           // Build the OR'd strcmp condition over the unique aliases.
           mut(cond_) := String.from("");
@@ -628,7 +628,7 @@ _join_names :: (fn(names : &ArrayList(String)) -> String)({
     if(i > usize(0), {
       out.push_str(", ");
     });
-    match(names.get_cloned(i), .Some(n) => out.push_str(n.as_str()), .None => ());
+    match(names.get(i).cloned(), .Some(n) => out.push_str(n.as_str()), .None => ());
     i = (i + usize(1));
   });
   out
@@ -657,13 +657,13 @@ _collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut Ar
   (mut(i) : usize) = usize(0);
   while((i + usize(1)) < n, {
     match(
-      operands.get_cloned(i),
+      operands.get(i).cloned(),
       .Some(op) => {
         (mut(later_awaits) : bool) = false;
         (mut(j) : usize) = (i + usize(1));
         while(j < n, {
           match(
-            operands.get_cloned(j),
+            operands.get(j).cloned(),
             .Some(l) => if(expr_contains_await(&l), {
               later_awaits = true;
             }),
@@ -709,7 +709,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
             (mut(ci) : usize) = usize(0);
             while(ci < args.len(), {
               match(
-                args.get_cloned(ci),
+                args.get(ci).cloned(),
                 .Some(a) => if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).None), {
                   match(
                     a,
@@ -717,7 +717,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
                     Rc(.FnCall(_, _, Rc(branch_args), _, _)) => {
                       (mut(bj) : usize) = usize(0);
                       while(bj < branch_args.len(), {
-                        match(branch_args.get_cloned(bj), .Some(ba) => _collect_operand_holds_walk(&ba, out, seen, context), .None => ());
+                        match(branch_args.get(bj).cloned(), .Some(ba) => _collect_operand_holds_walk(&ba, out, seen, context), .None => ());
                         bj = (bj + usize(1));
                       });
                     }
@@ -742,7 +742,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
               _collect_operand_holds_walk(&fn_box.*, out, seen, context);
               (mut(ai) : usize) = usize(0);
               while(ai < args.len(), {
-                match(args.get_cloned(ai), .Some(a) => _collect_operand_holds_walk(&a, out, seen, context), .None => ());
+                match(args.get(ai).cloned(), .Some(a) => _collect_operand_holds_walk(&a, out, seen, context), .None => ());
                 ai = (ai + usize(1));
               });
             });
@@ -785,7 +785,7 @@ emit_async_block_struct_definition :: (
       (mut(oci) : usize) = usize(0);
       while(oci < owned_caps.len(), oci = (oci + usize(1)), {
         match(
-          owned_caps.get_cloned(oci),
+          owned_caps.get(oci).cloned(),
           .Some(cf) => {
             label := sanitize_for_c_identifier(cf.label.clone(), false);
             note_sm_move_flag_field(`__capture.${label.clone()}`);
@@ -810,7 +810,7 @@ emit_async_block_struct_definition :: (
       (mut(si) : usize) = usize(0);
       while(si < slots.len(), {
         match(
-          slots.get_cloned(si),
+          slots.get(si).cloned(),
           .Some(slot) => fl.push(`  ${slot.c_type.clone()} ${slot.field_name.clone()};  // ${slot.param_name.clone()}`),
           .None => ()
         );
@@ -832,7 +832,7 @@ emit_async_block_struct_definition :: (
   (mut(ci) : usize) = usize(0);
   while(ci < cvs.len(), {
     match(
-      cvs.get_cloned(ci),
+      cvs.get(ci).cloned(),
       .Some(v) => {
         is_outer := match(v.kind, .Outer => true, _ => false);
         if(!is_outer, {
@@ -860,7 +860,7 @@ emit_async_block_struct_definition :: (
     (mut(li) : usize) = usize(0);
     while(li < local_variables.len(), {
       match(
-        local_variables.get_cloned(li),
+        local_variables.get(li).cloned(),
         .Some(variable) => {
           var_type_c_name := get_type_string(&variable.base.ty, &mut context.base);
           field_name := get_state_machine_field_name(variable.base.id.to_string(), Option(HashMap(String, String)).None);
@@ -887,7 +887,7 @@ emit_async_block_struct_definition :: (
       (mut(oi) : usize) = usize(0);
       while(oi < slots.len(), {
         match(
-          slots.get_cloned(oi),
+          slots.get(oi).cloned(),
           .Some(slot) => fl.push(`  ${slot.c_type.clone()} ${slot.field_name.clone()};  // shared: ${_join_names(&slot.variable_names)}`),
           .None => ()
         );
@@ -903,7 +903,7 @@ emit_async_block_struct_definition :: (
   (mut(ohi) : usize) = usize(0);
   while(ohi < info.operand_holds.len(), ohi = (ohi + usize(1)), {
     match(
-      info.operand_holds.get_cloned(ohi),
+      info.operand_holds.get(ohi).cloned(),
       .Some(oh) => {
         fl.push(`  ${get_type_string(&oh.ty, &mut context.base)} ${operand_hold_field(oh.expr_id)};  // an operand held across a later await`);
       },
@@ -914,7 +914,7 @@ emit_async_block_struct_definition :: (
   (mut(iai) : usize) = usize(0);
   while(iai < irfs.len(), iai = (iai + usize(1)), {
     match(
-      irfs.get_cloned(iai),
+      irfs.get(iai).cloned(),
       .Some(rf) => {
         fl.push(`  ${get_type_string(&rf.ty, &mut context.base)} ${rf.name};  // an await's result`);
       },
@@ -972,12 +972,12 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
   if(emitted.contains(name.clone()), {
     return(());
   });
-  text := match(context.base.sm_struct_texts.get_cloned(name.clone()), .Some(t) => t, .None => return(()));
+  text := match(context.base.sm_struct_texts.get(name.clone()).cloned(), .Some(t) => t, .None => return(()));
   if(depth > context.base.sm_struct_texts.len(), {
     codegen_fatal(`the frame of the state machine ${name.*} embeds itself`);
     return(());
   });
-  children := match(context.base.frame_children.get_cloned(name.clone()), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
+  children := match(context.base.frame_children.get(name.clone()).cloned(), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
   (mut(ci) : usize) = usize(0);
   while(ci < children.len(), ci = (ci + usize(1)), {
     if(!children(ci).child.is_sync, {
@@ -986,7 +986,7 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
   });
   // The cells of the scoped children this frame's `io.spawn_scoped` sites
   // start in place (AFA-6): a sync child's cell is defined with its block.
-  scoped := match(context.base.frame_scoped_slots.get_cloned(name.clone()), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
+  scoped := match(context.base.frame_scoped_slots.get(name.clone()).cloned(), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
   (mut(si) : usize) = usize(0);
   while(si < scoped.len(), si = (si + usize(1)), {
     if(!scoped(si).child.is_sync, {
@@ -1168,7 +1168,7 @@ _emit_sync_frame :: (
   context.base.emitter.emit_declaration_line("");
   // A parent runs it in place, its bundle (the `Io`, or until E-6c a
   // bundle struct) written into its one parameter's slot (AFA-3, AFA-7).
-  io_slot := if(sync_param_slots.len() == usize(1), sync_param_slots.get_cloned(usize(0)), Option(SyncParamSlot).None);
+  io_slot := if(sync_param_slots.len() == usize(1), sync_param_slots.get(usize(0)).cloned(), Option(SyncParamSlot).None);
   context.base.frame_infos.insert(
     fv.c_name.clone(),
     FrameInfo(
@@ -1217,7 +1217,7 @@ _add_deferred_dep :: (
   fn(dependents : &mut HashMap(String, HashSet(String)), indegree : &mut HashMap(String, usize), dep_struct_name : &String, b_struct_name : &String) -> unit
 )({
   match(
-    dependents.get_cloned(dep_struct_name.clone()),
+    dependents.get(dep_struct_name.clone()).cloned(),
     .Some(ds0) => {
       if(ds0.contains(b_struct_name.clone()), return());
       // A local of the set, written and stored back: the binding is a copy
@@ -1225,7 +1225,7 @@ _add_deferred_dep :: (
       ds := ds0;
       ds.insert(b_struct_name.clone());
       dependents.insert(dep_struct_name.clone(), ds);
-      cur := match(indegree.get(b_struct_name.clone()), .Some(n) => n, .None => usize(0));
+      cur := match(indegree.get(b_struct_name.clone()).copied(), .Some(n) => n, .None => usize(0));
       indegree.insert(b_struct_name.clone(), cur + usize(1));
     },
     .None => ()
@@ -1242,11 +1242,11 @@ _build_deferred_deps :: (
   (mut(i) : usize) = usize(0);
   while(i < cvs.len(), {
     match(
-      cvs.get_cloned(i),
+      cvs.get(i).cloned(),
       .Some(v) => match(
         _dep_type_string(&v.base.ty, context),
         .Some(t) => match(
-          by_struct_name.get_cloned(&t),
+          by_struct_name.get(&t).cloned(),
           .Some(target) => if(target.*.struct_name != b.*.*.struct_name, {
             _add_deferred_dep(dependents, indegree, target.*.struct_name.clone(), b.*.*.struct_name.clone());
           }),
@@ -1263,7 +1263,7 @@ _build_deferred_deps :: (
   (mut(j) : usize) = usize(0);
   while(j < aps.len(), {
     match(
-      aps.get_cloned(j),
+      aps.get(j).cloned(),
       .Some(ap) => match(
         &ap.future_variable_id,
         .Some(_) => (),
@@ -1273,13 +1273,13 @@ _build_deferred_deps :: (
           if(is_fn_call, {
             args := ast_call_args_unmarked(&await_expr);
             match(
-              args.get_cloned(usize(0)),
+              args.get(usize(0)).cloned(),
               .Some(future_expr) => match(
                 context.base.get_expr_info(&future_expr),
                 .Some(ei) => match(
                   _dep_type_string(&ei.ty(), context),
                   .Some(t) => match(
-                    by_struct_name.get_cloned(&t),
+                    by_struct_name.get(&t).cloned(),
                     .Some(target) => if(target.*.struct_name != b.*.*.struct_name, {
                       _add_deferred_dep(dependents, indegree, target.*.struct_name.clone(), b.*.*.struct_name.clone());
                     }),
@@ -1310,7 +1310,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
   (mut(i) : usize) = usize(0);
   while(i < blocks.len(), {
     match(
-      blocks.get_cloned(i),
+      blocks.get(i).cloned(),
       .Some(b) => {
         by_struct_name.insert(b.*.struct_name.clone(), b);
       },
@@ -1324,7 +1324,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
   (mut(i2) : usize) = usize(0);
   while(i2 < blocks.len(), {
     match(
-      blocks.get_cloned(i2),
+      blocks.get(i2).cloned(),
       .Some(b) => {
         dependents.insert(b.*.struct_name.clone(), HashSet(String).new());
         indegree.insert(b.*.struct_name.clone(), usize(0));
@@ -1336,7 +1336,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
   // Build edges.
   (mut(i3) : usize) = usize(0);
   while(i3 < blocks.len(), {
-    match(blocks.get_cloned(i3), .Some(b) => _build_deferred_deps(&b, &by_struct_name, &mut dependents, &mut indegree, context), .None => ());
+    match(blocks.get(i3).cloned(), .Some(b) => _build_deferred_deps(&b, &by_struct_name, &mut dependents, &mut indegree, context), .None => ());
     i3 = (i3 + usize(1));
   });
   // Kahn's algorithm: seed the queue with indegree-0 nodes.
@@ -1349,16 +1349,16 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
   mut(ordered) := ArrayList(String).new();
   (mut(head) : usize) = usize(0);
   while(head < queue.len(), {
-    n := match(queue.get_cloned(head), .Some(x) => x, .None => String.from(""));
+    n := match(queue.get(head).cloned(), .Some(x) => x, .None => String.from(""));
     head = (head + usize(1));
     ordered.push(n.clone());
     match(
-      dependents.get_cloned(&n),
+      dependents.get(&n).cloned(),
       .Some(ds) => {
         // Read the dependents in place: an owning iterator over a shared set
         // copies each move-only key out of the bucket.
         for(&ds, m => {
-          next := (match(indegree.get(m.clone()), .Some(d) => d, .None => usize(0)) - usize(1));
+          next := (match(indegree.get(m.clone()).copied(), .Some(d) => d, .None => usize(0)) - usize(1));
           indegree.insert(m.clone(), next);
           if(next == usize(0), {
             queue.push(m.clone());
@@ -1374,9 +1374,9 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
     (mut(oi) : usize) = usize(0);
     while(oi < ordered.len(), {
       match(
-        ordered.get_cloned(oi),
+        ordered.get(oi).cloned(),
         .Some(name) => match(
-          by_struct_name.get_cloned(&name),
+          by_struct_name.get(&name).cloned(),
           .Some(b) => {
             ordered_blocks.push(b);
           },
@@ -1390,7 +1390,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
     (mut(bi) : usize) = usize(0);
     while(bi < blocks.len(), {
       match(
-        blocks.get_cloned(bi),
+        blocks.get(bi).cloned(),
         .Some(b) => {
           ordered_blocks.push(b);
         },
@@ -1403,7 +1403,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
   (mut(ei) : usize) = usize(0);
   while(ei < ordered_blocks.len(), {
     match(
-      ordered_blocks.get_cloned(ei),
+      ordered_blocks.get(ei).cloned(),
       .Some(b) => {
         cbr := _block_cross_boundary(&b, context);
         osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &b.*.analysis.captured_variables, &cbr.await_future_temp_var_aliases, &cbr.pattern_binding_ids, context);
@@ -1448,7 +1448,7 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
     (mut(pi) : usize) = usize(0);
     while(pi < plines.len(), pi = (pi + usize(1)), {
       match(
-        plines.get_cloned(pi),
+        plines.get(pi).cloned(),
         .Some(l) => if(l.trim().len() > usize(0), {
           if(out.len() > usize(0), {
             out.push_str("\n");
@@ -1524,7 +1524,7 @@ _capture_struct_fields :: (fn(capture_type : &TypeValue) -> ArrayList(TypeField)
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), i = (i + usize(1)), {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       .Some(f) => {
         mut(typed) := f.clone();
         (mut(li) : usize) = usize(0);
@@ -1554,7 +1554,7 @@ _emit_inline_capture_field_drops :: (fn(capture_type : &TypeValue, context : &mu
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       .Some(field) => if(!field.is_effect_param, {
         field_ref := `sm->__capture.${sanitize_for_c_identifier(field.label.clone(), false)}`;
         // An owned capture list's moved-out capture belongs to its new owner.
@@ -1596,7 +1596,7 @@ _owned_capture_fields :: (fn(capture_type : &TypeValue) -> ArrayList(TypeField))
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), i = (i + usize(1)), {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       .Some(f) => if(!f.is_effect_param && type_contains_rc_cell_or_move_only(&f.ty), {
         out.push(f);
       }),
@@ -1625,12 +1625,12 @@ _lent_param_capture_fields :: (fn(capture_type : &TypeValue) -> ArrayList(TypeFi
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), i = (i + usize(1)), {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       .Some(f) => if(match(&f.ty, Rc(.Pointer(_)) => true, _ => false), {
         (mut(lent) : bool) = false;
         (mut(bi) : usize) = usize(0);
         while(bi < borrows.len(), bi = (bi + usize(1)), {
-          if(match(borrows.get_cloned(bi), .Some(b) => (b.root_is_value_param && (b.path.len() == usize(0)) && (b.label == f.label)), .None => false), {
+          if(match(borrows.get(bi).cloned(), .Some(b) => (b.root_is_value_param && (b.path.len() == usize(0)) && (b.label == f.label)), .None => false), {
             lent = true;
           });
         });
@@ -1650,7 +1650,7 @@ _emit_lent_param_slots :: (fn(capture_type : &TypeValue, context : &mut Function
   (mut(i) : usize) = usize(0);
   while(i < lent.len(), i = (i + usize(1)), {
     match(
-      lent.get_cloned(i),
+      lent.get(i).cloned(),
       .Some(f) => match(
         &f.ty,
         Rc(.Pointer(pointee)) => {
@@ -1672,7 +1672,7 @@ _emit_lent_param_installs :: (fn(capture_type : &TypeValue, sm_ptr : &String, fr
   (mut(i) : usize) = usize(0);
   while(i < lent.len(), i = (i + usize(1)), {
     match(
-      lent.get_cloned(i),
+      lent.get(i).cloned(),
       .Some(f) => {
         label := sanitize_for_c_identifier(f.label.clone(), false);
         source := match(from_value, .Some(v) => `${v.clone()}.__yo_lent_${label.clone()}`, .None => `*(${sm_ptr.clone()}->__capture.${label.clone()})`);
@@ -1736,7 +1736,7 @@ generate_async_block_state_dispose_function :: (
   while(i > usize(0), {
     i = (i - usize(1));
     match(
-      cvs.get_cloned(i),
+      cvs.get(i).cloned(),
       .Some(v) => {
         is_local := match(v.kind, .Local => true, _ => false);
         is_owning := v.is_owning_the_same_rc_value_as.is_some();
@@ -1750,7 +1750,7 @@ generate_async_block_state_dispose_function :: (
         is_shared := overlapping_slot_aliases.contains_key(v.base.id.to_string());
         if(is_shared, {
           match(
-            overlapping_slot_aliases.get_cloned(v.base.id.to_string()),
+            overlapping_slot_aliases.get(v.base.id.to_string()).cloned(),
             .Some(slot_field) => _push_shared_slot_drop(&slot_field, overlapping_slots, &mut dropped_slots, &mut local_drop_lines, context),
             .None => ()
           );
@@ -1783,12 +1783,12 @@ generate_async_block_state_dispose_function :: (
   while(osi > usize(0), {
     osi = (osi - usize(1));
     match(
-      overlapping_slots.get_cloned(osi),
+      overlapping_slots.get(osi).cloned(),
       .Some(os) => _push_shared_slot_drop(&os.field_name, overlapping_slots, &mut dropped_slots, &mut local_drop_lines, context),
       .None => ()
     );
   });
-  children := match(context.base.frame_children.get_cloned(struct_name.clone()), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
+  children := match(context.base.frame_children.get(struct_name.clone()).cloned(), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
   if((local_drop_lines.len() > usize(0)) || (children.len() > usize(0)) || caps_hold_handle, {
     context.base.emitter.emit_line("  // The locals the abort walk has not dropped");
     context.base.emitter.emit_line("  if (aborted) {");
@@ -1809,7 +1809,7 @@ generate_async_block_state_dispose_function :: (
   _emit_fused_sites_dispose(&fused_await_sites(analysis, context), context);
   // The scoped children's slots (AFA-6): every child has been joined, or
   // dropped by the abort walk and released, before its frame is.
-  scoped := match(context.base.frame_scoped_slots.get_cloned(struct_name.clone()), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
+  scoped := match(context.base.frame_scoped_slots.get(struct_name.clone()).cloned(), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
   (mut(ssi) : usize) = usize(0);
   while(ssi < scoped.len(), ssi = (ssi + usize(1)), {
     sc := scoped(ssi).child.prefix.clone();
@@ -1880,7 +1880,7 @@ generate_async_block_state_dispose_function :: (
   (mut(j) : usize) = usize(0);
   while(j < local_drop_lines.len(), {
     match(
-      local_drop_lines.get_cloned(j),
+      local_drop_lines.get(j).cloned(),
       .Some(line) => {
         n := (j + usize(1)).to_string();
         context.base.emitter.emit_string_line(`  if (sm->__yo_walk < ${n}) {`);
@@ -1933,7 +1933,7 @@ _push_shared_slot_drop :: (fn(field_name : &String, overlapping_slots : &ArrayLi
   (mut(k) : usize) = usize(0);
   while(k < overlapping_slots.len(), k = (k + usize(1)), {
     match(
-      overlapping_slots.get_cloned(k),
+      overlapping_slots.get(k).cloned(),
       .Some(os) => if((os.field_name == field_name.*) && type_contains_rc_cell_or_move_only(&os.ty), {
         match(
           _rc_field_drop_line(`sm->${os.field_name.clone()}`, &os.ty, String.from("    "), context),
@@ -1986,7 +1986,7 @@ generate_async_block_constructor :: (
   vt_cancel := match(cancel_pending_function_name.clone(), .Some(cpfn) => cpfn, .None => String.from("NULL"));
   context.base.emitter.emit_string_line(`static const __yo_future_vtable_t ${struct_name.clone()}_vt = { ${resume_function_name.clone()}, ${set_effect_function_name.clone()}, ${vt_cancel}, ${vt_bundle} };`);
   // An `io.async` future's constructor takes its value (AFA-2): it starts it.
-  future_value := match(context.base.get_type_c_name(type_key(future_type)), .Some(fcn) => context.base.future_values.get_cloned(&fcn), .None => Option(FutureValueInfo).None);
+  future_value := match(context.base.get_type_c_name(type_key(future_type)), .Some(fcn) => context.base.future_values.get(&fcn).cloned(), .None => Option(FutureValueInfo).None);
   frame_t := frame_c_type(struct_name);
   // The frame, built in place from the future's value (AFA-3): the cell's
   // constructor and every parent that embeds the frame call it.
@@ -2161,7 +2161,7 @@ _build_async_capture_struct_literal :: (
   (mut(i) : usize) = usize(0);
   while(i < fields.len(), {
     match(
-      fields.get_cloned(i),
+      fields.get(i).cloned(),
       .Some(field) => {
         label := field.label.clone();
         label_c := sanitize_for_c_identifier(label.clone(), false);
@@ -2174,7 +2174,7 @@ _build_async_capture_struct_literal :: (
             (mut(fi) : usize) = usize(0);
             while((fi < inits.len()) && list_init.is_none(), fi = (fi + usize(1)), {
               match(
-                inits.get_cloned(fi),
+                inits.get(fi).cloned(),
                 .Some(cfi) => if(cfi.label == label, {
                   list_init = Option(CaptureFieldInit).Some(cfi);
                 }),
@@ -2302,13 +2302,13 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
     return(Option(FusedAwaitSite).None);
   });
   await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
-  future_arg := match(await_args.get_cloned(usize(0)), .Some(f) => f, .None => return(Option(FusedAwaitSite).None));
+  future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => f, .None => return(Option(FusedAwaitSite).None));
   cand := match(await_fusion_candidate(&future_arg), .Some(c) => c, .None => return(Option(FusedAwaitSite).None));
   if(cand.verdict.len() > usize(0), {
     return(Option(FusedAwaitSite).None);
   });
   wrapper_body := match(
-    context.base.functions.get_cloned(cand.func_id.clone()),
+    context.base.functions.get(cand.func_id.clone()).cloned(),
     .Some(fe) => match(Rc.clone(fe.value), Rc(.FuncVal(wfvd, _)) => Rc.clone(wfvd.*.body), _ => return(_fusion_not_lowered(await_expr, String.from("the wrapper has no body"), report))),
     .None => return(_fusion_not_lowered(await_expr, String.from("the wrapper is not emitted"), report))
   );
@@ -2320,14 +2320,14 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   if(stmts.len() == usize(0), {
     return(_fusion_not_lowered(await_expr, String.from("the wrapper body is empty"), report));
   });
-  io_call := match(stmts.get_cloned(stmts.len() - usize(1)), .Some(l) => l, .None => return(Option(FusedAwaitSite).None));
+  io_call := match(stmts.get(stmts.len() - usize(1)).cloned(), .Some(l) => l, .None => return(Option(FusedAwaitSite).None));
   if(!is_io_async_call(&io_call), {
     return(_fusion_not_lowered(await_expr, String.from("the wrapper does not end in io.async"), report));
   });
   mut(prologue) := ArrayList(AstExpr).new();
   (mut(pi) : usize) = usize(0);
   while(pi < (stmts.len() - usize(1)), pi = (pi + usize(1)), {
-    match(stmts.get_cloned(pi), .Some(st) => prologue.push(st), .None => ());
+    match(stmts.get(pi).cloned(), .Some(st) => prologue.push(st), .None => ());
   });
   // The wrapper's own state machine, registered when the wrapper was emitted.
   (mut(found) : Option(DeferredAsyncBlock)) = Option(DeferredAsyncBlock).None;
@@ -2337,7 +2337,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
       (mut(bi) : usize) = usize(0);
       while((bi < blocks.len()) && found.is_none(), bi = (bi + usize(1)), {
         match(
-          blocks.get_cloned(bi),
+          blocks.get(bi).cloned(),
           .Some(b) => if(b.*.source_call_id == ast_expr_id(&io_call), {
             found = Option(DeferredAsyncBlock).Some(b);
           }),
@@ -2357,7 +2357,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   (mut(ci) : usize) = usize(0);
   while(ci < chain.len(), ci = (ci + usize(1)), {
     match(
-      chain.get_cloned(ci),
+      chain.get(ci).cloned(),
       .Some(seg) => if(seg.len() > usize(0), {
         if(seg == own_segment, {
           return(_fusion_not_lowered(await_expr, String.from("the wrapper is recursive through the fused path"), report));
@@ -2398,9 +2398,9 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   if(n_slots != usize(1), {
     return(_fusion_not_lowered(await_expr, String.from("the block does not take exactly one bundle parameter"), report));
   });
-  bundle_ty := match(&block.*.closure_param_slots, .Some(s) => match(s.get_cloned(usize(0)), .Some(sl) => Rc.clone(sl.param_type), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
+  bundle_ty := match(&block.*.closure_param_slots, .Some(s) => match(s.get(usize(0)).cloned(), .Some(sl) => Rc.clone(sl.param_type), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
   effects_ty := match(
-    await_args.get_cloned(usize(1)),
+    await_args.get(usize(1)).cloned(),
     .Some(ea) => match(context.base.get_expr_info(&ea), .Some(eei) => Option(TypeValue).Some(Rc.clone(eei.ty())), .None => Option(TypeValue).None),
     .None => Option(TypeValue).None
   );
@@ -2439,7 +2439,7 @@ _collect_fused_sites :: (
   (mut(i) : usize) = usize(0);
   while(i < analysis.await_points.len(), i = (i + usize(1)), {
     match(
-      analysis.await_points.get_cloned(i),
+      analysis.await_points.get(i).cloned(),
       .Some(ap) => {
         exprs := match(
           &ap.base.cond_branch_suspension_exprs,
@@ -2453,7 +2453,7 @@ _collect_fused_sites :: (
         (mut(j) : usize) = usize(0);
         while(j < exprs.len(), j = (j + usize(1)), {
           match(
-            exprs.get_cloned(j),
+            exprs.get(j).cloned(),
             .Some(e) => match(
               fused_await_site(&e, false, context),
               .Some(s) => if(!seen.contains(s.prefix.clone()), {
@@ -2493,7 +2493,7 @@ _fused_local_fields :: (fn(site : &FusedAwaitSite) -> ArrayList(FusedLocalField)
   (mut(i) : usize) = usize(0);
   while(i < cvs.len(), i = (i + usize(1)), {
     match(
-      cvs.get_cloned(i),
+      cvs.get(i).cloned(),
       .Some(v) => if(match(v.kind, .Local => true, _ => false) && site.cross_ids.contains(v.base.id.to_string()), {
         out.push(FusedLocalField(id : v.base.id.to_string(), name : v.base.name.clone(), field_name : sm_local_field_name(v.base.id.to_string()), ty : Rc.clone(v.base.ty)));
       }),
@@ -2528,7 +2528,7 @@ _emit_fused_site_fields :: (fn(sites : &ArrayList(FusedAwaitSite), move_flags : 
       .Some(slots) => {
         (mut(pi) : usize) = usize(0);
         while(pi < slots.len(), pi = (pi + usize(1)), {
-          match(slots.get_cloned(pi), .Some(sl) => context.base.emitter.emit_declaration_string_line(`  ${sl.c_type.clone()} ${site.prefix}param_${pi.to_string()};  // ${sl.param_name.clone()}`), .None => ());
+          match(slots.get(pi).cloned(), .Some(sl) => context.base.emitter.emit_declaration_string_line(`  ${sl.c_type.clone()} ${site.prefix}param_${pi.to_string()};  // ${sl.param_name.clone()}`), .None => ());
         });
       },
       .None => ()
@@ -2537,7 +2537,7 @@ _emit_fused_site_fields :: (fn(sites : &ArrayList(FusedAwaitSite), move_flags : 
     (mut(li) : usize) = usize(0);
     while(li < lfs.len(), li = (li + usize(1)), {
       match(
-        lfs.get_cloned(li),
+        lfs.get(li).cloned(),
         .Some(lf) => if(!local_names.contains(lf.field_name.clone()), {
           local_names.insert(lf.field_name.clone());
           emit_text7 := `  ${get_type_string(&lf.ty, &mut context.base)} ${lf.field_name.clone()};`;
@@ -2560,7 +2560,7 @@ _emit_fused_site_fields :: (fn(sites : &ArrayList(FusedAwaitSite), move_flags : 
     (mut(ri) : usize) = usize(0);
     while(ri < rfs.len(), ri = (ri + usize(1)), {
       match(
-        rfs.get_cloned(ri),
+        rfs.get(ri).cloned(),
         .Some(rf) => {
           emit_text8 := `  ${get_type_string(&rf.ty, &mut context.base)} ${rf.name};  // a fused await's result`;
           context.base.emitter.emit_declaration_string_line(&emit_text8);
@@ -2656,7 +2656,7 @@ _emit_fused_capture_releases :: (fn(site : &FusedAwaitSite, indent : &String, ze
       (mut(fi) : usize) = usize(0);
       while(fi < fields.len(), fi = (fi + usize(1)), {
         match(
-          fields.get_cloned(fi),
+          fields.get(fi).cloned(),
           .Some(f) => if(!f.is_effect_param, {
             match(_rc_field_drop_line(`sm->${site.prefix}capture.${sanitize_for_c_identifier(f.label.clone(), false)}`, &f.ty, indent.clone(), context), .Some(line) => context.base.emitter.emit_string_line(&line), .None => ());
           }),
@@ -2701,7 +2701,7 @@ _fused_sm_variables :: (fn(site : &FusedAwaitSite) -> HashMap(String, CapturedVa
   (mut(i) : usize) = usize(0);
   while(i < cvs.len(), i = (i + usize(1)), {
     match(
-      cvs.get_cloned(i),
+      cvs.get(i).cloned(),
       .Some(v) => if(match(v.kind, .Local => true, _ => false) && site.cross_ids.contains(v.base.id.to_string()), {
         vars.insert(v.base.id.to_string(), v);
       }),
@@ -2714,7 +2714,7 @@ _fused_sm_variables :: (fn(site : &FusedAwaitSite) -> HashMap(String, CapturedVa
       (mut(pi) : usize) = usize(0);
       while(pi < slots.len(), pi = (pi + usize(1)), {
         match(
-          slots.get_cloned(pi),
+          slots.get(pi).cloned(),
           .Some(sl) => {
             pid := `__closure_param_${pi.to_string()}`;
             vars.insert(pid.clone(), _make_sm_captured_variable(&pid, sl.param_name.clone(), &sl.param_type, CapturedVariableKind.Local));
@@ -2733,7 +2733,7 @@ _fused_sm_variables :: (fn(site : &FusedAwaitSite) -> HashMap(String, CapturedVa
       (mut(fi) : usize) = usize(0);
       while(fi < fields.len(), fi = (fi + usize(1)), {
         match(
-          fields.get_cloned(fi),
+          fields.get(fi).cloned(),
           .Some(f) => {
             vars.insert(f.label.clone(), _make_sm_captured_variable(f.label.clone(), f.label.clone(), &f.ty, CapturedVariableKind.Outer));
           },
@@ -2777,7 +2777,7 @@ _emit_fused_statements :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String,
   (mut(i) : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
     match(
-      stmts.get_cloned(i),
+      stmts.get(i).cloned(),
       .Some(st) => {
         is_tail := (i == (stmts.len() - usize(1)));
         code := _call_generate_expr(&st, indent.clone(), context);
@@ -2841,7 +2841,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
   low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
   await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => ArrayList(AstExpr).new());
-  effects_arg := match(await_args.get_cloned(usize(1)), .Some(ea) => ea, .None => return(Option(String).None));
+  effects_arg := match(await_args.get(usize(1)).cloned(), .Some(ea) => ea, .None => return(Option(String).None));
   if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);
     // The callee's position, as the `fusable` line prints it: the block id is
@@ -2894,10 +2894,10 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   (mut(ai) : usize) = usize(0);
   while(ai < rargs.len(), ai = (ai + usize(1)), {
     match(
-      rargs.get_cloned(ai),
+      rargs.get(ai).cloned(),
       .Some(a) => {
         code := _call_generate_expr(&a, indent.clone(), context);
-        arg_codes.push(sequence_operand(&a, code, &rargs, ai, match(fused_abi_ptr.get(ai), .Some(r) => r, .None => false), indent, context));
+        arg_codes.push(sequence_operand(&a, code, &rargs, ai, match(fused_abi_ptr.get(ai).copied(), .Some(r) => r, .None => false), indent, context));
       },
       .None => ()
     );
@@ -2937,7 +2937,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
         pt := match(slot_pointee_at(&wpts, pi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         label := match(wmeta.*.param_labels.get(pi), .Some(l) => l, .None => `param${pi.to_string()}`);
         cname := sanitize_for_c_identifier(&label, false);
-        code := match(arg_codes.get_cloned(pi), .Some(c) => c, .None => String.from("0"));
+        code := match(arg_codes.get(pi).cloned(), .Some(c) => c, .None => String.from("0"));
         emit_text10 := `${inner}${get_variable_type_string(&pt, cname.clone(), &mut context.base)} = ${code};`;
         context.base.emitter.emit_string_line(&emit_text10);
         context.base.emitter.emit_string_line(`${inner}(void)${cname.clone()};`);
@@ -3038,7 +3038,7 @@ _emit_fused_statements_no_tail :: (fn(all_stmts : &ArrayList(AstExpr), indent : 
   (mut(i) : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
     match(
-      stmts.get_cloned(i),
+      stmts.get(i).cloned(),
       .Some(st) => {
         code := _call_generate_expr(&st, indent.clone(), context);
         skip := ((code.len() == usize(0)) || match(context.base.get_expr_info(&st), .Some(sei) => is_temp_variable_name(&sei.env().module_path().*, code.clone()), .None => true));
@@ -3053,7 +3053,7 @@ _emit_fused_statements_no_tail :: (fn(all_stmts : &ArrayList(AstExpr), indent : 
 _append_expr_list :: (fn(dst : &mut ArrayList(AstExpr), src : &ArrayList(AstExpr)) -> unit)({
   (mut(i) : usize) = usize(0);
   while(i < src.len(), i = (i + usize(1)), {
-    match(src.get_cloned(i), .Some(e) => dst.push(e), .None => ());
+    match(src.get(i).cloned(), .Some(e) => dst.push(e), .None => ());
   });
 });
 /// The await analysis for an io.async call's closure, looked up via the closure's
@@ -3065,7 +3065,7 @@ io_async_await_analysis :: (fn(expr : &AstExpr, context : &FunctionGenerationCon
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(Option(AwaitAnalysisResult).None));
   closure_arg := match(
     &ei.runtime_arg_exprs_in_order(),
-    .Some(rargs) => match(rargs.get_cloned(usize(0)), .Some(c) => c, .None => return(Option(AwaitAnalysisResult).None)),
+    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(Option(AwaitAnalysisResult).None)),
     .None => return(Option(AwaitAnalysisResult).None)
   );
   cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(Option(AwaitAnalysisResult).None));
@@ -3128,7 +3128,7 @@ io_async_closure_body :: (fn(expr : &AstExpr, context : &FunctionGenerationConte
   match(
     &ei.runtime_arg_exprs_in_order(),
     .Some(rargs) => match(
-      rargs.get_cloned(usize(0)),
+      rargs.get(usize(0)).cloned(),
       .Some(carg) => match(
         context.base.get_expr_info(&carg),
         .Some(cei) => {
@@ -3184,8 +3184,8 @@ _report_hollow_async_body :: (fn(body_expr : &AstExpr, via_fsm : bool) -> unit)(
 /// The declaration site (`module:row:col`) of parameter `name` in the closure
 /// literal an `io.async(...)` call passes, or "" when it is not found.
 _closure_param_decl_site :: (fn(io_async_call : &AstExpr, name : &String) -> String)({
-  closure := match(io_async_call, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(c) => c, .None => return(String.from(""))), Rc(.Atom(_, _)) => return(String.from("")));
-  params := match(closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => match(ca.get_cloned(usize(0)), .Some(p) => p, .None => return(String.from(""))), Rc(.Atom(_, _)) => return(String.from("")));
+  closure := match(io_async_call, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(c) => c, .None => return(String.from(""))), Rc(.Atom(_, _)) => return(String.from("")));
+  params := match(closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => match(ca.get(usize(0)).cloned(), .Some(p) => p, .None => return(String.from(""))), Rc(.Atom(_, _)) => return(String.from("")));
   _first_atom_site(&params, name)
 });
 /// The declaration sites of parameter `name` in a closure's parameter list:
@@ -3200,17 +3200,17 @@ _first_atom_site :: (fn(e : &AstExpr, name : &String) -> String)(
       true => String.from("")
     ),
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      typed_here := (ast_expr_is_fn_call_of(e.clone(), ":", Option(usize).Some(usize(2))) && match(args.get_cloned(usize(0)), .Some(a0) => (ast_expr_is_atom(a0.clone()) && (ast_expr_token(&a0).*.value.* == name.*)), .None => false));
+      typed_here := (ast_expr_is_fn_call_of(e.clone(), ":", Option(usize).Some(usize(2))) && match(args.get(usize(0)).cloned(), .Some(a0) => (ast_expr_is_atom(a0.clone()) && (ast_expr_token(&a0).*.value.* == name.*)), .None => false));
       if(typed_here, {
         ctok := ast_expr_token(e.clone());
-        a0tok := match(args.get_cloned(usize(0)), .Some(a0) => ast_expr_token(&a0), .None => ctok.clone());
+        a0tok := match(args.get(usize(0)).cloned(), .Some(a0) => ast_expr_token(&a0), .None => ctok.clone());
         return(`${a0tok.*.module_path.*}:${a0tok.*.row.to_string()}:${a0tok.*.column.to_string()}|${ctok.*.module_path.*}:${ctok.*.row.to_string()}:${ctok.*.column.to_string()}`);
       });
       (mut(i) : usize) = usize(0);
       (mut(found) : String) = String.from("");
       while((i < args.len()) && (found.len() == usize(0)), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => {
             found = recur(&a, name.clone());
           },
@@ -3233,7 +3233,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   body_expr_opt := if(
     is_io_async,
     io_async_body.*.clone(),
-    match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(x) => Option(AstExpr).Some(x), .None => Option(AstExpr).None), _ => Option(AstExpr).None)
+    match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(x) => Option(AstExpr).Some(x), .None => Option(AstExpr).None), _ => Option(AstExpr).None)
   );
   body_expr := match(body_expr_opt, .Some(b) => Rc.clone(b), .None => return(codegen_fatal_expr(String.from("async requires exactly 1 argument"))));
   // POISON GATE (partially-hollow body, FSM path): the io.async closure's
@@ -3274,11 +3274,11 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   // instance the pre-pass did not reach is registered here.
   (mut(future_value) : Option(FutureValueInfo)) = Option(FutureValueInfo).None;
   if(is_io_async, {
-    future_value = match(context.base.get_type_c_name(type_key(&future_type)), .Some(fcn) => context.base.future_values.get_cloned(&fcn), .None => Option(FutureValueInfo).None);
+    future_value = match(context.base.get_type_c_name(type_key(&future_type)), .Some(fcn) => context.base.future_values.get(&fcn).cloned(), .None => Option(FutureValueInfo).None);
     if(future_value.is_none(), {
       context.base.emitter.emit_declaration_string_line(`typedef struct ${struct_name.clone()}_struct ${struct_name.clone()}; // Forward declaration for io.async state machine`);
       _register_io_async_future_value(expr, &ei, &async_block_id, &struct_name, context);
-      future_value = context.base.future_values.get_cloned(`${async_block_id.clone()}_fut_t`);
+      future_value = context.base.future_values.get(`${async_block_id.clone()}_fut_t`).cloned();
     });
   });
   match(
@@ -3314,7 +3314,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
     match(
       &ei.runtime_arg_exprs_in_order(),
       .Some(rargs) => match(
-        rargs.get_cloned(usize(0)),
+        rargs.get(usize(0)).cloned(),
         .Some(carg) => match(
           context.base.get_expr_info(&carg),
           .Some(cei) => {
@@ -3366,7 +3366,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
       (mut(oi) : usize) = usize(0);
       while(oi < src_kcvs.len(), oi = (oi + usize(1)), {
         match(
-          src_kcvs.get_cloned(oi),
+          src_kcvs.get(oi).cloned(),
           .Some(v) => match(
             v.is_owning_the_same_rc_value_as.clone(),
             .Some(ob) => if(is_capture(&v, cap_id.clone()) && !is_capture(&ob.*, cap_id.clone()), {
@@ -3380,7 +3380,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
       (mut(ki) : usize) = usize(0);
       while(ki < src_kcvs.len(), {
         match(
-          src_kcvs.get_cloned(ki),
+          src_kcvs.get(ki).cloned(),
           .Some(v) => cond(
             is_capture(&v, cap_id.clone()) => {
               remapped_cvs.push(CapturedVariable(base : v.base.clone(), kind : CapturedVariableKind.Outer, is_owning_the_same_rc_value_as : v.is_owning_the_same_rc_value_as.clone()));
@@ -3414,7 +3414,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   _per_clone_rsid.push_str(async_block_id.as_str());
   if(is_some_type(&result_type), {
     match(
-      g_async_block_result_types.with({ &_per_clone_rsid }(m) => m.get_cloned(_per_clone_rsid.clone())),
+      g_async_block_result_types.with({ &_per_clone_rsid }(m) => m.get(_per_clone_rsid.clone()).cloned()),
       .Some(rct) => {
         result_type = rct;
       },
@@ -3544,7 +3544,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   match(
     &future_value,
     .Some(fv) => {
-      io_slot := match(&closure_param_slots_opt, .Some(cps) => if(cps.len() == usize(1), cps.get_cloned(usize(0)), Option(ClosureParamSlot).None), .None => Option(ClosureParamSlot).None);
+      io_slot := match(&closure_param_slots_opt, .Some(cps) => if(cps.len() == usize(1), cps.get(usize(0)).cloned(), Option(ClosureParamSlot).None), .None => Option(ClosureParamSlot).None);
       context.base.frame_infos.insert(
         fv.c_name.clone(),
         FrameInfo(
@@ -3674,13 +3674,13 @@ _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGen
       (mut(psi) : usize) = usize(0);
       while(psi < slots.len(), {
         match(
-          slots.get_cloned(psi),
+          slots.get(psi).cloned(),
           .Some(sl) => if(sl.decl_site.len() > usize(0), {
             parts := sl.decl_site.split("|");
             (mut(ppi) : usize) = usize(0);
             while(ppi < parts.len(), ppi = (ppi + usize(1)), {
               match(
-                parts.get_cloned(ppi),
+                parts.get(ppi).cloned(),
                 .Some(site) => {
                   param_sites.insert(site);
                 },
@@ -3700,7 +3700,7 @@ _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGen
     pcvs := &block.*.*.analysis.captured_variables;
     while(pci < pcvs.len(), {
       match(
-        pcvs.get_cloned(pci),
+        pcvs.get(pci).cloned(),
         .Some(pv) => if(match(pv.kind, .Local => true, .Outer => false) && param_sites.contains(pv.base.decl_site.clone()), {
           _removed := cbr.cross_boundary_ids.remove(pv.base.id.to_string());
         }),
@@ -3715,7 +3715,7 @@ _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGen
   (mut(bli) : usize) = usize(0);
   while(bli < block.*.*.analysis.captured_variables.len(), bli = (bli + usize(1)), {
     match(
-      block.*.*.analysis.captured_variables.get_cloned(bli),
+      block.*.*.analysis.captured_variables.get(bli).cloned(),
       .Some(bv) => match(
         bv.kind,
         .Local => {
@@ -3729,7 +3729,7 @@ _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGen
   (mut(ali) : usize) = usize(0);
   while(ali < block.*.*.analysis.captured_variables.len(), ali = (ali + usize(1)), {
     match(
-      block.*.*.analysis.captured_variables.get_cloned(ali),
+      block.*.*.analysis.captured_variables.get(ali).cloned(),
       .Some(av) => match(
         av.is_owning_the_same_rc_value_as.clone(),
         .Some(ob) => if(body_locals.contains(ob.*.base.id.to_string()), {
@@ -3746,14 +3746,14 @@ _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGen
       .Some(dslots) => {
         (mut(dsi) : usize) = usize(0);
         while(dsi < dslots.len(), dsi = (dsi + usize(1)), {
-          match(dslots.get_cloned(dsi), .Some(dsl) => eprintln(`[async-layout] ${block.*.*.async_block_id} param ${dsl.param_name} site=${dsl.decl_site}`), .None => ());
+          match(dslots.get(dsi).cloned(), .Some(dsl) => eprintln(`[async-layout] ${block.*.*.async_block_id} param ${dsl.param_name} site=${dsl.decl_site}`), .None => ());
         });
       },
       .None => ()
     );
     (mut(dci) : usize) = usize(0);
     while(dci < block.*.*.analysis.captured_variables.len(), dci = (dci + usize(1)), {
-      match(block.*.*.analysis.captured_variables.get_cloned(dci), .Some(dcv) => eprintln(`[async-layout] ${block.*.*.async_block_id} local ${dcv.base.name} id=${dcv.base.id} site=${dcv.base.decl_site} field=${cbr.cross_boundary_ids.contains(dcv.base.id.to_string()).to_string()}`), .None => ());
+      match(block.*.*.analysis.captured_variables.get(dci).cloned(), .Some(dcv) => eprintln(`[async-layout] ${block.*.*.async_block_id} local ${dcv.base.name} id=${dcv.base.id} site=${dcv.base.decl_site} field=${cbr.cross_boundary_ids.contains(dcv.base.id.to_string()).to_string()}`), .None => ());
     });
   });
   cbr
@@ -3770,7 +3770,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   (mut(ci) : usize) = usize(0);
   while(ci < src_cvs.len(), {
     match(
-      src_cvs.get_cloned(ci),
+      src_cvs.get(ci).cloned(),
       .Some(v) => {
         is_outer := match(v.kind, .Outer => true, _ => false);
         keep := (is_outer || cbr.cross_boundary_ids.contains(v.base.id.to_string()) || await_future_temp_var_aliases.contains_key(v.base.id.to_string()) || overlapping_slot_aliases.contains_key(v.base.id.to_string()));
@@ -3790,7 +3790,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
       (mut(cp) : usize) = usize(0);
       while(cp < cps.len(), {
         match(
-          cps.get_cloned(cp),
+          cps.get(cp).cloned(),
           .Some(slot) => {
             slot_var_id := `__closure_param_${cp.to_string()}`;
             filtered.push(_make_sm_captured_variable(&slot_var_id, slot.param_name.clone(), &slot.param_type, CapturedVariableKind.Local));
@@ -3814,7 +3814,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   fcvs := &filtered_analysis.captured_variables;
   while(fi < fcvs.len(), {
     match(
-      fcvs.get_cloned(fi),
+      fcvs.get(fi).cloned(),
       .Some(v) => {
         sm_var_map.insert(v.base.id.to_string(), v);
       },
@@ -3830,7 +3830,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
       (mut(cfi) : usize) = usize(0);
       while(cfi < cap_fields.len(), {
         match(
-          cap_fields.get_cloned(cfi),
+          cap_fields.get(cfi).cloned(),
           .Some(field) => {
             sm_var_map.insert(field.label.clone(), _make_sm_captured_variable(field.label.clone(), field.label.clone(), &field.ty, CapturedVariableKind.Outer));
           },
@@ -3853,7 +3853,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
       (cp2 : usize) = usize(0);
       while(cp2 < cps.len(), {
         match(
-          cps.get_cloned(cp2),
+          cps.get(cp2).cloned(),
           .Some(slot) => {
             merged_aliases.insert(`__closure_param_${cp2.to_string()}`, slot.field_name.clone());
           },
@@ -3906,7 +3906,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   sync_param_slot := match(
     &block.*.*.closure_param_slots,
     .Some(cps) => match(
-      cps.get_cloned(usize(0)),
+      cps.get(usize(0)).cloned(),
       .Some(slot) => Option(SyncParamSlot).Some(SyncParamSlot(field_name : slot.field_name.clone(), c_type : slot.c_type.clone(), param_type : _resolved_slot_type(&slot.param_type, &block.*.*.future_trait_type))),
       .None => Option(SyncParamSlot).None
     ),
@@ -3950,7 +3950,7 @@ _deferred_blocks_len :: (fn(context : &FunctionGenerationContext) -> usize)(
   match(&context.deferred_async_blocks, .Some(b) => b.len(), .None => usize(0))
 );
 _deferred_block_at :: (fn(context : &FunctionGenerationContext, i : usize) -> Option(DeferredAsyncBlock))(
-  match(&context.deferred_async_blocks, .Some(b) => b.get_cloned(i), .None => Option(DeferredAsyncBlock).None)
+  match(&context.deferred_async_blocks, .Some(b) => b.get(i).cloned(), .None => Option(DeferredAsyncBlock).None)
 );
 generate_deferred_async_blocks :: (fn(context : &mut FunctionGenerationContext) -> unit)({
   if(_deferred_blocks_len(context) == usize(0), return());
@@ -4037,7 +4037,7 @@ _io_async_capture_type :: (fn(expr : &AstExpr, ei : &ExprInfo, context : &Functi
   match(
     &ei.runtime_arg_exprs_in_order(),
     .Some(rargs) => match(
-      rargs.get_cloned(usize(0)),
+      rargs.get(usize(0)).cloned(),
       .Some(carg) => match(context.base.get_expr_info(&carg), .Some(cei) => match(expr_info_capture_type(&cei), .Some(ct) => return(.Some(ct)), .None => ()), .None => ()),
       .None => ()
     ),
@@ -4045,7 +4045,7 @@ _io_async_capture_type :: (fn(expr : &AstExpr, ei : &ExprInfo, context : &Functi
   );
   match(
     expr,
-    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(oa) => match(context.base.get_expr_info(&oa), .Some(oei) => expr_info_capture_type(&oei), .None => .None), .None => .None),
+    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(oa) => match(context.base.get_expr_info(&oa), .Some(oei) => expr_info_capture_type(&oei), .None => .None), .None => .None),
     _ => .None
   )
 });
@@ -4221,7 +4221,7 @@ preregister_async_blocks_in_expr :: (fn(expr : &AstExpr, context : &mut Function
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
   (i : usize) = usize(0);
   while(i < args.len(), {
-    match(args.get_cloned(i), .Some(arg) => recur(&arg, context), .None => ());
+    match(args.get(i).cloned(), .Some(arg) => recur(&arg, context), .None => ());
     i = (i + usize(1));
   });
 });
@@ -4258,7 +4258,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // Closure argument expression + its info.
   closure_arg := match(
     &ei.runtime_arg_exprs_in_order(),
-    .Some(rargs) => match(rargs.get_cloned(usize(0)), .Some(c) => c, .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async")))),
+    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async")))),
     .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async")))
   );
   cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async"))));
@@ -4266,7 +4266,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // closure-type.yo on the ORIGINAL closure expr (the FnCall's args[0]); the
   // runtime-arg expr may be a distinct node carrying only the plain value. Consult
   // args[0]'s ExprInfo as a fallback for that metadata.
-  orig_closure_ei := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(oa) => context.base.get_expr_info(&oa), .None => Option(ExprInfo).None), _ => Option(ExprInfo).None);
+  orig_closure_ei := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(oa) => context.base.get_expr_info(&oa), .None => Option(ExprInfo).None), _ => Option(ExprInfo).None);
   // Result type (resolve unresolved SomeType via the closure body type).
   // The closure FuncVal: prefer closure_function_value, else the anon-fn `value`
   // (an io.async lambda may be carried as a plain value — see below).
@@ -4300,7 +4300,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   per_clone_key.push_str(ab_id.as_str());
   if(is_some_type(&result_type), {
     match(
-      g_async_block_result_types.with({ &per_clone_key }(m) => m.get_cloned(per_clone_key.clone())),
+      g_async_block_result_types.with({ &per_clone_key }(m) => m.get(per_clone_key.clone()).cloned()),
       .Some(rct) => {
         result_type = rct;
       },
@@ -4453,7 +4453,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   match(&eff_capture_type, .Some(slot_cap_ty) => _emit_lent_param_slots(&slot_cap_ty.*, context), .None => ());
   (si : usize) = usize(0);
   while(si < sync_param_slots.len(), {
-    match(sync_param_slots.get_cloned(si), .Some(slot) => context.base.emitter.emit_declaration_string_line(`  ${slot.c_type.clone()} ${slot.field_name.clone()};`), .None => ());
+    match(sync_param_slots.get(si).cloned(), .Some(slot) => context.base.emitter.emit_declaration_string_line(`  ${slot.c_type.clone()} ${slot.field_name.clone()};`), .None => ());
     si = (si + usize(1));
   });
   context.base.emitter.emit_declaration_line("};");
@@ -4464,7 +4464,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   (si2 : usize) = usize(0);
   while(si2 < sync_param_slots.len(), {
     match(
-      sync_param_slots.get_cloned(si2),
+      sync_param_slots.get(si2).cloned(),
       .Some(slot) => {
         shim_args.push(`sm->${slot.field_name.clone()}`);
       },
@@ -4487,7 +4487,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // against the sync future's own capture type only.
   sync_saved_smv := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).None);
   sync_saved_smfa := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).None);
-  sync_vt_bundle := generate_future_effect_setter(struct_name.clone(), sync_set_effect_function_name.clone(), &future_trait_type, &eff_capture_type, context, match(sync_param_slots.get_cloned(usize(0)), .Some(s) => Option(SyncParamSlot).Some(s), .None => Option(SyncParamSlot).None));
+  sync_vt_bundle := generate_future_effect_setter(struct_name.clone(), sync_set_effect_function_name.clone(), &future_trait_type, &eff_capture_type, context, match(sync_param_slots.get(usize(0)).cloned(), .Some(s) => Option(SyncParamSlot).Some(s), .None => Option(SyncParamSlot).None));
   context.state_machine_variables = sync_saved_smv;
   context.state_machine_field_aliases = sync_saved_smfa;
   context.base.emitter.emit_declaration_line("");
@@ -4538,7 +4538,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       (cfi : usize) = usize(0);
       while(cfi < cap_fields.len(), {
         match(
-          cap_fields.get_cloned(cfi),
+          cap_fields.get(cfi).cloned(),
           .Some(cf) => if(!cf.is_effect_param && type_contains_rc_cell_or_move_only(&cf.ty), {
             cap_saved := replace(&mut context.base.emitter, Emitter.new());
             cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
@@ -4546,7 +4546,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
             cap_side := cap_em.print().split("\n");
             (csi : usize) = usize(0);
             while(csi < cap_side.len(), {
-              cs_line := match(cap_side.get_cloned(csi), .Some(l) => l.trim(), .None => String.from(""));
+              cs_line := match(cap_side.get(csi).cloned(), .Some(l) => l.trim(), .None => String.from(""));
               if(cs_line.len() > usize(0), {
                 capture_inline_lines.push(cs_line);
               });
@@ -4579,7 +4579,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       context.base.emitter.emit_declaration_line("  // Drop captured variables (future owns its references)");
       (cli2 : usize) = usize(0);
       while(cli2 < capture_inline_lines.len(), {
-        match(capture_inline_lines.get_cloned(cli2), .Some(l) => context.base.emitter.emit_declaration_string_line(`  ${l}`), .None => ());
+        match(capture_inline_lines.get(cli2).cloned(), .Some(l) => context.base.emitter.emit_declaration_string_line(`  ${l}`), .None => ());
         cli2 = (cli2 + usize(1));
       });
     });
@@ -4591,7 +4591,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       side_lines := result_inline_side.split("\n");
       (sli : usize) = usize(0);
       while(sli < side_lines.len(), {
-        sline := match(side_lines.get_cloned(sli), .Some(l) => l.trim(), .None => String.from(""));
+        sline := match(side_lines.get(sli).cloned(), .Some(l) => l.trim(), .None => String.from(""));
         if(sline.len() > usize(0), {
           context.base.emitter.emit_declaration_string_line(`    ${sline}`);
         });
@@ -4609,7 +4609,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // the cell when the future starts (`future_start_code`).
   fv := match(
     context.base.get_type_c_name(type_key(&future_type)),
-    .Some(fcn) => match(context.base.future_values.get_cloned(&fcn), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))),
+    .Some(fcn) => match(context.base.future_values.get(&fcn).cloned(), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))),
     .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))
   );
   constructor_name := fv.constructor.clone();

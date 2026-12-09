@@ -242,7 +242,7 @@ extract_bare_import_path :: (fn(e : &AstExpr) -> Option(String))(
       )
       => Option(String).None,
       true => match(
-        fn_imp_args.get_cloned(usize(0)),
+        fn_imp_args.get(usize(0)).cloned(),
         .None => Option(String).None,
         .Some(path_arg) => match(
           path_arg,
@@ -278,7 +278,7 @@ extract_import_path :: (fn(expr : &AstExpr) -> Option(String))(
         // Pattern: { Names } :: import("path") (infix ::)
         ((fval == "::") && is_infix.* && (fn_imp_args.len() >= usize(2))) =>
           match(
-            fn_imp_args.get_cloned(usize(1)),
+            fn_imp_args.get(usize(1)).cloned(),
             .None => Option(String).None,
             .Some(rhs) => extract_bare_import_path(&rhs)
           ),
@@ -319,7 +319,7 @@ collect_import_paths_recursive :: (
       (i : usize) = usize(0);
       while(i < walk_args.len(), {
         match(
-          walk_args.get_cloned(i),
+          walk_args.get(i).cloned(),
           .Some(a) => recur(&a, out),
           .None => ()
         );
@@ -389,7 +389,7 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
       )
       => Option(String).None,
       true => match(
-        fn_args.get_cloned(usize(0)),
+        fn_args.get(usize(0)).cloned(),
         .None => Option(String).None,
         .Some(name_expr) => match(
           name_expr,
@@ -422,7 +422,7 @@ extract_test_body :: (fn(expr : &AstExpr) -> Option(AstExpr))(
     Rc(.Atom(_, _)) => Option(AstExpr).None,
     Rc(.FnCall(_, _, Rc(fn_args), _, _)) => cond(
       (fn_args.len() < usize(2)) => Option(AstExpr).None,
-      true => fn_args.get_cloned(usize(1))
+      true => fn_args.get(usize(1)).cloned()
     )
   )
 );
@@ -509,7 +509,7 @@ collect_module_deps :: (
   while((iv < nv) && !already_visited, {
     iv = (iv + usize(1));
     match(
-      visited.get_cloned(iv - usize(1)),
+      visited.get(iv - usize(1)).cloned(),
       .None => (),
       .Some(v) => {
         if(v == abs_path, {
@@ -539,7 +539,7 @@ collect_module_deps :: (
   while(im < nm, {
     im = (im + usize(1));
     match(
-      mod_exprs.get_cloned(im - usize(1)),
+      mod_exprs.get(im - usize(1)).cloned(),
       .None => (),
       .Some(e) => match(
         extract_import_path(&e),
@@ -564,7 +564,7 @@ collect_module_deps :: (
   while(im < nm, {
     im = (im + usize(1));
     match(
-      mod_exprs.get_cloned(im - usize(1)),
+      mod_exprs.get(im - usize(1)).cloned(),
       .None => (),
       .Some(e) => {
         all_exprs.push(e);
@@ -587,7 +587,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
   kept := ArrayList(String).new();
   (pi : usize) = usize(0);
   while(pi < parts.len(), {
-    part := match(parts.get_cloned(pi), .Some(s) => s, .None => String.from(""));
+    part := match(parts.get(pi).cloned(), .Some(s) => s, .None => String.from(""));
     pi = (pi + usize(1));
     cond(
       ((part == "") || (part == ".")) => (),
@@ -602,7 +602,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
   (rebuilt : String) = String.from("");
   (ki : usize) = usize(0);
   while(ki < kept.len(), {
-    seg := match(kept.get_cloned(ki), .Some(s) => s, .None => String.from(""));
+    seg := match(kept.get(ki).cloned(), .Some(s) => s, .None => String.from(""));
     rebuilt.push_str("/");
     rebuilt.push_str(seg.as_str());
     ki = (ki + usize(1));
@@ -645,7 +645,7 @@ _index_std_dir :: (
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     match(
-      entries.get_cloned(ei),
+      entries.get(ei).cloned(),
       .Some(entry) => match(
         entry.file_type,
         .Directory => dirs.push(entry.file_name.clone()),
@@ -671,7 +671,7 @@ _index_std_dir :: (
   _sort_strings(&mut dirs);
   (fi : usize) = usize(0);
   while(fi < files.len(), {
-    name := match(files.get_cloned(fi), .Some(n) => n, .None => String.new());
+    name := match(files.get(fi).cloned(), .Some(n) => n, .None => String.new());
     fi = (fi + usize(1));
     if(has_index && (name != "index.yo"), {
       continue;
@@ -693,7 +693,7 @@ _index_std_dir :: (
     (collecting : bool) = false;
     (li : usize) = usize(0);
     while(li < lines.len(), {
-      t := match(lines.get_cloned(li), .Some(l) => l.trim(), .None => String.new());
+      t := match(lines.get(li).cloned(), .Some(l) => l.trim(), .None => String.new());
       li = (li + usize(1));
       if(!collecting && t.starts_with(String.from("export(")), {
         collecting = true;
@@ -709,7 +709,7 @@ _index_std_dir :: (
         parts := buf.substring(usize(0), close).split(String.from(","));
         (pi : usize) = usize(0);
         while(pi < parts.len(), {
-          nm := match(parts.get_cloned(pi), .Some(p) => p.trim(), .None => String.new());
+          nm := match(parts.get(pi).cloned(), .Some(p) => p.trim(), .None => String.new());
           pi = (pi + usize(1));
           // Identifiers only: a `:` (aliased export) or a space is not a name.
           if((nm.len() > usize(0)) && !nm.contains(String.from(":")) && !nm.contains(String.from(" ")), {
@@ -723,7 +723,7 @@ _index_std_dir :: (
   });
   (di : usize) = usize(0);
   while(di < dirs.len(), {
-    match(dirs.get_cloned(di), .Some(d) => try(recur(root.clone(), `${dir}/${d}`, io)), .None => ());
+    match(dirs.get(di).cloned(), .Some(d) => try(recur(root.clone(), `${dir}/${d}`, io)), .None => ());
     di = (di + usize(1));
   });
   .Ok(())
@@ -755,7 +755,7 @@ _walk_check_dir :: (
   while(i < n, {
     i = (i + usize(1));
     match(
-      entries.get_cloned(i - usize(1)),
+      entries.get(i - usize(1)).cloned(),
       .None => (),
       .Some(entry) => {
         full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
@@ -823,7 +823,7 @@ collect_check_files :: (
   resolved_excludes := ArrayList(String).new();
   (rei : usize) = usize(0);
   while(rei < excludes.len(), {
-    rex := match(excludes.get_cloned(rei), .Some(e) => e, .None => String.from(""));
+    rex := match(excludes.get(rei).cloned(), .Some(e) => e, .None => String.from(""));
     if(!rex.is_empty(), {
       resolved_excludes.push(_resolve_for_match(&rex));
     });
@@ -832,12 +832,12 @@ collect_check_files :: (
   out := ArrayList(String).new();
   (ri : usize) = usize(0);
   while(ri < raw.len(), {
-    fp := match(raw.get_cloned(ri), .Some(p) => p, .None => String.from(""));
+    fp := match(raw.get(ri).cloned(), .Some(p) => p, .None => String.from(""));
     fp_res := _resolve_for_match(fp.clone());
     (skip : bool) = false;
     (ei : usize) = usize(0);
     while((ei < resolved_excludes.len()) && !skip, {
-      ex := match(resolved_excludes.get_cloned(ei), .Some(e) => e, .None => String.from(""));
+      ex := match(resolved_excludes.get(ei).cloned(), .Some(e) => e, .None => String.from(""));
       if((fp_res == ex) || fp_res.starts_with(`${ex}/`), {
         skip = true;
       });
@@ -1072,16 +1072,16 @@ _apply_fixes_to_file :: (
     (best : usize) = oi;
     (bi : usize) = (oi + usize(1));
     while(bi < n, {
-      b := match(fixes.get_cloned(bi), .Some(f) => f, .None => _PendingFix(row : usize(0), col : usize(0), len : usize(0), replacement : String.new(), description : String.new()));
-      cur := match(fixes.get_cloned(best), .Some(f) => f, .None => b.clone());
+      b := match(fixes.get(bi).cloned(), .Some(f) => f, .None => _PendingFix(row : usize(0), col : usize(0), len : usize(0), replacement : String.new(), description : String.new()));
+      cur := match(fixes.get(best).cloned(), .Some(f) => f, .None => b.clone());
       if((b.row > cur.row) || ((b.row == cur.row) && (b.col > cur.col)), {
         best = bi;
       });
       bi = (bi + usize(1));
     });
     if(best != oi, {
-      tmp_a := match(fixes.get_cloned(oi), .Some(f) => f, .None => _PendingFix(row : usize(0), col : usize(0), len : usize(0), replacement : String.new(), description : String.new()));
-      tmp_b := match(fixes.get_cloned(best), .Some(f) => f, .None => tmp_a.clone());
+      tmp_a := match(fixes.get(oi).cloned(), .Some(f) => f, .None => _PendingFix(row : usize(0), col : usize(0), len : usize(0), replacement : String.new(), description : String.new()));
+      tmp_b := match(fixes.get(best).cloned(), .Some(f) => f, .None => tmp_a.clone());
       fixes(oi) = tmp_b;
       fixes(best) = tmp_a;
     });
@@ -1091,9 +1091,9 @@ _apply_fixes_to_file :: (
   (fi : usize) = usize(0);
   while(fi < fixes.len(), {
     match(
-      fixes.get_cloned(fi),
+      fixes.get(fi).cloned(),
       .Some(f) => if(f.row < lines.len(), {
-        old_line := match(lines.get_cloned(f.row), .Some(l) => l, .None => String.new());
+        old_line := match(lines.get(f.row).cloned(), .Some(l) => l, .None => String.new());
         lines(f.row) = _splice_runes(&old_line, f.col, f.len, f.replacement.clone());
         applied = (applied + usize(1));
       }),
@@ -1269,7 +1269,7 @@ _mn_collect_literals :: (
       fname := match(func, Rc(.Atom(_, ft)) => ft.*.*.value.*.clone(), _ => String.new());
       if((fname == BK_IMPORT) && (args.len() == usize(1)), {
         match(
-          args.get_cloned(usize(0)),
+          args.get(usize(0)).cloned(),
           .Some(arg) => match(
             arg,
             Rc(.Atom(_, at)) => if(_mn_plain_string(&at.*.value.*), {
@@ -1282,13 +1282,13 @@ _mn_collect_literals :: (
       });
       if(want_roots && (fname == ":") && (args.len() == usize(2)), {
         is_root := match(
-          args.get_cloned(usize(0)),
+          args.get(usize(0)).cloned(),
           .Some(k) => match(k, Rc(.Atom(_, kt)) => (kt.*.value.* == "root"), _ => false),
           .None => false
         );
         if(is_root, {
           match(
-            args.get_cloned(usize(1)),
+            args.get(usize(1)).cloned(),
             .Some(v) => match(
               v,
               Rc(.Atom(_, vt)) => if(_mn_plain_string(&vt.*.value.*), {
@@ -1336,13 +1336,13 @@ _mn_walk :: (
     is_last := ((si + usize(1)) == segs.len());
     (mut(new_seg) : String) = seg.clone();
     match(
-      ren.get_cloned(&next),
+      ren.get(&next).cloned(),
       .Some(nm) => {
         new_seg = nm;
       },
       .None => if(is_last && import_like && !seg.ends_with(".yo"), {
         match(
-          ren.get_cloned(&`${next}.yo`),
+          ren.get(&`${next}.yo`).cloned(),
           .Some(nm) => {
             new_seg = nm.substring(usize(0), nm.len() - usize(3));
           },
@@ -1380,7 +1380,7 @@ _mn_new_import :: (
   // Rule 0: an exact `pkg` / `pkg/key` mapping names a `[modules]` key, and
   // only a renamed key moves it.
   if(lookup_import_root(spec.clone()).is_some(), {
-    return(key_ren.get_cloned(spec));
+    return(key_ren.get(spec).cloned());
   });
   match(
     lookup_import_root(head.clone()),
@@ -1461,7 +1461,7 @@ _mn_new_path :: (fn(p : &String, ren : &HashMap(String, String)) -> String)({
   (mut(pi) : usize) = usize(1);
   while(pi < parts.len(), pi = (pi + usize(1)), {
     old_acc = `${old_acc}/${parts(pi)}`;
-    nm := match(ren.get_cloned(&old_acc), .Some(n) => n, .None => parts(pi).clone());
+    nm := match(ren.get(&old_acc).cloned(), .Some(n) => n, .None => parts(pi).clone());
     new_acc = `${new_acc}/${nm}`;
   });
   new_acc
@@ -1542,7 +1542,7 @@ _run_module_names :: (
   (mut(ri) : usize) = usize(0);
   while(ri < ren_order.len(), ri = (ri + usize(1)), {
     old_ := ren_order(ri).clone();
-    nm := ren.get_cloned(&old_).unwrap();
+    nm := ren.get(&old_).cloned().unwrap();
     sibling := `${_mn_parent(&old_)}/${nm}`;
     case_only := (_mn_base(&old_).to_lowercase() == nm);
     if(nm.is_empty(), {
@@ -1551,7 +1551,7 @@ _run_module_names :: (
       conflicts.push(`fix: ${_mn_display(&old_)} cannot be renamed: ${_mn_display(&sibling)} already exists`);
     }));
     match(
-      claimed.get_cloned(&sibling),
+      claimed.get(&sibling).cloned(),
       .Some(other) => conflicts.push(`fix: ${_mn_display(&old_)} and ${_mn_display(&other)} both become ${_mn_display(&sibling)}`),
       .None => {
         claimed.insert(sibling.clone(), old_.clone());
@@ -1809,7 +1809,7 @@ _run_module_names :: (
     (mut(rn) : usize) = usize(0);
     while(rn < order.len(), rn = (rn + usize(1)), {
       old_ := order(rn).clone();
-      nm := ren.get_cloned(&old_).unwrap();
+      nm := ren.get(&old_).cloned().unwrap();
       dst := `${_mn_parent(&old_)}/${nm}`;
       if(_mn_base(&old_).to_lowercase() == nm, {
         // Two steps, so a case-insensitive filesystem sees a real move.
@@ -2056,7 +2056,7 @@ run_fix :: (
     // local: the only module that leaves the cache is one whose bytes changed.
     (fi : usize) = usize(0);
     while(fi < files.len(), {
-      file := match(files.get_cloned(fi), .Some(f) => f, .None => String.new());
+      file := match(files.get(fi).cloned(), .Some(f) => f, .None => String.new());
       fi = (fi + usize(1));
       outcome := try(mm_load_file(file.clone(), std_path.clone(), false, io));
       fix_dbg := proc_env.var("YO_DEBUG_FIX").is_ok();
@@ -2081,7 +2081,7 @@ run_fix :: (
         (ddj : usize) = usize(0);
         while(ddj < diags.len(), {
           match(
-            diags.get_cloned(ddj),
+            diags.get(ddj).cloned(),
             .Some(dd) => eprintln(
               `[fix]   span.path="${dd.span.path}" repair=${match(&dd.repair, .Some(rr) => `"${rr.replacement}"`, .None => String.from("none"))} msg=${dd.message}`
             ),
@@ -2097,7 +2097,7 @@ run_fix :: (
       (dj : usize) = usize(0);
       while(dj < diags.len(), {
         match(
-          diags.get_cloned(dj),
+          diags.get(dj).cloned(),
           .Some(d) => match(
             &d.repair,
             .Some(r) => if(r.span.path == file, {
@@ -2125,7 +2125,7 @@ run_fix :: (
       (pi : usize) = usize(0);
       while(pi < announced.len(), {
         match(
-          announced.get_cloned(pi),
+          announced.get(pi).cloned(),
           .Some(p) => println(`fix: ${file}:${(p.row + usize(1)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
@@ -2379,7 +2379,7 @@ run_check :: (
   total := files.len();
   while(fi < total, {
     match(
-      files.get_cloned(fi),
+      files.get(fi).cloned(),
       .None => (),
       .Some(file_path) => {
         if(!try(check_single_file(&file_path, std_path.clone(), io)), {
@@ -2684,7 +2684,7 @@ run_verify_cmd :: (
   (fi : usize) = usize(0);
   while(fi < files.len(), {
     match(
-      files.get_cloned(fi),
+      files.get(fi).cloned(),
       .Some(fp) => {
         abs_targets.push(fp.clone());
         abs_targets.push(mm_resolve_entry_abs(fp.clone(), std_path.clone()));
@@ -2704,7 +2704,7 @@ run_verify_cmd :: (
   (fi2 : usize) = usize(0);
   while(fi2 < files.len(), {
     match(
-      files.get_cloned(fi2),
+      files.get(fi2).cloned(),
       .Some(fp) => {
         outcome := try(mm_load_file(fp.clone(), std_path.clone(), true, io));
         if(!outcome.ok, {
@@ -2846,7 +2846,7 @@ _verify_summary_line :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> String)({
   (i : usize) = usize(0);
   while(i < names.len(), {
     match(
-      names.get_cloned(i),
+      names.get(i).cloned(),
       .Some(nm) => {
         if(i > usize(0), {
           sb.write_str(", ");
@@ -2885,7 +2885,7 @@ _verify_summary_json :: (
   (i : usize) = usize(0);
   while(i < names.len(), {
     match(
-      names.get_cloned(i),
+      names.get(i).cloned(),
       .Some(nm) => {
         ks.push(nm.clone());
         vs.push(JsonValue.Int(i64(verify_summary_count(sum, nm.clone()))));
@@ -3188,7 +3188,7 @@ _verify_contract_probe_note :: (fn(rp : &VerifyFnReport) -> String)({
   (note : String) = String.new();
   (i : usize) = usize(0);
   while(i < rp.probes.len(), {
-    pr := rp.probes.get_cloned(i).unwrap();
+    pr := rp.probes.get(i).cloned().unwrap();
     note = cond(
       (pr.result == "sat") => String.from("; contract satisfiable"),
       (pr.result == "outside-subset") => `; contract not probed (outside the subset: ${pr.detail})`,
@@ -3225,7 +3225,7 @@ _verify_json_strs :: (fn(ss : &ArrayList(String)) -> JsonValue)({
   (i : usize) = usize(0);
   while(i < ss.len(), {
     match(
-      ss.get_cloned(i),
+      ss.get(i).cloned(),
       .Some(s) => {
         items.push(JsonValue.Str(s.clone()));
       },
@@ -3241,7 +3241,7 @@ _verify_join_strs :: (fn(ss : &ArrayList(String), sep : &String) -> String)({
   (i : usize) = usize(0);
   while(i < ss.len(), {
     match(
-      ss.get_cloned(i),
+      ss.get(i).cloned(),
       .Some(s) => {
         if(i > usize(0), {
           sb.write_str(sep.as_str());
@@ -3355,7 +3355,7 @@ windows_path_with_dir_first :: (fn(path : &String, dir : &String) -> String)({
   entries := path.split(";");
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    present := match(entries.get_cloned(i), .Some(e) => e.trim_end_matches("\\").eq_ignore_ascii_case(want.as_str()), .None => false);
+    present := match(entries.get(i).cloned(), .Some(e) => e.trim_end_matches("\\").eq_ignore_ascii_case(want.as_str()), .None => false);
     if(present, {
       return(path.clone());
     });
@@ -3386,7 +3386,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
     return(Option(String).None);
   });
   wtxt := String.from_bytes(wout.stdout.clone());
-  first_line := match(wtxt.split("\n").get_cloned(usize(0)), .Some(l) => l.trim(), .None => String.from(""));
+  first_line := match(wtxt.split("\n").get(usize(0)).cloned(), .Some(l) => l.trim(), .None => String.from(""));
   if(first_line.len() == usize(0), {
     return(Option(String).None);
   });
@@ -3400,7 +3400,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
   ver_entries := match(io.await(read_dir(Path.new(clang_lib.clone()), io)), .Ok(v) => v, .Err(_e) => return(Option(String).None));
   (vei : usize) = usize(0);
   while(vei < ver_entries.len(), {
-    ve := match(ver_entries.get_cloned(vei), .Some(e) => Option(String).Some(e.file_name.clone()), .None => Option(String).None);
+    ve := match(ver_entries.get(vei).cloned(), .Some(e) => Option(String).Some(e.file_name.clone()), .None => Option(String).None);
     vei = (vei + usize(1));
     match(
       ve,
@@ -3717,7 +3717,7 @@ _cc_command :: (fn(program : &String, argv : &ArrayList(String)) -> Command)({
   (i : usize) = usize(0);
   while(i < argv.len(), {
     match(
-      argv.get_cloned(i),
+      argv.get(i).cloned(),
       .Some(a) => {
         c = c.arg(a.as_str());
       },
@@ -3811,10 +3811,10 @@ _compile_chunks_parallel :: (
   stamp_paths := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < chunk_c_files.len(), {
-    cf := match(chunk_c_files.get_cloned(i), .Some(x) => x, .None => String.new());
+    cf := match(chunk_c_files.get(i).cloned(), .Some(x) => x, .None => String.new());
     obj := _chunk_obj_path(cf.clone());
     objs.push(obj.clone());
-    text_hash := match(chunk_text_hashes.get_cloned(i), .Some(h) => h, .None => String.new());
+    text_hash := match(chunk_text_hashes.get(i).cloned(), .Some(h) => h, .None => String.new());
     stamp_src := ArrayList(u8).new();
     sb := `${text_hash}\n${flags_key}\n${CURRENT_YO_VERSION}`;
     (si : usize) = usize(0);
@@ -3832,7 +3832,7 @@ _compile_chunks_parallel :: (
       (fi : usize) = usize(0);
       while(fi < flags.len(), {
         cmdline.push_str(" ");
-        cmdline.push_str(_sh_quote(match(flags.get_cloned(fi), .Some(f) => f, .None => String.new())).as_str());
+        cmdline.push_str(_sh_quote(match(flags.get(fi).cloned(), .Some(f) => f, .None => String.new())).as_str());
         fi = (fi + usize(1));
       });
       cmdline.push_str(" -c ");
@@ -3862,8 +3862,8 @@ _compile_chunks_parallel :: (
       // No `sh`: compile sequentially, one Command per chunk.
       (li : usize) = usize(0);
       while(li < chunk_c_files.len(), {
-        cf := match(chunk_c_files.get_cloned(li), .Some(x) => x, .None => String.new());
-        obj := match(objs.get_cloned(li), .Some(x) => x, .None => String.new());
+        cf := match(chunk_c_files.get(li).cloned(), .Some(x) => x, .None => String.new());
+        obj := match(objs.get(li).cloned(), .Some(x) => x, .None => String.new());
         mut(seq) := _cc_command(cc.clone(), flags);
         seq = seq.arg("-c");
         seq = seq.arg(cf.as_str());
@@ -3883,7 +3883,7 @@ _compile_chunks_parallel :: (
       (li : usize) = usize(0);
       (in_wave : usize) = usize(0);
       while(li < lines.len(), {
-        script.push_str(match(lines.get_cloned(li), .Some(l) => l, .None => String.new()).as_str());
+        script.push_str(match(lines.get(li).cloned(), .Some(l) => l, .None => String.new()).as_str());
         script.push_str(" & pids=\"$pids $!\"\n");
         in_wave = (in_wave + usize(1));
         if(in_wave >= jobs, {
@@ -3908,8 +3908,8 @@ _compile_chunks_parallel :: (
   (wi : usize) = usize(0);
   while(wi < stamp_paths.len(), {
     _chunk_write_stamp(
-      match(stamp_paths.get_cloned(wi), .Some(p) => p, .None => String.new()),
-      match(stamps.get_cloned(wi), .Some(s) => s, .None => String.new()),
+      match(stamp_paths.get(wi).cloned(), .Some(p) => p, .None => String.new()),
+      match(stamps.get(wi).cloned(), .Some(s) => s, .None => String.new()),
       io
     );
     wi = (wi + usize(1));
@@ -4069,7 +4069,7 @@ _print_compile_profile :: (
     js.push_str("},\"modules\":{");
     (oi2 : usize) = usize(0);
     while(oi2 < order.len(), {
-      idx := match(order.get(oi2), .Some(x) => x, .None => usize(0));
+      idx := match(order.get(oi2).copied(), .Some(x) => x, .None => usize(0));
       if(oi2 > usize(0), {
         js.push_str(",");
       });
@@ -4112,7 +4112,7 @@ _write_depfile :: (
     (i : usize) = usize(0);
     while(i < owned_files.len(), {
       match(
-        owned_files.get_cloned(i),
+        owned_files.get(i).cloned(),
         .Some(f) => {
           body.push_str(f.as_str());
           body.push_str("\n");
@@ -4182,7 +4182,7 @@ _require_bundled_mimalloc :: (fn(command : String, std_root : &String) -> Result
 _system_allocator_remedy :: "pass `--allocator system`, or set `allocator : build.AllocatorKind.System` in build.yo";
 run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   input := match(
-    argv.get_cloned(usize(2)),
+    argv.get(usize(2)).cloned(),
     .Some(x) => x.clone(),
     .None => String.new()
   );
@@ -4353,7 +4353,7 @@ _cc_plan_push_list :: (fn(out : &mut String, key : &(str, static), items : &Arra
   while(i < items.len(), {
     out.push_str(key);
     out.push_str(" ");
-    out.push_str(_cc_plan_escape(match(items.get_cloned(i), .Some(x) => x, .None => String.new())).as_str());
+    out.push_str(_cc_plan_escape(match(items.get(i).cloned(), .Some(x) => x, .None => String.new())).as_str());
     out.push_str("\n");
     i = (i + usize(1));
   });
@@ -4382,12 +4382,12 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
 _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
   plan := _new_cc_plan(_CC_PLAN_EXE, String.new(), String.new(), String.new());
   lines := text.split(String.from("\n"));
-  if(match(lines.get_cloned(usize(0)), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
+  if(match(lines.get(usize(0)).cloned(), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
     return(.Err(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file")))));
   });
   (li : usize) = usize(1);
   while(li < lines.len(), {
-    line := match(lines.get_cloned(li), .Some(l) => l, .None => String.new());
+    line := match(lines.get(li).cloned(), .Some(l) => l, .None => String.new());
     li = (li + usize(1));
     match(
       line.find(String.from(" ")),
@@ -4472,16 +4472,16 @@ _physical_memory_mb_linux :: (fn() -> usize)({
   lines := String.from_bytes(match(read_file_sync(String.from("/proc/meminfo")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
   (li : usize) = usize(0);
   while(li < lines.len(), {
-    line := match(lines.get_cloned(li), .Some(l) => l, .None => String.new());
+    line := match(lines.get(li).cloned(), .Some(l) => l, .None => String.new());
     if(line.starts_with(String.from("MemTotal:")), {
       digits := line.substring(usize(9), line.len()).trim().split(String.from(" "));
-      total_mb = match(digits.get_cloned(usize(0)), .Some(kb) => usize(kb.parse(u64).unwrap_or(u64(0)) / u64(1024)), .None => usize(0));
+      total_mb = match(digits.get(usize(0)).cloned(), .Some(kb) => usize(kb.parse(u64).unwrap_or(u64(0)) / u64(1024)), .None => usize(0));
     });
     li = (li + usize(1));
   });
   cg_lines := String.from_bytes(match(read_file_sync(String.from("/proc/self/cgroup")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
   match(
-    cg_lines.get_cloned(usize(0)),
+    cg_lines.get(usize(0)).cloned(),
     .Some(cg) => if(cg.starts_with(String.from("0::")), {
       max_text := String.from_bytes(match(read_file_sync(`/sys/fs/cgroup${cg.substring(usize(3), cg.len())}/memory.max`), .Ok(v) => v, .Err(_err) => return(usize(0)))).trim();
       match(
@@ -4519,7 +4519,7 @@ _physical_memory_mb_darwin :: (fn() -> usize)({
         .Some(lp) => {
           status := unsafe(sysctlbyname((*char)(np), (*void)(op), (*void)(lp), .None, usize(0)));
           cond(
-            (status == i32(0)) => match(out.get(usize(0)), .Some(b) => usize(b / u64(1048576)), .None => usize(0)),
+            (status == i32(0)) => match(out.get(usize(0)).copied(), .Some(b) => usize(b / u64(1048576)), .None => usize(0)),
             true => usize(0)
           )
         },
@@ -4547,7 +4547,7 @@ _physical_memory_mb_windows :: (fn() -> usize)({
     .Some(sp) => {
       ok := unsafe(GlobalMemoryStatusEx((*void)(sp)));
       cond(
-        (ok != i32(0)) => match(status.get(usize(1)), .Some(b) => usize(b / u64(1048576)), .None => usize(0)),
+        (ok != i32(0)) => match(status.get(usize(1)).copied(), .Some(b) => usize(b / u64(1048576)), .None => usize(0)),
         true => usize(0)
       )
     },
@@ -4597,7 +4597,7 @@ _parse_cc_diagnostic_line :: (fn(line : &String) -> Option(Diagnostic))({
   (mi : usize) = usize(0);
   while(mi < sevs.len(), {
     match(
-      sevs.get_cloned(mi),
+      sevs.get(mi).cloned(),
       .Some(marker) => match(
         line.find(marker.clone()),
         .Some(idx) => match(
@@ -4690,7 +4690,7 @@ _report_captured_cc_stderr :: (fn(captured_err : &ArrayList(u8)) -> unit)({
   (i : usize) = usize(0);
   while(i < lines.len(), {
     match(
-      lines.get_cloned(i),
+      lines.get(i).cloned(),
       .Some(line) => match(
         _parse_cc_diagnostic_line(line.clone()),
         .Some(d) => {
@@ -4764,7 +4764,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
       )
     );
     profile_record_phase(String.from("cc compile (chunks)"), prof_cc_t0.elapsed().as_nanos());
-    chunk_used_cache = match(chunk_hits.get(usize(0)), .Some(h) => (h > usize(0)), .None => false);
+    chunk_used_cache = match(chunk_hits.get(usize(0)).copied(), .Some(h) => (h > usize(0)), .None => false);
   });
   prof_link_t0 := Instant.now();
   // [`--line-directives`] capture the leg's stderr so a failure re-renders as
@@ -4868,7 +4868,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
 /// in this fresh image, then remove the file. Not a user command.
 run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   plan_path := match(
-    argv.get_cloned(usize(2)),
+    argv.get(usize(2)).cloned(),
     .Some(p) => p,
     .None => return(.Err(dyn(Box.new(String.from("compile: __cc-plan needs a plan file")))))
   );
@@ -5833,7 +5833,7 @@ run_compile :: (
         if((pi0 == usize(4)) && (c_spilled.len() > usize(0)), {
           print(&c_spilled);
         });
-        match(c_parts.get_cloned(pi0), .Some(part) => print(&part), .None => ());
+        match(c_parts.get(pi0).cloned(), .Some(part) => print(&part), .None => ());
         pi0 = (pi0 + usize(1));
       });
       println("");
@@ -5866,7 +5866,7 @@ run_compile :: (
         shared_h_base := match(Path.new(shared_h.clone()).file_name(), .Some(bn) => bn, .None => shared_h.clone());
         try(
           io.await(
-            write_string(Path.new(shared_h.clone()), match(chunk_parts.get_cloned(usize(0)), .Some(x) => x, .None => String.new()), io)
+            write_string(Path.new(shared_h.clone()), match(chunk_parts.get(usize(0)).cloned(), .Some(x) => x, .None => String.new()), io)
           )
         );
         (pi2 : usize) = usize(1);
@@ -5876,17 +5876,17 @@ run_compile :: (
           cbody.push_str("#include \"");
           cbody.push_str(shared_h_base.as_str());
           cbody.push_str("\"\n");
-          cbody.push_str(match(chunk_parts.get_cloned(pi2), .Some(x) => x, .None => String.new()).as_str());
+          cbody.push_str(match(chunk_parts.get(pi2).cloned(), .Some(x) => x, .None => String.new()).as_str());
           try(io.await(write_string(Path.new(cf.clone()), cbody.clone(), io)));
           chunk_c_files.push(cf);
           chunk_text_hashes.push(sha256_hex(cbody.to_bytes()));
-          unit_bytes := (cbody.len() + match(chunk_parts.get_cloned(usize(0)), .Some(h) => h.len(), .None => usize(0)));
+          unit_bytes := (cbody.len() + match(chunk_parts.get(usize(0)).cloned(), .Some(h) => h.len(), .None => usize(0)));
           if(unit_bytes > chunk_max_bytes, {
             chunk_max_bytes = unit_bytes;
           });
           pi2 = (pi2 + usize(1));
         });
-        c_path = match(chunk_c_files.get_cloned(usize(0)), .Some(x) => x.clone(), .None => c_path.clone());
+        c_path = match(chunk_c_files.get(usize(0)).cloned(), .Some(x) => x.clone(), .None => c_path.clone());
       },
       true => {
         // One file, the parts written in order (the spilled code before the
@@ -5899,7 +5899,7 @@ run_compile :: (
             try(_copy_code_spill_into(code_spill_path.clone(), c_spilled_bytes, &c_file, io));
           });
           match(
-            c_parts.get_cloned(pw),
+            c_parts.get(pw).cloned(),
             .Some(part) => {
               _pw_n := try(io.await(c_file.write_string(&part, io)));
             },
@@ -6115,7 +6115,7 @@ run_compile :: (
   (ii : usize) = usize(0);
   while(ii < include_paths.len(), {
     match(
-      include_paths.get_cloned(ii),
+      include_paths.get(ii).cloned(),
       .Some(p) => {
         _arg_c := cmd.arg(`-I${p}`.as_str());
       },
@@ -6126,7 +6126,7 @@ run_compile :: (
   (di : usize) = usize(0);
   while(di < defines.len(), {
     match(
-      defines.get_cloned(di),
+      defines.get(di).cloned(),
       .Some(d) => {
         _arg_c := cmd.arg(`-D${d}`.as_str());
       },
@@ -6137,7 +6137,7 @@ run_compile :: (
   (li : usize) = usize(0);
   while(li < library_paths.len(), {
     match(
-      library_paths.get_cloned(li),
+      library_paths.get(li).cloned(),
       .Some(p) => {
         _arg_c := cmd.arg(`-L${p}`.as_str());
       },
@@ -6151,7 +6151,7 @@ run_compile :: (
     (ci : usize) = usize(0);
     while(ci < parts.len(), {
       match(
-        parts.get_cloned(ci),
+        parts.get(ci).cloned(),
         .Some(f) => if(f.len() > usize(0), {
           _arg_c := cmd.arg(f.as_str());
         }),
@@ -6303,7 +6303,7 @@ run_compile :: (
   if(openssl_ok, {
     (oii : usize) = usize(0);
     while(oii < g_openssl_includes.with(_c_len_1), {
-      oinc0 := match(g_openssl_includes.with(xs => xs.get_cloned(oii)), .Some(x) => x, .None => String.new());
+      oinc0 := match(g_openssl_includes.with(xs => xs.get(oii).cloned()), .Some(x) => x, .None => String.new());
       _arg_c := cmd.arg(`-I${oinc0}`.as_str());
       oii = (oii + usize(1));
     });
@@ -6323,7 +6323,7 @@ run_compile :: (
       // alone, and the link line below still compiles them once.
       (rfi : usize) = usize(0);
       while(rfi < cmd.recorded.len(), {
-        rf := match(cmd.recorded.get_cloned(rfi), .Some(x) => x, .None => String.new());
+        rf := match(cmd.recorded.get(rfi).cloned(), .Some(x) => x, .None => String.new());
         if(!link_only_sources.contains(rf.clone()), {
           chunk_compile_flags.push(rf);
         });
@@ -6332,7 +6332,7 @@ run_compile :: (
       (cci : usize) = usize(0);
       while(cci < chunk_c_files.len(), {
         match(
-          chunk_c_files.get_cloned(cci),
+          chunk_c_files.get(cci).cloned(),
           .Some(cf) => {
             _arg_c := cmd.arg(_chunk_obj_path(&cf).as_str());
           },
@@ -6348,7 +6348,7 @@ run_compile :: (
   (ei : usize) = usize(0);
   while(ei < externs.len(), {
     match(
-      externs.get_cloned(ei),
+      externs.get(ei).cloned(),
       .Some(f) => {
         _arg_c := cmd.arg(f.as_str());
       },
@@ -6378,7 +6378,7 @@ run_compile :: (
   if(openssl_ok, {
     (ol : usize) = usize(0);
     while(ol < g_openssl_libdirs.with(_c_len_1), {
-      olib := match(g_openssl_libdirs.with(xs => xs.get_cloned(ol)), .Some(x) => x, .None => String.new());
+      olib := match(g_openssl_libdirs.with(xs => xs.get(ol).cloned()), .Some(x) => x, .None => String.new());
       _arg_c := cmd.arg(`-L${olib}`.as_str());
       ol = (ol + usize(1));
     });
@@ -6388,7 +6388,7 @@ run_compile :: (
   (xi : usize) = usize(0);
   while(xi < libraries.len(), {
     match(
-      libraries.get_cloned(xi),
+      libraries.get(xi).cloned(),
       .Some(lib) => {
         _arg_c := cmd.arg(`-l${lib}`.as_str());
       },
@@ -6495,7 +6495,7 @@ _collect_test_files :: (
   (i : usize) = usize(0);
   while(i < all.len(), {
     match(
-      all.get_cloned(i),
+      all.get(i).cloned(),
       .Some(f) => cond(
         f.ends_with(String.from(".test.yo")) => {
           out.push(f.clone());
@@ -6526,7 +6526,7 @@ _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyErro
   (pi : usize) = usize(0);
   while((pi < prog.len()) && !found, {
     match(
-      prog.get_cloned(pi),
+      prog.get(pi).cloned(),
       .Some(e) => if(ast_expr_is_fn_call_of(&e, BK_TEST, .None), {
         found = true;
       }),
@@ -6543,7 +6543,7 @@ _is_main_definition :: (fn(e : &AstExpr) -> bool)(
     match(
       e,
       Rc(.FnCall(_, _, Rc(args), _, _)) => match(
-        args.get_cloned(usize(0)),
+        args.get(usize(0)).cloned(),
         .Some(lhs) => (ast_expr_is_atom(&lhs) && (ast_expr_token(&lhs).*.value.* == "main")),
         .None => false
       ),
@@ -6563,7 +6563,7 @@ _export_without_main :: (fn(e : &AstExpr) -> Option(String))({
       (ai : usize) = usize(0);
       while(ai < args.len(), {
         match(
-          args.get_cloned(ai),
+          args.get(ai).cloned(),
           .Some(a) => if(!(ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == "main")), {
             kept.push(ast_expr_to_string(&a));
           }),
@@ -6670,7 +6670,7 @@ _remove_dead_code_spills :: (fn(output : &String, io : Io) -> unit)({
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     match(
-      entries.get_cloned(ei),
+      entries.get(ei).cloned(),
       .Some(entry) => {
         name := entry.file_name.clone();
         if((name.len() > (prefix.len() + suffix.len())) && (name.starts_with(prefix.clone()) && name.ends_with(suffix.clone())), {
@@ -6767,7 +6767,7 @@ _peak_rss_mb_linux :: (fn() -> usize)({
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
-      lines.get_cloned(li),
+      lines.get(li).cloned(),
       .Some(line) => if(line.starts_with(String.from("VmHWM:")), {
         kb := line.substring(usize(6), line.len()).trim().trim_end_matches(String.from("kB")).trim();
         return(match(kb.parse(u64).ok(), .Some(k) => usize(k / u64(1024)), .None => usize(0)));
@@ -6783,7 +6783,7 @@ _current_rss_mb_linux :: (fn() -> usize)({
   statm_bytes := match(read_file_sync(String.from("/proc/self/statm")), .Ok(v) => v, .Err(_err) => return(usize(0)));
   fields := String.from_bytes(statm_bytes).split(String.from(" "));
   match(
-    fields.get_cloned(usize(1)),
+    fields.get(usize(1)).cloned(),
     .Some(resident_pages) => match(
       resident_pages.trim().parse(u64).ok(),
       .Some(pages) => usize((pages * u64(4096)) / u64(1048576)),
@@ -6820,7 +6820,7 @@ _current_rss_mb_darwin :: (fn() -> usize)({
     .Some(out_ptr) => {
       status := unsafe(task_info(mach_task_self_, u32(20), (*void)(out_ptr), addr_of(count))); // MACH_TASK_BASIC_INFO = 20
       cond(
-        (status == i32(0)) => match(info.get(usize(1)), .Some(resident) => usize(resident / u64(1048576)), .None => usize(0)),
+        (status == i32(0)) => match(info.get(usize(1)).copied(), .Some(resident) => usize(resident / u64(1048576)), .None => usize(0)),
         true => usize(0)
       )
     },
@@ -6855,7 +6855,7 @@ _current_rss_mb_windows :: (fn() -> usize)({
     .Some(out_ptr) => {
       ok := unsafe(K32GetProcessMemoryInfo(unsafe(GetCurrentProcess()), (*void)(out_ptr), u32(72)));
       cond(
-        (ok != i32(0)) => match(counters.get(usize(2)), .Some(working_set) => usize(working_set / u64(1048576)), .None => usize(0)),
+        (ok != i32(0)) => match(counters.get(usize(2)).copied(), .Some(working_set) => usize(working_set / u64(1048576)), .None => usize(0)),
         true => usize(0)
       )
     },
@@ -7069,9 +7069,9 @@ _test_fork_collect :: (
   _test_fork_unlink(&err_p);
   _test_fork_unlink(&res_p);
   fields := res.trim().split(" ");
-  passed_v := match(fields.get_cloned(usize(0)), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
-  failed_v := match(fields.get_cloned(usize(1)), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
-  bailed_s := match(fields.get_cloned(usize(2)), .Some(s) => s, .None => String.new());
+  passed_v := match(fields.get(usize(0)).cloned(), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
+  failed_v := match(fields.get(usize(1)).cloned(), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
+  bailed_s := match(fields.get(usize(2)).cloned(), .Some(s) => s, .None => String.new());
   match(
     passed_v,
     .Some(pv) => match(
@@ -7097,11 +7097,11 @@ _test_fork_replay_ready :: (fn(pool : &mut _TestForkPool, bail : bool) -> unit)(
   (going : bool) = true;
   while(going, {
     i := pool.next;
-    ready := match(pool.done.get(i), .Some(d) => d, .None => false);
+    ready := match(pool.done.get(i).copied(), .Some(d) => d, .None => false);
     if(ready, {
-      base := match(pool.bases.get_cloned(i), .Some(b) => b, .None => String.new());
-      wfile := match(pool.files.get_cloned(i), .Some(f) => f, .None => String.new());
-      st := match(pool.statuses.get(i), .Some(s) => s, .None => i32(0));
+      base := match(pool.bases.get(i).cloned(), .Some(b) => b, .None => String.new());
+      wfile := match(pool.files.get(i).cloned(), .Some(f) => f, .None => String.new());
+      st := match(pool.statuses.get(i).copied(), .Some(s) => s, .None => i32(0));
       v := _test_fork_collect(&base, &wfile, st, !pool.bailed, bail);
       if(!pool.bailed, {
         pool.passed = (pool.passed + v.passed);
@@ -7122,8 +7122,8 @@ _test_fork_settle :: (fn(pool : &mut _TestForkPool, max_running : usize, bail : 
     ex := _test_fork_wait_any();
     (wi : usize) = usize(0);
     while(wi < pool.pids.len(), {
-      wpid := match(pool.pids.get(wi), .Some(p) => p, .None => i32(0));
-      wdone := match(pool.done.get(wi), .Some(d) => d, .None => true);
+      wpid := match(pool.pids.get(wi).copied(), .Some(p) => p, .None => i32(0));
+      wdone := match(pool.done.get(wi).copied(), .Some(d) => d, .None => true);
       // pid -1: no child is left although the pool counts some as running.
       // Nothing more can be reaped, so every open entry is closed; without
       // a verdict file each reads as a worker that ended without one.
@@ -7469,7 +7469,7 @@ run_test :: (
     (fi : usize) = usize(0);
     while(fi < all_files.len(), {
       if((fi % shard_total) == shard_index, {
-        match(all_files.get_cloned(fi), .Some(f) => picked.push(f.clone()), .None => ());
+        match(all_files.get(fi).cloned(), .Some(f) => picked.push(f.clone()), .None => ());
       });
       fi = (fi + usize(1));
     });
@@ -7483,7 +7483,7 @@ run_test :: (
     // compiler-internal-tests prints its map for exactly that reason.
     (pi : usize) = usize(0);
     while((pi < picked.len()) && human, {
-      match(picked.get_cloned(pi), .Some(pf) => println(`  shard-file ${pf}`), .None => ());
+      match(picked.get(pi).cloned(), .Some(pf) => println(`  shard-file ${pf}`), .None => ());
       pi = (pi + usize(1));
     });
     picked
@@ -7494,7 +7494,7 @@ run_test :: (
     resumed := ArrayList(String).new();
     (rfi : usize) = resume_from;
     while(rfi < files.len(), {
-      match(files.get_cloned(rfi), .Some(rf) => resumed.push(rf.clone()), .None => ());
+      match(files.get(rfi).cloned(), .Some(rf) => resumed.push(rf.clone()), .None => ());
       rfi = (rfi + usize(1));
     });
     files = resumed;
@@ -7549,7 +7549,7 @@ run_test :: (
     (skipped_n : usize) = usize(0);
     (sfi : usize) = usize(0);
     while(sfi < files.len(), {
-      sf := match(files.get_cloned(sfi), .Some(f) => f, .None => String.from(""));
+      sf := match(files.get(sfi).cloned(), .Some(f) => f, .None => String.from(""));
       sfi = (sfi + usize(1));
       sf_bytes := try(io.await(read(Path.new(sf.clone()), io)));
       sf_src := String.from_bytes(sf_bytes);
@@ -7557,7 +7557,7 @@ run_test :: (
       (skip_this : bool) = false;
       (sli : usize) = usize(0);
       while((sli < sf_lines.len()) && ((sli < usize(50)) && !skip_this), {
-        sline := match(sf_lines.get_cloned(sli), .Some(l) => l, .None => String.from(""));
+        sline := match(sf_lines.get(sli).cloned(), .Some(l) => l, .None => String.from(""));
         sli = (sli + usize(1));
         // Whitespace-stripped `contains` tolerates arbitrary
         // intra-call whitespace; the trailing `)` in the needle
@@ -7589,7 +7589,7 @@ run_test :: (
     (win_skipped : usize) = usize(0);
     (wfi : usize) = usize(0);
     while(wfi < files.len(), {
-      wf := match(files.get_cloned(wfi), .Some(f) => f, .None => String.from(""));
+      wf := match(files.get(wfi).cloned(), .Some(f) => f, .None => String.from(""));
       wfi = (wfi + usize(1));
       wf_bytes := try(io.await(read(Path.new(wf.clone()), io)));
       wf_src := String.from_bytes(wf_bytes);
@@ -7597,7 +7597,7 @@ run_test :: (
       (win_skip : bool) = false;
       (wli : usize) = usize(0);
       while((wli < wf_lines.len()) && ((wli < usize(50)) && !win_skip), {
-        wline := match(wf_lines.get_cloned(wli), .Some(l) => l, .None => String.from(""));
+        wline := match(wf_lines.get(wli).cloned(), .Some(l) => l, .None => String.from(""));
         wli = (wli + usize(1));
         wstripped := wline.replace(String.from(" "), "").replace(String.from("\t"), "");
         if(wstripped.contains("pragma(Pragma.SkipWindows)"), {
@@ -7653,7 +7653,7 @@ run_test :: (
     (nlv_skipped : usize) = usize(0);
     (nfi : usize) = usize(0);
     while(nfi < files.len(), {
-      nf := match(files.get_cloned(nfi), .Some(f) => f, .None => String.from(""));
+      nf := match(files.get(nfi).cloned(), .Some(f) => f, .None => String.from(""));
       nfi = (nfi + usize(1));
       nf_bytes := try(io.await(read(Path.new(nf.clone()), io)));
       nf_src := String.from_bytes(nf_bytes);
@@ -7661,7 +7661,7 @@ run_test :: (
       (nlv_skip : bool) = false;
       (nli : usize) = usize(0);
       while((nli < nf_lines.len()) && ((nli < usize(50)) && !nlv_skip), {
-        nline := match(nf_lines.get_cloned(nli), .Some(l) => l, .None => String.from(""));
+        nline := match(nf_lines.get(nli).cloned(), .Some(l) => l, .None => String.from(""));
         nli = (nli + usize(1));
         nstripped := nline.replace(String.from(" "), "").replace(String.from("\t"), "");
         if(nstripped.contains("pragma(Pragma.NeedsLeakVerdict)"), {
@@ -7750,7 +7750,7 @@ run_test :: (
   (fork_base : String) = String.new();
   fork_dir := temp_dir();
   while((fi < files.len()) && !bailed, {
-    file := match(files.get_cloned(fi), .Some(f) => f, .None => String.from(""));
+    file := match(files.get(fi).cloned(), .Some(f) => f, .None => String.from(""));
     fi = (fi + usize(1));
     file_t0 := Instant.now();
     if(fork_warmed, {
@@ -7810,7 +7810,7 @@ run_test :: (
     minted_names := ArrayList(String).new();
     (pi : usize) = usize(0);
     while(pi < prog.len(), {
-      e := match(prog.get_cloned(pi), .Some(x) => x, .None => make_err_expr());
+      e := match(prog.get(pi).cloned(), .Some(x) => x, .None => make_err_expr());
       pi = (pi + usize(1));
       if(ast_expr_is_fn_call_of(&e, BK_TEST, .None), {
         targs := match(Rc.clone(e), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), _ => ArrayList(AstExpr).new());
@@ -7849,7 +7849,7 @@ run_test :: (
     if(list_only, {
       (li : usize) = usize(0);
       while(li < tests.len(), {
-        lt := match(tests.get_cloned(li), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+        lt := match(tests.get(li).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
         if(json_lines, {
           println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(lt.name.clone())}"}`);
         }, {
@@ -7881,7 +7881,7 @@ run_test :: (
         (ni : usize) = usize(0);
         while(ni < non_test.len(), {
           match(
-            non_test.get_cloned(ni),
+            non_test.get(ni).cloned(),
             .Some(l) => {
               prog_src.push_str(l.as_str());
               prog_src.push_str(";\n");
@@ -7905,7 +7905,7 @@ run_test :: (
         // is the within-batch index, not the file-wide one.
         (ti : usize) = batch_start;
         while(ti < batch_end, {
-          t := match(tests.get_cloned(ti), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+          t := match(tests.get(ti).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
           prog_src.push_str("      (_yo_test_idx == `");
           prog_src.push_str((ti - batch_start).to_string().as_str());
           prog_src.push_str("`) => { ");
@@ -7931,7 +7931,7 @@ run_test :: (
         (mn_i : usize) = usize(0);
         while(mn_i < minted_names.len(), {
           match(
-            minted_names.get_cloned(mn_i),
+            minted_names.get(mn_i).cloned(),
             .Some(mn) => {
               prog_src.push_str(" ");
               prog_src.push_str(mn.as_str());
@@ -8160,7 +8160,7 @@ run_test :: (
           (cai : usize) = usize(1);
           while(cai < cargv.len(), {
             match(
-              cargv.get_cloned(cai),
+              cargv.get(cai).cloned(),
               .Some(ca_arg) => {
                 ccmd = ccmd.arg(ca_arg.as_str());
                 ()
@@ -8191,7 +8191,7 @@ run_test :: (
           );
           (bfi : usize) = batch_start;
           while(bfi < batch_end, {
-            bft := match(tests.get_cloned(bfi), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+            bft := match(tests.get(bfi).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
             failed = (failed + usize(1));
             if(json_lines, {
               println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(bft.name.clone())}","status":"failed","duration_ms":0,"message":"the batch failed to compile; this test did not run"}`);
@@ -8260,7 +8260,7 @@ run_test :: (
         });
         (ri : usize) = batch_start;
         while((ri < batch_end) && (!bailed && !batch_failed), {
-          t := match(tests.get_cloned(ri), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+          t := match(tests.get(ri).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
           // std/env's portable wrapper, NOT raw libc setenv — Windows has no
           // setenv (the v0.2.0 windows seed leg failed on it); env.set_var
           // branches to _putenv_s there.
@@ -8354,7 +8354,7 @@ run_test :: (
               `Memory leak detected:\n${combined}`,
               `Test failed with exit code ${t_status.to_string()}\n${combined}`
             );
-            first_line := match(err_msg.split("\n").get_cloned(usize(0)), .Some(l) => l, .None => String.from(""));
+            first_line := match(err_msg.split("\n").get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
             if(json_lines, {
               println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(t.name.clone())}","status":"failed","duration_ms":${test_ms.to_string()},"message":"${_json_escape(first_line.clone())}","output":"${_json_escape(combined.clone())}"}`);
             }, {
@@ -8369,7 +8369,7 @@ run_test :: (
                 err_lines := err_msg.split("\n");
                 (eli : usize) = usize(0);
                 while(eli < err_lines.len(), {
-                  el := match(err_lines.get_cloned(eli), .Some(l) => l, .None => String.from(""));
+                  el := match(err_lines.get(eli).cloned(), .Some(l) => l, .None => String.from(""));
                   println(`    ${el}`);
                   eli = (eli + usize(1));
                 });
@@ -8459,7 +8459,7 @@ run_test :: (
       (xei : usize) = usize(0);
       while(xei < argv.len(), {
         match(
-          argv.get_cloned(xei),
+          argv.get(xei).cloned(),
           .Some(xa) => exec_cstrs.push(xa.clone().to_cstr()),
           .None => ()
         );
@@ -8607,7 +8607,7 @@ run_effects :: (
   });
   (fi : usize) = usize(0);
   while(fi < files.len(), {
-    file := match(files.get_cloned(fi), .Some(f) => f, .None => String.new());
+    file := match(files.get(fi).cloned(), .Some(f) => f, .None => String.new());
     fi = (fi + usize(1));
     outcome := try(mm_load_file(file.clone(), std_path.clone(), false, io));
     sep := if(fi < files.len(), String.from(","), String.new());
@@ -8703,8 +8703,8 @@ run_effects :: (
           _collect_future_effects(&t_slot_pointee(&result), &mut fut_labels, &mut fut_types);
           (ei : usize) = usize(0);
           while((ei < fut_labels.len()) && (ei < fut_types.len()), {
-            elabel := match(fut_labels.get_cloned(ei), .Some(l) => l, .None => String.new());
-            ety := match(fut_types.get_cloned(ei), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+            elabel := match(fut_labels.get(ei).cloned(), .Some(l) => l, .None => String.new());
+            ety := match(fut_types.get(ei).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             ei = (ei + usize(1));
             kinds := _effect_kinds_of_type(&ety, usize(0));
             // The row label of an `Impl(Future(T, E))` is E's own name; say
@@ -8824,7 +8824,7 @@ _result_is_fallible :: (fn(t : &TypeValue) -> bool)(
       (i : usize) = usize(0);
       (found : bool) = false;
       while(!found && (i < required.len()), {
-        found = match(required.get_cloned(i), .Some(rt) => match(&rt, Rc(.FutureTraitT({ output })) => _is_result_type(output), _ => false), .None => false);
+        found = match(required.get(i).cloned(), .Some(rt) => match(&rt, Rc(.FutureTraitT({ output })) => _is_result_type(output), _ => false), .None => false);
         i = (i + usize(1));
       });
       found
@@ -8851,7 +8851,7 @@ _collect_future_effects :: (
       required_trait_types := required_trait_types_bnd.required();
       (i : usize) = usize(0);
       while(i < required_trait_types.len(), {
-        match(required_trait_types.get_cloned(i), .Some(rt) => recur(&rt, labels, types), .None => ());
+        match(required_trait_types.get(i).cloned(), .Some(rt) => recur(&rt, labels, types), .None => ());
         i = (i + usize(1));
       });
     },
@@ -9001,7 +9001,7 @@ run_fmt :: (
         (cidx : usize) = usize(0);
         while(cidx < cn, {
           match(
-            result.changed.get_cloned(cidx),
+            result.changed.get(cidx).cloned(),
             .Some(c) => eprintln(
               Path.new(c.clone()).relative_to(Path.new(fmt_cwd.clone())).to_string()
             ),
@@ -9649,7 +9649,7 @@ run_build_cmd :: (
       (wcj : usize) = usize(0);
       while(wcj < argv.len(), {
         match(
-          argv.get_cloned(wcj),
+          argv.get(wcj).cloned(),
           .Some(wb) => watch_cstrs2.push(wb.clone().to_cstr()),
           .None => ()
         );
@@ -9951,7 +9951,7 @@ run_version_cmd :: (
         (rvi : usize) = usize(0);
         while(rvi < remote_versions.len(), {
           match(
-            remote_versions.get_cloned(rvi),
+            remote_versions.get(rvi).cloned(),
             .Some(rv) => if(rv == version_to_pin, {
               found_pin = true;
             }),
@@ -9985,7 +9985,7 @@ run_version_cmd :: (
         (li : usize) = usize(0);
         while(li < remote_versions.len(), {
           match(
-            remote_versions.get_cloned(li),
+            remote_versions.get(li).cloned(),
             .Some(rv) => {
               cached_mark := if(io.await(is_version_cached(rv.clone(), io)), String.from(" (cached)"), String.from(""));
               current_mark := if(rv == current_v, String.from(" (current)"), String.from(""));
@@ -10004,7 +10004,7 @@ run_version_cmd :: (
           (ci : usize) = usize(0);
           while(ci < cached_list.len(), {
             match(
-              cached_list.get_cloned(ci),
+              cached_list.get(ci).cloned(),
               .Some(cv) => {
                 current_mark2 := if(cv == current_v, String.from(" (current)"), String.from(""));
                 println(`  ${cv}${current_mark2}`);
@@ -10543,7 +10543,7 @@ _print_indented :: (fn(text : &String) -> unit)({
   (i : usize) = usize(0);
   while(i < parts.len(), {
     match(
-      parts.get_cloned(i),
+      parts.get(i).cloned(),
       .Some(l) => println(`  ${l}`),
       .None => ()
     );
@@ -10594,7 +10594,7 @@ run_explain :: (
     (ei : usize) = usize(0);
     while(ei < entries.len(), {
       match(
-        entries.get_cloned(ei),
+        entries.get(ei).cloned(),
         .Some(e) => {
           if(as_json, {
             println(explain_to_json(&e));
@@ -12127,7 +12127,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     (wi : usize) = usize(0);
     while(wi < argv.len(), {
       match(
-        argv.get_cloned(wi),
+        argv.get(wi).cloned(),
         .Some(w) => if(w == "--warm-selfcheck", {
           warm_gate = true;
         }),

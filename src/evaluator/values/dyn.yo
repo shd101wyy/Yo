@@ -91,7 +91,7 @@ apply_type_ctor_via :: (fn(ctor : &String, types : &ArrayList(TypeValue), env : 
   (vi : usize) = usize(0);
   while((vi < nv) && box_fv.is_none(), {
     match(
-      vars.get_cloned(vi),
+      vars.get(vi).cloned(),
       .Some(v) => match(
         v.*.value().get(usize(0)),
         .Some(val) => if(is_func_val(&val), {
@@ -113,7 +113,7 @@ apply_type_ctor_via :: (fn(ctor : &String, types : &ArrayList(TypeValue), env : 
       bargs := ArrayList(ArgEntry).new();
       (ai : usize) = usize(0);
       while(ai < types.len(), {
-        ty_i := match(types.get_cloned(ai), .Some(t) => t, .None => t_unit());
+        ty_i := match(types.get(ai).cloned(), .Some(t) => t, .None => t_unit());
         param_ty := match(&box_ft, Rc(.Func({ param_types : pts })) => match(slot_pointee_at(&pts.*, ai), .Some(p) => p, .None => t_type()), _ => t_type());
         param_label := match(&box_ft, Rc(.Func({ meta : bm })) => match(bm.*.*.param_labels.get(ai), .Some(l) => l, .None => String.from("V")), _ => String.from("V"));
         vtok := synthetic_token(param_label.clone(), &cenv.module_path().*);
@@ -159,8 +159,8 @@ _dyn_cell_constructor_of :: (fn(callee : &AstExpr) -> Option(DynCellConstructor)
   match(
     callee,
     Rc(.FnCall(_, _, Rc(dot_args), _, _)) => cond(
-      (ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))) && match(dot_args.get_cloned(usize(1)), .Some(Rc(.Atom(_, m_tok))) => (m_tok.*.value.* == "new"), _ => false)) => match(
-        dot_args.get_cloned(usize(0)),
+      (ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))) && match(dot_args.get(usize(1)).cloned(), .Some(Rc(.Atom(_, m_tok))) => (m_tok.*.value.* == "new"), _ => false)) => match(
+        dot_args.get(usize(0)).cloned(),
         .Some(Rc(.Atom(r_id, r_tok))) => cond(
           (is_shared_cell_type_name(&r_tok.*.value.*) || (r_tok.*.value.* == "Arc") || (r_tok.*.value.* == "Box")) => .Some(DynCellConstructor(type_name : r_tok.*.value.*.clone(), unapplied_receiver : r_id)),
           true => .None
@@ -179,14 +179,14 @@ _dyn_cell_constructor_of :: (fn(callee : &AstExpr) -> Option(DynCellConstructor)
 /// consultation #7).
 _dyn_cell_args_recognized :: (fn(args : &ArrayList(AstExpr)) -> bool)(
   match(
-    args.get_cloned(usize(0)),
+    args.get(usize(0)).cloned(),
     .Some(a0) => (
       ast_expr_is_fn_call_of(&a0, "=>", Option(usize).None) && cond(
         (args.len() == usize(1)) => true,
         (args.len() == usize(2)) => match(
-          args.get_cloned(usize(1)),
+          args.get(usize(1)).cloned(),
           .Some(a1) => cond(
-            ast_expr_is_fn_call_of(&a1, ":", Option(usize).Some(usize(2))) => match(a1, Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get_cloned(usize(0)), .Some(Rc(.Atom(_, lt))) => (lt.*.value.* == "alloc"), _ => false), _ => false),
+            ast_expr_is_fn_call_of(&a1, ":", Option(usize).Some(usize(2))) => match(a1, Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(Rc(.Atom(_, lt))) => (lt.*.value.* == "alloc"), _ => false), _ => false),
             true => true
           ),
           .None => false
@@ -257,7 +257,7 @@ _prelude_cell_constructor :: (fn(cell_name : &String, env : &Environment) -> Opt
   (vi : usize) = usize(0);
   while(vi < vars.len(), vi = (vi + usize(1)), {
     match(
-      vars.get_cloned(vi),
+      vars.get(vi).cloned(),
       .Some(v) => if(match(v.*.value().get(usize(0)), .Some(val) => is_func_val(&val), .None => false), {
         return(Option(Variable).Some(v));
       }),
@@ -276,7 +276,7 @@ _thread_marker_named_in :: (fn(tys : &ArrayList(TypeValue)) -> String)({
   (tsi : usize) = usize(0);
   while(tsi < tys.len(), {
     match(
-      tys.get_cloned(tsi),
+      tys.get(tsi).cloned(),
       .Some(t) => match(
         t,
         Rc(.TraitT(name : tn)) => if((tn == "Send") || ((tn == "Sync") && found.is_empty()), {
@@ -371,7 +371,7 @@ _dyn_bound_check_type :: (fn(t : &TypeValue, env : &Environment) -> Option(TypeV
 _name_in :: (fn(names : &ArrayList(String), n : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < names.len(), {
-    if(match(names.get_cloned(i), .Some(x) => (x == n.*), .None => false), {
+    if(match(names.get(i).cloned(), .Some(x) => (x == n.*), .None => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -536,7 +536,7 @@ _by_value_self_slot :: (fn(tys : &ArrayList(TypeValue)) -> Option(String))({
   (ti : usize) = usize(0);
   while(ti < tys.len(), {
     match(
-      tys.get_cloned(ti),
+      tys.get(ti).cloned(),
       .Some(t) => match(
         t,
         Rc(.TraitT({ name : tn, body : fls_body })) => {
@@ -544,11 +544,11 @@ _by_value_self_slot :: (fn(tys : &ArrayList(TypeValue)) -> Option(String))({
           fts := fls_body.field_types();
           (j : usize) = usize(0);
           while(j < fts.len(), {
-            ft := match(fts.get_cloned(j), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit));
+            ft := match(fts.get(j).cloned(), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit));
             if(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&ft).is_none(), {
               owned := match(&ft, Rc(.Func({ result : _ })) => match(fn_param_by_value_at(&ft, usize(0)), .Some(o) => o, .None => false), _ => false);
               if(owned, {
-                label := match(fls.get_cloned(j), .Some(l) => l, .None => String.from("?"));
+                label := match(fls.get(j).cloned(), .Some(l) => l, .None => String.from("?"));
                 return(Option(String).Some(`${tn}.${label}`));
               });
             });
@@ -567,7 +567,7 @@ _by_value_self_slot :: (fn(tys : &ArrayList(TypeValue)) -> Option(String))({
 _traits_name :: (fn(tys : &ArrayList(TypeValue), name : &(str, static)) -> bool)({
   (ti : usize) = usize(0);
   while(ti < tys.len(), {
-    if(match(tys.get_cloned(ti), .Some(t) => match(t, Rc(.TraitT(name : tn)) => (tn == name), _ => false), .None => false), {
+    if(match(tys.get(ti).cloned(), .Some(t) => match(t, Rc(.TraitT(name : tn)) => (tn == name), _ => false), .None => false), {
       return(true);
     });
     ti = (ti + usize(1));
@@ -616,7 +616,7 @@ _require_send_dyn_methods_reach_no_global :: (
   (ti : usize) = usize(0);
   while(ti < trait_vals.len(), {
     match(
-      trait_vals.get_cloned(ti),
+      trait_vals.get(ti).cloned(),
       .Some(tv) => match(
         tv,
         Rc(.TraitVal(_, fnames, fvals)) => {
@@ -680,7 +680,7 @@ _reject_dyn_borrowing_future_methods :: (
   (ti : usize) = usize(0);
   while(ti < trait_vals.len(), ti = (ti + usize(1)), {
     match(
-      trait_vals.get_cloned(ti),
+      trait_vals.get(ti).cloned(),
       .Some(Rc(.TraitVal(tname, fnames, fvals))) => {
         (fi : usize) = usize(0);
         while(fi < fvals.len(), fi = (fi + usize(1)), {
@@ -704,7 +704,7 @@ _reject_dyn_borrowing_future_methods :: (
               collect_type_borrows(&body_ty, &mut bs);
             });
             match(
-              bs.get_cloned(usize(0)),
+              bs.get(usize(0)).cloned(),
               .Some(b0) => {
                 mname := match(fnames.get_cloned(fi), .Some(n) => n, .None => String.new());
                 try(
@@ -768,7 +768,7 @@ _monomorphize_default_fv :: (
       ___mdf := caller_env.push_frame(false);
       (spi : usize) = usize(0);
       while(spi < param_labels.len(), {
-        sp_label := match(param_labels.get_cloned(spi), .Some(l) => l, .None => String.new());
+        sp_label := match(param_labels.get(spi).cloned(), .Some(l) => l, .None => String.new());
         sp_ty := cond(
           (spi == usize(0)) => value_type.clone(),
           true => match(slot_pointee_at(&sub_pts, spi), .Some(t) => t, .None => value_type.clone())
@@ -842,7 +842,7 @@ _generic_impl_method_for_dyn :: (
   (ci : usize) = usize(0);
   while(ci < cands.len(), {
     match(
-      cands.get_cloned(ci),
+      cands.get(ci).cloned(),
       .Some(c) => if(c.method_value.is_some() && (picked.is_none() || (c.source_trait_id == trait_id.*)), {
         picked = Option(MethodCandidate).Some(c);
       }),
@@ -1071,7 +1071,7 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
               field_vals := ArrayList(Option(EvalValue)).new();
               (j : usize) = usize(0);
               while(j < n_fields, {
-                fname := match(fl.get_cloned(j), .Some(s) => s, .None => String.from(""));
+                fname := match(fl.get(j).cloned(), .Some(s) => s, .None => String.from(""));
                 field_names.push(fname.clone());
                 // Prefer an entry matching BOTH label and trait id; fall back to
                 // a label-only match (the Dyn(Trait) annotation's trait id can
@@ -1086,7 +1086,7 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
                 (k : usize) = usize(0);
                 while((k < ne) && !have_exact, {
                   match(
-                    entries.get_cloned(k),
+                    entries.get(k).cloned(),
                     .Some(entry) => if(entry.label == fname, {
                       is_exact := (entry.source_trait_id == trait_id.*);
                       ev := entry.value.clone();
@@ -1424,7 +1424,7 @@ _written_cell_new :: (fn(written : &AstExpr) -> bool)(
       ast_expr_is_fn_call_of(w_callee, BF_DOT, Option(usize).Some(usize(2))),
       match(
         w_callee,
-        Rc(.FnCall(_, _, Rc(w_dot), _, _)) => (match(w_dot.get_cloned(usize(1)), .Some(Rc(.Atom(_, m_tok))) => (m_tok.*.value.* == "new"), _ => false) && match(w_dot.get_cloned(usize(0)), .Some(Rc(.Atom(_, r_tok))) => ((r_tok.*.value.* == "Box") || (r_tok.*.value.* == "Rc") || (r_tok.*.value.* == "Arc")), _ => false)),
+        Rc(.FnCall(_, _, Rc(w_dot), _, _)) => (match(w_dot.get(usize(1)).cloned(), .Some(Rc(.Atom(_, m_tok))) => (m_tok.*.value.* == "new"), _ => false) && match(w_dot.get(usize(0)).cloned(), .Some(Rc(.Atom(_, r_tok))) => ((r_tok.*.value.* == "Box") || (r_tok.*.value.* == "Rc") || (r_tok.*.value.* == "Arc")), _ => false)),
         Rc(.Atom(_, _)) => false
       ),
       false
@@ -1442,7 +1442,7 @@ _written_cell_payload_type :: (fn(written : &AstExpr, ctx : &EvalContext) -> Opt
     Option(TypeValue).None,
     match(
       written,
-      Rc(.FnCall(_, _, Rc(w_args), _, _)) => match(w_args.get_cloned(usize(0)), .Some(w_a0) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&w_a0)), .Some(w_ai) => Option(TypeValue).Some(Rc.clone(w_ai.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None),
+      Rc(.FnCall(_, _, Rc(w_args), _, _)) => match(w_args.get(usize(0)).cloned(), .Some(w_a0) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&w_a0)), .Some(w_ai) => Option(TypeValue).Some(Rc.clone(w_ai.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None),
       Rc(.Atom(_, _)) => Option(TypeValue).None
     )
   )
@@ -1498,7 +1498,7 @@ evaluate_dyn_value :: (
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&out)),
       .Some(oi) => if(is_dyn_type(&oi.ty()), {
-        rt_payload := match(oi.runtime_arg_exprs_in_order(), .Some(ra) => match(ra.get_cloned(usize(0)), .Some(r0) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r0)), .Some(ri) => Option(TypeValue).Some(Rc.clone(ri.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None), .None => Option(TypeValue).None);
+        rt_payload := match(oi.runtime_arg_exprs_in_order(), .Some(ra) => match(ra.get(usize(0)).cloned(), .Some(r0) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r0)), .Some(ri) => Option(TypeValue).Some(Rc.clone(ri.ty())), .None => Option(TypeValue).None), .None => Option(TypeValue).None), .None => Option(TypeValue).None);
         match(
           try(_create_box_type_via(&_erasure_handle_name(&rt_payload), &t_refine_inner(&oi.ty()), &expr_info_adopt_env(&oi), ctx)),
           .Some(bt) => {
@@ -1550,7 +1550,7 @@ _evaluate_dyn_erasure :: (
     }
   );
   (value_arg : AstExpr) = match(
-    args.get_cloned(usize(0)),
+    args.get(usize(0)).cloned(),
     .Some(a) => a,
     .None => {
       return(

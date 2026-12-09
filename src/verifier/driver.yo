@@ -148,7 +148,7 @@ _strs_to_json :: (fn(ss : &ArrayList(String)) -> JsonValue)({
   (i : usize) = usize(0);
   while(i < ss.len(), {
     match(
-      ss.get_cloned(i),
+      ss.get(i).cloned(),
       .Some(s) => {
         items.push(JsonValue.Str(s.clone()));
       },
@@ -168,7 +168,7 @@ _strs_of_json :: (fn(j : &JsonValue) -> ArrayList(String))({
       (i : usize) = usize(0);
       while(i < items.len(), {
         match(
-          items.get_cloned(i),
+          items.get(i).cloned(),
           .Some(item) => {
             // Nested patterns do not parse — match twice.
             match(
@@ -598,7 +598,7 @@ _pool_queries :: (
     qcfg := if(small(i), &small_cfg, cfg);
     key := match(&solver_id, .Some(id) => Option(String).Some(_cache_key_of(&cq.content, qcfg, id)), .None => Option(String).None);
     hit := match(&key, .Some(k) => _cache_lookup(k), .None => Option(VerifyVerdict).None);
-    owner := match(&key, .Some(k) => seen.get_cloned(k.clone()), .None => Option(usize).None);
+    owner := match(&key, .Some(k) => seen.get(k.clone()).cloned(), .None => Option(usize).None);
     is_first := owner.is_none();
     first.push(match(owner, .Some(o) => o, .None => i));
     if(hit.is_none() && is_first, {
@@ -631,7 +631,7 @@ _pool_queries :: (
   retry := ArrayList(usize).new();
   for(&misses, i => {
     match(
-      answers.get_cloned(i),
+      answers.get(i).cloned(),
       .Some(a) => match(
         &a.verdict,
         .Unproven(_) => if(!small(i.*), {
@@ -661,11 +661,11 @@ _pool_queries :: (
     name := queries(qi).name.clone();
     results.push(
       match(
-        hits.get_cloned(qi).unwrap(),
+        hits.get(qi).cloned().unwrap(),
         .Some(v) => VerifyResult(query_name : name, verdict : _restore_verdict(&v, &cqs(qi).renaming), cached : true),
         .None => {
           owner := first(qi);
-          a := answers.get_cloned(&owner).unwrap();
+          a := answers.get(&owner).cloned().unwrap();
           if(owner == qi, {
             match(
               &keys(qi),
@@ -887,7 +887,7 @@ _str_list_contains :: (fn(xs : &ArrayList(String), needle : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < xs.len(), {
     match(
-      xs.get_cloned(i),
+      xs.get(i).cloned(),
       .Some(x) => {
         if(x == needle.*, {
           return(true);
@@ -976,10 +976,10 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
     (ci : usize) = usize(0);
     while(ci < names.len(), {
       match(
-        names.get_cloned(ci),
+        names.get(ci).cloned(),
         .Some(nm) => {
           if(nm == rp.outcome, {
-            counts(ci) = (match(counts.get(ci), .Some(c) => c, .None => usize(0)) + usize(1));
+            counts(ci) = (match(counts.get(ci).copied(), .Some(c) => c, .None => usize(0)) + usize(1));
           });
         },
         .None => ()
@@ -1017,10 +1017,10 @@ verify_summary_count :: (fn(sum : &VerifySummary, outcome : &String) -> usize)({
   (i : usize) = usize(0);
   while(i < names.len(), {
     match(
-      names.get_cloned(i),
+      names.get(i).cloned(),
       .Some(nm) => {
         if(nm == outcome.*, {
-          return(match(sum.counts.get(i), .Some(c) => c, .None => usize(0)));
+          return(match(sum.counts.get(i).copied(), .Some(c) => c, .None => usize(0)));
         });
       },
       .None => ()
@@ -1253,7 +1253,7 @@ verify_and_strip_tasks :: (
       window_end = _walk_window(tasks, ti, cfg, binary, &mut window);
     });
     match(
-      tasks.get_cloned(ti),
+      tasks.get(ti).cloned(),
       .Some(t) => {
         if(_is_spec_fn_without_task(&t), {
           ti = (ti + usize(1));
@@ -1363,7 +1363,7 @@ verify_and_strip_tasks :: (
             while(bi < body_res.obligations.len(), {
               if(body_res.obligations(bi).probe.is_none(), {
                 source_index.push(bi);
-                pooled := match(pool_answers.get_cloned(bi), .Some(a) => a, .None => Option(VerifyResult).None);
+                pooled := match(pool_answers.get(bi).cloned(), .Some(a) => a, .None => Option(VerifyResult).None);
                 small := runs_small_budget(body_res.obligations(bi).automatic, &t.mode);
                 obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled, small));
               });
@@ -1427,7 +1427,7 @@ verify_and_strip_tasks :: (
   (si : usize) = usize(0);
   while(si < strip_reports.len(), {
     match(
-      tasks.get_cloned(strip_tasks(si)),
+      tasks.get(strip_tasks(si)).cloned(),
       .Some(st) => {
         strip_proved_ensures_asserts(&st.func_val, _proved_ensures(&reports(strip_reports(si)).obligations));
         ()
@@ -1460,12 +1460,12 @@ _cap_on_unproven_lemmas :: (fn(reports : &mut ArrayList(VerifyFnReport)) -> unit
     changed = false;
     (rj : usize) = usize(0);
     while(rj < reports.len(), {
-      rp_j := reports.get_cloned(rj).unwrap();
+      rp_j := reports.get(rj).cloned().unwrap();
       (capped : bool) = false;
       obligations := ArrayList(VerifyFnObligation).new();
       (oi : usize) = usize(0);
       while(oi < rp_j.obligations.len(), {
-        mut(obl) := rp_j.obligations.get_cloned(oi).unwrap();
+        mut(obl) := rp_j.obligations.get(oi).cloned().unwrap();
         proved := match(&obl.verdict, .Proved(_) => true, _ => false);
         lemma_id := if(proved, _unproven_lemma_on_path(&obl.uses, rj, reports, &index_of), Option(String).None);
         match(
@@ -1498,14 +1498,14 @@ _unproven_lemma_on_path :: (
 )({
   (ui : usize) = usize(0);
   while(ui < uses.len(), {
-    u := uses.get_cloned(ui).unwrap();
+    u := uses.get(ui).cloned().unwrap();
     if(is_lemma_fn(&u), {
       base := match(specialized_base_of(u.clone()), .Some(b) => b, .None => u.clone());
-      target := match(index_of.get_cloned(&u), .Some(k) => Option(usize).Some(k), .None => index_of.get_cloned(&base));
+      target := match(index_of.get(&u).cloned(), .Some(k) => Option(usize).Some(k), .None => index_of.get(&base).cloned());
       match(
         target,
         .Some(k) => {
-          lemma_rp := reports.get_cloned(k).unwrap();
+          lemma_rp := reports.get(k).cloned().unwrap();
           if((k != self_index) && (lemma_rp.outcome != "ok") && (lemma_rp.outcome != "assumed"), {
             return(Option(String).Some(lemma_rp.fn_id.clone()));
           });
@@ -1604,13 +1604,13 @@ _callee_report_id :: (fn(fid : &String, task_ids : &HashMap(String, String)) -> 
     .None => ()
   );
   match(
-    task_ids.get_cloned(fid.clone()),
+    task_ids.get(fid.clone()).cloned(),
     .Some(id) => {
       return(id);
     },
     .None => ()
   );
-  match(task_ids.get_cloned(base.clone()), .Some(id) => id, .None => fid.clone())
+  match(task_ids.get(base.clone()).cloned(), .Some(id) => id, .None => fid.clone())
 });
 /// Is `fid` (or its unspecialized base) an `assumed()` function?
 _is_assumed_callee :: (fn(fid : &String) -> bool)({
@@ -1840,7 +1840,7 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
   while(rj < reports.len(), {
     d := ArrayList(String).new();
     es := ArrayList(usize).new();
-    rp_j := reports.get_cloned(rj).unwrap();
+    rp_j := reports.get(rj).cloned().unwrap();
     for(&rp_j.obligations, obl => {
       used := match(&obl.verdict, .Proved(_) => true, .Infeasible(_) => true, _ => false);
       if(used, {
@@ -1852,7 +1852,7 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
             });
           }, {
             base := match(specialized_base_of(u.clone()), .Some(b) => b, .None => u.clone());
-            target := match(index_of.get_cloned(u.clone()), .Some(k) => Option(usize).Some(k), .None => index_of.get_cloned(&base));
+            target := match(index_of.get(u.clone()).cloned(), .Some(k) => Option(usize).Some(k), .None => index_of.get(&base).cloned());
             match(
               target,
               .Some(k) => if((k != rj) && !es.contains(&k), {
@@ -1873,11 +1873,11 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
     changed = false;
     (rk : usize) = usize(0);
     while(rk < direct.len(), {
-      mine := direct.get_cloned(rk).unwrap();
-      mine_edges := edges.get_cloned(rk).unwrap();
+      mine := direct.get(rk).cloned().unwrap();
+      mine_edges := edges.get(rk).cloned().unwrap();
       added := ArrayList(String).new();
       for(&mine_edges, k => {
-        theirs := direct.get_cloned(k.*).unwrap();
+        theirs := direct.get(k.*).cloned().unwrap();
         for(&theirs, cid => {
           if(!mine.contains(cid.clone()) && !added.contains(cid.clone()), {
             added.push(cid.clone());
@@ -1905,11 +1905,11 @@ _sorted_strs :: (fn(xs : &ArrayList(String)) -> ArrayList(String))({
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < xs.len(), {
-    x := xs.get_cloned(i).unwrap();
+    x := xs.get(i).cloned().unwrap();
     (at : usize) = out.len();
     (k : usize) = usize(0);
     while(k < out.len(), {
-      if((at == out.len()) && (x < out.get_cloned(k).unwrap()), {
+      if((at == out.len()) && (x < out.get(k).cloned().unwrap()), {
         at = k;
       });
       k = (k + usize(1));
@@ -1959,7 +1959,7 @@ _unmangle_pairs :: (fn(fn_id : &String, ce : &ArrayList(String)) -> ArrayList(St
   (i : usize) = usize(0);
   while(i < ce.len(), {
     match(
-      ce.get_cloned(i),
+      ce.get(i).cloned(),
       .Some(pair) => {
         sep := pair.find(String.from(" = "));
         match(

@@ -98,7 +98,7 @@ subst_add_len_var :: (fn(s : &mut Substitution, name : &String, value : usize) -
   i := usize(0);
   n := s.len_var_names.len();
   while(i < n, {
-    ni := match(s.len_var_names.get_cloned(i), .Some(v) => v, .None => ``);
+    ni := match(s.len_var_names.get(i).cloned(), .Some(v) => v, .None => ``);
     if(ni == name.*, {
       s.len_var_values(i) = value;
       return(());
@@ -184,10 +184,10 @@ _subst_lookup_by_name :: (fn(s : &mut Substitution, name : &String) -> Option(Ty
   i := usize(0);
   n := s.names.len();
   while(i < n, {
-    ni := match(s.names.get_cloned(i), .Some(v) => v, .None => ``);
+    ni := match(s.names.get(i).cloned(), .Some(v) => v, .None => ``);
     if(ni == name.*, {
       return(
-        match(s.types.get_cloned(i), .Some(t) => Option(TypeValue).Some(t), .None => Option(TypeValue).None)
+        match(s.types.get(i).cloned(), .Some(t) => Option(TypeValue).Some(t), .None => Option(TypeValue).None)
       );
     });
     i = (i + usize(1));
@@ -224,11 +224,11 @@ subst_lookup_len_var :: (fn(s : &mut Substitution, name : &String) -> Option(usi
   i := usize(0);
   n := s.len_var_names.len();
   while(i < n, {
-    ni := match(s.len_var_names.get_cloned(i), .Some(v) => v, .None => ``);
+    ni := match(s.len_var_names.get(i).cloned(), .Some(v) => v, .None => ``);
     if(ni == name.*, {
       return(
         match(
-          s.len_var_values.get(i),
+          s.len_var_values.get(i).copied(),
           .Some(v) => Option(usize).Some(v),
           .None => Option(usize).None
         )
@@ -256,7 +256,7 @@ _subst_trait_visited :: (fn(s : &mut Substitution, id : &String) -> bool)({
   i := usize(0);
   n := s.visited_trait_ids.len();
   while(i < n, {
-    vi := match(s.visited_trait_ids.get_cloned(i), .Some(v) => v, .None => ``);
+    vi := match(s.visited_trait_ids.get(i).cloned(), .Some(v) => v, .None => ``);
     if(vi == id.*, {
       return(true);
     });
@@ -269,8 +269,8 @@ subst_add :: (fn(s : &mut Substitution, name : &String, level : usize, ty : &Typ
   i := usize(0);
   n := s.names.len();
   while(i < n, {
-    ni := match(s.names.get_cloned(i), .Some(v) => v, .None => ``);
-    li := match(s.levels.get(i), .Some(v) => v, .None => usize(0));
+    ni := match(s.names.get(i).cloned(), .Some(v) => v, .None => ``);
+    li := match(s.levels.get(i).copied(), .Some(v) => v, .None => usize(0));
     if((ni == name.*) && (li == level), {
       s.types(i) = Rc.clone(ty);
       return(());
@@ -292,7 +292,7 @@ subst_adopt_own_resolution :: (fn(s : &mut Substitution, id : &String) -> unit)(
 _subst_adopts_own :: (fn(s : &mut Substitution, id : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < s.own_resolution_ids.len(), {
-    if(match(s.own_resolution_ids.get_cloned(i), .Some(v) => (v == id.*), .None => false), {
+    if(match(s.own_resolution_ids.get(i).cloned(), .Some(v) => (v == id.*), .None => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -304,12 +304,12 @@ subst_lookup :: (fn(s : &mut Substitution, name : &String, level : usize) -> Opt
   i := usize(0);
   n := s.names.len();
   while(i < n, {
-    ni := match(s.names.get_cloned(i), .Some(v) => v, .None => ``);
-    li := match(s.levels.get(i), .Some(v) => v, .None => usize(0));
+    ni := match(s.names.get(i).cloned(), .Some(v) => v, .None => ``);
+    li := match(s.levels.get(i).copied(), .Some(v) => v, .None => usize(0));
     if((ni == name.*) && (li == level), {
       return(
         match(
-          s.types.get_cloned(i),
+          s.types.get(i).cloned(),
           .Some(t) => Option(TypeValue).Some(t),
           .None => Option(TypeValue).None
         )
@@ -343,7 +343,7 @@ _type_mentions_some_id :: (fn(ty : &TypeValue, id : &String) -> bool)({
   somes := get_all_some_types(ty);
   (i : usize) = usize(0);
   while(i < somes.len(), {
-    if(match(somes.get_cloned(i), .Some(Rc(.SomeT({ id : sid }))) => (sid == id.*), _ => false), {
+    if(match(somes.get(i).cloned(), .Some(Rc(.SomeT({ id : sid }))) => (sid == id.*), _ => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -384,7 +384,7 @@ _is_self_pattern :: (fn(s : &mut Substitution, ty : &TypeValue) -> bool)({
   if(s.self_from.len() == usize(0), {
     return(false);
   });
-  from := match(s.self_from.get_cloned(usize(0)), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit));
+  from := match(s.self_from.get(usize(0)).cloned(), .Some(f) => f, .None => Rc.new(TypeValueNode.Unit));
   ty_id := match(ty, Rc(.Struct({ id : sid })) => sid.clone(), Rc(.EnumT(eid, _, _, _, _, _, _, _, _, _)) => eid.clone(), _ => String.new());
   if(ty_id.is_empty(), {
     return(false);
@@ -416,7 +416,7 @@ _mfb_is_binder :: (fn(labels : &ArrayList(String), nm : &String) -> bool)({
   (hit : bool) = false;
   while((bi < labels.len()) && !hit, {
     match(
-      labels.get_cloned(bi),
+      labels.get(bi).cloned(),
       .Some(b_nm) => if(b_nm == nm.*, {
         hit = true;
       }),
@@ -434,7 +434,7 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
   {
     (si : usize) = usize(0);
     while((si < s.names.len()) && !any_masked, {
-      nm := match(s.names.get_cloned(si), .Some(v) => v, .None => ``);
+      nm := match(s.names.get(si).cloned(), .Some(v) => v, .None => ``);
       if(_mfb_is_binder(forall_labels, &nm), {
         any_masked = true;
       });
@@ -447,7 +447,7 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
   {
     (li : usize) = usize(0);
     while((li < s.len_var_names.len()) && !any_masked, {
-      lnm := match(s.len_var_names.get_cloned(li), .Some(v) => v, .None => ``);
+      lnm := match(s.len_var_names.get(li).cloned(), .Some(v) => v, .None => ``);
       if(_mfb_is_binder(forall_labels, &lnm), {
         any_masked = true;
       });
@@ -480,20 +480,20 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
   );
   (ci : usize) = usize(0);
   while(ci < s.names.len(), {
-    nm := match(s.names.get_cloned(ci), .Some(v) => v, .None => ``);
+    nm := match(s.names.get(ci).cloned(), .Some(v) => v, .None => ``);
     if(!_mfb_is_binder(forall_labels, &nm), {
       masked.names.push(nm);
-      masked.levels.push(match(s.levels.get(ci), .Some(v) => v, .None => usize(0)));
-      masked.types.push(match(s.types.get_cloned(ci), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
+      masked.levels.push(match(s.levels.get(ci).copied(), .Some(v) => v, .None => usize(0)));
+      masked.types.push(match(s.types.get(ci).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
     });
     ci = (ci + usize(1));
   });
   (mli : usize) = usize(0);
   while(mli < s.len_var_names.len(), {
-    lnm := match(s.len_var_names.get_cloned(mli), .Some(v) => v, .None => ``);
+    lnm := match(s.len_var_names.get(mli).cloned(), .Some(v) => v, .None => ``);
     if(!_mfb_is_binder(forall_labels, &lnm), {
       masked.len_var_names.push(lnm);
-      masked.len_var_values.push(match(s.len_var_values.get(mli), .Some(v) => v, .None => usize(0)));
+      masked.len_var_values.push(match(s.len_var_values.get(mli).copied(), .Some(v) => v, .None => usize(0)));
     });
     mli = (mli + usize(1));
   });
@@ -567,8 +567,8 @@ _substitute_at :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) ->
     return(_substitute_node(s, ty, is_root));
   });
   (at : usize) = _node_memo_lower_bound(s, ty);
-  if(match(s.node_memo_from.get_cloned(at), .Some(f) => __yo_ptr_eq(&f, ty), .None => false), {
-    return(match(s.node_memo_to.get_cloned(at), .Some(t) => t, .None => Rc.clone(ty)));
+  if(match(s.node_memo_from.get(at).cloned(), .Some(f) => __yo_ptr_eq(&f, ty), .None => false), {
+    return(match(s.node_memo_to.get(at).cloned(), .Some(t) => t, .None => Rc.clone(ty)));
   });
   out := _substitute_node(s, ty, is_root);
   // The recursion inserted entries of its own, so the slot moved.
@@ -583,7 +583,7 @@ _node_memo_lower_bound :: (fn(s : &mut Substitution, ty : &TypeValue) -> usize)(
   (hi : usize) = s.node_memo_from.len();
   while(lo < hi, {
     mid := (lo + ((hi - lo) / usize(2)));
-    if(match(s.node_memo_from.get_cloned(mid), .Some(f) => __yo_ptr_lt(&f, ty), .None => false), {
+    if(match(s.node_memo_from.get(mid).cloned(), .Some(f) => __yo_ptr_lt(&f, ty), .None => false), {
       lo = (mid + usize(1));
     }, {
       hi = mid;
@@ -614,7 +614,7 @@ _subst_trait_fields_with :: (fn(s : &mut Substitution, fts : &ArrayList(TypeValu
   new_fts := ArrayList(TypeValue).new();
   (i : usize) = usize(0);
   while(i < fts.len(), {
-    elem := match(fts.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+    elem := match(fts.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     new_fts.push(_substitute_at(s, &elem, false));
     i = (i + usize(1));
   });
@@ -739,7 +739,7 @@ _shell_list :: (fn(sh_id : &String, ty : &TypeValue) -> SharedList(TypeValue))({
   // A struct's registry final records no arguments; its stamp is kept by id.
   recorded := match(&base, Rc(.EnumT({ type_arguments : retas })) => Rc.clone(retas), Rc(.Struct({ id : rsid, type_arguments : rstas })) => if(rstas.len() > usize(0), Rc.clone(rstas), struct_final_type_arguments(&rsid.*)), _ => no_types());
   match(
-    g_shell_base_lists.with({ sh_id : &sh_id.* }(m) => m.get_cloned(sh_id)),
+    g_shell_base_lists.with({ sh_id : &sh_id.* }(m) => m.get(sh_id).cloned()),
     .Some((cached_len, cached)) => if(cached_len == recorded.len(), {
       return(Rc.clone(cached));
     }),
@@ -756,7 +756,7 @@ _shell_list :: (fn(sh_id : &String, ty : &TypeValue) -> SharedList(TypeValue))({
   _shell_free_vars(&base, &mut free, &mut free_seen);
   (fi : usize) = usize(0);
   while(fi < free.len(), {
-    fv := match(free.get_cloned(fi), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
+    fv := match(free.get(fi).cloned(), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
     fv_id := match(&fv, Rc(.SomeT({ id : fid })) => fid.clone(), _ => String.new());
     (mentioned : bool) = false;
     (rj : usize) = usize(0);
@@ -848,7 +848,7 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
     // Interned like
     // every other arm; the hash-consing invariant is load-bearing for codegen
     // identity.
-    intern_type(match(s.self_to.get_cloned(usize(0)), .Some(st) => st, .None => Rc.clone(ty))),
+    intern_type(match(s.self_to.get(usize(0)).cloned(), .Some(st) => st, .None => Rc.clone(ty))),
     intern_type(
       match(
         ty,
@@ -999,14 +999,14 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
               new_rts := ArrayList(TypeValue).new();
               i := usize(0);
               while(i < rts.len(), {
-                elem := match(rts.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                elem := match(rts.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
                 new_rts.push(_substitute_at(s, &elem, false));
                 i = (i + usize(1));
               });
               new_nts := ArrayList(TypeValue).new();
               i = usize(0);
               while(i < nts.len(), {
-                elem := match(nts.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                elem := match(nts.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
                 new_nts.push(_substitute_at(s, &elem, false));
                 i = (i + usize(1));
               });
@@ -1085,7 +1085,7 @@ substitute_all :: (fn(s : &mut Substitution, types : &ArrayList(TypeValue)) -> A
   result := ArrayList(TypeValue).new();
   i := usize(0);
   while(i < types.len(), {
-    elem := match(types.get_cloned(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+    elem := match(types.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     result.push(substitute(s, &elem));
     i = (i + usize(1));
   });
@@ -1109,7 +1109,7 @@ trait_member_type_under_bindings :: (fn(trait_ty : &TypeValue, member_ty : &Type
   (i : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     match(
-      somes.get_cloned(i),
+      somes.get(i).cloned(),
       .Some(Rc(.SomeT(_, sn, sl, _, _, _, _))) => if(sn == "Self", {
         self_level = Option(usize).Some(sl);
       }),
@@ -1121,7 +1121,7 @@ trait_member_type_under_bindings :: (fn(trait_ty : &TypeValue, member_ty : &Type
   (j : usize) = usize(0);
   while(j < somes.len(), j = (j + usize(1)), {
     match(
-      somes.get_cloned(j),
+      somes.get(j).cloned(),
       .Some(Rc(.SomeT(_, an, al, _, _, _, _))) => {
         at_level := match(self_level, .Some(sl) => (sl == al), .None => true);
         (k : usize) = usize(0);

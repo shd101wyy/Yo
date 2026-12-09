@@ -64,13 +64,13 @@ pragma(Pragma.AllowUnsafe);
 /// module happened to be evaluated last.
 record_c_include_for_extern :: (fn(name : &String, header : &String) -> unit)({
   match(
-    g_extern_c_includes.with({ name : &name.* }(m) => m.get_cloned(name)),
+    g_extern_c_includes.with({ name : &name.* }(m) => m.get(name).cloned()),
     .Some(list) => {
       (i : usize) = usize(0);
       (seen : bool) = false;
       while(i < list.len(), {
         match(
-          list.get_cloned(i),
+          list.get(i).cloned(),
           .Some(h) => if(h == header.*, {
             seen = true;
           }),
@@ -98,11 +98,11 @@ record_c_include_for_extern :: (fn(name : &String, header : &String) -> unit)({
 /// The FIRST C header a `c_include`d extern symbol was declared under, if any
 /// (the registration slot of `register_extern_function` holds one header).
 get_c_include_for_extern :: (fn(name : &String) -> Option(String))(
-  match(g_extern_c_includes.with({ name : &name.* }(m) => m.get_cloned(name)), .Some(l) => l.get_cloned(usize(0)), .None => Option(String).None)
+  match(g_extern_c_includes.with({ name : &name.* }(m) => m.get(name).cloned()), .Some(l) => l.get(usize(0)).cloned(), .None => Option(String).None)
 );
 /// Every C header a `c_include`d extern symbol was declared under.
 get_c_includes_for_extern :: (fn(name : &String) -> ArrayList(String))(
-  match(g_extern_c_includes.with({ name : &name.* }(m) => m.get_cloned(name)), .Some(l) => l, .None => ArrayList(String).new())
+  match(g_extern_c_includes.with({ name : &name.* }(m) => m.get(name).cloned()), .Some(l) => l, .None => ArrayList(String).new())
 );
 /// The already-bound type a `c_include` `Name : Type` field should ADOPT, or
 /// `.None` when the name is free (the ordinary opaque-handle case).
@@ -118,7 +118,7 @@ _adoptable_type_binding :: (fn(env : &Environment, name : &String) -> Option(Typ
   if(n == usize(0), {
     return(Option(TypeValue).None);
   });
-  v := match(vars.get_cloned(n - usize(1)), .Some(x) => x, .None => return(Option(TypeValue).None));
+  v := match(vars.get(n - usize(1)).cloned(), .Some(x) => x, .None => return(Option(TypeValue).None));
   val := match(v.*.value().get(usize(0)), .Some(x) => x, .None => return(Option(TypeValue).None));
   ty := match(val, Rc(.TypeVal(t)) => Rc.clone(t), _ => return(Option(TypeValue).None));
   match(type_decl_id(&ty), .Some(_) => Option(TypeValue).Some(ty), .None => Option(TypeValue).None)
@@ -132,12 +132,12 @@ _c_type_field_spelling :: (fn(arg : &AstExpr) -> Result(Option(String), AnyError
     return(.Ok(Option(String).None));
   });
   pair := match(arg, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-  rhs := match(pair.get_cloned(usize(1)), .Some(r) => r, .None => Rc.clone(arg.*));
+  rhs := match(pair.get(usize(1)).cloned(), .Some(r) => r, .None => Rc.clone(arg.*));
   if(!ast_expr_is_fn_call_of(&rhs, "c_type", .None), {
     return(.Ok(Option(String).None));
   });
   cargs := match(Rc.clone(rhs), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-  spelling_atom := match(cargs.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(rhs));
+  spelling_atom := match(cargs.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(rhs));
   raw := ast_expr_token(&spelling_atom).*.value.*.clone();
   rn := raw.len();
   (spelling : String) = if(
@@ -213,7 +213,7 @@ User code should normally call stdlib wrappers (e.g. functions in
   (env : Environment) = Rc.clone(env_in);
   all_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
   // First arg must be an atom (the C header file string literal, e.g. "<stdio.h>").
-  first_arg_opt := all_args.get_cloned(usize(0));
+  first_arg_opt := all_args.get(usize(0)).cloned();
   if(!match(first_arg_opt.clone(), .Some(a) => ast_expr_is_atom(&a), .None => false), {
     return(
       .Err(
@@ -306,7 +306,7 @@ User code should normally call stdlib wrappers (e.g. functions in
   (args_idx : usize) = usize(1);
   (field_idx : usize) = usize(0);
   while(args_idx < all_args.len(), {
-    arg := match(all_args.get_cloned(args_idx), .Some(a) => a, .None => Rc.clone(expr.*));
+    arg := match(all_args.get(args_idx).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
     try(reject_reserved_ffi_member(&arg, ctx));
     // `label : c_type("struct stat")` is a `Type` field with an explicit C
     // spelling; it is not a type EXPRESSION, so it never reaches
@@ -316,7 +316,7 @@ User code should normally call stdlib wrappers (e.g. functions in
       &c_type_spelling,
       .Some(_) => EvalModuleFieldResult(
         label : match(
-          match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None),
+          match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None),
           .Some(l) => ast_expr_token(&l).*.value.*.clone(),
           .None => String.new()
         ),
@@ -329,7 +329,7 @@ User code should normally call stdlib wrappers (e.g. functions in
     (dup_idx : usize) = usize(0);
     (has_dup : bool) = false;
     while((dup_idx < field_labels.len()) && !has_dup, {
-      existing := match(field_labels.get_cloned(dup_idx), .Some(l) => l, .None => String.from(""));
+      existing := match(field_labels.get(dup_idx).cloned(), .Some(l) => l, .None => String.from(""));
       if(existing == result.label, {
         has_dup = true;
       });
@@ -339,7 +339,7 @@ User code should normally call stdlib wrappers (e.g. functions in
       err_tok := if(
         ast_expr_is_fn_call(&arg),
         match(
-          match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), _ => ArrayList(AstExpr).new()).get_cloned(usize(0)),
+          match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), _ => ArrayList(AstExpr).new()).get(usize(0)).cloned(),
           .Some(fe) => ast_expr_token(&fe),
           .None => ast_expr_token(&arg)
         ),

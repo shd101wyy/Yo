@@ -76,7 +76,7 @@ _resolve_effect_arg :: (
   is_spread := (
     ast_expr_is_fn_call(effect_expr) &&
       ast_expr_is_fn_call_of(effect_expr, "...", .Some(usize(1))) &&
-        match(_future_args(effect_expr).get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false)
+        match(_future_args(effect_expr).get(usize(0)).cloned(), .Some(a) => ast_expr_is_atom(&a), .None => false)
   );
   cond(
     // `Future` takes exactly two arguments, the result type and ONE effect
@@ -162,7 +162,7 @@ _is_origin_operand :: (fn(e : &AstExpr, env : &Environment) -> bool)(
     ast_expr_is_fn_call_of(e, BK_TUPLE, .None) => true,
     (ast_expr_is_atom(e) && (ast_expr_token(e).*.value.* == "static")) => true,
     ast_expr_is_atom(e) => match(
-      get_variables_from_env(env, &ast_expr_token(e).*.value.*).last_cloned(),
+      get_variables_from_env(env, &ast_expr_token(e).*.value.*).last().cloned(),
       .Some(v) => !is_type_hierarchy_type(&variable_value_type(&v)),
       .None => false
     ),
@@ -183,7 +183,7 @@ evaluate_future_type :: (
   mut(expr_args) := _future_args(expr);
   // A trailing origin (`Future(T, p)`, `Future(T, E, p)`) is split off first.
   (origin_type : TypeValue) = t_origin_elided();
-  last_arg := match(expr_args.last_cloned(), .Some(a) => a, .None => make_err_expr());
+  last_arg := match(expr_args.last().cloned(), .Some(a) => a, .None => make_err_expr());
   if((expr_args.len() >= usize(2)) && (expr_args.len() <= usize(3)) && _is_origin_operand(&last_arg, env), {
     o_ev := try(evaluate_origin_argument(&last_arg, env, ctx));
     origin_type = match(
@@ -222,7 +222,7 @@ evaluate_future_type :: (
     );
   });
   // Evaluate output type (first arg)
-  element_type_expr := match(expr_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+  element_type_expr := match(expr_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   evaluated_elem_expr := try(evaluate_expression_raw(&element_type_expr, env, ctx));
   elem_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem_expr));
   elem_info := match(
@@ -269,7 +269,7 @@ evaluate_future_type :: (
   (ei : usize) = usize(1);
   while(ei < expr_args.len(), {
     effect_expr := match(
-      expr_args.get_cloned(ei),
+      expr_args.get(ei).cloned(),
       .Some(a) => a,
       .None => {
         ei = expr_args.len();
@@ -282,9 +282,9 @@ evaluate_future_type :: (
   // `yo fix --future-io-row`: a spelled `Io` row is redundant (E-6a).
   if(future_io_row_recording() && (expr_args.len() == usize(2)), {
     match(
-      expr_args.get_cloned(usize(1)),
+      expr_args.get(usize(1)).cloned(),
       .Some(io_arg) => if(ast_expr_is_atom(&io_arg) && (ast_expr_token(&io_arg).*.value.* == "Io"), {
-        spells_io := ((effect_types.len() == usize(1)) && match(effect_types.get_cloned(usize(0)), .Some(et) => is_prelude_io_struct(&et), .None => false));
+        spells_io := ((effect_types.len() == usize(1)) && match(effect_types.get(usize(0)).cloned(), .Some(et) => is_prelude_io_struct(&et), .None => false));
         record_future_io_row_site(expr, if(spells_io, Option(FutureIoRowSite).Some(FutureIoRowSite(keep : element_type_expr.clone(), cut : io_arg, method : .None, receiver : .None)), Option(FutureIoRowSite).None));
       }),
       .None => ()

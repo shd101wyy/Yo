@@ -102,7 +102,7 @@ _reports_dump :: (fn(reports : &ArrayList(VerifyFnReport)) -> String)({
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
     match(
-      reports.get_cloned(i),
+      reports.get(i).cloned(),
       .Some(rp) => {
         ids.push(`${rp.fn_id}=${rp.outcome} [${rp.subset_construct}]`);
       },
@@ -126,7 +126,7 @@ _count_outcome :: (fn(reports : &ArrayList(VerifyFnReport), outcome : &String) -
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
     match(
-      reports.get_cloned(i),
+      reports.get(i).cloned(),
       .Some(rp) => {
         if(rp.outcome == outcome.*, {
           n = (n + usize(1));
@@ -147,13 +147,13 @@ _first_refuted_with :: (
   (mut(i) : usize) = usize(0);
   while((i < reports.len()) && found.is_none(), {
     match(
-      reports.get_cloned(i),
+      reports.get(i).cloned(),
       .Some(rp) => {
         if(rp.outcome == "refuted", {
           (mut(j) : usize) = usize(0);
           while((j < rp.obligations.len()) && found.is_none(), {
             match(
-              rp.obligations.get_cloned(j),
+              rp.obligations.get(j).cloned(),
               .Some(obl) => {
                 match(
                   &obl.verdict,
@@ -162,7 +162,7 @@ _first_refuted_with :: (
                       (mut(k) : usize) = usize(0);
                       while(k < ce.len(), {
                         match(
-                          ce.get_cloned(k),
+                          ce.get(k).cloned(),
                           .Some(pair) => {
                             if(pair.contains(ce_needle.clone()), {
                               found = Option(VerifyFnReport).Some(rp.clone());
@@ -192,7 +192,7 @@ _first_refuted_with :: (
     .Some(rp) => rp,
     .None => {
       assert(false, `no refuted report with obligation '${name_needle}' and '${ce_needle}' in: [${_reports_dump(reports)}]`);
-      reports.get_cloned(usize(0)).unwrap()
+      reports.get(usize(0)).cloned().unwrap()
     }
   )
 });
@@ -205,20 +205,20 @@ _only_report :: (fn(reports : &ArrayList(VerifyFnReport), outcome : &String) -> 
   );
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
-    rp := reports.get_cloned(i).unwrap();
+    rp := reports.get(i).cloned().unwrap();
     if(rp.outcome == outcome.*, {
       return(rp);
     });
     i = (i + usize(1));
   });
-  reports.get_cloned(usize(0)).unwrap()
+  reports.get(usize(0)).cloned().unwrap()
 });
 /// The result of the report's only probe of `kind`; "" when it has none.
 _probe_result :: (fn(rp : &VerifyFnReport, kind : &String) -> String)({
   (mut(out) : String) = String.new();
   (mut(i) : usize) = usize(0);
   while(i < rp.probes.len(), {
-    pr := rp.probes.get_cloned(i).unwrap();
+    pr := rp.probes.get(i).cloned().unwrap();
     if(pr.kind == kind.*, {
       out = pr.result.clone();
     });
@@ -300,7 +300,7 @@ test("an uncontracted fn whose body fails the subset degrades to the passing out
     `exactly one function reports, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
   );
   rp := match(
-    reports.get_cloned(usize(0)),
+    reports.get(usize(0)).cloned(),
     .Some(r0) => r0,
     .None => {
       assert(false, "unreachable");
@@ -334,7 +334,7 @@ test("a contradictory assumed contract is reported, and a proof through it is in
   (mut(by) : String) = String.new();
   (mut(i) : usize) = usize(0);
   while(i < bad.obligations.len(), {
-    obl := bad.obligations.get_cloned(i).unwrap();
+    obl := bad.obligations.get(i).cloned().unwrap();
     if(obl.name.contains(String.from("ensures#0")), {
       by = match(&obl.verdict, .Infeasible(b) => b.clone(), _ => String.from("(not infeasible)"));
     });
@@ -396,12 +396,12 @@ test("a satisfiable assumed contract keeps its callers ok, and each ok names it"
   (mut(dead) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
-    rp := reports.get_cloned(i).unwrap();
+    rp := reports.get(i).cloned().unwrap();
     if(rp.outcome == "ok", {
       // above_zero directly, at_least_one through above_zero's ensures,
       // guarded through the branch's guarded fact (its proof of ensures#0
       // carries `(x < 0) ==> (ret > x)`).
-      if((rp.assumes.len() == usize(1)) && (rp.assumes.get_cloned(usize(0)).unwrap() == bump.fn_id), {
+      if((rp.assumes.len() == usize(1)) && (rp.assumes.get(usize(0)).cloned().unwrap() == bump.fn_id), {
         listing = (listing + usize(1));
       });
       // guarded: the path is dead before its call, so the probe says so.

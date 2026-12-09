@@ -129,7 +129,7 @@ _evaluate_contract_marker :: (
   (cur_env : Environment) = Rc.clone(env);
   (i : usize) = usize(0);
   while(i < args.len(), {
-    arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+    arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
     // Bracket the predicate evaluation with the contract-predicate flag:
     // parameters and the return label are not bound in this env (they get
     // their real bindings in the splice lowering and the verifier's
@@ -223,7 +223,7 @@ _is_verify_target :: (fn(module_path : &String) -> bool)({
   (i : usize) = usize(0);
   while((i < g_verify_target_paths.with(_c_len_1)) && !found, {
     match(
-      g_verify_target_paths.with(xs => xs.get_cloned(i)),
+      g_verify_target_paths.with(xs => xs.get(i).cloned()),
       .Some(p) => if(p == module_path.*, {
         found = true;
       }),
@@ -371,7 +371,7 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
     match(
       expr,
       Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(
-        fargs.get_cloned(usize(0)),
+        fargs.get(usize(0)).cloned(),
         .Some(first) => {
           if(ast_expr_is_fn_call_of(&first, ":=", Option(usize).Some(usize(2))), {
             ba := match(
@@ -380,12 +380,12 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
               Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
             );
             nm := match(
-              ba.get_cloned(usize(0)),
+              ba.get(usize(0)).cloned(),
               .Some(n0) => ast_expr_text(&n0).*.clone(),
               .None => String.new()
             );
             rhs := match(
-              ba.get_cloned(usize(1)),
+              ba.get(usize(1)).cloned(),
               .Some(r0) => r0,
               .None => make_err_expr()
             );
@@ -459,7 +459,7 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
   if(args.len() != usize(1), {
     try(_throw_ghost_statement_form(expr));
   });
-  step := match(args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
+  step := match(args.get(usize(0)).cloned(), .Some(x_) => x_, .None => make_err_expr());
   prev_pred_flag := ctx.is_evaluating_contract_predicate;
   prev_ghost := ctx.spec_context;
   prev_statement := ctx.ghost_statement_call;
@@ -528,7 +528,7 @@ _evaluate_transparent_unary :: (
 )({
   arg := match(
     expr,
-    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr()),
+    Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr()),
     Rc(.Atom(_, _)) => make_err_expr()
   );
   evaluated := try(evaluate_expression_raw(&arg, env, ctx));
@@ -598,7 +598,7 @@ _is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
 /// argument of a `lemma(...)` or a `logic(...)` being defined, `fn` otherwise.
 erased_fn_report_head :: (fn(body_id : ExprId) -> String)(
   match(
-    g_erased_fn_bodies_in_definition.with({ body_id }(m) => m.get(&body_id)),
+    g_erased_fn_bodies_in_definition.with({ body_id }(m) => m.get(&body_id).copied()),
     .Some(is_lemma) => cond(is_lemma => String.from(BF_LEMMA), true => String.from(BF_LOGIC)),
     .None => String.from("fn")
   )
@@ -629,7 +629,7 @@ _literal_fn_type :: (fn(literal : &AstExpr) -> Option(AstExpr))({
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
-  fn_head := match(ft_args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
+  fn_head := match(ft_args.get(usize(0)).cloned(), .Some(x_) => x_, .None => make_err_expr());
   if(!ast_expr_is_fn_call_of(&fn_head, BK_FN, Option(usize).None), {
     return(Option(AstExpr).None);
   });
@@ -664,7 +664,7 @@ _first_call_named :: (fn(e : &AstExpr, names : &ArrayList(String)) -> Option(Ast
   );
   (ai : usize) = usize(0);
   while(ai < args.len(), {
-    arg := match(args.get_cloned(ai), .Some(x_) => x_, .None => make_err_expr());
+    arg := match(args.get(ai).cloned(), .Some(x_) => x_, .None => make_err_expr());
     in_arg := _first_call_named(&arg, names);
     if(in_arg.is_some(), {
       return(in_arg);
@@ -731,7 +731,7 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool) -> Result(unit
   );
   body := match(
     literal,
-    Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr()),
+    Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(x_) => x_, .None => make_err_expr()),
     Rc(.Atom(_, _)) => make_err_expr()
   );
   ft_args := match(
@@ -739,8 +739,8 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool) -> Result(unit
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
-  fn_head := match(ft_args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
-  result := match(ft_args.get_cloned(usize(1)), .Some(x_) => x_, .None => make_err_expr());
+  fn_head := match(ft_args.get(usize(0)).cloned(), .Some(x_) => x_, .None => make_err_expr());
+  result := match(ft_args.get(usize(1)).cloned(), .Some(x_) => x_, .None => make_err_expr());
   returns_unit := (ast_expr_is_atom(&result) && (ast_expr_text(&result).* == "unit"));
   params := match(
     &fn_head,
@@ -752,7 +752,7 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool) -> Result(unit
   (assumed_at : Option(AstExpr)) = Option(AstExpr).None;
   (pi : usize) = usize(0);
   while(pi < params.len(), {
-    param := match(params.get_cloned(pi), .Some(x_) => x_, .None => make_err_expr());
+    param := match(params.get(pi).cloned(), .Some(x_) => x_, .None => make_err_expr());
     if(ast_expr_is_fn_call_of(&param, BF_REQUIRES, Option(usize).None) && requires_at.is_none(), {
       requires_at = Option(AstExpr).Some(Rc.clone(param));
     });
@@ -894,7 +894,7 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String) -> Result(uni
 /// be a lemma.
 check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   is_statement := match(ctx.ghost_statement_call, .Some(sid) => (sid == ast_expr_id(call)), .None => false);
-  in_definition := g_erased_fn_bodies_in_definition.with({ callee_body }(m) => m.get(&callee_body));
+  in_definition := g_erased_fn_bodies_in_definition.with({ callee_body }(m) => m.get(&callee_body).copied());
   is_ghost := (_is_erased_fn_or_base(func_id) || in_definition.is_some());
   is_lemma := (is_lemma_fn(func_id) || match(in_definition, .Some(b) => b, .None => false));
   name := _callee_text(call);
@@ -985,7 +985,7 @@ register_erased_fn_def :: (fn(func_id : &String, params : &ArrayList(String), bo
   ()
 });
 erased_fn_def_of :: (fn(func_id : &String) -> Option(ErasedFnDef))(
-  g_erased_fn_defs.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id))
+  g_erased_fn_defs.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// The refinement CHAIN registry: an outer predicate's func_id → the
 /// predicates of the refinement it wraps (outermost inner first —
@@ -1001,7 +1001,7 @@ register_refine_pred_chain :: (fn(outer_fid : &String, chain : &ArrayList(String
 });
 refine_pred_chain_of :: (fn(outer_fid : &String) -> ArrayList(String))(
   match(
-    g_refine_pred_chains.with({ outer_fid : &outer_fid.* }(m) => m.get_cloned(outer_fid.clone())),
+    g_refine_pred_chains.with({ outer_fid : &outer_fid.* }(m) => m.get(outer_fid.clone()).cloned()),
     .Some(chain) => chain,
     .None => ArrayList(String).new()
   )
@@ -1048,7 +1048,7 @@ ${ast_expr_to_string(expr)}`
   (pred_fid : String) = String.from("");
   (ai : usize) = usize(0);
   while(ai < args.len(), {
-    arg := match(args.get_cloned(ai), .Some(a) => a, .None => make_err_expr());
+    arg := match(args.get(ai).cloned(), .Some(a) => a, .None => make_err_expr());
     evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -1156,7 +1156,7 @@ ${ast_expr_to_string(expr)}`
       inner_chain := refine_pred_chain_of(inner_fid.clone());
       while(ci < inner_chain.len(), {
         match(
-          inner_chain.get_cloned(ci),
+          inner_chain.get(ci).cloned(),
           .Some(cf) => {
             chain.push(cf.clone());
           },
@@ -1213,7 +1213,7 @@ _evaluate_erased_fn :: (
   });
   literal := match(
     expr,
-    Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr()),
+    Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(x_) => x_, .None => make_err_expr()),
     Rc(.Atom(_, _)) => make_err_expr()
   );
   if(_literal_fn_type(&literal).is_none(), {
@@ -1233,7 +1233,7 @@ _evaluate_erased_fn :: (
   try(_check_erased_fn_form(&literal, is_lemma));
   body_id := match(
     &literal,
-    Rc(.FnCall(_, _, Rc(lb), _, _)) => match(lb.get_cloned(usize(0)), .Some(b) => ast_expr_id(&b), .None => ast_expr_id(&literal)),
+    Rc(.FnCall(_, _, Rc(lb), _, _)) => match(lb.get(usize(0)).cloned(), .Some(b) => ast_expr_id(&b), .None => ast_expr_id(&literal)),
     Rc(.Atom(_, _)) => ast_expr_id(&literal)
   );
   inserted := g_erased_fn_bodies_in_definition.with_mut({ body_id, is_lemma }(m) => m.insert(body_id, is_lemma).is_none());
@@ -1298,7 +1298,7 @@ _evaluate_spec_collection :: (
   );
   (i : usize) = usize(0);
   while(i < args.len(), {
-    arg := match(args.get_cloned(i), .Some(x) => x, .None => make_err_expr());
+    arg := match(args.get(i).cloned(), .Some(x) => x, .None => make_err_expr());
     evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
     bi_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -1329,7 +1329,7 @@ _evaluate_spec_collection :: (
   head := ast_expr_text(expr).*.clone();
   arg1_ty := t_bool();
   match(
-    args.get_cloned(usize(0)),
+    args.get(usize(0)).cloned(),
     .Some(a0) => {
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&a0)),
@@ -1471,7 +1471,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
   (bi : usize) = usize(0);
   while((bi + usize(1)) < args.len(), {
     barg := match(
-      args.get_cloned(bi),
+      args.get(bi).cloned(),
       .Some(bb) => bb,
       .None => make_err_expr()
     );
@@ -1498,7 +1498,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
       Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
     );
     ty_expr := match(
-      ba.get_cloned(usize(1)),
+      ba.get(usize(1)).cloned(),
       .Some(t0) => t0,
       .None => make_err_expr()
     );
@@ -1560,7 +1560,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
       }
     );
     bn := match(
-      ba.get_cloned(usize(0)),
+      ba.get(usize(0)).cloned(),
       .Some(n0) => ast_expr_text(&n0).*.clone(),
       .None => String.from("_")
     );
@@ -1575,8 +1575,8 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
   while(vi < binder_names.len(), {
     // The loop condition proves the index in [0, len); the panic arms carry
     // that invariant instead of trusting unwrap (safe-mode D7).
-    vname := match(binder_names.get_cloned(vi), .Some(vn) => vn, .None => __yo_panic("contracts: binder_names.get_cloned(vi) — vi < len by loop condition"));
-    vty := match(binder_types.get_cloned(vi), .Some(vt) => vt, .None => __yo_panic("contracts: binder_types.get(vi) — vi < len by loop condition"));
+    vname := match(binder_names.get(vi).cloned(), .Some(vn) => vn, .None => __yo_panic("contracts: binder_names.get(vi).cloned() — vi < len by loop condition"));
+    vty := match(binder_types.get(vi).cloned(), .Some(vt) => vt, .None => __yo_panic("contracts: binder_types.get(vi) — vi < len by loop condition"));
     _ := add_variable_to_env(
       &cur_env,
       vname.clone(),
@@ -1591,7 +1591,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
     vi = (vi + usize(1));
   });
   body := match(
-    args.last_cloned(),
+    args.last().cloned(),
     .Some(bb) => bb,
     .None => make_err_expr()
   );
@@ -1646,7 +1646,7 @@ evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
   (cur_env : Environment) = Rc.clone(env);
   (i : usize) = usize(0);
   while(i < args.len(), {
-    arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+    arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
     prev_pred_flag := ctx.is_evaluating_contract_predicate;
     ctx.is_evaluating_contract_predicate = true;
     evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
@@ -1729,7 +1729,7 @@ _note_unlabeled_ensures_atoms :: (fn(e : &AstExpr) -> unit)(
       (ai : usize) = usize(0);
       while(ai < f_args.len(), {
         match(
-          f_args.get_cloned(ai),
+          f_args.get(ai).cloned(),
           .Some(a) => {
             recur(&a);
           },
@@ -1753,7 +1753,7 @@ _note_spliced_clause_calls :: (fn(e : &AstExpr) -> unit)(
       (ai : usize) = usize(0);
       while(ai < f_args.len(), {
         match(
-          f_args.get_cloned(ai),
+          f_args.get(ai).cloned(),
           .Some(a) => {
             recur(&a);
           },
@@ -2027,7 +2027,7 @@ _hoist_old_in :: (
     Rc(.FnCall(_, f_box, Rc(f_args), f_infix, f_tok)) => cond(
       ast_expr_is_fn_call_of(e, BF_OLD, .Some(usize(1))) => {
         inner := recur(
-          match(f_args.get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr()),
+          match(f_args.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr()),
           snapshots,
           bind_op.clone()
         );
@@ -2044,7 +2044,7 @@ _hoist_old_in :: (
         (hi : usize) = usize(0);
         while(hi < f_args.len(), {
           match(
-            f_args.get_cloned(hi),
+            f_args.get(hi).cloned(),
             .Some(a) => {
               new_args.push(recur(&a, snapshots, bind_op.clone()));
             },
@@ -2173,7 +2173,7 @@ forget_index_unchecked_twin :: (fn(node_id : ExprId) -> unit)({
   ()
 });
 index_unchecked_twin_of :: (fn(node_id : ExprId) -> Option(EvalValue))(
-  g_index_unchecked_twins.with(m => m.get_cloned(&node_id))
+  g_index_unchecked_twins.with(m => m.get(&node_id).cloned())
 );
 /// How many distinct guards codegen elided since the last clear.
 elided_guard_count :: (fn() -> usize)(
@@ -2184,7 +2184,7 @@ elided_guard_count :: (fn() -> usize)(
 _guard_site_recorded :: (fn(expr : &AstExpr, class : &(str, static)) -> bool)(
   match(
     // The value list is taken by remove-style clone: get copies it (B8).
-    g_proved_guard_sites.with({ expr : &expr.* }(m) => m.get_cloned(ast_expr_id(expr))),
+    g_proved_guard_sites.with({ expr : &expr.* }(m) => m.get(ast_expr_id(expr)).cloned()),
     .Some(sites) => {
       tok := ast_expr_token(expr);
       canon := canonical_module_path(&tok.*.module_path.*);
@@ -2234,7 +2234,7 @@ record_verify_task_def_eval_failure :: (fn(fn_id : &String, msg : &String) -> un
   ()
 });
 verify_task_def_eval_failure :: (fn(fn_id : &String) -> Option(String))(
-  g_verify_def_eval_failures.with({ fn_id : &fn_id.* }(m) => m.get_cloned(fn_id))
+  g_verify_def_eval_failures.with({ fn_id : &fn_id.* }(m) => m.get(fn_id).cloned())
 );
 /// The file set the current command is verifying (absolute or as-given
 /// paths — matched by equality against `Token.module_path`). Empty = no
@@ -2372,8 +2372,8 @@ inherited_contract_clauses :: (
   (to : ArrayList(String)) = ArrayList(String).new();
   (i : usize) = usize(0);
   while((i < ic.param_labels.len()) && (i < own_labels.len()), {
-    t_name := match(ic.param_labels.get_cloned(i), .Some(x) => x, .None => String.new());
-    o_name := match(own_labels.get_cloned(i), .Some(x) => x, .None => String.new());
+    t_name := match(ic.param_labels.get(i).cloned(), .Some(x) => x, .None => String.new());
+    o_name := match(own_labels.get(i).cloned(), .Some(x) => x, .None => String.new());
     if((t_name.len() > usize(0)) && (o_name.len() > usize(0)) && (t_name != o_name), {
       from.push(t_name);
       to.push(o_name);
@@ -2442,7 +2442,7 @@ register_inherited_literal_verify_task :: (
       while(i < slots.len(), {
         p_ty := match(slot_pointee_at(&slots.*, i), .Some(t) => t, .None => t_unit());
         param_types.push(p_ty.clone());
-        p_name := match(param_labels.get_cloned(i), .Some(l) => l, .None => String.new());
+        p_name := match(param_labels.get(i).cloned(), .Some(l) => l, .None => String.new());
         if(p_name.len() > usize(0), {
           p_var := add_variable_to_env(&pred_env, &p_name, p_ty.clone(), Option(EvalValue).Some(create_unknown_val(p_ty.clone())), false, false, false, false, tok);
           // A reference parameter stays one in its predicates, as in the
@@ -2525,7 +2525,7 @@ _rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayL
       if(tok.*.*.kind == TokenKind.Identifier, {
         while((k < from.len()) && hit.is_none(), {
           if(tok.*.*.value.* == from(k), {
-            hit = to.get_cloned(k);
+            hit = to.get(k).cloned();
           });
           k = (k + usize(1));
         });
@@ -2639,10 +2639,10 @@ _same_expr_ids :: (fn(a : &ArrayList(AstExpr), b : &ArrayList(AstExpr)) -> bool)
       (same : bool) = true;
       while((i < a.len()) && same, {
         match(
-          a.get_cloned(i),
+          a.get(i).cloned(),
           .Some(ax) => {
             match(
-              b.get_cloned(i),
+              b.get(i).cloned(),
               .Some(bx) => {
                 if(ast_expr_id(&ax) != ast_expr_id(&bx), {
                   same = false;
@@ -2692,7 +2692,7 @@ register_callsite_contracts :: (
   _ := g_callsite_contracts.with_mut({ reqs_owned, call_id_owned, enss_owned }(m) => m.insert(call_id_owned, CallsiteContracts(reqs : reqs_owned.clone(), enss : enss_owned)));
 });
 callsite_contracts_for :: (fn(call_id : &String) -> Option(CallsiteContracts))(
-  g_callsite_contracts.with({ call_id : &call_id.* }(m) => m.get_cloned(call_id))
+  g_callsite_contracts.with({ call_id : &call_id.* }(m) => m.get(call_id).cloned())
 );
 /// Rule 3 of the default-parameter ruling
 /// (issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
@@ -2712,7 +2712,7 @@ record_call_default_arg :: (fn(call_id : ExprId, param_index : usize, arg : &Ast
 /// `param_index`, or `.None` when the call passed that argument.
 call_default_arg :: (fn(call_id : ExprId, param_index : usize) -> Option(AstExpr))({
   key := _call_default_arg_key(call_id, param_index);
-  g_call_default_args.with({ key : &key }(m) => m.get_cloned(key))
+  g_call_default_args.with({ key : &key }(m) => m.get(key).cloned())
 });
 /// V6 task 4: specialized FuncVal id → the base (unspecialized) id it
 /// was minted from. Written at the specialization mint (calls/helper.yo)
@@ -2724,7 +2724,7 @@ register_specialized_base :: (fn(spec_id : &String, base_id : &String) -> unit)(
   _ := g_specialized_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
 });
 specialized_base_of :: (fn(id : &String) -> Option(String))(
-  g_specialized_base.with({ id : &id.* }(m) => m.get_cloned(id))
+  g_specialized_base.with({ id : &id.* }(m) => m.get(id).cloned())
 );
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: an `assumed()` FuncVal id
 /// → its report id (`fn@<module>:<row>`, the `VerifyTask.fn_id` spelling).
@@ -2739,7 +2739,7 @@ record_assumed_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
   _ := g_assumed_fn_sites.with_mut({ func_id_owned, site_owned }(m) => m.insert(func_id_owned.clone(), site_owned));
 });
 assumed_fn_site :: (fn(func_id : &String) -> Option(String))(
-  g_assumed_fn_sites.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id))
+  g_assumed_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// Task-registration hook: stash contract instances for every contracted
 /// callee call in the task body (see the CallsiteContracts doc).
@@ -2787,7 +2787,7 @@ _prepare_callsite_contracts :: (
           (ai : usize) = usize(0);
           while(ai < args.len(), {
             match(
-              args.get_cloned(ai),
+              args.get(ai).cloned(),
               .Some(a) => try(_prepare_callsite_contracts(&a, env, ctx)),
               .None => ()
             );
@@ -2807,11 +2807,11 @@ callsite_bound_arg :: (fn(e : &AstExpr, i : usize, param_index : usize) -> Optio
   match(
     e,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(a) => cond(
         ast_expr_is_fn_call_of(&a, BK_COLON, .Some(usize(2))) => match(
           Rc.clone(a),
-          Rc(.FnCall(_, _, Rc(l_args), _, _)) => l_args.get_cloned(usize(1)),
+          Rc(.FnCall(_, _, Rc(l_args), _, _)) => l_args.get(usize(1)).cloned(),
           Rc(.Atom(_, _)) => Option(AstExpr).Some(a.clone())
         ),
         true => Option(AstExpr).Some(a.clone())
@@ -2837,7 +2837,7 @@ _callsite_arg_type :: (
           &cond(
             (ast_expr_is_fn_call_of(&a, BF_ADDRESS_OF, .Some(usize(1))) || ast_expr_is_fn_call_of(&a, BK_BORROW_MUT, .Some(usize(1)))) => match(
               Rc.clone(a),
-              Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get_cloned(usize(0)), .Some(place) => place, .None => a.clone()),
+              Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get(usize(0)).cloned(), .Some(place) => place, .None => a.clone()),
               Rc(.Atom(_, _)) => a.clone()
             ),
             true => a.clone()
@@ -2856,14 +2856,14 @@ _callsite_arg_type :: (
 _callsite_method_receiver :: (
   fn(ctx : &EvalContext, f : &AstExpr, params : &ArrayList(String)) -> Option(AstExpr)
 )({
-  first_is_self := match(params.get_cloned(usize(0)), .Some(p0) => (p0 == "self"), .None => false);
+  first_is_self := match(params.get(usize(0)).cloned(), .Some(p0) => (p0 == "self"), .None => false);
   if(!first_is_self, {
     return(Option(AstExpr).None);
   });
   recv := match(
     f,
     Rc(.FnCall(_, cf, Rc(fa), _, _)) => cond(
-      ((ast_expr_token(&cf.*).*.value.* == ".") && (fa.len() == usize(2))) => match(fa.get_cloned(usize(0)), .Some(r) => r, .None => make_err_expr()),
+      ((ast_expr_token(&cf.*).*.value.* == ".") && (fa.len() == usize(2))) => match(fa.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()),
       true => {
         return(Option(AstExpr).None);
       }
@@ -2916,7 +2916,7 @@ _callee_param_slot :: (fn(fty : &TypeValue, label : &String) -> Option(TypeValue
       (j : usize) = usize(0);
       while(j < cfm.*.*.param_labels.*.items.len(), {
         if(cfm.*.*.param_labels.*.items(j) == label.*, {
-          return(cps.*.*.items.get_cloned(j));
+          return(cps.*.*.items.get(j).cloned());
         });
         j = (j + usize(1));
       });
@@ -2992,7 +2992,7 @@ _stash_callsite_contracts :: (
   site_env.push_frame(false);
   (bi : usize) = usize(0);
   while(bi < fvd_params.len(), {
-    __pn := match(fvd_params.get_cloned(bi), .Some(x) => x, .None => String.new());
+    __pn := match(fvd_params.get(bi).cloned(), .Some(x) => x, .None => String.new());
     if(__pn.len() > usize(0), {
       __pt := match(
         _callsite_param_type(ctx, e, &recv_expr, bi),
@@ -3047,7 +3047,7 @@ _stash_callsite_contracts :: (
   (ri : usize) = usize(0);
   while(ri < raw_reqs.len(), {
     match(
-      raw_reqs.get_cloned(ri),
+      raw_reqs.get(ri).cloned(),
       .Some(p) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx))),
       .None => ()
     );
@@ -3064,7 +3064,7 @@ _stash_callsite_contracts :: (
   (ei : usize) = usize(0);
   while(ei < raw_enss.len(), {
     match(
-      raw_enss.get_cloned(ei),
+      raw_enss.get(ei).cloned(),
       .Some(p) => {
         prev_ghost := ctx.spec_context;
         depth := site_env.frames_len();
@@ -3108,14 +3108,14 @@ _callsite_ensures_or_drop :: (
 /// (a single predicate passes through unwrapped). Fresh node ids.
 _conj_exprs :: (fn(preds : &ArrayList(AstExpr), tok : &Token) -> AstExpr)({
   out := match(
-    preds.get_cloned(usize(0)),
+    preds.get(usize(0)).cloned(),
     .Some(p0) => clone_expr_fresh_ids(p0.clone()),
     .None => make_err_expr()
   );
   (i : usize) = usize(1);
   while(i < preds.len(), {
     match(
-      preds.get_cloned(i),
+      preds.get(i).cloned(),
       .Some(p) => {
         args := ArrayList(AstExpr).new();
         args.push(out);
@@ -3300,8 +3300,8 @@ register_impl_variance_task :: (
   // evaluated in THIS module (their names must match the impl's).
   (bi : usize) = usize(0);
   while(bi < p_names.len(), {
-    __pn := match(p_names.get_cloned(bi), .Some(x) => x, .None => String.new());
-    __pt := match(p_types.get_cloned(bi), .Some(x) => x, .None => t_unit());
+    __pn := match(p_names.get(bi).cloned(), .Some(x) => x, .None => String.new());
+    __pt := match(p_types.get(bi).cloned(), .Some(x) => x, .None => t_unit());
     if(__pn.len() > usize(0), {
       add_variable_to_env(
         &pred_env,
@@ -3324,7 +3324,7 @@ register_impl_variance_task :: (
   (vi : usize) = usize(0);
   while(vi < __t_reqs.len(), {
     match(
-      __t_reqs.get_cloned(vi),
+      __t_reqs.get(vi).cloned(),
       .Some(p) => ev_t_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
@@ -3333,7 +3333,7 @@ register_impl_variance_task :: (
   (vj : usize) = usize(0);
   while(vj < __t_enss.len(), {
     match(
-      __t_enss.get_cloned(vj),
+      __t_enss.get(vj).cloned(),
       .Some(p) => ev_t_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
@@ -3342,7 +3342,7 @@ register_impl_variance_task :: (
   (vk : usize) = usize(0);
   while(vk < __i_reqs.len(), {
     match(
-      __i_reqs.get_cloned(vk),
+      __i_reqs.get(vk).cloned(),
       .Some(p) => ev_i_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
@@ -3351,7 +3351,7 @@ register_impl_variance_task :: (
   (vl : usize) = usize(0);
   while(vl < __i_enss.len(), {
     match(
-      __i_enss.get_cloned(vl),
+      __i_enss.get(vl).cloned(),
       .Some(p) => ev_i_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
       .None => ()
     );
@@ -3364,7 +3364,7 @@ register_impl_variance_task :: (
     (ri : usize) = usize(0);
     while(ri < ev_i_reqs.len(), {
       match(
-        ev_i_reqs.get_cloned(ri),
+        ev_i_reqs.get(ri).cloned(),
         .Some(ir) => stmts.push(_implies_assert(t_conj.clone(), ir.clone(), name_tok.clone())),
         .None => ()
       );
@@ -3376,7 +3376,7 @@ register_impl_variance_task :: (
     (ei : usize) = usize(0);
     while(ei < ev_t_enss.len(), {
       match(
-        ev_t_enss.get_cloned(ei),
+        ev_t_enss.get(ei).cloned(),
         .Some(te) => stmts.push(_implies_assert(i_conj.clone(), te.clone(), name_tok.clone())),
         .None => ()
       );
@@ -3475,15 +3475,15 @@ _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> us
         return(usize(0));
       });
       (stripped : usize) = recur(&sr_f.*, proved);
-      is_checked_return := (ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).Some(usize(1))) && match(sr_args.get_cloned(usize(0)), .Some(rb) => ast_expr_is_fn_call_of(&rb, BK_BEGIN, Option(usize).None), .None => false));
+      is_checked_return := (ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).Some(usize(1))) && match(sr_args.get(usize(0)).cloned(), .Some(rb) => ast_expr_is_fn_call_of(&rb, BK_BEGIN, Option(usize).None), .None => false));
       if(is_checked_return, {
-        block_args := match(sr_args.get_cloned(usize(0)), .Some(Rc(.FnCall(_, _, Rc(ba), _, _))) => ba.clone(), _ => ArrayList(AstExpr).new());
+        block_args := match(sr_args.get(usize(0)).cloned(), .Some(Rc(.FnCall(_, _, Rc(ba), _, _))) => ba.clone(), _ => ArrayList(AstExpr).new());
         (ens_idx : usize) = usize(0);
         (bi : usize) = usize(0);
         while(bi < block_args.len(), {
           st := Rc.clone(block_args(bi));
           if(_is_contract_assert_call(&st, String.from("ensures failed:")), {
-            proved_here := match(proved.get(ens_idx), .Some(p) => p, .None => false);
+            proved_here := match(proved.get(ens_idx).copied(), .Some(p) => p, .None => false);
             ens_idx = (ens_idx + usize(1));
             if(proved_here && !is_stripped_statement(ast_expr_id(&st)), {
               note_stripped_statement(ast_expr_id(&st));
@@ -3543,11 +3543,11 @@ strip_proved_ensures_asserts :: (
           (i : usize) = usize(0);
           while(i < args.len(), {
             match(
-              args.get_cloned(i),
+              args.get(i).cloned(),
               .Some(arg) => {
                 if(_is_contract_assert_call(&arg, String.from("ensures failed:")), {
                   proved_here := match(
-                    proved.get(ens_idx),
+                    proved.get(ens_idx).copied(),
                     .Some(p) => p,
                     .None => false
                   );
@@ -3614,7 +3614,7 @@ _callee_member_cond :: (
 /// Whether a `.`-call's SECOND argument is a plain atom named `name`.
 _dot_arg1_is :: (fn(dot_args : &ArrayList(AstExpr), name : &String) -> bool)(
   match(
-    dot_args.get_cloned(usize(1)),
+    dot_args.get(usize(1)).cloned(),
     .Some(Rc(.Atom(_, st))) => (st.*.value.* == name.*),
     .Some(Rc(.FnCall(_, _, _, _, _))) => false,
     .None => false
@@ -3633,7 +3633,7 @@ _assert_msg_of :: (fn(e : &AstExpr) -> String)(
 /// ("" otherwise).
 _arg1_string_atom :: (fn(a : &ArrayList(AstExpr)) -> String)(
   match(
-    a.get_cloned(usize(1)),
+    a.get(usize(1)).cloned(),
     .Some(m_arg) => cond(
       ast_expr_is_atom(&m_arg) => ast_expr_text(&m_arg).*.clone(),
       true => String.new()
@@ -3667,7 +3667,7 @@ _contract_guard_is :: (fn(e : &AstExpr, prefix : &String) -> bool)(
           (args.len() == usize(2))
       ) =>
         match(
-          args.get_cloned(usize(1)),
+          args.get(usize(1)).cloned(),
           .None => false,
           .Some(arm2) => _guard_arm2_is(&arm2, prefix)
         ),
@@ -3688,12 +3688,12 @@ _guard_arm2_is :: (fn(arm2 : &AstExpr, prefix : &String) -> bool)(
       ) =>
         cond(
           match(
-            aargs.get_cloned(usize(0)),
+            aargs.get(usize(0)).cloned(),
             .None => false,
             .Some(t) => match(t, Rc(.Atom(_, at)) => (at.*.value.* == "true"), Rc(.FnCall(_, _, _, _, _)) => false)
           ) =>
             match(
-              aargs.get_cloned(usize(1)),
+              aargs.get(usize(1)).cloned(),
               .None => false,
               .Some(body) => _guard_body_is(&body, prefix)
             ),
@@ -3715,7 +3715,7 @@ _guard_panic_is :: (fn(pc : &AstExpr, prefix : &String) -> bool)(
           (pargs.len() == usize(1))
       ) =>
         match(
-          pargs.get_cloned(usize(0)),
+          pargs.get(usize(0)).cloned(),
           .None => false,
           .Some(m) => match(m, Rc(.Atom(_, mt)) => mt.*.value.*.starts_with(`"${prefix}`), Rc(.FnCall(_, _, _, _, _)) => false)
         ),
@@ -3736,7 +3736,7 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
           (bargs.len() >= usize(1))
       ) =>
         match(
-          bargs.get_cloned(usize(0)),
+          bargs.get(usize(0)).cloned(),
           .None => false,
           .Some(first) => _guard_panic_is(&first, prefix)
         ),
@@ -3798,7 +3798,7 @@ _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old 
       (i : usize) = usize(0);
       while(i < args.len(), {
         match(
-          args.get_cloned(i),
+          args.get(i).cloned(),
           .Some(a) => if(!_contract_clause_runs(&a, table, allow_old), {
             return(false);
           }),
@@ -3821,7 +3821,7 @@ requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_erased_fn : bool, 
     out.push(
       cond(
         in_erased_fn => false,
-        true => match(reqs.get_cloned(i), .Some(p) => requires_is_runtime_checkable(&p, table), .None => false)
+        true => match(reqs.get(i).cloned(), .Some(p) => requires_is_runtime_checkable(&p, table), .None => false)
       )
     );
     i = (i + usize(1));
@@ -3845,7 +3845,7 @@ _is_function_literal :: (fn(e : &AstExpr) -> bool)(
       ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
         &lit_f.*,
         Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
-          lit_fa.get_cloned(usize(0)),
+          lit_fa.get(usize(0)).cloned(),
           .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
             hv := lit_ht.*.value.*.clone();
             (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
@@ -3906,11 +3906,11 @@ _record_contracted_site :: (fn(e : &AstExpr, by_id : bool, depth : usize, return
 _contracted_site_of :: (fn(call : &AstExpr) -> Option(_ContractedSite))({
   id_key := _site_key(call, true);
   match(
-    g_contracted_call_sites.with({ id_key : &id_key }(m) => m.get_cloned(id_key.clone())),
+    g_contracted_call_sites.with({ id_key : &id_key }(m) => m.get(id_key.clone()).cloned()),
     .Some(site) => Option(_ContractedSite).Some(site),
     .None => {
       tok_key := _site_key(call, false);
-      g_contracted_call_sites.with({ tok_key : &tok_key }(m) => m.get_cloned(tok_key.clone()))
+      g_contracted_call_sites.with({ tok_key : &tok_key }(m) => m.get(tok_key.clone()).cloned())
     }
   )
 });
@@ -4060,7 +4060,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
     ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) => {
       arg := match(
         e,
-        Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.get_cloned(usize(0)),
+        Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.get(usize(0)).cloned(),
         Rc(.Atom(_, _)) => Option(AstExpr).None
       );
       checked_arg := match(
@@ -4215,7 +4215,7 @@ wrap_function_body_with_contracts :: (
   (splice_ensures : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (sei : usize) = usize(0);
   while(sei < ensures_exprs.len(), {
-    if(match(ensures_checkable.get(sei), .Some(c) => c, .None => true), {
+    if(match(ensures_checkable.get(sei).copied(), .Some(c) => c, .None => true), {
       splice_ensures.push(Rc.clone(ensures_exprs(sei)));
     });
     sei = (sei + usize(1));
@@ -4223,7 +4223,7 @@ wrap_function_body_with_contracts :: (
   (splice_requires : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (sri : usize) = usize(0);
   while(sri < requires_exprs.len(), {
-    if(match(requires_checkable.get(sri), .Some(c) => c, .None => false), {
+    if(match(requires_checkable.get(sri).copied(), .Some(c) => c, .None => false), {
       splice_requires.push(Rc.clone(requires_exprs(sri)));
     });
     sri = (sri + usize(1));
@@ -4276,7 +4276,7 @@ wrap_function_body_with_contracts :: (
   (ri : usize) = usize(0);
   while(ri < splice_requires.len(), {
     match(
-      splice_requires.get_cloned(ri),
+      splice_requires.get(ri).cloned(),
       .Some(p) => {
         spliced_req := clone_expr_fresh_ids(p.clone());
         _note_spliced_clause_calls(&spliced_req);
@@ -4300,7 +4300,7 @@ wrap_function_body_with_contracts :: (
     (ai : usize) = usize(0);
     while(ai < requires_asserts.len(), {
       match(
-        requires_asserts.get_cloned(ai),
+        requires_asserts.get(ai).cloned(),
         .Some(a) => {
           new_args.push(a);
         },
@@ -4317,7 +4317,7 @@ wrap_function_body_with_contracts :: (
       (bi : usize) = usize(0);
       while(bi < body_args.len(), {
         match(
-          body_args.get_cloned(bi),
+          body_args.get(bi).cloned(),
           .Some(a) => {
             new_args.push(a);
           },
@@ -4341,7 +4341,7 @@ wrap_function_body_with_contracts :: (
   (ei : usize) = usize(0);
   while(ei < splice_ensures.len(), {
     match(
-      splice_ensures.get_cloned(ei),
+      splice_ensures.get(ei).cloned(),
       .Some(p) => {
         hoisted_preds.push(_hoist_old_in(clone_expr_fresh_ids(p.clone()), &mut snapshots, bind_op.clone()));
         written_preds.push(p.clone());
@@ -4353,7 +4353,7 @@ wrap_function_body_with_contracts :: (
   (nsi : usize) = usize(0);
   while(nsi < snapshots.len(), {
     match(
-      snapshots.get_cloned(nsi),
+      snapshots.get(nsi).cloned(),
       .Some(sn) => {
         _note_spliced_clause_calls(&sn);
       },
@@ -4365,7 +4365,7 @@ wrap_function_body_with_contracts :: (
   (si : usize) = usize(0);
   while(si < snapshots.len(), {
     match(
-      snapshots.get_cloned(si),
+      snapshots.get(si).cloned(),
       .Some(a) => {
         out_args.push(a);
       },
@@ -4376,7 +4376,7 @@ wrap_function_body_with_contracts :: (
   (qi : usize) = usize(0);
   while(qi < requires_asserts.len(), {
     match(
-      requires_asserts.get_cloned(qi),
+      requires_asserts.get(qi).cloned(),
       .Some(a) => {
         out_args.push(a);
       },
@@ -4424,7 +4424,7 @@ _reject_law_clause :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     match(
-      args.get_cloned(i),
+      args.get(i).cloned(),
       .Some(c) => {
         if(ast_expr_is_fn_call_of(&c, clause, Option(usize).None), {
           return(
@@ -4490,13 +4490,13 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
-  arg := match(args.get_cloned(usize(0)), .Some(x) => x, .None => make_err_expr());
-  proof_block := args.get_cloned(usize(1));
+  arg := match(args.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr());
+  proof_block := args.get(usize(1)).cloned();
   // The argument must be a fn-type LITERAL. An alias would hide its clauses
   // from the scan below — there is no side-table hook for `assumed`/`decreases`.
   fn_head := match(
     Rc.clone(arg),
-    Rc(.FnCall(_, _, Rc(a2), _, _)) => match(a2.get_cloned(usize(0)), .Some(h) => h, .None => make_err_expr()),
+    Rc(.FnCall(_, _, Rc(a2), _, _)) => match(a2.get(usize(0)).cloned(), .Some(h) => h, .None => make_err_expr()),
     Rc(.Atom(_, _)) => make_err_expr()
   );
   arrow_ok := ast_expr_is_fn_call_of(&arg, "->", Option(usize).Some(usize(2)));
@@ -4623,8 +4623,8 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   pred_env.push_frame(false);
   (bi : usize) = usize(0);
   while(bi < p_names.len(), {
-    pn := match(p_names.get_cloned(bi), .Some(x) => x, .None => String.new());
-    pt := match(p_types.get_cloned(bi), .Some(x) => x, .None => t_unit());
+    pn := match(p_names.get(bi).cloned(), .Some(x) => x, .None => String.new());
+    pt := match(p_types.get(bi).cloned(), .Some(x) => x, .None => t_unit());
     if(pn.len() > usize(0), {
       add_variable_to_env(
         &pred_env,
@@ -4663,7 +4663,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   (ri : usize) = usize(0);
   while(ri < raw_reqs.len(), {
     match(
-      raw_reqs.get_cloned(ri),
+      raw_reqs.get(ri).cloned(),
       .Some(pr) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(pr.clone()), &pred_env, ctx))),
       .None => ()
     );
@@ -4673,7 +4673,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   (si : usize) = usize(0);
   while(si < raw_enss.len(), {
     match(
-      raw_enss.get_cloned(si),
+      raw_enss.get(si).cloned(),
       .Some(pe) => ev_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(pe.clone()), &pred_env, ctx))),
       .None => ()
     );
@@ -4706,12 +4706,12 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
   (ci : usize) = usize(0);
   while(ci < ev_reqs.len(), {
-    match(ev_reqs.get_cloned(ci), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
+    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
     ci = (ci + usize(1));
   });
   (cj : usize) = usize(0);
   while(cj < ev_enss.len(), {
-    match(ev_enss.get_cloned(cj), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
+    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
     cj = (cj + usize(1));
   });
   ctx.is_law_clause = prev_law_clause;

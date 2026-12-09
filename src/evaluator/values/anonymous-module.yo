@@ -105,7 +105,7 @@ _find_field_label_index :: (fn(field_labels : &ArrayList(String), label : &Strin
   n := field_labels.len();
   while((i < n) && idx.is_none(), {
     match(
-      field_labels.get_cloned(i),
+      field_labels.get(i).cloned(),
       .Some(lbl) => if(lbl == label.*, {
         idx = .Some(i);
       }),
@@ -122,7 +122,7 @@ _is_excluded_label :: (fn(excluded : &ArrayList(String), label : &String) -> boo
   n := excluded.len();
   while((i < n) && !found, {
     match(
-      excluded.get_cloned(i),
+      excluded.get(i).cloned(),
       .Some(lbl) => if(lbl == label.*, {
         found = true;
       }),
@@ -291,7 +291,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
   while((i < n) && !should_stop, {
     set_module_walk_index(i);
     match(
-      begin_exprs.get_cloned(i),
+      begin_exprs.get(i).cloned(),
       .None => {
         should_stop = true;
       },
@@ -349,7 +349,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
             nj := export_args.len();
             while((j < nj) && !should_stop, {
               match(
-                export_args.get_cloned(j),
+                export_args.get(j).cloned(),
                 .None => {
                   should_stop = true;
                 },
@@ -361,9 +361,9 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                         ast_expr_is_fn_call_of(&export_expr, "...", .None)
                     ) => {
                       spread_args := match(Rc.clone(export_expr), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
-                      ext_mod_expr := match(spread_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+                      ext_mod_expr := match(spread_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
                       // Optional exclude(...) second arg
-                      exclude_expr_opt := spread_args.get_cloned(usize(1));
+                      exclude_expr_opt := spread_args.get(usize(1)).cloned();
                       // Evaluate the extended module expression
                       saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
                       eval_ext := try(evaluate_expression_raw(&ext_mod_expr, &env, ctx));
@@ -419,13 +419,13 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               ast_expr_is_fn_call(&exclude_expr_raw) &&
                                 ast_expr_is_fn_call_of(&exclude_expr_raw, ":", .Some(usize(2))) &&
                                   match(
-                                    match(Rc.clone(exclude_expr_raw), Rc(.FnCall(_, _, Rc(ea), _, _)) => ea.clone(), _ => ArrayList(AstExpr).new()).get_cloned(usize(0)),
+                                    match(Rc.clone(exclude_expr_raw), Rc(.FnCall(_, _, Rc(ea), _, _)) => ea.clone(), _ => ArrayList(AstExpr).new()).get(usize(0)).cloned(),
                                     .Some(first) => ast_expr_is_atom_of(&first, "exclude"),
                                     .None => false
                                   )
                             ) =>
                               match(
-                                match(Rc.clone(exclude_expr_raw), Rc(.FnCall(_, _, Rc(ea), _, _)) => ea.clone(), _ => ArrayList(AstExpr).new()).get_cloned(usize(1)),
+                                match(Rc.clone(exclude_expr_raw), Rc(.FnCall(_, _, Rc(ea), _, _)) => ea.clone(), _ => ArrayList(AstExpr).new()).get(usize(1)).cloned(),
                                 .Some(e2) => e2,
                                 .None => Rc.clone(exclude_expr_raw)
                               ),
@@ -472,7 +472,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               nk := tuple_args.len();
                               while((k < nk) && !should_stop, {
                                 match(
-                                  tuple_args.get_cloned(k),
+                                  tuple_args.get(k).cloned(),
                                   .None => {
                                     should_stop = true;
                                   },
@@ -629,8 +629,8 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                             ast_expr_is_fn_call_of(&export_expr, ":", .Some(usize(2)))
                         ) => {
                           colon_args := match(Rc.clone(export_expr), Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(), _ => ArrayList(AstExpr).new());
-                          label_expr := match(colon_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
-                          name_expr := match(colon_args.get_cloned(usize(1)), .Some(e) => e, .None => make_err_expr());
+                          label_expr := match(colon_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
+                          name_expr := match(colon_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
                           if(!ast_expr_is_atom(&label_expr), {
                             return(
                               .Err(
@@ -726,7 +726,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                         forced_var,
                         .Some(fv2) => Rc.clone(fv2),
                         .None => match(
-                          vars.last_cloned(),
+                          vars.last().cloned(),
                           .Some(v) => v,
                           .None => {
                             __yo_panic("unreachable: vars.len() was checked above");
@@ -858,7 +858,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
             if(ast_expr_is_fn_call(&evaluated), {
               if(ast_expr_is_fn_call_of(&evaluated, ":=", Option(usize).Some(usize(2))), {
                 init_args := match(Rc.clone(evaluated), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
-                init_lhs := match(init_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+                init_lhs := match(init_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
                 if(ast_expr_is_atom(&init_lhs), {
                   lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&init_lhs));
                   match(
@@ -874,12 +874,12 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
               }, {
                 if(ast_expr_is_fn_call_of(&evaluated, "=", Option(usize).Some(usize(2))), {
                   assign_args := match(Rc.clone(evaluated), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
-                  assign_lhs := match(assign_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+                  assign_lhs := match(assign_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
                   // A `(x : T) = v` binding at module-begin scope is a module-level
                   // runtime global by construction — the LHS is a `:` binding.
                   if(ast_expr_is_fn_call_of(&assign_lhs, ":", Option(usize).Some(usize(2))), {
                     binding_args := match(assign_lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
-                    binding_lhs := match(binding_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+                    binding_lhs := match(binding_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
                     if(ast_expr_is_atom(&binding_lhs), {
                       record_module_level_init_expr(&evaluated);
                       try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
@@ -1011,7 +1011,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
   stmt_tok := ast_expr_token(stmt);
   rhs_node := match(
     stmt,
-    Rc(.FnCall(_, _, Rc(sa), _, _)) => match(sa.get_cloned(usize(1)), .Some(r) => r, .None => Rc.clone(stmt.*)),
+    Rc(.FnCall(_, _, Rc(sa), _, _)) => match(sa.get(usize(1)).cloned(), .Some(r) => r, .None => Rc.clone(stmt.*)),
     _ => Rc.clone(stmt.*)
   );
   snapshot_env := match(
@@ -1030,7 +1030,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
         (i : usize) = usize(0);
         while(i < fv.len(), {
           match(
-            fv.get_cloned(i),
+            fv.get(i).cloned(),
             .Some(v) => {
               minted_here := match(
                 v.*.initialized_at_token(),
@@ -1064,7 +1064,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
     while(di > usize(0), {
       di = (di - usize(1));
       match(
-        stmt_temps.get_cloned(di),
+        stmt_temps.get(di).cloned(),
         .Some(v) => drops.push(try(evaluate_expression_raw(try(synthesized_drop_expr(&v.*.name)), env, ctx))),
         .None => ()
       );
@@ -1076,7 +1076,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
         (j : usize) = usize(0);
         while(j < drops.len(), {
           match(
-            drops.get_cloned(j),
+            drops.get(j).cloned(),
             .Some(d) => existing.push(d),
             .None => ()
           );

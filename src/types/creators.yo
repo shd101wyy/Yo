@@ -240,7 +240,7 @@ _borrow_slots :: (fn(types : &ArrayList(TypeValue)) -> ArrayList(TypeValue))({
   out := ArrayList(TypeValue).new();
   (i : usize) = usize(0);
   while(i < types.len(), {
-    match(types.get_cloned(i), .Some(pt) => out.push(t_reference(t_slot_pointee(&pt), false)), .None => ());
+    match(types.get(i).cloned(), .Some(pt) => out.push(t_reference(t_slot_pointee(&pt), false)), .None => ());
     i = (i + usize(1));
   });
   out
@@ -346,13 +346,13 @@ _sort_dyn_traits :: (fn(types : &mut ArrayList(TypeValue), levels : &mut ArrayLi
   keys := ArrayList(String).new();
   (ki : usize) = usize(0);
   while(ki < types.len(), {
-    keys.push(match(types.get_cloned(ki), .Some(t) => _dyn_trait_sort_key(&t), .None => String.new()));
+    keys.push(match(types.get(ki).cloned(), .Some(t) => _dyn_trait_sort_key(&t), .None => String.new()));
     ki = (ki + usize(1));
   });
   (i : usize) = usize(1);
   while(i < types.len(), {
     (j : usize) = i;
-    while((j > usize(0)) && (match(keys.get_cloned(j - usize(1)), .Some(k) => k, .None => String.new()) > match(keys.get_cloned(j), .Some(k) => k, .None => String.new())), {
+    while((j > usize(0)) && (match(keys.get(j - usize(1)).cloned(), .Some(k) => k, .None => String.new()) > match(keys.get(j).cloned(), .Some(k) => k, .None => String.new())), {
       keys.swap(j - usize(1), j);
       types.swap(j - usize(1), j);
       if(has_levels, {
@@ -667,7 +667,7 @@ _shell_walk_visited :: (fn(visited : &ArrayList(String), tok : &String) -> bool)
     // Compare in place — no deep clone per probe (see _tk_seen; statement-arm
     // shape required — the bool-valued match form miscompiles self-hosted).
     match(
-      visited.get_cloned(i),
+      visited.get(i).cloned(),
       .Some(e) => if(e == tok.*, {
         found = true;
       }),
@@ -907,7 +907,7 @@ enum_is_recursive :: (fn(eid : &String) -> bool)(
   g_recursive_enum_ids.with({ eid : &eid.* }(m) => m.contains(eid))
 );
 register_enum_final :: (fn(enum_id : &String, ty : &TypeValue) -> unit)({
-  if((enum_id.len() > usize(0)) && g_enum_finals.with({ enum_id : &enum_id.* }(m) => m.get_cloned(enum_id)).is_none(), {
+  if((enum_id.len() > usize(0)) && g_enum_finals.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()).is_none(), {
     // Owned captures (`with_mut`'s callback is a sink parameter).
     ef_key := enum_id.clone();
     ef_val := Rc.clone(ty);
@@ -937,7 +937,7 @@ resolve_enum_shell :: (fn(t : &TypeValue) -> TypeValue)(
           .None => ()
         );
       });
-      match(g_enum_finals.with({ eid : &eid.* }(m) => m.get_cloned(eid)), .Some(f) => f, .None => Rc.clone(t))
+      match(g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned()), .Some(f) => f, .None => Rc.clone(t))
     },
     _ => Rc.clone(t)
   )
@@ -948,7 +948,7 @@ resolve_enum_shell :: (fn(t : &TypeValue) -> TypeValue)(
 /// records no arguments of its own; it is the same instance, so it reads
 /// these (VERDICTS-77).
 enum_final_recorded_args :: (fn(eid : &String) -> SharedList(TypeValue))(
-  match(g_enum_final_args.with({ eid : &eid.* }(m) => m.get_cloned(eid)), .Some(rtas) => rtas, .None => no_types())
+  match(g_enum_final_args.with({ eid : &eid.* }(m) => m.get(eid).cloned()), .Some(rtas) => rtas, .None => no_types())
 );
 // Type-constructor phantom positions: `constructor func id -> one flag per
 // collected argument` (forall arguments, then parameters, the order of the
@@ -982,11 +982,11 @@ register_ctor_phantom_positions :: (fn(func_id : &String, phantom : &ArrayList(b
 /// position the payloads already determine only adds a redundant key part;
 /// leaving a phantom one unkeyed makes two instantiations one C type.
 ctor_phantom_flags :: (fn(func_id : &String, n_args : usize) -> ArrayList(bool))({
-  rec := g_ctor_phantom_positions.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id));
+  rec := g_ctor_phantom_positions.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned());
   out := ArrayList(bool).new();
   (i : usize) = usize(0);
   while(i < n_args, {
-    out.push(match(rec.clone(), .Some(m) => match(m.get(i), .Some(b) => b, .None => true), .None => true));
+    out.push(match(rec.clone(), .Some(m) => match(m.get(i).copied(), .Some(b) => b, .None => true), .None => true));
     i = (i + usize(1));
   });
   out
@@ -1012,7 +1012,7 @@ _register_enum_phantom_positions :: (fn(enum_id : &String, phantom : &ArrayList(
 /// The phantom-position flags recorded for an enum instantiation (see
 /// `g_enum_phantom_positions`), or an empty list when it has none.
 enum_phantom_positions :: (fn(enum_id : &String) -> ArrayList(bool))(
-  match(g_enum_phantom_positions.with({ enum_id : &enum_id.* }(m) => m.get_cloned(enum_id)), .Some(m) => m, .None => ArrayList(bool).new())
+  match(g_enum_phantom_positions.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()), .Some(m) => m, .None => ArrayList(bool).new())
 );
 /// Stamp an enum instantiation's type arguments onto its finalized form in the
 /// enum-final registry (keyed by the self-shell id), so a leaked self-shell
@@ -1029,7 +1029,7 @@ stamp_enum_final_type_arguments :: (fn(enum_id : &String, args : &SharedList(Typ
   _register_enum_phantom_positions(enum_id.clone(), phantom.clone());
   shell_key := `${enum_id}__self_shell`;
   match(
-    g_enum_finals.with({ &shell_key }(m) => m.get_cloned(shell_key)),
+    g_enum_finals.with({ &shell_key }(m) => m.get(shell_key).cloned()),
     .Some(final_ty) => match(
       final_ty,
       Rc(.EnumT(fid, fnm, fvns, fvfs, fsvn, fvfl, fdis, firs, fiar, ftas)) => if(ftas.len() == usize(0), {
@@ -1070,7 +1070,7 @@ stamp_enum_final_type_arguments :: (fn(enum_id : &String, args : &SharedList(Typ
 /// resolves shells on every comparison (plans/reference/TYPE_IDENTITY.md).
 (g_struct_finals : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
 register_struct_final :: (fn(struct_id : &String, ty : &TypeValue) -> unit)({
-  if((struct_id.len() > usize(0)) && g_struct_finals.with({ struct_id : &struct_id.* }(m) => m.get_cloned(struct_id)).is_none(), {
+  if((struct_id.len() > usize(0)) && g_struct_finals.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()).is_none(), {
     // Owned captures (`with_mut`'s callback is a sink parameter).
     sf_key := struct_id.clone();
     sf_val := Rc.clone(ty);
@@ -1093,7 +1093,7 @@ stamp_struct_final_type_arguments :: (fn(struct_id : &String, args : &SharedList
 });
 /// The type arguments stamped for struct id `struct_id`, or none.
 struct_final_type_arguments :: (fn(struct_id : &String) -> SharedList(TypeValue))(
-  match(g_struct_final_args.with({ struct_id : &struct_id.* }(m) => m.get_cloned(struct_id)), .Some(a) => a, .None => no_types())
+  match(g_struct_final_args.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()), .Some(a) => a, .None => no_types())
 );
 /// Resolve an empty-field Struct shell to its finalized form (no-op for
 /// non-structs, populated structs, and unknown ids). A substituted shell (one
@@ -1105,7 +1105,7 @@ resolve_struct_shell :: (fn(t : &TypeValue) -> TypeValue)(
     Rc(.Struct({ id : sid, field_types : fts, type_arguments : stas })) => cond(
       (fts.len() > usize(0)) => Rc.clone(t),
       true => match(
-        g_struct_finals.with({ sid : &sid.* }(m) => m.get_cloned(sid)),
+        g_struct_finals.with({ sid : &sid.* }(m) => m.get(sid).cloned()),
         .Some(f) => cond(
           ((stas.len() > usize(0)) && _struct_has_fields(&f)) => match(shell_subst_final(&shell_subst_key(&sid.*, &stas.*)), .Some(sf) => sf, .None => f),
           true => f
@@ -1153,11 +1153,11 @@ shell_subst_key :: (fn(shell_id : &String, list : &SharedList(TypeValue)) -> Str
 });
 /// The substituted final registered under `key` (`shell_subst_key`).
 shell_subst_final :: (fn(key : &String) -> Option(TypeValue))(
-  g_shell_subst_finals.with({ key : &key.* }(m) => m.get_cloned(key))
+  g_shell_subst_finals.with({ key : &key.* }(m) => m.get(key).cloned())
 );
 /// Register the substituted final for `key`; the first registration wins.
 register_shell_subst_final :: (fn(key : &String, ty : &TypeValue) -> unit)({
-  if(g_shell_subst_finals.with({ key : &key.* }(m) => m.get_cloned(key)).is_none(), {
+  if(g_shell_subst_finals.with({ key : &key.* }(m) => m.get(key).cloned()).is_none(), {
     ssf_key := key.clone();
     ssf_val := Rc.clone(ty);
     g_shell_subst_finals.with_mut({ ssf_key, ssf_val : Rc.clone(ssf_val) }(m) => m.insert(ssf_key, ssf_val));
@@ -1174,12 +1174,12 @@ shell_base_final :: (fn(t : &TypeValue) -> Option(TypeValue))(
     t,
     Rc(.EnumT(eid, _, vns, _, _, _, _, _, _, _)) => cond(
       (vns.len() > usize(0)) => Option(TypeValue).None,
-      true => g_enum_finals.with({ eid : &eid.* }(m) => m.get_cloned(eid))
+      true => g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned())
     ),
     Rc(.Struct({ id : sid, field_types : fts })) => cond(
       (fts.len() > usize(0)) => Option(TypeValue).None,
       true => match(
-        g_struct_finals.with({ sid : &sid.* }(m) => m.get_cloned(sid)),
+        g_struct_finals.with({ sid : &sid.* }(m) => m.get(sid).cloned()),
         .Some(f) => if(_struct_has_fields(&f), Option(TypeValue).Some(f), Option(TypeValue).None),
         .None => Option(TypeValue).None
       )
@@ -1218,14 +1218,14 @@ shell_with_list :: (fn(t : &TypeValue, list : &SharedList(TypeValue)) -> TypeVal
 /// alias `Y :: X` does not rename X).
 (g_type_binding_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 register_type_binding_name :: (fn(type_id_ : &String, name : &String) -> unit)({
-  if((type_id_.len() > usize(0)) && g_type_binding_names.with({ type_id_ : &type_id_.* }(m) => m.get_cloned(type_id_)).is_none(), {
+  if((type_id_.len() > usize(0)) && g_type_binding_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()).is_none(), {
     name_owned := name.clone();
     type_id_owned := type_id_.clone();
     g_type_binding_names.with_mut({ name_owned, type_id_owned }(m) => m.insert(type_id_owned, name_owned.clone()));
   });
 });
 type_binding_name :: (fn(type_id_ : &String) -> Option(String))(
-  g_type_binding_names.with({ type_id_ : &type_id_.* }(m) => m.get_cloned(type_id_))
+  g_type_binding_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned())
 );
 /// Drop every binding name (a reset of the evaluator universe).
 clear_type_binding_names :: (fn() -> unit)({
@@ -1278,7 +1278,7 @@ trial_flag_set :: (fn(v : bool) -> bool)({
 /// registers, so type binders are unaffected.
 resolve_some_binder_kind :: (fn(name : &String, lvl : usize) -> Option(TypeValue))(
   match(
-    _some_binder_kinds.with({ name : &name.*, lvl }(m) => m.get_cloned(`${name}@${lvl.to_string()}`)),
+    _some_binder_kinds.with({ name : &name.*, lvl }(m) => m.get(`${name}@${lvl.to_string()}`).cloned()),
     .Some(kind_name) => cond(
       (kind_name == "usize") => Option(TypeValue).Some(t_usize()),
       (kind_name == "isize") => Option(TypeValue).Some(t_isize()),

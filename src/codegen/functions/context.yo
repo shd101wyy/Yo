@@ -430,7 +430,7 @@ shadow_binding_decl_name :: (fn(context : &FunctionGenerationContext, name : &St
 shadow_binding_c_name :: (fn(context : &FunctionGenerationContext, name : &String) -> String)(
   match(
     &context.shadow_bindings,
-    .Some(m) => match(m.get_cloned(name.clone()), .Some(st) => match(st.last_cloned(), .Some(b) => b.c_name.clone(), .None => name.clone()), .None => name.clone()),
+    .Some(m) => match(m.get(name.clone()).cloned(), .Some(st) => match(st.last().cloned(), .Some(b) => b.c_name.clone(), .None => name.clone()), .None => name.clone()),
     .None => name.clone()
   )
 );
@@ -438,7 +438,7 @@ shadow_binding_c_name :: (fn(context : &FunctionGenerationContext, name : &Strin
 shadow_bindings_of :: (fn(context : &FunctionGenerationContext, name : &String) -> ArrayList(ShadowBinding))(
   match(
     &context.shadow_bindings,
-    .Some(m) => match(m.get_cloned(name.clone()), .Some(st) => st, .None => ArrayList(ShadowBinding).new()),
+    .Some(m) => match(m.get(name.clone()).cloned(), .Some(st) => st, .None => ArrayList(ShadowBinding).new()),
     .None => ArrayList(ShadowBinding).new()
   )
 );
@@ -447,8 +447,8 @@ shadow_bindings_of :: (fn(context : &FunctionGenerationContext, name : &String) 
 /// the generic shadow registration) is a no-op.
 shadow_binding_push :: (fn(context : &mut FunctionGenerationContext, name : &String, c_name : &String, decl : Option(Token)) -> unit)({
   stacks := match(context.shadow_bindings.take(), .Some(m) => m, .None => HashMap(String, ArrayList(ShadowBinding)).new());
-  stack := match(stacks.get_cloned(name.clone()), .Some(st) => st, .None => ArrayList(ShadowBinding).new());
-  same := match(stack.last_cloned(), .Some(top) => ((top.c_name == c_name.*) && _same_decl(&top.decl, &decl)), .None => false);
+  stack := match(stacks.get(name.clone()).cloned(), .Some(st) => st, .None => ArrayList(ShadowBinding).new());
+  same := match(stack.last().cloned(), .Some(top) => ((top.c_name == c_name.*) && _same_decl(&top.decl, &decl)), .None => false);
   if(!same, {
     stack.push(ShadowBinding(c_name : c_name.clone(), decl : decl));
   });
@@ -459,7 +459,7 @@ shadow_binding_push :: (fn(context : &mut FunctionGenerationContext, name : &Str
 /// remains.
 shadow_binding_pop :: (fn(context : &mut FunctionGenerationContext, name : &String) -> bool)({
   stacks := match(context.shadow_bindings.take(), .Some(m) => m, .None => return(false));
-  stack := match(stacks.get_cloned(name.clone()), .Some(st) => st, .None => ArrayList(ShadowBinding).new());
+  stack := match(stacks.get(name.clone()).cloned(), .Some(st) => st, .None => ArrayList(ShadowBinding).new());
   _top := stack.pop();
   remains := (stack.len() > usize(0));
   if(remains, {
@@ -595,12 +595,12 @@ sm_lowering_analysis :: (fn(context : &FunctionGenerationContext) -> Option(Awai
 live_block_statements :: (fn(stmts : ArrayList(AstExpr), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
   (i : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
-    exits := match(stmts.get_cloned(i), .Some(st) => match(context.base.get_expr_info(&st), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false), .None => false);
+    exits := match(stmts.get(i).cloned(), .Some(st) => match(context.base.get_expr_info(&st), .Some(ei) => has_any_control_flow(ei.control_flow()), .None => false), .None => false);
     if(exits && ((i + usize(1)) < stmts.len()), {
       live := ArrayList(AstExpr).new();
       (j : usize) = usize(0);
       while(j <= i, j = (j + usize(1)), {
-        match(stmts.get_cloned(j), .Some(st) => live.push(st), .None => ());
+        match(stmts.get(j).cloned(), .Some(st) => live.push(st), .None => ());
       });
       return(live);
     });

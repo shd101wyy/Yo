@@ -31,7 +31,7 @@
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 /// The `i`-th argument of a FnCall (or `.None`).
 _arg :: (fn(expr : &AstExpr, i : usize) -> Option(AstExpr))(
-  match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(i), Rc(.Atom(_, _)) => Option(AstExpr).None)
+  match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)
 );
 /// The result type of an expression (Unit when it has no ExprInfo).
 _ty :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> TypeValue)(
@@ -90,10 +90,10 @@ _drop_operand :: (fn(arg : &AstExpr, indent : &String, context : &mut FunctionGe
   name := ast_expr_token(arg).*.value.*.clone();
   cname := sanitize_for_c_identifier(&name, false);
   bindings := shadow_bindings_of(context, &cname);
-  innermost := match(bindings.last_cloned(), .Some(b) => b, .None => return(_rc_operand(arg, indent, context)));
+  innermost := match(bindings.last().cloned(), .Some(b) => b, .None => return(_rc_operand(arg, indent, context)));
   target := match(
     context.base.get_expr_info(arg),
-    .Some(ei) => scope_variables(ast_expr_id(arg), &ei.env(), name.clone()).last_cloned(),
+    .Some(ei) => scope_variables(ast_expr_id(arg), &ei.env(), name.clone()).last().cloned(),
     .None => Option(Variable).None
   );
   tv := match(target, .Some(v) => Rc.clone(v), .None => return(_rc_operand(arg, indent, context)));
@@ -104,7 +104,7 @@ _drop_operand :: (fn(arg : &AstExpr, indent : &String, context : &mut FunctionGe
   (mut(bi) : usize) = usize(0);
   while(bi < bindings.len(), bi = (bi + usize(1)), {
     match(
-      bindings.get_cloned(bi),
+      bindings.get(bi).cloned(),
       .Some(b) => match(
         &b.decl,
         .Some(d) => {

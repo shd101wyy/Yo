@@ -432,7 +432,7 @@ A `String` owns its bytes uniquely (`newtype(_bytes : ArrayList(u8))`, with
 `ArrayList` a value). A plain copy is therefore a move: `t := s`, a struct
 built from `s`, or `s` passed by value gives the string away, and a later use
 of `s` is E0901, whose help names `s.clone()`. A value read out of a
-collection is borrowed in place or cloned (`xs.get_cloned(i)`). Nothing shares
+collection is borrowed in place or cloned (`xs.get(i).cloned()`). Nothing shares
 a buffer, so no write can reach a string through another name
 (`issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`,
 fixed by this).

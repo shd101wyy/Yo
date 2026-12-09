@@ -81,7 +81,7 @@ _has_variant :: (fn(variant_names : &ArrayList(String), name : &String) -> bool)
   (found : bool) = false;
   while((i < variant_names.len()) && !found, {
     match(
-      variant_names.get_cloned(i),
+      variant_names.get(i).cloned(),
       .Some(vn) => if(vn == name.*, {
         found = true;
       }),
@@ -97,7 +97,7 @@ _visited_has :: (fn(xs : &ArrayList(String), s : &String) -> bool)({
   (found : bool) = false;
   while((i < xs.len()) && !found, {
     match(
-      xs.get_cloned(i),
+      xs.get(i).cloned(),
       .Some(x) => if(x == s.*, {
         found = true;
       }),
@@ -413,7 +413,7 @@ evaluate_enum_type :: (
   args := _fn_call_args(expr);
   (i : usize) = usize(0);
   while(i < args.len(), {
-    enum_arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
+    enum_arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
     // -------------------------------------------------------------------
     // GADT detection. Detect `Variant -> recur(T…)` or
     // `(Variant -> recur(T…)) = disc`, capture the `recur(...)` return-type
@@ -423,22 +423,22 @@ evaluate_enum_type :: (
     is_gadt_arrow := ast_expr_is_fn_call_of(&enum_arg, "->", Option(usize).Some(usize(2)));
     is_gadt_eq_arrow := if(ast_expr_is_fn_call_of(&enum_arg, BK_ASSIGN, Option(usize).Some(usize(2))), {
       eq_args := _fn_call_args(&enum_arg);
-      lhs_eq := match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+      lhs_eq := match(eq_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
       ast_expr_is_fn_call_of(&lhs_eq, "->", Option(usize).Some(usize(2)))
     }, false);
     (gadt_ret : Option(AstExpr)) = Option(AstExpr).None;
     if(is_gadt_arrow, {
       arrow_args := _fn_call_args(&enum_arg);
-      gadt_ret = Option(AstExpr).Some(match(arrow_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
-      enum_arg = match(arrow_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+      gadt_ret = Option(AstExpr).Some(match(arrow_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
+      enum_arg = match(arrow_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     }, {
       if(is_gadt_eq_arrow, {
         eq_args := _fn_call_args(&enum_arg);
-        arrow_e := match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+        arrow_e := match(eq_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
         arrow_args := _fn_call_args(&arrow_e);
-        gadt_ret = Option(AstExpr).Some(match(arrow_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
-        arrow_lhs := match(arrow_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-        eq_disc := match(eq_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+        gadt_ret = Option(AstExpr).Some(match(arrow_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()));
+        arrow_lhs := match(arrow_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+        eq_disc := match(eq_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
         // Reconstruct the `=` node stripped of the `->` wrapper.
         enum_arg = match(
           Rc.clone(enum_arg),
@@ -457,14 +457,14 @@ evaluate_enum_type :: (
     // -------------------------------------------------------------------
     is_atom_eq := if(ast_expr_is_fn_call(&enum_arg) && ast_expr_is_fn_call_of(&enum_arg, BK_ASSIGN, Option(usize).Some(usize(2))), {
       eq_args := _fn_call_args(&enum_arg);
-      lhs_eq := match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+      lhs_eq := match(eq_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
       ast_expr_is_atom(&lhs_eq)
     }, false);
     cond(
       is_atom_eq => {
         eq_args := _fn_call_args(&enum_arg);
-        variant_name_expr := match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-        discriminant_expr := match(eq_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+        variant_name_expr := match(eq_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+        discriminant_expr := match(eq_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
         if(!is_valid_variable_name(&variant_name_expr), {
           return(
             .Err(
@@ -571,8 +571,8 @@ evaluate_enum_type :: (
         (custom_disc : Option(i64)) = Option(i64).None;
         if(ast_expr_is_fn_call_of(&enum_arg, BK_ASSIGN, Option(usize).Some(usize(2))), {
           eq_args := _fn_call_args(&enum_arg);
-          variant_expr = match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-          discriminant_expr := match(eq_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
+          variant_expr = match(eq_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+          discriminant_expr := match(eq_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
           d := try(_evaluate_discriminant(&discriminant_expr, &env, ctx));
           custom_disc = Option(i64).Some(d);
         });
@@ -625,14 +625,14 @@ evaluate_enum_type :: (
         v_field_labels := ArrayList(String).new();
         (j : usize) = usize(0);
         while(j < v_args.len(), {
-          field_arg := match(v_args.get_cloned(j), .Some(a) => a, .None => make_err_expr());
+          field_arg := match(v_args.get(j).cloned(), .Some(a) => a, .None => make_err_expr());
           result := try(evaluate_type_field(&field_arg, j, &env, ctx, "enum"));
           field := result.field.clone();
           // Check for duplicate labels in this variant.
           (dup_idx : usize) = usize(0);
           (has_dup : bool) = false;
           while((dup_idx < v_field_labels.len()) && !has_dup, {
-            existing := match(v_field_labels.get_cloned(dup_idx), .Some(l) => l, .None => String.from(""));
+            existing := match(v_field_labels.get(dup_idx).cloned(), .Some(l) => l, .None => String.from(""));
             if(existing == field.label, {
               has_dup = true;
             });
@@ -642,7 +642,7 @@ evaluate_enum_type :: (
             arg_args := _fn_call_args(&field_arg);
             err_tok := if(
               ast_expr_is_fn_call(&field_arg),
-              match(arg_args.get_cloned(usize(0)), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&field_arg)),
+              match(arg_args.get(usize(0)).cloned(), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&field_arg)),
               ast_expr_token(&field_arg)
             );
             return(
@@ -714,7 +714,7 @@ evaluate_enum_type :: (
         this_variant_args := ArrayList(TypeValue).new();
         (gi : usize) = usize(0);
         while(gi < recur_args.len(), {
-          ra := match(recur_args.get_cloned(gi), .Some(a) => a, .None => make_err_expr());
+          ra := match(recur_args.get(gi).cloned(), .Some(a) => a, .None => make_err_expr());
           evaluated_ra := try(evaluate_expression_raw(&ra, &env, ctx));
           ra_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ra));
           ra_info := match(ra_info_opt, .Some(ii) => Rc.clone(ii), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
@@ -780,7 +780,7 @@ evaluate_enum_type :: (
                   vars := get_variables_from_env(&env, &p_lbl);
                   if(vars.len() > usize(0), {
                     match(
-                      vars.last_cloned(),
+                      vars.last().cloned(),
                       .Some(lastv) => match(
                         lastv.*.value().get(usize(0)),
                         .Some(Rc(.TypeVal(tvb))) => {
@@ -832,8 +832,8 @@ evaluate_enum_type :: (
   if(!force_reference_semantics, {
     (vi2 : usize) = usize(0);
     while(vi2 < variant_fields.len(), {
-      vname := match(variant_names.get_cloned(vi2), .Some(n) => n, .None => String.new());
-      vfs := match(variant_fields.get_cloned(vi2), .Some(l) => l, .None => no_types());
+      vname := match(variant_names.get(vi2).cloned(), .Some(n) => n, .None => String.new());
+      vfs := match(variant_fields.get(vi2).cloned(), .Some(l) => l, .None => no_types());
       (fi2 : usize) = usize(0);
       while(fi2 < vfs.len(), {
         ft := match(vfs.get(fi2), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));

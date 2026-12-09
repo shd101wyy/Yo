@@ -121,7 +121,7 @@ _collect_index_files :: (
   while(i < entries.len(), {
     i = (i + usize(1));
     match(
-      entries.get_cloned(i - usize(1)),
+      entries.get(i - usize(1)).cloned(),
       .None => (),
       .Some(entry) => {
         skip := cond(
@@ -189,7 +189,7 @@ _files_digest :: (fn(root : &String, io : Io) -> Result(String, AnyError))({
   (fi : usize) = usize(0);
   while(fi < files.len(), {
     match(
-      files.get_cloned(fi),
+      files.get(fi).cloned(),
       .Some(file) => {
         rel := Path.new(&file).relative_to(Path.new(root)).to_string();
         bytes := try(io.await(read(Path.new(file.clone()), io)));
@@ -275,7 +275,7 @@ _doc_first_line :: (fn(doc : &Option(String)) -> String)(
       (li : usize) = usize(0);
       while(li < lines.len(), {
         match(
-          lines.get_cloned(li),
+          lines.get(li).cloned(),
           .Some(line) => {
             trimmed := line.trim();
             if(trimmed.len() > usize(0), {
@@ -363,7 +363,7 @@ context_index_ensure :: (
   (fi : usize) = usize(0);
   while(fi < files.len(), {
     match(
-      files.get_cloned(fi),
+      files.get(fi).cloned(),
       .Some(file) => {
         module := context_module_name(file.clone(), root.clone(), prefix.clone());
         df := try(document_one_file(file.clone(), root.clone(), std_path.clone(), false, io));
@@ -385,7 +385,7 @@ context_index_ensure :: (
             (ei : usize) = usize(0);
             while(ei < entries.len(), {
               match(
-                entries.get_cloned(ei),
+                entries.get(ei).cloned(),
                 .Some(e) => {
                   index_txt.push_str(_entry_line(&e).as_str());
                   index_txt.push_str("\n");
@@ -433,7 +433,7 @@ _module_entries :: (
   (fi : usize) = usize(0);
   while(fi < doc_module.functions.len(), {
     match(
-      doc_module.functions.get_cloned(fi),
+      doc_module.functions.get(fi).cloned(),
       .Some(f) => {
         kind := cond(f.is_method => `method`, true => `fn`);
         entries.push(
@@ -454,7 +454,7 @@ _module_entries :: (
   (ti : usize) = usize(0);
   while(ti < doc_module.types.len(), {
     match(
-      doc_module.types.get_cloned(ti),
+      doc_module.types.get(ti).cloned(),
       .Some(t) => {
         entries.push(
           ContextIndexEntry(
@@ -471,7 +471,7 @@ _module_entries :: (
         (mi : usize) = usize(0);
         while(mi < t.methods.len(), {
           match(
-            t.methods.get_cloned(mi),
+            t.methods.get(mi).cloned(),
             .Some(mm) => {
               entries.push(
                 ContextIndexEntry(
@@ -496,7 +496,7 @@ _module_entries :: (
   (tri : usize) = usize(0);
   while(tri < doc_module.traits.len(), {
     match(
-      doc_module.traits.get_cloned(tri),
+      doc_module.traits.get(tri).cloned(),
       .Some(t) => {
         entries.push(
           ContextIndexEntry(
@@ -516,7 +516,7 @@ _module_entries :: (
   (ci : usize) = usize(0);
   while(ci < doc_module.constants.len(), {
     match(
-      doc_module.constants.get_cloned(ci),
+      doc_module.constants.get(ci).cloned(),
       .Some(c) => {
         entries.push(
           ContextIndexEntry(
@@ -549,7 +549,7 @@ module_md_dir :: (fn(idx_dir : &String, module : &String) -> String)({
   (i : usize) = usize(0);
   while((i + usize(1)) < segs.len(), {
     match(
-      segs.get_cloned(i),
+      segs.get(i).cloned(),
       .Some(seg) => {
         dir = Path.new(&dir).join(Path.new(seg.clone())).to_string();
       },
@@ -562,7 +562,7 @@ module_md_dir :: (fn(idx_dir : &String, module : &String) -> String)({
 /// The last segment of a module path.
 module_leaf :: (fn(module : &String) -> String)({
   segs := module.split(String.from("/"));
-  segs.last_cloned().unwrap_or(module.clone())
+  segs.last().cloned().unwrap_or(module.clone())
 });
 /// The kind letter for one exported label's type, as the query surface
 /// spells it.
@@ -591,7 +591,7 @@ _export_label_entries :: (
   (li : usize) = usize(0);
   while(li < labels.len(), {
     match(
-      labels.get_cloned(li),
+      labels.get(li).cloned(),
       .Some(label) => {
         // Skip labels the doc pipeline already covered (by name — the
         // module's own documented items dominate; a re-export of the same
@@ -600,7 +600,7 @@ _export_label_entries :: (
         (ei : usize) = usize(0);
         while(ei < entries.len(), {
           match(
-            entries.get_cloned(ei),
+            entries.get(ei).cloned(),
             .Some(e) => {
               if(e.name == label, {
                 covered = true;
@@ -612,7 +612,7 @@ _export_label_entries :: (
         });
         if(!covered, {
           match(
-            types.get_cloned(li),
+            types.get(li).cloned(),
             .Some(tv) => {
               entries.push(
                 ContextIndexEntry(
@@ -653,7 +653,7 @@ _significant_tokens :: (fn(source : &String) -> ArrayList(Token))({
   (i : usize) = usize(0);
   while(i < all.len(), {
     match(
-      all.get_cloned(i),
+      all.get(i).cloned(),
       .Some(t) => {
         skip := cond(
           (t.*.kind == TokenKind.Whitespace) => true,
@@ -684,11 +684,11 @@ _barrel_spreads :: (fn(source : &String) -> ArrayList(Pair))({
   imports := ArrayList(Pair).new();
   (i : usize) = usize(0);
   while((i + usize(4)) < tokens.len(), {
-    a := tokens.get_cloned(i);
-    b := tokens.get_cloned(i + usize(1));
-    c := tokens.get_cloned(i + usize(2));
-    d4 := tokens.get_cloned(i + usize(3));
-    e := tokens.get_cloned(i + usize(4));
+    a := tokens.get(i).cloned();
+    b := tokens.get(i + usize(1)).cloned();
+    c := tokens.get(i + usize(2)).cloned();
+    d4 := tokens.get(i + usize(3)).cloned();
+    e := tokens.get(i + usize(4)).cloned();
     match(
       a,
       .Some(t0) => match(
@@ -720,11 +720,11 @@ _barrel_spreads :: (fn(source : &String) -> ArrayList(Pair))({
   spreads := ArrayList(Pair).new();
   (si : usize) = usize(0);
   while((si + usize(4)) < tokens.len(), {
-    a := tokens.get_cloned(si);
-    b := tokens.get_cloned(si + usize(1));
-    c := tokens.get_cloned(si + usize(2));
-    d4 := tokens.get_cloned(si + usize(3));
-    e := tokens.get_cloned(si + usize(4));
+    a := tokens.get(si).cloned();
+    b := tokens.get(si + usize(1)).cloned();
+    c := tokens.get(si + usize(2)).cloned();
+    d4 := tokens.get(si + usize(3)).cloned();
+    e := tokens.get(si + usize(4)).cloned();
     match(
       a,
       .Some(t0) => match(
@@ -830,7 +830,7 @@ _mark_barrel_origins :: (
     (ei : usize) = usize(0);
     while(ei < entries.len(), {
       match(
-        entries.get_cloned(ei),
+        entries.get(ei).cloned(),
         .Some(e) => {
           if((e.origin.len() == usize(0)) && defined.contains(&e.name), {
             // `e` borrows the element: write an owned copy back.
@@ -864,7 +864,7 @@ context_index_load :: (
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
-      lines.get_cloned(li),
+      lines.get(li).cloned(),
       .Some(line) => {
         if(line.len() > usize(0), {
           entries.push(_parse_entry(&line));
@@ -881,17 +881,17 @@ _parse_entry :: (fn(line : &String) -> ContextIndexEntry)({
   fields := line.split(String.from("\t"));
   origin := String.new();
   if(fields.len() > usize(5), {
-    o := fields.get_cloned(usize(5)).unwrap_or(String.new());
+    o := fields.get(usize(5)).cloned().unwrap_or(String.new());
     if(o.starts_with(String.from("origin=")), {
       origin = o.substring(usize(7), o.len());
     });
   });
   ContextIndexEntry(
-    module : fields.get_cloned(usize(0)).unwrap_or(String.new()),
-    name : fields.get_cloned(usize(1)).unwrap_or(String.new()),
-    kind : fields.get_cloned(usize(2)).unwrap_or(String.new()),
-    signature : fields.get_cloned(usize(3)).unwrap_or(String.new()),
-    doc : fields.get_cloned(usize(4)).unwrap_or(String.new()),
+    module : fields.get(usize(0)).cloned().unwrap_or(String.new()),
+    name : fields.get(usize(1)).cloned().unwrap_or(String.new()),
+    kind : fields.get(usize(2)).cloned().unwrap_or(String.new()),
+    signature : fields.get(usize(3)).cloned().unwrap_or(String.new()),
+    doc : fields.get(usize(4)).cloned().unwrap_or(String.new()),
     origin : origin
   )
 });
@@ -912,20 +912,20 @@ context_index_load_modules :: (
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
-      lines.get_cloned(li),
+      lines.get(li).cloned(),
       .Some(line) => {
         if(line.len() > usize(0), {
           fields := line.split(String.from("\t"));
           mods.push(
             ContextIndexModule(
-              module : fields.get_cloned(usize(0)).unwrap_or(String.new()),
-              doc : fields.get_cloned(usize(1)).unwrap_or(String.new()),
+              module : fields.get(usize(0)).cloned().unwrap_or(String.new()),
+              doc : fields.get(usize(1)).cloned().unwrap_or(String.new()),
               items : match(
-                fields.get_cloned(usize(2)).unwrap_or(String.from("0")).parse(u64).ok(),
+                fields.get(usize(2)).cloned().unwrap_or(String.from("0")).parse(u64).ok(),
                 .Some(n) => usize(n),
                 .None => usize(0)
               ),
-              degraded : (fields.get_cloned(usize(3)).unwrap_or(String.from("ok")) == "degraded"),
+              degraded : (fields.get(usize(3)).cloned().unwrap_or(String.from("ok")) == "degraded"),
               index_dir : String.new()
             )
           );

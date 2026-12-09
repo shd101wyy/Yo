@@ -27,7 +27,7 @@ test("ArrayList.push adds single element", {
   // than returning a Result nobody checked. `try_push` is the Result form.
   list.push(i32(42));
   assert(list.len() == usize(1));
-  first := list.get(usize(0));
+  first := list.get(usize(0)).copied();
   assert(first.is_some());
   assert(first.unwrap() == i32(42));
 });
@@ -103,22 +103,22 @@ test("ArrayList.get returns element at valid index", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(100));
   list.push(i32(200));
-  first := list.get(usize(0));
+  first := list.get(usize(0)).copied();
   assert(first.is_some());
   assert(first.unwrap() == i32(100));
-  second := list.get(usize(1));
+  second := list.get(usize(1)).copied();
   assert(second.is_some());
   assert(second.unwrap() == i32(200));
 });
 test("ArrayList.get returns None for out of bounds index", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
-  result := list.get(usize(5));
+  result := list.get(usize(5)).copied();
   assert(result.is_none());
 });
 test("ArrayList.get returns None for empty list", {
   list := ArrayList(i32).new();
-  result := list.get(usize(0));
+  result := list.get(usize(0)).copied();
   assert(result.is_none());
 });
 // ===== Set Tests =====
@@ -127,7 +127,7 @@ test("ArrayList index set updates element at valid index", {
   list.push(i32(10));
   list.push(i32(20));
   addr_of(list(usize(1))).* = i32(99);
-  updated := list.get(usize(1));
+  updated := list.get(usize(1)).copied();
   assert(updated.unwrap() == i32(99));
 });
 // OOB set test removed — Index trait panics on OOB instead of returning Result
@@ -1062,18 +1062,18 @@ test("ensure_total_capacity keeps doubling and preserves elements", {
 });
 test("first/last return the ends, .None when empty", {
   e := ArrayList(i32).new();
-  assert(match(e.first(), .Some(_) => false, .None => true), "empty first is None");
-  assert(match(e.last(), .Some(_) => false, .None => true), "empty last is None");
+  assert(match(e.first().copied(), .Some(_) => false, .None => true), "empty first is None");
+  assert(match(e.last().copied(), .Some(_) => false, .None => true), "empty last is None");
   mut(l) := ArrayList(i32).new();
   l.push(i32(10));
   l.push(i32(20));
   l.push(i32(30));
-  assert(match(l.first(), .Some(v) => (v == i32(10)), .None => false), "first is 10");
-  assert(match(l.last(), .Some(v) => (v == i32(30)), .None => false), "last is 30");
+  assert(match(l.first().copied(), .Some(v) => (v == i32(10)), .None => false), "first is 10");
+  assert(match(l.last().copied(), .Some(v) => (v == i32(30)), .None => false), "last is 30");
   mut(one) := ArrayList(i32).new();
   one.push(i32(7));
-  assert(match(one.first(), .Some(v) => (v == i32(7)), .None => false), "single first");
-  assert(match(one.last(), .Some(v) => (v == i32(7)), .None => false), "single last is the same element");
+  assert(match(one.first().copied(), .Some(v) => (v == i32(7)), .None => false), "single first");
+  assert(match(one.last().copied(), .Some(v) => (v == i32(7)), .None => false), "single last is the same element");
 });
 test("swap exchanges slots and is its own inverse", {
   mut(l) := ArrayList(i32).new();
@@ -1595,27 +1595,30 @@ test("spare_capacity is None before the first allocation", {
   assert(xs.spare_capacity().is_none(), "nothing allocated, no spare region");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
-// A plain-data element without `Copy`: copied only explicitly, so `get` is
-// E0901 for it and `get_cloned` is the copy.
+// A plain-data element without `Copy`: copied only explicitly, so
+// `get(i).copied()` is rejected for it and `get(i).cloned()` is the copy.
 _AlTag :: struct(n : i32);
 derive(_AlTag, Clone);
-test("get_cloned, first_cloned and last_cloned clone the element in place", {
+test("get, first and last lend; cloned() clones the element in place", {
   mut(names) := ArrayList(String).new();
-  assert(names.get_cloned(usize(0)).is_none(), "empty: none");
-  assert(names.first_cloned().is_none() && names.last_cloned().is_none(), "empty ends: none");
+  assert(names.get(usize(0)).cloned().is_none(), "empty: none");
+  assert(names.first().cloned().is_none() && names.last().cloned().is_none(), "empty ends: none");
   names.push(`ada`);
   names.push(`bob`);
-  mut(c) := names.get_cloned(usize(1)).unwrap();
+  mut(c) := names.get(usize(1)).cloned().unwrap();
   c.push_str("!");
   assert(names(usize(1)) == `bob`, "the clone is independent of the slot");
   assert(c == `bob!`, "the clone took the write");
-  assert(names.first_cloned() == .Some(`ada`), "first");
-  assert(names.last_cloned() == .Some(`bob`), "last");
-  assert(names.get_cloned(usize(2)).is_none(), "out of range: none");
+  assert(names.first().cloned() == .Some(`ada`), "first");
+  assert(names.last().cloned() == .Some(`bob`), "last");
+  assert(names.get(usize(2)).cloned().is_none(), "out of range: none");
   mut(tags) := ArrayList(_AlTag).new();
   tags.push(_AlTag(n : i32(4)));
-  assert(tags.get_cloned(usize(0)).unwrap().n == i32(4), "an explicit-copy element");
-  comptime_expect_error(tags.get(usize(0)), "copied only explicitly");
+  assert(tags.get(usize(0)).cloned().unwrap().n == i32(4), "an explicit-copy element");
+  // Bound first: issues/2026-12-08-a-field-read-through-a-reference-a-call-returns-is-an-internal-error.md.
+  lent := tags.get(usize(0)).unwrap();
+  assert(lent.*.n == i32(4), "the lend reads in place");
+  comptime_expect_error(tags.get(usize(0)).copied());
 });
 test("with runs the body on the element in place and returns its result", {
   mut(names) := ArrayList(String).new();

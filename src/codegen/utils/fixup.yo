@@ -37,7 +37,7 @@ _upcast_trait_values :: (fn(entry : &DynImplEntry, tgt : &TypeValue) -> ArrayLis
         st := match(src_req.get(si), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         if(_carries_trait_value(st.clone()), {
           if(are_types_compatible_exact(&st, tt.clone()), {
-            match(entry.trait_values.get_cloned(vi), .Some(v) => out.push(v), .None => ());
+            match(entry.trait_values.get(vi).cloned(), .Some(v) => out.push(v), .None => ());
             found = true;
           });
           vi = (vi + usize(1));
@@ -70,16 +70,16 @@ register_dyn_upcast_targets :: (fn(context : &mut CodeGenContext) -> unit)({
     });
     (i : usize) = usize(0);
     while(i < keys.len(), {
-      key := match(keys.get_cloned(i), .Some(k) => k, .None => String.from(""));
+      key := match(keys.get(i).cloned(), .Some(k) => k, .None => String.from(""));
       match(
-        context.dyn_impls.get_cloned(&key),
+        context.dyn_impls.get(&key).cloned(),
         .Some(entry) => {
           targets := context.dyn_upcast_targets(entry.dyn_type.clone());
           (t : usize) = usize(0);
           while(t < targets.len(), {
-            tgt := match(targets.get_cloned(t), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
+            tgt := match(targets.get(t).cloned(), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
             tkey := `${type_key(entry.concrete_type.clone())}_${type_key(tgt.clone())}${dyn_impl_key_suffix(entry.payload_convention, &entry.data_type)}`;
-            if(context.dyn_impls.get_cloned(tkey.clone()).is_none(), {
+            if(context.dyn_impls.get(tkey.clone()).cloned().is_none(), {
               context.register_dyn_impl(
                 &tkey,
                 DynImplEntry(
@@ -112,9 +112,9 @@ fixup_dyn_impl_keys :: (fn(context : &mut CodeGenContext) -> unit)({
   n := keys.len();
   (i : usize) = usize(0);
   while(i < n, {
-    key := match(keys.get_cloned(i), .Some(k) => k, .None => String.from(""));
+    key := match(keys.get(i).cloned(), .Some(k) => k, .None => String.from(""));
     match(
-      context.dyn_impls.get_cloned(key.clone()),
+      context.dyn_impls.get(key.clone()).cloned(),
       .Some(impl_entry) => {
         dyn_key := type_key(impl_entry.dyn_type.clone());
         dyn_c := match(context.get_type_c_name(dyn_key.clone()), .Some(cn) => cn, .None => `__yo_dyn_${dyn_key}`);

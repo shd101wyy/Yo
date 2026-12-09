@@ -383,7 +383,7 @@ s3 := (s + s2); // 创建一个新字符串。
 `String` 唯一地拥有自己的字节（`newtype(_bytes : ArrayList(u8))`，而 `ArrayList`
 是值类型）。因此普通的复制就是移动：`t := s`、用 `s` 构造结构体、按值传递 `s`，都会把
 字符串交出去，之后再使用 `s` 是 E0901，其帮助信息会给出 `s.clone()`。从集合中读出的值
-要么就地借用，要么克隆（`xs.get_cloned(i)`）。没有任何缓冲区是共享的，所以写入不会经由
+要么就地借用，要么克隆（`xs.get(i).cloned()`）。没有任何缓冲区是共享的，所以写入不会经由
 另一个名字影响到字符串
 （`issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`，
 由此修复）。

@@ -279,7 +279,7 @@ handle.abort();
   - A call through a function value is assumed to borrow every place it lends; a match-arm binding and `_ := ...` are bindings. With a borrowing future, `io.await`'s bundle must be a place (`io`, `self.io`; E0910), and a later argument of the call that makes it may not move, assign or `&mut`-lend (also as a `&mut self` receiver) a place an earlier argument lends (E0910). `dyn(v)` is E0909 when a vtable method of `v` returns a borrowing future.
 - `handle.await(io)` returns `.Some(result)` on completion, `.None` when the task was aborted (`handle.abort()`). **A `JoinHandle` is move-only (§3.13 A3): awaiting or `join` CONSUMES it** (a second is E0901); `state()`, `is_finished()`, `abort()` and `as_ptr()` borrow it.
   - `handle.await(io)` is a BLOCKING poll loop in every context; inside an `io.async` body it nests the event loop (`YO_ASYNC_STRICT=1` panics there). Inside a task use `io.await(handle.join(io))`; a body that joins a captured handle moves it in (`io.async({ h }(io : Io) => io.await(h.join(io)))`).
-  - The `std/async` combinators (`join_all`, `race`, `race_first`, `any`, `any_first`, `timeout`) are futures of the same kind and take their handles BY VALUE: `io.await(join_all(handles, io))` in `main` and in a task alike. `join_all`/`race_first`/`any_first` drain the list and `timeout` consumes its handle; `race`/`any` hand the list back (`(w, rest) := io.await(race(handles, io))`) so the losers can still be aborted. Walk a handle list by borrowing in place (`hs(i).abort()`), own one with `pop()`/`remove(i)`; `get(i)` copies and is E0901.
+  - The `std/async` combinators (`join_all`, `race`, `race_first`, `any`, `any_first`, `timeout`) are futures of the same kind and take their handles BY VALUE: `io.await(join_all(handles, io))` in `main` and in a task alike. `join_all`/`race_first`/`any_first` drain the list and `timeout` consumes its handle; `race`/`any` hand the list back (`(w, rest) := io.await(race(handles, io))`) so the losers can still be aborted. Walk a handle list by borrowing in place (`hs(i).abort()`), own one with `pop()`/`remove(i)`; `get(i)` lends one (`Option(&T)`).
 - Dropping the handle without awaiting DETACHES the task (it keeps running and frees itself), which makes a fire-and-forget `io.spawn(task);` correct. Abort-on-drop is deliberately NOT the semantics.
 - `JoinHandle(T)` and `Io` are `!Send` and `!Sync` (the task lives on the spawner's loop thread).
 - Definition: `JoinHandle :: (fn(comptime(T) : Type) -> comptime(Type))(struct(__future : *T));` the `*T` field makes `T` appear in the fields, so the type synthesizer can extract `T` during generic impl matching.
@@ -437,7 +437,7 @@ When you add or change a fallible std API, pick one of these two; if neither fit
 | Situation | Style |
 | --- | --- |
 | a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E)))` |
-| lookups where absence is not an error | **`Option(T)`** |
+| lookups where absence is not an error | **`Option(T)`**; a collection getter lends, **`Option(&T)`** (`get`, `first`, `last`, `front`, `back`, `peek`; `.copied()`/`.cloned()` own it) |
 
 The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. `ctl`, `unwind`, `Exception` and `ResumableException` were deleted in ERRORS_AS_VALUES E-5 (`plans/backlog/ERRORS_AS_VALUES.md`).
 

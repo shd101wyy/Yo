@@ -483,7 +483,7 @@ format_error_messages :: (fn(token_and_error_list : &ArrayList(TokenAndError)) -
   (i : usize) = usize(0);
   while(i < token_and_error_list.len(), {
     match(
-      token_and_error_list.get_cloned(i),
+      token_and_error_list.get(i).cloned(),
       .Some(entry) => {
         if(i == usize(0), {
           entries.push(_diagnostic_of_token(&entry.token, Severity.Error, &entry.error_message));
@@ -504,7 +504,7 @@ format_error_messages_with_help :: (
 )({
   err := format_error_messages(token_and_error_list);
   match(
-    err.diagnostics.get_cloned(usize(0)),
+    err.diagnostics.get(usize(0)).cloned(),
     .Some(first) => {
       // `first` borrows a copy of the element: write an owned copy back, or
       // the help never reaches the diagnostic (and the old help would be
@@ -532,7 +532,7 @@ format_lexer_error :: (
 )({
   lines := input.split(String.from("\n"));
   line := match(
-    lines.get_cloned(row),
+    lines.get(row).cloned(),
     .Some(l) => l,
     .None => String.new()
   );
@@ -606,7 +606,7 @@ error_message_text :: (fn(err : &AnyError) -> String)(
       (i : usize) = usize(0);
       while(i < ye.diagnostics.len(), {
         match(
-          ye.diagnostics.get_cloned(i),
+          ye.diagnostics.get(i).cloned(),
           .Some(d) => {
             parts.push(d.message.clone());
             match(&d.help, .Some(h) => parts.push(h.clone()), .None => ());
@@ -655,7 +655,7 @@ format_eval_failure :: (fn(token : &Token, error_message : &String) -> YoError)(
       (ci : usize) = usize(0);
       while(ci < causes.len(), {
         match(
-          causes.get_cloned(ci),
+          causes.get(ci).cloned(),
           .Some(c) => {
             entries.push(c);
           },
@@ -727,7 +727,7 @@ with_code_carried :: (fn(err : &YoError, code : &Option(String)) -> YoError)(
 with_primary_repair_at_token :: (fn(err : &YoError, token : &Token, replacement : &String, description : &String) -> YoError)({
   mut(out) := YoError(diagnostics : err.diagnostics.clone());
   match(
-    out.diagnostics.get_cloned(usize(0)),
+    out.diagnostics.get(usize(0)).cloned(),
     .Some(first) => {
       mut(primary) := first;
       primary.repair = Option(Repair).Some(
@@ -748,7 +748,7 @@ _with_primary_help :: (fn(err : &YoError, more : &String) -> YoError)({
   (hi : usize) = usize(0);
   while(hi < err.diagnostics.len(), {
     match(
-      err.diagnostics.get_cloned(hi),
+      err.diagnostics.get(hi).cloned(),
       .Some(hd) => {
         if(hi == usize(0), {
           entries.push(
@@ -780,7 +780,7 @@ _with_primary_code :: (fn(err : &YoError, code : &Option(String)) -> YoError)({
   (wi : usize) = usize(0);
   while(wi < err.diagnostics.len(), {
     match(
-      err.diagnostics.get_cloned(wi),
+      err.diagnostics.get(wi).cloned(),
       .Some(d) => {
         // A fresh primary rather than `d.code = …`: `d` borrows the element,
         // and a field write through a borrowed value binding releases a value
@@ -814,7 +814,7 @@ primary_diagnostic_code :: (fn(err : &AnyError) -> Option(String))(
   match(
     downcast(err, YoError),
     .Some(ye) => match(
-      ye.diagnostics.get_cloned(usize(0)),
+      ye.diagnostics.get(usize(0)).cloned(),
       .Some(d) => d.code.clone(),
       .None => Option(String).None
     ),
@@ -826,7 +826,7 @@ primary_diagnostic_path :: (fn(err : &AnyError) -> Option(String))(
   match(
     downcast(err, YoError),
     .Some(ye) => match(
-      ye.diagnostics.get_cloned(usize(0)),
+      ye.diagnostics.get(usize(0)).cloned(),
       .Some(d) => Option(String).Some(d.span.path.clone()),
       .None => Option(String).None
     ),
@@ -861,7 +861,7 @@ _with_primary_subject :: (fn(err : &YoError, subject : &String) -> YoError)({
   (si : usize) = usize(0);
   while(si < err.diagnostics.len(), {
     match(
-      err.diagnostics.get_cloned(si),
+      err.diagnostics.get(si).cloned(),
       .Some(d) => {
         if(si == usize(0), {
           entries.push(
@@ -897,7 +897,7 @@ reanchor_primary_at :: (fn(err : &YoError, tok : &Token, note : &String) -> YoEr
   (ri : usize) = usize(0);
   while(ri < err.diagnostics.len(), {
     match(
-      err.diagnostics.get_cloned(ri),
+      err.diagnostics.get(ri).cloned(),
       .Some(d) => {
         if(ri == usize(0), {
           entries.push(
@@ -937,11 +937,11 @@ with_notes_at :: (fn(err : &YoError, notes : &ArrayList(Tuple(Token, String))) -
   entries := ArrayList(Diagnostic).new();
   (ni : usize) = usize(0);
   while(ni < err.diagnostics.len(), ni = (ni + usize(1)), {
-    match(err.diagnostics.get_cloned(ni), .Some(d) => entries.push(d), .None => ());
+    match(err.diagnostics.get(ni).cloned(), .Some(d) => entries.push(d), .None => ());
     if(ni == usize(0), {
       (nk : usize) = usize(0);
       while(nk < notes.len(), nk = (nk + usize(1)), {
-        match(notes.get_cloned(nk), .Some(n) => entries.push(note_diagnostic_of_token(&n.0, &n.1)), .None => ());
+        match(notes.get(nk).cloned(), .Some(n) => entries.push(note_diagnostic_of_token(&n.0, &n.1)), .None => ());
       });
     });
   });
@@ -965,7 +965,7 @@ note_diagnostic_of_token :: (fn(token : &Token, message : &String) -> Diagnostic
 get_line_at_token :: (fn(token : &Token) -> String)({
   lines := token.*.*.input.*.split(String.from("\n"));
   row_line := match(
-    lines.get_cloned(usize(token.*.*.row)),
+    lines.get(usize(token.*.*.row)).cloned(),
     .Some(line) => line,
     .None => String.new()
   );
@@ -986,7 +986,7 @@ get_line_at_position :: (
 )({
   lines := input_string.split(String.from("\n"));
   row_line := match(
-    lines.get_cloned(row),
+    lines.get(row).cloned(),
     .Some(line) => line,
     .None => String.new()
   );
@@ -1005,7 +1005,7 @@ format_warning_messages :: (
   (i : usize) = usize(0);
   while(i < n, {
     match(
-      token_and_warning_list.get_cloned(i),
+      token_and_warning_list.get(i).cloned(),
       .Some(entry) => {
         line := get_line_at_token(&entry.token);
         parts.push(`Warning: ${entry.warning_message}\n${line}`);

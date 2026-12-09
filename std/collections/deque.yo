@@ -57,7 +57,7 @@ impl(generic(T : Type), where(T <: Sync), Deque(T), Sync());
 // The placed copy, the `alloc` counterpart of `Clone` — ArrayList's shape.
 // Deque has no `with_capacity`, so the ring grows by push (doubling from 8)
 // instead of being sized once; the ELEMENTS are still cloned in place, never
-// copied out first (`get_cloned`, as ArrayList's `self(i).clone()`).
+// copied out first (`self(i).clone()`, as ArrayList's).
 impl(
   generic(T : Type),
   where(T <: Clone),
@@ -68,7 +68,7 @@ impl(
     mut(result) := Self.new(alloc : alloc);
     mut(i) := usize(0);
     while(i < n, i = (i + usize(1)), {
-      result.push_back(self.get_cloned(i).unwrap());
+      result.push_back(self(i).clone());
     });
     result
   })
@@ -245,31 +245,34 @@ impl(
       }
     )
   ),
-  /// First element, or `.None` when empty — Rust's `VecDeque::front`.
-  front : (fn(self : &Self) -> Option(T))(
+  /// The first element as a `&` place, or `.None` when empty — Rust's
+  /// `VecDeque::front`.
+  front : (fn(self : &Self) -> Option(&T))(
     self.get(usize(0))
   ),
-  /// Last element, or `.None` when empty — Rust's `VecDeque::back`.
-  back : (fn(self : &Self) -> Option(T))(
+  /// The last element as a `&` place, or `.None` when empty — Rust's
+  /// `VecDeque::back`.
+  back : (fn(self : &Self) -> Option(&T))(
     cond(
-      (self._len == usize(0)) => Option(T).None,
+      (self._len == usize(0)) => .None,
       true => self.get(self._len - usize(1))
     )
   ),
-  /// Copy of the element at LOGICAL index `index` (0 = front), or `.None`
-  /// when out of range — O(1) through the ring's modulo, not a walk.
+  /// The element at LOGICAL index `index` (0 = front) as a `&` place, or
+  /// `.None` when out of range — O(1) through the ring's modulo, not a walk;
+  /// Rust's `VecDeque::get`.
   ///
-  /// `self(index)` (the `Index` impl) reads the element in place and asserts
-  /// the bound instead; `get_cloned(i)` clones an element that is not copied
-  /// implicitly, and `with(i, body)` writes one in place
-  /// (plans/reference/VALUES_AND_OWNERSHIP.md decision 20).
-  get : (fn(self : &Self, index : usize) -> Option(T))(
+  /// `d.get(i).copied()` copies a `Copy` element out, `d.get(i).cloned()`
+  /// clones one. `self(index)` (the `Index` impl) reads the element in place
+  /// and asserts the bound instead.
+  get : (fn(self : &Self, index : usize) -> Option(&T))(
     cond(
       (index >= self._len) => .None,
+      // Through the buffer pointer, as `ArrayList.get` (not `&self(index)`).
       true => {
         buf := self._buf.unwrap();
         idx := ((self._head + index) % self._cap());
-        .Some((buf.add(idx)).*)
+        .Some(&buf.add(idx).*)
       }
     )
   ),
@@ -334,31 +337,6 @@ impl(
       }
     );
   })
-);
-impl(
-  generic(T : Type),
-  where(T <: Clone),
-  Deque(T),
-  /// A clone of the element at logical index `index`, or `.None` when out of
-  /// range — `get` for an element that is not copied implicitly (decision
-  /// 20). The element is cloned in place, never copied out first.
-  get_cloned : (fn(self : &Self, index : usize) -> Option(T))(
-    cond(
-      (index >= self._len) => .None,
-      true => .Some(self(index).clone())
-    )
-  ),
-  /// A clone of the front element, or `.None` when empty.
-  front_cloned : (fn(self : &Self) -> Option(T))(
-    self.get_cloned(usize(0))
-  ),
-  /// A clone of the back element, or `.None` when empty.
-  back_cloned : (fn(self : &Self) -> Option(T))(
-    cond(
-      (self._len == usize(0)) => Option(T).None,
-      true => self.get_cloned(self._len - usize(1))
-    )
-  )
 );
 impl(
   generic(T : Type),

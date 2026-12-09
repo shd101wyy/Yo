@@ -70,7 +70,7 @@ FnArgsResult :: struct(
 extract_source_line :: (fn(input : &String, row : usize) -> String)({
   lines_list := input.split(String.from("\n"));
   match(
-    lines_list.get_cloned(row),
+    lines_list.get(row).cloned(),
     .None => String.from(""),
     .Some(line) => line
   )
@@ -157,7 +157,7 @@ _is_capture_sigil_pun :: (fn(expr : &AstExpr) -> bool)(
     expr,
     Rc(.FnCall(_, pf, Rc(pargs), p_infix, _)) => (
       !p_infix.* && (pargs.len() == usize(1)) && match(pf, Rc(.Atom(_, pt)) => ((pt.*.*.value.* == "&") || (pt.*.*.value.* == "&mut")), Rc(.FnCall(_, _, _, _, _)) => false) && match(
-        pargs.get_cloned(usize(0)),
+        pargs.get(usize(0)).cloned(),
         .Some(a) => match(a, Rc(.Atom(_, at)) => (at.*.kind == TokenKind.Identifier), Rc(.FnCall(_, _, _, _, _)) => false),
         .None => false
       )
@@ -174,7 +174,7 @@ _is_old_capture_mode_pun :: (fn(expr : &AstExpr) -> bool)(
     .Some(w) => (
       (w != "own") && match(
         expr,
-        Rc(.FnCall(_, _, Rc(pargs), p_infix, _)) => (!p_infix.* && match(pargs.get_cloned(usize(0)), .Some(a) => match(a, Rc(.Atom(_, at)) => (at.*.kind == TokenKind.Identifier), Rc(.FnCall(_, _, _, _, _)) => false), .None => false)),
+        Rc(.FnCall(_, _, Rc(pargs), p_infix, _)) => (!p_infix.* && match(pargs.get(usize(0)).cloned(), .Some(a) => match(a, Rc(.Atom(_, at)) => (at.*.kind == TokenKind.Identifier), Rc(.FnCall(_, _, _, _, _)) => false), .None => false)),
         Rc(.Atom(_, _)) => false
       )
     ),
@@ -445,7 +445,7 @@ impl(
     n := self.tokens.len();
     while(i < n, {
       match(
-        self.tokens.get_cloned(i),
+        self.tokens.get(i).cloned(),
         .None => {
           break;
         },
@@ -464,7 +464,7 @@ impl(
     i := index;
     while(true, {
       match(
-        self.tokens.get_cloned(i),
+        self.tokens.get(i).cloned(),
         .None => {
           break;
         },
@@ -488,7 +488,7 @@ impl(
     result := false;
     while(i < end, {
       match(
-        self.tokens.get_cloned(i),
+        self.tokens.get(i).cloned(),
         .None => {
           break;
         },
@@ -518,7 +518,7 @@ impl(
       }, {
         j = (j - usize(1));
         match(
-          self.tokens.get_cloned(j),
+          self.tokens.get(j).cloned(),
           .None => {
             scan_done = true;
           },
@@ -529,7 +529,7 @@ impl(
               k := (j + usize(1));
               while(k < op_idx, {
                 match(
-                  self.tokens.get_cloned(k),
+                  self.tokens.get(k).cloned(),
                   .None => {
                     break;
                   },
@@ -560,14 +560,14 @@ impl(
     s := self.skip_ws_fwd(start);
     e := self.skip_ws_bwd(end);
     s_tok := match(
-      self.tokens.get_cloned(s),
+      self.tokens.get(s).cloned(),
       .Some(t) => t,
       .None => {
         return(false);
       }
     );
     e_tok := match(
-      self.tokens.get_cloned(e),
+      self.tokens.get(e).cloned(),
       .Some(t) => t,
       .None => {
         return(false);
@@ -768,11 +768,11 @@ impl(
           // Both cuts land on rune boundaries by construction: they come out
           // of `char_indices()`, so `try_substring` can only answer `.Some`.
           colon_byte := match(
-            toff.get(k - usize(1)),
+            toff.get(k - usize(1)).copied(),
             .Some(b) => b,
             .None => text.len()
           );
-          spec_byte := match(toff.get(k), .Some(b) => b, .None => text.len());
+          spec_byte := match(toff.get(k).copied(), .Some(b) => b, .None => text.len());
           _SpecSplit(
             expr_text : match(
               text.try_substring(usize(0), colon_byte),
@@ -811,8 +811,8 @@ impl(
     // one part with no spec stays `p.to_string()` itself.
     single_part := (
       (num_parts == usize(1)) && match(
-        part_is_expr.get(usize(0)),
-        .Some(true) => match(part_content.get_cloned(usize(0)), .Some(c) => (_peel_spec(&c).spec.len() == usize(0)), .None => true),
+        part_is_expr.get(usize(0)).copied(),
+        .Some(true) => match(part_content.get(usize(0)).cloned(), .Some(c) => (_peel_spec(&c).spec.len() == usize(0)), .None => true),
         _ => true
       )
     );
@@ -834,15 +834,15 @@ impl(
     (expr_ordinal : usize) = usize(0);
     pi := usize(0);
     while(pi < num_parts, {
-      is_expr := match(part_is_expr.get(pi), .Some(b) => b, .None => false);
-      content := match(part_content.get_cloned(pi), .Some(s) => s, .None => String.from(""));
+      is_expr := match(part_is_expr.get(pi).copied(), .Some(b) => b, .None => false);
+      content := match(part_content.get(pi).cloned(), .Some(s) => s, .None => String.from(""));
       (part_expr : AstExpr) = cond(
         is_expr => {
           // Peel a `:spec` suffix BEFORE parsing, so the spec text never reaches
           // the expression parser (D3.10).
           sp := _peel_spec(&content);
           // The interpolation body's origin, kept for the spec check below.
-          body_origin := body_origins.get(expr_ordinal);
+          body_origin := body_origins.get(expr_ordinal).copied();
           // Parse the interpolated expression with a fresh sub-parser.
           // The sub-parse must NOT carry the auto-import (see
           // `get_expression_program`).
@@ -873,7 +873,7 @@ impl(
             return(.Err(dyn(Box.new(make_parse_error(tok, `empty expression in template string interpolation`)))));
           });
           inner_expr := match(
-            inner_prog.get_cloned(usize(0)),
+            inner_prog.get(usize(0)).cloned(),
             .Some(e) => e,
             .None => {
               return(.Ok(ParseResult(expr : make_err_expr(), index : (index + usize(1)))));
@@ -1009,7 +1009,7 @@ impl(
         block_args.push(Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tpl_bind_tok))), Rc.new(bind_args), true, tpl_bind_tok)));
         si := usize(0);
         while(si < tpl_stmts.len(), {
-          match(tpl_stmts.get_cloned(si), .Some(st) => block_args.push(st), .None => ());
+          match(tpl_stmts.get(si).cloned(), .Some(st) => block_args.push(st), .None => ());
           si = (si + usize(1));
         });
         // The block's value, `__yo_tpl_N.finish()`, whose receiver read moves
@@ -1055,7 +1055,7 @@ impl(
     idx := self.skip_ws_fwd(index);
     // Empty paren call: func()
     if(has_whitespace == false, {
-      curr_kind := match(self.tokens.get_cloned(idx), .Some(t) => t.*.kind, .None => TokenKind.RParen);
+      curr_kind := match(self.tokens.get(idx).cloned(), .Some(t) => t.*.kind, .None => TokenKind.RParen);
       if(curr_kind == TokenKind.RParen, {
         return(.Ok(FnArgsResult(args : args, index : (idx + usize(1)))));
       });
@@ -1065,7 +1065,7 @@ impl(
       args.push(Rc.clone(arg_pr.expr));
       idx = arg_pr.index;
       curr := match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .Some(t) => t,
         .None => {
           // A parenthesized call must end at its `)`: running out of tokens
@@ -1073,7 +1073,7 @@ impl(
           // token that locates the call.
           if(has_whitespace == false, {
             open_tok := match(
-              self.tokens.get_cloned(index - usize(1)),
+              self.tokens.get(index - usize(1)).cloned(),
               .Some(t) => t,
               .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `expected , or ) in function call: the call's ( is not closed before the end of the file`)))))
             );
@@ -1149,7 +1149,7 @@ impl(
   }),
   parse_paren_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
-      self.tokens.get_cloned(index),
+      self.tokens.get(index).cloned(),
       .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
@@ -1158,7 +1158,7 @@ impl(
     });
     // Check for unit ()
     next_tok_kind := match(
-      self.tokens.get_cloned(index + usize(1)),
+      self.tokens.get(index + usize(1)).cloned(),
       .Some(t) => t.*.kind,
       .None => TokenKind.Identifier
     );
@@ -1188,7 +1188,7 @@ impl(
     (expr : AstExpr) = Rc.clone(pr.expr);
     idx := pr.index;
     (curr_kind : TokenKind) = match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .Some(t) => t.*.kind,
       .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ) or , in (...)`)))))
     );
@@ -1202,7 +1202,7 @@ impl(
     args.push(expr);
     while(true, {
       (curr : Token) = match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ) or , for tuple`))))),
         .Some(t) => t
       );
@@ -1237,7 +1237,7 @@ impl(
       );
       idx = self.skip_ws_fwd(idx);
       (curr2 : Token) = match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ) for tuple`))))),
         .Some(t) => t
       );
@@ -1277,7 +1277,7 @@ impl(
   }),
   parse_array_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
-      self.tokens.get_cloned(index),
+      self.tokens.get(index).cloned(),
       .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
@@ -1289,7 +1289,7 @@ impl(
     args := ArrayList(AstExpr).new();
     while(true, {
       (curr : Token) = match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ] or , for array`))))),
         .Some(t) => t
       );
@@ -1323,7 +1323,7 @@ impl(
         true => ()
       );
       (curr2 : Token) = match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `expected ]`))))),
         .Some(t) => t
       );
@@ -1402,7 +1402,7 @@ impl(
   ),
   parse_curly_bracket_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
-      self.tokens.get_cloned(index),
+      self.tokens.get(index).cloned(),
       .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
@@ -1413,7 +1413,7 @@ impl(
     // value (plans/reference/BRACE_BLOCKS.md).
     (dot_before : Option(Token)) = cond(
       (index > usize(0)) => match(
-        self.tokens.get_cloned(index - usize(1)),
+        self.tokens.get(index - usize(1)).cloned(),
         .Some(dt) => if((dt.*.kind == TokenKind.Dot) && ((dt.*.byte_offset + u32(1)) == tok.*.byte_offset), Option(Token).Some(dt), Option(Token).None),
         .None => Option(Token).None
       ),
@@ -1425,7 +1425,7 @@ impl(
     while(true, {
       idx = self.skip_ws_fwd(idx);
       (curr : Token) = match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected end of {...}`))))),
         .Some(t) => t
       );
@@ -1460,7 +1460,7 @@ impl(
       );
       idx = self.skip_ws_fwd(idx);
       (curr2 : Token) = match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected end of {...}`))))),
         .Some(t) => t
       );
@@ -1468,7 +1468,7 @@ impl(
         // Check if the last non-ws token before } was a `;` or `{` — if so, add trailing unit
         last_nws_idx := self.skip_ws_bwd(idx - usize(1));
         last_tok := match(
-          self.tokens.get_cloned(last_nws_idx),
+          self.tokens.get(last_nws_idx).cloned(),
           .Some(t) => t,
           .None => Rc.new(
             TokenData(
@@ -1518,7 +1518,7 @@ impl(
     (vi : usize) = usize(0);
     while(vi < args.len(), vi = (vi + usize(1)), {
       match(
-        args.get_cloned(vi),
+        args.get(vi).cloned(),
         .Some(arg) => if(!self.is_valid_struct_field_arg(&arg), {
           all_fields = false;
         }),
@@ -1564,7 +1564,7 @@ impl(
         ai := usize(0);
         while(ai < n_args, {
           match(
-            args.get_cloned(ai),
+            args.get(ai).cloned(),
             .None => {
               break;
             },
@@ -1583,7 +1583,7 @@ impl(
                       input : Rc.clone(tok.*.input)
                     )
                   );
-                  arg_copy := match(args.get_cloned(ai), .Some(a) => a, .None => make_err_expr());
+                  arg_copy := match(args.get(ai).cloned(), .Some(a) => a, .None => make_err_expr());
                   pair_args := ArrayList(AstExpr).with_capacity(usize(2));
                   pair_args.push(arg);
                   pair_args.push(arg_copy);
@@ -1660,7 +1660,7 @@ impl(
     (i : usize) = rhs_start;
     while((i < self.tokens.len()) && !stopped, {
       (step : Option(bool)) = match(
-        self.tokens.get_cloned(i),
+        self.tokens.get(i).cloned(),
         .None => Option(bool).Some(false),
         .Some(t) => cond(
           (t.*.byte_offset == target.*.*.byte_offset) => Option(bool).Some(depth == usize(0)),
@@ -1722,7 +1722,7 @@ impl(
       (left_operand : AstExpr) = match(
         rhs,
         Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(
-          rargs.get_cloned(usize(0)),
+          rargs.get(usize(0)).cloned(),
           .Some(a) => a,
           .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: missing left arg in rhs`)))))
         ),
@@ -1731,7 +1731,7 @@ impl(
       (right_operand : AstExpr) = match(
         rhs,
         Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(
-          rargs.get_cloned(usize(1)),
+          rargs.get(usize(1)).cloned(),
           .Some(a) => a,
           .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `internal: missing right arg in rhs`)))))
         ),
@@ -1791,9 +1791,9 @@ impl(
             );
             step = cond(
               at_rhs_level => match(
-                cargs.get_cloned(usize(0)),
+                cargs.get(usize(0)).cloned(),
                 .Some(l) => match(
-                  cargs.get_cloned(usize(1)),
+                  cargs.get(usize(1)).cloned(),
                   .Some(r) => match(
                     cand_tok,
                     .Some(ct2) => Option(Tuple(Token, AstExpr, AstExpr)).Some((Rc.clone(ct2), l, r)),
@@ -1830,8 +1830,8 @@ impl(
       i := tail.len();
       while(i > usize(0), {
         i = (i - usize(1));
-        lvl_tok := match(tail_toks.get_cloned(i), .Some(t) => t, .None => Rc.clone(rhs_func_tok));
-        lvl_rhs := match(tail.get_cloned(i), .Some(r) => r, .None => Rc.clone(right_operand));
+        lvl_tok := match(tail_toks.get(i).cloned(), .Some(t) => t, .None => Rc.clone(rhs_func_tok));
+        lvl_rhs := match(tail.get(i).cloned(), .Some(r) => r, .None => Rc.clone(right_operand));
         lvl_args := ArrayList(AstExpr).new();
         lvl_args.push(acc);
         lvl_args.push(lvl_rhs);
@@ -1849,7 +1849,7 @@ impl(
   parse_primary : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     idx := self.skip_ws_fwd(index);
     (tok : Token) = match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
@@ -1882,13 +1882,13 @@ impl(
     has_ws_fwd := (next_idx != index);
     prev_idx_for_ws := cond((index > usize(0)) => (index - usize(1)), true => usize(0));
     has_ws_bwd := match(
-      self.tokens.get_cloned(prev_idx_for_ws),
+      self.tokens.get(prev_idx_for_ws).cloned(),
       .Some(t) => (t.*.kind == TokenKind.Whitespace),
       .None => false
     );
     idx := next_idx;
     tok := match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .Some(t) => t,
       .None => {
         return(.Ok(ParseResult(expr : Rc.clone(primary_expr.*), index : idx)));
@@ -1907,7 +1907,7 @@ impl(
     is_dot_at_line_start := cond(
       ((tok.*.kind == TokenKind.Dot) && has_ws_fwd) => {
         next_after_dot_kind := match(
-          self.tokens.get_cloned(idx + usize(1)),
+          self.tokens.get(idx + usize(1)).cloned(),
           .Some(t) => t.*.kind,
           .None => TokenKind.Whitespace
         );
@@ -1921,7 +1921,7 @@ impl(
         (has_ws_fwd == false) &&
           (has_ws_bwd == false) && {
             next_after_dot_kind := match(
-              self.tokens.get_cloned(idx + usize(1)),
+              self.tokens.get(idx + usize(1)).cloned(),
               .Some(t) => t.*.kind,
               .None => TokenKind.Whitespace
             );
@@ -1932,7 +1932,7 @@ impl(
       // Dot: field access or enum variant
       (primary_is_dot || is_dot_at_line_start || is_immediate_dot) => {
         dot_tok := match(
-          self.tokens.get_cloned(idx),
+          self.tokens.get(idx).cloned(),
           .Some(t) => t,
           .None => Rc.new(
             TokenData(
@@ -1963,7 +1963,7 @@ impl(
         // and `x.{ … }` keep their old (error) path.
         is_dot_record := (
           primary_is_dot && (rhs_start == idx) && ast_expr_is_fn_call_of(&rhs_expr, BK_ANON_STRUCT, .None) && match(
-            self.tokens.get_cloned(rhs_start),
+            self.tokens.get(rhs_start).cloned(),
             .Some(bt) => ((bt.*.kind == TokenKind.LCurlyBracket) && (bt.*.byte_offset == (dot_fn_tok.*.byte_offset + u32(1)))),
             .None => false
           )
@@ -1982,7 +1982,7 @@ impl(
         cur_idx := rhs_idx;
         while(true, {
           match(
-            self.tokens.get_cloned(cur_idx),
+            self.tokens.get(cur_idx).cloned(),
             .None => {
               break;
             },
@@ -2112,7 +2112,7 @@ impl(
     stop := end;
     while(stop > start, {
       trailing_trivia := match(
-        self.tokens.get_cloned(stop - usize(1)),
+        self.tokens.get(stop - usize(1)).cloned(),
         .Some(lt) => ((lt.*.kind == TokenKind.Whitespace) || (lt.*.kind == TokenKind.SingleLineComment) || (lt.*.kind == TokenKind.MultiLineComment) || (lt.*.kind == TokenKind.DocLineComment) || (lt.*.kind == TokenKind.InnerDocLineComment) || (lt.*.kind == TokenKind.DocBlockComment) || (lt.*.kind == TokenKind.InnerDocBlockComment)),
         .None => false
       );
@@ -2127,7 +2127,7 @@ impl(
     i := start;
     while(ok && (i < stop), {
       match(
-        self.tokens.get_cloned(i),
+        self.tokens.get(i).cloned(),
         .None => {
           ok = false;
         },
@@ -2142,7 +2142,7 @@ impl(
             b0 := usize(t.*.byte_offset);
             is_literal := ((t.*.kind == TokenKind.StringLit) || (t.*.kind == TokenKind.TemplateString) || (t.*.kind == TokenKind.CharLit));
             (b1 : usize) = match(
-              self.tokens.get_cloned(i + usize(1)),
+              self.tokens.get(i + usize(1)).cloned(),
               .Some(nx) => usize(nx.*.byte_offset),
               .None => cond(is_literal => b0, true => (b0 + t.*.value.*.len()))
             );
@@ -2184,7 +2184,7 @@ impl(
       return(.Ok(()));
     });
     adjacent_eq := match(
-      self.tokens.get_cloned(op_idx + usize(1)),
+      self.tokens.get(op_idx + usize(1)).cloned(),
       .Some(t) => ((t.*.kind == TokenKind.Operator) && (t.*.value.* == "=")),
       .None => false
     );
@@ -2267,7 +2267,7 @@ impl(
     stop := end;
     while(stop > start, {
       is_trivia := match(
-        self.tokens.get_cloned(stop - usize(1)),
+        self.tokens.get(stop - usize(1)).cloned(),
         .Some(lt) => ((lt.*.kind == TokenKind.Whitespace) || (lt.*.kind == TokenKind.SingleLineComment) || (lt.*.kind == TokenKind.MultiLineComment) || (lt.*.kind == TokenKind.DocLineComment) || (lt.*.kind == TokenKind.InnerDocLineComment) || (lt.*.kind == TokenKind.DocBlockComment) || (lt.*.kind == TokenKind.InnerDocBlockComment)),
         .None => false
       );
@@ -2279,7 +2279,7 @@ impl(
     cond(
       (stop == start) => usize(0),
       true => match(
-        self.tokens.get_cloned(stop),
+        self.tokens.get(stop).cloned(),
         .Some(nx) => usize(nx.*.byte_offset),
         .None => usize(0)
       )
@@ -2295,7 +2295,7 @@ impl(
     (found : bool) = false;
     while((si > usize(0)) && !found, {
       si = (si - usize(1));
-      found = match(self.tokens.get_cloned(si), .Some(t) => (t.*.byte_offset == first.*.byte_offset), .None => false);
+      found = match(self.tokens.get(si).cloned(), .Some(t) => (t.*.byte_offset == first.*.byte_offset), .None => false);
     });
     if(!found, {
       return(String.new());
@@ -2320,7 +2320,7 @@ impl(
       (open_found : bool) = false;
       while((pi > usize(0)) && !open_found, {
         pi = (pi - usize(1));
-        k := match(self.tokens.get_cloned(pi), .Some(t) => t.*.kind, .None => TokenKind.Whitespace);
+        k := match(self.tokens.get(pi).cloned(), .Some(t) => t.*.kind, .None => TokenKind.Whitespace);
         if(k == TokenKind.LParen, {
           open_found = true;
         }, {
@@ -2384,7 +2384,7 @@ impl(
     rhs_fn_head := cond(
       (rhs_op.* == "->") => match(
         rhs,
-        Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(rargs.get_cloned(usize(0)), .Some(rl) => _e0003_fn_type_head(&rl), .None => String.new()),
+        Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(rargs.get(usize(0)).cloned(), .Some(rl) => _e0003_fn_type_head(&rl), .None => String.new()),
         Rc(.Atom(_, _)) => String.new()
       ),
       true => String.new()
@@ -2437,7 +2437,7 @@ impl(
   /// return false, so `(!)` in `(not) :: (!)` stays an operator ATOM.
   token_starts_prefix_operand : (fn(self : &mut Self, idx : usize) -> bool)(
     match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .None => false,
       .Some(t) => cond(
         ((t.*.kind == TokenKind.Identifier) || (t.*.kind == TokenKind.Integer) || (t.*.kind == TokenKind.Float) || (t.*.kind == TokenKind.Bool) || (t.*.kind == TokenKind.StringLit) || (t.*.kind == TokenKind.CharLit) || (t.*.kind == TokenKind.TemplateString) || (t.*.kind == TokenKind.LParen) || (t.*.kind == TokenKind.LBracket) || (t.*.kind == TokenKind.LCurlyBracket) || (t.*.kind == TokenKind.Dot)) => true,
@@ -2452,10 +2452,10 @@ impl(
   /// form `&&(a, b)` is not this.
   reject_double_borrow_sigil : (fn(self : &mut Self, idx : usize, next : usize) -> Result(unit, AnyError))(
     match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .Some(t) => {
         if((t.*.kind == TokenKind.Operator) && (t.*.value.* == "&&"), {
-          nt_kind := match(self.tokens.get_cloned(next), .Some(n) => n.*.kind, .None => TokenKind.Whitespace);
+          nt_kind := match(self.tokens.get(next).cloned(), .Some(n) => n.*.kind, .None => TokenKind.Whitespace);
           if((nt_kind != TokenKind.Whitespace) && (nt_kind != TokenKind.LParen) && self.token_starts_prefix_operand(next), {
             return(.Err(dyn(Box.new(make_parse_error(&t, `\`&&\` is logical and, and a borrow of a borrow does not exist: a borrow is a mode a slot spells (\`x : &T\`, \`y := &place\`), not a type another \`&\` could wrap.`)))));
           });
@@ -2477,7 +2477,7 @@ impl(
     (cur_expr : AstExpr) = Rc.clone(pr.expr);
     (cur_idx : usize) = pr.index;
     started_at_op := match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .Some(t) => _is_prefix_op_token(&t),
       .None => false
     );
@@ -2490,7 +2490,7 @@ impl(
       // A no-whitespace `(` is the operator-CALL form — the postfix loop
       // below consumes it (`- -(1)` ends up identical either way).
       nxt_is_immediate_lparen := match(
-        self.tokens.get_cloned(cur_idx),
+        self.tokens.get(cur_idx).cloned(),
         .Some(t) => (t.*.kind == TokenKind.LParen),
         .None => false
       );
@@ -2507,7 +2507,7 @@ impl(
     // Tight postfix ends: no-whitespace calls and immediate dot-chains.
     while(true, {
       t := match(
-        self.tokens.get_cloned(cur_idx),
+        self.tokens.get(cur_idx).cloned(),
         .Some(x) => x,
         .None => {
           break;
@@ -2521,7 +2521,7 @@ impl(
         },
         (t.*.kind == TokenKind.Dot) => {
           nk := match(
-            self.tokens.get_cloned(cur_idx + usize(1)),
+            self.tokens.get(cur_idx + usize(1)).cloned(),
             .Some(x) => x.*.kind,
             .None => TokenKind.Whitespace
           );
@@ -2554,7 +2554,7 @@ impl(
     // the operator-call path in parse_primary_end (`-(a)`, multi-arg
     // `-(a, b)`).
     started_at_op := match(
-      self.tokens.get_cloned(idx),
+      self.tokens.get(idx).cloned(),
       .Some(t) => _is_prefix_op_token(&t),
       .None => false
     );
@@ -2565,7 +2565,7 @@ impl(
     );
     if(started_at_op && prim_is_op_atom, {
       immediate_lparen := match(
-        self.tokens.get_cloned(pr.index),
+        self.tokens.get(pr.index).cloned(),
         .Some(t) => (t.*.kind == TokenKind.LParen),
         .None => false
       );
@@ -2587,7 +2587,7 @@ impl(
     exprs := ArrayList(AstExpr).new();
     while(idx < n, {
       match(
-        self.tokens.get_cloned(idx),
+        self.tokens.get(idx).cloned(),
         .None => {
           break;
         },
@@ -2607,7 +2607,7 @@ impl(
     if(n > usize(0), {
       last_nws := self.skip_ws_bwd(n - usize(1));
       match(
-        self.tokens.get_cloned(last_nws),
+        self.tokens.get(last_nws).cloned(),
         .None => (),
         .Some(last_tok) => {
           if(last_tok.*.kind == TokenKind.Semicolon, {
@@ -2717,7 +2717,7 @@ impl(
   /// `label : value` pair, `{ &y }`, `{ ...base }`) is E0007, whose repair
   /// writes the record `.{ … }`.
   _brace_group_as_block : (fn(self : &mut Self, id : usize, args : &ArrayList(AstExpr), tok : &Token) -> Result(AstExpr, AnyError))({
-    had_comma := match(self.bare_groups.get(&id), .Some(hc) => hc, .None => false);
+    had_comma := match(self.bare_groups.get(&id).copied(), .Some(hc) => hc, .None => false);
     body := ArrayList(AstExpr).new();
     if(args.len() == usize(0), {
       body.push(self.make_unit_call(tok));
@@ -2836,7 +2836,7 @@ impl(
       n := self.program.len();
       while(i < n, {
         match(
-          self.program.get_cloned(i),
+          self.program.get(i).cloned(),
           .None => {
             break;
           },
@@ -2916,7 +2916,7 @@ _generate_expr_at :: (fn(code : &String, module_path : &String) -> Result(AstExp
   n := exprs.len();
   cond(
     (n == usize(1)) => match(
-      exprs.get_cloned(usize(0)),
+      exprs.get(usize(0)).cloned(),
       .Some(e) => .Ok(e),
       .None => .Ok(make_err_expr())
     ),
@@ -2926,7 +2926,7 @@ _generate_expr_at :: (fn(code : &String, module_path : &String) -> Result(AstExp
       (gefc_li : usize) = usize(0);
       while((gefc_li < (n - usize(1))) && gefc_leading_all_imports, {
         gefc_is_imp := match(
-          exprs.get_cloned(gefc_li),
+          exprs.get(gefc_li).cloned(),
           .Some(ge) => ast_expr_is_fn_call_of(&ge, BK_IMPORT, Option(usize).Some(usize(1))),
           .None => false
         );
@@ -2936,7 +2936,7 @@ _generate_expr_at :: (fn(code : &String, module_path : &String) -> Result(AstExp
         gefc_li = (gefc_li + usize(1));
       });
       if(gefc_leading_all_imports, {
-        return(.Ok(match(exprs.get_cloned(n - usize(1)), .Some(ge) => ge, .None => make_err_expr())));
+        return(.Ok(match(exprs.get(n - usize(1)).cloned(), .Some(ge) => ge, .None => make_err_expr())));
       });
       return(
         .Err(
