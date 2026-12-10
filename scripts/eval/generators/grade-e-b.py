@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, HERE)
 from grade import closure, forms  # noqa: E402  (stage E-a's splitter and closure)
 
@@ -72,7 +73,7 @@ def grade_task(task, fs, head, work):
     # (no `error` line of Yo's own), `compile` the whole build including the C compiler.
     clog = os.path.join(d, "compile.log")
     rc = run([YO, "compile", full] + STD + ["-o", os.path.join(d, "bin")], clog)
-    ctext = open(clog).read()
+    ctext = open(clog).read().replace(d + os.sep, "")  # diagnostics name `full.yo`, the graded program
     res["codes"] = sorted(set(re.findall(r"^error\[(E\d+)\]", ctext, re.M)))
     res["check"] = rc == 0 or not re.search(r"^error", ctext, re.M)
     res["compile"] = rc == 0

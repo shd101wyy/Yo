@@ -34,7 +34,7 @@ if [ "${1:-}" = job ]; then
     (cd "${d}/work" && timeout 1800 "${CLAUDE:-claude}" -p "$(cat "${prompt}")" \
       --model "${model}" --output-format json --no-session-persistence --strict-mcp-config \
       --setting-sources "" --tools "Write,Bash" \
-      --allowedTools "Write(/${sol})" "Bash(yo context)" "Bash(yo context:*)" \
+      --allowedTools "Edit(/${sol})" "Write(/${sol})" "Bash(yo context)" "Bash(yo context:*)" \
       > "${d}/claude-${r}.json" 2> "${d}/claude-${r}.err")
     rc=$?
     echo "$((rc)) $(($(date +%s) - t0))" > "${d}/session-${r}"

@@ -566,6 +566,15 @@ Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidat
 - **What it cannot show.** These tasks do not separate the arms on first-attempt pass. It does not test G6, the box rule or laziness, since the eager shim runs every generator to the end. Its guides are the pilot's, 183 words for H and 303 for K, not the equal lengths §9.3 asks for. E-b, on a G-1 build, has the four tasks E-a lacks (the tokenizer, owned source, merge, an unbounded sequence) and the repair rounds.
 - **A grader fault, fixed and re-graded.** The first grading failed 21 H tasks. 19 were `flatten` attempts (9 Haiku, 10 Opus; E0610 and E0401): the file's first form opened with a comment, so its definition was never recorded. The 21st was Haiku's `runs` in the sample with the E0901 above: a comment naming the next task pulled `in_order` into its closure. `grade.py` is fixed, and the 60 saved solutions were re-graded with no new generations. The logs keep both gradings.
 
+### 9.6 G-1 gates as measured
+
+The instruments, written before the G-1b build exists and frozen at its round 0:
+
+- **M1** (§9.2): `scripts/bench/generators.yo` holds W1–W7 as hand-written `Iterator`s and as `gen` blocks, the item `i64`, consumed through a generic function ("natural") and through `Box(Dyn(Iterator(Item := i64)))` made by a function that picks the arm at run time ("out of line"). A box holds no reference (E0909), so out of line W3, W4 and W5 own their source; natural they borrow it, as §1's `flatten` does. `scripts/bench-generators.sh` builds it with gcc and clang at `--optimize 2`, counts `instructions:u` at N and at N unconsumed (W3–W5 build their source in the setup), counts allocations with valgrind on a `--allocator system` build, prints `size_of` each iterator and the out-of-line `next` steps (`nm --size-sort`), checks that both arms print the same sum, and judges every gated cell. On a compiler without `gen` it builds the hand-written arms alone.
+- **M2** (§9.3): `scripts/eval/generators/run-e-b.sh`, `grade-e-b.py`, `summarize-e-b.py` and `e-b/` (the six tasks, guides H and K of 288 and 297 words with E-a's worked example, the harnesses, reference solutions, the expected output recorded from `ref-H.yo`). Each sample is one attempt and up to three repair rounds, each a fresh `claude -p` session given its previous file and the failing tasks' diagnostics; every task is graded on its own with the real compiler. The owned-source task is `words(text : String)`; E1 reads its round-0 diagnostics for G6's code.
+
+Round 0 waits for the G-1b build.
+
 ### The decision
 
 **Taken 2026-12-08 (VERDICTS-100): `gen` is adopted.** G-1 is a draft stacked on E-6c-2 and merges in v0.2.87 when M1 and M2 pass on its branch build. Each gate is a number, so no further verdict is needed.
