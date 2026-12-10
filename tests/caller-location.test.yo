@@ -1,0 +1,71 @@
+//! `source_location()` and `caller_location()`
+//! (plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md C6, VERDICTS-108 §4): a
+//! `(loc : SourceLocation) ?= caller_location()` parameter receives the site
+//! of each direct call that leaves it out.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+_here :: (fn((loc : SourceLocation) ?= caller_location()) -> SourceLocation)(loc);
+/// A wrapper forwards its own caller's site.
+_forward :: (fn((loc : SourceLocation) ?= caller_location()) -> SourceLocation)(_here(loc));
+_generic_here :: (fn(generic(T : Type), x : T, (loc : SourceLocation) ?= caller_location()) -> SourceLocation)(loc);
+_Probe :: struct(n : i32);
+impl(_Probe, site : (fn(self : &Self, (loc : SourceLocation) ?= caller_location()) -> SourceLocation)(loc));
+_is_this_file :: (fn(loc : SourceLocation) -> bool)(String.from(loc.file).ends_with("caller-location.test.yo"));
+test("a helper with a caller_location() default reports its caller's site", {
+  a := _here();
+  assert(a.line == u32(16), "the call's line");
+  assert(a.column == u32(8), "the column of `_here`");
+  assert(_is_this_file(a), "this file");
+  b := _here();
+  assert(b.line == u32(20), "each call passes its own site");
+});
+test("a wrapper forwards its caller's site", {
+  f := _forward();
+  assert((f.line == u32(24)) && (f.column == u32(8)), "the wrapper's caller, not the wrapper");
+});
+test("a generic helper and a method receive the call site", {
+  g := _generic_here(i32(1));
+  assert((g.line == u32(28)) && (g.column == u32(8)), "a generic helper");
+  h := _generic_here(String.from("x"));
+  assert(h.line == u32(30), "a second specialization");
+  p := _Probe(n : i32(0));
+  m := p.site();
+  assert(m.line == u32(33), "a method call");
+});
+test("an explicit argument overrides the default", {
+  e := _here(source_location());
+  assert((e.line == u32(37)) && (e.column == u32(14)), "source_location() is where it is written");
+  e2 := _here(loc : e);
+  assert(e2 == e, "a passed location is the one received");
+});
+test("source_location() is the site where it is written", {
+  s := source_location();
+  assert((s.line == u32(43)) && (s.column == u32(8)) && _is_this_file(s), "file, line and column");
+  t := source_location();
+  assert((t.line == (s.line + u32(2))) && (t != s), "a different site");
+  u := s;
+  assert(u == s, "a SourceLocation is Copy");
+});
+test("a SourceLocation displays as file:line:column", {
+  l := SourceLocation(file : "std/assert.yo", line : u32(39), column : u32(17));
+  assert(`${l}` == "std/assert.yo:39:17", "Display");
+  assert(`${l:?}` == "SourceLocation(\"std/assert.yo\", 39, 17)", "Debug");
+});
+// `caller_location()` has a value only as the default of a runtime
+// `SourceLocation` parameter (E1108).
+comptime_expect_error((fn() -> SourceLocation)(caller_location()), "is the site of a call");
+comptime_expect_error((fn((loc : u32) ?= caller_location()) -> u32)(loc), "has type u32");
+comptime_expect_error((fn((comptime(loc) : SourceLocation) ?= caller_location()) -> unit)(()), "is `comptime`");
+comptime_expect_error((fn((loc : Option(SourceLocation)) ?= Option(SourceLocation).Some(caller_location())) -> unit)(()), "is the site of a call");
+// A function type carries no defaults: a call through a function value
+// passes the location explicitly.
+comptime_expect_error({
+  f := _here;
+  f()
+}, "Argument count mismatch");
+test("a call through a function value passes the location", {
+  f := _here;
+  v := f(source_location());
+  assert(v.line == u32(69), "the explicit argument");
+});

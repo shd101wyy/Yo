@@ -58,6 +58,8 @@ pragma(Pragma.AllowUnsafe);
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_type_application_type } :: import("../../types/guards.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
+{ is_caller_location_default, caller_location_position_error } :: import("../../expr.yo");
+{ is_source_location_type } :: import("../../types/guards.yo");
 {
   prohibit_void_type,
   type_requires_comptime_modifier,
@@ -1956,6 +1958,25 @@ extract_comptime_parameter_info :: (
     )
   )
 });
+/// The definition-time check of a `?= caller_location()` default on the
+/// parameter `label` of type `param_type` (`.None` when unwritten): the
+/// parameter must be a runtime `SourceLocation` (E1108).
+_check_caller_location_default :: (fn(dve : &AstExpr, label : &String, param_type : &Option(TypeValue), is_comptime : bool) -> Result(unit, AnyError))({
+  tok := ast_expr_token(dve);
+  if(is_comptime, {
+    return(.Err(dyn(Box.new(caller_location_position_error(&tok, &`Parameter "${label.*}" is \`comptime\`; the location is a run-time argument, so a helper is not specialized per call site.`)))));
+  });
+  match(
+    param_type,
+    .Some(pt) => if(!is_source_location_type(pt), {
+      return(.Err(dyn(Box.new(caller_location_position_error(&tok, &`Parameter "${label.*}" has type ${type_to_string(pt)}.`)))));
+    }),
+    .None => {
+      return(.Err(dyn(Box.new(caller_location_position_error(&tok, &`Parameter "${label.*}" has no written type; declare it \`(${label.*} : SourceLocation)\`.`)))));
+    }
+  );
+  .Ok(())
+});
 /// E1105: parameter `label`'s `?= dve` default has no compile-time value (a
 /// runtime call or a runtime variable). The help names the `Option` rewrite.
 _param_default_not_comptime_error :: (fn(label : &Option(String), param_type : &Option(TypeValue), dv_ty : &TypeValue, dve : &AstExpr) -> YoError)({
@@ -2769,8 +2790,25 @@ evaluate_function_parameter :: (
   // (which is type-only and would return `.None` here, triggering a
   // spurious `Expected a compile-time known value for default
   // parameter` error). Read the ExprInfo directly.
+  //
+  // `?= caller_location()` is a marker, not a value: each direct call that
+  // leaves the argument out passes its own site
+  // (`instantiate_param_default`). The definition checks the parameter is a
+  // runtime `SourceLocation` and records a value of unknown contents, which
+  // makes the parameter optional.
+  (is_caller_location_marker : bool) = match(&default_value_expr, .Some(d) => is_caller_location_default(d), .None => false);
+  if(is_caller_location_marker, {
+    match(
+      &default_value_expr,
+      .Some(cl_dve) => {
+        try(_check_caller_location_default(cl_dve, &match(&label, .Some(l) => l.clone(), .None => String.from("?")), &param_type, is_compile_time_only));
+      },
+      .None => ()
+    );
+    captured_default_value = match(&param_type, .Some(pt) => Option(EvalValue).Some(create_unknown_val(pt)), .None => Option(EvalValue).None);
+  });
   match(
-    default_value_expr.clone(),
+    if(is_caller_location_marker, Option(AstExpr).None, default_value_expr.clone()),
     .Some(dve) => {
       // Use the raw evaluator path so errors (e.g. propagated from
       // nested type evaluations) reach the caller's `Result` cleanly

@@ -124,6 +124,7 @@ json :: import("std/encoding/json");
   E_COMPTIME_PARAM_DEFAULT,
   E_SPECIALIZATION_DEPTH,
   E_UNUSABLE_PARAM_DEFAULT,
+  E_CALLER_LOCATION_POSITION,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -1366,6 +1367,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "apply :: (fn(f : (fn(n : i32, k : i32) -> i32)) -> i32)(f(i32(1), i32(7)));\n",
       "A call through the parameter `f` passes both arguments, so the `fn` type does not declare a default.",
       "通过参数 `f` 的调用传入两个参数，因此该 `fn` 类型不声明默认值。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_CALLER_LOCATION_POSITION,
+      "caller_location() outside a parameter default",
+      "caller_location() 不在参数默认值中",
+      "`caller_location()` is written somewhere other than the whole `?=` default of a runtime `SourceLocation` parameter.",
+      "`caller_location()` 写在了运行时 `SourceLocation` 参数的完整 `?=` 默认值之外的位置。",
+      "`caller_location()` is the site of a call, so it has a value only where a call fills it: as the default of a parameter declared `(loc : SourceLocation) ?= caller_location()`, each direct call that leaves `loc` out passes its own file, line and column. Anywhere else there is no call to name, so it is an error: in a body, a constant, a default of another type or one that wraps it (`?= Option(SourceLocation).Some(caller_location())`), or a `comptime` parameter's default (the location is a run-time argument, so a helper is not specialized per call site). For the site where the code is written, use `source_location()`. A wrapper forwards its own caller's site by passing its `loc` on, and a call through a function value, a `Fn` parameter or a `Dyn` passes the argument explicitly, since a function type carries no defaults.",
+      "`caller_location()` 是一次调用的位置，因此只有在调用填入它的地方才有值：作为声明为 `(loc : SourceLocation) ?= caller_location()` 的参数的默认值时，每个省略 `loc` 的直接调用都会传入自己的文件、行和列。在其他位置没有可指代的调用，因此是错误：函数体中、常量中、其他类型的默认值或包裹它的默认值（`?= Option(SourceLocation).Some(caller_location())`）中，或 `comptime` 参数的默认值中（位置是运行时参数，因此辅助函数不会按调用点特化）。要得到代码书写处的位置，请使用 `source_location()`。包装函数把自己的 `loc` 传下去，即可转发它的调用方位置；通过函数值、`Fn` 参数或 `Dyn` 的调用要显式传入该参数，因为函数类型不携带默认值。",
+      "where_am_i :: (fn() -> SourceLocation)(caller_location());\n",
+      "where_called :: (fn((loc : SourceLocation) ?= caller_location()) -> SourceLocation)(loc);\n",
+      "Only a parameter default has a call site to fill; the body reads the parameter.",
+      "只有参数默认值才有可填入的调用点；函数体读取该参数。"
     )
   );
   out.push(

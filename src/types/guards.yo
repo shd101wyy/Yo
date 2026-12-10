@@ -548,6 +548,21 @@ is_counted_cell_type :: (fn(t : &TypeValue) -> bool)(
     )
   )
 );
+/// True if `t` is the prelude's `SourceLocation`: a value struct of that name
+/// with the fields `file`, `line` and `column` (a prelude name cannot be
+/// shadowed, so the name plus the shape is the prelude's type).
+is_source_location_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    resolve_struct_shell(t),
+    Rc(.Struct({ name, field_labels, is_reference_semantics : is_ref })) => (
+      !is_ref && (name == "SourceLocation") && (field_labels.len() == usize(3)) &&
+        match(field_labels.get(usize(0)), .Some(l) => (l == "file"), .None => false) &&
+          match(field_labels.get(usize(1)), .Some(l) => (l == "line"), .None => false) &&
+            match(field_labels.get(usize(2)), .Some(l) => (l == "column"), .None => false)
+    ),
+    _ => false
+  )
+);
 /// True if `t` is the prelude's atomically counted cell, `Arc(V)`: an
 /// `atomic(ref(struct((*) : V)))` whose stamped name is `Arc(V)` (a prelude
 /// name cannot be shadowed, so the name plus the shape is the prelude's type,
@@ -1310,6 +1325,7 @@ export(
   str_reference_pointee,
   is_box_type,
   is_arc_type,
+  is_source_location_type,
   is_counted_handle_value_type,
   is_cell_primitive_type,
   is_dyn_cell_type,

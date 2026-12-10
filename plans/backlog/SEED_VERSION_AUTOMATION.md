@@ -102,6 +102,24 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-11): std's panics report the caller (C6 Generation B, VERDICTS-108 §4)
+
+**Generation A (v0.2.88):** the compiler has `source_location()`, `caller_location()` (legal only as the whole `?=`
+default of a runtime `SourceLocation` parameter, E1108 elsewhere) and the two-argument `__yo_panic(msg, loc)`; the
+prelude declares `SourceLocation` (a plain struct, which the v0.2.86 seed reads) and `std/fmt/display.yo` its
+`Display` and `Debug`. The v0.2.86 seed knows neither builtin, so no std function may call them yet (E0401 in
+`check ./std` and the stage-1 build).
+
+**Generation B (v0.2.89, once `SEED_VERSION` is v0.2.88):**
+- `std/assert.yo`: `panic`, `assert`, `assert_eq`, `assert_ne` and `assert_approx` take
+  `(loc : SourceLocation) ?= caller_location()` and forward it; `panic` ends in `__yo_panic(p, loc)`. The prelude's
+  `Option` and `Result` `unwrap`/`expect` and their `_err` forms the same way; `std/testing` and `std/log` where
+  they print a site.
+- The cli-case `issues/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md` specifies (golden
+  `(at <repro>:5:3)`) and a forwarding case; every `scripts/cli-diff-test.sh` golden that quotes a panic site is
+  re-read, since each one changes.
+- That issue moves to `issues/fixed/`.
+
 ## Seed-gated follow-up (2026-12-10): the prelude's identity impls take their bounds (GENERIC_CONTRACT_MODEL GCM-3)
 
 **Generation A (v0.2.87):** the evaluator judges a blanket impl's parameterized `where` clause over its own binder

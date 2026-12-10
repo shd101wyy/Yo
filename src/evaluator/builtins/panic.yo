@@ -1,14 +1,26 @@
-//! evaluator/builtins/panic — implements evaluate_panic for __yo_panic.
+//! evaluator/builtins/panic — implements evaluate_panic for __yo_panic, and
+//! the two location builtins its messages are written with.
 //!
 //! `__yo_panic(msg)` validates the argument type (str, comptime_str, or *(u8))
 //! and annotates the call with the surrounding function's return type (__yo_panic diverges).
+//! `__yo_panic(msg, loc)` prints the `SourceLocation` `loc` instead of its own site.
+//!
+//! `source_location()` is the `SourceLocation` of the site where it is
+//! written; `caller_location()` is legal only as the `?=` default of a
+//! `SourceLocation` parameter, and each direct call that leaves the argument
+//! out passes its own site (`instantiate_param_default` in src/expr.yo;
+//! plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md C6).
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 {
   AstExpr,
+  ExprId,
   ast_expr_token,
   ast_expr_id,
-  ast_expr_to_string
+  ast_expr_to_string,
+  ast_expr_is_fn_call_of,
+  BF_SOURCE_LOCATION,
+  caller_location_position_error
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -22,8 +34,17 @@ pragma(Pragma.AllowUnsafe);
 { EvalValue } :: import("../../value.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit, t_bool, t_ptr, t_never } :: import("../../types/creators.yo");
-{ is_comptime_string_type, is_str_type, is_u8_type } :: import("../../types/guards.yo");
+{ is_comptime_string_type, is_str_type, is_u8_type, is_source_location_type } :: import("../../types/guards.yo");
+{ type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
+{ Token } :: import("../../token.yo");
+{ generate_expr_from_code } :: import("../../parser.yo");
+{ find_manifest } :: import("../../manifest.yo");
+{ _place_template, _expand_to } :: import("./try.yo");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ Path } :: import("std/path");
+{ current_dir } :: import("std/env");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
@@ -188,6 +209,27 @@ evaluate_panic :: (
       }
     );
   });
+  // `__yo_panic(msg, loc)`: the message is printed at the `SourceLocation`
+  // `loc`, not at this call's own site.
+  if(args.len() > usize(2), {
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), String.from("__yo_panic takes a message and, optionally, the `SourceLocation` to report: `__yo_panic(msg)` or `__yo_panic(msg, loc)`."))))));
+  });
+  if(args.len() == usize(2), {
+    loc_expr := Rc.clone(args(usize(1)));
+    loc_evaluated := try(evaluate_expression_raw(&loc_expr, &cur_env, ctx));
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&loc_evaluated)),
+      .Some(loc_info) => {
+        cur_env = expr_info_adopt_env(&loc_info);
+        if(!is_source_location_type(&loc_info.ty()), {
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&loc_expr), `__yo_panic's second argument is the \`SourceLocation\` to report, got ${type_to_string(&loc_info.ty())}.`)))));
+        });
+      },
+      .None => {
+        return(.Err(dyn(Box.new(format_eval_failure(ast_expr_token(&loc_expr), String.from("Failed to evaluate the panic location"))))));
+      }
+    );
+  });
   // A panic REACHED by a live compile-time execution is a compile error:
   // the failure is decided, so it must be reported now, at the panic, with
   // its message. Without this the body produced no value and the failure
@@ -217,4 +259,128 @@ evaluate_panic :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_panic);
+// ---------------------------------------------------------------------------
+// `source_location()` and `caller_location()`
+// ---------------------------------------------------------------------------
+/// `module_path`'s spelling in a `SourceLocation` and in a baked panic site,
+/// memoized per (std root, module path).
+(g_source_display_paths : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// `abs` without the directory `dir` and its separator, when `abs` lies under
+/// `dir`.
+_path_under :: (fn(abs : &String, dir : &String) -> Option(String))({
+  (d : String) = dir.clone();
+  while((d.len() > usize(1)) && d.ends_with("/"), {
+    d = d.substring(usize(0), d.len() - usize(1));
+  });
+  if(d.len() == usize(0), {
+    return(Option(String).None);
+  });
+  prefix := `${d}/`;
+  cond(
+    abs.starts_with(prefix.as_str()) => Option(String).Some(abs.substring(prefix.len(), abs.len())),
+    true => Option(String).None
+  )
+});
+_source_display_path_uncached :: (fn(module_path : &String, std_path : &String) -> String)({
+  (s : String) = module_path.clone();
+  if(s.starts_with("file://"), {
+    s = s.substring(usize(7), s.len());
+  });
+  // A relative path is the entry file as typed.
+  if(!Path.new(s.as_str()).is_absolute(), {
+    return(s);
+  });
+  abs := Path.new(s.as_str()).normalize().to_string();
+  if(std_path.len() > usize(0), {
+    match(
+      _path_under(&abs, &Path.new(std_path.as_str()).normalize().to_string()),
+      .Some(rest) => return(`std/${rest}`),
+      .None => ()
+    );
+  });
+  dir := match(Path.new(abs.as_str()).parent(), .Some(d) => d.to_string(), .None => return(abs));
+  match(
+    find_manifest(&dir),
+    .Some(manifest) => match(
+      Path.new(manifest.as_str()).parent(),
+      .Some(root) => match(_path_under(&abs, &root.to_string()), .Some(rest) => return(rest), .None => ()),
+      .None => ()
+    ),
+    .None => ()
+  );
+  match(
+    current_dir(),
+    .Ok(cwd) => match(_path_under(&abs, &cwd.to_string()), .Some(rest) => return(rest), .None => ()),
+    .Err(_) => ()
+  );
+  abs
+});
+/// The path a `SourceLocation` and a baked panic site print for the module
+/// `module_path`: one spelling per file, the same on every machine (C6
+/// decision 4). A std module is `std/<path in std>`; any other file is
+/// relative to its package root (the directory of the nearest `yo.toml`),
+/// else to the working directory; an entry file named by a relative path is
+/// the path as typed.
+source_display_path :: (fn(module_path : &String, std_path : &String) -> String)({
+  key := `${std_path.*}\n${module_path.*}`;
+  match(
+    g_source_display_paths.with({ key : &key }(m) => m.get(key).cloned()),
+    .Some(hit) => return(hit),
+    .None => ()
+  );
+  out := _source_display_path_uncached(module_path, std_path);
+  out_owned := out.clone();
+  g_source_display_paths.with_mut({ key, out_owned }(m) => m.insert(key.clone(), out_owned.clone()));
+  out
+});
+/// `s` as a Yo string literal: `\` and `"` escaped.
+_yo_string_literal :: (fn(s : &String) -> String)({
+  mut(out) := String.from("\"");
+  (i : usize) = usize(0);
+  while(i < s.len(), i = (i + usize(1)), {
+    b := s.byte_at(i);
+    if((b == u8(92)) || (b == u8(34)), {
+      out.push_byte(u8(92));
+    });
+    out.push_byte(b);
+  });
+  out.push_byte(u8(34));
+  out
+});
+/// The constructor call each `source_location()` node is rewritten to, by
+/// the node's id: a re-evaluation of the node reuses it instead of minting
+/// new nodes.
+(g_source_location_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// Evaluate `source_location()`: the prelude's
+/// `SourceLocation(file : "...", line : u32(L), column : u32(C))` for the
+/// call's own token, every node placed at that token.
+evaluate_source_location :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  tok := ast_expr_token(expr);
+  if(!ast_expr_is_fn_call_of(expr, BF_SOURCE_LOCATION, .Some(usize(0))), {
+    return(.Err(dyn(Box.new(format_error_message(tok, String.from("`source_location()` takes no arguments: it is the site where it is written."))))));
+  });
+  call_id := ast_expr_id(expr);
+  expansion := match(
+    g_source_location_expansions.with(m => m.get(&call_id).cloned()),
+    .Some(built) => built,
+    .None => {
+      file := source_display_path(&tok.*.module_path.*, &ctx.std_path);
+      line := (usize(tok.*.row) + usize(1));
+      column := (usize(tok.*.column) + usize(1));
+      template := try(generate_expr_from_code(&`SourceLocation(file : ${_yo_string_literal(&file)}, line : u32(${line}), column : u32(${column}))`));
+      mut(ids) := HashMap(ExprId, ExprId).new();
+      built := _place_template(&template, &tok, &String.new(), &Option(AstExpr).None, &mut ids);
+      g_source_location_expansions.with_mut({ call_id, built : Rc.clone(built) }(m) => m.insert(call_id, built));
+      built
+    }
+  );
+  evaluated := try(evaluate_expression_raw(&expansion, env, ctx));
+  .Ok(_expand_to(expr, &evaluated, ctx))
+});
+/// `caller_location()` reached as an expression: no call site fills it here.
+/// The parameter default it is legal in is never evaluated as one
+/// (`instantiate_param_default` replaces it at each call).
+evaluate_caller_location :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Err(dyn(Box.new(caller_location_position_error(&ast_expr_token(expr), &String.from("Here no call passes it.")))))
+);
+export(evaluate_panic, evaluate_source_location, evaluate_caller_location, source_display_path);
