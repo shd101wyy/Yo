@@ -469,7 +469,7 @@ Positive controls (18): a capture by value; a `&` capture used across a `yield`;
 | `sizeof` the frame | W1, W3, W4 ≤ hand + 8 bytes; W6 ≤ hand + 16 (one drop flag) | | +8 each |
 | Boxed recursion, leaf-direct | recorded (with G-2) | | 17–30, 2.5–2.7 |
 
-**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured again, every cell. A gated cell that still misses starts another round the same way, until every gated cell passes in one complete table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. Since 2026-12-08 (maintainer) a miss no longer drops `gen`; a round still running at the v0.2.87 cut moves the freeze and v0.3.0 (§9, "The decision").
+**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured again, every cell. A gated cell that still misses starts another round the same way, until every gated cell passes in one complete table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. The test for such a fault is in the sources, not the numbers: the two arms of a row must keep the same values across items, as the model's arms do. A row whose arms differ there is corrected in the `gen` arm, so the hand-written twin stays the yardstick, by the bench lane and not by the emitter's author (VERDICTS-109). Since 2026-12-08 (maintainer) a miss no longer drops `gen`; a round still running at the v0.2.87 cut moves the freeze and v0.3.0 (§9, "The decision").
 
 ### 9.3 The authorship eval
 
@@ -609,6 +609,22 @@ Bold cells miss (W2's gate is clang's 1.5; its gcc and out-of-line cells are rec
 - **A borrowed capture keeps a copy of its referent** (`__yo_lent_` fields: W3 24 bytes, W4, W5).
 - **W6's step is not inlined by gcc** (818 bytes with its setup loop). It also emits the "save the old value" `memcpy` for an `i64` element assignment, which has nothing to drop, and keeps it in a frame field. The buffer writes may alias the frame's fields, so every crossing local is reloaded after them (the model's W6-spill form keeps them in C locals for one step).
 
+**Round 2** (2026-12-11, `c3e332a09`, rebased on develop `bf1505a0f`: crossing locals by exclusive `yield` sites, conditions and copied scrutinees read in place, result temporaries handed to their consumer, an `Impl(Iterator)` result taking `&T` by pointer so no lent copy, `always_inline` step and `next`; `research/g1b-gates/m1-r2`). M1 misses in 3 cells:
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 12 / 12 = 1.00 | 10 / 10 = 1.00 | +5 | +11 | 16 / 24 |
+| W2 | 44 / 38 = 0.86 | 37 / 32 = 0.86 | +9 | +22 | 16 / 56 |
+| W3 | 24 / 17 = 0.71 | 21 / 18 = 0.86 | +7 | +3 | 40 / 48 |
+| W4 | 51 / 51.5 = 1.01 | 79.5 / 83.5 = 1.05 | +23 | **+42.5** | 16 / **32** |
+| W5 | 99 / 106 = 1.07 | 86 / 98 = 1.14 | +12 | +16 | 40 / 64 |
+| W6 | 17 / 23 = **1.35** | 78 / 54 = 0.69 | +21 | +18 | 48 / 56 |
+| W7 | 85 / 59 = 0.69 | 22 / 22 = 1.00 | +10 | +26 | — |
+
+W6's hand twin fell from 29 instructions per item (round 1) to 17 under gcc: on the rebased develop the C compiler folds `k = 64` through `HOwn` into a mask, while the generator's setup passes the frame's `buf` to a `push` that is not inlined, so the frame escapes and `k` is reloaded and divided by.
+
+**Instrument correction** (2026-12-11, VERDICTS-109). W4's `gen` arm bound `n := buf.len()` before its loop, so it kept three words across each `yield` where `HWords` keeps two and reads the length in every `next`; the model's arms both keep two. The arm now reads the length at the head of each iteration, as the twin does. The hoisted form's cost on `c3e332a09` stays on record: a 32-byte frame against 16, and +23.0 (gcc) and +42.5 (clang) instructions per item out of line, because a length loaded from the frame is not known to equal the buffer's and the per-byte bounds check stays. Rounds 0–2 above were measured on the first instrument. Round 0 restarts.
+
 M2 passes. 60 sessions of round 0 and 3 repair sessions, USD 9.68:
 
 | | H | K |
@@ -706,6 +722,8 @@ Open questions:
 | **Q8** | Yielding a `for(&xs, x => …)` item | Needs the item to be a first-class `&(T, xs)`; today `return(x)` is E0912. Until then the cursor types stay hand-written |
 | **Q9** | Async generators (`Stream`) | Designed 2026-12-08 (VERDICTS-101): [`ASYNC_GENERATORS`](ASYNC_GENERATORS.md). `gen({ caps }(io : Io) => body)` is a `Stream`; `Stream.next` already has the shape; an aborted `next` ends the generator. AG-1 in v0.3.1 |
 | **Q10** | Recursion at O(1) per item | Leaf-direct resume (C++23 `std::generator`): 3.3–6.8 ns per item in the model against 65–86. It needs an erased generator type with a third resume status. G-6, on demand |
+
+**Recomputing a crossing local.** A local bound to a pure read of an unchanged capture (`n := buf.len()` before the loop) could be recomputed after each `yield` and leave the frame. It needs a purity fact and an immutability fact the compiler does not have. Not planned; §9.6's instrument correction has the measured cost.
 
 ### Found by the 2026-11-28 audit
 
