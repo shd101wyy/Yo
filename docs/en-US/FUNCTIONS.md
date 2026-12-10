@@ -553,8 +553,10 @@ fact :: (fn(n : i32) -> i32)(
 
 `recur` names the enclosing function literal itself. Use it in an anonymous
 function, which has no name to call. Inside an `io.async` lambda, `recur`
-names the lambda, not the outer function. `recur` is an ordinary call:
-no tail-call optimization is applied. In a closure, `recur` calls the closure
+names the lambda, not the outer function. `recur` is an ordinary call: Yo
+guarantees no tail-call elimination for `recur` or for any call, so a deep
+recursion can exhaust the stack, and a loop that must run in constant stack is
+written with `while`. In a closure, `recur` calls the closure
 itself over the same captures, so an `FnMut(...)` closure's state is shared by
 every level. A closure typed `FnOnce(...)` with a capture list cannot `recur`
 (E0913): its one call consumes it and owns its captures.

@@ -146,15 +146,20 @@ recorded.
 user code ask for its own location *(grep: no `source_location` builtin)*.
 Rust gets the same with `#[track_caller]` + `Location::caller()`.
 
-**Verdict: adopt:** a comptime builtin `source_location()` returning a
-`Copy` struct `(file : str, line : u32, column : u32, function : str)`,
-evaluated where it is written; a defaulted parameter
-`loc : SourceLocation = source_location()` then gives any assert or log
-helper the caller's site at no cost, which is what `std/assert`,
-`std/log` and `std/testing` want. Small (one builtin, one prelude type).
+**Verdict: adopt, as C6 now states it (VERDICTS-108 §4, 2026-12-11):** two
+builtins. `source_location()` is the site where it is written, returning a
+`Copy` struct `SourceLocation(file, line, column)` (no `function` field in the
+first cut). `caller_location()` is legal only as the `?=` default of a
+`SourceLocation` parameter and is filled at each direct call, which gives any
+assert or log helper the caller's site at no cost: `std/assert`, `std/log` and
+`std/testing` want exactly that. The original one-builtin form
+`loc : SourceLocation = source_location()` contradicted the default-parameter
+rule (a default is recorded once, at the definition). Medium: the compiler in
+v0.2.88, std's adoption in v0.2.89.
 
-**Consumed by** `plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md` C6, with
-this shape; C6 adds Z11's leak table and the comptime consumers.
+**Consumed by** `plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md` C6, which
+owns the decisions and the two generations; Z11's allocation-site column is
+its own item, unblocked by Generation A.
 
 ### Z5. Packed structs and bit fields; explicit alignment
 
@@ -394,7 +399,8 @@ green this project has been burned by.
 
 | Candidate | Size | Depends on | Suggested slot |
 | --- | --- | --- | --- |
-| Z6 volatile, Z4 `source_location`, Z8 CTFE budget, Z16 panic handler | small each | nothing | now; one PR each |
+| Z6 volatile, Z8 CTFE budget, Z16 panic handler | small each | nothing | now; one PR each |
+| Z4 `source_location`, `caller_location` (C6) | medium | nothing; std one release after the compiler | v0.2.88 (compiler), v0.2.89 (std), VERDICTS-108 |
 | Z11 `--allocator debug` + `yo test --allocator debug` | medium | Z4 for sites | now; the leak gates are waiting for it |
 | Z12 `InlineList`, Z14 comptime string map, Z17 assert diffs | small | nothing | now |
 | Z3 arbitrary-precision `comptime_int` | medium | nothing | a soundness fix; next |

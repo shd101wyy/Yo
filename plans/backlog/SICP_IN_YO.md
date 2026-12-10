@@ -33,12 +33,15 @@ thunks, and §3.5 streams as memoized thunk nodes. Libraries and streams work.
 The caveat is **tail calls**. SICP teaches iterative processes as ordinary
 recursive functions, and Chapter 5's register machine relies on the
 "tail call = jump" reading throughout. Yo documents "no tail-call
-optimization is applied" (`docs/en-US/FUNCTIONS.md:439`); a measured
-60,000,000-deep tail-recursive loop aborts with rc=138 at both `-O0` and `-O2`
-(stack exhaustion), so the Scheme text's `(define (count-up i n) (if (>= i n) i
-(count-up (+ i 1) n)))` is **not** writeable in the same shape — it has to be
-rewritten as a `while` loop. Section 5 says what that costs and what a fix
-would be.
+optimization is applied" (`docs/en-US/FUNCTIONS.md`, "recur"; reworded
+2026-12-11 to "guarantees no tail-call elimination"); a 60,000,000-deep
+tail-recursive loop exhausts the stack at `-O0`, and at `-O2` when a drop is
+pending after the call (section 5 has the 2026-12-11 re-measurement; the
+2026-12-03 figure "rc=138 at both `-O0` and `-O2`" was not reproduced for the
+drop-free shape). The Scheme text's `(define (count-up i n) (if (>= i n) i
+(count-up (+ i 1) n)))` is therefore **not** writeable in a shape that is
+guaranteed to run in constant stack; it is rewritten as a `while` loop. Section 5
+says what that costs and the 2026-12-11 ruling on a fix.
 
 Beyond tail calls, three gaps matter in order, and section 4 gives the full
 list with a recommendation each:
@@ -192,7 +195,7 @@ the book needs it for, and the recommendation. "Today" means the audit's finding
 | --- | --- | --- | --- | --- | --- |
 | G1 | A block-level `fn` definition does not capture the enclosing function's parameters/locals, and the miss is a bare E0401 (or a silent read of a shadowed module-level name) | diagnostic | §1.1.7 and every chapter's internal definitions | E0401 or a silent rebinding, issue filed | **By design; E0408 added (fixed).** A `fn` literal is a compile-time item with one C function and no environment; the closure `f := Impl(Fn(…) -> R)(body)` is the capturing twin. Re-parenting the block frame would pass `yo check` and emit a C function naming an undeclared local. |
 | G2 | `Rc::ptr_eq` (identity comparison) is missing; `Weak::ptr_eq` exists | std | §2.3.1 `eq?`, §3.3's sharing examples, any "is this the same object" exercise | `Rc` `==` is payload equality; `Weak.ptr_eq` is the workaround | **Add `Rc::ptr_eq` and `Arc::ptr_eq`** (a one-line wrapper over the cell pointer, as `Weak::ptr_eq` is). Rust's name; small, additive, and every SICP-style identity check needs it. |
-| G3 | No tail-call elimination | language (codegen) | Ch. 1's iterative processes, Ch. 5's "tail calls are jumps" | measured: a 60,000,000-deep tail loop aborts rc=138 at `-O0` and `-O2`; docs state no TCO | **Decide, and record the decision.** See section 5; the recommendation is a `recur`-only tail-jump in codegen (not general TCO), which is the same shape Rust chose and which keeps the language's stated rule. |
+| G3 | No tail-call elimination | language (codegen) | Ch. 1's iterative processes, Ch. 5's "tail calls are jumps" | re-measured 2026-12-11 (VERDICTS-108): a 60,000,000-deep drop-free tail loop runs at `-O2` (the C compiler makes the sibling call a jump), exits 139 at `-O0`, and exits 139 at `-O2` with a drop pending after the call; docs state no guarantee | **Decided 2026-12-11 (VERDICTS-108): not as proposed, and not in 0.3.** See section 5; a jump chosen by position is implicit, so any later form is explicit (Rust's `become`) and an error where it cannot jump. |
 | G4 | No continuations, so `call/cc` and `amb` are not expressible | language | §4.3 (`amb`, backtracking), §5's `call/cc` exercises | absent; GENERATORS §0 rules "no continuation is a value" | **Do not add.** §4.3 is writable as an explicit search loop, which is a legitimate way to teach the same idea; a `call/cc` is a language-wide design commitment (one-shot vs multi-shot, stack copying) the roadmap does not have. Record it as a non-goal for the book. |
 | G5 | No `eq?`/`equal?`/`symbol?`-style dynamic predicates over an interpreted `Value` | std/pattern | §2.3.2 `symbol?`, `number?`, `pair?` | `match` on the enum is the spelling; a `symbol?` is `match(v, .Sym(_) => true, _ => false)` | **Nothing to add.** The enum and `match` are the better design; only document the correspondence in the book's text. |
 | G6 | `set!` on a captured local is a cell write, not a closure capture write | language (by design) | §3.2 `make-withdraw` | `Rc(RefCell(T))` + `replace_with` ran; `&mut`-capture freezes the outer binding (E0910, correct) | **Nothing to add.** Document the cell idiom as the `set!` spelling. |
@@ -201,7 +204,7 @@ the book needs it for, and the recommendation. "Today" means the audit's finding
 | G9 | Display of an interpreted `Value` | std | every REPL exercise | `impl(Value, Display(fmt : …))` ran (`Val.Num(42)` printed `42`) | **Nothing to add.** |
 | G10 | No REPL / no `yo run <file>` | tooling | the SICP "type an expression, see its value" loop | `yo` has `compile`, `check`, `test`, `fmt`, `doc`, `fix`, `build`; no `run` and no REPL (checked: `src/main.yo`'s subcommand table) | **Not a language feature; a read-eval-print loop is ~150 lines in the book's own binary.** A `yo run` would be widely useful, but it is a CLI addition, not a SICP blocker. |
 | G11 | `Rc` cycles leak | language (documented) | §3.3.2, §5.5 | documented `SHARED_OWNERSHIP.md:238` | **Nothing to add.** Teach `Weak` as the answer; that is the Rust-aligned lesson the book's Scheme predates. |
-| G12 | Deep non-tail recursion is bounded by the C stack | runtime | some exercises (a 1M-deep `deep(n)` ran at `-O2`; a 60,000,000-deep tail loop did not) | measured: 1,000,000-deep non-tail recursion succeeded; the tail case is G3 | **Nothing to add.** The bound is the C stack, which matches the documented model; the tail case is G3. |
+| G12 | Deep non-tail recursion is bounded by the C stack | runtime | some exercises (a 1M-deep `deep(n)` ran at `-O2`; a 60,000,000-deep tail loop did not at `-O0`, or at `-O2` with a drop pending) | measured: 1,000,000-deep non-tail recursion succeeded; the tail case is G3 | **Nothing to add.** The bound is the C stack, which matches the documented model; the tail case is G3. |
 
 Two more findings are **bugs found by the audit, not language gaps**, and are
 filed:
@@ -242,12 +245,21 @@ last expression is evaluated in tail context, so its value is the value of the
 sequence" and jumps) and of the book's contrast between recursion and
 iteration.
 
-Yo today cannot run that procedure in constant space. Measured: a
-`count_up` written with `recur` to 60,000,000 aborts with rc=138 (SIGABRT from
-`__yo_abort` after stack exhaustion) at both `-O0` and `-O2`; the same function
-to 1,000,000 returns correctly, so the limit is the C stack and not a guard.
-`docs/en-US/FUNCTIONS.md:439` states the rule deliberately: "`recur` is an
-ordinary call: no tail-call optimization is applied."
+Yo today does not guarantee that procedure runs in constant space. The
+2026-12-03 text of this section said: "a `count_up` written with `recur` to
+60,000,000 aborts with rc=138 at both `-O0` and `-O2`". That was not re-run for
+the drop-free shape, and **VERDICTS-108 (#2402) re-measured it on develop
+2026-12-11** (gcc 14.3, clang 21.1; probes outside the repository):
+
+| Shape | `--optimize 0` | `--optimize 2` |
+| --- | --- | --- |
+| drop-free tail `recur` (also by name, and inside an anonymous `fn`), 60,000,000 deep | exit 139 (stack exhaustion) | correct under both compilers: the C compiler turns the sibling call into a jump |
+| the same with a `String` local and a moved `String` parameter in scope | exit 139 | exit 139 under both: the drop runs after the call, so it is not a tail call in C |
+
+138 is SIGBUS on macOS, so the old figure was likely another platform's. The
+same function to 1,000,000 returns correctly in every row, so the limit is the
+C stack and not a guard. `docs/en-US/FUNCTIONS.md` states the rule deliberately:
+"Yo guarantees no tail-call elimination for `recur` or for any call".
 
 The book is still writable: every iterative process can be written as a
 `while` loop, and the audit did so for `take` over an infinite stream. What is
@@ -255,7 +267,21 @@ lost is the *pedagogy* — a reader who writes the book's `count-up` verbatim ge
 a crash, and the book's argument "recursion can be iteration" becomes "write
 `while`".
 
-**Recommendation: a `recur`-only tail jump in codegen, not general TCO.** `recur`
+**Ruling (VERDICTS-108, 2026-12-11): not as proposed below, and not in 0.3.**
+Making a tail `recur` silently a jump gives one spelling two behaviours by
+position, and with a drop pending it must either fall back silently to a call or
+drop before the jump, which changes the observable drop order against an
+ordinary call. A guarantee needs an error where it cannot be kept, and an error
+needs a form that asks for the guarantee: Rust's explicit `become`
+(`KOTLIN_ADOPTION_CANDIDATES.md`'s `tailrec` row already says so). It is
+additive, so nothing has to be settled before the freeze. **Reopen** only if the
+SICP port is taken up (or a program in `src/`, `std/` or an example repo
+overflows on a tail self-call at `--optimize 2`), and then as an explicit form:
+an error in non-tail position and where a drop is pending, `io.async` lambdas
+excluded in the first cut. A constant-stack loop is `while`. The paragraph below
+is the original recommendation, kept as the reopened design's starting point.
+
+**Original recommendation (2026-12-03): a `recur`-only tail jump in codegen, not general TCO.** `recur`
 is already the language's marker for "call the enclosing function"; the
 evaluator knows the call is a self-call and the callee's frame layout, so a
 `recur` in tail position can emit a `goto` to the function's entry label with

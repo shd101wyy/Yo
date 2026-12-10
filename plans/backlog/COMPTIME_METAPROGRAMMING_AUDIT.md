@@ -474,30 +474,23 @@ are now derived from the value, not patched per type. The PR records
 `check ./src` CTFE time before and after (Z3's own instruction; a
 measurement, not a pass threshold).
 
-### C6 — `source_location()` and `SourceLocation` (S)
+### C6 — `source_location()`, `caller_location()` and `SourceLocation` (M, two generations)
 
-**Close G6.** Adopt Z4 with its recorded shape: a builtin
-`source_location() -> SourceLocation`, folded where it is written. C6 owns
-the prelude type and defines it in the same PR as the builtin (a plain struct
-needs no newer seed):
-`SourceLocation :: struct(file : str, line : u32, column : u32, function : str)`,
-`Copy` and `Comptime`, usable at comptime and at runtime alike. A defaulted
-parameter `loc : SourceLocation = source_location()` gives an assert or log
-helper its caller's site (Z4's use). Consumers: `std/assert`, `std/log` and
-`std/testing`; Z11's `--allocator debug` leak table, which takes its
-allocation sites from it (`ZIG_STYLE_ALLOCATORS.md` A2) — Z11 is decision
-48's W6 precondition 2, scheduled for v0.2.70, so C6 is wanted by v0.2.70 if
-that site column is to ship with it; `comptime_assert` messages;
-generated-code diagnostics; and the Lisp interpreter's error attribution
-(§4). Gate: a test in `tests/comptime.test.yo` asserting `file`, `line` and
-`column` at a known site, plus one `comptime_assert` message that uses it.
-Small, no dependencies, land first.
+**Closes G6. Adopted 2026-12-11 (VERDICTS-108 §4, GitHub #2403), amended from the 2026-10-22 text.** The original C6 had one builtin and a defaulted parameter `loc : SourceLocation = source_location()` "folded where it is written", which contradicts the landed default-parameter rule (a default is recorded once, at the definition, and one that needs a call is E1105): the default would be the helper's own signature line for every caller. `JAI_ADOPTION_CANDIDATES.md` J3 states the two ways out and the split is taken.
 
-**Open before this starts (2026-11-15):** the defaulted-parameter sentence
-above contradicts the landed default-parameter rule (a default is recorded
-once, at the definition, and one that needs a call is E1105).
-`JAI_ADOPTION_CANDIDATES.md` J3 states the two ways out and recommends a
-second builtin, `caller_location()`, legal only as a `?=` default.
+**Decisions.**
+
+1. **Two builtins.** `source_location()` is always the site where it is written. `caller_location()` is legal only as the whole `?=` default of a `SourceLocation` parameter, and is filled at each direct call that omits the argument; anywhere else it is a coded error. A wrapper forwards its own `loc` by passing it. (Rejected: one builtin with a positional exception, an implicit `#[track_caller]`-style marker, and making `panic`/`assert` compiler builtins.)
+2. **`SourceLocation :: struct(file : &(str, static), line : u32, column : u32)`** in the prelude, with `Copy`, `Clone`, `Eq`, `Debug` and a `Display` that prints `file:line:column`. **No `function` field** in the first cut: no consumer prints it, and its value in a closure or a specialization is its own question; it arrives with the first consumer that needs it (J1's call chain). A runtime parameter passed by value, never `comptime`, so a generic helper is not specialized per call site.
+3. **A call through a function value, an `Fn` slot or a `Dyn` passes `loc` explicitly** (a function type carries no defaults). An operator trait's method (`Index`) cannot take the parameter, so an out-of-bounds subscript keeps naming a std line; the general answer is a call chain (J1), not this.
+4. **`file` is one canonical spelling**, the path relative to the package root (`std/...` for std; as typed for a manifest-less entry file), and the baked site of a direct `__yo_panic` uses the same helper. An absolute path makes goldens and output machine-dependent (`generate_panic` bakes the token's `module_path`, which is `file://<abs>` for a demand-loaded module).
+5. **`__yo_panic(msg, loc)`** is the two-argument form: it prints `loc` and bakes nothing.
+
+**Generation A, the compiler (v0.2.88).** `src/expr.yo` (`BF_SOURCE_LOCATION`, `BF_CALLER_LOCATION`), the evaluator builtin for `source_location()`, the default-recording path in `src/evaluator/types/function.yo` (a marker default, not an E1105 value), the fill at the three parameter-binding sites (`AGENTS.md`, "A parameter is bound in three places"), `src/codegen/exprs/panic.yo` (the two-argument form, the path helper), `std/prelude.yo` (`SourceLocation`: a plain struct needs no newer seed), the new E-code in the registry (en, zh-CN). Tests: `tests/comptime.test.yo` (file, line, column at a known site); a new `tests/caller-location.test.yo` (a helper reports its caller; a wrapper forwards; a generic helper; the misuse error; a call through an `Fn` slot needs the argument). Docs: `docs/en-US/FUNCTIONS.md` default-parameter section and zh-CN; `pack/context.md`; `yo explain`.
+
+**Generation B, std (v0.2.89), after `SEED_VERSION` carries v0.2.88** (a use of a new builtin in std fails the whole module under the seed). `std/assert.yo`: `panic`, `assert`, `assert_eq`, `assert_ne`, `assert_approx` take `(loc : SourceLocation) ?= caller_location()` and forward it; `Option` and `Result` `unwrap`/`expect` and their `_err` forms in the prelude the same way; `std/testing` and `std/log` if they print a site. About 140 std sites call `__yo_panic` directly (32 in `array-list.yo`, 25 in `prelude.yo`) and each names its own std line; they are swept as the rows are touched. The cli-case the open S3 specifies (golden `(at <repro>:5:3)`) and the forwarding case; `scripts/cli-diff-test.sh` goldens are re-read, since every panic text changes. [The S3](../../issues/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md) moves to `issues/fixed/`. Z11's allocation-site column (`src/codegen/c/allocator-debug.yo`, `ZIG_STYLE_ALLOCATORS.md` A2) is its own item, unblocked by Generation A. `KOTLIN_ADOPTION_CANDIDATES.md` K4's `caller_source(p)` is a separate decision and is not adopted here.
+
+**Consumers.** `std/assert`, `std/log`, `std/testing`; `comptime_assert` messages; generated-code diagnostics; the Lisp interpreter's error attribution (§4). **Why before the freeze:** `panic` and `assert` are part of the 0.3 std surface and a defaulted parameter is a signature change, so it belongs before v0.2.90; if v0.2.88 has no room, Generation A slips to v0.2.89 and Generation B to v0.2.90 or v0.3.1 and the design does not change. **What would change it:** a measured cost, the by-value argument growing the stage-2 binary or `yo test ./tests` wall time by more than about 2%, in which case pass `&(SourceLocation, static)` to a promoted constant (Rust's choice). Gate: a test in `tests/comptime.test.yo` asserting `file`, `line` and `column` at a known site.
 
 ### C7 — CTFE budget API (S, low priority)
 
@@ -656,7 +649,7 @@ answer demonstrated end to end.
 
 | Item | Size | Depends on | Seed boundary |
 | --- | --- | --- | --- |
-| C6 `source_location` + `SourceLocation` | S | — | builtin and prelude struct together (a plain struct needs no newer seed) |
+| C6 `source_location`, `caller_location`, `SourceLocation` | M | — | Generation A (the builtins and the prelude struct; a plain struct needs no newer seed) in v0.2.88; Generation B (std's `panic`, `assert`, `unwrap` take `loc`) one release later, on the seed that carries the builtins |
 | C3 AST queries/constructors/`location` | M | C6 (uses its `SourceLocation`) | builtin first; `Expr` method wrappers after |
 | C1 comptime template strings | M | — | evaluator arm first; prelude `__s2`–`__s5` rewrite after |
 | C5 big `comptime_int` | M | — | none (internal) |

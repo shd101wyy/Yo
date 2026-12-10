@@ -252,27 +252,48 @@ addition that `std/math` and `std/hash` would use at once.
 
 ### S1. The missing iterator adapters
 
-Measured absent from `std/prelude.yo` (present: §1's list): `flat_map`,
-`min_by_key`/`max_by_key`/`min_by`/`max_by`, `product`, `step_by`, `scan`,
-`cycle`, `unzip`, `partition`, `reduce`, `find_map`, `rposition`,
-`try_fold`, `fuse`, `dedup` on an iterator, `map_while` (`sum` on floats
-works, checked). All are consuming or owned-source adapters, so decision 39
-(index-based read walks, no borrowing chains) does not block them.
+**Decided 2026-12-11 (VERDICTS-108, GitHub #2405); re-measured on develop `bf1505a0f`.**
+The first batch landed: `flat_map`, `min_by_key`/`max_by_key`, `product`, `step_by`,
+`partition`, `reduce` and `find_map` are in `std/prelude.yo`. Still absent from it: `unzip`,
+`rposition`, `try_fold`, `fuse`, `map_while`, `min_by`, `max_by`, `scan`, `cycle` and an
+iterator `dedup`. All are consuming or owned-source adapters, so decision 39 (index-based
+read walks, no borrowing chains) does not block them.
 
-**Verdict: adopt now,** one std PR, each with a test; `product`/`min_by_key`
-/`max_by_key`/`flat_map`/`partition` first (the ones a model reaches for
-and then rewrites as a loop).
+A row earns a place by one of two tests: safe code cannot write it (an expressiveness gap),
+or a model reaches for it and then rewrites it as a loop. Every row is additive, so none is
+forced by the 0.3 freeze; anything not done by v0.2.90 lands after 0.3 without a design change.
+
+| Row | Ruling | Release |
+| --- | --- | --- |
+| `min_by`, `max_by` | **Add**: they complete `min`/`max`/`*_by_key` | v0.2.89 to v0.2.90 (std filler) |
+| `unzip` | **Add**: pairs with `zip` | same |
+| `try_fold` | **Not now.** There is no `Try` trait (`try(expr)` is a builtin over `Result` and `Option`), so it would be `Result`-only, and a `for` with `try` in the body is the one spelling of a fallible fold | on a `Try` design |
+| `cycle`, `rposition` | On demand, after 0.3 | post-0.3 |
+| iterator `dedup` | **Never.** Not in Rust's std (it is `itertools`); `collect` then `ArrayList.dedup` | never |
+| `fuse` | **Never.** State the contract instead: after `next` returns `.None`, every later call returns `.None` (check std's adapters and `gen` satisfy it first) | never; a doc sentence on `Iterator.next` in v0.2.89 |
+| `map_while`, `scan` | **Never** unless measured: `take_while` then `map`; a loop with a local | never |
 
 ### S2. Container API parity sweep
 
-Absent from `ArrayList` *(measured)*: `dedup_by_key`, `splice`,
-`rotate_left`/`rotate_right`, `is_sorted`, `concat`/`join` on lists of
-lists, `repeat`, `iter().rev()` on the index walk. Absent from `HashMap`:
-`drain`, `into_keys`/`into_values`, `remove_entry` exists. Missing
-containers: `BTreeSet` (`BTreeMap` exists; `HashSet` exists), `BinaryHeap`
-is `PriorityQueue`, `VecDeque` is `Deque`. **Verdict: adopt as one
-checklist PR per container** (the API doc lists Rust's name beside Yo's),
-after V2b so the by-value signatures are the final ones.
+**Decided 2026-12-11 (VERDICTS-108, #2405); re-measured on develop `bf1505a0f`.** Two rows of
+the 2026-10-10 list were wrong or have landed: `ArrayList.dedup` exists
+(`std/collections/array-list.yo`), `HashMap.remove_entry` and `into_keys`/`into_values`
+exist, `ArrayList(ArrayList(T)).concat` exists, and `iter().rev()` exists. `rotate_left`/`rotate_right`
+exist only on integers. `BinaryHeap` is `PriorityQueue`; `VecDeque` is `Deque`. Absent:
+
+| Order | Row | Ruling | Release |
+| --- | --- | --- | --- |
+| 1 | `[T].split_at_mut`, `[T].split_at` | **Add first.** The only row with no safe spelling. It does not wait for P6 (scoped threads): it is useful alone (in-place algorithms), and P6's `scope-borrow-mut-disjoint` row then names a function that exists. Blocked by [a slice reborrow inside a tuple literal emitting `&(*slice)`](../../issues/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md) (S2): a user-level `split_at_mut` passes the borrow check today (both halves live together; a `push` on the owner while a half is live is E0911) and fails in the C compiler. Tests: both halves written, the owner frozen while a half lives, `mid > len` panics | v0.2.89 |
+| 2 | `ArrayList.dedup_by_key`, `dedup_by` | Add beside the existing `dedup` | v0.2.89 to v0.2.90 |
+| 3 | `ArrayList.is_sorted`, `is_sorted_by` | Add: also a readable `requires`/`ensures` predicate | same |
+| 4 | `HashMap.drain` | Add: parity with `ArrayList.drain` | same |
+| 5 | `BTreeSet` | Add, as `HashSet` is to `HashMap`: a wrapper over `BTreeMap(K, unit)`; deterministic order is what a compiler-like program wants. A new `std/collections/btree-set.yo` with its test and the `index.yo` export | v0.2.90 or v0.3.1 |
+| - | `ArrayList` `rotate_left`/`rotate_right` | On demand, after 0.3 | post-0.3 |
+| - | `splice`, list-of-lists `join`, `ArrayList.repeat` | **Never** unless measured: `drain` and `extend`; `flatten`; `resize` | never |
+
+The work is one PR per container (`array-list.yo`; `hash-map.yo` and its `.test.yo`), with the
+doc comments as the documentation (`yo context` reads them). Rows 2 to 4 are filler, not
+gates; the 0.3 freeze does not wait for them.
 
 ### S3. `LazyCell` / `LazyLock` and a non-atomic `OnceCell`
 
@@ -412,14 +433,14 @@ change.
 | Candidate | Size | Depends on | Suggested slot |
 | --- | --- | --- | --- |
 | L4 `unreachable`/`todo`/`unimplemented`, L7 `matches`, S4 `context` | small each | nothing | the next quiet week; one PR each |
-| S1 iterator adapters | medium | nothing | now |
+| S1 iterator adapters: `min_by`/`max_by`, `unzip` | small | nothing | v0.2.89 to v0.2.90 filler (VERDICTS-108) |
 | T2 `--deny warnings` + `allow` | small | nothing | now |
 | T5 backtraces | small | runtime only | now |
 | S3 single-thread `OnceCell`/`Lazy` | small | decision 41's `RefCell` PR | with it |
 | S5 `yo bench` | medium | CP0 opens | with CP0 |
 | T3 code actions, inlay hints | medium | nothing | after `yo fix`'s four repairs |
 | L5 record update, L3 labeled break | medium | V3b Generation B | after the flip |
-| S2 container parity | medium | V2b | after V2b |
+| S2 container parity: `split_at_mut` first, then `dedup_by*`, `is_sorted*`, `HashMap.drain`, `BTreeSet` | small each | the slice-reborrow S2 for `split_at_mut` | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
 | L1 slice parameters | large | V3b Generation B; a design doc | after the flip, when the copy count justifies it |
 | T1 doc tests run | medium | AGENT_KNOWLEDGE D4 | with D4 |
 | T4 fuzzing | medium | S5's declaration machinery | after S5 |

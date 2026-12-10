@@ -37,10 +37,20 @@ line baked in. `assert` and the other std modules that import `panic` (`std/asyn
 
 ## Fix direction
 
-The caller's location has to reach `panic` as a value. That is `source_location()`: `ZIG_ADOPTION_CANDIDATES.md`
-Z4, owned by `plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md` C6, whose defaulted
-`loc : SourceLocation = source_location()` parameter is folded at the call site. `panic` and `assert` take that
-parameter and print it instead of their own line. A narrower interim, marking `panic`/`assert` so codegen bakes
+The caller's location has to reach `panic` as a value. That is `caller_location()`: `ZIG_ADOPTION_CANDIDATES.md`
+Z4, owned by `plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md` C6 as amended by VERDICTS-108 §4 (2026-12-11).
+`source_location()` cannot do it as this paragraph first said: a `?=` default is recorded once at the definition,
+so `?= source_location()` would be the helper's own line for every caller. The split is two builtins:
+`caller_location()` is legal only as the `?=` default of a `SourceLocation` parameter and is filled at each direct
+call that omits the argument. `panic`, `assert`, `assert_eq`, `assert_ne`, `assert_approx` and `Option`/`Result`
+`unwrap`/`expect` take `(loc : SourceLocation) ?= caller_location()`, forward it, and print it instead of their own
+line.
+
+**Plan.** Generation A, the compiler (the two builtins, the prelude `SourceLocation`, a two-argument
+`__yo_panic(msg, loc)`), is on the v0.2.88 ROADMAP row; Generation B, std's adoption, is on v0.2.89 (a use of a new
+builtin in std fails the whole module under the seed, so std waits one release). This issue closes with Generation
+B and moves to `issues/fixed/` then. An operator trait's method (`Index`) cannot take the parameter, so an
+out-of-bounds subscript keeps naming a std line; that waits for a call chain. A narrower interim, marking `panic`/`assert` so codegen bakes
 the caller's token (Rust's `#[track_caller]`), needs the same plumbing for nested callers (a std method that
 calls `panic` on its caller's behalf, as `Arena.deinit` did), so Z4 is the fix rather than a special case.
 
