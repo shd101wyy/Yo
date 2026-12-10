@@ -6,8 +6,8 @@
 //! - GLOBAL-REACH: whether a function reaches a non-`Send` global (rule D1).
 //! - `YO_AUDIT_RC_WRITE`: decision 46's census of writes through a cell.
 //!
-//! The walks run over EVALUATED bodies: macro heads are followed through
-//! `macro_expansion`; nested callees are resolved through the func node's
+//! The walks run over EVALUATED bodies: lowered calls are followed through
+//! `lowered_to`; nested callees are resolved through the func node's
 //! ExprInfo value (plain calls) or the method-callee side-table (method
 //! calls). They are MAY-analyses: anything unresolvable answers "mutates".
 //!
@@ -51,7 +51,7 @@
   expr_info_capture_type,
   expr_info_index_method_value,
   expr_info_is_anonymous_function_definition,
-  expr_info_macro_expansion,
+  expr_info_lowered_to,
   scope_variables,
   is_mut_lend_value
 } :: import("../../expr-info.yo");
@@ -1416,7 +1416,7 @@ impl(
       expr_info_table_get(table, ast_expr_id(e)),
       .Some(info) => {
         match(
-          expr_info_macro_expansion(&info),
+          expr_info_lowered_to(&info),
           .Some(mx) => {
             _MsP.return_exprs(&mx, table, out, is_tail);
             return(());
@@ -1514,7 +1514,7 @@ impl(
       &info_opt,
       .Some(info) => {
         match(
-          expr_info_macro_expansion(&info.*),
+          expr_info_lowered_to(&info.*),
           .Some(mx) => {
             return(_MsP.classify(&mx, ctx));
           },
@@ -1752,7 +1752,7 @@ impl(
       info_opt,
       .Some(info) => {
         match(
-          expr_info_macro_expansion(&info),
+          expr_info_lowered_to(&info),
           .Some(mx) => {
             _MsP.flowing(&mx, ctx, out);
             return(());
@@ -2073,7 +2073,7 @@ impl(
       &info_opt,
       .Some(info) => {
         match(
-          expr_info_macro_expansion(&info.*),
+          expr_info_lowered_to(&info.*),
           .Some(mx) => {
             _MsP.collect(&mx, ctx);
             return(());
@@ -2556,7 +2556,7 @@ impl(
       &info_opt,
       .Some(info) => {
         match(
-          expr_info_macro_expansion(&info.*),
+          expr_info_lowered_to(&info.*),
           .Some(mx) => {
             // A local borrow: a `&mx` argument to this method's own recursive
             // call is rejected while the method is still being evaluated.
@@ -3183,7 +3183,7 @@ _rcw_crossing :: (fn(place : &AstExpr, table : &ExprInfoTable) -> Option(_RcwCro
   while(walking, {
     (expanded : Option(AstExpr)) = match(
       expr_info_table_get(table, ast_expr_id(&cur)),
-      .Some(ci) => match(expr_info_macro_expansion(&ci), .Some(mx) => Option(AstExpr).Some(mx), .None => Option(AstExpr).None),
+      .Some(ci) => match(expr_info_lowered_to(&ci), .Some(mx) => Option(AstExpr).Some(mx), .None => Option(AstExpr).None),
       .None => Option(AstExpr).None
     );
     match(
@@ -3293,7 +3293,7 @@ _rcw_walk :: (fn(e : &AstExpr, ctx : &mut _MspCtx, in_closure_in : bool) -> unit
     expr_info_table_get(&ctx.table, ast_expr_id(e)),
     .Some(info) => {
       match(
-        expr_info_macro_expansion(&info),
+        expr_info_lowered_to(&info),
         .Some(mx) => {
           return(_rcw_walk(&mx, ctx, in_closure));
         },
@@ -4227,11 +4227,11 @@ _gr_arm_test :: (fn(arm : &AstExpr, in_cond : bool) -> Option(AstExpr))(
   )
 );
 _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
-  // A macro call: the expansion is what runs.
+  // A lowered call: the lowering is what runs.
   match(
     expr_info_table_get(&ctx.table, ast_expr_id(e)),
     .Some(ei) => match(
-      expr_info_macro_expansion(&ei),
+      expr_info_lowered_to(&ei),
       .Some(exp) => {
         return(_gr_walk(&exp, ctx));
       },

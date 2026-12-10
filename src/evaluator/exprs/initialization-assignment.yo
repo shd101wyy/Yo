@@ -55,7 +55,7 @@
   register_thread_local,
   register_mut_global,
   expr_info_set_is_compile_time_only_assignment,
-  expr_info_set_macro_expansion,
+  expr_info_set_lowered_to,
   record_local_borrow_step_pin,
   note_self_lend_operand,
   is_reference_self_place,
@@ -272,7 +272,7 @@ _inout_place_chain :: (fn(place : &AstExpr, hops : &mut ArrayList(_InoutPlaceHop
 /// Codegen channel (init-assignment.yo `_generate_inout_local_binding`): the
 /// `:=` node's ExprInfo has unit type; the `inout(name)` LHS node's ExprInfo
 /// carries the PIN when one exists — `source_variable` = the hidden owning
-/// local, `macro_expansion` = the object expression it holds. The LHS node
+/// local, `lowered_to` = the object expression it holds. The LHS node
 /// is never dispatched through `generate_expression`, so neither field is
 /// read by anything else.
 _evaluate_inout_local_binding :: (
@@ -810,7 +810,7 @@ _evaluate_inout_local_binding :: (
     pin_var,
     .Some(pv) => {
       lhs_info.set_source_variable(Option(Variable).Some(Rc.clone(pv)));
-      expr_info_set_macro_expansion(&lhs_info, &pin_expr);
+      expr_info_set_lowered_to(&lhs_info, &pin_expr);
     },
     .None => ()
   );
@@ -1498,7 +1498,7 @@ _repoint_unadmitted_star :: (
 ///
 /// Codegen channel (init-assignment.yo `generate_local_borrow_repoint`): the
 /// `mut(cur)` node's ExprInfo carries the step: `source_variable` = the step
-/// pin, `macro_expansion` = the cell expression it takes.
+/// pin, `lowered_to` = the cell expression it takes.
 evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
@@ -1802,7 +1802,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
     step_pin,
     .Some(spv) => {
       lhs_info.set_source_variable(Option(Variable).Some(Rc.clone(spv)));
-      expr_info_set_macro_expansion(&lhs_info, &pin_expr);
+      expr_info_set_lowered_to(&lhs_info, &pin_expr);
     },
     .None => ()
   );
@@ -1949,7 +1949,7 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
   expr_info := new_expr_info(&env, t_unit());
   expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
-  expr_info_set_macro_expansion(&expr_info, &Option(AstExpr).Some(rp));
+  expr_info_set_lowered_to(&expr_info, &Option(AstExpr).Some(rp));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
   .Ok(Rc.clone(expr.*))
 });

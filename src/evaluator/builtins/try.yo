@@ -21,11 +21,11 @@
 //! ```
 //!
 //! (`__yo_try_e_K` itself when the two error types are one). Both
-//! expansions are recorded on their calls (`ExprInfo.macro_expansion`), so
+//! expansions are recorded on their calls (`ExprInfo.lowered_to`), so
 //! codegen emits them and every walk that follows expansions (the early-exit
 //! drops, the mutation summary, the async analyses) sees the `return`. A
 //! contracted body checks its `ensures` on that `return` as on any other
-//! (`check_contracted_macro_expansion`). The operand is evaluated once, as
+//! (`check_contracted_lowering`). The operand is evaluated once, as
 //! the binding's initializer; the binding is what lets the subject's type
 //! choose the arms.
 //!
@@ -49,7 +49,7 @@
   BF_TRY_MATCH,
   note_try_returns
 } :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_macro_expansion, record_macro_expansion } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
@@ -62,7 +62,7 @@
 { format_error_message, with_code } :: import("../../error.yo");
 { E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_contracted_macro_expansion, inherit_contracted_site } :: import("./contracts.yo");
+{ check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
@@ -265,8 +265,8 @@ _expand_to :: (fn(expr : &AstExpr, generated : &AstExpr, ctx : &EvalContext) -> 
       out.set_value(gen_info.value());
       out.set_control_flow(gen_info.control_flow());
       out.set_variable_name(gen_info.variable_name());
-      record_macro_expansion(ast_expr_id(expr), generated.clone());
-      expr_info_set_macro_expansion(&out, Option(AstExpr).Some(Rc.clone(generated.*)));
+      record_lowering(ast_expr_id(expr), generated.clone());
+      expr_info_set_lowered_to(&out, Option(AstExpr).Some(Rc.clone(generated.*)));
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
     },
     .None => ()
@@ -462,7 +462,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       mut(ids) := HashMap(ExprId, ExprId).new();
       placed := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
       // In a body with an `ensures`, the `return` checks it (E-0b).
-      built := try(check_contracted_macro_expansion(expr, placed));
+      built := try(check_contracted_lowering(expr, placed));
       // A diagnostic at this exit spells it `try` (the AFA-4c ruling's D3).
       note_try_returns(&built);
       g_try_match_expansions.with_mut({ key : key.clone(), built : Rc.clone(built) }(m) => m.insert(key, built));

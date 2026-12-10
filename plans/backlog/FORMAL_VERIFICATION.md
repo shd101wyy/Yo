@@ -688,7 +688,7 @@ function-definition time. The verifier changes the dispatch:
   errors); budget-exhausted ones keep their asserts. Net effect: proofs
   cost zero runtime, fallbacks keep today's safety.
 
-The `verify+` strip pass must follow `ExprInfo.macro_expansion` for any
+The `verify+` strip pass must follow `ExprInfo.lowered_to` for any
 spliced predicate inside macro-derived code — the same discipline the
 dup/drop optimizer already documents.
 
@@ -1151,7 +1151,7 @@ Tasks:
    unsat-core clause attribution; the JSON format.
 6. `verify+` stripping pass: remove asserts for Proved predicates
    (body rewrite keyed by spliced node ids; follows
-   `ExprInfo.macro_expansion`).
+   `ExprInfo.lowered_to`).
 7. Purity/substrate gating: the subset table's V3 row enforced with
    precise "outside the verifiable subset" errors.
 8. Tests: `tests/spec/verify_straight_line.test.yo` (positive proofs),

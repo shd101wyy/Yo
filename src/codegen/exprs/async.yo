@@ -56,7 +56,7 @@
   get_closure_await_analysis
 } :: import("../../evaluator/async/await-analysis.yo");
 { get_func_type, mark_io_async_sm_closure, register_io_async_closure_fid, lookup_io_async_closure_fid, is_fnonce_capture_struct } :: import("../../function-value.yo");
-{ ExprInfo, CaptureFieldInit, expr_info_capture_field_inits, expr_info_table_set, lookup_macro_expansion, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
+{ ExprInfo, CaptureFieldInit, expr_info_capture_field_inits, expr_info_table_set, lookup_lowering, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
 {
   extract_future_trait_from_type,
   type_implements_future
@@ -703,7 +703,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
     Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => {
       match(
-        lookup_macro_expansion(ast_expr_id(expr)),
+        lookup_lowering(ast_expr_id(expr)),
         .Some(me) => _collect_operand_holds_walk(&me, out, seen, context),
         .None => {
           if(ast_expr_is_fn_call_of(expr, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(expr, BK_MATCH, Option(usize).None), {
@@ -4212,18 +4212,18 @@ preregister_async_blocks_in_expr :: (fn(expr : &AstExpr, context : &mut Function
     }),
     .None => ()
   );
-  // Recurse into the callee, the arguments and a macro call's expansion. The
+  // Recurse into the callee, the arguments and a lowered call's lowering. The
   // callee holds the receiver of a method call, so `io.await(f, io).m()` (and
   // every template interpolation, which the parser desugars to
   // `e.to_string()`) awaits inside it; the arguments alone missed that await,
   // the async runtime was never emitted, and the blocking await's
   // `__yo_async_poll_step()` was an undeclared function in the C
   // (issues/fixed/an-await-in-a-method-receiver-does-not-pull-in-the-async-runtime.md).
-  // A macro call keeps its head in the AST, and the code emitted is its
-  // expansion: walk that instead of the raw arguments, as
+  // A lowered call keeps its head in the AST, and the code emitted is its
+  // lowering: walk that instead of the raw arguments, as
   // `expr_contains_await` does.
   match(
-    lookup_macro_expansion(ast_expr_id(expr)),
+    lookup_lowering(ast_expr_id(expr)),
     .Some(me) => {
       recur(&me, context);
       return(());

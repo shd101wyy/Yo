@@ -914,7 +914,7 @@ What actually remains to build:
   every phase of this plan does.
 - **Every lowering is an escape route** (2026-10-20). The set algebra is
   the small part; the cost is applying O3 in every walk that creates or
-  moves a value: macro expansions (`ExprInfo.macro_expansion`), closure
+  moves a value: lowerings (`ExprInfo.lowered_to`), closure
   capture structs, async state machines (captures and slots), effect
   handlers (`return`/`unwind`), `match` and `cond` arms, the specializer's
   per-instantiation bodies (Yo checks a generic body per specialization,

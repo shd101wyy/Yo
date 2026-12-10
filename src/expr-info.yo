@@ -444,7 +444,7 @@ ExprInfoRare :: (
     closure_function_value : Option(EvalValue),
     doc_comment : Option(String),
     capture_type : Option(TypeValue),
-    macro_expansion : Option(AstExpr),
+    lowered_to : Option(AstExpr),
     original_expr : Option(AstExpr),
     comptime_ref : Option(ComptimeRef),
     index_trait_ptr_type : Option(TypeValue),
@@ -769,23 +769,23 @@ expr_info_set_capture_type :: (fn(info : &ExprInfo, v : &Option(TypeValue)) -> u
   _expr_info_rare_put(info, r);
   ()
 });
-_vh_expr_info_macro_expansion :: (fn(d : &ExprInfoData) -> Option(AstExpr))(
+_vh_expr_info_lowered_to :: (fn(d : &ExprInfoData) -> Option(AstExpr))(
   match(
     &d.rare,
-    .Some(r) => r.*.*.macro_expansion.clone(),
+    .Some(r) => r.*.*.lowered_to.clone(),
     .None => Option(AstExpr).None
   )
 );
-expr_info_macro_expansion :: (fn(info : &ExprInfo) -> Option(AstExpr))(
-  info.*.*.with(_vh_expr_info_macro_expansion)
+expr_info_lowered_to :: (fn(info : &ExprInfo) -> Option(AstExpr))(
+  info.*.*.with(_vh_expr_info_lowered_to)
 );
 /// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_macro_expansion :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)({
+expr_info_set_lowered_to :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)({
   if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
     return(());
   });
   mut(r) := _expr_info_rare_take(info);
-  r.macro_expansion = v.*.clone();
+  r.lowered_to = v.*.clone();
   _expr_info_rare_put(info, r);
   ()
 });
@@ -1005,7 +1005,7 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     closure_function_value : Option(EvalValue).None,
     doc_comment : Option(String).None,
     capture_type : Option(TypeValue).None,
-    macro_expansion : Option(AstExpr).None,
+    lowered_to : Option(AstExpr).None,
     original_expr : Option(AstExpr).None,
     comptime_ref : Option(ComptimeRef).None,
     index_trait_ptr_type : Option(TypeValue).None,
@@ -3156,17 +3156,18 @@ fid_fully_specialized :: (fn(fid : &String) -> bool)({
   calls := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   (specs > usize(0)) && (specs >= calls)
 });
-// Macro-expansion side-table: a macro CALL's expanded form (e.g. `if(c, t, e)` →
-// its `cond(...)`), keyed by the call's expr id. Codegen lowers a macro
-// call ONLY via `ExprInfo.macro_expansion` (generation.yo) — but that per-pass
+// Lowering side-table: the node a call was rewritten to (e.g. a runtime cast →
+// its `__yo_as` node), keyed by the call's expr id. Codegen lowers such a
+// call ONLY via `ExprInfo.lowered_to` (generation.yo) — but that per-pass
 // ExprInfo gets OVERWRITTEN across eval passes: a later eval of the same call id
-// re-sets its table entry WITHOUT macro_expansion, so codegen then reads `None`
-// and emits "Failed to transpile" (this is exactly why every `if(...recur...)`
-// fails — confirmed: same id is macro-set once, then read with no expansion).
+// re-sets its table entry WITHOUT lowered_to, so codegen then reads `None`
+// and emits "Failed to transpile" (this was why every `if(...recur...)`
+// failed when `if` was a macro call: the same id was lowered once, then read
+// with no lowering).
 // The per-pass side-table is churnable, so this durable,
-// id-keyed table is written once by the macro path and
-// read by codegen as a FALLBACK when the per-pass ExprInfo lost it. A macro
-// call's expansion is a stable syntactic property of its id, so the record stays
+// id-keyed table is written once by the lowering and
+// read by codegen as a FALLBACK when the per-pass ExprInfo lost it. A call's
+// lowering is a stable syntactic property of its id, so the record stays
 // correct regardless of which pass last touched the ExprInfo. (Same pattern as
 // g_method_callee_values above.)
 /// The error a forced `io.async` closure body's definition-time trial
@@ -3240,24 +3241,24 @@ record_spec_instantiation :: (fn(spec_fid : &String, call_token : &Token, descri
   ()
 });
 lookup_spec_instantiation :: (fn(spec_fid : &String) -> Option(SpecInstantiation))(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get(spec_fid).cloned()));
-(g_macro_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
-/// Record the expanded form for a macro-call expr id.
-record_macro_expansion :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
+(g_lowerings : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// Record the node the call with this expr id was rewritten to.
+record_lowering :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
   record_owned_expr_id(call_id);
   me_expr := Rc.clone(expanded.*);
-  g_macro_expansions.with_mut({ call_id, me_expr }(m) => m.insert(call_id, me_expr));
+  g_lowerings.with_mut({ call_id, me_expr }(m) => m.insert(call_id, me_expr));
   ()
 });
-/// Look up the expanded form for a macro-call expr id, if recorded.
-lookup_macro_expansion :: (fn(call_id : ExprId) -> Option(AstExpr))(
-  g_macro_expansions.with(m => m.get(&call_id).cloned())
+/// Look up the node the call with this expr id was rewritten to, if recorded.
+lookup_lowering :: (fn(call_id : ExprId) -> Option(AstExpr))(
+  g_lowerings.with(m => m.get(&call_id).cloned())
 );
 derive(SpecInstantiation, Clone);
 // Module-level mutable-variable init expressions, collected during module-body
 // evaluation (`evaluate_anonymous_module_begin_exprs`) and consumed by codegen
 // to emit file-scope `static` declarations + initialize them in the main
 // wrapper. The `EvalValue` enum cannot hold the field, so this durable global is the idiomatic
-// eval→codegen bridge (same pattern as g_macro_expansions / g_method_callee_values
+// eval→codegen bridge (same pattern as g_lowerings / g_method_callee_values
 // above). Dedup by expr id bounds re-collection across the evaluator's multiple
 // passes; codegen additionally dedups by resolved C variable name (a global may
 // still be recorded under distinct clone ids) to avoid duplicate C declarations.
@@ -3326,8 +3327,8 @@ export(
   expr_info_set_capture_field_inits,
   expr_info_capture_type,
   expr_info_set_capture_type,
-  expr_info_macro_expansion,
-  expr_info_set_macro_expansion,
+  expr_info_lowered_to,
+  expr_info_set_lowered_to,
   expr_info_original_expr,
   expr_info_set_original_expr,
   expr_info_comptime_ref,
@@ -3624,7 +3625,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
 export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, mark_reference_self_place, is_reference_self_place);
 export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
-export(record_macro_expansion, lookup_macro_expansion);
+export(record_lowering, lookup_lowering);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);
 export(trial_body_site, record_generic_trial_error, clear_generic_trial_error, lookup_generic_trial_error);
 export(SpecInstantiation, record_spec_instantiation, lookup_spec_instantiation);
@@ -3648,7 +3649,7 @@ _purge_expr_side_tables_at :: (fn(id : usize) -> unit)({
   _g := g_generic_callee_types.with_mut(m => m.remove(&id));
   _b := g_io_builtin_calls.with_mut(m => m.remove(&id));
   _v := g_method_callee_values.with_mut(m => m.remove(&id));
-  _m := g_macro_expansions.with_mut(m => m.remove(&id));
+  _m := g_lowerings.with_mut(m => m.remove(&id));
   _p := g_local_borrow_step_pins.with_mut(m => m.remove(&id));
   _d := g_immediate_old_value_drops.with_mut(m => m.remove(&id));
   _s := g_skipped_operand_drops.with_mut(m => m.remove(&id));
@@ -3699,7 +3700,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
 });
 /// Total entries across those tables (the B2 plateau test's probe).
 expr_side_table_entry_count :: (fn() -> usize)(
-  g_method_callee_types.with(_c_len_8) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_macro_expansions.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
+  g_method_callee_types.with(_c_len_8) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
 export(record_module_level_init_expr, get_module_level_init_exprs);
 export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_entry_count);

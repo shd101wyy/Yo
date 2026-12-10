@@ -15,7 +15,7 @@
 { is_io_async_call, is_io_await_call, extract_future_trait_from_type, get_future_variable_id_ } :: import("../../evaluator/async/await-analysis.yo");
 { extract_target_variable_id } :: import("../../evaluator/shared/suspension-analysis.yo");
 { expr_contains_await, expr_contains_while_with_await } :: import("../../expr-traversal.yo");
-{ expr_info_primitive_pattern_values, expr_info_is_primitive_match, lookup_macro_expansion, some_resolution } :: import("../../expr-info.yo");
+{ expr_info_primitive_pattern_values, expr_info_is_primitive_match, lookup_lowering, some_resolution } :: import("../../expr-info.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 
@@ -94,12 +94,12 @@ collect_branch_await_exprs :: (
     out.push(Rc.clone(expr.*));
     return(());
   });
-  // A macro call (`if`, ...) keeps its macro head in the AST; the exprs the
-  // evaluator ANNOTATED live in the expansion. Walking the raw args here
+  // A lowered call (`try`, a clone or a cast, ...) keeps its own head in the AST;
+  // the exprs the evaluator ANNOTATED live in the lowering. Walking the raw args here
   // collects await exprs with no ExprInfo, which the access builder cannot
-  // type. Every tree walk in this family follows the expansion.
+  // type. Every tree walk in this family follows the lowering.
   match(
-    lookup_macro_expansion(ast_expr_id(expr)),
+    lookup_lowering(ast_expr_id(expr)),
     .Some(me) => {
       recur(&me, out);
       return(());

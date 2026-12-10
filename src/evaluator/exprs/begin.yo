@@ -56,8 +56,8 @@ pragma(Pragma.AllowUnsafe);
   expr_info_early_return_only_deferred_drop_expressions,
   expr_info_is_anonymous_function_definition,
   expr_info_is_compile_time_only_assignment,
-  expr_info_macro_expansion,
-  lookup_macro_expansion,
+  expr_info_lowered_to,
+  lookup_lowering,
   expr_info_set_capture_type,
   expr_info_set_comptime_ref,
   expr_info_set_early_return_only_deferred_drop_expressions,
@@ -178,16 +178,16 @@ _try_synthesize_return_type :: (
 // ---------------------------------------------------------------------------
 // _check_keyword_position
 // ---------------------------------------------------------------------------
-/// The expansion `e` stands for: its info's, or the durable record
-/// (`record_macro_expansion`) when a later evaluation overwrote the info
+/// The lowering `e` stands for: its info's, or the durable record
+/// (`record_lowering`) when a later evaluation overwrote the info
 /// without it, as codegen's lookup (`generation.yo`) reads it. A walk over
 /// evaluated code that misses it misses the expansion's exits (the
 /// `return` of a `try(...)` expansion that is a block's tail).
 _expansion_of :: (fn(e : &AstExpr, ei : &ExprInfo) -> Option(AstExpr))(
   match(
-    expr_info_macro_expansion(ei),
+    expr_info_lowered_to(ei),
     .Some(mx) => Option(AstExpr).Some(mx),
-    .None => lookup_macro_expansion(ast_expr_id(e))
+    .None => lookup_lowering(ast_expr_id(e))
   )
 );
 /// Verify that a control-flow keyword (`return`, `break`, `continue`)
@@ -482,7 +482,7 @@ _m3_first_arg_after_move :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), var
 /// after a by-value operand of a plain call moved `variable` and before the
 /// call itself (`ArgMoveRegion`, expr-info.yo): an effect escape there still
 /// owns the value. The walk visits what the M3 walks visit: no function
-/// boundary, a macro call through its expansion, and the operands of plain
+/// boundary, a lowered call through its lowering, and the operands of plain
 /// calls only (a block's statements, a `cond`/`match` and a loop are not
 /// argument lists).
 _m3_note_arg_move_region :: (fn(expr : &AstExpr, variable : &Variable, ct : &Token, ctx : &EvalContext) -> bool)(
@@ -838,9 +838,9 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
 /// attach `drop_expr` to every `break`/`continue` in `expr` that leaves the
 /// block declaring `variable` while the variable is live and not yet
 /// consumed. A `break` or `continue` inside a loop nested in that block exits
-/// only the nested loop, so the walk does not enter a `while`; a macro call
-/// is walked through its expansion alone (a `for` body sits inside the
-/// expansion's `while`, and its raw `x => body` argument is the same nodes).
+/// only the nested loop, so the walk does not enter a `while`; a lowered call
+/// is walked through its lowering alone (a `for` body sits inside the
+/// desugar's `while`, and its raw `x => body` argument is the same nodes).
 /// Without it, `b := make(); if(c, { break; }); sink(b);` in a loop body
 /// skipped `b`'s drop on the `break` path
 /// (issues/fixed/2026-10-23-a-break-or-continue-before-a-later-move-skips-the-drop-of-a-loop-body-local.md).
@@ -916,7 +916,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
     Rc(.Atom(_, _)) => ()
   )
 });
-/// Does `e` (following `macro_expansion`) contain an assignment `name = …`?
+/// Does `e` (following `lowered_to`) contain an assignment `name = …`?
 /// A `&mut name` lend counts as one, since the callee may store a new value
 /// into the slot, and so does a method call whose `self : &mut Self` receiver
 /// is `name` itself (`_call_lends_receiver_mut`).
@@ -1113,7 +1113,7 @@ _ic_while_runs_body :: (fn(args : &ArrayList(AstExpr)) -> bool)(
 /// label before `:` are not reads. A `while` that holds the site runs it
 /// again when a path through the site reaches the next iteration (`!done`, or
 /// a `continue`) and the loop reads `v` and assigns it nowhere. Follows
-/// `macro_expansion` as the dup collector does.
+/// `lowered_to` as the dup collector does.
 _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : &mut _ICScan, ctx : &EvalContext) -> unit)({
   if(acc.later || acc.done, {
     return(());
@@ -2471,7 +2471,7 @@ _evaluate_begin_expression_impl :: (
           old_assign := match(
             expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
             .Some(oa_info) => match(
-              expr_info_macro_expansion(&oa_info),
+              expr_info_lowered_to(&oa_info),
               .Some(oa_mx) => if(ast_expr_is_fn_call_of(&oa_mx, BK_ASSIGN, .None), oa_mx, evaluated.clone()),
               .None => evaluated.clone()
             ),

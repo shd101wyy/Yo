@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
   ast_rewritten_node
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
-{ lookup_method_callee_value, lookup_macro_expansion, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_macro_expansion } :: import("../expr-info.yo");
+{ lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref } :: import("../types/definitions.yo");
 { canonical_module_path } :: import("../utils.yo");
 { unique_box_payload_type } :: import("../types/guards.yo");
@@ -140,8 +140,8 @@ _same_recursion_clique :: (fn(a : &String, b : &String) -> bool)({
   found
 });
 /// Scan one expression for calls to task functions, recording
-/// `(caller, callee)` fid edges. Follows `ExprInfo.macro_expansion` for
-/// macro calls (the optimizer-family discipline); reads the callee
+/// `(caller, callee)` fid edges. Follows `ExprInfo.lowered_to` for
+/// lowered calls (the optimizer-family discipline); reads the callee
 /// FuncVal from the func-slot atom's ExprInfo — the same source the walk
 /// resolves, so the edges match what the walk will see.
 _scan_call_edges :: (
@@ -159,7 +159,7 @@ _scan_call_edges :: (
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       expanded := match(
         expr_info_table_get(table, ast_expr_id(e)),
-        .Some(ei) => expr_info_macro_expansion(&ei),
+        .Some(ei) => expr_info_lowered_to(&ei),
         .None => Option(AstExpr).None
       );
       match(
@@ -698,8 +698,8 @@ _enum_ctor_name :: (fn(enum_id : &String, variant : &String) -> String)(
 // ============================================================================
 /// One obligation discovered in a body.
 /// The runtime guard an AoRTE obligation corresponds to. `node_id` is the
-/// in-process trust key (exact across specializations and macro
-/// expansions); `(module, row, column, class)` is the display key, the same
+/// in-process trust key (exact across specializations and
+/// lowerings); `(module, row, column, class)` is the display key, the same
 /// position the guard prints, 0-based like the token
 /// (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §4.2).
 GuardSite :: struct(
@@ -2424,11 +2424,11 @@ _emit_exit_ensures :: (fn(ctx : &mut VcCtx, value : &VcTerm, at : Option(AstExpr
 });
 /// The expansion the evaluator recorded for the call `e` (on its ExprInfo,
 /// else in the durable record), unless it is `e` itself.
-_recorded_expansion :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(AstExpr))({
+_recorded_lowering :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(AstExpr))({
   xp := match(
     expr_info_table_get(table, ast_expr_id(e)),
-    .Some(ei) => match(expr_info_macro_expansion(&ei), .Some(x) => Option(AstExpr).Some(x), .None => lookup_macro_expansion(ast_expr_id(e))),
-    .None => lookup_macro_expansion(ast_expr_id(e))
+    .Some(ei) => match(expr_info_lowered_to(&ei), .Some(x) => Option(AstExpr).Some(x), .None => lookup_lowering(ast_expr_id(e))),
+    .None => lookup_lowering(ast_expr_id(e))
   );
   match(
     xp,
@@ -2456,7 +2456,7 @@ _contains_return :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)(
         i = (i + usize(1));
       });
       match(
-        _recorded_expansion(table, e),
+        _recorded_lowering(table, e),
         .Some(xp) => _contains_return(table, &xp),
         .None => false
       )
@@ -3556,9 +3556,9 @@ _or_terms :: (fn(ts : &ArrayList(VcTerm)) -> VcTerm)({
   r
 });
 /// Collect every source name ASSIGNED inside a loop body: `:=`/`=` LHS
-/// names (the havoc set). Follows `ExprInfo.macro_expansion` for macro
-/// calls (`for`, user macros — the branch structure
-/// lives in the expansion, not the macro call; the optimizer-family
+/// names (the havoc set). Follows `ExprInfo.lowered_to` for lowered
+/// calls (`try`, clones, casts — the branch structure
+/// lives in the lowering, not the call; the optimizer-family
 /// discipline from issues/fixed/where-constraints-arraylist-96b-leak.md).
 /// Names already in `out` are skipped (idempotent).
 _scan_assigned :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
@@ -3566,10 +3566,10 @@ _scan_assigned :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut ArrayList
     e,
     Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, f, Rc(fargs), _, _)) => {
-      // Macro calls: the semantics live in the expansion.
+      // Lowered calls: the semantics live in the lowering.
       expanded := match(
         expr_info_table_get(table, ast_expr_id(e)),
-        .Some(ei) => expr_info_macro_expansion(&ei),
+        .Some(ei) => expr_info_lowered_to(&ei),
         .None => Option(AstExpr).None
       );
       match(
@@ -4223,7 +4223,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
     return(Option(VcTerm).None);
   });
   // The body is walked in the loop the call was desugared to, or in the
-  // macro expansion the evaluator typed (the
+  // lowering the evaluator typed (the
   // source-form arguments carry no types): `{ it := xs.into_iter();
   // while(true, { [invariant(...);] tmp := it.next();
   // match(tmp, .Some(x) => body, .None => { break; }) }) }`, or the read
@@ -4232,7 +4232,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
     _desugared_for_call(e).is_some() => _for_expansion_loop(e),
     true => match(
       expr_info_table_get(&ctx.table, ast_expr_id(e)),
-      .Some(ei) => match(expr_info_macro_expansion(&ei), .Some(xp) => _for_expansion_loop(&xp), .None => Option(LoopAnnotations).None),
+      .Some(ei) => match(expr_info_lowered_to(&ei), .Some(xp) => _for_expansion_loop(&xp), .None => Option(LoopAnnotations).None),
       .None => Option(LoopAnnotations).None
     )
   );
@@ -5020,7 +5020,7 @@ _call_term :: (
     return(_match_term(ctx, e, args));
   });
   // --- while: the V4 havoc-invariant encoding ----------------------
-  // `for` is a macro over while whose expansion drives an iterator
+  // `for` is a desugar over while whose expansion drives an iterator
   // (`iter.next()` — an uncontracted trait call over collection state);
   // that needs the collection model of the later phases, so it stays
   // outside the subset with a precise error (the idiomatic replacement —
@@ -6406,7 +6406,7 @@ _deref_write_as_rebind :: (fn(ctx : &mut VcCtx, stmt : AstExpr) -> AstExpr)({
     return(stmt);
   });
   match(
-    match(expr_info_table_get(&ctx.table, ast_expr_id(&stmt)), .Some(ei) => expr_info_macro_expansion(&ei), .None => Option(AstExpr).None),
+    match(expr_info_table_get(&ctx.table, ast_expr_id(&stmt)), .Some(ei) => expr_info_lowered_to(&ei), .None => Option(AstExpr).None),
     .Some(xp) => cond(
       ast_expr_is_fn_call_of(&xp, "=", .Some(usize(2))) => xp,
       true => stmt
@@ -7323,11 +7323,11 @@ _callee_call_term :: (
     )
   );
   if(callee_id.is_none(), {
-    // A call the evaluator expanded (a macro, `x.clone()` of a value it
-    // copies) is the expansion it recorded, which is what codegen emits: a
+    // A call the evaluator lowered (`try`, `x.clone()` of a value it
+    // copies) is the lowering it recorded, which is what codegen emits: a
     // `return` in it leaves this function like one written here.
     match(
-      _recorded_expansion(&ctx.table, e),
+      _recorded_lowering(&ctx.table, e),
       .Some(xp) => {
         return(_expr_term(ctx, &xp));
       },
@@ -8707,7 +8707,7 @@ _callee_frame_open :: (fn(fv : &EvalValue, table : &ExprInfoTable) -> bool)({
   open
 });
 /// Does `e` contain a call to a contracted callee whose frame is open?
-/// Follows macro expansions (the walk sees the expansion) and both the
+/// Follows lowerings (the walk sees the lowering) and both the
 /// callee and the argument positions.
 _frame_scan_open :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)({
   f := match(
@@ -8724,7 +8724,7 @@ _frame_scan_open :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)({
   );
   expanded := match(
     expr_info_table_get(table, ast_expr_id(e)),
-    .Some(ei) => expr_info_macro_expansion(&ei),
+    .Some(ei) => expr_info_lowered_to(&ei),
     .None => Option(AstExpr).None
   );
   match(

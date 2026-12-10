@@ -7,13 +7,13 @@
 //!
 //! Helpers:
 //!   * `expr_tree_contains_return` — true if `return` appears outside a
-//!     function boundary. The macro-expansion case is omitted because `ExprInfo.macro_expansion`
+//!     function boundary. The lowering case is omitted because `ExprInfo.lowered_to`
 //!     lives in a side table not reachable from a raw `AstExpr`.
 //!   * `expr_contains_loop_terminator` — also matches `break`.
 //!   * `expr_contains_await` — also matches `io.await` calls.
 //!
 //! All of these are AST-only baselines: anything that lives in `ExprInfo`
-//! (macro expansions, io-builtin markers) is not reachable from a raw
+//! (lowerings, io-builtin markers) is not reachable from a raw
 //! `AstExpr` and is not consulted.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
@@ -36,7 +36,7 @@ pragma(Pragma.AllowUnsafe);
   BK_BEGIN,
   BK_WHILE
 } :: import("./expr.yo");
-{ lookup_macro_expansion, record_future_io_row_unreached } :: import("./expr-info.yo");
+{ lookup_lowering, record_future_io_row_unreached } :: import("./expr-info.yo");
 { codegen_tables_enabled, canonical_module_path } :: import("./utils.yo");
 { is_io_await_call, is_io_async_call } :: import("./evaluator/async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 /// Skips new function/closure boundaries; recurses into cond/match
 /// branches.
 ///
-/// The macro-expansion case is omitted — `ExprInfo.macro_expansion` lives in
+/// The lowering case is omitted — `ExprInfo.lowered_to` lives in
 /// a side table (`ExprInfoTable`) and is not reachable from a raw `AstExpr`,
 /// so this helper is an AST-only baseline.
 expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
@@ -198,7 +198,7 @@ expr_contains_loop_terminator :: (fn(expr : &AstExpr) -> bool)(
 ///
 /// AST-only convention, like the siblings above: io.await / io.async are
 /// detected via `is_io_await_call` / `is_io_async_call` (dot-access pattern);
-/// the ExprInfo-only cases (`macroExpansion`, type-value /
+/// the ExprInfo-only cases (`lowered_to`, type-value /
 /// `typeImplementsFn` callee skips) are omitted — `ExprInfo` lives in a side
 /// table not reachable from a raw `AstExpr`.
 expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
@@ -210,16 +210,16 @@ expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
       if(is_io_await_call(expr), {
         return(true);
       });
-      // A macro call (`if(...)`) keeps its macro head in the AST; the nodes
+      // A lowered call keeps its own head in the AST; the nodes
       // the evaluator actually stamped (io-builtin markers included) are the
-      // EXPANSION's clones, so an `aio.await(...)` inside a raw `if` arg is
-      // invisible to this walk — recurse into the expansion instead. Mirrors
+      // LOWERING's clones, so an `aio.await(...)` inside a raw argument is
+      // invisible to this walk — recurse into the lowering instead. Mirrors
       // `exprContainsAwait`, which follows
-      // `expr.$.macroExpansion`. Without this, an if-in-while body whose
+      // `expr.$.lowered_to`. Without this, an if-in-while body whose
       // branch awaits emitted "Expected await in while loop body but none
       // found" — the loop body vanished and the program spun forever.
       match(
-        lookup_macro_expansion(ast_expr_id(expr)),
+        lookup_lowering(ast_expr_id(expr)),
         .Some(me) => {
           return(recur(&me));
         },
@@ -291,9 +291,9 @@ expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
 /// `while_loop_N_continue` / `after_while_loop_N` labels, only when it knows the
 /// loop encloses another suspending loop. A shallow scan of the body's
 /// top-level expressions misses the ordinary shapes — the inner loop usually
-/// sits inside a `match` arm or an `if`, and `if(...)` keeps its macro head in
-/// the AST, so the branch structure is only reachable through the macro
-/// expansion. Missing it makes the outer loop lower as if it were innermost: no
+/// sits inside a `match` arm or a `cond`, and a lowered call keeps its own head
+/// in the AST, so its branch structure is only reachable through the
+/// lowering. Missing it makes the outer loop lower as if it were innermost: no
 /// back-edge and no exit label, so its body runs once and control never returns
 /// to it. Honors the same boundaries as `expr_contains_await`.
 ///
@@ -306,7 +306,7 @@ expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
         return(true);
       });
       match(
-        lookup_macro_expansion(ast_expr_id(expr)),
+        lookup_lowering(ast_expr_id(expr)),
         .Some(me) => {
           return(recur(&me));
         },
