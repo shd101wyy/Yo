@@ -3844,3 +3844,17 @@ test("return of a function-local compile-time constant returns its value", {
   assert(_rcl_after_runtime_stmt(i32(200)) == i32(201), "the early return still returns its runtime value");
   assert(_rcl_no_params(), "a bool constant from a function with no parameters");
 });
+// C6 (plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md): `source_location()` is a
+// compile-time `SourceLocation` of the site where it is written. `yo test`
+// reprints this file, so the two sites are read against each other (one line,
+// 19 columns apart) rather than against fixed numbers.
+_ct_site_a :: source_location();
+_ct_sites :: (source_location(), source_location());
+comptime_assert(_ct_sites.0.line == _ct_sites.1.line);
+comptime_assert((_ct_sites.1.column - _ct_sites.0.column) == u32(19));
+comptime_assert(_ct_sites.0.line == (_ct_site_a.line + u32(1)));
+test("source_location() gives the file, line and column of its own site", {
+  assert(_ct_sites.0.file == _ct_site_a.file, "one file");
+  assert(String.from(_ct_site_a.file).ends_with(".yo"), "a Yo source path");
+  assert((_ct_site_a.column == u32(15)) && (_ct_sites.0.column == u32(15)), "the column of `source_location`");
+});
