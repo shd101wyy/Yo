@@ -2,7 +2,7 @@
 
 `derive` is a compile-time builtin that automatically generates trait implementations for struct and enum types. It works similarly to Rust's `#[derive(...)]` attribute but uses function call syntax.
 
-`derive` generates the impls of seven traits itself: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (`std/prelude`) and `Debug` (`std/fmt`). The list is closed; for any other trait, write the `impl`. `Error` (`std/error`) and `ToJson` / `FromJson` (`std/encoding/json`) are still derived by rules that `std` registers with `derive_rule` (below); they become written impls in a later release.
+`derive` generates the impls of seven traits itself: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (`std/prelude`) and `Debug` (`std/fmt`). The list is closed: for any other trait, write the `impl` ([below](#traits-you-write-the-impl-for)), including `Error` (`std/error`) and `ToJson` / `FromJson` (`std/encoding/json`).
 
 `derive` identifies the trait by what its argument names, not by how it is spelled: `MyClone :: Clone; derive(P, MyClone);` derives `Clone`, and a trait of your own that happens to be named `Debug` is not std's `Debug` (`derive` rejects it and says to write the `impl`).
 
@@ -114,38 +114,7 @@ p := Point(i32(1), i32(2));
 // p.debug_string() returns "Point(1, 2)"
 ```
 
-There is no derive for `Display`: a structural render is **not** a user-facing message, so an error type would print `JsonError.UnexpectedEnd` where it wants `unexpected end of input`. Reach for `Debug` when you want the structure, and for `Error` (below) or a hand-written `Display` when you want prose.
-
-### Error
-
-Generates `Display` **and** `Error` from one message per variant — `thiserror`'s `#[error("…")]`, in the syntax Yo already has. **Enums only**: a struct error has exactly one message, so write that `Display` impl by hand.
-
-```yo
-JsonError :: enum(
-  UnexpectedChar(ch : u8, pos : usize),
-  UnexpectedEnd,
-  Other(msg : String)
-);
-derive(
-  JsonError,
-  Error(
-    .UnexpectedChar => `unexpected character at position ${pos}`,
-    .UnexpectedEnd => `unexpected end of input`,
-    .Other => `JSON error: ${msg}`
-  )
-);
-```
-
-The message is **ordinary Yo**, spliced into the match arm that binds the payload, so `${pos}` is the variant's own field rather than a positional `{0}`. A typo in a field name is an ordinary unresolved-name error.
-
-Two things to know:
-
-- **Messages go in declaration order**, and each is checked against the variant it lands on — so adding, removing, renaming or reordering a variant is a compile error, not a silently swapped message.
-- It emits both traits because `Error` requires `Self <: Display`. So one `derive` stands in for a `Display` impl plus a separate `impl(T, Error());` line.
-
-### ToJson / FromJson
-
-Registered by `std/encoding/json`. `derive(T, ToJson)` generates a `JsonValue` encoder from the type's fields; `derive(T, FromJson)` generates the decoder. See `docs/en-US/JSON.md` for the field-name and `Option` conventions.
+There is no derive for `Display`: a structural render is **not** a user-facing message, so an error type would print `JsonError.UnexpectedEnd` where it wants `unexpected end of input`. Reach for `Debug` when you want the structure, and for a written `Display` ([below](#error)) when you want prose.
 
 ## Multiple Traits
 
@@ -216,130 +185,83 @@ The requirement above applies to the container as well. `ArrayList` implements `
 
 `Clone` can be derived on this shape too: `derive(Node, Clone)` gives the clone its own `children` list, while a plain copy of a `Node` shares the list by handle.
 
-## `derive_rule` — User-Registrable Derive Rules
+## Traits you write the `impl` for
 
-`derive_rule` lets trait authors register how their traits should be derived. Once registered, `derive(Type, MyTrait(Type))` works exactly like the standard traits.
+`derive` with any trait outside the seven is error E0635, which says to write the `impl`. The `impl` goes beside the type, and its body is the code that runs.
 
-### Defining a Derive Rule
+### Error
 
-A derive rule is a comptime function with signature:
-
-```yo
-fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr)
-```
-
-- `T` — the target type being derived for
-- `ctx` — a `DeriveContext` struct with `target` (Expr), `forall_params`, `where_clause`
-- `trait_params` — trait constructor arguments as a list of Exprs
-
-The function returns an `Expr` (via `quote` or `.to_expr()`) representing the `impl` block to generate.
-
-### Example: Struct Equality
+An error enum writes its `Display` impl, one message per variant, and `Error()` (`Error` requires `Self <: Display`).
 
 ```yo
-// Define a custom equality trait
-MyEq :: (fn(comptime(Rhs) : Type) -> comptime(Trait))(
-  trait(
-    my_eq : (fn(self : Self, other : Rhs) -> bool)
-  )
-);
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
 
-// Provide base impls
-impl(i32, MyEq(i32)(my_eq : ((self, other) -> (self == other))));
-impl(bool, MyEq(bool)(my_eq : ((self, other) -> (self == other))));
-
-// Register derive rule for MyEq
-my_derive_eq :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-  info :: Type.get_info(T);
-  eq_body :: cond(
-    info.is_struct() => cond(
-      (Type.get_struct_fields(T).len() == usize(0)) => quote(true),
-      true => Type.join_fields(
-        T,
-        (fn(comptime(field) : FieldInfo) -> comptime(Expr))(
-          quote(self.(unquote(field.name.to_expr())).my_eq(other.(unquote(field.name.to_expr()))))
-        ),
-        quote(&&)
-      )
-    ),
-    true => quote(false)
-  );
-  ctx.make_impl(
-    quote(
-      MyEq(unquote_splicing(trait_params))(
-        my_eq : ((self, other) -> unquote(eq_body))
-      )
-    )
-  )
-});
-
-derive_rule(MyEq, my_derive_eq);
-
-// Now derive works for any struct
-Point :: struct(x : i32, y : i32);
-derive(Point, MyEq(Point));
-// p1.my_eq(p2) works!
-```
-
-### DeriveContext
-
-`DeriveContext` (defined in `std/prelude.yo`) provides:
-
-- `target : Expr` — the raw target type expression for splicing
-- `forall_params : Option(Expr)` — optional generic clause from the derive call
-- `where_clause : Option(Expr)` — optional where clause
-- `make_impl(trait_body : Expr) -> Expr` — constructs the complete `impl(...)` expression with proper generic/where wrapping
-
-### Enum Derive Rules
-
-For fieldless enums, use `Type.map_variants` to generate match branches:
-
-```yo
-info.is_enum() => {
-  match_branches :: Type.map_variants(
-    T,
-    (fn(comptime(variant) : VariantInfo) -> comptime(Expr))(
-      quote(
-        .(unquote(variant.name.to_expr())) => match(
-          other,
-          .(unquote(variant.name.to_expr())) => true,
-          _ => false
+JsonError :: enum(UnexpectedChar(pos : usize), UnexpectedEnd, Other(msg : String));
+impl(
+  JsonError,
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .UnexpectedChar(pos) => `unexpected character at position ${pos}`,
+          .UnexpectedEnd => `unexpected end of input`,
+          .Other(msg) => `JSON error: ${msg}`
         )
       )
     )
-  );
-  quote(match(self, unquote_splicing(match_branches)))
-}
+  ),
+  Error()
+);
 ```
 
-### Generic Derive with generic/where
+Each arm binds its variant's payload positionally, so `${pos}` is the variant's own field. The `match` keeps the messages in step with the enum: a new variant is a non-exhaustive match (E0607), and a new payload field makes the arm's pattern the wrong shape (E0626).
 
-Derive rules work with generic types using `generic` and `where`:
+### ToJson / FromJson
+
+`std/encoding/json` defines both traits: `to_json` builds a `JsonValue`, `from_json` decodes one into `Result(Self, JsonError)`. A struct writes them field by field, through each field type's own impl:
 
 ```yo
-Pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
-  struct(first : A, second : B)
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ ToJson, FromJson, JsonValue, JsonError, encode, decode } :: import("std/encoding/json");
+
+User :: struct(name : String, age : i32);
+impl(
+  User,
+  ToJson(
+    to_json : (
+      self -> {
+        mut(obj) := JsonValue.object();
+        obj.insert(String.from("name"), self.name.to_json());
+        obj.insert(String.from("age"), self.age.to_json());
+        obj
+      }
+    )
+  ),
+  FromJson(
+    from_json : (
+      v -> {
+        name := match(v.get("name"), .Some(j) => try(String.from_json(&j)), .None => return(.Err(.Other(`missing field name`))));
+        age := match(v.get("age"), .Some(j) => try(i32.from_json(&j)), .None => return(.Err(.Other(`missing field age`))));
+        .Ok(User(name : name, age : age))
+      }
+    )
+  )
 );
 
-derive(generic(T1, T2), Pair(T1, T2), where(T1 <: MyEq(T1), T2 <: MyEq(T2)), MyEq(Pair(T1, T2)));
+main :: (fn() -> unit)({
+  s := encode(&User(name : String.from("Ada"), age : i32(36)));
+  println(&s); // {"name":"Ada","age":36}
+  match(decode(User, &s.as_str()), .Ok(u) => println(&u.name), .Err(e) => println(&e));
+});
+export(main);
 ```
 
-The `DeriveContext.make_impl` method automatically includes the generic/where clauses in the generated impl.
-
-### Lookup Order
-
-When `derive(Type, Trait)` is called:
-
-1. **One of the seven builtin traits**, identified by what `Trait` names: the compiler generates the impl
-2. **A registered derive rule** (via `derive_rule`), by the trait's spelled name
-3. **Error** — if neither matches
-
-### Rules in std
-
-`Error` is derived by `std/error.yo`'s rule, the only one that emits two trait bodies from one call (`Error` requires `Self <: Display`, so it builds the `impl(T, Display(…), Error())` expression itself rather than going through `DeriveContext.make_impl`). `ToJson` and `FromJson` are derived by `std/encoding/json.yo`'s rules. These rules build their impls as strings with `comptime_str` and `.to_expr()`.
-
-`std` also still carries rules for the seven builtin traits (`std/prelude.yo`, `std/fmt/display.yo`), because the previous release, which builds the compiler, derives through them. The compiler ignores them unless `YO_DERIVE_RULES=1` is set, which compares the two. They are deleted when the next release no longer needs them.
+`encode` and `decode` go through these impls, and so does a container of the type (`ArrayList(User)`, `Option(User)`).
 
 ## Type Reflection
 
-Derive rules can inspect types at compile time using `Type.get_info(T)` and the `__yo_type_*` builtins. See [TYPE_REFLECTION.md](./TYPE_REFLECTION.md) for the full documentation.
+A comptime function can read a type's fields and variants with `Type.get_info(T)` to compute a value or a type from its shape: a field count, a layout check, a type constructor. See [TYPE_REFLECTION.md](./TYPE_REFLECTION.md).

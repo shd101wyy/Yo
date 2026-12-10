@@ -1,7 +1,7 @@
 //! Yo parser — converts a token stream (from the lexer) into an AST (list of AstExpr).
 //! The parser uses recursive descent.
 //!
-//! Note: The AST type is `AstExpr` (not `Expr`) to avoid conflict with the prelude's Expr type.
+//! Note: The AST type is `AstExpr`.
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { StringBuilder, FormatSpec } :: import("std/fmt");
@@ -46,8 +46,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_token,
   desugar_program_if_calls,
   note_brace_block,
-  synthesized_drop_code,
-  COMPTIME_STRING_CODE_PATH
+  synthesized_drop_code
 } :: import("./expr.yo");
 /// Result of parsing one expression: the expression and the next token index.
 ParseResult :: struct(
@@ -2872,9 +2871,7 @@ parse :: (
 /// more than one node. A TEMPLATE LITERAL desugars to the value plus an
 /// `import("std/fmt")` the parser injects so `.to_string()` resolves,
 /// so `` `x` `` parses as TWO expressions and every template literal was
-/// rejected here — which is why `.to_expr()` could not build one, surfacing in
-/// `derive` as the unrelated-looking "derive rule must return(comptime(Expr));
-/// got Comptime" (issues/fixed/comptime-str-to-expr-cannot-parse-a-template-literal.md).
+/// rejected here (issues/fixed/comptime-str-to-expr-cannot-parse-a-template-literal.md).
 ///
 /// Leading `import(...)` nodes are therefore DROPPED and the tail returned. The
 /// injected import exists to make a whole FILE self-sufficient; a spliced
@@ -2899,12 +2896,6 @@ generate_expr_from_code :: (
   ) -> Result(AstExpr, AnyError)
 )(
   .Ok(try(_generate_expr_at(code, &_generated_code_module_path("auto-generated://", code))))
-);
-/// `generate_expr_from_code` for a code string the user wrote
-/// (`s.to_expr()`): parsed under `COMPTIME_STRING_CODE_PATH`, so it is not
-/// compiler-synthesized code.
-generate_expr_from_comptime_string :: (fn(code : &String) -> Result(AstExpr, AnyError))(
-  .Ok(try(_generate_expr_at(code, &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code))))
 );
 /// The pseudo-path of generated code: `scheme`, then the code itself, which
 /// is what a diagnostic inside it quotes.
@@ -2962,11 +2953,6 @@ generate_exprs_from_code :: (
 )(
   .Ok(try(parse(code.clone(), &_generated_code_module_path("auto-generated://", code))))
 );
-/// `generate_exprs_from_code` for a code string the user wrote
-/// (`comptime_eval(s)`), as `generate_expr_from_comptime_string`.
-generate_exprs_from_comptime_string :: (fn(code : &String) -> Result(ArrayList(AstExpr), AnyError))(
-  .Ok(try(parse(code.clone(), &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code))))
-);
 export(ParseResult, FnArgsResult, Parser, parse);
 export(extract_source_line, make_parse_error, make_parse_error_raw, _TemplateScan, _template_scan);
 /// The compiler's drop of the variable `name` (`__yo_drop(name)`), parsed
@@ -2975,4 +2961,4 @@ export(extract_source_line, make_parse_error, make_parse_error_raw, _TemplateSca
 synthesized_drop_expr :: (fn(name : &String) -> Result(AstExpr, AnyError))(
   .Ok(try(generate_expr_from_code(&synthesized_drop_code(name))))
 );
-export(generate_expr_from_code, generate_exprs_from_code, generate_expr_from_comptime_string, generate_exprs_from_comptime_string, synthesized_drop_expr);
+export(generate_expr_from_code, generate_exprs_from_code, synthesized_drop_expr);

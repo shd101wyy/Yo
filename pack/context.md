@@ -88,7 +88,7 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ Display, Debug, Formatter } :: import("std/fmt"); // derive builds std's Debug too
+{ Display, Debug, Formatter } :: import("std/fmt");
 { String } :: import("std/string");
 
 Point :: struct(x : i32, y : i32);
@@ -136,9 +136,9 @@ export(main);
   type names itself `Self` in its definition (`next : Option(Box(Self))`).
 - No overloading; operators are trait methods (`Eq`, `Ord`, `Add`, ...).
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
-  `Default`, `Debug` (import `std/fmt` first), `Error` (import `std/error`).
-  `Display` (what `println` and `${x}` use) is written by hand; its
-  `to_string()` and `Debug`'s `debug_string()` are provided.
+  `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
+  `${x}`) included, are written `impl`s (E0635). `to_string()` and
+  `debug_string()` come with `Display` and `Debug`.
 - `impl(...)` statements end with `;`. A generic impl:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
@@ -351,9 +351,8 @@ export(main);
   `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. The read
   API (`split`, `trim`, `parse`) is `str`'s.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
-  recoverable failure with a real error enum (`derive(E, Error(...))`), never
-  `Result(_, String)`; an error type implements `Error`. std's I/O fails
-  with `IoError`.
+  recoverable failure with an error enum, never `Result(_, String)`; an error
+  type implements `Display` and `Error`. std's I/O fails with `IoError`.
 - `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
   enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
   an `Option`, the `.Some` value or `return(.None)`. The body returns the same
@@ -367,16 +366,14 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ Display } :: import("std/fmt"); // derive(Error) writes a Display impl
+{ Display } :: import("std/fmt");
 { Error } :: import("std/error");
 
 ParseError :: enum(Empty, BadDigit(at : usize));
-derive(
+impl(
   ParseError,
-  Error(
-    .Empty => `empty input`,
-    .BadDigit => `bad digit at ${at}`
-  )
+  Display(fmt : ((self, f) -> f.write(&match(self, .Empty => `empty`, .BadDigit(at) => `bad digit at ${at}`)))),
+  Error()
 );
 
 first_digit :: (fn(s : &str) -> Result(u8, ParseError))({

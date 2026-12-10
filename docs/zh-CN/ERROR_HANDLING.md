@@ -106,16 +106,24 @@ entries := match(
 { Error, AnyError } :: import("std/error");
 { Display, println } :: import("std/fmt");
 
-// `derive(Error)` 由每个变体一条消息（按声明顺序列出）同时提供 Display 与 Error。
-// 变体自己的字段可按名字插值：
-//   .NotFound(path : String)  =>  `not found: ${path}`
+// 错误枚举手写它的 `Display` impl（每个变体一条消息）以及 `Error()`。
+// 变体的负载在它的分支里按位置绑定：
+//   .NotFound(path)  =>  `not found: ${path}`
 MathError :: enum(DivisionByZero, NegativeSqrt);
-derive(
+impl(
   MathError,
-  Error(
-    .DivisionByZero => `Division by zero`,
-    .NegativeSqrt => `Square root of a negative number`
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .DivisionByZero => `Division by zero`,
+          .NegativeSqrt => `Square root of a negative number`
+        )
+      )
+    )
+  ),
+  Error()
 );
 derive(MathError, Clone);
 // `try` 可以把 MathError 从错误类型为 AnyError 的体中传递出去：

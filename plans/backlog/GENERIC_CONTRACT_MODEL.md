@@ -23,7 +23,7 @@ dump :: (fn(generic(T : Type), x : &T, duck(T)) -> String)(...); // checked per 
 **Bodies covered:** `generic(...)` functions; functions and type constructors with a
 `comptime(T) : K` type parameter, nested function literals included; `impl(generic(...), ...)`
 members; trait default bodies (`Self` bounded by the trait); closures inside these; contracts,
-`logic` and `lemma` bodies. A `derive` rule's quoted code is checked when spliced.
+`logic` and `lemma` bodies. A derived `impl` is checked like a written one.
 
 **An operation on `T`:** (1) an operator on a `T` or `&T` operand; (2) a method, field or pattern on
 such a value; (3) `T(...)`, which no trait provides; (4) `T.member`; (5) a numeric conversion of a
@@ -52,7 +52,7 @@ writes `T.from_int_literal(0)`.
 | GCM-2 | v0.2.86 | std and src at zero; one coded diagnostic, severity warning, on by default; `duck` enforced; `yo fix --generic-bounds` |
 | GCM-3 | v0.2.87 | Generation B: the same code is an error; the warning path is deleted; docs rewritten |
 | GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members (today: equality only) |
-| GCM-4 (derived laws) | planned, after RM-3 | the laws of a derived impl: a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume without reading the body ([`REMOVE_MACROS`](REMOVE_MACROS.md) Q5, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q6); filed as a plan item when RM-3 lands |
+| GCM-4 (derived laws) | planned (filed when RM-3 landed, 2026-12-09) | the laws of a derived impl: a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume without reading the body ([`REMOVE_MACROS`](REMOVE_MACROS.md) Q5, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q6). `derive` generates them from a closed list (D7), so the meaning is the compiler's, not a rule's |
 
 Hard stop for GCM-3: the v0.2.90 freeze. The warning is a sweep instrument, not a deprecation window.
 

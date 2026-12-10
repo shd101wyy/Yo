@@ -157,26 +157,13 @@ test("unsafe(...) around a call does not admit __yo_drop_in_place written in a s
 });
 
 // `__yo_drop(x)` is the compiler's own drop (VERDICTS-70 row 15). Only code
-// the compiler synthesizes spells it: not an unsafe-capable file like this
-// one, not a derive rule whose output parses a code string. Source code ends
-// a value with `drop(x)`, and destroys a slot it owns through a raw pointer
-// with `unsafe(drop_in_place(p))`.
-_DropSpelled :: trait(spell : (fn(self : &Self) -> unit));
-__derive_drop_spelled :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(tp) : ComptimeList(Expr)) -> comptime(Expr))({
-  src :: "__yo_drop(self)";
-  ctx.make_impl(quote(_DropSpelled(spell : (self -> unquote(src.to_expr())))))
-});
-derive_rule(_DropSpelled, __derive_drop_spelled);
-_DropSpelledPt :: struct(x : i32);
-test("__yo_drop is not spellable in an unsafe-capable file or through an expansion", {
+// the compiler synthesizes spells it, not an unsafe-capable file like this
+// one. Source code ends a value with `drop(x)`, and destroys a slot it owns
+// through a raw pointer with `unsafe(drop_in_place(p))`.
+test("__yo_drop is not spellable in an unsafe-capable file", {
   comptime_expect_error({
     xs := ArrayList(i32).new();
     __yo_drop(xs);
-  }, "'__yo_drop(...)' is the compiler's own drop");
-  comptime_expect_error({
-    derive(_DropSpelledPt, _DropSpelled);
-    p := _DropSpelledPt(x : i32(1));
-    p.spell()
   }, "'__yo_drop(...)' is the compiler's own drop");
 });
 

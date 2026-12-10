@@ -338,7 +338,7 @@ There are three kinds of type:
   `AllowUnsafe` file, in the prelude, in a user macro and in a derive rule's code string; the help names `drop(x)` and
   `unsafe(drop_in_place(p))`. `drop_in_place` runs on the intrinsic `__yo_drop_in_place`, and a type's drop glue is
   the emitted C method `__yo_drop_glue`. (A derive rule's code string still launders the unsafe, private-member and
-  `__yo_` binder gates: `issues/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md`.)
+  `__yo_` binder gates: `issues/fixed/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md`.)
 - **The compiler's own trees choose their children by sharing** (decision 21): a tree whose subtrees are shared or
   substituted (`TypeValue`, `AstExpr`, the verifier's `VcTerm`) takes `Rc` children; a tree built once and consumed
   takes `Box`; a type with no direct `Self` child is a plain value.

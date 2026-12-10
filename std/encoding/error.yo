@@ -62,7 +62,7 @@ EncodingError :: enum(
   ///
   /// The field is `code_unit` rather than `unit` because a field named after a
   /// builtin type breaks the unhygienic derived body — see
-  /// issues/derive-body-field-name-collides-with-a-builtin-type.md.
+  /// issues/retired/derive-body-field-name-collides-with-a-builtin-type.md.
   ///
   /// A separate variant because `InvalidChar` cannot carry it: a UTF-16 code
   /// unit is 16 bits and `ch` is a `u8`, so the surrogate decoders were all
@@ -71,15 +71,23 @@ EncodingError :: enum(
   UnpairedSurrogate(code_unit : u16, pos : usize)
 );
 derive(EncodingError, Copy, Clone);
-derive(
+impl(
   EncodingError,
-  Error(
-    .InvalidChar => `encoding error: invalid character ${ch} at offset ${pos}`,
-    .OddLength => `encoding error: odd length ${len}`,
-    .InvalidLength => `encoding error: base64 length ${len} is 1 mod 4`,
-    .InvalidLastSymbol => `encoding error: non-canonical trailing bits in base64 symbol ${ch} at offset ${pos}`,
-    .UnpairedSurrogate => `encoding error: unpaired UTF-16 surrogate ${code_unit} at code-unit index ${pos}`
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .InvalidChar(ch, pos) => `encoding error: invalid character ${ch} at offset ${pos}`,
+          .OddLength(len) => `encoding error: odd length ${len}`,
+          .InvalidLength(len) => `encoding error: base64 length ${len} is 1 mod 4`,
+          .InvalidLastSymbol(ch, pos) => `encoding error: non-canonical trailing bits in base64 symbol ${ch} at offset ${pos}`,
+          .UnpairedSurrogate(code_unit, pos) => `encoding error: unpaired UTF-16 surrogate ${code_unit} at code-unit index ${pos}`
+        )
+      )
+    )
+  ),
+  Error()
 );
 /// `try` passes a `EncodingError` on from a body whose error type is `AnyError`.
 impl(AnyError, From(EncodingError)(from : (e -> dyn(Box.new(e)))));

@@ -802,7 +802,7 @@ is what the input is.
 The field is spelled `code_unit` rather than `unit` because a field named after
 a builtin type breaks the unhygienic derived body with a confusing
 `Argument count mismatch: expected 1, got 0` — filed as
-`issues/derive-body-field-name-collides-with-a-builtin-type.md` with a
+`issues/retired/derive-body-field-name-collides-with-a-builtin-type.md` with a
 reproducer. regex Rust-shaped names **LANDED 2026-09-09** —
 `test` → `is_match`, `exec` → `find`, `match_all` → `find_all`, and the
 two-argument `new(pattern, flags)` split into a one-argument `new(pattern)`

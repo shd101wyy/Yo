@@ -57,16 +57,16 @@ syn keyword yoKeyword fn unsafe_fn type struct union enum newtype trait impl dyn
 syn keyword yoKeyword export import extern c_include test thread_local
 
 " Parameter label modifiers, signature clauses, ghost/contract surface
-syn keyword yoKeyword comptime generic where using given own inout quote
+syn keyword yoKeyword comptime generic where using given own inout
 syn keyword yoKeyword forall exists ghost logic lemma requires ensures invariant
 syn keyword yoKeyword decreases refine assumed old
 
 " Builtin functions and comptime surface
-syn keyword yoBuiltinFunction sizeof alignof typeid typeof gensym consume dup drop the downcast
-syn keyword yoBuiltinFunction derive derive_rule comptime_assert comptime_expect_error
-syn keyword yoBuiltinFunction comptime_fn comptime_print comptime_eval comptime_read_file
+syn keyword yoBuiltinFunction sizeof alignof typeid typeof consume dup drop the downcast
+syn keyword yoBuiltinFunction derive comptime_assert comptime_expect_error
+syn keyword yoBuiltinFunction comptime_fn comptime_print comptime_read_file
 syn keyword yoBuiltinFunction comptime_json_parse comptime_toml_parse comptime_list
-syn keyword yoBuiltinFunction quote unquote unquote_splicing and or runtime
+syn keyword yoBuiltinFunction and or runtime
 syn keyword yoBuiltinFunction unsafe pragma asm global_asm va_start begin
 syn match yoBuiltinFunction /\<_\>/
 
@@ -77,7 +77,7 @@ syn keyword yoAsync async await
 syn keyword yoSelf self
 
 " Type-of-type and trait names
-syn keyword yoTypeName Type Trait Self SelfTrait Fn Impl Future Io Send Dyn Acyclic Comptime Runtime Expr Concrete
+syn keyword yoTypeName Type Trait Self SelfTrait Fn Impl Future Io Send Dyn Acyclic Comptime Runtime Concrete
 
 " Builtin scalar types plus common prelude type constructors
 syn keyword yoBuiltinType unit usize isize u8 u16 u32 u64 i8 i16 i32 i64 f32 f64

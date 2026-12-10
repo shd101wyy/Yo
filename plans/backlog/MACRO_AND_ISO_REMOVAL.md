@@ -60,7 +60,7 @@ behind `MACRO_POLICY.md` §1.5 has since changed direction:
 - The expansion tax the policy itself named "the real maintenance pain" —
   the hand-replicated `ExprInfo.macro_expansion` chase sites, where "nothing
   enforces this; the failure mode is silent" — is still billing: an open S2
-  (`issues/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md`) and,
+  (`issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md`) and,
   fixed only days ago by re-landing a scope-aware local-borrow live-range
   scan, the module-level borrow-across-expansion S2
   (`issues/fixed/2026-10-17-a-module-level-local-borrow-is-not-checked-across-a-call-a-macro-expands-to.md`),
@@ -943,7 +943,7 @@ touches every `for` in 48 files under `tests/`, 25 of them `*.test.yo`). Bootstr
     its remaining fragility is a nested `evaluate_expression_raw` inside a
     DERIVE-generated body, and derive stays. Retitle it without "macro".
   - **The `FnOnce`-twice S2**
-    (`issues/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md`) is
+    (`issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md`) is
     retired only with evidence that no AST-duplicating path is left: a probe
     showing that neither a derive rule nor a comptime `Expr` splice can
     place one user argument twice, and that the B1 desugar never

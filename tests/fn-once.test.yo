@@ -742,3 +742,37 @@ test("FnOnce: a single-expression body releases its parameter's captures after t
   assert(seen_g == i32(51), `a generic callee's capture is alive while the body runs, got ${seen_g.to_string()}`);
   assert(g_once_disposed == (before + i32(2)), "and released once, after it");
 });
+// The `try` and `for` lowerings evaluate their operand once, so an FnOnce
+// call there runs once and gives its captures away once. A macro that copied
+// its argument called it twice; Yo has no macros since REMOVE_MACROS RM-3
+// (issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md).
+_once_try :: (fn(sink(f) : Impl(FnOnce() -> Result(i32, i32))) -> Result(i32, i32))({
+  v := try(f());
+  .Ok(v + i32(1))
+});
+test("FnOnce: `try` and `for` call their operand once", {
+  before := g_once_disposed;
+  {
+    t := _OnceTok(n : i32(4));
+    r := _once_try({ t }() => .Ok(_once_take(t)));
+    assert(match(r, .Ok(v) => (v == i32(5)), .Err(_) => false), "try unwraps the one call");
+  };
+  assert(g_once_disposed == (before + i32(1)), "the `try` operand ran once");
+  before_for := g_once_disposed;
+  {
+    t := _OnceTok(n : i32(3));
+    (g : Impl(FnOnce() -> ArrayList(i32))) = ({ t }() => {
+      n := _once_take(t);
+      mut(xs) := ArrayList(i32).new();
+      xs.push(n);
+      xs.push(n);
+      xs
+    });
+    (mut(sum) : i32) = i32(0);
+    for(g(), x => {
+      sum = (sum + x);
+    });
+    assert(sum == i32(6), "both elements of the one call");
+  };
+  assert(g_once_disposed == (before_for + i32(1)), "the `for` operand ran once");
+});

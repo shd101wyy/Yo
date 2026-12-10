@@ -99,7 +99,7 @@ pragma(Pragma.AllowUnsafe);
 { is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_expr_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
@@ -218,33 +218,17 @@ _c_len_12 :: (fn(xs : &ArrayList(ArrayList(String))) -> usize)(xs.len());
 /// and bind `Self` from the static dot-receiver set into `ctx.self_type` around
 /// the specialization. Only stamps a FuncVal whose own generic is empty, and only
 /// when `names` is non-empty.
-/// True if a generic-impl method must NOT be generic-stamped — i.e. it takes
-/// an `Expr` argument or has a comptime-only result, not a runtime
-/// monomorphizable function.
+/// True if a generic-impl method must NOT be generic-stamped — i.e. it has a
+/// comptime-only result, not a runtime monomorphizable function.
 /// Stamping such a method makes it specialization-eligible, and specializing it
-/// re-evaluates a body that quotes (`__yo_expr_to_string`) with a no-value Expr
-/// arg and throws (observed specializing the `!`/Not operator's comptime variant
-/// during a sibling method's resolution). These are caught by EITHER an
-/// `Expr`-typed parameter (`comptime(x) : Expr`) OR a comptime-only result (an
-/// operator's `comptime_*` variant) — neither is monomorphized for codegen.
+/// re-evaluates its body without the comptime value it needs and throws
+/// (observed specializing the `!`/Not operator's comptime variant during a
+/// sibling method's resolution). A comptime-only result (an operator's
+/// `comptime_*` variant) is never monomorphized for codegen.
 _method_ty_skip_stamp :: (fn(ty : &TypeValue) -> bool)(
   match(
     ty,
-    Rc(.Func({ param_types : pts, meta : __fm1 })) => if(__fm1.*.*.result_is_comptime_only, true, {
-      (found : bool) = false;
-      (i : usize) = usize(0);
-      while((i < pts.len()) && !found, {
-        match(
-          slot_pointee_at(&pts.*, i),
-          .Some(pt) => if(is_expr_type(&pt), {
-            found = true;
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      found
-    }),
+    Rc(.Func({ meta : __fm1 })) => __fm1.*.*.result_is_comptime_only,
     _ => false
   )
 );

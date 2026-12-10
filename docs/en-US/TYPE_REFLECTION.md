@@ -1,6 +1,6 @@
 # Type Reflection
 
-Yo provides compile-time type reflection through the `TypeInfo` enum and `Type.get_info()`. Unlike simple type tag systems, `TypeInfo` carries rich structural metadata — struct fields, enum variants, function parameters, and more — enabling powerful metaprogramming at compile time.
+Yo provides compile-time type reflection through the `TypeInfo` enum and `Type.get_info()`. Unlike simple type tag systems, `TypeInfo` carries rich structural metadata — struct fields, enum variants, function parameters, and more — so comptime code can compute values and types from a type's shape.
 
 ## Basic Usage
 
@@ -73,8 +73,7 @@ TypeInfo :: enum(
   ComptimeFloat,
   ComptimeStr,
   ComptimeList(element : Type),
-  // === Metaprogramming (fieldless) ===
-  Expr,
+  // === Type application (fieldless) ===
   TypeApplication,
   // === References ===
   // `&T` (`mutable = false`) or `&mut T`, with its origin (a value of the
@@ -111,7 +110,7 @@ info.is_primitive()  // all primitive variants (Bool, integers, floats, C types,
 info.is_integer()    // Usize, Isize, U8..I64, Char, Short..ULongLong
 info.is_float()      // F32, F64, LongDouble
 info.is_numeric()    // is_integer() || is_float()
-info.is_comptime()   // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList, Expr
+info.is_comptime()   // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList
 ```
 
 ## Extracting Compound Data
@@ -252,7 +251,6 @@ ParamInfo :: struct(
   name : comptime_str,
   param_type : Type,
   is_comptime : bool,
-  is_quote : bool,
   is_variadic : bool
 );
 ```
@@ -334,25 +332,6 @@ comptime_assert(describe(i32) == "32-bit signed integer", "i32 description");
 comptime_assert(describe(Point) == "struct type", "Point description");
 ```
 
-## Using with derive_rule
-
-`TypeInfo` is designed to work with `derive_rule` for powerful compile-time code generation:
-
-```yo
-// Using TypeInfo to check type kind in a derive rule (a derive rule is a
-// plain comptime function returning comptime(Expr) — not a macro)
-derive_rule(
-  MyTrait,
-  (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-    info :: Type.get_info(T);
-    comptime_assert(info.is_struct(), "MyTrait can only be derived for structs");
-    // ... generate the impl Expr using info, then ctx.make_impl(...)
-  })
-);
-```
-
-For the full derive system documentation, see [DERIVE_TRAITS.md](./DERIVE_TRAITS.md).
-
 ## Type Methods
 
 The `Type` type provides static methods for compile-time type analysis:
@@ -363,8 +342,6 @@ The `Type` type provides static methods for compile-time type analysis:
 | `Type.get_struct_fields(T)`       | Returns `ComptimeList(TypeFieldInfo)` for struct `T`     |
 | `Type.get_enum_variants(T)`       | Returns `ComptimeList(VariantInfo)` for enum `T`         |
 | `Type.to_comptime_string(T)`      | Returns type name as `comptime_str`                   |
-| `Type.join_fields(T, mapper, op)` | Map struct fields to `Expr` and combine with binary op   |
-| `Type.map_variants(T, mapper)`    | Map enum variants to `ComptimeList(Expr)`                |
 | `Type.eq(A, B)`                   | Exact type equality (nominal — same definition required) |
 | `Type.neq(A, B)`                  | Type inequality (negation of `Type.eq`)                  |
 | `Type.is_compatible_with(A, B)`   | Loose type compatibility (allows coercion)               |
@@ -402,38 +379,3 @@ comptime_assert(Type.neq(struct(x : i32), A), "an anonymous record is not A");
 comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into A");
 ```
 
-### Type.join_fields
-
-Map each field of a struct to an `Expr` and combine them with a binary operator:
-
-```yo
-// Example: generate equality check for all fields
-eq_body :: Type.join_fields(
-  Point,
-  (fn(comptime(field) : FieldInfo) -> comptime(Expr))(
-    quote(self.(unquote(field.name.to_expr())).eq(other.(unquote(field.name.to_expr()))))
-  ),
-  quote(&&)
-);
-```
-
-### Type.map_variants
-
-Map each variant of an enum to an `Expr`, returning `ComptimeList(Expr)`:
-
-```yo
-branches :: Type.map_variants(
-  Color,
-  (fn(comptime(variant) : VariantInfo) -> comptime(Expr))(
-    quote(.(unquote(variant.name.to_expr())) => true)
-  )
-);
-```
-
-## FieldInfo Methods
-
-| Method                 | Description                                            |
-| ---------------------- | ------------------------------------------------------ |
-| `field.name`           | Field name as `comptime_str`                        |
-| `field.field_type`     | Field type as `Type`                                   |
-| `field.name.to_expr()` | Convert field name to `Expr` (via `FieldInfo.to_expr`) |

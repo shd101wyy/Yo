@@ -48,9 +48,7 @@ pragma(Pragma.AllowUnsafe);
 { panic } :: import("../assert");
 { Error } :: import("../error");
 { String } :: import("../string");
-// `derive(Error)` splices a `Display` impl into THIS file's scope, so
-// `Display` has to be importable here — the derived body is unhygienic
-// (issues/fixed/derive-tostring-debug-body-is-unhygienic-and-aborts.md).
+// The error type's written `Display` impl below names the trait.
 { Display } :: import("../fmt/display");
 /// Snapshot from the monotonic clock. Use `elapsed` to measure durations.
 Instant :: struct(
@@ -183,11 +181,19 @@ SystemTimeError :: enum(
   EarlierThan(by : Duration)
 );
 derive(SystemTimeError, Copy, Clone);
-derive(
+impl(
   SystemTimeError,
-  Error(
-    .EarlierThan => `system time ran backwards by ${by.as_nanos()}ns (the clock was adjusted)`
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .EarlierThan(by) => `system time ran backwards by ${by.as_nanos()}ns (the clock was adjusted)`
+        )
+      )
+    )
+  ),
+  Error()
 );
 export(SystemTimeError);
 /// A wall-clock timestamp, measured from `UNIX_EPOCH`.

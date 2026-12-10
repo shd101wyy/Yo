@@ -30,6 +30,7 @@ is visible at the call site, so what you see is what runs.
 - **No operator precedence** (same-operator chains left-associate; adjacent different operators require explicit parentheses)
 - **No variable shadowing** (similar to Zig)
 - **No garbage collector** (a value is dropped when its owner goes away; `Rc`/`Arc` free their payload at the last handle, and a cycle of them leaks unless a `Weak` breaks it, as in Rust)
+- **No macros** (the code that runs is the code in the file: no function receives its arguments as syntax or returns syntax to be compiled; `if`, `for` and `try` are builtin forms, and `derive` writes a trait `impl` for a fixed list of traits)
 
 ## Inspiration
 

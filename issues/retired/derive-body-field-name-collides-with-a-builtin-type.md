@@ -2,9 +2,7 @@
 
 **Severity:** S2 — a payload field named `unit` breaks derive(Error/ToString) with an arity error pointing at nothing the author wrote
 
-**Status:** open (found 2026-09-09 while adding `EncodingError.UnpairedSurrogate`).
-
-**Planned outcome:** retired at REMOVE_MACROS RM-3 (`plans/verdicts/VERDICTS-99.md`, decided 2026-12-06): `Error` leaves the `derive` list, so the reproducer below has no form left to run. RM-2a keeps a payload field named `unit` as a test of the seven builtin derivations.
+**Status:** RETIRED 2026-12-09 by REMOVE_MACROS RM-3 (found 2026-09-09 while adding `EncodingError.UnpairedSurrogate`). `Error` is no longer derived (`plans/verdicts/VERDICTS-99.md` Q3): an error enum writes `impl(E, Display(fmt : ...), Error())`, whose `match` arm names the payload binding itself, so the reproducer has no form left to run (a `derive` naming `Error` is E0635). The seven builtin derivations bind payloads under `__v_<field>`, and `tests/derive.test.yo` ("a field named after a builtin type derives every builtin trait") keeps a field named `unit` as their test.
 
 ## Symptom
 
