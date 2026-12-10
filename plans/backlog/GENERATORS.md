@@ -621,7 +621,7 @@ Bold cells miss (W2's gate is clang's 1.5; its gcc and out-of-line cells are rec
 | W6 | 17 / 23 = **1.35** | 78 / 54 = 0.69 | +21 | +18 | 48 / 56 |
 | W7 | 85 / 59 = 0.69 | 22 / 22 = 1.00 | +10 | +26 | — |
 
-W6's hand twin fell from 29 instructions per item (round 1) to 17 under gcc: on the rebased develop the C compiler folds `k = 64` through `HOwn` into a mask, while the generator's setup passes the frame's `buf` to a `push` that is not inlined, so the frame escapes and `k` is reloaded and divided by.
+W6's hand twin fell from 29 instructions per item (round 1) to 17 under gcc, where the C compiler now folds `k = 64` through `HOwn` into a mask. The same twin built by develop stage 1s without G-1b costs 28 (`aa2947f32` and `93f05bf02`, `research/g1b-gates/w6-twin-*`), so the change comes with round 2's compiler, not with develop. The generator's setup passes the frame's `buf` to a `push` that is not inlined, so the frame escapes and `k` is reloaded and divided by.
 
 **Instrument correction** (2026-12-11, VERDICTS-109). W4's `gen` arm bound `n := buf.len()` before its loop, so it kept three words across each `yield` where `HWords` keeps two and reads the length in every `next`; the model's arms both keep two. The arm now reads the length at the head of each iteration, as the twin does. The hoisted form's cost on `c3e332a09` stays on record: a 32-byte frame against 16, and +23.0 (gcc) and +42.5 (clang) instructions per item out of line, because a length loaded from the frame is not known to equal the buffer's and the per-byte bounds check stays. Rounds 0–2 above were measured on the first instrument. Round 0 restarts.
 
