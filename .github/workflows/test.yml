@@ -797,8 +797,9 @@ jobs:
       # changes the language migrates them (E0917 applies outside src),
       # and the seed cannot parse the result. #1440's `mut(x) :=` turned
       # this job red on develop (`Invalid binding to "mut"`). The
-      # `yo verify` steps below stay on the seed: std/spec, std/collections
-      # and tests/spec are inputs it can still read.
+      # `yo verify` steps below stay on the seed: std/collections and
+      # tests/spec are inputs it can still read. The std/spec harness step
+      # runs stage 1: it asserts the tree's exit-code rule.
       - name: "Stage 1: download the self-hosted compiler (built once by the `stage1` job)"
         uses: actions/download-artifact@v8
         with:
@@ -879,8 +880,12 @@ jobs:
           # than a swallowed exit code: the harness must be healthy, and the
           # exit code must agree with the report (1 for zero functions, 0
           # once the vocabulary gains a verified function).
+          #
+          # Stage 1, not the seed: that exit-code rule is RV-6's (#2387), so
+          # it is this tree's, and a seed from before it exits 0 over zero
+          # functions (develop run 48458761476).
           rc=0
-          yo verify ./std/spec --format json > verify-report.json || rc=$?
+          /tmp/yo-stage1 verify ./std/spec --format json > verify-report.json || rc=$?
           cat verify-report.json
           python3 -I - "$rc" <<'PY'
           import json, sys

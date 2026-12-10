@@ -70,6 +70,14 @@ for t in $(cat "$SHARD_FILES"); do
   if [ "$rc" -eq 0 ] && [ "$hollow" = "0" ]; then verdict=GREEN
   elif [ "$rc" -eq 0 ] && [ "$hollow" = "1" ]; then verdict=HOLLOW
   elif [ "$rc" -eq 0 ] && [ "$hollow" = "NA" ]; then verdict=GREEN_NOBATCH
+  # A file whose every test a pragma skips on this run (the sweep runs with
+  # YO_TEST_LEAK_VERDICT=0, so a pragma(Pragma.NeedsLeakVerdict) file is one)
+  # runs nothing, and RV-6 makes `yo test` exit 1 for a run that ran no test.
+  # That is SKIPPED, not RED: no batch C was compiled, and the runner names
+  # the pragma skip as the reason.
+  elif [ "$hollow" = "NA" ] &&
+    grep -q '^yo: error: test: no test ran: all [0-9]* test file(s) were skipped by pragma' "$OUT/$n.log"; then
+    verdict=SKIPPED
   else verdict=RED; fi
   echo "$t $verdict rc=$rc hollow=$hollow markers=$markers ${summary:-none}" >> "$RESULTS"
 done
