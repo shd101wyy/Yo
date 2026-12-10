@@ -230,3 +230,16 @@ These four losses carry the same annotation and have no failed step:
 | 2026-12-02 | 46780563200 (e62ebb66c) | 143144946635 | 1/3 | 48 min |
 
 This is the first time two shards were lost in one run. Each loss is a different combination of run, shard and step, so under rule 1 above they all count as infrastructure. Run 46780563200 got `gh run rerun --failed`.
+
+## Update 2026-12-10: four more losses in four batteries
+
+Each has the same annotation, no failed step and no log:
+
+| Date | Run (sha) | Job | Shard | Ran for |
+| --- | --- | --- | --- | --- |
+| 2026-12-08 | 48469659405 (acbe87e5e) | 148948986377 | 1/3 | — |
+| 2026-12-09 | 48348546343 | 148503074082 | 2/3 | 52 min |
+| 2026-12-10 | 48576964183 (04822a3f5) | 149303425833 | 1/3 | 65 min |
+| 2026-12-10 | 48596969152 (62b4b9440) | 149375851527 | 0/3 | 74 min |
+
+The 12-10 losses come from two consecutive batteries on different shards, and the pre-E-6c-2 tip acbe87e5e had one too. That matches rule 1: these are infrastructure, not one PR's code. Newer native runs cover the same code, so neither 12-10 run was rerun. Recommendations 3 and 4 above are still open.
