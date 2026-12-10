@@ -397,7 +397,7 @@ Total :: trait(total : (fn(self : &Self) -> i32));
 impl(i32, Total(total : (fn(self : &Self) -> i32)(self.*)));
 
 // The helper: checked once, at its definition, under its bound.
-total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)((acc + f.total()));
+total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)(acc + f.total());
 
 Line :: struct(a : i32, b : i32);
 impl(Line, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));

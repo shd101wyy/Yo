@@ -11,7 +11,7 @@ impl(i32, Total(total : (fn(self : &Self) -> i32)(self.*)));
 impl(bool, Total(total : (fn(self : &Self) -> i32)(cond(self.* => i32(1), true => i32(0)))));
 
 /// The per-field helper: checked once, at its definition, under its bound.
-total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)((acc + f.total()));
+total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)(acc + f.total());
 
 Line :: struct(a : i32, b : i32);
 impl(Line, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
@@ -101,32 +101,20 @@ test("variant_index and variant_name name the active variant", {
 });
 
 test("a shape form rejects an operand that is not lent, a non-shape type and a non-enum variant query", {
-  comptime_expect_error(
-    {
-      l := Line(a : i32(1), b : i32(2));
-      Type.fold_fields(l, i32(0), total_field)
-    },
-    "lend it"
-  );
-  comptime_expect_error(
-    {
-      n := i32(1);
-      Type.fold_fields(&n, i32(0), total_field)
-    },
-    "a struct or an enum"
-  );
-  comptime_expect_error(
-    {
-      l := Line(a : i32(1), b : i32(2));
-      Type.variant_index(&l)
-    },
-    "an enum"
-  );
-  comptime_expect_error(
-    {
-      l := Line(a : i32(1), b : i32(2));
-      Type.fold_fields(&l, i32(0), (acc, name, f) => acc)
-    },
-    "named function"
-  );
+  comptime_expect_error({
+    l := Line(a : i32(1), b : i32(2));
+    Type.fold_fields(l, i32(0), total_field)
+  }, "lend it");
+  comptime_expect_error({
+    n := i32(1);
+    Type.fold_fields(&n, i32(0), total_field)
+  }, "a struct or an enum");
+  comptime_expect_error({
+    l := Line(a : i32(1), b : i32(2));
+    Type.variant_index(&l)
+  }, "an enum");
+  comptime_expect_error({
+    l := Line(a : i32(1), b : i32(2));
+    Type.fold_fields(&l, i32(0), (acc, name, f) => acc)
+  }, "named function");
 });
