@@ -146,7 +146,7 @@ num() { case "$1" in '' | CRASH | -) return 1 ;; esac; }
 
 heap_allocs() { # <env...>: allocations of one run of the system-allocator build
   env "$@" valgrind --tool=memcheck --leak-check=no "${OUT}/bench-alloc" 2>&1 >/dev/null |
-    sed -n 's/^==[0-9]*== *total heap usage: \([0-9,]*\) allocs.*/\1/p' | tr -d ,
+    sed -n 's/^==[0-9]*== *total heap usage: \([0-9,]*\) allocs.*/\1/p' | tr -d , || true
 }
 
 label() {
