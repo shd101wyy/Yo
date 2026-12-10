@@ -48,6 +48,10 @@ def load(out):
                 if l.strip():
                     j = json.loads(l)
                     g[j["task"]] = j
+            if not g and not os.path.exists(os.path.join(d, "work", "solution-%d.yo" % r)):
+                g = {}  # the session wrote no file: every task fails this round
+            elif len(g) < len(TASKS):
+                break  # still being graded
             rounds.append(g)
             r += 1
         if not rounds:
