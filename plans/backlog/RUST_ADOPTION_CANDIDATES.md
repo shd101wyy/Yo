@@ -1,6 +1,6 @@
 # What else to take from Rust: adoption candidates checked against the tree
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). Every other candidate is open.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). L5 is rejected (VERDICTS-108 §2). Every other candidate is open.
 
 **Status: BACKLOG — research, written 2026-10-10 at the maintainer's
 request.** Nothing here is adopted; each candidate ends with a verdict and
@@ -129,29 +129,18 @@ for `unreachable` (prove the path infeasible, else runtime abort),
 `--deny todo`. **Verdict: adopt now** for the three functions; the verifier
 rule when SAFE_MODE 5b Phase 3 lands.
 
-### L5. Functional record update — `S { x: 1, ..base }`
+### L5. Functional record update — `S { x: 1, ..base }` — rejected
 
-**Yo today.** Named constructor arguments are mandatory
-(`Point(x : i32(1), y : i32(2))`); no spread form *(verify: no `..` in a
-constructor argument list in `src/parser.yo`)*. A struct with eight fields
-and one changed is eight lines, and `Default` plus overrides is a
-`default()` call followed by field assignments on a `mut` local.
-
-**Why.** Under values by default the semantics are exactly Rust's with no
-surprises: the remaining fields **move** out of `base` (or copy, if
-`Copy`), `base` is consumed, and a `base.clone()` is written where the
-original must survive (decision 19: no partial moves — the spread is a
-whole-value destructure of the unnamed rest, which decision 19 already
-allows). `S(x : 1, ..S.default())` is the Rust idiom for configs and
-builders, and it is the one place the no-partial-move rule otherwise
-hurts.
-
-**Cost.** Parser (a `..expr` entry in a constructor's argument list; `..`
-is the range operator elsewhere, but a range has two operands and this
-has one, in a position where no expression is otherwise allowed), the
-evaluator's constructor path (destructure the rest), fmt. **Verdict:
-adopt**, small, after V3b Generation B so the move semantics are the
-final ones.
+**Verdict: rejected**
+([VERDICTS-108](../verdicts/VERDICTS-108-audit-issues-2401-2406.md) §2,
+2026-12-11). A `...` in a record value or a constructor call is E0012.
+Every case the update serves has a spelling: a constant default is a
+field default (`(port : i32) ?= i32(8080)`), and changing some fields is
+`mut(q) := base; q.x = …;`, which moves the whole value (decision 19),
+works as a block in expression position, in a `-> comptime(T)` function
+for a constant, and on a `Drop` type, which a spread could not take apart.
+A spread would be a second spelling of that move-and-assign with a drop no
+token names.
 
 ### L6. Total ordering for floats without a `PartialOrd` split
 
@@ -315,6 +304,7 @@ change.
 | implicit `Deref` coercions | `s : &String` is the lent form of a `String`; a view is L1, explicit (decision 43) |
 | editions, `#[deprecated]` | no backward compatibility, single user |
 | `impl Iterator<Item = &T>` returns | decision 39 |
+| functional record update (`S { x: 1, ..base }`) | L5: move the value and assign the fields that change; E0012 ([VERDICTS-108](../verdicts/VERDICTS-108-audit-issues-2401-2406.md) §2) |
 
 ## 6. Suggested order
 
@@ -327,7 +317,7 @@ change.
 | S3 `LazyLock`/`LazyCell`, single-thread `OnceCell` | small | nothing | any quiet week |
 | S5 `yo bench` (the harness landed) | medium | CP0 opens | with CP0 |
 | T3 inlay hints (code actions landed) | small | nothing | any quiet week |
-| L5 record update, L3 labeled break | medium | V3b Generation B | after the flip |
+| L3 labeled break | medium | V3b Generation B | after the flip |
 | S2 container parity: `split_at_mut` first, then `dedup_by*`, `is_sorted*`, `HashMap.drain`, `BTreeSet` | small each | the slice-reborrow S2 for `split_at_mut` | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
 | T4 fuzzing | medium | S5's declaration machinery | after S5 |
 | L8, L9 remainders (docs; `extern` enums) | small | — | the v0.3.0 docs pass |

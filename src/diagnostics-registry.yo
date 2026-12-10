@@ -28,6 +28,7 @@ json :: import("std/encoding/json");
   E_DELETED_SPELLING,
   E_COMPOUND_ASSIGNMENT,
   E_MACRO_SIGNATURE,
+  E_RECORD_SPREAD,
   E_VARIABLE_NOT_FOUND,
   E_ENUM_VARIANT_NOT_FOUND,
   E_MODULE_FIELD_NOT_FOUND,
@@ -345,6 +346,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "double :: (fn(x : i32) -> i32)(x + x);\nexport(double);\n",
       "`double` is an ordinary function: it takes a value and returns one. The `quote(x) : Expr` parameter tries to make it a macro that receives code and returns code.",
       "`double` 是一个普通函数：接收一个值并返回一个值。`quote(x) : Expr` 参数试图把它写成接收代码并返回代码的宏。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_RECORD_SPREAD,
+      "Yo has no record spread",
+      "Yo 没有记录展开",
+      "A `...` in a record value or a constructor call is not a spread: move the value and assign the fields that change.",
+      "记录值或构造调用中的 `...` 不是展开：移动整个值，再给要改的字段赋值。",
+      "Yo has no record spread, in a record value (`.{ ...base, x : 1 }`, `.{ ...(base), x : 1 }`) or in a constructor call (`P(x : 1, ...(base))`). To change some fields of a value, move the whole value into a `mut` binding and assign the fields that change: `mut(q) := base; q.x = i32(1);`. Each overwritten field's old value is dropped at its assignment. Where an expression goes, write the same steps as a block: `take({ mut(c) := base; c.port = i32(40); c })`. To keep the original, start from `base.clone()`; for a compile-time constant, write the steps in a `-> comptime(T)` function. For defaults, give the field a default, `(port : i32) ?= i32(8080)`, which a constructor call or a record value with an expected type fills in when the field is left out; or implement `Default` and assign the fields that differ. A binder's `{ ... } := c` and a module's `export(...(m))` are not record values and keep their meaning.",
+      "Yo 没有记录展开，记录值（`.{ ...base, x : 1 }`、`.{ ...(base), x : 1 }`）和构造调用（`P(x : 1, ...(base))`）中都没有。要修改一个值的部分字段，把整个值移动到一个 `mut` 绑定中，再给要改的字段赋值：`mut(q) := base; q.x = i32(1);`。被覆盖字段的旧值在赋值处被释放。在需要表达式的位置，把这些步骤写成一个块：`take({ mut(c) := base; c.port = i32(40); c })`。要保留原值，从 `base.clone()` 开始；对编译期常量，把这些步骤写在一个 `-> comptime(T)` 函数中。需要默认值时，给字段写默认值 `(port : i32) ?= i32(8080)`，构造调用或带预期类型的记录值省略该字段时会填入它；或者实现 `Default`，再给不同的字段赋值。绑定一侧的 `{ ... } := c` 和模块的 `export(...(m))` 不是记录值，含义不变。",
+      "P :: struct(x : i32, y : i32);\nbump :: (fn(base : P) -> P)(.{ ...base, x : i32(1) });\nexport(bump);\n",
+      "P :: struct(x : i32, y : i32);\nbump :: (fn(base : P) -> P)({\n  mut(q) := base;\n  q.x = i32(1);\n  q\n});\nexport(bump);\n",
+      "`base` moves into `q` whole, and the assignment overwrites `x`; the other fields keep their values.",
+      "`base` 整体移动到 `q` 中，赋值覆盖 `x`；其余字段保留原值。"
     )
   );
   out.push(

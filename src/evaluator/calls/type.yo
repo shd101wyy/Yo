@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 { transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
 { E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
@@ -96,6 +96,20 @@ try_to_call_type_with_arguments :: (
 )({
   n_fields := type_fields.len();
   n_args := arg_exprs.len();
+  // A constructor takes no spread: `P(...)`, `P(...(base))` and
+  // `P(x : 1, ...(base))` are E0012, before the count and label checks
+  // would name a symptom of it.
+  (sp_i : usize) = usize(0);
+  while(sp_i < n_args, {
+    match(
+      arg_exprs.get(sp_i).cloned(),
+      .Some(sp_arg) => if((ast_expr_is_atom(&sp_arg) && (ast_expr_token(&sp_arg).*.value.* == "...")) || ast_expr_is_fn_call_of(&sp_arg, "...", .Some(usize(1))), {
+        return(.Err(dyn(Box.new(record_spread_error(ast_expr_token(&sp_arg))))));
+      }),
+      .None => ()
+    );
+    sp_i = (sp_i + usize(1));
+  });
   // Validate argument count.
   if(n_args > n_fields, {
     return(
