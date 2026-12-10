@@ -20,6 +20,8 @@ pragma(Pragma.AllowUnsafe);
   BK_BORROW_MUT,
   ast_expr_strip_borrow_marker,
   clone_expr_fresh_ids,
+  borrowed_match_scrutinee_kind,
+  note_borrowed_match_site,
   AstExprNode,
   ast_expr_token,
   ast_expr_id,
@@ -1542,6 +1544,40 @@ _shape_form_operand :: (fn(form : _ShapeForm, operand : &AstExpr, env : &Environ
   });
   .Err(_shape_form_error(&otok, `\`${spelled}\` reads the fields of its operand without taking it: lend it, \`${spelled}(&${ast_expr_to_string(operand)}, ...)\`, or pass a reference such as \`self\`.`))
 });
+/// The type of the place `place` (a name or a field path), read off the
+/// binding's type and each step's field type, through references.
+_shape_form_place_type :: (fn(place : &AstExpr, env : &Environment) -> Option(TypeValue))(
+  match(
+    place,
+    Rc(.Atom(_, ptok)) => {
+      name := ptok.*.*.value.*.clone();
+      match(get_variables_from_env(env, &name).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None)
+    },
+    Rc(.FnCall(_, _, Rc(pa), _, _)) => {
+      base := Rc.clone(pa(usize(0)));
+      field := ast_expr_token(&pa(usize(1))).*.value.*.clone();
+      match(recur(&base, env), .Some(bt) => _shape_form_field_type(&resolve_enum_shell(&t_slot_pointee(&bt)), &field), .None => Option(TypeValue).None)
+    }
+  )
+);
+/// The type of the field `field` of the struct `t`.
+_shape_form_field_type :: (fn(t : &TypeValue, field : &String) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.Struct({ field_labels : labels, field_types : types })) => {
+      (mut(out) : Option(TypeValue)) = Option(TypeValue).None;
+      (mut(i) : usize) = usize(0);
+      while((i < labels.len()) && out.is_none(), {
+        if(match(labels.get_cloned(i), .Some(l) => (l == field.*), .None => false), {
+          out = types.get(i);
+        });
+        i = (i + usize(1));
+      });
+      out
+    },
+    _ => Option(TypeValue).None
+  )
+);
 /// Each form's expansion, built once per call and per lowered code and
 /// evaluated again on every later pass over the call, as `try`'s is.
 (g_shape_form_expansions : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
@@ -1666,7 +1702,13 @@ _shape_form_place :: (
         new_args.push(recur(&a, at, holes, root, init, helper, subjects, used, ids));
         i = (i + usize(1));
       });
-      Rc.new(AstExprNode.FnCall(new_id, recur(&f.*, at, holes, root, init, helper, subjects, used, ids), Rc.new(new_args), infix.*, _retoken(&tok.*, at)))
+      new_tok := _retoken(&tok.*, at);
+      // A `match(&x, …)` the parse peeled keeps its marker at the new site.
+      bm_kind := borrowed_match_scrutinee_kind(&tok.*);
+      if(bm_kind != u8(0), {
+        note_borrowed_match_site(&new_tok, bm_kind);
+      });
+      Rc.new(AstExprNode.FnCall(new_id, recur(&f.*, at, holes, root, init, helper, subjects, used, ids), Rc.new(new_args), infix.*, new_tok))
     }
   )
 );
@@ -1716,10 +1758,17 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
     }),
     .None => ()
   );
-  // The operand's type, read from a fresh copy of its place: the place
-  // itself is evaluated where the expansion uses it.
-  probe := try(evaluate_expression_raw(&clone_expr_fresh_ids(&operand.root), env, ctx));
-  read_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&probe)), .Some(pi) => pi.ty(), .None => t_unit());
+  // The operand's type, read off its place's bindings and field types: the
+  // place itself is evaluated where the expansion uses it (a bare reference
+  // binding evaluated on its own is a whole-value read, E0926).
+  read_ty := match(
+    _shape_form_place_type(&operand.root, env),
+    .Some(t) => t,
+    .None => {
+      try(evaluate_expression_raw(&clone_expr_fresh_ids(&operand.root), env, ctx));
+      return(.Err(_shape_form_error(&tok, `\`${spelled}\` cannot read the type of \`${ast_expr_to_string(&operand.root)}\`.`)));
+    }
+  );
   target := resolve_enum_shell(&t_slot_pointee(&read_ty));
   // A type variable provides no fields: the generic-bounds check reports it
   // at the definition (E0634); a `duck` binder is folded at each
