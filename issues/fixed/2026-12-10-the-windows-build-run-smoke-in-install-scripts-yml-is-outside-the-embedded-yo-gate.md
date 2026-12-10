@@ -57,10 +57,12 @@ and that prints the hello world of the earlier step ("Verify — compile + run a
 
 ## Fix
 
-Not made here (this PR changes plans only).
+Fixed in the PR that lands E-6c-2 (branch `v0287/e6c2`): steps 1 and 2 below. Step 3 stays with JH-B.
 
 1. `scripts/check-embedded-yo.sh` extracts every Windows here-string of `install-scripts.yml`, and fails when it finds fewer than two.
 2. The program moves to the one-argument forms, `io.spawn(f)` and `io.await(f)`, which every release since v0.2.84 accepts, in or before the PR that lands E-6c-2.
 3. `USER_DEFINED_IO_EXECUTORS` JH-B later changes its `h.await(io)` to `h.await()`, once the published release carries JH-A (§16.9 counts the site).
 
 The regression test is the gate itself: with step 1, `scripts/check-embedded-yo.sh <an E-6c-2 stage 1>` fails on today's program and passes after step 2.
+
+Verified: with step 1 alone, `scripts/check-embedded-yo.sh` on the E-6c-2 stage 1 reports `FAIL: install-scripts.yml Windows smoke 2: does not compile` (E0603, `io.spawn(f, io)`); with step 2 it prints `ok` for both Windows programs.

@@ -17,12 +17,6 @@ slow_two :: (fn(io : Io) -> Impl(Future(i32)))(
     i32(2)
   })
 );
-/// A handler bundle: the box names no bundle, so it cannot hold this.
-Tell :: (fn(x : i32) -> i32);
-TellCtx :: struct(io : Io, tell : Tell);
-tells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(
-  io.async((ctx : TellCtx) => ctx.tell(i32(3)))
-);
 test("a box awaits to its future's value", {
   assert(io.await(BoxFuture.new(one(io))) == i32(1), "a no-await body");
   assert(io.await(BoxFuture.new(slow_two(io))) == i32(2), "a body that reads its io");
@@ -68,10 +62,6 @@ test("two different futures cannot flow into one Impl(Future) slot", {
 test("a box that is never awaited is released", {
   _b := BoxFuture.new(slow_two(io));
   assert(true, "dropped cold");
-});
-test("a box cannot hold a future bundled with handlers", {
-  comptime_expect_error(BoxFuture.new(tells(io)), "Name the bundle");
-  assert(true, "rejected at check time");
 });
 /// `alloc : a` places the box's block in `a` (the AFA-4c ruling, Q-A).
 _BoxCounts :: struct(allocs : usize, frees : usize);

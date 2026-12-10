@@ -1130,13 +1130,13 @@ test("A4: two operands of one combinator may not lend overlapping places with a 
     ),
     "an earlier argument of the same call lends to the future"
   );
-  // The bundle of the await is a place, as for any borrowing future (§3.13 A2).
+  // The receiver of the await is a place, as for any borrowing future (§3.13 A2).
   comptime_expect_error(
-    io.await(_a4_done(_a4_bump_after(&mut c, u64(1), io), io), {
+    ({
       c = _A4Counter(n : i32(7));
       io
-    }),
-    "the bundle must be a place"
+    }).await(_a4_done(_a4_bump_after(&mut c, u64(1), io), io)),
+    "the receiver must be a place"
   );
 });
 test("A4: a combinator over a borrowing future is itself second-class", {
@@ -1225,21 +1225,6 @@ test("A4: a combinator returns its operand's value (the binder resolves through 
   got := io.await(_a4_some(_a4_read_after(&c, u64(0), io), io));
   assert(got == .Some(i32(9)), "a type built from the binder");
   assert(_a4_sync(sleepy(i32(7), u64(1), io), io) == i32(7), "a plain fn awaiting its future parameter");
-});
-/// An effect-binder operand: the bundle is generic, so the same combinator
-/// works over any struct bundle (`_A4Ctx` here). The bundle type travels
-/// through the `Impl(Future(T, E))` parameter's `E`, the result through its `T`.
-_a4_id_exn :: (fn(generic(T : Type, E : Type.Struct), op : Impl(Future(T, E)), e : E, io : Io) -> Impl(Future(T, E)))(
-  io.async({ op, io }(e : E) => io.await(op, e))
-);
-_A4Ctx :: struct(io : Io, n : i32);
-_a4_ctx_int :: (fn(io : Io) -> Impl(Future(i32, _A4Ctx)))(
-  io.async((e : _A4Ctx) => (i32(5) + e.n))
-);
-test("A4: an effect-binder operand resolves through the future parameter", {
-  bundle := _A4Ctx(io : io, n : i32(0));
-  got := io.await(_a4_id_exn(_a4_ctx_int(io), bundle, io), bundle);
-  assert(got == i32(5), "the bundle and the result resolve");
 });
 /// Two futures of ONE generic producer at two `T`s: every `JoinHandle(T).join`
 /// future is the producer's one declared wrapper, told apart only by the join

@@ -2400,8 +2400,8 @@ Raw pointer operations may dereference invalid memory.`
   // populated form so `fields_labels`/`fields_types` come from the real struct
   // (no-op for non-structs and populated structs — see resolve_struct_shell).
   base_ty = resolve_struct_shell(&base_ty);
-  // Resolve a SomeType value-receiver (e.g. the io.async closure's `io : E`
-  // bundle param) to its concrete type from env before field access — E is
+  // Resolve a SomeType value-receiver (e.g. a generic closure parameter
+  // `x : E`) to its concrete type from env before field access — E is
   // bound into the closure's body_eval_env by evaluate_anonymous_function.
   if(is_some_type(&base_ty), {
     resolved_recv := get_value_of_some_type_from_env(&env, &base_ty);
@@ -2410,37 +2410,6 @@ Raw pointer operations may dereference invalid memory.`
     });
   });
   obj_val_main := match(&obj_info_opt, .Some(oi) => oi.value(), .None => Option(EvalValue).None);
-  // -------------------------------------------------------------------------
-  // `.io` on the bare `Io` effect struct is the IDENTITY projection.
-  // The bundle-style body form (`e.io.await(f, e.io)`) is written against an
-  // effect BUNDLE ({io, exn}), but when an io.async closure's effect binds
-  // `E` to the bare `Io` (Step 6b-nested derives it from the receiver), `e`
-  // IS the Io and the projection must total — identity — or the body fails
-  // its def-time trial ("No matching call found" on `(e.io).await`), was
-  // historically swallowed into a runs-nothing future, and is now rejected
-  // by the async poison gate
-  // (issues/fixed/io-async-bare-e-closure-body-never-evaluates.md). Only `io` is
-  // total: `.exn` on a bare Io stays a field-miss (there is no exception
-  // capability to project). Identity is keyed on the prelude's `Io`, by its
-  // declaration, so a user struct that merely has an `io` field is untouched.
-  if(is_struct_type(&base_ty) && ast_expr_is_atom(&property_expr) && (ast_expr_token(&property_expr).*.value.* == "io"), {
-    if(is_prelude_io_struct(&base_ty), {
-      out_io := new_expr_info(&env, &base_ty);
-      out_io.set_value(obj_val_main.clone());
-      out_io.set_variable_name(match(&obj_info_opt, .Some(oi_io) => oi_io.variable_name(), .None => Option(String).None));
-      out_io.set_path_collection(
-        match(
-          obj_info_opt,
-          .Some(oi_pc) => oi_pc.path_collection(),
-          .None => ArrayList(ArrayList(String)).new()
-        )
-      );
-      out_io.set_is_accessing_property(Option(bool).Some(true));
-      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_io);
-      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_io);
-      return(.Ok(Rc.clone(expr.*)));
-    });
-  });
   // -------------------------------------------------------------------------
   // Struct / Tuple / Union field access
   // -------------------------------------------------------------------------

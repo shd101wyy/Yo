@@ -1,0 +1,112 @@
+//! A future runs under the `Io` that starts it: `io.await(f)`,
+//! `io.spawn(f)` and `io.spawn_scoped(f)` give the task their receiver, and a
+//! future's type carries no effect row (plans/backlog/ERRORS_AS_VALUES.md
+//! E-6c; issues/fixed/2026-11-28-does-future-keep-an-effect-row.md).
+{ assert } :: import("std/assert");
+{ Mutex } :: import("std/async/mutex");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+IO_future :: import("std/sys/future");
+
+/// A view that is only `Future(T)`.
+await_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> i32)(io.await(f));
+/// A spawn through that view.
+spawn_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> JoinHandle(i32))(io.spawn(f));
+/// A body that does not read its `io`.
+io_only :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(4)));
+/// A body that reads its `io`: it sleeps.
+io_sleeps :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    i32(5)
+  })
+);
+/// The return-position view.
+_ret_view :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    i32(6)
+  })
+);
+/// A generic view over `Mutex.with_lock`'s `Impl(Future(R))`.
+_lock_view :: (fn(generic(R : Type), m : &Mutex(i32), body : &mut Impl(FnMut(v : &mut i32) -> R), io : Io) -> Impl(Future(R)))(
+  m.with_lock(body, io)
+);
+test("a future's second argument is an origin, not an effect row", {
+  comptime_expect_error(Impl(Future(i32, Io)), "The second argument of `Future(T, p)` is an origin");
+  comptime_expect_error(Impl(Future(i32, Duration)), "The second argument of `Future(T, p)` is an origin");
+  comptime_expect_error(Impl(Future(i32, ...(Duration))), "The second argument of `Future(T, p)` is an origin");
+  comptime_expect_error(Future(unit, Io, i32), "Future type constructor expects 1 or 2 arguments");
+  assert(true, "all rejected at check time");
+});
+test("io.await(f, e) and io.spawn(f, e) are argument-count errors", {
+  comptime_expect_error(io.await(io_only(io), io), "Argument count mismatch");
+  comptime_expect_error(io.spawn(io_only(io), io), "Argument count mismatch");
+  assert(true, "both rejected at check time");
+});
+test("a future takes the Io of the call that starts it", {
+  // The parameter view.
+  assert(await_view(io_only(io), io) == i32(4), "awaited through the parameter view");
+  assert(await_view(io_sleeps(io), io) == i32(5), "a body that reads its io, awaited through the view");
+  // A spawn through the view.
+  h := spawn_view(io_sleeps(io), io);
+  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(5), "spawned through the view");
+  // The return-position view.
+  assert(io.await(_ret_view(io)) == i32(6), "awaited through the return-position view");
+  // A local annotation.
+  (f : Impl(Future(i32))) = io_sleeps(io);
+  assert(io.await(f) == i32(5), "awaited through a local annotation");
+  // A generic `R` returned through `with_lock`'s `Impl(Future(R))`.
+  m := Mutex(i32).new(i32(1));
+  assert(io.await(_lock_view(&m, &mut (v => (v.* + i32(1))), io)) == i32(2), "the generic view over with_lock");
+  // A `Dyn(Future(T))` slot: no `Dyn` lists `Future` (E0614, VERDICTS-80).
+  g := io_only(io);
+  comptime_expect_error({
+    (_d : Dyn(Future(i32))) = dyn(&g);
+  }, "cannot be made: `Future` has no vtable slot");
+});
+// A started task finds its `Io` at its type's `io_offset`, the body's
+// parameter slot (ERRORS_AS_VALUES E-6c-1): a body that sleeps reads it.
+test("io.await(f) and io.spawn(f) give the task their receiver", {
+  assert(io.await(io_sleeps(io)) == i32(5), "an await");
+  h := io.spawn(io_sleeps(io));
+  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(5), "a spawn");
+  // Inside a task, the receiver is the task's own `io`.
+  outer := io.async((io : Io) => {
+    a := io.await(io_sleeps(io));
+    b := match(io.spawn(io_only(io)).await(io), .Some(v) => v, .None => i32(0));
+    a + b
+  });
+  assert(io.await(outer) == i32(9), "awaits and spawns in a task");
+});
+/// A raw `IoFuture` is a future of `i32` like any other.
+_raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32)))(f);
+test("a raw IoFuture flows into Future(T)", {
+  assert(io.await(_raw_as_io(IO_future.completed(i32(3)))) == i32(3), "an IoFuture viewed as Future(i32)");
+});
+// ---------------------------------------------------------------------------
+// AFA-7 (plans/backlog/ALLOCATION_FREE_ASYNC.md): every `io.async` instance is
+// a frame. Awaited in a task it starts in the awaiter's frame, its `Io`
+// written into its slot; with no await of its own it runs in the awaiter's
+// step. What a body needs besides the `Io` is a capture.
+// ---------------------------------------------------------------------------
+/// Two awaits: its frame lives in the awaiter's await slot.
+_cap_twice :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    n + i32(1)
+  })
+);
+_double :: (fn(x : i32) -> i32)(x * i32(2));
+/// No await: it runs in the awaiter's step and calls the function it captured.
+_calls :: (fn(f : (fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(io.async({ f }(io : Io) => f(i32(3))));
+test("a child with captures runs in its awaiter's frame", {
+  outer := io.async((io : Io) => {
+    a := io.await(_cap_twice(i32(10), io));
+    b := io.await(_cap_twice(i32(20), io));
+    c := io.await(_calls(_double, io));
+    a + b + c
+  });
+  assert(io.await(outer) == i32(38), "both frames read their captures, the sync child called its function");
+});

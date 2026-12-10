@@ -27,7 +27,6 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_token,
   ast_expr_id,
   ast_expr_is_fn_call_of,
-  ast_expr_is_capture_list_params,
   ast_expr_is_fn_call,
   ast_expr_is_atom,
   ast_expr_is_atom_of,
@@ -86,7 +85,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, future_view_error } :: import("../utils.yo");
+{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type } :: import("../utils.yo");
 { some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -119,7 +118,7 @@ pragma(Pragma.AllowUnsafe);
   is_scoped_join_handle_type,
   type_holds_scoped_handle
 } :: import("../../types/utils.yo");
-{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type, is_future_trait_type } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_struct_type, is_future_trait_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 {
   type_implements_future,
@@ -1795,17 +1794,6 @@ check_argument_for_parameter :: (
     ctx : &EvalContext
   ) -> Result(TypeValue, AnyError)
 )({
-  // An `Impl(Future(T))` parameter binds per call through the trait check,
-  // which matches `Future` by name; the bundle direction rule
-  // (`future_view_drops_a_bundle`) has to be applied here too, or a bundled
-  // future reaches an await that injects nothing
-  // (issues/fixed/a-bundled-future-viewed-as-future-t-runs-with-a-zeroed-bundle-and-segfaults.md,
-  // VERDICTS-68).
-  match(
-    future_view_error(arg_tok, &`Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(arg_ty)}`, arg_ty, resolved_pt),
-    .Some(fv_err) => return(.Err(dyn(Box.new(fv_err)))),
-    .None => ()
-  );
   // A generic fn item is instantiated only by a call: a run-time parameter
   // cannot take it uninstantiated. An `Fn`-shaped slot names the closure
   // that calls it; a bare type parameter names nothing to infer its
@@ -2001,14 +1989,11 @@ check_if_function_parameter_matches_argument :: (
   //
   // io.async's params SKIP this name-based re-evaluation
   // (`use_param_type_directly`): they are already per-call instantiated by
-  // _freshen_io_builtin_callee, and the re-evaluation reads `T`/`E` BY NAME
+  // _freshen_io_builtin_callee, and the re-evaluation reads `T` BY NAME
   // from the shared mutable env chain, concretizing the action closure's
   // expected with a SIBLING call's resolution (the [DRIVER]-probe-confirmed
   // poison path: 126x `Fn(e : Io) -> unit` expecteds under the batch main's
   // body eval — full chain in issues/retired/yo-self-async-emission-cluster.md).
-  // The two bundle-shape corpus files this skip regressed pre-v13 were
-  // victims of the SAME stale-binding persistence, since fixed by the
-  // call-scoped rebinds (67acb7390) + lineage-identity gate (92b27f68b).
   (callee_env_r : Environment) = Rc.clone(callee_env);
   resolved_pt := if(
     use_param_type_directly,
@@ -2019,7 +2004,7 @@ check_if_function_parameter_matches_argument :: (
   //
   // For io.await/io.state/io.spawn/JoinHandle.await args (`skip_expected_type`),
   // evaluate WITHOUT an expected type so the future arg keeps its NATURAL type
-  // (e.g. `IoFuture`) rather than being coerced to the `Impl(Future(T,E))`
+  // (e.g. `IoFuture`) rather than being coerced to the `Impl(Future(T))`
   // SomeType parameter — coercion can make synthesis unable to resolve the generic
   // `T` from `Future(T)`. There is no `ioBuiltin` marker on the type, so
   // the caller detects the io-builtin structurally.
@@ -3826,17 +3811,6 @@ _eval_and_check_specialized_body :: (
       // (`true` for `-> i32`) stopped raising E0604 and
       // `comptime_expect_error` reported "evaluated successfully"
       // (tests/type-soundness.test.yo, the v0.2.79 battery red).
-      // A bundled future returned as a bundle-less `Impl(Future(T))`
-      // (VERDICTS-68). Judged before `sb_skip`, which passes every `Impl`
-      // result: an instantiation is where a generic `R`'s bundle is concrete
-      // (a `-> Impl(Future(R))` over `Mutex.with_lock`'s declared `Impl(Future(R))`, `R` concrete).
-      if(!has_any_control_flow(sb_info.control_flow()), {
-        match(
-          future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty),
-          .Some(sb_fv) => return(Option(AnyError).Some(dyn(Box.new(sb_fv)))),
-          .None => ()
-        );
-      });
       sb_skip := (has_any_control_flow(sb_info.control_flow()) || is_void_type(spec_ret_ty) || is_type_hierarchy_type(spec_ret_ty) || (get_all_some_types(spec_ret_ty).len() > usize(0)) || (get_all_some_types(&sb_ty).len() > usize(0)) || sb_ret_is_ref);
       // A projection's specialized body yields its place's address,
       // the concrete path's decision-24 check per instantiation: a
@@ -4919,7 +4893,7 @@ create_specialized_function_inline :: (
               _ => String.from("")
             );
             is_closure_param := (closure_some_id.len() > usize(0));
-            // FUTURE-wrapper param (`task : Impl(Future(T, E))`): bind a
+            // FUTURE-wrapper param (`task : Impl(Future(T))`): bind a
             // PER-SPEC REBUILD of the declared wrapper carrying the ARG's
             // wrapper as its resolution — the closure capbind's analog for
             // futures. The declared wrapper is ONE id across every
@@ -4946,7 +4920,7 @@ create_specialized_function_inline :: (
                   // CONCRETE type as the resolution. Without the second arm
                   // the rebuild never fired for a collapsed arg, so the
                   // param binding kept the DECLARED wrapper: every carrier
-                  // inside `Impl(Future(R, E))` stayed an unresolved binder
+                  // inside `Impl(Future(R))` stayed an unresolved binder
                   // occurrence, and an awaiting body read its result as the
                   // raw binder (`void*` in C, unit in the single-pass
                   // lowering), while the capture-struct key of a generic
@@ -5078,9 +5052,9 @@ create_specialized_function_inline :: (
                 // not supply (no wrapper at all, or a still-generic forwarded
                 // operand) is resolved here against the mint env, which holds
                 // the call's forall bindings by NAME (`R := i32`): the
-                // occurrence inside `Impl(Future(R, E))` is a type value, not
+                // occurrence inside `Impl(Future(R))` is a type value, not
                 // a lookup, so without this pass the body's
-                // `io.await(fut, io)` reads its result as the raw binder —
+                // `io.await(fut)` reads its result as the raw binder —
                 // `void*` in C, unit in the single-pass lowering. The wrapper
                 // keeps its per-spec id and its resolution.
                 fw_bound := _resolve_wrapper_carriers_from_env(&fw_bt, callee_env);
@@ -6241,7 +6215,7 @@ create_specialized_function_inline :: (
                         // must be one of this function's generic names. A
                         // WRAPPER param like io.async's `action : Impl(Fn(e :
                         // E) -> T)` is a SomeT NAMED "" — pairing it would
-                        // substitute the equally-""-named `Impl(Future(T,E))`
+                        // substitute the equally-""-named `Impl(Future(T))`
                         // RETURN wrapper with the capture struct, corrupting
                         // the async spec type (walker async-emitter SIGSEGV,
                         // pointer = ASCII "esac    ").
@@ -7303,122 +7277,6 @@ _try_apply_early_where_clauses :: (
 )({
   match(apply_where_clause_constraints(constraint_exprs, callee_env, ctx), .Ok(v) => v, .Err(_eaw_e) => return(()));
 });
-/// C60 (issues/fixed/nested-io-async-inside-io-async-body-fails-def-eval.md):
-/// for an `X.async(closure)` call, the expression whose TYPE is the effect
-/// bundle the nested future will be awaited with — the field-access BASE for
-/// `e.io.async(...)` (the bundle is `e`), the receiver itself for a bare
-/// `io.async(...)` variable receiver (the bundle IS that `Io` value).
-/// `.None` for any other receiver shape.
-_io_async_receiver_bundle_expr :: (fn(expr : &AstExpr) -> Option(AstExpr))(
-  match(
-    expr,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
-    Rc(.FnCall(_, callee_box, _, _, _)) => match(
-      callee_box,
-      Rc(.Atom(_, _)) => Option(AstExpr).None,
-      Rc(.FnCall(_, dot_box, Rc(dot_args), dot_infix, _)) => cond(
-        (dot_infix.* == false) => Option(AstExpr).None,
-        (dot_args.len() != usize(2)) => Option(AstExpr).None,
-        true => match(
-          dot_box,
-          Rc(.FnCall(_, _, _, _, _)) => Option(AstExpr).None,
-          Rc(.Atom(_, dot_tok)) => cond(
-            (dot_tok.*.*.kind != TokenKind.Dot) => Option(AstExpr).None,
-            true => match(
-              dot_args.get(usize(0)).cloned(),
-              .None => Option(AstExpr).None,
-              .Some(recv) => match(
-                Rc.clone(recv),
-                // `<base>.io.async(...)` — the bundle is the BASE.
-                Rc(.FnCall(_, r_dot_box, Rc(r_args), r_infix, _)) => cond(
-                  (r_infix == false) => Option(AstExpr).None,
-                  (r_args.len() != usize(2)) => Option(AstExpr).None,
-                  true => match(
-                    r_dot_box,
-                    Rc(.FnCall(_, _, _, _, _)) => Option(AstExpr).None,
-                    Rc(.Atom(_, r_tok)) => cond(
-                      (r_tok.*.kind != TokenKind.Dot) => Option(AstExpr).None,
-                      true => r_args.get(usize(0)).cloned()
-                    )
-                  )
-                ),
-                // Bare variable receiver: the bundle IS the receiver.
-                Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(recv))
-              )
-            )
-          )
-        )
-      )
-    )
-  )
-);
-/// C60 guard: true when the io.async call's closure argument declares an
-/// ANNOTATED parameter (`(ctx : Ctx) => ...`, or `{ caps }(ctx : Ctx) => ...`
-/// after a capture list). An annotation binds `E` through the
-/// argument-unification path, and the receiver-derived bind must yield to it
-/// — pre-binding `E := Io` from the receiver made the annotated `Ctx` param
-/// fail unification ("Cannot unify incompatible struct types";
-/// issues/fixed/2026-10-23-an-io-async-capture-list-hides-the-annotated-context-parameter.md).
-_io_async_closure_param_is_annotated :: (fn(expr : &AstExpr) -> bool)(
-  match(
-    expr,
-    Rc(.Atom(_, _)) => false,
-    Rc(.FnCall(_, _, Rc(ap_args), _, _)) => match(
-      ap_args.get(usize(0)).cloned(),
-      .None => false,
-      .Some(ap_closure) => match(
-        ap_closure,
-        Rc(.Atom(_, _)) => false,
-        Rc(.FnCall(_, _, Rc(ap_cl_args), _, _)) => match(
-          ap_cl_args.get(usize(0)).cloned(),
-          .None => false,
-          .Some(ap_param) => cond(
-            ast_expr_is_capture_list_params(&ap_param) => match(
-              ap_param,
-              Rc(.FnCall(_, _, Rc(cl_params), _, _)) => match(
-                cl_params.get(usize(0)).cloned(),
-                .None => false,
-                .Some(cl_p0) => ast_expr_is_fn_call_of(&cl_p0, ":", Option(usize).Some(usize(2)))
-              ),
-              Rc(.Atom(_, _)) => false
-            ),
-            true => ast_expr_is_fn_call_of(&ap_param, ":", Option(usize).Some(usize(2)))
-          )
-        )
-      )
-    )
-  )
-);
-/// The already-evaluated type of `e`, from its stamped ExprInfo, falling back
-/// to the env binding for a bare variable. `.None` when unknown.
-_evaluated_expr_type :: (
-  fn(e : &AstExpr, caller_env : &Environment, ctx : &EvalContext) -> Option(TypeValue)
-)({
-  from_info := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
-    .Some(ei) => Option(TypeValue).Some(Rc.clone(ei.ty())),
-    .None => Option(TypeValue).None
-  );
-  match(
-    from_info,
-    .Some(t) => Option(TypeValue).Some(Rc.clone(t)),
-    .None => match(
-      e,
-      Rc(.Atom(_, e_tok)) => {
-        e_vars := get_variables_from_env(caller_env, e_tok.*.*.value.*.to_string());
-        cond(
-          (e_vars.len() == usize(0)) => Option(TypeValue).None,
-          true => match(
-            e_vars.last().cloned(),
-            .Some(e_v) => Option(TypeValue).Some(variable_value_type(&e_v)),
-            .None => Option(TypeValue).None
-          )
-        )
-      },
-      _ => Option(TypeValue).None
-    )
-  )
-});
 /// Is an argument of type `ty` with value `value` a RUNTIME value, as far as
 /// a `comptime(...)` parameter is concerned? The rule of Step 5 of
 /// `check_if_function_parameter_matches_argument`: no value, a RUNTIME-ONLY
@@ -7902,19 +7760,6 @@ _impl_fn_callee_result :: (fn(callee_ty : &TypeValue, declared : &TypeValue) -> 
     icr_concrete,
     .Some(icr_c) => if(type_has_no_open_some(&icr_c), Rc.clone(icr_c), Rc.clone(declared)),
     .None => Rc.clone(declared)
-  )
-});
-/// The prelude's `Io` struct type, as `env` binds the name; unit when the name
-/// is not bound (a bundle is then never taken for it).
-_prelude_io_type :: (fn(env : &Environment) -> TypeValue)({
-  match(
-    get_variables_from_env(env, &String.from("Io")).last().cloned(),
-    .Some(pit_v) => match(
-      pit_v.*.value().get(usize(0)),
-      .Some(Rc(.TypeVal(pit_ty))) => Rc.clone(pit_ty),
-      _ => t_unit()
-    ),
-    .None => t_unit()
   )
 });
 try_to_call_function_with_arguments :: (
@@ -8635,25 +8480,10 @@ try_to_call_function_with_arguments :: (
         o_i = (o_i + usize(1));
       });
       // ----------------------------------------------------------------
-      // Step 6b: io.async — pre-bind the effect-bundle generic `E` from the
-      // expected return type. `io.async`'s signature is
-      //   fn(generic(T, E), action : Impl(Fn(e : E) -> T)) -> Impl(Future(T, E))
-      // and the closure argument's parameter type references `E`. When the call
-      // has an expected type `Impl(Future(T, E_concrete))`, bind `E` to that
-      // concrete effect bundle in `callee_env` NOW — before the argument loop —
-      // so Step 7's `evaluate_function_parameter_type_again` resolves the closure
-      // param `Impl(Fn(e : E) -> T)` to `Impl(Fn(e : E_concrete) -> T)` and the
-      // closure body binds `e` with the concrete bundle. Without this, `e : SomeT
-      // E` reaches codegen as `void*` and `e.io`/`e.exn` emit `member reference
-      // base type 'void *'` (the stage-2 bundle-field-as-arg cluster).
-      //
-      // DELIBERATELY binds ONLY `E`, not `T` (the future OUTPUT): the
-      // async pipeline keeps the future output as an UNRESOLVED SomeType
-      // through eval (the sync-future struct + io.await refinement are registered
-      // against that SomeType id; resolving `T` here breaks that registration and
-      // regresses all async — see issues/fixed/yo-self-async-await-struct-result-eval.md
-      // and the [[yo-self-stage2-family-breakdown]] async-codegen note). `E` (the
-      // effect bundle) is NOT part of that pipeline, so binding it is safe.
+      // Step 6b: io.async — pre-bind the future OUTPUT generic `T` from the
+      // expected return type `Impl(Future(T_concrete))`, before the argument
+      // loop, so Step 7 resolves the closure argument's `Fn(io : Io) -> T`
+      // with `T` concrete and the body is evaluated with that expected type.
       // There is no `ioBuiltin` type marker (await-analysis.yo) — detect the
       // call structurally. Guard: only bind a label not already concrete.
       if(is_io_async_call(expr), {
@@ -8663,18 +8493,17 @@ try_to_call_function_with_arguments :: (
             extract_future_trait_from_type(&io_exp.ty),
             .Some(io_ftt) => match(
               io_ftt,
-              Rc(.FutureTraitT({ output : io_t_out, effect_types : io_ets })) => {
+              Rc(.FutureTraitT({ output : io_t_out })) => {
                 // Bind the future OUTPUT generic `T` when the expected output is
                 // concrete (guarded on concreteness because the async pipeline's
                 // sync-future/io.await refinements are keyed on the UNRESOLVED
                 // SomeT id — a SomeT-to-SomeT bind would break them for the
                 // no-expected case, which must keep working as before). With
                 // `T := unit` bound, the io.async closure argument's Fn type
-                // resolves to `Fn(e : E_conc) -> unit`, the closure BODY is
-                // evaluated with expected `unit`, and a ctl `exn.throw(...)`
-                // arm inside types as `unit` (the Step-10 adopt) — so the
-                // def-time body eval survives and the closure gets ExprInfo +
-                // FSM treatment (the self-capture io.async FTT family).
+                // resolves to `Fn(io : Io) -> unit` and the closure BODY is
+                // evaluated with expected `unit`, so the def-time body eval
+                // survives and the closure gets ExprInfo + FSM treatment (the
+                // self-capture io.async FTT family).
                 if(!is_some_type(&io_t_out), {
                   (tb_i : usize) = usize(0);
                   while(tb_i < n_forall, {
@@ -8721,131 +8550,9 @@ try_to_call_function_with_arguments :: (
                     tb_i = (tb_i + usize(1));
                   });
                 });
-                match(
-                  io_ets.get(usize(0)),
-                  .Some(io_e_conc) => if(!is_some_type(&io_e_conc), {
-                    (eb_i : usize) = usize(0);
-                    while(eb_i < n_forall, {
-                      eb_label := match(fl.get_cloned(eb_i), .Some(l) => l, .None => String.from(""));
-                      if(eb_label == "E", {
-                        // Skip when already bound to a concrete (non-SomeType) value.
-                        eb_existing := get_variables_from_env(&callee_env, eb_label.clone());
-                        (eb_already : bool) = false;
-                        if(eb_existing.len() > usize(0), {
-                          match(
-                            eb_existing.last().cloned(),
-                            .Some(eb_var) => match(
-                              eb_var.*.value().get(usize(0)),
-                              .Some(eb_val) => if(is_type_val(&eb_val), {
-                                match(
-                                  eb_val,
-                                  Rc(.TypeVal(eb_tv)) => if(!is_some_type(&eb_tv) && _binding_is_for_call_binder(&eb_var, &callee_env, eb_label.clone()), {
-                                    eb_already = true;
-                                  }),
-                                  _ => ()
-                                );
-                              }),
-                              .None => ()
-                            ),
-                            .None => ()
-                          );
-                        });
-                        if(!eb_already, {
-                          _record_prebound_binder(
-                            add_variable_to_env(
-                              &callee_env,
-                              eb_label.clone(),
-                              t_type(),
-                              Option(EvalValue).Some(create_type_value(io_e_conc.clone())),
-                              true,
-                              false,
-                              false,
-                              false,
-                              synthetic_token(eb_label.clone(), &callee_env.module_path().*)
-                            ),
-                            _self_marker_id(&callee_env, eb_label.clone())
-                          );
-                        });
-                      });
-                      eb_i = (eb_i + usize(1));
-                    });
-                  }),
-                  .None => ()
-                );
               },
               _ => ()
             ),
-            .None => ()
-          ),
-          .None => ()
-        );
-      });
-      // ----------------------------------------------------------------
-      // Step 6b-nested (C60): an io.async call whose EXPECTED TYPE carries no
-      // concrete bundle — the idiomatic nested form `inner := io.async(...)`
-      // inside an enclosing async body — left `E` unbound above, so the inner
-      // closure's def-time eval failed on its SomeT bundle param
-      // (`No matching call: io.await(...)`) and the body shipped hollow
-      // (issues/fixed/nested-io-async-inside-io-async-body-fails-def-eval.md).
-      // The nested future is awaited with the ENCLOSING bundle, so that
-      // bundle is the only consistent `E`. Derive it from the RECEIVER
-      // expression — `e` for `e.io.async(...)`, the receiver itself for a
-      // bare `io.async(...)` variable — and bind it exactly like the
-      // expected-type path, skipping when `E` is already concretely bound
-      // (so every already-working expected-type flow is untouched) or when
-      // the derived type is itself still a SomeT (an unbound outer trial).
-      if(is_io_async_call(expr) && !_io_async_closure_param_is_annotated(expr), {
-        match(
-          _io_async_receiver_bundle_expr(expr),
-          .Some(ne_bexpr) => match(
-            _evaluated_expr_type(&ne_bexpr, caller_env, ctx),
-            .Some(ne_bty) => if(!is_some_type(&ne_bty), {
-              (ne_i : usize) = usize(0);
-              while(ne_i < n_forall, {
-                ne_label := match(fl.get_cloned(ne_i), .Some(l) => l, .None => String.from(""));
-                if(ne_label == "E", {
-                  // Skip when already bound to a concrete (non-SomeType) value.
-                  ne_existing := get_variables_from_env(&callee_env, ne_label.clone());
-                  (ne_already : bool) = false;
-                  if(ne_existing.len() > usize(0), {
-                    match(
-                      ne_existing.last().cloned(),
-                      .Some(ne_var) => match(
-                        ne_var.*.value().get(usize(0)),
-                        .Some(ne_val) => if(is_type_val(&ne_val), {
-                          match(
-                            ne_val,
-                            Rc(.TypeVal(ne_tv)) => if(!is_some_type(&ne_tv) && _binding_is_for_call_binder(&ne_var, &callee_env, ne_label.clone()), {
-                              ne_already = true;
-                            }),
-                            _ => ()
-                          );
-                        }),
-                        .None => ()
-                      ),
-                      .None => ()
-                    );
-                  });
-                  if(!ne_already, {
-                    _record_prebound_binder(
-                      add_variable_to_env(
-                        &callee_env,
-                        ne_label.clone(),
-                        t_type(),
-                        Option(EvalValue).Some(create_type_value(ne_bty.clone())),
-                        true,
-                        false,
-                        false,
-                        false,
-                        synthetic_token(ne_label.clone(), &callee_env.module_path().*)
-                      ),
-                      _self_marker_id(&callee_env, ne_label.clone())
-                    );
-                  });
-                });
-                ne_i = (ne_i + usize(1));
-              });
-            }),
             .None => ()
           ),
           .None => ()
@@ -9166,12 +8873,9 @@ try_to_call_function_with_arguments :: (
       io_builtin_skip_expected := (is_io_await_call(expr) || is_io_state_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
       // io.async params use the (per-call freshened) declared type DIRECTLY —
       // but ONLY when the call has NO Future-carrying expected type. WITH a
-      // return constraint, Step-6b above pre-bound `E` (and a concrete `T`)
-      // into THIS call's placeholder frame, and Step-2's re-evaluation is the
-      // delivery mechanism for those call-local bindings (the un-annotated
-      // `(e) => e.io…` bundle actions depend on it —
-      // tests/codegen-bootstrap/io-async-bundle-field.yo documents the flow).
-      // WITHOUT a constraint, the re-evaluation can only read AMBIENT
+      // return constraint, Step-6b above pre-bound a concrete `T` into THIS
+      // call's placeholder frame, and Step-2's re-evaluation is the delivery
+      // mechanism for that call-local binding. WITHOUT a constraint, the re-evaluation can only read AMBIENT
       // same-named bindings — a sibling call's leaked resolution (the
       // [DRIVER]-probe-confirmed `Fn(e : Io) -> unit` poison, 126x per
       // async_await batch). See the Step-2 note in
@@ -9510,112 +9214,6 @@ try_to_call_function_with_arguments :: (
           rt_args.push(v_evaled);
           vai = (vai + usize(1));
         });
-      });
-      // Step 7c: io.await/io.spawn EFFECT-BUNDLE contract check. The callee's
-      // `e : E` must be the future's OWN effect bundle: codegen's set_effect
-      // memcpy's sizeof(E-of-the-future's-state-machine) from the caller's
-      // bundle local, so a smaller/different record reads out of bounds
-      // (`io.await(fut_over_IoExn, { io })` — the ASan stack-buffer-overflow
-      // that broke every CI test leg). Neither generic unification nor
-      // `are_types_compatible` can catch it: the signature's two `E` mentions
-      // resolve through separate SomeT lineages, and struct compatibility is
-      // structurally lenient in BOTH directions
-      // (issues/fixed/generic-type-var-rebinds-per-argument.md). Enforced here by
-      // LAYOUT: when both the future's effect type and the effect argument
-      // are top-level structs, they must share the struct id or the exact
-      // field-label list (an anonymous `{ io, exn }` record has IoExn's
-      // layout and stays legal, per std/error's documented construction).
-      // A `Future(T)` names no bundle: its row is `Io` (the E-6 ruling), so
-      // the bundle it reads is the prelude's `Io`, and the check is the same
-      // (issues/fixed/2026-12-06-a-future-t-awaited-with-a-struct-bundle-is-accepted-and-segfaults.md).
-      // Non-struct/unresolved sides skip — def-time generic bodies re-check
-      // at each concrete call.
-      if((is_io_await_call(expr) || is_io_task_start_call(expr)) && (arg_vals.len() >= usize(2)), {
-        ebc_fut_ty := match(arg_vals.get(usize(0)).cloned(), .Some(ebc_f) => Rc.clone(ebc_f.arg_type), .None => t_unit());
-        ebc_eff_ty := match(arg_vals.get(usize(1)).cloned(), .Some(ebc_e) => Rc.clone(ebc_e.arg_type), .None => t_unit());
-        match(
-          extract_future_trait_from_type(&ebc_fut_ty),
-          .Some(ebc_ft) => match(
-            ebc_ft,
-            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if((ebc_ets.len() == usize(1)) || (ebc_ets.len() == usize(0)), {
-              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => _prelude_io_type(caller_env));
-              match(
-                &ebc_te,
-                Rc(.Struct({ id : ebc_tid, field_labels : ebc_tlabels, field_types : ebc_ttypes })) => match(
-                  &ebc_eff_ty,
-                  Rc(.Struct({ id : ebc_eid, field_labels : ebc_elabels, field_types : ebc_etypes })) => {
-                    (ebc_layout_ok : bool) = (ebc_tid.* == ebc_eid.*);
-                    if(!ebc_layout_ok && (ebc_tlabels.len() == ebc_elabels.len()), {
-                      ebc_layout_ok = true;
-                      (ebc_li : usize) = usize(0);
-                      while(ebc_li < ebc_tlabels.len(), {
-                        ebc_tn := match(ebc_tlabels.get_cloned(ebc_li), .Some(x) => x, .None => String.from(""));
-                        ebc_en := match(ebc_elabels.get_cloned(ebc_li), .Some(x) => x, .None => String.from(""));
-                        if(ebc_tn != ebc_en, {
-                          ebc_layout_ok = false;
-                        });
-                        // Same label, different TYPE (a handler of another
-                        // signature) is a different bundle too: the body
-                        // would call it with the wrong arguments
-                        // (plans/archive/ASYNC_IO_API_AUDIT.md F6).
-                        ebc_tt := match(ebc_ttypes.get(ebc_li), .Some(x) => x, .None => t_unit());
-                        ebc_et := match(ebc_etypes.get(ebc_li), .Some(x) => x, .None => t_unit());
-                        if(ebc_layout_ok && !are_types_compatible(&ebc_et, &ebc_tt), {
-                          ebc_layout_ok = false;
-                        });
-                        ebc_li = (ebc_li + usize(1));
-                      });
-                    });
-                    if(!ebc_layout_ok, {
-                      ebc_arg := match(adjusted_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
-                      // A future whose bundle is the prelude's `Io` (`sleep`,
-                      // `yield_now`, the async `Mutex` and channels) awaited with
-                      // a struct that holds an `Io`: the hint names that field
-                      // (VERDICTS-68).
-                      (ebc_io_field : Option(String)) = .None;
-                      if(is_prelude_io_struct(&ebc_te), {
-                        (ebc_fi : usize) = usize(0);
-                        while((ebc_fi < ebc_elabels.len()) && ebc_io_field.is_none(), ebc_fi = (ebc_fi + usize(1)), {
-                          if(is_prelude_io_struct(&resolve_cell_chain(&match(ebc_etypes.get(ebc_fi), .Some(x) => x, .None => t_unit()))), {
-                            ebc_io_field = ebc_elabels.get_cloned(ebc_fi);
-                          });
-                        });
-                      });
-                      ebc_help := match(
-                        &ebc_io_field,
-                        .Some(ebc_lbl) => Option(String).Some(
-                          match(
-                            &ebc_arg,
-                            Rc(.Atom(_, ebc_atok)) => `this future reads only an \`Io\`: pass the \`Io\` the bundle holds, \`${ebc_atok.*.*.value.*}.${ebc_lbl}\``,
-                            _ => `this future reads only an \`Io\`: pass the bundle's \`${ebc_lbl}\` field`
-                          )
-                        ),
-                        .None => Option(String).None
-                      );
-                      return(
-                        .Err(
-                          dyn(
-                            Box.new(
-                              format_error_message_with_help(
-                                ast_expr_token(&ebc_arg),
-                                &`Effect argument does not match the future's effect bundle:\n- The future's effect type: ${type_to_string(&ebc_te)}\n- The argument's type      : ${type_to_string(&ebc_eff_ty)}\nPass the future's own bundle (a value of its bundle type, a record with exactly its fields, or \`e\` forwarded inside a handler) — a mismatched record corrupts the task's effect state.`,
-                                &ebc_help
-                              )
-                            )
-                          )
-                        )
-                      );
-                    });
-                  },
-                  _ => ()
-                ),
-                _ => ()
-              );
-            }),
-            _ => ()
-          ),
-          .None => ()
-        );
       });
       // Validate the PLACES bound to ref parameters (after argument
       // evaluation so the chain types are resolved).
