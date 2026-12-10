@@ -118,16 +118,24 @@ than one source, the way Rust programs use `Box<dyn Error>` or `anyhow::Error`.
 { Error, AnyError } :: import("std/error");
 { Display, println } :: import("std/fmt");
 
-// `derive(Error)` supplies Display and Error from one message per variant,
-// listed in declaration order. A variant's own fields interpolate by name:
-//   .NotFound(path : String)  =>  `not found: ${path}`
+// An error enum writes its `Display` impl, one message per variant, and
+// `Error()`. A variant's payload binds positionally in its arm:
+//   .NotFound(path)  =>  `not found: ${path}`
 MathError :: enum(DivisionByZero, NegativeSqrt);
-derive(
+impl(
   MathError,
-  Error(
-    .DivisionByZero => `Division by zero`,
-    .NegativeSqrt => `Square root of a negative number`
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .DivisionByZero => `Division by zero`,
+          .NegativeSqrt => `Square root of a negative number`
+        )
+      )
+    )
+  ),
+  Error()
 );
 derive(MathError, Clone);
 // `try` passes a MathError on from a body whose error type is AnyError:

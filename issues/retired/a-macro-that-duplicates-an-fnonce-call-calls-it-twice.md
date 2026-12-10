@@ -2,7 +2,9 @@
 
 **Severity:** S2 — memory unsafety behind the macro gate: a macro whose expansion repeats its argument (`twice(f())` → `(f() + f())`) calls a call-once closure twice, and the second call runs a body that already gave its captures away (a double dispose, or a read of freed memory).
 
-> Found 2026-10-07 by the adversarial review of PR #1266 (decision 37's `FnOnce`, Generation A). Open: macros need `Pragma.AllowMacroDef`.
+> Found 2026-10-07 by the adversarial review of PR #1266 (decision 37's `FnOnce`, Generation A).
+
+**Status:** RETIRED 2026-12-09 by REMOVE_MACROS RM-3 (`plans/backlog/REMOVE_MACROS.md` §5.6): macro definitions were deleted by RM-1 and the quote layer by RM-3, so no user path can place one argument twice. The two lowerings that remain, `try` and `for`, evaluate their operand once: `tests/fn-once.test.yo` ("FnOnce: `try` and `for` call their operand once") is the probe.
 
 ## Reproducer
 

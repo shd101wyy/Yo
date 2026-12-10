@@ -1,0 +1,19 @@
+// A `try(...)` argument's value leaks when a LATER argument of the same call
+// or struct literal returns (here: a second `try` on an `Err`). Expected: no
+// leak. Actual (develop 222ebd066): LeakSanitizer reports 26 bytes, the first
+// `try`'s String. A plain call (`_two(try(…), try(…))`) leaks the same way.
+// yo compile <this> --sanitize address --allocator system -o t && ./t
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+_get :: (fn(ok : bool) -> Result(String, String))(
+  cond(ok => .Ok(`hello world, a heap string`), true => .Err(`no`))
+);
+P :: struct(a : String, b : String);
+_make :: (fn(ok_b : bool) -> Result(P, String))(
+  .Ok(P(a : try(_get(true)), b : try(_get(ok_b))))
+);
+main :: (fn() -> unit)({
+  r := _make(false);
+  assert(r.is_err(), "the second field's Err returns");
+});
+export(main);

@@ -98,10 +98,25 @@ test("a spec pads a number, a String and a user type that ignores it", {
   assert(`[${d.as_ref():>8}]` == "[  (1, 2)]", "a spec through the vtable");
 });
 _FdErr :: enum(Missing(name : String), Busy);
-derive(_FdErr, Error(.Missing => `missing ${name}`, .Busy => `busy`), Debug, Clone);
-test("derive(Error) writes the variant's message; derive(Debug) the structure", {
+derive(_FdErr, Debug, Clone);
+impl(
+  _FdErr,
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .Missing(name) => `missing ${name}`,
+          .Busy => `busy`
+        )
+      )
+    )
+  ),
+  Error()
+);
+test("the written Display impl writes the variant's message; derive(Debug) the structure", {
   e := _FdErr.Missing(name : String.from("x"));
-  assert(e.to_string() == "missing x", "Display from derive(Error)");
+  assert(e.to_string() == "missing x", "Display from the written impl");
   assert(e.debug_string() == "_FdErr.Missing(x)", "Debug from derive(Debug)");
   (a : AnyError) = dyn(Box.new(_FdErr.Busy));
   assert(`error: ${a.*}` == "error: busy", "an AnyError renders through Display");

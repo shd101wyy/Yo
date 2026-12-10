@@ -27,9 +27,9 @@
 //!
 //! ## Stability
 //!
-//! unstable — the enum is EXHAUSTIVE by construction (`derive(Error)` matches
-//! the messages against the variants in declaration order, so a variant added,
-//! removed or reordered is a compile error), which is exactly what makes it
+//! unstable — the enum is EXHAUSTIVE by construction (the `Display` impl's
+//! `match` covers every variant, so a variant added or removed without a
+//! message is a compile error), which is exactly what makes it
 //! unsafe to freeze while the engine is still growing. Every new syntax the
 //! parser learns to reject adds a variant, and a caller who matched all
 //! fourteen arms without a `_` then fails to compile — so additions here are
@@ -81,23 +81,31 @@ RegexError :: enum(
   DuplicateFlag(flag : u8)
 );
 derive(RegexError, Clone);
-derive(
+impl(
   RegexError,
-  Error(
-    .UnexpectedEnd => `regex error: unexpected end of pattern at byte ${pos}`,
-    .TrailingBackslash => `regex error: pattern ends with a trailing backslash at byte ${pos}`,
-    .UnterminatedCharClass => `regex error: unterminated character class, expected ']' at byte ${pos}`,
-    .UnterminatedGroup => `regex error: unterminated group, expected ')' at byte ${pos}`,
-    .UnmatchedCloseParen => `regex error: unmatched ')' at byte ${pos}`,
-    .InvalidQuantifier => `regex error: invalid '{m,n}' quantifier at byte ${pos}`,
-    .QuantifierOutOfOrder => `regex error: quantifier '{${min},${max}}' has max below min at byte ${pos}`,
-    .InvalidBackreference => `regex error: backreference to group ${group} exceeds the number of groups at byte ${pos}`,
-    .InvalidNamedBackreference => `regex error: malformed named backreference, expected '\\k<name>' at byte ${pos}`,
-    .UnknownGroupName => `regex error: unknown named group '${name}' in backreference at byte ${pos}`,
-    .InvalidUnicodeProperty => `regex error: malformed unicode property, expected '\\p{name}' at byte ${pos}`,
-    .UnknownUnicodeProperty => `regex error: unknown unicode property '${name}' at byte ${pos}`,
-    .InvalidFlag => `regex error: invalid flag '${_flag_char(flag)}'`,
-    .DuplicateFlag => `regex error: duplicate flag '${_flag_char(flag)}'`
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .UnexpectedEnd(pos) => `regex error: unexpected end of pattern at byte ${pos}`,
+          .TrailingBackslash(pos) => `regex error: pattern ends with a trailing backslash at byte ${pos}`,
+          .UnterminatedCharClass(pos) => `regex error: unterminated character class, expected ']' at byte ${pos}`,
+          .UnterminatedGroup(pos) => `regex error: unterminated group, expected ')' at byte ${pos}`,
+          .UnmatchedCloseParen(pos) => `regex error: unmatched ')' at byte ${pos}`,
+          .InvalidQuantifier(pos) => `regex error: invalid '{m,n}' quantifier at byte ${pos}`,
+          .QuantifierOutOfOrder(min, max, pos) => `regex error: quantifier '{${min},${max}}' has max below min at byte ${pos}`,
+          .InvalidBackreference(group, pos) => `regex error: backreference to group ${group} exceeds the number of groups at byte ${pos}`,
+          .InvalidNamedBackreference(pos) => `regex error: malformed named backreference, expected '\\k<name>' at byte ${pos}`,
+          .UnknownGroupName(name, pos) => `regex error: unknown named group '${name}' in backreference at byte ${pos}`,
+          .InvalidUnicodeProperty(pos) => `regex error: malformed unicode property, expected '\\p{name}' at byte ${pos}`,
+          .UnknownUnicodeProperty(name, pos) => `regex error: unknown unicode property '${name}' at byte ${pos}`,
+          .InvalidFlag(flag) => `regex error: invalid flag '${_flag_char(flag.*)}'`,
+          .DuplicateFlag(flag) => `regex error: duplicate flag '${_flag_char(flag.*)}'`
+        )
+      )
+    )
+  ),
+  Error()
 );
 export(RegexError);

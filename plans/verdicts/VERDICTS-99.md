@@ -183,7 +183,7 @@ impl(E, Error());
 
 - **The written form is in the caught class of §2.** A new variant is E0607 (`s08a`). A new payload field is E0626 with positional patterns (`s06`).
 - **`Error` is the one member of the list that is not a derivation.** Its body is written at the site. The compiler adds only the pattern binders, and those are implicit. None of the reasons for `derive` in §1 applies to it: a body exists, and its meaning is not fixed by the type's shape.
-- It has costs of its own: the open S2 (`issues/derive-body-field-name-collides-with-a-builtin-type.md`: a field named `unit` breaks it), `REMOVE_MACROS` Q4 (arms by order or by name), "enums only", and no generic error enums.
+- It has costs of its own: the open S2 (`issues/retired/derive-body-field-name-collides-with-a-builtin-type.md`: a field named `unit` breaks it), `REMOVE_MACROS` Q4 (arms by order or by name), "enums only", and no generic error enums.
 
 | Option | `Error` |
 | --- | --- |
@@ -264,7 +264,7 @@ The verdict is B (§1). §5.1 lists what B changes. §5.2 lists the extra rows i
 | | **Q2** ("Should JSON derivation live in the compiler? Yes") | No. JSON derivation is std code over RF-1b's forms |
 | | **Q4** (arms by name) | Void |
 | | §8 row **RM-2c** | Deleted. RM-2 is RM-2a and RM-2b, about +850 |
-| | §5.6, the row for `issues/derive-body-field-name-collides-with-a-builtin-type.md` ("fixed in RM-2c") | Its reproducer is a `derive(E, Error(…))`, so it has no form left to run and is retired at RM-3. RM-2a keeps a field named `unit` as a test of the seven |
+| | §5.6, the row for `issues/retired/derive-body-field-name-collides-with-a-builtin-type.md` ("fixed in RM-2c") | Its reproducer is a `derive(E, Error(…))`, so it has no form left to run and is retired at RM-3. RM-2a keeps a field named `unit` as a test of the seven |
 | | RM-3's content | Also rewrites the 29 `Error` sites and the 6 JSON derivations as written impls |
 | `EXTENSIBLE_DERIVE` | §9 **M-2**; §4 row **RF-J** | RF-J is std's per-field JSON helpers and the documented one-line impls. It adds surface and removes none, so it can follow RF-1b in any release |
 | `ROADMAP.md` | Row v0.2.86 | "over seven traits" |

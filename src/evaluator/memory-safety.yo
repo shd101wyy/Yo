@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, Span } :: import("../diagnostics.yo");
 { parse } :: import("../parser.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP, COMPTIME_STRING_CODE_PATH } :: import("../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { AnyError } :: import("std/error");
@@ -218,13 +218,13 @@ is_auto_generated_expansion :: (fn(module_path : &Option(String)) -> bool)(
     .Some(mp) => mp.starts_with(String.from("auto-generated://"))
   )
 );
-/// Is this module path code the compiler synthesized itself:
-/// `auto-generated://` code no user string supplied? A user's code string
-/// (`comptime_eval(s)`, `s.to_expr()`, a derive rule's output built from one)
-/// is parsed under `COMPTIME_STRING_CODE_PATH`. Only compiler-synthesized
+/// Is this module path code the compiler synthesized itself
+/// (`auto-generated://`)? No user code is parsed under it: the code-string
+/// doors (`comptime_eval(s)`, `s.to_expr()`) were deleted with the quote
+/// layer (plans/backlog/REMOVE_MACROS.md RM-3). Only compiler-synthesized
 /// code spells `__yo_drop` (`evaluate_drop`).
 is_compiler_synthesized_code :: (fn(module_path : &Option(String)) -> bool)(
-  is_auto_generated_expansion(module_path) && match(module_path, .Some(mp) => !mp.starts_with(COMPTIME_STRING_CODE_PATH), .None => false)
+  is_auto_generated_expansion(module_path)
 );
 /// Lexically absolutize a path for the std-prefix comparison below: strip a
 /// `file://` scheme, then absolutize. Purely lexical — no symlink

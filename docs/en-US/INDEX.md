@@ -53,10 +53,9 @@ any page named here; `yo context --docs` lists them.
   test files.
 - [STRINGS](./STRINGS.md): UTF-8 strings with byte-offset indexing, `str`,
   `String` and template strings.
-- [CTFE](./CTFE.md): compile-time function evaluation, `comptime` values and
-  meta-programming.
-- [DERIVE_TRAITS](./DERIVE_TRAITS.md): `derive(...)` and the self-hosted
-  `derive_rule` mechanism.
+- [CTFE](./CTFE.md): compile-time function evaluation and `comptime` values.
+- [DERIVE_TRAITS](./DERIVE_TRAITS.md): `derive(...)` over its seven traits,
+  and the `impl` you write for any other trait.
 - [TYPE_REFLECTION](./TYPE_REFLECTION.md): `TypeInfo` and `Type.get_info()`.
 
 ## Memory and concurrency

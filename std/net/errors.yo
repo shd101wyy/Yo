@@ -37,15 +37,23 @@ DnsError :: enum(
   Other
 );
 derive(DnsError, Copy, Clone);
-derive(
+impl(
   DnsError,
-  Error(
-    .NotFound => String.from("name not found"),
-    .TryAgain => String.from("temporary resolver failure"),
-    .Fail => String.from("resolver failure"),
-    .NoMemory => String.from("resolver out of memory"),
-    .Other => String.from("resolver error")
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .NotFound => String.from("name not found"),
+          .TryAgain => String.from("temporary resolver failure"),
+          .Fail => String.from("resolver failure"),
+          .NoMemory => String.from("resolver out of memory"),
+          .Other => String.from("resolver error")
+        )
+      )
+    )
+  ),
+  Error()
 );
 // ============================================================================
 // NetError
@@ -59,12 +67,20 @@ NetError :: enum(
   Other(msg : String)
 );
 derive(NetError, Clone);
-derive(
+impl(
   NetError,
-  Error(
-    .DNSFailed => `DNS lookup failed for ${host}: ${reason.to_string()}`,
-    .Other => msg.clone()
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .DNSFailed(host, reason) => `DNS lookup failed for ${host}: ${reason.to_string()}`,
+          .Other(msg) => msg.clone()
+        )
+      )
+    )
+  ),
+  Error()
 );
 /// `try` passes a `NetError` on from a body whose error type is `AnyError`.
 impl(AnyError, From(NetError)(from : (e -> dyn(Box.new(e)))));

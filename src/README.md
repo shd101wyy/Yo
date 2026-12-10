@@ -69,8 +69,7 @@ happened); translate the old path when reading older `issues/` and
    imports evaluator internals pays a large Yo-compile cost): assignment,
    binding, initialization_assignment, open, runtime, typeof,
    identifier_and_operator, type_of, context, evaluator_index,
-   type_trait_methods, await/effect/suspension analyses,
-   the three quote/reflection ones (end-to-end through `Evaluator.new`).
+   type_trait_methods, await/effect/suspension analyses.
 3. ~~**End-to-end evaluator tests** — `eval_basics` / `eval_tail_1` /
    `eval_tail_2`~~ **RETIRED 2026-08-05** together with their subject,
    `src/evaluator/eval.yo`. Those three files (337 tests) were the only

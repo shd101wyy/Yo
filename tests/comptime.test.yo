@@ -3030,48 +3030,26 @@ test("Test mutation", {
   };
 });
 test("Test parser associtivity", {
-  // STALE ASSERTION CORRECTED 2026-09-05. `right` used to be asserted equal to
-  // `quote(1 + (2 + 3))`, from the era when a trailing operator at end of line
-  // made a chain RIGHT-associate -- source LAYOUT decided grouping. That rule
-  // was deliberately removed (plans/archive/OPERATOR_ASSOCIATIVITY.md: "No
-  // precedence, no newline rule (source layout no longer affects grouping)",
-  // and the same sentence sits in src/parser.yo's infix branch). Both
-  // spellings left-associate now, so both quotes render `(1 + 2) + 3` and the
-  // old expected value has been wrong ever since the newline rule went. It was
-  // never caught because `comptime_assert` was inert inside a `test(...)` body
-  // until 2026-09-05
-  // (issues/fixed/comptime-assert-never-fires-inside-a-function-body.md).
-  //
-  // The pair is kept -- asserting that the two LAYOUTS agree is exactly what
-  // "source layout no longer affects grouping" means, and that is worth a gate.
-  right :: quote(
-    1 +
-      2 +
+  // Source layout does not decide grouping: a chain of one operator
+  // left-associates however it is broken across lines
+  // (plans/archive/OPERATOR_ASSOCIATIVITY.md: "No precedence, no newline rule
+  // (source layout no longer affects grouping)"). `-` tells the groupings
+  // apart: `(10 - 2) - 3` is 5, `10 - (2 - 3)` is 11. This compared two
+  // `quote(...)` values until the quote layer was deleted
+  // (plans/backlog/REMOVE_MACROS.md RM-3).
+  right :: (
+    10 -
+      2 -
         3
   );
-  comptime_assert(right == quote(1 + 2 + 3));
-  left :: quote(
-    1
-    + 2
-    + 3
+  comptime_assert(right == 5);
+  left :: (
+    10
+    - 2
+    - 3
   );
-  comptime_assert(left == quote(1 + 2 + 3));
+  comptime_assert(left == 5);
   comptime_assert(right == left);
-  right_2 :: quote(
-    a
-    =
-      (b -> c)
-  );
-  comptime_assert(right_2 == quote(a = (b -> c)));
-});
-// Moved here from the deleted tests/macro_def_gate.test.yo (2026-10-24,
-// plans/backlog/MACRO_AND_ISO_REMOVAL.md C5): `quote` values and the
-// `__yo_expr_*` reflection methods outlive the macro removal and need no
-// pragma.
-test("quote/Expr values and AST reflection need no pragma", {
-  q :: quote(1 + 2);
-  assert(q.is_fn_call(), "quote works without any pragma");
-  assert(q.get_callee() == quote(+), "AST reflection works without any pragma");
 });
 test("Test sizeof", {
   comptime_assert(size_of(Type) == 0);

@@ -45,8 +45,6 @@ import("std/fmt");
   BK_DYN_LOWER,
   BK_OP_AND,
   BK_OP_OR,
-  BK_QUOTE,
-  BK_GENSYM,
   BK_COMPTIME_LIST_VAL,
   BK_TUPLE,
   BK_TUPLE_TYPE,
@@ -120,7 +118,6 @@ import("std/fmt");
   BF_COMPTIME_JSON_PARSE,
   BF_COMPTIME_TOML_PARSE,
   BF_COMPTIME_EXPECT_ERROR,
-  BF_COMPTIME_EVAL,
   BF_PANIC,
   BF_ASM,
   BF_GLOBAL_ASM,
@@ -132,7 +129,6 @@ import("std/fmt");
   BF_ADDRESS_OF,
   BF_ARRAY_FILL,
   BF_DERIVE,
-  BF_DERIVE_RULE,
   BF_THE,
   BF_DOWNCAST,
   BF_UPCAST,
@@ -146,12 +142,6 @@ import("std/fmt");
   BF_YO_CAPTURE_FIELD,
   BF_YO_DYN_DROP,
   BF_YO_SOMETYPE_DROP,
-  BF_YO_EXPR_IS_ATOM,
-  BF_YO_EXPR_IS_FN_CALL,
-  BF_YO_EXPR_GET_CALLEE,
-  BF_YO_EXPR_GET_ARGS,
-  BF_YO_EXPR_TO_STRING,
-  BF_YO_EXPR_EQ,
   BF_YO_COMPTIME_LIST_CAR,
   BF_YO_COMPTIME_LIST_CDR,
   BF_YO_COMPTIME_LIST_CONS,
@@ -168,9 +158,6 @@ import("std/fmt");
   BF_YO_TYPE_CONTAINS_RC_TYPE,
   BF_YO_TYPE_IMPLS,
   BF_YO_TYPE_GET_INFO,
-  BF_YO_TYPE_JOIN_FIELDS,
-  BF_YO_TYPE_MAP_VARIANTS,
-  BF_YO_COMPTIME_STRING_TO_EXPR,
   BF_YO_PROCESS_PLATFORM,
   BF_LINK_BUNDLED,
   BF_YO_PROCESS_ARCH,
@@ -323,23 +310,12 @@ _is_deleted_borrow_word :: (fn(e : &AstExpr, with_imm : bool) -> bool)(
 { evaluate_yo_comptime_string_functions } :: import("../builtins/comptime-string-fns.yo");
 { evaluate_consume } :: import("../builtins/consume.yo");
 { evaluate_derive } :: import("../builtins/derive.yo");
-{ evaluate_derive_rule } :: import("../builtins/derive-rule.yo");
 { evaluate_downcast, evaluate_upcast } :: import("../builtins/downcast.yo");
 { evaluate_drop, evaluate_yo_drop_in_place } :: import("../builtins/drop.yo");
-{
-  evaluate_yo_expr_eq,
-  evaluate_yo_expr_get_args,
-  evaluate_yo_expr_get_callee,
-  evaluate_yo_expr_is_atom,
-  evaluate_yo_expr_is_fn_call,
-  evaluate_yo_expr_to_string
-} :: import("../builtins/expr-fns.yo");
-{ evaluate_gensym } :: import("../builtins/gensym.yo");
 { evaluate_impl_constraint } :: import("../builtins/impl-constraint.yo");
 { evaluate_panic } :: import("../builtins/panic.yo");
 { evaluate_yo_process_functions, evaluate_link_bundled } :: import("../builtins/process.yo");
 { evaluate_address_call, evaluate_chain_lend } :: import("../builtins/ptr-fns.yo");
-{ evaluate_quote } :: import("../builtins/quote.yo");
 {
   evaluate_yo_decr_rc,
   evaluate_yo_decr_rc_atomic,
@@ -393,11 +369,7 @@ _is_deleted_borrow_word :: (fn(e : &AstExpr, with_imm : bool) -> bool)(
   evaluate_yo_type_contains_rc_type,
   evaluate_yo_type_impls,
   evaluate_yo_type_to_string,
-  evaluate_yo_type_get_info,
-  evaluate_comptime_eval,
-  evaluate_comptime_string_to_expr,
-  evaluate_type_join_fields,
-  evaluate_type_map_variants
+  evaluate_yo_type_get_info
 } :: import("../builtins/type-fns.yo");
 { evaluate_type_id } :: import("../builtins/typeid.yo");
 { evaluate_va_start } :: import("../builtins/va-start.yo");
@@ -1125,22 +1097,6 @@ _evaluate_expression :: (
           .Ok(try(evaluate_yo_dyn_vtable_drop(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_SOMETYPE_DROP, .None)) =>
           .Ok(try(evaluate_yo_some_type_drop(expr, env, ctx))),
-        ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_QUOTE, .None)) =>
-          .Ok(try(evaluate_quote(expr, env, ctx))),
-        ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_GENSYM, .None)) =>
-          .Ok(try(evaluate_gensym(expr, env, ctx))),
-        ((__dk_len == usize(17)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_IS_ATOM, .None)) =>
-          .Ok(try(evaluate_yo_expr_is_atom(expr, env, ctx))),
-        ((__dk_len == usize(20)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_IS_FN_CALL, .None)) =>
-          .Ok(try(evaluate_yo_expr_is_fn_call(expr, env, ctx))),
-        ((__dk_len == usize(20)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_GET_CALLEE, .None)) =>
-          .Ok(try(evaluate_yo_expr_get_callee(expr, env, ctx))),
-        ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_GET_ARGS, .None)) =>
-          .Ok(try(evaluate_yo_expr_get_args(expr, env, ctx))),
-        ((__dk_len == usize(19)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_TO_STRING, .None)) =>
-          .Ok(try(evaluate_yo_expr_to_string(expr, env, ctx))),
-        ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_YO_EXPR_EQ, .None)) =>
-          .Ok(try(evaluate_yo_expr_eq(expr, env, ctx))),
         ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_CAR, .None)) =>
           .Ok(try(evaluate_yo_comptime_list_car(expr, env, ctx))),
         ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_CDR, .None)) =>
@@ -1202,16 +1158,6 @@ _evaluate_expression :: (
           .Ok(try(evaluate_yo_type_impls(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_GET_INFO, .Some(usize(1)))) =>
           .Ok(try(evaluate_yo_type_get_info(expr, env, ctx))),
-        ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BF_COMPTIME_EVAL, .Some(usize(1)))) =>
-          .Ok(try(evaluate_comptime_eval(expr, env, ctx))),
-        ((__dk_len == usize(28)) && ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_STRING_TO_EXPR, .Some(usize(1)))) =>
-          .Ok(try(evaluate_comptime_string_to_expr(expr, env, ctx))),
-        ((__dk_len == usize(21)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_JOIN_FIELDS, .Some(usize(3)))) =>
-          .Ok(try(evaluate_type_join_fields(expr, env, ctx))),
-        ((__dk_len == usize(22)) && ast_expr_is_fn_call_of(expr, BF_YO_TYPE_MAP_VARIANTS, .Some(usize(2)))) =>
-          .Ok(try(evaluate_type_map_variants(expr, env, ctx))),
-        ((__dk_len == usize(11)) && ast_expr_is_fn_call_of(expr, BF_DERIVE_RULE, .Some(usize(2)))) =>
-          .Ok(try(evaluate_derive_rule(expr, env, ctx))),
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_DERIVE, .None)) =>
           .Ok(try(evaluate_derive(expr, env, ctx))),
         ((__dk_len == usize(12)) && ast_expr_is_fn_call_of(expr, BF_LINK_BUNDLED, .None)) =>

@@ -223,177 +223,6 @@ test("derive with multiple explicit trait args", {
   h2 := hash_one(&v2);
   assert(h1 == h2, "mixed args: equal values same hash");
 });
-// ============================================================
-// v2: comptime_eval
-// ============================================================
-EvalPoint :: struct(a : i32, b : i32);
-comptime_eval("derive(EvalPoint, Eq(EvalPoint))");
-test("comptime_eval derive", {
-  ep1 := EvalPoint(i32(5), i32(10));
-  ep2 := EvalPoint(i32(5), i32(10));
-  ep3 := EvalPoint(i32(1), i32(2));
-  assert(ep1 == ep2, "comptime_eval: equal");
-  assert(ep1 != ep3, "comptime_eval: not equal");
-});
-// =============================================================================
-// === derive_rule tests (Phase 2) — user-defined derive rules via macros ===
-// =============================================================================
-// Define a custom equality trait
-MyEq :: (fn(comptime(Rhs) : Type) -> comptime(Trait))(
-  trait(
-    my_eq : (fn(self : &Self, other : &Rhs) -> bool)
-  )
-);
-impl(
-  i32,
-  MyEq(i32)(
-    my_eq : ((self, other) -> (self.* == other.*))
-  )
-);
-impl(
-  bool,
-  MyEq(bool)(
-    my_eq : ((self, other) -> (self.* == other.*))
-  )
-);
-// Register derive rule for MyEq: field-wise equality (structs and fieldless enums)
-my_derive_eq :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-  info :: Type.get_info(T);
-  eq_body :: cond(
-    info.is_struct() => cond(
-      (Type.get_struct_fields(T).len() == usize(0)) => quote(true),
-      true => Type.join_fields(
-        T,
-        (fn(comptime(field) : FieldInfo) -> comptime(Expr))(
-          quote(self.(unquote(field.name.to_expr())).my_eq(&other.(unquote(field.name.to_expr()))))
-        ),
-        quote(&&)
-      )
-    ),
-    info.is_enum() => {
-      match_branches :: Type.map_variants(
-        T,
-        (fn(comptime(variant) : VariantInfo) -> comptime(Expr))(
-          cond(
-            (variant.fields.len() == usize(0)) => quote(
-              .(unquote(variant.name.to_expr())) => match(
-                other,
-                .(unquote(variant.name.to_expr())) => true,
-                _ => false
-              )
-            ),
-            true => quote(
-              _ => false
-            )
-          )
-        )
-      );
-      quote(match(self, unquote_splicing(match_branches)))
-    },
-    true => quote(false)
-  );
-  ctx.make_impl(
-    quote(
-      MyEq(unquote_splicing(trait_params))(
-        my_eq : ((self, other) -> unquote(eq_body))
-      )
-    )
-  )
-});
-derive_rule(MyEq, my_derive_eq);
-UsesEq :: trait(
-  uses_eq : (fn(self : &Self, other : &Self) -> bool)
-);
-__derive_uses_eq :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))(
-  ctx.make_impl(
-    quote(
-      UsesEq(
-        uses_eq : ((self, other) -> (self.* == other.*))
-      )
-    )
-  )
-);
-derive_rule(UsesEq, __derive_uses_eq);
-// Test: derive_rule for 2-field struct
-DRPoint :: struct(x : i32, y : i32);
-derive(DRPoint, MyEq(DRPoint));
-test("derive_rule MyEq for 2-field struct", {
-  p1 := DRPoint(i32(1), i32(2));
-  p2 := DRPoint(i32(1), i32(2));
-  p3 := DRPoint(i32(1), i32(3));
-  assert(p1.my_eq(&p2), "equal points should be equal");
-  assert(!p1.my_eq(&p3), "different points should not be equal");
-});
-// Test: derive_rule for 3-field struct
-DRVec3 :: struct(x : i32, y : i32, z : i32);
-derive(DRVec3, MyEq(DRVec3));
-test("derive_rule MyEq for 3-field struct", {
-  v1 := DRVec3(i32(1), i32(2), i32(3));
-  v2 := DRVec3(i32(1), i32(2), i32(3));
-  v3 := DRVec3(i32(1), i32(2), i32(4));
-  assert(v1.my_eq(&v2), "equal vec3 should be equal");
-  assert(!v1.my_eq(&v3), "different vec3 should not be equal");
-});
-// Test: derive_rule for empty struct
-DREmpty :: struct();
-derive(DREmpty, MyEq(DREmpty));
-test("derive_rule MyEq for empty struct", {
-  e1 := DREmpty();
-  e2 := DREmpty();
-  assert(e1.my_eq(&e2), "empty structs should be equal");
-});
-// Test: derive_rule for mixed-type struct
-DRRecord :: struct(id : i32, active : bool);
-derive(DRRecord, MyEq(DRRecord));
-test("derive_rule MyEq for mixed-type struct", {
-  r1 := DRRecord(i32(1), true);
-  r2 := DRRecord(i32(1), true);
-  r3 := DRRecord(i32(1), false);
-  assert(r1.my_eq(&r2), "equal records should be equal");
-  assert(!r1.my_eq(&r3), "different records should not be equal");
-});
-// Test: derive_rule for fieldless enum
-DRColor :: enum(Red, Green, Blue);
-derive(DRColor, Copy, Clone);
-derive(DRColor, MyEq(DRColor));
-test("derive_rule MyEq for fieldless enum", {
-  r := DRColor.Red;
-  g := DRColor.Green;
-  r2 := DRColor.Red;
-  assert(r.my_eq(&r2), "Red should equal Red");
-  assert(!r.my_eq(&g), "Red should not equal Green");
-  assert(!g.my_eq(DRColor.Blue), "Green should not equal Blue");
-});
-UsesEqPoint :: struct(x : i32, y : i32);
-derive(UsesEqPoint, Eq(UsesEqPoint), UsesEq);
-test("multiple derives in one call share accumulated impl env", {
-  p1 := UsesEqPoint(i32(1), i32(2));
-  p2 := UsesEqPoint(i32(1), i32(2));
-  p3 := UsesEqPoint(i32(2), i32(3));
-  assert(p1.uses_eq(&p2), "UsesEq derive should see Eq derived earlier in the same call");
-  assert(!p1.uses_eq(&p3), "UsesEq derive should use the derived Eq implementation");
-});
-// ========== Test: generic derive_rule with generic/where ==========
-// Generic struct type constructor
-DRPair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
-  struct(first : A, second : B)
-);
-// Generic derive with generic/where
-derive(generic(T1, T2), DRPair(T1, T2), where(T1 <: MyEq(T1), T2 <: MyEq(T2)), MyEq(DRPair(T1, T2)));
-test("derive_rule MyEq for generic struct with generic/where", {
-  p1 := DRPair(i32, i32)(i32(1), i32(2));
-  p2 := DRPair(i32, i32)(i32(1), i32(2));
-  p3 := DRPair(i32, i32)(i32(1), i32(3));
-  assert(p1.my_eq(&p2), "equal pairs should be equal");
-  assert(!p1.my_eq(&p3), "different pairs should not be equal");
-});
-test("derive_rule MyEq for generic struct with mixed types", {
-  m1 := DRPair(i32, bool)(i32(42), true);
-  m2 := DRPair(i32, bool)(i32(42), true);
-  m3 := DRPair(i32, bool)(i32(42), false);
-  assert(m1.my_eq(&m2), "equal mixed pairs should be equal");
-  assert(!m1.my_eq(&m3), "different mixed pairs should not be equal");
-});
 // ========== Test: built-in derive with generic/where ==========
 DRGenericBox :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(value : T)
@@ -518,7 +347,7 @@ test("derive Clone and Eq for a generic enum over an Option of its parameter", {
   assert(CloneSlot(i32).Empty.clone() == CloneSlot(i32).Empty, "the empty variant");
 });
 // A field whose type is a generic INSTANTIATION — the shape that made
-// derive(FromJson) fail, and the whole point of naming field types by index
+// the retired JSON derive rule fail, and the whole point of naming field types by index
 // rather than by rendering: `ArrayList(i32)` has no written name to render.
 DefWithList :: struct(items : ArrayList(i32), name : String, n : i32);
 derive(DefWithList, Default);
@@ -820,88 +649,53 @@ test("Debug on the primitives matches their display form (D15)", {
   assert(true.debug_string() == `true`, "bool");
   assert(String.from("hi").debug_string() == `hi`, "String");
 });
-// ===== to_expr accepts a TEMPLATE LITERAL =====
-// A template literal desugars to the value PLUS an `import("std/fmt/display")`
-// the parser injects, so it parses as TWO expressions and
-// `generate_expr_from_code` rejected every one of them — `.to_expr()` could not
-// build a template literal at all, and `derive` reported it as the
-// unrelated-looking "derive rule must return(comptime(Expr)); got Comptime".
-// issues/fixed/comptime-str-to-expr-cannot-parse-a-template-literal.md
-_TeLbl :: trait(te_lbl : (fn(self : &mut Self) -> String));
-__te_plain :: (
-  fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(tp) : ComptimeList(Expr)) -> comptime(Expr)
-)({
-  src :: "`TE_PLAIN`";
-  ctx.make_impl(quote(_TeLbl(te_lbl : (self -> unquote(src.to_expr())))))
-});
-derive_rule(_TeLbl, __te_plain);
-_TePoint :: struct(x : i32);
-derive(_TePoint, _TeLbl);
-_TeIntLbl :: trait(te_int : (fn(self : &mut Self) -> String));
-__te_interp :: (
-  fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(tp) : ComptimeList(Expr)) -> comptime(Expr)
-)({
-  src :: "`P(${self.x.to_string()})`";
-  ctx.make_impl(quote(_TeIntLbl(te_int : (self -> unquote(src.to_expr())))))
-});
-derive_rule(_TeIntLbl, __te_interp);
-derive(_TePoint, _TeIntLbl);
-test("to_expr builds a plain template literal", {
-  mut(p) := _TePoint(x : i32(1));
-  assert(p.te_lbl() == `TE_PLAIN`, "template literal spliced through to_expr");
-});
-test("to_expr builds an INTERPOLATING template literal", {
-  mut(p) := _TePoint(x : i32(7));
-  assert(p.te_int() == `P(7)`, "interpolation survives the splice");
-});
-// === derive(Error) — D15's second half ===
+// === An error enum writes its `Display` and `Error` impls ===
 //
-// One message per variant, in DECLARATION ORDER, each checked against the
-// variant it lands on. The message is ordinary Yo spliced into the arm that
-// binds the payload, so `${path}` is the variant's own field rather than a
-// positional `{0}` the way thiserror has to spell it.
+// `Error` is not derived (plans/backlog/REMOVE_MACROS.md, VERDICTS-99 Q3):
+// the message is a `match` arm per variant that binds the payload fields it
+// prints, and a `derive` naming `Error` is E0635.
 _DeriveErr :: enum(NotFound(path : String), Denied, Code(n : i32));
-derive(
+impl(
   _DeriveErr,
-  Error(
-    .NotFound => `not found: ${path}`,
-    .Denied => `permission denied`,
-    .Code => `failed with code ${n}`
-  )
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .NotFound(path) => `not found: ${path}`,
+          .Denied => `permission denied`,
+          .Code(n) => `failed with code ${n}`
+        )
+      )
+    )
+  ),
+  Error()
 );
-test("derive(Error) renders each variant from its own message", {
-  assert(_DeriveErr.NotFound(`/tmp/x`).to_string() == `not found: /tmp/x`, "payload interpolated by NAME");
+test("a written error impl renders each variant from its own message", {
+  assert(_DeriveErr.NotFound(`/tmp/x`).to_string() == `not found: /tmp/x`, "payload bound in the arm");
   assert(_DeriveErr.Denied.to_string() == `permission denied`, "a payload-free variant needs no bindings");
   assert(_DeriveErr.Code(i32(7)).to_string() == `failed with code 7`, "a non-String payload interpolates too");
+  comptime_assert(Type.impls(_DeriveErr, Error), "the one impl supplies Error too");
 });
-test("derive(Error) supplies Error, not just Display", {
-  // The whole point of deriving `Error` rather than `Display`: the type is
-  // propagable as an `AnyError` from ONE declaration, with no separate
-  // `impl(T, Error())` line.
-  comptime_assert(Type.impls(_DeriveErr, Error), "derive(Error) emits the Error impl too");
-  // Not a vacuous comptime check: `JsonError` is derived this way as of this
-  // change, and `tests/encoding/json.test.yo` propagates it through `AnyError`
-  // and asserts on its rendered message — that is the runtime witness.
-  assert(_DeriveErr.Denied.to_string() == `permission denied`, "and Display still works");
+// `derive` generates seven traits; any other is E0635 at the derive.
+_DeriveErr2 :: enum(A(x : u8), B);
+test("a derive of Error is E0635: the impl is written", {
+  comptime_expect_error(derive(_DeriveErr2, Error(.A => `a ${x}`, .B => `b`)), "`derive` does not generate `Error`");
 });
-// A message list that does not match the variants is a COMPILE error, so a
-// renamed, added, removed or reordered variant cannot silently take another
-// variant's message.
-_ErrReordered :: enum(A(x : u8), B);
-comptime_expect_error({
-  // `.B` first, `.A` second — the messages would be swapped.
-  derive(_ErrReordered, Error(.B => `b`, .A => `a ${x}`));
+_RmArea :: trait(area : (fn(self : &Self) -> i32));
+_RmRect :: struct(w : i32, h : i32);
+test("a derive of a user trait is E0635: the impl is written", {
+  comptime_expect_error(derive(_RmRect, _RmArea), "`derive` does not generate `_RmArea`");
 });
-_ErrShort :: enum(A(x : u8), B);
-comptime_expect_error({
-  // One message for two variants.
-  derive(_ErrShort, Error(.A => `a ${x}`));
-});
-_ErrStruct :: struct(a : u8);
-comptime_expect_error({
-  // Enums only: a struct error has exactly one message, so it writes its own
-  // `Display` impl.
-  derive(_ErrStruct, Error(.a => `a`));
+// The quote layer and the derive rules are deleted (REMOVE_MACROS RM-3): each
+// name is unbound, so no user string becomes code. A rule's code string used
+// to run raw-pointer operations in a safe file
+// (issues/fixed/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md).
+test("the quote layer and derive_rule are unbound names", {
+  comptime_expect_error(derive_rule(_RmArea, i32(0)), "derive_rule");
+  comptime_expect_error(comptime_eval("_x := 1"), "comptime_eval");
+  comptime_expect_error(quote(i32(1)), "quote");
+  comptime_expect_error(gensym("x"), "gensym");
 });
 // REGRESSION CANARY (issues/fixed/derive-clone-over-a-non-clone-field-is-swallowed-into-a-runtime-abort.md):
 // a swallowed failure inside a derive's generated body is a hard check error
@@ -985,139 +779,7 @@ test("a local derive's error reaches comptime_expect_error", {
   LdS :: struct(s : String);
   comptime_expect_error(derive(LdS, Copy, Clone), "holds a move-only value in its field `s`");
 });
-// ============================================================================
-// An exit from a derive-generated body before a value local is moved drops
-// it, as the same body written by hand does: an early `return` and an effect
-// `unwind` both release `__x` before it reaches `Self(x : __x, …)`
-// (issues/fixed/2026-10-23-an-early-return-in-a-derive-generated-body-skips-the-drop-of-a-value-local.md).
-(mut(g_de_exit_drops) : i32) = i32(0);
-DeExitB :: struct(n : i32);
-impl(
-  DeExitB,
-  Drop(
-    drop : (fn(self : &mut Self) -> unit)({
-      g_de_exit_drops = (g_de_exit_drops + i32(1));
-    })
-  )
-);
-_de_exit_get :: (fn(k : i32) -> Option(DeExitB))(
-  cond(
-    (k == i32(0)) => .Some(DeExitB(n : k)),
-    true => .None
-  )
-);
-_de_exit_get_or_err :: (fn(k : i32) -> Result(DeExitB, i32))(
-  cond(
-    (k != i32(0)) => .Err(i32(3)),
-    true => .Ok(DeExitB(n : k))
-  )
-);
-DeExitMake :: trait(
-  de_make : (fn(k : i32) -> Result(Self, i32)),
-  de_make_try : (fn(k : i32) -> Result(Self, i32))
-);
-__derive_de_exit_make :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-  ret_body :: "({ __x := match(_de_exit_get(i32(0)), .Some(__j) => __j, .None => { return(.Err(i32(1))); }); __y := match(_de_exit_get(k), .Some(__j) => __j, .None => { return(.Err(i32(2))); }); .Ok(Self(x : __x, y : __y)) })";
-  try_body :: "({ __x := try(_de_exit_get_or_err(i32(0))); __y := try(_de_exit_get_or_err(k)); .Ok(Self(x : __x, y : __y)) })";
-  ctx.make_impl(
-    quote(
-      DeExitMake(
-        de_make : (k -> unquote(ret_body.to_expr())),
-        de_make_try : (k -> unquote(try_body.to_expr()))
-      )
-    )
-  )
-});
-derive_rule(DeExitMake, __derive_de_exit_make);
-DeExitPair :: struct(x : DeExitB, y : DeExitB);
-derive(DeExitPair, DeExitMake);
-_de_exit_make_is_err :: (fn(k : i32) -> bool)({
-  r := DeExitPair.de_make(k);
-  r.is_err()
-});
-_de_exit_make_try_is_err :: (fn(k : i32) -> bool)({
-  r := DeExitPair.de_make_try(k);
-  r.is_err()
-});
-test("an early return from a derive-generated body drops a live value local", {
-  g_de_exit_drops = i32(0);
-  assert(_de_exit_make_is_err(i32(1)), "the second lookup fails");
-  assert(g_de_exit_drops == i32(1), "__x is dropped once before the early return");
-  g_de_exit_drops = i32(0);
-  assert(!_de_exit_make_is_err(i32(0)), "both lookups succeed");
-  assert(g_de_exit_drops == i32(2), "the result owns both values; nothing is dropped twice");
-});
-test("a failed `try` out of a derive-generated body drops a live value local", {
-  g_de_exit_drops = i32(0);
-  assert(_de_exit_make_try_is_err(i32(1)), "the second `try` returns the error");
-  assert(g_de_exit_drops == i32(1), "__x is dropped once on the early return");
-  g_de_exit_drops = i32(0);
-  assert(!_de_exit_make_try_is_err(i32(0)), "both lookups succeed");
-  assert(g_de_exit_drops == i32(2), "the result owns both values; nothing is dropped twice");
-});
-// Checked arithmetic and a `break` in a derive-generated body. The overflow
-// check's source location is the body's `auto-generated://` pseudo-path,
-// which holds the body's code, newlines included; the C location literal
-// names only the scheme for it
-// (issues/fixed/2026-10-23-checked-arithmetic-in-a-derive-generated-body-emits-c-that-does-not-compile.md).
-// The loop's `__b` is dropped at the `break` that precedes its move
-// (issues/fixed/2026-10-23-a-break-or-continue-before-a-later-move-skips-the-drop-of-a-loop-body-local.md).
-_de_exit_take :: (fn(b : DeExitB) -> i32)(b.n);
-DeLoopSum :: trait(de_sum_until : (fn(k : i32) -> i32));
-__derive_de_loop_sum :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-  body :: "({ (mut(i) : i32) = i32(0); (mut(acc) : i32) = i32(0); while(i < i32(3), { i = (i + i32(1)); __b := DeExitB(n : i); if(i == k, { break; }); acc = (acc + _de_exit_take(__b)); }); acc })";
-  ctx.make_impl(quote(DeLoopSum(de_sum_until : (k -> unquote(body.to_expr())))))
-});
-derive_rule(DeLoopSum, __derive_de_loop_sum);
-DeLoopHost :: struct(n : i32);
-derive(DeLoopHost, DeLoopSum);
-test("a derive-generated body with checked arithmetic compiles; a `break` drops a live value local", {
-  g_de_exit_drops = i32(0);
-  assert(DeLoopHost.de_sum_until(i32(9)) == i32(6), "1 + 2 + 3: no break");
-  assert(g_de_exit_drops == i32(3), "each value dropped once, by the callee");
-  g_de_exit_drops = i32(0);
-  assert(DeLoopHost.de_sum_until(i32(2)) == i32(1), "1, then the break at 2");
-  assert(g_de_exit_drops == i32(2), "1 by the callee, 2 at the break");
-});
-// An exit between a move and a reassignment of a derive body's local finds it
-// moved out and drops nothing
-// (issues/fixed/2026-10-23-an-exit-between-a-move-and-a-reassignment-drops-the-moved-value.md);
-// an exit in a later arm than the move drops it
-// (issues/fixed/2026-10-23-an-exit-in-a-later-arm-than-the-move-skips-the-drop-of-the-moved-local.md).
-DeExitMore :: trait(
-  de_reassign : (fn(k : i32) -> i32),
-  de_later_arm : (fn(k : i32) -> i32)
-);
-__derive_de_exit_more :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
-  reassign_body :: "({ (mut(__z) : DeExitB) = DeExitB(n : i32(3)); (mut(acc) : i32) = _de_exit_take(__z); if(k == i32(2), { return(i32(-2)); }); __z = DeExitB(n : i32(4)); acc + _de_exit_take(__z) })";
-  later_arm_body :: "({ __s := DeExitB(n : k); (mut(acc) : i32) = i32(0); if(k != i32(2), { acc = _de_exit_take(__s); }, { return(i32(-1)); }); acc })";
-  ctx.make_impl(
-    quote(
-      DeExitMore(
-        de_reassign : (k -> unquote(reassign_body.to_expr())),
-        de_later_arm : (k -> unquote(later_arm_body.to_expr()))
-      )
-    )
-  )
-});
-derive_rule(DeExitMore, __derive_de_exit_more);
-DeMoreHost :: struct(n : i32);
-derive(DeMoreHost, DeExitMore);
-test("a derive-generated body: an exit between a move and a reassignment drops nothing; one in a later arm drops the local", {
-  g_de_exit_drops = i32(0);
-  assert(DeMoreHost.de_reassign(i32(2)) == i32(-2), "the return after the first move");
-  assert(g_de_exit_drops == i32(1), "3 by the callee only");
-  g_de_exit_drops = i32(0);
-  assert(DeMoreHost.de_reassign(i32(5)) == i32(7), "both moved");
-  assert(g_de_exit_drops == i32(2), "3 and 4 by the callee");
-  g_de_exit_drops = i32(0);
-  assert(DeMoreHost.de_later_arm(i32(2)) == i32(-1), "the returning arm");
-  assert(g_de_exit_drops == i32(1), "the local is dropped at the return");
-  g_de_exit_drops = i32(0);
-  assert(DeMoreHost.de_later_arm(i32(5)) == i32(5), "the moving arm");
-  assert(g_de_exit_drops == i32(1), "by the callee");
-});
-// A `Deref` field (`Box(B)`) takes the derive rule's `(type_of(self.f) <:
+// A `Deref` field (`Box(B)`) takes the derived Clone's `(type_of(self.f) <:
 // Clone).clone(&self.f)` arm, whose `Box(B) <: Clone` asks `Box`'s
 // `where(T <: Clone)` for `B <: Clone`. `B`'s derives sit BELOW the holders'
 // here: the where-bound check forces them, as an impl lookup does

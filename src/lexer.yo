@@ -42,11 +42,11 @@ _is_two_char_operator :: (fn(s : &String) -> bool)(
 /// — is the ONLY three-char operator, matched before the greedy two-char
 /// split so `a ==> b` is one token, not `==` + `>`.
 _is_three_char_operator :: (fn(s : &String) -> bool)(s.* == "==>");
-// The quote layer has one spelling per operation: `unquote(x)` and
-// `unquote_splicing(xs)`. Their operator spellings `#(x)` and `...#(xs)` were
-// deleted 2026-10-10; these name the replacement where they are written.
-_REMOVED_UNQUOTE_OPERATOR_MESSAGE :: "`#` is not an operator: write `unquote(x)` instead of `#(x)` inside a `quote(...)` (the `#` spelling was removed)";
-_REMOVED_SPLICE_OPERATOR_MESSAGE :: "`...#` is not an operator: write `unquote_splicing(xs)` instead of `...#(xs)` inside a `quote(...)` (the `...#` spelling was removed)";
+// `#(x)` and `...#(xs)` were the quote layer's operator spellings, deleted
+// 2026-10-10; the quote layer itself went with plans/backlog/REMOVE_MACROS.md
+// RM-3. A `#` gets its own message rather than the generic one.
+_REMOVED_UNQUOTE_OPERATOR_MESSAGE :: "`#` is not an operator";
+_REMOVED_SPLICE_OPERATOR_MESSAGE :: "`...#` is not an operator";
 _is_one_char_operator :: (fn(s : &String) -> bool)(
   (s.* == "!") || (s.* == "%") || (s.* == "&") || (s.* == "*") || (s.* == "+") || (s.* == "-") || (s.* == "/") || (s.* == ":") || (s.* == "<") || (s.* == "=") || (s.* == ">") || (s.* == "?") || (s.* == "^") || (s.* == "|") || (s.* == "~")
 );
@@ -182,8 +182,7 @@ tokenize_span :: (
           dot_sb.write_rune(next_after_dots);
           j = (j + usize(1));
         });
-        // `...#(xs)` was the operator spelling of `unquote_splicing(xs)`,
-        // deleted 2026-10-10 (one spelling per operation): name the word.
+        // `...#(xs)` was a quote-layer operator (deleted): say it is not one.
         if((dot_run_len == usize(3)) && (next_after_dots.char == u32(0x23)), {
           return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, String.from(_REMOVED_SPLICE_OPERATOR_MESSAGE))))));
         });
@@ -253,8 +252,7 @@ tokenize_span :: (
               tok_len = usize(1);
             });
           });
-          // `#(x)` was the operator spelling of `unquote(x)`, deleted
-          // 2026-10-10 (one spelling per operation): name the word.
+          // `#(x)` was a quote-layer operator (deleted): say it is not one.
           if((tok_len == usize(0)) && (op_str.substring(k, (k + usize(1))) == "#"), {
             return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col + k, String.from(_REMOVED_UNQUOTE_OPERATOR_MESSAGE))))))
           });

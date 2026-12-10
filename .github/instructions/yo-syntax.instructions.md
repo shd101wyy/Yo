@@ -42,12 +42,11 @@ io.async((io : Io) => { cond(done => .Ok(()), true => .Err(e)) }) // a block yie
   `.None => { return(x); }`. When the whole body is one `match`/`cond`, use the expression body form and
   skip `return`.
 - Write `cond(condition => result, true => default)`.
-- Inside `quote(...)`: `unquote(expr)` and `unquote_splicing(exprs)` (words only; `#(expr)` / `...#(exprs)`
-  are lex errors naming the word). Dynamic field access groups after the dot: `value.(unquote(field_expr))`.
-- **No macro functions**: a `quote(...)` parameter (also spelled `:(x)`), a variadic `...(quote(name))`
-  and an `unquote(...)` or `quote(...)` result, labeled or not, are E0011 in every function signature
-  (`macro_signature_error`, `src/evaluator/types/function.yo`). Working with quoted `Expr` values in
-  comptime functions is unaffected (`plans/backlog/REMOVE_MACROS.md`, RM-1).
+- **No macros**: `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`, `comptime_eval`,
+  `derive_rule` and `DeriveContext` are ordinary unbound names (E0401; the hint says Yo has no macros,
+  and for `derive_rule` to write the `impl`). A `quote(...)` parameter (also spelled `:(x)`), a variadic
+  `...(quote(name))` and an `unquote(...)` or `quote(...)` result, labeled or not, are E0011 in every
+  function signature (`macro_signature_error`, `src/evaluator/types/function.yo`). `#` is a lex error.
 - `impl(...)` at top level is a statement and needs its trailing `;` (without it the next line fails as a
   paren-less call, E0008).
 
@@ -191,7 +190,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
 - A function-type alias needs the group: `Callback :: (fn(x : i32) -> i32);`.
 - Methods in `impl`: `name : (fn(self : Self) -> ReturnType)({ body })`.
 - Use `Self` in method signatures and in `struct(...)`/`enum(...)` definitions: a type's own name is not
-  available inside its definition (`Rc(Expr)` inside `Expr :: enum(...)` fails). In a generic type
+  available inside its definition (`Rc(Node)` inside `Node :: enum(...)` fails). In a generic type
   constructor `Self` is the current instantiation (`Tree(T)` inside `Tree`); `recur(i32)` there names a
   DIFFERENT instantiation.
 - `struct(...)` is the record/effect-record type; `module(...)`, `Module` and `SelfModule` are gone (an
@@ -331,7 +330,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `-> comptime(...)` / `-> Type` bodies, CTFE, a `while(comptime(...))` counter, a body's
   `mut(a) :: 1; a = 2;`); an unmarked `a :: 1` is not reassignable (E0917).
 - **A compile-time function body declares compile-time locals** (E1104): in a fn returning `-> comptime(T)`,
-  `-> Type`, `-> Expr`, … write `x :: v`, `(comptime(x) : T) = v`, `comptime(x) := v` or `comptime(x) : T`,
+  `-> Type`, … write `x :: v`, `(comptime(x) : T) = v`, `comptime(x) := v` or `comptime(x) : T`,
   never `x := v`, `(x : T) = v`, `x : T` or `y := &mut x`. A runtime fn literal nested inside (a method of
   the returned struct, a closure) and a runtime fn evaluated by `comptime_fn(f)` keep runtime locals.
   `yo fix` applies the rewrite.
@@ -1061,8 +1060,9 @@ result :: add1(i32(2)); // 3
 - `derive` is a compiler builtin over seven traits: `Copy`, `Clone`, `Eq(T)`, `Hash`, `Ord(T)`, `Default`
   (prelude) and `Debug` (`std/fmt`: `{ Debug } :: import("std/fmt");` first, or E0401). It goes by what
   the argument names (`MyClone :: Clone; derive(P, MyClone)` works; a module's own trait named `Debug` is
-  rejected). `Error(...)` (`std/error`), `ToJson`/`FromJson` still derive through std rules until RM-3;
-  any other trait: write the `impl`. `Display` is never derived: write
+  rejected). Any other trait at a `derive` is E0635: write the `impl`. `Error`, `ToJson`/`FromJson`
+  included (an error enum writes `Display` with a `match` over `self` plus `Error()`, see
+  `yo-design.instructions.md`). `Display` is never derived: write
   `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
 - A `derive` of a type with a `_`-private field outside its module's directory is E0405 at the `derive`.
 - A top-level `derive(T, …)` is order-independent like `impl(T, …)`.
@@ -1089,7 +1089,7 @@ node_module :: import("./node.yo"); // whole module
   comments, scripts and non-import strings are not rewritten).
 - **Never import `std/prelude`**: it is loaded automatically and an explicit import is an error (a
   third-party `prelude.yo` is fine).
-- **A bare `import("std/fmt");` binds no names**: it registers the module's impls and derive rules, but
+- **A bare `import("std/fmt");` binds no names**: it registers the module's impls, but
   `eprintln` still needs `{ eprintln } :: import("std/fmt");` (E0401).
 - `assert`/`panic` come from `std/assert` (`{ assert, panic } :: import("std/assert");`). Messages take any
   `Display` (template strings included); `assert(cond)` has a default message. The diverging builtin for
@@ -1200,7 +1200,7 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
 - Safe without a wrap: `addr_of(x)`, passing/storing/returning pointers, pointer comparison (`==`, `<`, …:
   address identity), pointer-type casts (`(*u8)(p)`), and `asm(...)` / `extern(...)` / `c_include(...)`
   declarations (the declaration is the marker; the pragma is the file gate). `auto-generated://` code
-  (a derive rule's output, a builtin's lowering) bypasses the per-call wrap.
+  (a `derive`'s output, a builtin's lowering) bypasses the per-call wrap.
 - **`addr_of` of a `&T` parameter** (`self : &Self` included), or of a place inside it, is E0921: the
   parameter is passed as a copy (`fn_param_is_ptr_borrow`), so the pointer would dangle. Take `x : *T` (the
   caller passes `addr_of(place)`) or `x : &mut T`. A projection's `&T` parameter is a pointer and keeps

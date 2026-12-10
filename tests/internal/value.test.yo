@@ -1,11 +1,11 @@
 /// Tests for Phase 2h: EvalValue new variants, value_to_string, and predicates.
 ///
-/// Covers: TupleVal, ArrayVal, PtrVal, TraitVal, ComptimeListVal, ExprVal.
+/// Covers: TupleVal, ArrayVal, PtrVal, TraitVal, ComptimeListVal.
 { Debug } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, AstExprNode, make_err_expr } :: import("../../src/expr.yo");
-{ TokenKind, Token, TokenData } :: import("../../src/token.yo");
+{ AstExpr } :: import("../../src/expr.yo");
+{ Token } :: import("../../src/token.yo");
 { TypeValue, shared_list, no_labels } :: import("../../src/types/definitions.yo");
 { assert, panic } :: import("std/assert");
 {
@@ -29,7 +29,6 @@
   is_ptr_val,
   is_trait_val,
   is_comptime_list_val,
-  is_expr_val,
   ValueCell,
   value_cell_new,
   empty_value_cell,
@@ -296,49 +295,6 @@ test("ComptimeListVal: value_to_string", {
   assert(value_to_string(&v) == "comptime_list(3, 4)", "comptime_list string");
 });
 // ---------------------------------------------------------------------------
-// ExprVal
-// ---------------------------------------------------------------------------
-test("ExprVal: structural equality", {
-  e1 := Rc.new(EvalValueNode.ExprVal(make_err_expr()));
-  e2 := Rc.new(EvalValueNode.ExprVal(make_err_expr()));
-  // Phase 6f: structural Atom-token equality is now implemented.
-  // Two calls to make_err_expr() produce identical Atom nodes, so they are equal.
-  assert(e1 == e2, "ExprVal structural equality: identical atoms are equal");
-  // Different atoms should not be equal.
-  other := Rc.new(
-    EvalValueNode.ExprVal(
-      Rc.new(
-        AstExprNode.Atom(
-          usize(0),
-          Rc.new(
-            TokenData(
-              kind : TokenKind.Integer,
-              value : Rc.new(String.from("42")),
-              row : u32(0),
-              column : u32(0),
-              character : u32(0),
-              module_path : Rc.new(String.from("")),
-              input : Rc.new(String.from(""))
-            )
-          )
-        )
-      )
-    )
-  );
-  assert(!(e1 == other), "ExprVal structural equality: different atoms are unequal");
-});
-test("ExprVal: predicates", {
-  v := Rc.new(EvalValueNode.ExprVal(make_err_expr()));
-  assert(is_expr_val(&v), "is_expr_val true");
-  assert(!is_tuple_val(&v), "is_tuple_val false for ExprVal");
-  assert(!is_array_val(&v), "is_array_val false for ExprVal");
-  assert(!is_comptime_list_val(&v), "is_comptime_list_val false for ExprVal");
-});
-test("ExprVal: value_to_string", {
-  v := Rc.new(EvalValueNode.ExprVal(make_err_expr()));
-  assert(value_to_string(&v) == "<expr>", "expr val string is <expr>");
-});
-// ---------------------------------------------------------------------------
 // Predicate cross-checks: ensure each predicate is exclusive for different variants
 // ---------------------------------------------------------------------------
 test("predicates are exclusive across all variants", {
@@ -353,7 +309,6 @@ test("predicates are exclusive across all variants", {
   ptr_v := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.UnitVal)), usize(0), Option(TypeValue).None));
   trait_v := Rc.new(EvalValueNode.TraitVal(String.from("T"), no_labels(), no_opt_values()));
   cl_v := Rc.new(EvalValueNode.ComptimeListVal(value_cell_new(ArrayList(EvalValue).new())));
-  expr_v := Rc.new(EvalValueNode.ExprVal(make_err_expr()));
   assert(is_unit_val(&unit_v), "unit → is_unit_val");
   assert(is_bool_val(&bool_v), "bool → is_bool_val");
   assert(is_int_lit(&int_v), "int → is_int_lit");
@@ -365,13 +320,11 @@ test("predicates are exclusive across all variants", {
   assert(is_ptr_val(&ptr_v), "ptr → is_ptr_val");
   assert(is_trait_val(&trait_v), "trait → is_trait_val");
   assert(is_comptime_list_val(&cl_v), "cl → is_comptime_list_val");
-  assert(is_expr_val(&expr_v), "expr → is_expr_val");
   // Spot-check: none of the phase-2h predicates fire for simple variants
   assert(!is_tuple_val(&unit_v), "unit ≠ tuple");
   assert(!is_array_val(&bool_v), "bool ≠ array");
   assert(!is_ptr_val(&str_v), "str ≠ ptr");
   assert(!is_trait_val(&float_v), "float ≠ trait");
-  assert(!is_expr_val(&varref_v), "varref ≠ expr");
 });
 // ---------------------------------------------------------------------------
 // ValueCell: the compile-time place every holder shares

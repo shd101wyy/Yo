@@ -1,7 +1,7 @@
 //! AST (Abstract Syntax Tree) node types for the Yo parser.
 //! The Yo AST uses only two node kinds: Atom and FnCall.
 //!
-//! Note: Named `AstExpr` (not `Expr`) to avoid conflict with the prelude's builtin `Expr` type.
+//! Note: Named `AstExpr`, the compiler's AST node.
 pragma(Pragma.AllowUnsafe);
 { String, StringBuilder } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -143,7 +143,6 @@ BF_COMPTIME_ASSERT :: "comptime_assert";
 BF_COMPTIME_FN :: "comptime_fn";
 BF_COMPTIME_PRINT :: "comptime_print";
 BF_COMPTIME_EXPECT_ERROR :: "comptime_expect_error";
-BF_COMPTIME_EVAL :: "comptime_eval";
 /// `comptime_read_file(path)` — read a file at compile time, bounded to the
 /// importing file's package root (§5.1).
 BF_COMPTIME_READ_FILE :: "comptime_read_file";
@@ -186,10 +185,6 @@ BF_DROP :: "__yo_drop";
 /// of the type call. A label, not a call head (`BF_DROP` is), and never
 /// part of a C name.
 DROP_GLUE_METHOD_LABEL :: "__yo_drop_glue";
-/// The pseudo-path a user's code string is parsed under (`comptime_eval(s)`,
-/// `s.to_expr()`): `auto-generated://` code, but written by the user, so it
-/// is not compiler-synthesized (`is_compiler_synthesized_code`).
-COMPTIME_STRING_CODE_PATH :: "auto-generated://comptime-string";
 /// The source text of the compiler's drop of the variable `name`: the one
 /// spelling of a synthesized drop (`synthesized_drop_expr` parses it into
 /// `auto-generated://` code, which is what admits it).
@@ -263,7 +258,6 @@ BF_ADDRESS_OF :: "&";
 BF_ADDR_OF :: "addr_of";
 BF_ARRAY_FILL :: "__yo_array_fill";
 BF_DERIVE :: "derive";
-BF_DERIVE_RULE :: "derive_rule";
 BF_THE :: "the";
 BF_DOWNCAST :: "downcast";
 BF_UPCAST :: "upcast";
@@ -342,19 +336,11 @@ BF_YO_BCRYPT_GEN_RANDOM :: "__yo_bcrypt_gen_random";
 BF_YO_GETENTROPY :: "__yo_getentropy";
 BF_YO_ARRAY_INDEX :: "__yo_array_index";
 BF_YO_MAYBE_UNINIT_ASSUME_INIT :: "__yo_maybe_uninit_assume_init";
-// Expr builtins
 BF_YO_AS :: "__yo_as";
 // Metadata-aware inline builtins (require expr.$.type)
 BF_YO_SLICE_NEW :: "__yo_slice_new";
 BF_YO_MAYBE_UNINIT_NEW :: "__yo_maybe_uninit_new";
 BF_YO_MAYBE_UNINIT_AS_PTR :: "__yo_maybe_uninit_as_ptr";
-// Expr builtins
-BF_YO_EXPR_IS_ATOM :: "__yo_expr_is_atom";
-BF_YO_EXPR_IS_FN_CALL :: "__yo_expr_is_fn_call";
-BF_YO_EXPR_GET_CALLEE :: "__yo_expr_get_callee";
-BF_YO_EXPR_GET_ARGS :: "__yo_expr_get_args";
-BF_YO_EXPR_TO_STRING :: "__yo_expr_to_string";
-BF_YO_EXPR_EQ :: "__yo_expr_eq";
 // Comptime list builtins
 BF_YO_COMPTIME_LIST_CAR :: "__yo_comptime_list_car";
 BF_YO_COMPTIME_LIST_CDR :: "__yo_comptime_list_cdr";
@@ -373,9 +359,6 @@ BF_YO_ARE_TYPES_EQUAL :: "__yo_are_types_equal";
 BF_YO_TYPE_CONTAINS_RC_TYPE :: "__yo_type_contains_rc_type";
 BF_YO_TYPE_IMPLS :: "__yo_type_impls";
 BF_YO_TYPE_GET_INFO :: "__yo_type_get_info";
-BF_YO_TYPE_JOIN_FIELDS :: "__yo_type_join_fields";
-BF_YO_TYPE_MAP_VARIANTS :: "__yo_type_map_variants";
-BF_YO_COMPTIME_STRING_TO_EXPR :: "__yo_comptime_string_to_expr";
 // Process builtins
 BF_YO_PROCESS_PLATFORM :: "__yo_process_platform";
 /// `link_bundled(name)`: a module links a C component shipped with the
@@ -489,8 +472,6 @@ BK_DYN_UPPER :: "Dyn";
 BK_DYN_LOWER :: "dyn";
 BK_OP_AND :: "&&";
 BK_OP_OR :: "||";
-BK_QUOTE :: "quote";
-BK_GENSYM :: "gensym";
 BK_COMPTIME_LIST_VAL :: "comptime_list";
 BK_REF :: "ref";
 /// The private heap-cell primitives (plans/archive/VALUES_BY_DEFAULT.md §3.5):
@@ -628,10 +609,6 @@ builtin_call_head_names :: (fn() -> ArrayList(String))({
   names.push(String.from(BF_GLOBAL_ASM));
   names.push(String.from(BF_CONSUME));
   names.push(String.from(BF_TRY));
-  names.push(String.from(BK_QUOTE));
-  names.push(String.from(BK_GENSYM));
-  names.push(String.from(BF_COMPTIME_EVAL));
-  names.push(String.from(BF_DERIVE_RULE));
   names.push(String.from(BF_DERIVE));
   names.push(String.from(BF_LINK_BUNDLED));
   names.push(String.from(BK_WHILE));
@@ -693,7 +670,7 @@ AstExpr :: Rc(AstExprNode);
 // close a cycle. So no node reaches itself (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 21's trees).
 /// Global expression-id counter — moved here from parser.yo so SYNTHESIZED
-/// nodes (gensym, quote expansions, fresh-id clones below) can mint ids
+/// nodes (lowerings, fresh-id clones below) can mint ids
 /// from the SAME sequence as parsed nodes. The ExprInfo table is keyed by
 /// this id — every distinct evaluated node MUST have a distinct id or table
 /// writes drop values other holders still use.
@@ -865,7 +842,7 @@ _view_children :: (fn(base : &AstExpr) -> AstExpr)(
 /// `AstExpr` Clone keeps ids, so a
 /// derived-clone + evaluate writes the ORIGINAL tree's ExprInfo entries
 /// (and id-0 synthesized nodes all collide); use THIS for trial dry-runs
-/// and `quote(...)` templates.
+/// and generated templates.
 /// The clone is of the WRITTEN tree, never through `ast_rewritten_node`:
 /// every consumer of a fresh-id clone EVALUATES it (a specialization's body,
 /// a watch revalidation, a trial dry-run), and an evaluation re-derives each
@@ -1872,13 +1849,13 @@ is_function_boundary_arrow :: (fn(e : &AstExpr) -> bool)(
 export(BK_FN, BK_UNSAFE_FN, BK_FN_TRAIT, BK_FN_ONCE_TRAIT, BK_FN_MUT_TRAIT, BK_ATOMIC, BK_STRUCT, BK_NEWTYPE, BK_ENUM, BK_UNION);
 export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
 export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER);
-export(BK_OP_AND, BK_OP_OR, BK_QUOTE, BK_GENSYM, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_YO_CELL, BK_YO_ATOMIC_CELL);
-export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_EVAL, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
+export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_YO_CELL, BK_YO_ATOMIC_CELL);
+export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
 export(BF_TRY, BF_TRY_MATCH);
-export(BF_PANIC, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, COMPTIME_STRING_CODE_PATH, synthesized_drop_code, BF_VA_START);
+export(BF_PANIC, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
 export(BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);
-export(BF_ADDRESS_OF, BF_ARRAY_FILL, BF_DERIVE, BF_DERIVE_RULE, BF_THE, BF_DOWNCAST, BF_UPCAST);
+export(BF_ADDRESS_OF, BF_ARRAY_FILL, BF_DERIVE, BF_THE, BF_DOWNCAST, BF_UPCAST);
 export(BF_YO_DECR_RC, BF_YO_INCR_RC, BF_YO_DECR_RC_ATOMIC, BF_YO_INCR_RC_ATOMIC, BF_YO_DROP_IN_PLACE);
 export(BF_YO_DROP_ARRAY_ELEMENT);
 export(BF_YO_DROP_TUPLE_ELEMENT, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD);
@@ -1896,15 +1873,12 @@ export(BF_YO_STR_FROM_RAW_PARTS, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE);
 export(BF_YO_GETRANDOM, BF_YO_ARC4RANDOM_BUF, BF_YO_BCRYPT_GEN_RANDOM, BF_YO_GETENTROPY, BF_YO_ERRNO);
 export(BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT);
 export(BF_YO_AS, BF_YO_SLICE_NEW, BF_YO_MAYBE_UNINIT_NEW, BF_YO_MAYBE_UNINIT_AS_PTR);
-export(BF_YO_EXPR_IS_ATOM, BF_YO_EXPR_IS_FN_CALL, BF_YO_EXPR_GET_CALLEE, BF_YO_EXPR_GET_ARGS);
-export(BF_YO_EXPR_TO_STRING, BF_YO_EXPR_EQ);
 export(BF_YO_COMPTIME_LIST_CAR, BF_YO_COMPTIME_LIST_CDR, BF_YO_COMPTIME_LIST_CONS);
 export(BF_YO_COMPTIME_LIST_APPEND, BF_YO_COMPTIME_LIST_LENGTH, BF_YO_COMPTIME_LIST_ELEMENT_TYPE);
 export(BF_YO_COMPTIME_LIST_GET, BF_YO_COMPTIME_LIST_INDEX, BF_YO_COMPTIME_LIST_INDEX_RANGE);
 export(BF_YO_COMPTIME_LIST_INDEX_RANGE_INCLUSIVE);
 export(BF_YO_TYPE_TO_COMPTIME_STRING, BF_YO_ARE_TYPES_COMPATIBLE, BF_YO_ARE_TYPES_EQUAL);
 export(BF_YO_TYPE_CONTAINS_RC_TYPE, BF_YO_TYPE_IMPLS, BF_YO_TYPE_GET_INFO);
-export(BF_YO_TYPE_JOIN_FIELDS, BF_YO_TYPE_MAP_VARIANTS, BF_YO_COMPTIME_STRING_TO_EXPR);
 export(BF_YO_PROCESS_PLATFORM, BF_YO_PROCESS_ARCH, BF_YO_POINTER_SIZE_BITS, BF_LINK_BUNDLED);
 export(BF_YO_BUILD_EXECUTABLE, BF_YO_BUILD_STATIC_LIBRARY, BF_YO_BUILD_SHARED_LIBRARY);
 export(BF_YO_BUILD_TEST, BF_YO_BUILD_RUN, BF_YO_BUILD_STEP, BF_YO_BUILD_STEP_DEPEND_ON);
@@ -2116,10 +2090,7 @@ _unwrap_if_label :: (fn(arg : &AstExpr, label : &(str, static)) -> Option(AstExp
   )
 });
 /// Desugar `if(c, t)` / `if(c, t, e)` / labeled `if(c, then : t, else : e)`
-/// calls into the builtin `cond(c => t, true => e)` form, recursively,
-/// WITHOUT descending into `quote(...)` subtrees (quoted ASTs are
-/// user-visible comptime values; code a `derive` splices OUT of them is
-/// desugared there, in evaluator/builtins/derive.yo, instead).
+/// calls into the builtin `cond(c => t, true => e)` form, recursively.
 ///
 /// This runs on every freshly parsed program (parser.yo `parse`,
 /// evaluator/index.yo `Evaluator.new`), so downstream passes — codegen,
@@ -2136,8 +2107,8 @@ _unwrap_if_label :: (fn(arg : &AstExpr, label : &(str, static)) -> Option(AstExp
 /// before any ExprInfo for the node is written, and the `if` node it
 /// replaces is discarded); synthesized inner nodes mint fresh ids.
 /// Allocation-free pre-scan: does `e` contain a desugar target — a 2- or
-/// 3-arg `if(...)` call, or a `c_include(...)` / `extern(...)` call — anywhere
-/// outside quote(...)? The desugar rebuild only pays for itself on trees that
+/// 3-arg `if(...)` call, or a `c_include(...)` / `extern(...)` call — anywhere?
+/// The desugar rebuild only pays for itself on trees that
 /// actually carry one — a target-free subtree is returned unchanged by the
 /// copy-on-write check below, so parsing a module with neither costs one
 /// read-only walk instead of a full AST reconstruction.
@@ -2932,9 +2903,6 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
     e,
     Rc(.Atom(_, _)) => false,
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_QUOTE, .None), {
-        return(false);
-      });
       n_args := args.len();
       if(ast_expr_is_fn_call_of(e, BK_IF, .None) && ((n_args == usize(2)) || (n_args == usize(3))), {
         return(true);
@@ -3168,7 +3136,7 @@ _fd_mut_bind :: (fn(name : &Rc(String), value : &AstExpr, at : &Token) -> AstExp
 _fd_bind :: (fn(name : &Rc(String), value : &AstExpr, at : &Token) -> AstExpr)(
   _fd_infix(BK_INIT_ASSIGN, &_fd_name(name, at), value, at)
 );
-/// A hidden local's name: the macro's `gensym` prefix and the loop's ordinal.
+/// A hidden local's name: a fixed prefix and the loop's ordinal.
 _fd_hidden :: (fn(prefix : &(str, static), ordinal : usize) -> Rc(String))({
   n := String.from(prefix);
   n.push_str(ordinal.to_string().as_str());
@@ -3356,9 +3324,6 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
     e,
     Rc(.Atom(_, _)) => Rc.clone(e.*),
     Rc(.FnCall(id, func_box, Rc(args), is_infix, tok)) => {
-      if(ast_expr_is_fn_call_of(e, BK_QUOTE, .None), {
-        return(Rc.clone(e.*));
-      });
       // COPY-ON-WRITE: an if-free subtree is returned UNCHANGED instead of
       // being reconstructed node by node (fresh ArrayList + FnCall + token
       // per node, for every module ever parsed). Paired with the token-
