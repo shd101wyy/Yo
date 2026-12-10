@@ -1342,9 +1342,10 @@ while(i < n, {
 - Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
   and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
-- Pragmas: `pragma(Pragma.NoContracts);` erases all clauses; `pragma(Pragma.Verify);` proves them (a
-  refutation is a compile error); `pragma(Pragma.VerifyOrAssert);` proves and falls back to the run-time
-  assert when the solver budget runs out.
+- Pragmas: `pragma(Pragma.NoContracts);` erases all clauses; `pragma(Pragma.Verify);` is strict: every
+  function of the module must be proved (`ok`), and any other outcome, `assumed()` included, is a compile
+  error; `pragma(Pragma.VerifyOrAssert);` proves and falls back to the run-time assert when the solver budget
+  runs out.
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.
 
