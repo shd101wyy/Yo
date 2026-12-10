@@ -1,18 +1,31 @@
 $ yo effects --help
 Usage: yo effects <file-or-dir> [options]
 
-Report which capabilities each EXPORTED top-level fn requires, read off the
-function types the type checker computed: a parameter whose type is the
-prelude Io is kind 'io', the prelude Allocator kind 'alloc'; a struct or
-enum holding them (an Option(Allocator)) reports each one's kind. A result
-that is a Result, or a future of one, is kind 'fallible'. A fn none of this
-applies to is pure with respect to capabilities: it cannot use what it was
-not handed.
+Report which capabilities each EXPORTED top-level fn, each method of an
+exported type and each member of an exported trait requires, read off the
+function types the type checker computed. A parameter's type is walked
+whole (fields, type arguments, references, elements); it reports:
+  io         the prelude Io
+  alloc      the prelude Allocator
+  handler    a value whose code the caller supplies: a type variable or
+             Impl(...) bounded by a trait that declares a method, a
+             Dyn(...), a function value; its traits are named
+  duck       a duck(T) type variable
+A result reports:
+  suspends   stepping it needs an Io: a future, a BoxFuture, a stream
+  lazy       a plain call steps it: an iterator, a coroutine, a closure
+  fallible   it is a Result, or a future's output, an item or a
+             coroutine's return is one
+'(none)' means no parameter holds an Io, an Allocator or code the caller
+supplies, and the result is an eager value that is not a Result: the fn
+cannot use what it was not handed.
 
 Options:
   --json                    One JSON object per module: {"file", "functions":
-                            [{"name", "effects": [{"param", "type", "via",
-                            "kinds"}]}]}
+                            [{"name", "owner", "generics", "effects":
+                            [{"param", "type", "via", "kinds", "path",
+                            "traits", "dispatch", "protocol", "erased",
+                            "fallible_in"}]}]}
   --exclude <path>          Exclude a directory/file (repeatable)
   --std-path <dir>          Override the std library directory
 

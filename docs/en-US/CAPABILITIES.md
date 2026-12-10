@@ -58,28 +58,70 @@ and a handler passed as a parameter cannot end the function that called it.
 ## Reporting capabilities: `yo effects`
 
 `yo effects <file-or-dir>` reads the list off the function type of every
-exported top-level `fn`, without reading bodies, so an agent or a sandbox can
-ask "may this code do I/O, allocate, or fail?":
+exported top-level `fn`, every method of an exported type and every member of
+an exported trait, without reading bodies, so an agent or a sandbox can ask
+"may this code do I/O, allocate, run code I hand it, or fail?". For a module
+with a trait `Emit`, a struct `Ctx :: struct(io : Io, sink : Box(Dyn(Emit)))`
+and a type `Conn` with a method `ping`:
 
 ```text
 lib.yo
+  Emit.emit: (none)
+  Conn.ping: io : Io [io]; -> Result(i32, i32) [fallible]
+  evens: out : &mut H [handler: Emit]
+  each: f : Impl(FnMut(x : i32) -> unit) [handler: FnMut]
+  with_ctx: c : &mut Ctx [io, handler: Emit]
+  sort: xs : &mut ArrayList(T) [handler: Ord]
   add: (none)
-  parse: -> Result(i32, String) [fallible]
-  tick: io : Io [io]
-  fill: alloc : Allocator [alloc]
-  later: io : Io [io]; -> Impl(Future(Result(i32, String))) [fallible]
+  later: io : Io [io]; -> Impl(Future(Result(i32, String))) [suspends, fallible]
+  numbers: -> Impl(Iterator(Item := Result(i64, String))) [lazy, fallible]
 ```
 
-- A parameter of the prelude `Io` type, or of a struct or enum with an `Io`
-  field, is kind `io`.
-- A parameter of the prelude `Allocator` type (or a struct holding one) is
-  kind `alloc`.
-- A `Result` result, or a future of one, is kind `fallible`.
+A parameter's type is walked whole: through struct fields and enum payloads,
+type arguments (`Box`, `Rc`, `Option`, `ArrayList`), references and pointers,
+and array, slice and tuple elements. What the walk finds gives the parameter
+its kinds:
+
+- `io`: the prelude `Io`.
+- `alloc`: the prelude `Allocator`.
+- `handler`: a value whose code the caller supplies, with its traits named.
+  It is a type variable or an `Impl(...)` bounded by a trait that declares a
+  method (static dispatch), or a `Dyn(...)` or a function value (dynamic
+  dispatch); an `Fn`, `FnMut` or `FnOnce` bound is one. A marker bound
+  (`Send`, `Copy`) or an unbounded type variable is not: the body can only
+  move or drop such a value.
+- `duck`: a type variable listed in a `duck(...)` clause.
+
+A parameter prints as written, its reference included (`c : &mut Ctx`). A
+result has kinds of its own:
+
+- `suspends`: stepping it needs an `Io`: `Impl(Future(T))`, `BoxFuture(T)`,
+  `Impl(Stream(...))`.
+- `lazy`: a plain call steps it: `Impl(Iterator(...))`,
+  `Impl(Coroutine(...))`, a returned `Impl(Fn(...))`, and their
+  `Box(Dyn(...))` forms.
+- `fallible`: it is a `Result`, or a future's output, an iterator's or
+  stream's `Item` or a coroutine's `Return` is one.
+
+So `(none)` means that no parameter holds an `Io`, an `Allocator` or code the
+caller supplies, and that the result is an eager value that is not a
+`Result`. A generic function is reported once, as written, and its report
+holds for every instantiation.
 
 `--json` prints one object per module:
-`{"file", "functions": [{"name", "effects": [{"param", "type", "via", "kinds"}]}]}`,
-with `"via": "param"` for a parameter and `"via": "result"` (and
-`"param": "result"`) for a fallible result.
+`{"file", "functions": [{"name", "owner", "generics", "effects"}]}`.
+`owner` is the type or trait of a method (`null` for a top-level `fn`), and
+`generics` lists each type variable as `{"name", "bounds", "duck"}`. An
+effect has `param`, `type`, `via` (`"param"`, `"implicit"` or `"result"`) and
+`kinds`:
+
+- a parameter's effect adds `path`, the field path to what was found
+  (`"c.sink"`); a handler adds `traits` and `dispatch` (`"static"` or
+  `"dyn"`);
+- the result's effect (`"param": "result"`) adds `protocol` (`"future"`,
+  `"stream"`, `"iterator"`, `"coroutine"`, `"fn"` or `null`), `erased` (a
+  boxed form) and `fallible_in` (`"value"`, `"output"`, `"item"`,
+  `"return"` or `null`).
 
 The report reads signatures only, so an operation from
 [the table above](#what-every-function-may-do) does not show in it: a

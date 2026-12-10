@@ -1,0 +1,43 @@
+//! Fixture for `yo effects`: the kind `handler`, an abstract value whose
+//! code the caller supplies, in each spelling; and what is not one.
+{ ArrayList } :: import("std/collections/array-list");
+Emit :: trait(
+  emit : (fn(self : &mut Self, v : i32) -> unit)
+);
+export(Emit);
+/// A type variable bounded by a trait that declares a method: static.
+evens :: (fn(generic(H : Type), n : i32, out : &mut H, where(H <: Emit)) -> unit)({
+  out.emit(n);
+});
+/// The same without naming the variable.
+evens_impl :: (fn(n : i32, out : &mut Impl(Emit)) -> unit)({
+  out.emit(n);
+});
+/// An erased handler: dynamic dispatch.
+evens_dyn :: (fn(n : i32, out : &mut Dyn(Emit)) -> unit)({
+  out.emit(n);
+});
+/// A closure is a handler of an `Fn` trait.
+each :: (fn(f : Impl(FnMut(x : i32) -> unit)) -> unit)({
+  mut(g) := f;
+  g(i32(1));
+});
+/// A boxed closure.
+boxed_cb :: (fn(f : Box(Dyn(Fn(x : i32) -> i32))) -> i32)(f(i32(1)));
+/// A function value.
+callback :: (fn(f : (fn(x : i32) -> i32)) -> i32)(f(i32(1)));
+/// A handler held in a field, beside an `Io`.
+Ctx :: struct(io : Io, sink : Box(Dyn(Emit)));
+export(Ctx);
+with_ctx :: (fn(c : &mut Ctx, n : i32) -> unit)({
+  c.sink.*.emit(n);
+});
+/// A bound on a type argument.
+sort_all :: (fn(generic(T : Type), xs : &mut ArrayList(T), where(T <: Ord(T))) -> unit)(());
+/// A marker bound and an unbounded variable: the body can only move or
+/// drop the value.
+send_it :: (fn(generic(T : Type), x : T, where(T <: Send)) -> unit)(());
+keep :: (fn(generic(T : Type), x : T) -> T)(x);
+/// A `duck(T)` binder: the body reads members no bound declares.
+read_n :: (fn(generic(T : Type), x : &T, duck(T)) -> i32)(x.n);
+export(evens, evens_impl, evens_dyn, each, boxed_cb, callback, with_ctx, sort_all, send_it, keep, read_n);
