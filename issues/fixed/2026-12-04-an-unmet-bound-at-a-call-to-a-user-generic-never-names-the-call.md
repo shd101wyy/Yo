@@ -44,3 +44,14 @@ inside `std/`, so for a user-module callee the error keeps the callee's position
 
 Report an unmet `where` bound at the call (the argument whose type solved the binder), with a note
 at the callee's bound, for every callee, not only std ones. A test (cli-case) pins the rendering.
+
+## Fixed
+
+Fixed 2026-12-10 by EXTENSIBLE_DERIVE RF-1a (`v0288/rf1a`). `_reported_at_user_call`
+(`src/evaluator/calls/function.yo`) relocates an E0602 raised at one of the callee's own `where`
+entries (`_unmet_bound_reported_at_call`, read from the callee's `get_func_where_clause_exprs`) to the
+call, with a note `required by this bound of `need`` at the `<:`; std callees keep their
+`raised here, inside the standard library` note. A helper call a shape form wrote also names the field it
+passes (`Type bool does not implement required trait Total: the shape form passes field `on` of `Line`
+to `total_field`.`). Pinned by `tests/cli-cases/unmet-bound-of-a-user-generic-is-reported-at-the-call`
+and `tests/cli-cases/shape-form-field-without-the-bound-is-reported-at-the-form`.
