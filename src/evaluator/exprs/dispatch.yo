@@ -325,7 +325,7 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
 { evaluate_comptime_json_parse, evaluate_comptime_toml_parse } :: import("../builtins/comptime-data.yo");
 { evaluate_yo_comptime_string_functions } :: import("../builtins/comptime-string-fns.yo");
 { evaluate_consume } :: import("../builtins/consume.yo");
-{ evaluate_derive } :: import("../builtins/derive.yo");
+{ evaluate_derive, evaluate_shape_form, is_shape_form_call } :: import("../builtins/derive.yo");
 { evaluate_downcast, evaluate_upcast } :: import("../builtins/downcast.yo");
 { evaluate_drop, evaluate_yo_drop_in_place } :: import("../builtins/drop.yo");
 { evaluate_impl_constraint } :: import("../builtins/impl-constraint.yo");
@@ -1248,6 +1248,10 @@ _evaluate_expression :: (
           .Ok(try(evaluate_while(expr, env, ctx, usize(0)))),
         ((__dk_len == usize(8)) && ast_expr_is_fn_call_of(expr, BF_VA_START, .None)) =>
           .Ok(try(evaluate_va_start(expr, env, ctx))),
+        // `Type.fold_fields(...)`, `Type.variant_index(...)`,
+        // `Type.variant_name(...)`: the shape forms (EXTENSIBLE_DERIVE RF-1a).
+        ((__dk_len == usize(9999)) && is_shape_form_call(expr)) =>
+          .Ok(try(evaluate_shape_form(expr, env, ctx))),
         true =>
           .Ok(try(evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx)))
       )

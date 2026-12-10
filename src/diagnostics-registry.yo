@@ -74,6 +74,7 @@ json :: import("std/encoding/json");
   E_TRAIT_MEMBER_WITHOUT_CONTRACT,
   E_GENERIC_BOUND_MISSING,
   E_NOT_DERIVABLE,
+  E_SHAPE_FORM,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -1802,6 +1803,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Area :: trait(area : (fn(self : &Self) -> i32));\nP :: struct(w : i32, h : i32);\nimpl(P, Area(area : (self -> (self.w * self.h))));\nexport(P);\n",
       "`Area` is not one of the seven traits `derive` generates; its `impl` names the member and writes its body.",
       "`Area` 不在 `derive` 生成的七个 trait 之中；它的 `impl` 写出成员及其函数体。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SHAPE_FORM,
+      "a shape form is written in a shape it does not take",
+      "形状形式的写法不被接受",
+      "`Type.fold_fields(&x, init, helper)`, `Type.variant_index(&x)` and `Type.variant_name(&x)` take a lent struct or enum value, and the fold a named helper function.",
+      "`Type.fold_fields(&x, init, helper)`、`Type.variant_index(&x)` 和 `Type.variant_name(&x)` 接受借出的结构体或枚举值，折叠还接受一个具名的辅助函数。",
+      "A shape form lowers, where it is written, to ordinary code over the fields of its operand's type: `Type.fold_fields(&x, init, helper)` is `helper(helper(init, \"a\", &x.a), \"b\", &x.b)` for a struct, and a `match` with one arm per variant for an enum; `Type.variant_index(&x)` is the active variant's position (a `usize` from 0) and `Type.variant_name(&x)` its name (a `&(str, static)`). The form only reads its operand, so the operand is lent: `&x` or `&x.part` for a value, or a reference binding such as `self` as it is. The operand's type is a struct or an enum, and the two variant forms take an enum. The helper is a named function, `(fn(generic(F : Type), acc : A, name : &str, field : &F, where(F <: Tr)) -> A)`, checked once at its definition under its bound; a closure literal would be checked once per field, so it is not taken. A type variable has no fields to walk: on one the form is E0634 instead.",
+      "形状形式在写下它的地方降级为针对操作数类型各字段的普通代码：对结构体，`Type.fold_fields(&x, init, helper)` 就是 `helper(helper(init, \"a\", &x.a), \"b\", &x.b)`，对枚举则是每个变体一个分支的 `match`；`Type.variant_index(&x)` 是当前变体的位置（从 0 开始的 `usize`），`Type.variant_name(&x)` 是它的名字（`&(str, static)`）。形式只读取操作数，因此操作数是借出的：值写作 `&x` 或 `&x.part`，`self` 这样的引用绑定则原样传入。操作数的类型是结构体或枚举，两个变体形式只接受枚举。辅助函数是具名函数，形如 `(fn(generic(F : Type), acc : A, name : &str, field : &F, where(F <: Tr)) -> A)`，在定义处依照其约束只检查一次；闭包字面量会对每个字段各检查一次，因此不被接受。类型变量没有可遍历的字段：对它使用形式报的是 E0634。",
+      "P :: struct(w : i32, h : i32);\nfirst :: (fn(p : P) -> usize)(Type.variant_index(&p));\nexport(first);\n",
+      "E :: enum(A, B(w : i32));\nfirst :: (fn(e : E) -> usize)(Type.variant_index(&e));\nexport(first);\n",
+      "`Type.variant_index` reads the active variant of an enum; `P` is a struct, `E` an enum.",
+      "`Type.variant_index` 读取枚举的当前变体；`P` 是结构体，`E` 是枚举。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────

@@ -189,6 +189,8 @@ The requirement above applies to the container as well. `ArrayList` implements `
 
 `derive` with any trait outside the seven is error E0635, which says to write the `impl`. The `impl` goes beside the type, and its body is the code that runs.
 
+When the body is the same step for every field, such as summing or visiting each one, write it once as a bounded generic helper and give each type a one-line `impl` whose body is `Type.fold_fields(self, init, helper)`: the form calls the helper once per field, so the `impl` follows the type as fields are added. See [Shape Forms](./TYPE_REFLECTION.md#shape-forms).
+
 ### Error
 
 An error enum writes its `Display` impl, one message per variant, and `Error()` (`Error` requires `Self <: Display`).

@@ -1,0 +1,132 @@
+//! The shape forms `Type.fold_fields`, `Type.variant_index` and
+//! `Type.variant_name` (plans/backlog/EXTENSIBLE_DERIVE.md RF-1a): a written
+//! `impl` whose body folds a bounded generic helper over every field.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+Total :: trait(
+  total : (fn(self : &Self) -> i32)
+);
+impl(i32, Total(total : (fn(self : &Self) -> i32)(self.*)));
+impl(bool, Total(total : (fn(self : &Self) -> i32)(cond(self.* => i32(1), true => i32(0)))));
+
+/// The per-field helper: checked once, at its definition, under its bound.
+total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)((acc + f.total()));
+
+Line :: struct(a : i32, b : i32);
+impl(Line, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+
+Shape :: enum(Dot, Seg(a : i32, b : i32), Flag(on : bool));
+impl(Shape, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+
+/// A type that holds another shape-form type: the helper reaches `Line`'s own impl.
+Pair :: struct(left : Line, right : Shape);
+impl(Pair, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(100), total_field))));
+
+Empty :: struct();
+impl(Empty, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(7), total_field))));
+
+/// A generic type: the field `value : T` is passed under the impl's `where`.
+Wrapper :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, extra : i32));
+impl(
+  generic(T : Type),
+  where(T <: Total),
+  Wrapper(T),
+  Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field)))
+);
+
+/// A helper with an unbounded type binder: it reads only the field's name.
+name_field :: (fn(generic(F : Type), acc : String, name : &str, f : &F) -> String)({
+  mut(out) := acc;
+  if(out.len() > usize(0), {
+    out.push_str(",");
+  });
+  out.push_str(name);
+  out
+});
+
+test("fold_fields over a struct calls the helper once per field, in order", {
+  l := Line(a : i32(1), b : i32(2));
+  assert(l.total() == i32(3), "1 + 2");
+  assert(Type.fold_fields(&l, String.new(), name_field) == `a,b`, "names in declaration order");
+});
+
+test("fold_fields over an enum folds the active variant's payload", {
+  assert(Shape.Dot.total() == i32(0), "a variant without fields is the initial value");
+  assert(Shape.Seg(a : i32(4), b : i32(5)).total() == i32(9), "4 + 5");
+  assert(Shape.Flag(on : true).total() == i32(1), "a bool field");
+  s := Shape.Seg(a : i32(1), b : i32(1));
+  assert(Type.fold_fields(&s, String.new(), name_field) == `a,b`, "the payload's field names");
+});
+
+test("fold_fields nests through a field's own shape-form impl", {
+  p := Pair(left : Line(a : i32(1), b : i32(2)), right : Shape.Seg(a : i32(3), b : i32(4)));
+  assert(p.total() == i32(110), "100 + 3 + 7");
+});
+
+test("fold_fields over a struct without fields is the initial value", {
+  e := Empty();
+  assert(e.total() == i32(7), "no field");
+});
+
+test("fold_fields over a generic type passes its type-variable field under the impl's bound", {
+  w := Wrapper(Line)(value : Line(a : i32(5), b : i32(6)), extra : i32(1));
+  assert(w.total() == i32(12), "5 + 6 + 1");
+  v := Wrapper(i32)(value : i32(2), extra : i32(3));
+  assert(v.total() == i32(5), "2 + 3");
+});
+
+test("fold_fields reads an owned local, a field path and a reference parameter", {
+  l := Line(a : i32(2), b : i32(3));
+  assert(Type.fold_fields(&l, i32(10), total_field) == i32(15), "an owned local, lent");
+  p := Pair(left : Line(a : i32(1), b : i32(1)), right : Shape.Dot);
+  assert(Type.fold_fields(&p.left, i32(0), total_field) == i32(2), "a field path, lent");
+  r := &l;
+  assert(Type.fold_fields(r, i32(0), total_field) == i32(5), "a reference binding");
+  assert(l.a == i32(2), "the operand is only read");
+});
+
+test("variant_index and variant_name name the active variant", {
+  a := Shape.Dot;
+  b := Shape.Seg(a : i32(1), b : i32(2));
+  c := Shape.Flag(on : false);
+  assert(Type.variant_index(&a) == usize(0), "Dot is variant 0");
+  assert(Type.variant_index(&b) == usize(1), "Seg is variant 1");
+  assert(Type.variant_index(&c) == usize(2), "Flag is variant 2");
+  assert(Type.variant_name(&a) == "Dot", "Dot");
+  assert(Type.variant_name(&b) == "Seg", "Seg");
+  assert(Type.variant_name(&c) == "Flag", "Flag");
+  o := Option(i32).Some(i32(3));
+  assert((Type.variant_index(&o) == usize(1)) && (Type.variant_name(&o) == "Some"), "a prelude enum");
+});
+
+test("a shape form rejects an operand that is not lent, a non-shape type and a non-enum variant query", {
+  comptime_expect_error(
+    {
+      l := Line(a : i32(1), b : i32(2));
+      Type.fold_fields(l, i32(0), total_field)
+    },
+    "lend it"
+  );
+  comptime_expect_error(
+    {
+      n := i32(1);
+      Type.fold_fields(&n, i32(0), total_field)
+    },
+    "a struct or an enum"
+  );
+  comptime_expect_error(
+    {
+      l := Line(a : i32(1), b : i32(2));
+      Type.variant_index(&l)
+    },
+    "an enum"
+  );
+  comptime_expect_error(
+    {
+      l := Line(a : i32(1), b : i32(2));
+      Type.fold_fields(&l, i32(0), (acc, name, f) => acc)
+    },
+    "named function"
+  );
+});
