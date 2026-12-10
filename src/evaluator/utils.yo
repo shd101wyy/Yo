@@ -14744,6 +14744,17 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   if(_static_place_read(e, ctx), {
     return(());
   });
+  // A lowered call (`try`, a shape form) holds what the code it lowers to
+  // holds, as `origin_of` reads it: its own arguments are the lowering's
+  // operands, not values the result keeps.
+  match(
+    lookup_macro_expansion(ast_expr_id(e)),
+    .Some(svr_lowered) => {
+      _static_value_roots(&svr_lowered, env, ctx, out, (depth + u32(1)));
+      return(());
+    },
+    .None => ()
+  );
   svr_roots := origin_of(e, env, ctx);
   (svr_i : usize) = usize(0);
   while(svr_i < svr_roots.len(), {
