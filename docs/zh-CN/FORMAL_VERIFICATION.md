@@ -368,7 +368,7 @@ append_all :: (
 
 std 中 `ArrayList` 的核心操作（`new`、`with_capacity`、`push`、`insert`、`remove`、`swap_remove`、`swap`、`drain`、`assume_init`）带有标记为 `assumed()` 的契约（`get` 与 `pop` 不需要：验证器直接对它们建模）。验证器从不走查这些函数体。它们的契约是受信的：每个调用方的证明都使用它们，而凡是能在运行时检查的子句都会作为断言执行，因此错误的子句会让 std 测试套件中止，而不会悄悄通过。
 
-这是一个决定，而不是等待填补的缺口。证明这些函数体需要一个原始缓冲区模型（容量、已初始化前缀、元素所有权），对已有边界测试的代码而言，这意味着数周的验证器工作。在某个 std 缺陷被追溯到错误的 `assumed()` 子句之前，这些函数体保持受信（`issues/fixed/verified-unsafe-std-needs-a-raw-buffer-model.md`）。`yo verify --strict` 会把每个 `assumed` 结果报告为失败，所以必须证明一切的门禁会如实指出。
+这是一个决定，而不是等待填补的缺口。证明这些函数体需要一个原始缓冲区模型（容量、已初始化前缀、元素所有权），对已有边界测试的代码而言，这意味着数周的验证器工作。在某个 std 缺陷被追溯到错误的 `assumed()` 子句之前，这些函数体保持受信（`issues/fixed/verified-unsafe-std-needs-a-raw-buffer-model.md`）。在带严格 pragma（`pragma(Pragma.Verify);`）的模块中，`assumed` 结果算失败，因为该 pragma 声明模块里的每个函数都已证明。所以 `std/collections/array-list.yo` 与 `hash-map.yo` 带的是 `pragma(Pragma.VerifyOrAssert);`：导入它们的程序在两种 pragma 下得到的运行时检查相同。
 
 ### 证明依赖什么
 
@@ -459,8 +459,8 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 | 模式 | 选择方式 | 行为 |
 | --- | --- | --- |
 | `runtime`（默认） | 无 pragma | 契约降级为运行期 `assert(...)` —— 现状行为 |
-| `verify` | `pragma(Pragma.Verify);` | 证明替代 `ensures` 断言；被驳倒/无法证明 ⇒ 编译错误。`requires` 保留运行期入口检查，因为验证器看不到的调用方（子集之外、导出符号的外部调用方、经函数值的调用）什么也证明不了 |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言 |
+| `verify`（严格） | `pragma(Pragma.Verify);` | 模块中每个函数都必须是 `ok`，否则 `check`、`compile`、`build` 与 `verify` 都失败：被驳倒、未证明、`assumed`、子集之外的函数体等都算失败（[严格 pragma](#严格-pragma不会悄悄变绿的门禁)）。证明替代 `ensures` 断言。`requires` 保留运行期入口检查，因为验证器看不到的调用方（子集之外、导出符号的外部调用方、经函数值的调用）什么也证明不了 |
+| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed` 与子集之外的无契约函数体通过 |
 | `ignore` | `pragma(Pragma.NoContracts);` | 契约完全擦除 |
 
 无法在运行期执行的子句在任何模式下都只用于证明，不会变成断言：含量词、
@@ -480,9 +480,9 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 使用它的函数以同样方式证明。在 `verify+` 中，只有当某条 `ensures` 子句在每个出口上的
 义务都得到证明时，它的断言才会被省去。
 
-`yo verify <路径>` 把目标集合默认置为 `verify` 模式；
-`--verify-mode runtime|verify|verify+` 可覆盖，而文件自身的 pragma
-存在时以 pragma 为准。模式效果只作用于被验证的文件 —— 被导入的文件
+`yo verify <路径>` 以 `verify+` 运行没有验证 pragma 的文件，
+`--verify-mode runtime|verify|verify+` 可为这类文件另选模式。文件自身的
+pragma 总是优先，因此没有任何选项能让模块变严格或变宽松。模式效果只作用于被验证的文件 —— 被导入的文件
 （标准库、`std/`）保持原有运行期行为不变。
 
 ## 只有一种退出
@@ -607,59 +607,62 @@ same_members :: law(fn(
 子集错误）：
 
 1. 把法则放在 `spec/`，由决定软件必须做什么的人来写。实现不得修改它们。
-2. 用 `yo verify ./spec --strict` 作为门禁，使得运行不会因为某个契约被
-   `assumed()` 掉而通过。
+2. 在其中每个文件里写上 `pragma(Pragma.Verify);`，并用 `yo verify ./spec`
+   作为门禁：在严格 pragma 下，运行不会因为某个契约被 `assumed()` 掉而通过。
 3. 如果你的托管平台支持，把 `spec/` 加入 CODEOWNERS。
+
+没有任何东西会运行法则，所以它没有可退回的运行时断言：不是 `ok` 的法则
+（`unproven`、`infeasible`、`solver-error`）在每种求证模式下都失败，`verify+` 也不例外。
 
 在运行时模式（没有 verify pragma）下，法则是被接受的空标记，因此规约文本永远
 不会破坏普通构建。注意由此带来的后果：法则的谓词只在验证下做名字解析，所以
 引用了不存在的东西的法则由 `yo verify` 发现，而不是 `yo check`。
 
-## 严格模式：不会悄悄变绿的门禁
+## 严格 pragma：不会悄悄变绿的门禁
 
-普通的 `yo verify` 在函数报告 `assumed`（契约已声明，函数体从未被走查）
+在 `verify+` 模块中，函数报告 `assumed`（契约已声明，函数体从未被走查）
 或 `outside-subset`（它没有承诺任何东西，走查也进不去）时仍然通过。对于
 渐进式采用验证，这是对的；但作为门禁就错了：改代码的智能体可以加上
 `assumed()`、删掉 `ensures`，或者把函数体推出子集，而运行依旧全绿，没有
 任何信号。
 
-`--strict` 把这些结果变成失败：
+`pragma(Pragma.Verify);` 就是门禁。它声明所在模块的每个函数都已证明，因此在
+带它的模块中，除 `ok` 以外的每种结果都会让 `check`、`compile`、`build` 与
+`verify` 同样失败。pragma 写在源码里，所以没有任何调用方式能让模块变严格或
+变宽松，而新加入却没写它的文件也不是严格的：
 
 ```bash
-yo verify ./spec --strict          # 等价于 --deny assumed,outside-subset,unproven,infeasible
-yo verify ./spec --deny assumed    # 也可以自己指定
+yo verify ./spec          # spec/ 中的每个文件都带 pragma(Pragma.Verify);
 ```
 
 结果名的取值为 `ok`、`assumed`、`outside-subset`、`unproven`、`infeasible`、
-`contradictory`、`refuted`、`solver-error`、`subset-error`；`--deny` 中出现未知名称会报用法错误并列出
-全部取值。被拒绝的结果在**所有**模式下都算失败，因此 `--strict` 下的
-`unproven` 即使在 `verify+` 中也会失败，而不会退回运行时断言。
+`contradictory`、`refuted`、`solver-error`、`subset-error`：
 
-| 结果 | 含义 | 普通运行 |
-| --- | --- | --- |
-| `ok` | 每个义务都已证明 | 通过 |
-| `assumed` | 声明了契约，函数体从未被走查 | 通过 |
-| `outside-subset` | 没有承诺任何东西，走查也进不了函数体 | 通过 |
-| `unproven` | 求解器回答 `unknown`：预算耗尽，或缺少目标所需的事实 | `verify` 下失败；`verify+` 下通过（运行时断言） |
-| `infeasible` | 某个证明之所以成立，只是因为某个 `assumed()` 契约与调用处的事实矛盾（§证明依赖什么） | `verify` 下失败；`verify+` 下通过（运行时断言） |
-| `contradictory` | 任何输入都无法满足的 `assumed()` 契约 | 失败 |
-| `refuted` | 求解器找到了反例 | 失败 |
-| `solver-error` | 求解器无法运行，或回答了错误 | 失败 |
-| `subset-error` | 函数体用到了子集之外的构造（`cannot verify: <构造>`） | 失败 |
+| 结果 | 含义 | `verify+` 模块 | 严格模块 |
+| --- | --- | --- | --- |
+| `ok` | 每个义务都已证明 | 通过 | 通过 |
+| `assumed` | 声明了契约，函数体从未被走查 | 通过 | 失败 |
+| `outside-subset` | 没有承诺任何东西，走查也进不了函数体 | 通过 | 失败 |
+| `unproven` | 求解器回答 `unknown`：预算耗尽，或缺少目标所需的事实 | 通过（运行时断言） | 失败 |
+| `infeasible` | 某个证明之所以成立，只是因为某个 `assumed()` 契约与调用处的事实矛盾（§证明依赖什么） | 通过（运行时断言） | 失败 |
+| `contradictory` | 任何输入都无法满足的 `assumed()` 契约 | 失败 | 失败 |
+| `refuted` | 求解器找到了反例 | 失败 | 失败 |
+| `solver-error` | 求解器无法运行，或回答了错误 | 通过（运行时断言） | 失败 |
+| `subset-error` | 有契约的函数体用到了子集之外的构造（`cannot verify: <构造>`） | 通过（运行时断言） | 失败 |
+
+`law` 在每个模块中都按严格一栏处理：没有任何东西运行它，所以它没有可保留的运行时断言。
 
 `vacuous`（空洞）不是一种结果。它标记的是一个完全没有产生任何义务的 `ok`
 函数：没有 `ensures`，没有 `assert`，也没有除数、移位或下标守卫。什么都没证明，
 因为什么都没问。报告行写作 `ok … — no obligations`，JSON 条目带有
-`"vacuous": true`，而 `--strict` 和 `--deny` 都不会因它失败（`--deny vacuous`
-是用法错误）。请留意汇总行里的 `(N of the ok vacuous; M of T functions covered)`
-计数（`covered` 即 `ok` 且非 vacuous）。
+`"vacuous": true`，它在每个模块中都通过。请留意汇总行里的
+`(N of the ok vacuous; M of T functions covered)` 计数（`covered` 即 `ok` 且非 vacuous）。
 
-什么都没有覆盖的运行不算通过。目标集合中没有任何函数带有 `verify` 或 `verify+`
-pragma（路径拼错、文件没有该 pragma）时，以及使用 `--verify-mode runtime`（每个契约
-都保留为运行时断言，因此什么都不验证）时，`yo verify` 以退出码 1 结束。加上 `--strict`
-时，若所有 `ok` 函数都是 vacuous（没有证明任何东西），同样以退出码 1 结束。已证明的函数
-中夹带一个 vacuous 函数仍然通过；不带 `--strict` 时，`assumed` 与 `outside-subset`
-照旧通过。
+什么都没有覆盖的运行不算通过。目标集合中没有任何可验证的函数（路径拼错、文件中
+没有函数）时，以及对没有 pragma 的文件使用 `--verify-mode runtime`（每个契约
+都保留为运行时断言，因此什么都不验证）时，`yo verify` 以退出码 1 结束。若运行验证了
+严格模块中的函数，而它们全都是 vacuous 的 `ok`，即声称已证明的模块什么都没证明，
+同样以退出码 1 结束。已证明的函数中夹带一个 vacuous 函数仍然通过。
 
 对于自身没有契约、函数体里也没有任何验证器要检查之物的函数（`outside-subset`
 函数，或完全没有义务的 `ok`），`yo check` 和 `yo compile` 不打印任何行（验证器
@@ -675,16 +678,15 @@ pragma（路径拼错、文件没有该 pragma）时，以及使用 `--verify-mo
 verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
-`--format json` 在 `summary` 对象中给出同样的数字，另外还有 `strict` 和
-`denied` 列表：
+`--format json` 在 `summary` 对象中给出同样的数字：
 
 ```json
 "summary": { "total": 3, "ok": 2, "assumed": 1, "outside-subset": 0,
              "unproven": 0, "infeasible": 0, "contradictory": 0,
              "refuted": 0, "solver-error": 0, "subset-error": 0,
-             "vacuous": 1, "queries": 3, "cached": 2, "folded": 1,
-             "probe_queries": 2, "probe_cached": 1, "elapsed_ms": 46,
-             "strict": false, "denied": [] }
+             "vacuous": 1, "covered": 1, "queries": 3, "cached": 2,
+             "folded": 1, "probe_queries": 2, "probe_cached": 1,
+             "elapsed_ms": 46 }
 ```
 
 每个函数条目（`functions[]`）携带 `fn_id`、`mode`、`outcome`、
@@ -932,5 +934,5 @@ yo verify ./tests/spec/verify-straight-line.test.yo
 要让证明成为项目构建的一部分、而不是靠人记得去跑的命令，在 `build.yo` 里声明
 一个验证步骤 —— 见 [BUILD_SYSTEM.md § 验证步骤](BUILD_SYSTEM.md#验证步骤)。
 `yo check` 会对自身 pragma 声明为 verify/verify+ 模式的入口文件就地求证 ——
-被反驳的义务会带着反例让 check 失败 —— 但它不施加任何 `--strict` 拒绝集；
-构建步骤才是项目级开关。
+被反驳的义务会带着反例让 check 失败，而在带严格 pragma 的模块中，除 `ok`
+以外的每种结果都会让它失败。构建步骤才是项目级开关。

@@ -545,7 +545,8 @@ manifest/cli cases; internal test for the manifest→store walk.
 
 1. `yo init`'s `AGENTS.md` template (`src/init.yo` ~L186): the four-line
    recipe — `yo context` to learn, `yo check` after every edit, `yo test`
-   forms, `yo verify --strict ./spec` before committing (BEND B3 task 3
+   forms, `yo verify ./spec` before committing (it read `--strict ./spec`
+   until [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) D13; BEND B3 task 3
    folded here); re-record the `init-*` cli-case goldens (the `AGENTS.md`
    hash is in `expected_tree`).
 2. Skills cheatsheets: drop per-API listings in favor of `yo context`

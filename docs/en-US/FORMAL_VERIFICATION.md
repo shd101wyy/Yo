@@ -492,8 +492,11 @@ a raw-buffer model (capacity, an initialized prefix, element ownership), and
 that is weeks of verifier work for code that already has edge-case tests.
 The bodies stay trusted until a std bug is traced to a wrong `assumed()`
 clause (`issues/fixed/verified-unsafe-std-needs-a-raw-buffer-model.md`).
-`yo verify --strict` reports every `assumed` outcome as a failure, so a
-gate that must prove everything says so.
+In a module with the strict pragma (`pragma(Pragma.Verify);`) an `assumed`
+outcome is a failure, because that pragma claims every function of the module
+is proved. That is why `std/collections/array-list.yo` and `hash-map.yo` carry
+`pragma(Pragma.VerifyOrAssert);`: a program that imports them gets the same
+run-time checks under either pragma.
 
 ### What a proof rests on
 
@@ -615,8 +618,8 @@ a hover computation (they need the solver).
 | Mode | How to select | Behavior |
 | --- | --- | --- |
 | `runtime` (default) | no pragma | Contracts lower to runtime `assert(...)` — today's behavior |
-| `verify` | `pragma(Pragma.Verify);` | Proofs replace the `ensures` asserts; refuted/unprovable ⇒ compile error. `requires` keeps its runtime entry check, because a caller the verifier never sees (outside the subset, an exported symbol's foreign caller, a call through a function value) proves nothing |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert |
+| `verify` (strict) | `pragma(Pragma.Verify);` | Every function of the module is `ok`, or `check`, `compile`, `build` and `verify` fail: refuted, unproven, `assumed`, a body outside the subset and the rest all fail ([The strict pragma](#the-strict-pragma-a-gate-that-cannot-go-quietly-green)). Proofs replace the `ensures` asserts. `requires` keeps its runtime entry check, because a caller the verifier never sees (outside the subset, an exported symbol's foreign caller, a call through a function value) proves nothing |
+| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed` and an uncontracted body outside the subset pass |
 | `ignore` | `pragma(Pragma.NoContracts);` | Contracts erased entirely |
 
 A clause that cannot run is proof-only in every mode and never becomes an
@@ -640,11 +643,11 @@ nothing at its end. `try(expr)` is a `match` whose failure arm returns, so
 a function using it is proved the same way. In `verify+`, an `ensures` clause's asserts are left
 out only when every exit's obligation for it proved.
 
-`yo verify <path>` defaults its target set to `verify` mode; a
-`--verify-mode runtime|verify|verify+` flag overrides, and a file's own
-pragma is the source of truth when present. Mode effects apply only to
-the files being verified — imported files (the standard library, `std/`)
-keep their runtime behavior untouched.
+`yo verify <path>` runs a file with no verify pragma in `verify+`, and
+`--verify-mode runtime|verify|verify+` picks another mode for such a file.
+A file's own pragma always wins, so no flag makes a module strict or
+lenient. Mode effects apply only to the files being verified — imported files
+(the standard library, `std/`) keep their runtime behavior untouched.
 
 ## One kind of exit
 
@@ -782,65 +785,71 @@ law in `spec/` imports its callee, so today it reports a subset error):
 
 1. Keep laws in `spec/`, written by the people who decide what the software must
    do. The implementation may not edit them.
-2. Gate them with `yo verify ./spec --strict`, so a run cannot pass because a
+2. Put `pragma(Pragma.Verify);` in each file there and gate them with
+   `yo verify ./spec`: under the strict pragma a run cannot pass because a
    contract was `assumed()` away.
 3. Add `spec/` to CODEOWNERS if your host supports it.
+
+Nothing runs a law, so it has no runtime assert to fall back to: a law that is
+not `ok` (`unproven`, `infeasible`, `solver-error`) fails in every mode that
+proves it, `verify+` included.
 
 In runtime mode (no verify pragma) a law is an accepted no-op marker, so
 specification text never breaks an ordinary build. Note the consequence: a law's
 predicates are only name-resolved under verification, so a law referring to
 something that does not exist is caught by `yo verify`, not by `yo check`.
 
-## Strict mode: a gate that cannot go quietly green
+## The strict pragma: a gate that cannot go quietly green
 
-A plain `yo verify` run passes when a function reports `assumed` (its
-contracts were declared, its body was never walked) or `outside-subset`
-(it promised nothing and the walk could not enter it). That is right for
-adopting verification gradually, and wrong for a gate: an agent editing
-the code can add `assumed()`, drop an `ensures`, or push a body out of
-the subset, and the run stays green with no signal.
+In a `verify+` module a function passes when it reports `assumed` (its
+contracts were declared, its body was never walked) or `outside-subset` (it
+promised nothing and the walk could not enter it). That is right for adopting
+verification gradually, and wrong for a gate: an agent editing the code can
+add `assumed()`, drop an `ensures`, or push a body out of the subset, and the
+run stays green with no signal.
 
-`--strict` turns those outcomes into failures:
+`pragma(Pragma.Verify);` is the gate. It claims that every function of its
+module is proved, so in a module that carries it every outcome but `ok` fails
+`check`, `compile`, `build` and `verify` alike. The pragma lives in the source,
+so no invocation makes a module strict or lenient, and a file added without it
+is not strict:
 
 ```bash
-yo verify ./spec --strict          # = --deny assumed,outside-subset,unproven,infeasible
-yo verify ./spec --deny assumed    # or name the outcomes yourself
+yo verify ./spec          # every file in spec/ carries pragma(Pragma.Verify);
 ```
 
 The outcome vocabulary is `ok`, `assumed`, `outside-subset`, `unproven`,
-`infeasible`, `contradictory`, `refuted`, `solver-error`, `subset-error`;
-an unknown name in `--deny` is
-a usage error that lists the set. A denied outcome fails in **every**
-mode, so `unproven` under `--strict` fails even in `verify+`, where it
-would otherwise fall back to a runtime assert.
+`infeasible`, `contradictory`, `refuted`, `solver-error`, `subset-error`:
 
-| Outcome | Meaning | A plain run |
-| --- | --- | --- |
-| `ok` | every obligation proved | passes |
-| `assumed` | contracts declared, body never walked | passes |
-| `outside-subset` | promised nothing, and the walk could not enter the body | passes |
-| `unproven` | the solver answered `unknown`: the budget ran out, or a fact the goal needs is missing | fails in `verify`; passes in `verify+` (runtime assert) |
-| `infeasible` | a proof holds only because an `assumed()` contract contradicts the facts at its call (§What a proof rests on) | fails in `verify`; passes in `verify+` (runtime assert) |
-| `contradictory` | an `assumed()` contract that no input satisfies | fails |
-| `refuted` | the solver found a counter-example | fails |
-| `solver-error` | the solver could not run or answered with an error | fails |
-| `subset-error` | the body uses a construct outside the subset (`cannot verify: <construct>`) | fails |
+| Outcome | Meaning | `verify+` module | Strict module |
+| --- | --- | --- | --- |
+| `ok` | every obligation proved | passes | passes |
+| `assumed` | contracts declared, body never walked | passes | fails |
+| `outside-subset` | promised nothing, and the walk could not enter the body | passes | fails |
+| `unproven` | the solver answered `unknown`: the budget ran out, or a fact the goal needs is missing | passes (runtime assert) | fails |
+| `infeasible` | a proof holds only because an `assumed()` contract contradicts the facts at its call (§What a proof rests on) | passes (runtime assert) | fails |
+| `contradictory` | an `assumed()` contract that no input satisfies | fails | fails |
+| `refuted` | the solver found a counter-example | fails | fails |
+| `solver-error` | the solver could not run or answered with an error | passes (runtime assert) | fails |
+| `subset-error` | a contracted body uses a construct outside the subset (`cannot verify: <construct>`) | passes (runtime assert) | fails |
+
+A `law` follows the strict column in every module: nothing runs it, so it has
+no runtime assert to keep.
 
 `vacuous` is not an outcome. It marks an `ok` function that generated no
 obligation at all: no `ensures`, no `assert`, no divisor, shift or index
 guard. Nothing was proved because nothing was asked. The report line reads
-`ok … — no obligations`, the JSON entry carries `"vacuous": true`, and
-neither `--strict` nor `--deny` fails on it (`--deny vacuous` is a usage
-error). Watch the summary's `(N of the ok vacuous; M of T functions covered)`
-counts instead (`covered` is `ok` and not vacuous).
+`ok … — no obligations`, the JSON entry carries `"vacuous": true`, and it
+passes in every module. Watch the summary's `(N of the ok vacuous; M of T
+functions covered)` counts instead (`covered` is `ok` and not vacuous).
 
-A run that covered nothing is not a pass. `yo verify` exits 1 when no function
-in the target set carries a `verify` or `verify+` pragma (a mistyped path, a
-file without the pragma), and for `--verify-mode runtime`, which verifies
-nothing because every contract stays a runtime assert. With `--strict` it also
-exits 1 when every `ok` function is vacuous, so nothing was proved. One vacuous
-function among proved ones stays a pass; `assumed` and `outside-subset` pass
-without `--strict` as before.
+A run that covered nothing is not a pass. `yo verify` exits 1 when the target
+set holds no function to verify (a mistyped path, a file with no function),
+and for `--verify-mode runtime` over files with no pragma, which verifies
+nothing because every contract stays a runtime assert. It also exits 1 when
+the run verified functions of strict modules and every one of them is a
+vacuous `ok`, so a module that claims to be proved proved nothing. One vacuous
+function among proved ones stays a pass.
 
 `yo check` and `yo compile` print no line for a function that has no contract
 of its own and nothing the verifier checks in its body: an `outside-subset`
@@ -859,16 +868,15 @@ and the wall time:
 verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
-`--format json` carries the same numbers under a `summary` object, plus
-`strict` and the `denied` list:
+`--format json` carries the same numbers under a `summary` object:
 
 ```json
 "summary": { "total": 3, "ok": 2, "assumed": 1, "outside-subset": 0,
              "unproven": 0, "infeasible": 0, "contradictory": 0,
              "refuted": 0, "solver-error": 0, "subset-error": 0,
-             "vacuous": 1, "queries": 3, "cached": 2, "folded": 1,
-             "probe_queries": 2, "probe_cached": 1, "elapsed_ms": 46,
-             "strict": false, "denied": [] }
+             "vacuous": 1, "covered": 1, "queries": 3, "cached": 2,
+             "folded": 1, "probe_queries": 2, "probe_cached": 1,
+             "elapsed_ms": 46 }
 ```
 
 Each function entry (`functions[]`) carries `fn_id`, `mode`, `outcome`,
@@ -1180,5 +1188,5 @@ remembers to run, declare a verification step in `build.yo` — see
 [BUILD_SYSTEM.md § Verification steps](BUILD_SYSTEM.md#verification-steps).
 `yo check` proves the ENTRY files whose own pragma puts them in
 verify/verify+ mode inline — a refuted obligation fails the check with its
-counter-example — but it applies no `--strict` deny set; the build step is
-the project-level switch.
+counter-example, and in a module with the strict pragma every outcome but `ok`
+fails it. The build step is the project-level switch.

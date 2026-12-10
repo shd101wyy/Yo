@@ -117,6 +117,6 @@ Also edited: the header (one "Amended" paragraph); §2.1 (two rows D13 adds to t
 
 ## Findings
 
-- **Filed:** `issues/2026-12-09-an-unproven-law-in-a-verify-plus-module-is-told-its-runtime-assert-stays.md` (S3). The note is false for a law. That the law passes is today's design, and D13 item 3 changes it.
+- **Filed:** `issues/fixed/2026-12-09-an-unproven-law-in-a-verify-plus-module-is-told-its-runtime-assert-stays.md` (S3). The note is false for a law. That the law passes is today's design, and D13 item 3 changes it.
 - **Not a bug:** with a binary built before #2371 and the tree after it, `tests/spec/fixtures/valid/dml-list-get-pop.yo` reports two `subset-error`. With a binary and tree of the same commit (`e76065f5b`) it reports four `ok`. #2371's claim for the tip is not re-measured here.
 - **Data:** every develop-built worktree binary I found predates #2371, including the one in the worktree whose head is `2c1dc51ab`. `v87-rm3-build`'s binary holds #2371 but is a branch build that cannot load develop's prelude.

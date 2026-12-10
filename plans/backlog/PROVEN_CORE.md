@@ -53,7 +53,8 @@ in `README.md` or `docs/` only once P4 is green, with the premise list beside it
 ## 3. Why the contract route cannot reach it
 
 - **The verifier is part of the compiler it would vouch for.** A green
-  `yo verify --strict ./src` says the compiler has no runtime errors and meets its
+  `yo verify ./src` over modules that all carry the strict pragma (`--strict` is deleted,
+  [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13) says the compiler has no runtime errors and meets its
   stated contracts. It cannot say the emitted C means what the source means, because no
   contract states what a Yo program means.
 - **Proving `src/` directly is out of reach.** `src/` is 317k lines. The measured cost

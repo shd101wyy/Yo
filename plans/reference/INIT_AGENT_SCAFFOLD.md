@@ -31,7 +31,9 @@ toolchain block used to teach context/build/test/check/fmt but not the
 verification recipe (`yo verify <spec-dir> --strict`); BEND B3 task 3's
 recipe and YO_CONTEXT C6 task 1 both intended it and neither landed it —
 `issues/fixed/init-agentsmd-template-omits-the-verify-recipe.md`. The
-recipe now carries `yo verify ./spec --strict`, and `yo init` scaffolds
+recipe now carries `yo verify ./spec` (it read `yo verify ./spec --strict` until
+[`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) D13 deleted the
+flag; the seed law carries the strict pragma), and `yo init` scaffolds
 `spec/` itself (the D3 claims/proofs wall README plus a seed law that
 keeps the gate green on a fresh project); the `init-*` cli-case goldens
 were re-recorded with it.

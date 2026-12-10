@@ -61,3 +61,7 @@ Read in `src/main.yo` (`_run_contract_verification`, near line 947). The caller 
 VERDICTS-105's ruling, recorded as DEFAULT_ON_VERIFICATION D13: `--strict` is deleted, so it can no longer decide, and an unproved `law` fails in every proving mode. A law whose outcome is not `ok` fails `check`, `compile`, `build` and `verify` under `Pragma.VerifyOrAssert` as it does under `Pragma.Verify`. The note then has no law to be printed for. It is scheduled with step SF (v0.2.88).
 
 The fixing PR adds the test: the reproducer above must fail under `Pragma.VerifyOrAssert` with the law reported `unproven`, and its output must not contain `the runtime assert stays`.
+
+## Fixed
+
+v0.2.88, DEFAULT_ON_VERIFICATION step SF (lane `sf`, branch `v0288/sf`). A law's verify task and report carry their kind (`VerifyTask.is_law`, `VerifyFnReport.is_law`, set by `evaluate_law`), and `verify_report_is_failure` (`src/verifier/driver.yo`) fails a law that is not `ok` in every mode, `verify+` included. A failing report is never degraded, so `_run_contract_verification` prints no fallback note for a law. Test: `tests/internal/verifier-law.test.yo`, "law: an unproven law in a verify+ module fails, with no runtime-assert fallback", over `tests/spec/fixtures/negative/law-unproven-verify-plus.yo` (the reproducer above at a small solver budget): the law is `unproven`, its report fails and is not degraded.
