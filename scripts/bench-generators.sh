@@ -27,7 +27,7 @@
 #
 # Usage: YO=<yo-binary> [YO_STD=<std-dir>] [COUNT=1000000] [ALLOC_COUNT=100000]
 #          [CCS="gcc clang"] [WORKLOADS="1 2 3 4 5 6 7"] [RESULTS=<dir>] [HAND_ONLY=1]
-#          [YO_COMMIT=<the compiler's commit, recorded on the first line>]
+#          [YO_COMMIT=<the compiler's commit, recorded on the first line>] [BUILD_ONLY=1 | REUSE=1]
 #          scripts/bench-generators.sh
 # RESULTS keeps the binaries, the emitted C and raw.tsv (one line per measurement).
 set -euo pipefail
@@ -99,7 +99,9 @@ fi
 echo "compiler: $("${YO}" --version 2>&1 | head -1) at ${YO}${YO_COMMIT:+, commit ${YO_COMMIT}}; std: ${YO_STD:-bundled}; counter: ${counter} (user-space instructions); items: ${COUNT}"
 
 # ---- the builds: one per C compiler, plus a system-allocator build for the allocation count ----
-for cc in ${CCS}; do
+# BUILD_ONLY=1 stops after them; REUSE=1 (same RESULTS) skips them, so the counting can run
+# under its own (exclusive) heavy-lock ticket.
+[ -n "${REUSE:-}" ] || for cc in ${CCS}; do
   command -v "${cc}" >/dev/null 2>&1 || { echo "skipping ${cc}: not found"; continue; }
   "${YO}" compile "${src}" "${std_args[@]}" --optimize 2 --cc "${cc}" --emit-c -o "${OUT}/bench-${cc}" > "${OUT}/build-${cc}.log" 2>&1 ||
     { echo "build with ${cc} failed: ${OUT}/build-${cc}.log" >&2; tail -30 "${OUT}/build-${cc}.log" >&2; exit 1; }
@@ -107,8 +109,9 @@ done
 first_cc=""
 for cc in ${CCS}; do [ -x "${OUT}/bench-${cc}" ] && { first_cc=${cc}; break; }; done
 [ -n "${first_cc}" ] || { echo "no C compiler of CCS built the benchmark" >&2; exit 1; }
-"${YO}" compile "${src}" "${std_args[@]}" --optimize 2 --cc "${first_cc}" --allocator system -o "${OUT}/bench-alloc" > "${OUT}/build-alloc.log" 2>&1 ||
+[ -n "${REUSE:-}" ] || "${YO}" compile "${src}" "${std_args[@]}" --optimize 2 --cc "${first_cc}" --allocator system -o "${OUT}/bench-alloc" > "${OUT}/build-alloc.log" 2>&1 ||
   { echo "the system-allocator build failed: ${OUT}/build-alloc.log" >&2; exit 1; }
+[ -z "${BUILD_ONLY:-}" ] || { echo "built in ${OUT}"; exit 0; }
 
 raw="${OUT}/raw.tsv"
 printf 'what\tcc\tw\tgen\tout\tvalue\n' > "${raw}"
