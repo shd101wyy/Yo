@@ -166,6 +166,11 @@ There are three kinds of type:
   E0923.
 - **Local borrows** (decision 18): `y := &place` and `y := &mut place`, or `(y : &T) = &place` with an annotation.
   Exclusivity is by place: `a := &mut s.left; b := &mut s.right` is accepted, because sibling fields do not overlap.
+- **A lend of a place of reference type is a reference to the reference** (BORROW_CHECKER_COMPLETENESS §7 P3,
+  extended to every place 2026-12-09). `&r`, `&h.r`, `&t.0` and `&p.*` lend that place itself when its type is
+  `&T`, a `&&T` (`&mut` likewise a `&mut &T`); the referent is `&h.r.*`, and nothing coerces `&&T` to `&T`. So a
+  generic `&T` result at `T := &U` is a `&&U`: `ArrayList(&str).get(i)` is `Option(&&str)`. This supersedes the
+  reading of a lend of a reference field as a lend of its referent (decision 43 step 2, N1e-2).
 - **A reference binding is a value** (VERDICTS-76). `a := m` with `m : &mut T` moves `m` into `a`: a later use of `m`
   is E0901, and `a` inherits `m`'s loan. A reborrow is spelled `a := &mut m.*`. A shared reference is `Copy`.
 - **Re-pointing** (decision 25): `cur = &place` and `cur = &mut place` re-point a `mut(cur)` reference binding to any
@@ -317,6 +322,12 @@ There are three kinds of type:
   field, element or type argument spelled `str` is E0619. A range of a `str` (`&s(a..b)`) is a `&str` projection that
   carries `s`'s origin, and copying a `&str` parameter into a `&(str, static)` result or field is E0923. `String`
   owns its bytes and derefs to `str`.
+- **A bare `&str` value at a `&str` or `&P` slot is the `str` it refers to** (decision 49 S2, narrowed 2026-12-09):
+  `takes_str(s)` with `s : &str` passes the fat reference as it stands, and a literal `"abc"` at a `&P` slot solves
+  `P := str`. A WRITTEN lend of a `&str` place is not that value: `&s` lends `s` itself, a `&&str`, as every lend of a
+  place of reference type does (§4), so `takes_str(&s)` is E0601 (write `s` or `&s.*`) and `id(&s)` with
+  `id : fn(generic(U : Type), a : &U)` solves `U := &str`. This supersedes S2's earlier reading of `&s` as a lend of the
+  `str`.
 - **A shared reference is `Copy`.** Reading a `&T` binding into another copies the reference and keeps the origin.
   The read rule is complete only for `&str` so far
   (`issues/2026-11-30-the-reference-is-copy-read-rule-is-complete-only-for-str.md`), and `String == "lit"` is still an

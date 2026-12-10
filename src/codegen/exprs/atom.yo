@@ -30,7 +30,7 @@
   sanitize_for_c_identifier,
   fresh_local_name
 } :: import("../utils/index.yo");
-{ deferred_drop_target_variable, _codegen_name_of_variables } :: import("../utils/index.yo");
+{ deferred_drop_target_variable, _codegen_name_of_variables, thin_deref_code } :: import("../utils/index.yo");
 { type_contains_rc_cell_or_move_only, type_is_sized } :: import("../../types/utils.yo");
 { sm_local_field_name, sm_storage_id, sm_slot_of, sm_slot_of_variable, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { Environment, get_variables_from_env, Variable, variable_moved_at_cleanup_point, variable_undone_moves, variable_slot_type } :: import("../../env.yo");
@@ -570,13 +570,21 @@ _var_read_code :: (fn(key : ExprId, tv : &String, env_opt : &Option(Environment)
     },
     .None => false
   );
+  // A binding whose storage points at a REFERENCE (a `&&str` slot) reads
+  // the fat pair stored there as `((*p))` (`thin_deref_code`); any other
+  // reference binding's place is `(*p)`, a fat one's (`&str` at a generic
+  // `&T` slot, `T := str`) included, which its readers fold back to the pair.
+  slot_points_at_reference := match(
+    env_opt,
+    .Some(spr_e) => match(
+      scope_variables(key, &spr_e.*, tv.clone()).last().cloned(),
+      .Some(spr_v) => (t_slot_is_borrow(&variable_slot_type(&spr_v)) && t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(&spr_v)))),
+      .None => false
+    ),
+    .None => false
+  );
   cond(
-    is_ref => {
-      mut(o) := String.from("(*");
-      o.push_str(vn.as_str());
-      o.push_str(")");
-      o
-    },
+    is_ref => match(&read_ty, .Some(vr_rt) => if(slot_points_at_reference, thin_deref_code(&vn, vr_rt), `(*${vn})`), .None => `(*${vn})`),
     true => vn
   )
 });
@@ -597,6 +605,25 @@ generate_atom :: (fn(expr : &AstExpr, context : &mut FunctionGenerationContext, 
 /// reference binding).
 _reference_self_place_code :: (fn(expr : &AstExpr, read_code : &String, context : &mut FunctionGenerationContext) -> String)({
   n := read_code.len();
+  // A binding whose storage IS the reference reads as that storage
+  // already: a FAT reference (decision 49: `&str`, `&[T]`, a `&Dyn`; its C
+  // is the pair by value, a `&str` parameter's included) and a binding that
+  // holds a reference by value (`s := "abc"`, `y := t.0`), whose C local is
+  // the pointer (§7 P3 for every place).
+  sp_holds_own := match(
+    context.base.get_expr_info(expr),
+    .Some(sp_ei) => (
+      (t_slot_is_borrow(&sp_ei.ty()) && !type_is_sized(&t_slot_pointee(&sp_ei.ty()))) || match(
+        scope_variables(ast_expr_id(expr), &sp_ei.env(), &ast_expr_token(expr).*.value.*).last().cloned(),
+        .Some(sp_v) => !(sp_v.*.is_ref() || (sp_v.*.is_imm_borrow() || sp_v.*.is_borrow_match_binding())),
+        .None => false
+      )
+    ),
+    .None => false
+  );
+  if(sp_holds_own, {
+    return(read_code.clone());
+  });
   ref_c_ty := match(
     context.base.get_expr_info(expr),
     .Some(ei) => get_type_string(&ei.ty(), &mut context.base),
@@ -807,7 +834,7 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
         shadowed_code := _shadowed_name_code(tv.clone(), context);
         // A `mut` match's place binding (decision 26) holds a pointer to the
         // part: a read or a write goes through it.
-        return(if(_is_place_binding(tv.clone(), context), `(*${shadowed_code})`, shadowed_code));
+        return(if(_is_place_binding(tv.clone(), context), thin_deref_code(&shadowed_code, &ei.ty()), shadowed_code));
       });
       // variableName path: comptime-only constant inline, else the name.
       match(

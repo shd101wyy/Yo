@@ -192,6 +192,9 @@ export(main);
 在参数处，`&String` 不会被转换为 `&str`：`takes` 接受 `&str` 时，`takes(&s)` 是 E0601，它的修复写成
 `takes(s.as_str())`（`yo fix` 会应用它；`&String` 类型的值 `r` 同样变成 `r.as_str()`）。
 
+`&str` 类型的绑定 `t` 原样传入：`takes(t)`。`&t` 借出的是绑定本身，即 `&&str`，所以 `takes(&t)` 同样是
+E0601；`&t.*` 借出它所指向的 `str`。
+
 std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、`replace` 的新值、
 `join` 的分隔符、`StringBuilder.write_str` 与 `write_line`、`std/fmt` 的填充函数、
 `std/cli` 中 `ArgParser` 的名称与描述、`std/log` 的 target 与消息、`std/encoding`

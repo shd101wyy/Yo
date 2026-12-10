@@ -42,6 +42,8 @@ pragma(Pragma.AllowUnsafe);
   note_dyn_place,
   note_dyn_clone_into_witness,
   self_lend_operand_mode,
+  is_self_lend_forced,
+  is_pattern_field_lend,
   mark_reference_self_place
 } :: import("../../expr-info.yo");
 { Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, env_adopt } :: import("../../env.yo");
@@ -110,7 +112,8 @@ _reference_field_read_type :: (fn(ft : &TypeValue, expr : &AstExpr, property_exp
   // where a `&str` slot expects the `str` place it lends (as for a `&str`
   // binding, exprs/identifer-and-operator.yo), and as a receiver or a lend
   // (`exempt`).
-  if(is_str_reference_type(ft) && !exempt && !match(&ctx.expected_type, .Some(sp_et) => match(t_refine_inner(&sp_et.ty), Rc(.Str) => true, _ => false), .None => false), .Ok(Rc.clone(ft)), .Ok(try(_reference_field_read_place(ft, expr, property_expr, exempt, ctx))))
+  // A lend's operand is the field's own storage (`_reference_field_read_place`).
+  if(is_str_reference_type(ft) && !exempt && !match(&ctx.expected_type, .Some(sp_et) => match(t_refine_inner(&sp_et.ty), Rc(.Str) => true, _ => false), .None => false) && self_lend_operand_mode(ast_expr_id(expr)).is_none(), .Ok(Rc.clone(ft)), .Ok(try(_reference_field_read_place(ft, expr, property_expr, exempt, ctx))))
 );
 /// `_reference_field_read_type` for every field but a `&str` one.
 _reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_expr : &AstExpr, exempt : bool, ctx : &EvalContext) -> Result(TypeValue, AnyError))(
@@ -120,10 +123,22 @@ _reference_field_read_place :: (fn(ft : &TypeValue, expr : &AstExpr, property_ex
       rf_tok := ast_expr_token(property_expr);
       // The field itself, a place of its reference type (VERDICTS-78 Q1):
       // the target of a store `h.r = e`, which re-points it, and the operand
-      // of `&mut h.r` on a `&` field, which lends the slot as a `&mut &T`
-      // (a `&` field lends nothing writable through it). Codegen emits the
-      // field's own storage there (`is_reference_self_place`).
-      rf_is_slot := (!is_reference_deref_site(&rf_tok) && (is_reference_field_store_target(&rf_tok) || (!rf_mut.* && match(self_lend_operand_mode(ast_expr_id(expr)), .Some(m) => m, .None => false))));
+      // of a lend `&h.r` / `&mut h.r`, which lends the field's own storage as
+      // a `&&T` / `&mut &T`, as `&r` does on a reference binding (§7 P3,
+      // extended to every place on 2026-12-09:
+      // issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md).
+      // The referent is lent with `&h.r.*`. Compiler-synthesized code keeps
+      // the old reading (`deref_rule_applies`) unless the slot takes a
+      // reference to a reference (`is_self_lend_forced`), and a lending
+      // destructuring (`{ r } := h`) binds the reference the field holds, as
+      // a reference payload does (`is_pattern_field_lend`); `&mut h.r` of a `&`
+      // field lends the slot in every tree (a `&` field lends nothing
+      // writable through it). Codegen emits the field's own storage there
+      // (`is_reference_self_place`).
+      rf_lend_mode := self_lend_operand_mode(ast_expr_id(expr));
+      rf_is_lend_slot := match(rf_lend_mode, .Some(m) => ((m && !rf_mut.*) || ((deref_rule_applies(&rf_tok, ctx) || is_self_lend_forced(ast_expr_id(expr))) && !is_pattern_field_lend(ast_expr_id(expr)))), .None => false);
+      rf_is_slot := (!is_reference_deref_site(&rf_tok) && (is_reference_field_store_target(&rf_tok) || rf_is_lend_slot));
+      // PROBE-FL (temporary): a lend whose reading this change flips.
       cond(
         rf_is_slot => {
           mark_reference_self_place(ast_expr_id(expr));
