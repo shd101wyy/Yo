@@ -161,7 +161,7 @@ Exported entries come first, so the part a person audits is the top of the file.
 
 **Agent-only weight.** *Judgment:* this is the artifact the position already promises ("One artifact stays written for people: the spec"), made into something a diff shows. A model can keep it current because the tool writes it. Nothing waits for a person: the file is what a person reads afterwards, and what AN2 compares against.
 
-**Touches:** AGENT_ONLY RV-5, FL-3 (the API layer reads this file instead of re-deriving it) and Q6; DEFAULT_ON_VERIFICATION D11a items 2 and 9.
+**Affects:** AGENT_ONLY RV-5, FL-3 (the API layer reads this file instead of re-deriving it) and Q6; DEFAULT_ON_VERIFICATION D11a items 2 and 9.
 
 **What would decide it.** Render `std/collections` and `tests/spec` and measure the file: lines per function, and how many entries have a transitive dependency that RV-5's plain page would not show. Then replay the last ten PRs that edited a transparent function called from a clause: does the file's diff show each?
 
@@ -223,7 +223,7 @@ The edited function is `ok` against its own contract, and the second line is the
 
 **Limits.** It reaches clauses the encoder can express. Today std has 9 `ensures` lines and `tests/spec` 340 clauses, so the mechanism is ready before the corpus is. A clause over a `String` is `unclassified` until strings are in the subset (v0.2.88).
 
-**Touches:** AGENT_ONLY Q6 (it refines which changes are intent changes), FL-3, RV-1; DEFAULT_ON_VERIFICATION D11a item 10.
+**Affects:** AGENT_ONLY Q6 (it refines which changes are intent changes), FL-3, RV-1; DEFAULT_ON_VERIFICATION D11a item 10.
 
 **What would decide it.** Replay the history of `tests/spec/fixtures/` and of std's contracted files: the share of contract edits that classify, and the share of `weaker` verdicts that were intended. Then seed twenty weakenings into `std/collections` contracts and count how many a reviewing model reports from the textual diff alone and with the class.
 
@@ -263,7 +263,7 @@ How common: 20 of the 84 `while` loops in `tests/spec/fixtures/valid/` and the t
 
 **Agent-only weight.** *Judgment:* a model will not write `while(true)` to launder a contract, but it will write a loop whose exit condition it got wrong, and today the verifier certifies every clause after that loop. Tests catch a hang only if a test reaches it. The count costs a day and is exactly RV-6's rule: a green says what it covered.
 
-**Touches:** FORMAL_VERIFICATION D12 (unchanged by step 1; step 2 narrows it for strict modules only), DEFAULT_ON_VERIFICATION D13, AGENT_ONLY RV-1 and RV-6.
+**Affects:** FORMAL_VERIFICATION D12 (unchanged by step 1; step 2 narrows it for strict modules only), DEFAULT_ON_VERIFICATION D13, AGENT_ONLY RV-1 and RV-6.
 
 **What would decide it.** Step 1's count over the files that carry the strict pragma today (193 under `std/`, `src/` and `tests/spec`, nearly all of them fixtures). If writing the missing measures there is an afternoon, step 2 is cheap; if a loop there has no measure the subset can express, that is the finding.
 
@@ -289,7 +289,7 @@ and a slot rule: the attacker may add proof text only (`ghost(...)`, `lemma`, `l
 
 **Agent-only weight.** *Judgment:* this is the one place where a model's adversarial effort is worth more than its review, because the machine scores it. It needs no person and it tests the property the position rests on: that erased code cannot make a false claim pass.
 
-**Touches:** SELF_VERIFICATION "Trust: who verifies the verifier" (a fifth leg beside the fixpoint, the twins, the mutation gate and the distrust lane); SPEC_AND_PROOF §2.1.
+**Affects:** SELF_VERIFICATION "Trust: who verifies the verifier" (a fifth leg beside the fixpoint, the twins, the mutation gate and the distrust lane); SPEC_AND_PROOF §2.1.
 
 **What would decide it.** One campaign of a day against ten targets on develop. Zero wins and the corpus is a regression suite; one win pays for it.
 
@@ -306,7 +306,7 @@ and a slot rule: the attacker may add proof text only (`ghost(...)`, `lemma`, `l
 
 **Agent-only weight.** *Judgment:* step 1 is small and mechanical, which is what a model does reliably under time pressure; the alternative is a model rushing a soundness fix in the walker. The rule also gives the release gate a fact to read: no open S1 false proof without its containment.
 
-**Touches:** `AGENTS.md` ("Every bug you find gets filed"), `issues/README.md` (S1). It contradicts neither: it orders two PRs.
+**Affects:** `AGENTS.md` ("Every bug you find gets filed"), `issues/README.md` (S1). It contradicts neither: it orders two PRs.
 
 **What would decide it.** The next false proof found after S6a. If its containment PR is under fifty lines and lands the same day, the rule holds.
 
@@ -328,7 +328,7 @@ The summary is honest ("1 cached (100%)"), and no workflow restores that directo
 
 **Proposal.** (1) The self-test bypasses the cache: two small queries, about 30 ms at the measured 12 to 14 ms per solver start. (2) A gate of record passes `--no-cache`: the FV job, the release's solver smoke, and any step whose result is published. (3) The summary's cached share is in the receipt (AN8), so a reader of a local gate sees it. No signature on cache entries: the key holder would be the same account, which is the partial defence Anneal's meta-principles call security theater.
 
-**Touches:** DEFAULT_ON_VERIFICATION S4 (the cache), G5 (no flaky builds); AGENT_ONLY RV-6.
+**Affects:** DEFAULT_ON_VERIFICATION S4 (the cache), G5 (no flaky builds); AGENT_ONLY RV-6.
 
 **What would decide it.** Nothing to measure for (1). For (2), the cold cost of the FV job's targets: about 40 ms per obligation.
 
@@ -342,7 +342,7 @@ The summary is honest ("1 cached (100%)"), and no workflow restores that directo
 
 **Agent-only weight.** *Judgment:* the count is easier to keep green by trading; the per-function list is what a reviewing model can read as a diff. The cost is a larger baseline file, one line per function that is not `ok` (closed).
 
-**Touches:** AGENT_ONLY RV-1; DEFAULT_ON_VERIFICATION D11a items 5 and 6, G1 (G1 becomes "every reached std function is `ok` (closed) or on the published list").
+**Affects:** AGENT_ONLY RV-1; DEFAULT_ON_VERIFICATION D11a items 5 and 6, G1 (G1 becomes "every reached std function is `ok` (closed) or on the published list").
 
 **What would decide it.** RV-1's own measurement, run both ways on one release of `std/`: false failures per PR with counts and with tiers.
 
@@ -354,7 +354,7 @@ The summary is honest ("1 cached (100%)"), and no workflow restores that directo
 
 **Proposal.** S6a's JSON gains a `receipt` object: `yo` version and commit, solver identity, `rlimit` budgets, per-file sha256, AN1's spec digest, and a `relaxed` list (a missing solver, `--verify-mode runtime`, a raised or lowered budget, a non-empty cache share). `yo verify --check-receipt <file>` fails on a non-empty `relaxed` list unless each entry is named. RV-1 compares two receipts and needs no other format.
 
-**Touches:** AGENT_ONLY RV-1, RV-6.
+**Affects:** AGENT_ONLY RV-1, RV-6.
 
 **What would decide it.** Whether RV-1 and FL-3 can both be written against it without a second file.
 
@@ -366,7 +366,7 @@ The summary is honest ("1 cached (100%)"), and no workflow restores that directo
 
 **Proposal.** A script in `tree-hygiene` holds the list of wildcard arms in `src/verifier/` whose default is not a refusal, each with a one-line reason. The list may only shrink; a new arm fails until it is a `_fail_subset` or is added with its reason. It is a DC-2 pinned check.
 
-**Touches:** AGENT_ONLY DC-2.
+**Affects:** AGENT_ONLY DC-2.
 
 **What would decide it.** The classification itself: if fewer than ten of the 134 arms default to something other than a refusal or a constant fold, write the ten as explicit arms and skip the script.
 
