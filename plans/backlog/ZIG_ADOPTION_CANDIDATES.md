@@ -1,6 +1,6 @@
 # What else to take from Zig: adoption candidates checked against the tree
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-checked 2026-11-07. Z11 landed (#1580, `--allocator debug`), and Z7 is answered. Z1's `errdefer` and Z2 have no `try` to hook, because MACRO_AND_ISO_REMOVAL Part C rejects it; they need a new propagation design or a rejection. Every other candidate is open.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-checked 2026-11-07. Z11 landed (#1580, `--allocator debug`), and Z7 is answered. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): Z1 and Z2 rest on a premise that is no longer true (`try` landed in v0.2.83; `Dispose`, `_ScopeGuard`, `unwind` and effect `throw` are gone) and are marked "premise stale, re-decide"; their open questions are [`defer`/`errdefer`](../../issues/questions/2026-12-11-should-yo-have-defer-and-errdefer.md) and [error return traces](../../issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md). Every other candidate is open.
 
 **Status: BACKLOG — research, written 2026-10-10 at the maintainer's
 request**, the Zig half of
@@ -86,6 +86,8 @@ a `try` that propagated". That is the cleanup for partially built state,
 Zig's main use, and it is the piece `Dispose` cannot express because the
 half-built value has no type of its own.
 
+> **Premise stale, re-decide (2026-12-11, VERDICTS-108 §7.2 rule 4).** The "Yo today" paragraph above names `Dispose`, `_ScopeGuard` and `unwind`, which no longer exist (`Drop` is the trait, `ctl`/`unwind` were deleted in v0.2.86), and "`try` ... not landed" is false: `try(expr)` is a builtin since v0.2.83. The verdict below is the 2026-10-10 one, not a fresh assessment. The open question is [`issues/questions/2026-12-11-should-yo-have-defer-and-errdefer.md`](../../issues/questions/2026-12-11-should-yo-have-defer-and-errdefer.md).
+
 **Verdict: adopt `defer` (medium: evaluator scope rules, codegen on every
 exit path, async state machines included); `errdefer` with `try`.** Tests:
 exit by fall-through, `return`, `break`, `unwind`, panic (must NOT run —
@@ -110,6 +112,8 @@ with manual context.
 `Result` propagated by hand loses every intermediate site; no trace
 machinery *(grep: no "return trace" in `plans/` or `issues/`)*. With
 `try(expr)` ruled but not landed, there is no propagation site to hook yet.
+
+> **Premise stale, re-decide (2026-12-11, VERDICTS-108 §7.2 rule 4).** `try(expr)` landed in v0.2.83, so "no propagation site to hook yet" no longer holds; the effect `throw` hook in the last sentence is void (`ctl`/`unwind` deleted); and C6's `SourceLocation` (VERDICTS-108 §4) is what a trace entry would be. The open question is [`issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md`](../../issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md).
 
 **Verdict: adopt together with `try`.** In `-O0` and `--sanitize` builds
 (or under a `YO_ERROR_TRACE=1`-style switch), every `try` that propagates
@@ -166,7 +170,7 @@ its own item, unblocked by Generation A.
 **Yo today.** `extern` types keep C declaration order (CODEGEN_PERFORMANCE
 CP3a); there is no `packed` layout and no bit-field member *(grep: nothing
 in `docs/en-US/FFI.md` or `tests/`)*, and no `align(N)` on a type or an
-allocation *(verify: whether `Allocator.alloc` takes an alignment)*.
+allocation (`Allocator.alloc` takes one: `alloc(ctx, size, align)` in `std/prelude.yo`).
 Zig: `packed struct(u32) { a : u3, b : u29 }`, `extern struct`,
 `align(64)`.
 
@@ -286,7 +290,8 @@ threads (a running thread's stack is no root), and
 `YO_TEST_LEAK_VERDICT=0`. A `Pragma.NeedsLeakVerdict` file runs under
 `--allocator debug` without an ASan binary. Deferred: the **size-mismatch
 abort** needs allocator interface v2's sized `free` (v0.2.71 Generation
-A); **allocation sites** need Z4, which has not landed; **type names**
+A; the vtable's `free(ctx, ptr, size, align)` is in `std/prelude.yo` now, so the
+wait is over, and whether the debug allocator checks it is not re-verified); **allocation sites** need Z4, which has not landed; **type names**
 (A2 §3.5's "until Z4 lands the table carries the type name and size")
 need `__yo_rc_alloc` to pass a type tag into the header, so the report
 carries size and allocation number only. (The deferred **arena names**

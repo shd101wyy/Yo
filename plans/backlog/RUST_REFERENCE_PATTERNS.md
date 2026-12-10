@@ -2,6 +2,8 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG reference catalog, re-checked 2026-11-07. §4.1 and the collector rows are superseded by decision 48: `Weak`/`ArcWeak` exist and cycles leak. `View(T, p)` reads as decision 49's `&([T], p)`/`&str`. It graduates into the docs porting guide (both languages) with OWNERSHIP_AND_BORROWING_DOC_DRAFT once G2 (v0.2.77) and decision 49 S2 (v0.2.78) land, and is then archived.
 
+> **Swept 2026-12-11 (VERDICTS-108 §7.3, GitHub #2406).** The graduation trigger above has fired (G2 and decision 49 S2 landed), but the doc stays here: `docs/en-US/OWNERSHIP_AND_BORROWING.md` "Coming from Rust" is a 16-row concept table (parameters, borrows, `.*`, origins, a struct holding a reference, copy and move, `Rc`/`Arc`, `RefCell`, closures, trait objects, `Pin`, `BoxFuture`) and covers none of this catalog's shapes (§§2–14), so archiving would lose them. **Premise stale, re-decide**, each statement checked against `origin/develop` 2026-12-11: §2.2 "`String.as_str` is removed at V2b" (`as_str` exists, `std/string/string.yo`); §2.4 "Yo has no slice type" (`&[T]` landed, decision 49; `ArrayList.as_slice` returns one); §3.2 and §13 present `m.lock()` and `LockGuard(T, p)` (`Mutex` is guardless: `with_lock`, `std/sync/mutex.yo`); §4.1 "Yo has no `Weak`" (`Weak` landed, `docs/en-US/WEAK.md`), and its citation of `docs/en-US/CYCLE_COLLECTION.md` (the page does not exist); §13 "`Cell<T>` disappears" (`Cell(T)` exists, `std/sync/cell.yo`). The rest of the catalog was not re-verified.
+
 **Status: BACKLOG** — a reference catalog, not an implementation plan,
 companion to [`VALUES_BY_DEFAULT.md`](../reference/VALUES_AND_OWNERSHIP.md). It answers
 one question: **Rust stores borrows in data structures**
