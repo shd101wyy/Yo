@@ -107,10 +107,15 @@ pragma(Pragma.AllowUnsafe);
 { generate_unsafe_report, format_unsafe_report, unsafe_report_to_json } :: import("./unsafe-report.yo");
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ remove_store_tree, gc_store } :: import("./fetch.yo");
+{ remove_store_tree, gc_store, gc_verify_cache } :: import("./fetch.yo");
 {
   verify_mode_of_string,
   default_verify_run_config,
+  verify_cache_root_for,
+  verify_cache_root_override,
+  verify_global_cache_root,
+  verify_cache_epoch_dir_name,
+  VERIFY_CACHE_MAX_AGE_DAYS,
   resolve_solver_sync,
   SolverResolution,
   verifier_harness_self_test,
@@ -860,6 +865,12 @@ collect_check_files :: (
   out.sort();
   .Ok(out)
 });
+/// The verifier's cache root for a run whose entry file is `entry`: the
+/// `yo-out/verify-cache` of its project, or the global root outside one
+/// (`verify_cache_root_for`).
+_verify_cache_root_of_entry :: (fn(entry : &String) -> String)(
+  verify_cache_root_for(&_mn_parent(&_resolve_for_match(&entry.replace(String.from("file://"), ""))))
+);
 /// Run the evaluator against a single `.yo` file. Returns `true` on
 /// success; on any thrown evaluator error, `mm_load_file`'s local exception
 /// handler catches it and the outcome comes back not-ok, so a directory walk
@@ -892,7 +903,7 @@ collect_check_files :: (
 /// annotated std/collections made every tier-1 `check ./std` red in
 /// solver-less environments).
 _run_contract_verification :: (
-  fn(io : Io, strict_missing_solver : bool, record_guard_sites : bool, jobs : usize) -> bool
+  fn(io : Io, strict_missing_solver : bool, record_guard_sites : bool, jobs : usize, entry : &String) -> bool
 )({
   // 5b: every compile starts with an empty proved-site table (watch rounds).
   clear_proved_guard_sites();
@@ -901,6 +912,7 @@ _run_contract_verification :: (
     return(true);
   });
   cfg := default_verify_run_config();
+  cfg.cache_root = Option(String).Some(_verify_cache_root_of_entry(entry));
   // 5b Phase 2: the elision-only obligations are generated only where a
   // proof can remove a guard.
   cfg.elision_obligations = record_guard_sites;
@@ -994,7 +1006,7 @@ check_single_file :: (
   });
   // check measures evaluator coverage — solver-less environments pass the
   // verify-mode files with the loud hint (see the header comment).
-  .Ok(_run_contract_verification(io, false, false, available_parallelism()))
+  .Ok(_run_contract_verification(io, false, false, available_parallelism(), input_path))
 });
 /// The argv entry following index `i` (the value of a `--flag value` pair), or
 /// "" if `i` is the last argument. Used by the `compile` flag parser.
@@ -2617,6 +2629,7 @@ run_verify_cmd :: (
   cfg := default_verify_run_config();
   cfg.solver_path = solver_path;
   cfg.no_cache = no_cache;
+  cfg.cache_root = Option(String).Some(_verify_cache_root_of_entry(&files(usize(0))));
   cfg.elision_obligations = elision;
   match(
     jobs_opt,
@@ -5802,7 +5815,7 @@ run_compile :: (
     // per-function lines are already printed by the helper.
     prof_verify_t0 := Instant.now();
     set_solver_notice_file(solver_notice_to.clone());
-    if(!_run_contract_verification(io, true, !no_guard_elision, jobs), {
+    if(!_run_contract_verification(io, true, !no_guard_elision, jobs, &input_path), {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
     });
@@ -9157,7 +9170,10 @@ run_cache :: (
   cond(
     (action == "path") => println(&cache_dir),
     (action == "clean") => try(_cache_clean(&cache_dir, io)),
-    (action == "gc") => try(_cache_gc(&cache_dir, io)),
+    (action == "gc") => {
+      try(_cache_gc(&cache_dir, io));
+      try(_cache_gc_verify(io));
+    },
     true => {
       return(.Err(dyn(Box.new(`cache: unknown action '${action}'. ${usage}`))));
     }
@@ -9183,6 +9199,10 @@ _cache_clean :: (
   dirs.push(cache_dir.concat("/store"));
   dirs.push(get_git_mirrors_dir(cache_dir.clone()));
   dirs.push(get_index_dir(cache_dir.clone()));
+  // The verifier's global verdict cache (the home of a file outside any
+  // project; a project's own lives in its `yo-out/`). A verdict is always
+  // recomputable, so nothing is lost.
+  dirs.push(verify_global_cache_root());
   (i : usize) = usize(0);
   while(i < dirs.len(), {
     d := dirs(i).clone();
@@ -9205,7 +9225,35 @@ _cache_clean :: (
       try(io.await(remove_file(Path.new(f.as_str()), io)));
     });
   });
-  println(`Removed the dependency store under ${cache_dir} (store/, git/, index/). versions/ is kept — 'yo version clean' removes it.`);
+  println(`Removed the dependency store under ${cache_dir} (store/, git/, index/) and the global verify cache (verify-cache/). versions/ is kept — 'yo version clean' removes it.`);
+  .Ok(())
+});
+/// `yo cache gc`'s verify-cache sweep: the global `<cache>/verify-cache`, and
+/// `YO_VERIFY_CACHE_DIR` when it names a directory (CI's shared one) —
+/// every old-epoch directory, every flat entry from before the epoch
+/// directories, and the current epoch's entries unused for
+/// `VERIFY_CACHE_MAX_AGE_DAYS`. A project's own `yo-out/verify-cache` goes
+/// with its `yo-out/`. Silent for a root that does not exist.
+_cache_gc_verify :: (fn(io : Io) -> Result(unit, AnyError))({
+  roots := ArrayList(String).new();
+  roots.push(verify_global_cache_root());
+  match(
+    verify_cache_root_override(),
+    .Some(d) => if(!roots.contains(&d), {
+      roots.push(d);
+    }),
+    .None => ()
+  );
+  epoch := verify_cache_epoch_dir_name();
+  (i : usize) = usize(0);
+  while(i < roots.len(), {
+    root := roots(i).clone();
+    i = (i + usize(1));
+    if(io.await(exists(Path.new(root.as_str()), io)), {
+      r := try(io.await(gc_verify_cache(&root, &epoch, VERIFY_CACHE_MAX_AGE_DAYS, io)));
+      println(`Verify cache ${root}: kept ${r.entries_kept.to_string()} entr(ies); removed ${r.entries_expired.to_string()} expired, ${r.epochs_removed.to_string()} old-epoch dir(s), ${r.legacy_removed.to_string()} flat file(s).`);
+    });
+  });
   .Ok(())
 });
 /// `yo cache gc`: drop every store tree, mirror and tag list no recorded
@@ -11561,9 +11609,12 @@ Manage the global dependency store (~/.cache/yo: store/, git/, index/).
 Actions:
   path                      Print the global cache directory
   clean                     Remove the dependency store (every package tree,
-                            mirror and tag list); cached Yo versions are kept
+                            mirror and tag list) and the global verify cache;
+                            cached Yo versions are kept
   gc                        Remove the trees, mirrors and tag lists no recorded
-                            project's yo.lock references
+                            project's yo.lock references, and the verify cache's
+                            old-epoch directories and entries unused for 30 days
+                            (the global one and YO_VERIFY_CACHE_DIR)
 
 Examples:
   $ yo cache path
@@ -11575,8 +11626,10 @@ Examples:
 
 动作：
   path                      打印全局缓存目录
-  clean                     删除依赖存储（所有包树、镜像和标签列表）；已缓存的 Yo 版本保留
-  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
+  clean                     删除依赖存储（所有包树、镜像和标签列表）和全局验证缓存；已缓存的 Yo 版本保留
+  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，
+                            以及验证缓存中旧纪元的目录和 30 天未使用的条目
+                            （全局缓存和 YO_VERIFY_CACHE_DIR）
 
 示例：
   $ yo cache path

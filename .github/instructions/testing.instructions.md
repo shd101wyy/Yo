@@ -559,6 +559,16 @@ SAME tree (one built before a merge silently drops the other side's changes).
   `NO-GOLDEN <case> (stdout_keep_match matched nothing — vacuous)`. Write it with
   `printf 'build run\n'`. To tell this from a wrong pattern: `--keep`, then
   `ls -la <kept sandbox>/run/stdout.raw` (0 bytes = never ran).
+- **A case that needs the solver uses a stand-in, not Z3.** `env=YO_Z3_PATH=<PROJ>/fake-z3.sh`, an
+  executable fixture script that answers `--version` with a fixed line and any query with `unsat`,
+  appending a line to a log per query: no Z3, no network, and the solver calls are counted
+  (`tests/cli-cases/verify-cache-lands-in-the-project-yo-out`). A `!` line prints the count; the
+  project tree's cache files (hash-named) go in `ignore`.
+- **A test that must exercise the solver cannot share the verify cache.** The in-process verifier tests
+  (`YO_TEST_Z3=1`, `tests/internal/verifier*.test.yo`) take `default_verify_run_config()`, whose cache
+  is `YO_VERIFY_CACHE_DIR` or the per-user global one. CI sets that variable to an empty directory on
+  every `yo test` step of the `verify` job so a restored cache never answers them
+  (`issues/fixed/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md`).
 - **A bare-repository fixture needs a tracked `refs/.keep`.** After `git gc`/`pack-refs` its `refs/` is
   empty, git does not track empty directories, and a fresh checkout fails with
   `fatal: './remote.git' does not appear to be a git repository`. Re-record afterwards and verify from a

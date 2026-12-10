@@ -879,7 +879,8 @@ roadmap that says Yo code is verified by default.
     item for S4.
     Decided and filed 2026-12-08 (maintainer): the cache moves into the
     project's `yo-out/verify-cache/`, with a global fallback outside a project:
-    `issues/2026-12-08-the-verify-cache-is-global-and-never-collected.md`.
+    `issues/fixed/2026-12-08-the-verify-cache-is-global-and-never-collected.md`.
+    **Done (v0.2.87, VCACHE-1).**
 11. **Decided 2026-11-15: D10.** Which command proves which module. `yo compile <entry>` arms only the
     entry file (`set_verify_target_paths` in `src/main.yo`); a module it
     imports is proved only when `yo check`, `yo verify` or a `build.verify`
@@ -905,8 +906,8 @@ roadmap that says Yo code is verified by default.
     no new mechanism is needed beyond `YO_CACHE_DIR`. Shipping std's verdicts
     in a release was considered and is not useful under item 11's judgment: a
     consumer never proves std's bodies.
-    Not wired yet, filed 2026-12-08:
-    `issues/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md`.
+    Wired in v0.2.87 (VCACHE-2):
+    `issues/fixed/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md`.
 14. **A contract on a suspended result** (D11a, 2026-12-09). On a function that
     returns `Impl(Future(T))`, `ensures` names the future, and no clause speaks
     about the `T` it resolves to or about an item a generator yields. Such a

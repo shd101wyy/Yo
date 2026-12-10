@@ -102,6 +102,15 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
+
+**Generation A (v0.2.87):** `test.yml`'s `verify` job (`harness` leg) restores and saves the verify cache at two paths:
+`yo-out/verify-cache` (the tree-built binaries) and `~/.cache/yo/verify-cache`, because its `yo verify` steps run the seed,
+and a seed from before VCACHE-1 still writes the flat per-user directory.
+
+**Generation B (once `SEED_VERSION` is v0.2.87):** drop `~/.cache/yo/verify-cache` from that job's `Restore` /
+`Prune` / `Save the verify cache` steps; the seed's `yo verify` then writes `yo-out/verify-cache` like the rest.
+
 ## Seed-gated follow-up (2026-12-09): the executor operations start in place (ALLOCATION_FREE_ASYNC AFA-8)
 
 **Generation A (v0.2.87):** the compiler places an operation in the frame that starts it (`__yo_io_op_new()` in an

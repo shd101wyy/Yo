@@ -60,6 +60,8 @@ yo-out/
         └── my-project.wasm
 ```
 
+与各目标目录并列的 `yo-out/verify-cache/` 保存该项目验证器的缓存判定（每个缓存格式纪元一个 `e<EPOCH>/` 目录；见[形式化验证](FORMAL_VERIFICATION.md)），因此删除 `yo-out/` 只会清掉这些判定，不影响其他内容。
+
 ## `build.yo`
 
 构建文件是一个普通的 Yo 源文件，通过导入 `std/build` 模块来使用。所有构建函数在编译期执行，用于注册产物和步骤。
@@ -1164,10 +1166,10 @@ Building demo    → yo-out/<target>/bin/demo
 # 显示缓存位置
 yo cache path           # 例如 ~/.cache/yo
 
-# 删除依赖存储（包树、镜像、标签列表）；已缓存的 Yo 版本保留
+# 删除依赖存储（包树、镜像、标签列表）和全局验证缓存；已缓存的 Yo 版本保留
 yo cache clean
 
-# 只删除不再被任何已记录项目的 yo.lock 引用的内容
+# 只删除不再被任何已记录项目的 yo.lock 引用的内容，以及验证缓存中的过期条目
 yo cache gc
 ```
 
@@ -1182,6 +1184,7 @@ yo cache gc
 ├── index/<sha256(url)>.tags      # 每个远端最近一次 `git ls-remote --tags` 的结果（--offline 下的标签来源）
 ├── store.lock                    # 把源码树重命名进存储时持有的锁
 ├── projects                      # 运行过 `yo install` 的所有项目——`yo cache gc` 据此保留
+├── verify-cache/e<EPOCH>/        # 不属于任何项目的文件的验证器判定（项目自己的判定在其 `yo-out/verify-cache/`）
 └── versions/                     # 已缓存的 Yo 工具链（`yo version`）
 ```
 
@@ -1325,11 +1328,11 @@ yo cache <action>
 
 Actions:
   path                   打印全局缓存目录路径
-  clean                  删除依赖存储（store/、git/、index/）；已缓存的 Yo 版本保留
-  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
+  clean                  删除依赖存储（store/、git/、index/）和全局验证缓存（verify-cache/）；已缓存的 Yo 版本保留
+  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，以及验证缓存中的过期条目
 ```
 
-`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
+`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它还清理全局验证缓存（`<cache>/verify-cache/`，设置了 `$YO_VERIFY_CACHE_DIR` 时也包括它）：除当前纪元外的每个 `e<EPOCH>/` 目录、引入纪元目录之前遗留的平铺 `<key>.json`，以及 30 天内没有任何一次运行用到的当前纪元条目（命中会刷新条目的修改时间）。判定总是可以重新计算，因此 `clean` 与 `gc` 损失的只有时间。项目自己的 `yo-out/verify-cache/` 随其 `yo-out/` 一起删除。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
 
 ## 文档生成
 

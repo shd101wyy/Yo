@@ -753,6 +753,45 @@ jobs:
       - name: Fetch the project's Yo dependencies
         uses: ./.github/actions/install-deps
 
+      # THE VERIFY CACHE (issues/fixed/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md).
+      # A verdict is valid on any machine (its key is the epoch, the solver's
+      # `--version`, the budget and the position-free query), and only
+      # reproducible verdicts are stored, so a restored entry can never answer
+      # differently from a fresh solve. The `harness` leg's `yo verify` steps
+      # restore it; `develop` pushes save it (a PR reads develop's cache and
+      # evicts nothing). Two directories, because the SEED runs those steps and
+      # a seed from before the project-local cache still writes the per-user
+      # `~/.cache/yo/verify-cache` (drop that path once SEED_VERSION carries it,
+      # plans/backlog/SEED_VERSION_AUTOMATION.md); the tree-built binaries use
+      # `yo-out/verify-cache`, where the checkout's `yo.toml` puts it.
+      #
+      # THE AUDIT: no test that must exercise Z3 may be answered by this cache.
+      # The `YO_TEST_Z3=1` tests run the verifier IN PROCESS and assert on
+      # verdicts it computes; a restored verdict would turn a solver-harness
+      # regression (an encoder or parser bug) into a hit. So every `yo test`
+      # step of this job sets `YO_VERIFY_CACHE_DIR` to its own directory, which
+      # is empty on the runner and never restored. The `yo verify` steps are
+      # the CLI end of the same pipeline: a hit there proves the same thing a
+      # solve would, and the report's `cached` count says which it was.
+      - name: Verify cache key
+        if: matrix.part == 'harness'
+        id: vcache
+        run: |
+          epoch=$(sed -n 's/^VERIFIER_CACHE_EPOCH :: "\(.*\)";.*/\1/p' src/verifier/driver.yo)
+          [ -n "$epoch" ] || { echo "::error::VERIFIER_CACHE_EPOCH not found in src/verifier/driver.yo"; exit 1; }
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the verify cache
+        if: matrix.part == 'harness'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/yo/verify-cache
+            ${{ github.workspace }}/yo-out/verify-cache
+          key: verify-cache-harness-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
+          restore-keys: |
+            verify-cache-harness-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-
+
       # The five `yo test` steps run STAGE 1, not the seed. Their files are
       # tests/internal sources in the tree's syntax: a Generation A that
       # changes the language migrates them (E0917 applies outside src),
@@ -776,6 +815,8 @@ jobs:
       # issues/fixed/2026-11-21-verifier-negative-hits-the-600-second-batch-deadline.md).
       - name: Verifier unit tests (real solver)
         if: matrix.part == 'harness'
+        env:
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
         run: /tmp/yo-stage1 test ./tests/internal/verifier.test.yo --bail -v --compile-timeout-ms 1200000
 
       # V3: the per-function pass over the negative fixtures (subset
@@ -791,6 +832,7 @@ jobs:
         if: matrix.part == 'negative'
         env:
           YO_TEST_LEAK_VERDICT: "0"
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
         run: /tmp/yo-stage1 test ./tests/internal/verifier-negative.test.yo --bail -v --compile-timeout-ms 1200000
 
       # V6 task 5 (plans/backlog/FORMAL_VERIFICATION.md): the `assumed()`
@@ -800,6 +842,7 @@ jobs:
         if: matrix.part == 'harness'
         env:
           YO_TEST_LEAK_VERDICT: "0"
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
         run: /tmp/yo-stage1 test ./tests/internal/verifier-assumed.test.yo --bail -v --compile-timeout-ms 1200000
 
       # V6 task 3 slice 1 (plans/backlog/FORMAL_VERIFICATION.md §7): the
@@ -809,6 +852,7 @@ jobs:
         if: matrix.part == 'refine'
         env:
           YO_TEST_LEAK_VERDICT: "0"
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
         run: /tmp/yo-stage1 test ./tests/internal/verifier-refine.test.yo --bail -v --compile-timeout-ms 1200000
 
       # The ArrayList list model (R1 slice 1 of ATS_STYLE_INDEXED_TYPES.md):
@@ -818,6 +862,7 @@ jobs:
         if: matrix.part == 'list-model'
         env:
           YO_TEST_LEAK_VERDICT: "0"
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
         run: |
           f=./tests/internal/verifier-list-len.test.yo
           # No pipe and no `|| true`: a failing selection must fail the step.
@@ -898,6 +943,30 @@ jobs:
       - name: Verify both modes (valid fixtures, verify against verify+)
         if: matrix.part == 'harness'
         run: python3 -I scripts/verify-both-modes.py --bin /tmp/yo-stage1 --std-path "$YO_STD" --jobs 4
+
+      # Save from `develop` only. Pruned first so the cache stays bounded: an
+      # entry no run has asked for in 30 days goes (a hit rewrites its entry
+      # for a tree-built binary), and so does every epoch directory but the
+      # current one.
+      - name: Prune the verify cache
+        if: always() && matrix.part == 'harness' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: |
+          epoch="${{ steps.vcache.outputs.epoch }}"
+          for d in "$HOME/.cache/yo/verify-cache" "$GITHUB_WORKSPACE/yo-out/verify-cache"; do
+            [ -d "$d" ] || continue
+            find "$d" -mindepth 1 -maxdepth 1 -type d ! -name "e$epoch" -exec rm -rf {} +
+            find "$d" -type f -name '*.json' -mtime +30 -delete
+            echo "$d: $(find "$d" -type f -name '*.json' | wc -l) entries kept"
+          done
+
+      - name: Save the verify cache
+        if: always() && matrix.part == 'harness' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/yo/verify-cache
+            ${{ github.workspace }}/yo-out/verify-cache
+          key: verify-cache-harness-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
 
       - name: Upload the verify report
         if: always() && matrix.part == 'harness'
@@ -1033,6 +1102,27 @@ jobs:
       - name: Fetch the project's Yo dependencies
         uses: ./.github/actions/install-deps
 
+      # The verify cache (the `verify` job's comment explains the design and
+      # the audit). This job runs the TREE-BUILT candidate, which keeps the
+      # cache in the checkout's `yo-out/verify-cache`; the sweep proves the
+      # same front-end modules on every run, so a push that touches no contract
+      # re-solves nothing. No test asserts on a solver call here: the sweep
+      # scores outcomes, and a restored verdict is the one a solve returns.
+      - name: Verify cache key
+        id: vcache
+        run: |
+          epoch=$(sed -n 's/^VERIFIER_CACHE_EPOCH :: "\(.*\)";.*/\1/p' src/verifier/driver.yo)
+          [ -n "$epoch" ] || { echo "::error::VERIFIER_CACHE_EPOCH not found in src/verifier/driver.yo"; exit 1; }
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the verify cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/yo-out/verify-cache
+          key: verify-cache-verify-src-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
+          restore-keys: |
+            verify-cache-verify-src-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-
+
       - name: Signature census (which lever unblocks how much)
         run: python3 scripts/verify_src_census.py
 
@@ -1054,6 +1144,22 @@ jobs:
             --path ./src/parser.yo \
             --path ./src/expr.yo \
             --path ./src/formatter.yo
+
+      - name: Prune the verify cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: |
+          d="$GITHUB_WORKSPACE/yo-out/verify-cache"
+          [ -d "$d" ] || exit 0
+          find "$d" -mindepth 1 -maxdepth 1 -type d ! -name "e${{ steps.vcache.outputs.epoch }}" -exec rm -rf {} +
+          find "$d" -type f -name '*.json' -mtime +30 -delete
+          echo "$d: $(find "$d" -type f -name '*.json' | wc -l) entries kept"
+
+      - name: Save the verify cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/yo-out/verify-cache
+          key: verify-cache-verify-src-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
 
       - name: Upload the sweep
         if: always()

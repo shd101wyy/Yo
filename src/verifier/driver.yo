@@ -4,8 +4,9 @@
 //! (sha256 of the query's SMT content, its generated names renamed so no
 //! position or path is in it, + the solver binary's own `--version` + the
 //! run options), look
-//! the verdict up in `~/.cache/yo/verify-cache/<key>.json`, and only on a
-//! miss spawn the solver. Cache hits are reported (`cached: proved`) so CI
+//! the verdict up in `<project>/yo-out/verify-cache/e<EPOCH>/<key>.json`
+//! (the global `<cache>/verify-cache/` when the entry file has no project),
+//! and only on a miss spawn the solver. Cache hits are reported (`cached: proved`) so CI
 //! logs stay honest. Any input change — predicate text, callee contract
 //! set, solver binary, mode, options — invalidates the key. Only
 //! reproducible verdicts are stored: sat, unsat, and an `unknown` whose
@@ -15,10 +16,13 @@ pragma(Pragma.AllowUnsafe);
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ env, home_dir } :: import("std/env");
+{ env } :: import("std/env");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { sha256_hex } :: import("std/crypto/sha256");
+{ get_global_cache_dir } :: import("../cache.yo");
+{ find_manifest } :: import("../manifest.yo");
+{ Path } :: import("std/path");
 { VcQuery, VcSort, VcSortNode, VcTerm, VcTermNode, VcOp, new_vc_query, vc_eq } :: import("./terms.yo");
 {
   encode_content,
@@ -81,6 +85,11 @@ VerifyRunConfig :: struct(
   encode_opts : EncodeOptions,
   /// Skip the verification cache for this run (`--no-cache`).
   no_cache : bool,
+  /// The cache root of this run (`verify_cache_root_for`): the directory
+  /// holding one `e<EPOCH>/` per cache-format epoch. `.None` = the
+  /// `YO_VERIFY_CACHE_DIR` override, else the global `<cache>/verify-cache`.
+  /// Not part of the cache key: where an entry lives is not what it says.
+  (cache_root : Option(String)) ?= Option(String).None,
   /// 5b Phase 2: also generate the elision-only obligations (`yo compile`
   /// when it records guard sites, `yo verify --elision`). Not part of the
   /// cache key: each obligation is its own query.
@@ -274,22 +283,50 @@ _verdict_of_json :: (fn(v : &JsonValue) -> Option(VerifyVerdict))({
 // ============================================================================
 // Cache
 // ============================================================================
-/// The verification cache directory.
-verify_cache_dir :: (fn() -> String)({
-  root := match(
-    env.var("YO_CACHE_DIR"),
-    .Ok(d) => d,
-    .Err(_) => match(
-      env.var("XDG_CACHE_HOME"),
-      .Ok(d) => d.concat("/yo"),
-      .Err(_) => match(
-        home_dir(),
-        .Some(h) => h.to_string().concat("/.cache/yo"),
-        .None => String.from(".yo-cache")
-      )
+/// The global verification cache root, `<cache>/verify-cache`: the home of
+/// a verdict whose entry file is in no project. `yo cache gc` and
+/// `yo cache clean` sweep it.
+verify_global_cache_root :: (fn() -> String)(`${get_global_cache_dir()}/verify-cache`);
+/// `YO_VERIFY_CACHE_DIR`, when set and non-empty: it replaces the project
+/// and the global root alike, so CI, or many worktrees of one repository,
+/// can share one directory on purpose.
+verify_cache_root_override :: (fn() -> Option(String))(
+  match(
+    env.var("YO_VERIFY_CACHE_DIR"),
+    .Ok(d) => if(d.len() > usize(0), Option(String).Some(d), Option(String).None),
+    .Err(_) => Option(String).None
+  )
+);
+/// The cache root for a run whose entry file lives in `entry_dir` (an
+/// absolute directory): `YO_VERIFY_CACHE_DIR`, else `<project>/yo-out/verify-cache`
+/// where the project is the directory of the nearest `yo.toml` at or above
+/// `entry_dir` (the root `import("dep")` resolves through, and the
+/// `yo-out/` that `yo init`'s `.gitignore` already ignores), else the global
+/// root. One run, one root: the solver pool answers many functions at once,
+/// so a run's verdicts all go to the root of its entry file.
+verify_cache_root_for :: (fn(entry_dir : &String) -> String)(
+  match(
+    verify_cache_root_override(),
+    .Some(d) => d,
+    .None => match(
+      find_manifest(entry_dir),
+      .Some(m) => `${Path.new(m.as_str()).parent().unwrap().to_string()}/yo-out/verify-cache`,
+      .None => verify_global_cache_root()
     )
+  )
+);
+/// The directory name of the current cache-format epoch under a root. An
+/// epoch bump strands a directory, not loose files, and a sweep drops it
+/// wholesale.
+verify_cache_epoch_dir_name :: (fn() -> String)(`e${VERIFIER_CACHE_EPOCH}`);
+/// The directory holding this run's entries: `<root>/e<EPOCH>`.
+verify_cache_dir :: (fn(cfg : &VerifyRunConfig) -> String)({
+  root := match(
+    &cfg.cache_root,
+    .Some(r) => r.clone(),
+    .None => match(verify_cache_root_override(), .Some(d) => d, .None => verify_global_cache_root())
   );
-  `${root}/verify-cache`
+  `${root}/${verify_cache_epoch_dir_name()}`
 });
 /// The cache key: sha256 of (solver identity, run options, query content).
 /// All inputs are text; each part is newline-terminated so the
@@ -302,6 +339,9 @@ verify_cache_dir :: (fn() -> String)({
 /// binary that ran (its `--version`), not the `Z3_VERSION` pin, and a
 /// wall-clock `unknown` is no longer stored; epoch-2 entries may hold one.
 VERIFIER_CACHE_EPOCH :: "3";
+/// `yo cache gc` drops a current-epoch entry no run has asked for in this
+/// many days (a hit refreshes its mtime).
+VERIFY_CACHE_MAX_AGE_DAYS :: usize(30);
 /// A query as the solver sees it: its content with every generated name
 /// renamed (`canonicalize_smt_names`), and the renaming, which turns the
 /// solver's answer back into the query's own names.
@@ -364,8 +404,14 @@ verdict_of_response :: (fn(response : &String) -> VerifyVerdict)({
 /// Cache lookup for one obligation under its key: `.Some(verdict)` on a
 /// hit, `.None` on a miss or a corrupt entry. The verdict is in the renamed
 /// query's names. Synchronous (see the z3.yo header note).
-_cache_lookup :: (fn(key : &String) -> Option(VerifyVerdict))({
-  cache_path := `${verify_cache_dir()}/${key}.json`;
+///
+/// A hit rewrites the entry with its own text, so its mtime reads "last
+/// used" and `yo cache gc` can drop what no run has asked for in 30 days. A
+/// rewrite rather than `utime(2)`: the module's file shims are the one
+/// portable set (`_z3_ensure_dir_sync`'s note), and an entry another process
+/// reads mid-rewrite is a corrupt one, which is a miss, never a wrong verdict.
+_cache_lookup :: (fn(key : &String, cfg : &VerifyRunConfig) -> Option(VerifyVerdict))({
+  cache_path := `${verify_cache_dir(cfg)}/${key}.json`;
   match(
     _z3_read_file_sync(cache_path.clone()),
     .None => Option(VerifyVerdict).None,
@@ -376,7 +422,13 @@ _cache_lookup :: (fn(key : &String) -> Option(VerifyVerdict))({
       // error — the store overwrites.
       .Ok(j) => match(
         j.get("verdict"),
-        .Some(vj) => _verdict_of_json(&vj),
+        .Some(vj) => {
+          hit := _verdict_of_json(&vj);
+          if(hit.is_some(), {
+            _ := _z3_write_file_sync(cache_path.clone(), &content);
+          });
+          hit
+        },
         .None => Option(VerifyVerdict).None
       ),
       .Err(_) => Option(VerifyVerdict).None
@@ -392,9 +444,10 @@ _cache_lookup :: (fn(key : &String) -> Option(VerifyVerdict))({
 /// `verdict` is in the renamed query's names, so a hit answers for any
 /// query with the same renamed text; `query` is the storing run's name, for
 /// a reader of the file only.
-_cache_store :: (fn(key : &String, query_name : &String, verdict : &VerifyVerdict) -> unit)({
-  _z3_ensure_dir_sync(verify_cache_dir());
-  cache_path := `${verify_cache_dir()}/${key}.json`;
+_cache_store :: (fn(key : &String, query_name : &String, verdict : &VerifyVerdict, cfg : &VerifyRunConfig) -> unit)({
+  dir := verify_cache_dir(cfg);
+  _z3_ensure_dir_sync(&dir);
+  cache_path := `${dir}/${key}.json`;
   payload := _json_obj2(
     String.from("query"),
     JsonValue.Str(query_name.clone()),
@@ -542,7 +595,7 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
   match(
     &key,
     .Some(k) => match(
-      _cache_lookup(k),
+      _cache_lookup(k, cfg),
       .Some(v) => {
         return(VerifyResult(query_name : q.name.clone(), verdict : _restore_verdict(&v, &cq.renaming), cached : true));
       },
@@ -562,7 +615,7 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
     &key,
     .Some(k) => {
       if(answer.cacheable, {
-        _cache_store(k, &q.name, &answer.verdict);
+        _cache_store(k, &q.name, &answer.verdict, cfg);
       });
     },
     .None => ()
@@ -597,7 +650,7 @@ _pool_queries :: (
     cq := canonical_query(q);
     qcfg := if(small(i), &small_cfg, cfg);
     key := match(&solver_id, .Some(id) => Option(String).Some(_cache_key_of(&cq.content, qcfg, id)), .None => Option(String).None);
-    hit := match(&key, .Some(k) => _cache_lookup(k), .None => Option(VerifyVerdict).None);
+    hit := match(&key, .Some(k) => _cache_lookup(k, cfg), .None => Option(VerifyVerdict).None);
     owner := match(&key, .Some(k) => seen.get(k.clone()).cloned(), .None => Option(usize).None);
     is_first := owner.is_none();
     first.push(match(owner, .Some(o) => o, .None => i));
@@ -671,7 +724,7 @@ _pool_queries :: (
               &keys(qi),
               .Some(k) => {
                 if(a.cacheable, {
-                  _cache_store(k, &name, &a.verdict);
+                  _cache_store(k, &name, &a.verdict, cfg);
                 });
               },
               .None => ()
@@ -748,14 +801,27 @@ _self_test_query :: (fn(name : &String, goal_val : u64) -> VcQuery)({
 });
 /// The harness self-test obligations (plan V2 task 6): `1+1==2` must prove
 /// (unsat) and `1+1==3` must refute with a concrete counter-example (sat +
-/// model). They exercise the full encode → spawn → parse → cache pipeline
-/// with zero language surface.
+/// model). They exercise the encode → spawn → parse pipeline with zero
+/// language surface, and they NEVER read or write the cache, whatever `cfg`
+/// says: a verdict answered from a stored entry spawned no solver, so a
+/// solver that answers `unsat` to everything would pass a test that exists to
+/// catch it
+/// (issues/fixed/2026-12-09-the-solver-self-test-is-answered-from-the-verify-cache.md).
+/// Two solver starts, about 30 ms.
 verifier_harness_self_test :: (fn(cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyResult))({
   results := ArrayList(VerifyResult).new();
+  uncached := VerifyRunConfig(
+    solver_path : cfg.solver_path.clone(),
+    encode_opts : cfg.encode_opts.clone(),
+    no_cache : true,
+    cache_root : cfg.cache_root.clone(),
+    elision_obligations : cfg.elision_obligations,
+    jobs : cfg.jobs
+  );
   q1 := _self_test_query(String.from("self-test: one_plus_one_eq_2"), u64(2));
-  results.push(run_vc_query(&q1, cfg, binary.clone()));
+  results.push(run_vc_query(&q1, &uncached, binary.clone()));
   q2 := _self_test_query(String.from("self-test: one_plus_one_eq_3"), u64(3));
-  results.push(run_vc_query(&q2, cfg, binary.clone()));
+  results.push(run_vc_query(&q2, &uncached, binary.clone()));
   results
 });
 // ============================================================================
@@ -1688,6 +1754,7 @@ small_budget_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
       want_counterexample : cfg.encode_opts.want_counterexample
     ),
     no_cache : cfg.no_cache,
+    cache_root : cfg.cache_root.clone(),
     elision_obligations : cfg.elision_obligations,
     jobs : cfg.jobs
   )
@@ -2014,6 +2081,13 @@ export(
   VerifyVerdict,
   VerifyResult,
   verify_cache_dir,
+  _cache_lookup,
+  _cache_store,
+  verify_cache_root_for,
+  verify_cache_root_override,
+  verify_global_cache_root,
+  verify_cache_epoch_dir_name,
+  VERIFY_CACHE_MAX_AGE_DAYS,
   verify_cache_key,
   verdict_of_response,
   SolverAnswer,
