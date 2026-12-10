@@ -1830,6 +1830,89 @@ test("A reference field is re-pointed by writing the whole holder", {
   assert(h.r.* == i32(2), "the holder refers to the new place");
   assert(h.n == i32(5), "the other field is kept");
 });
+// A lend of a place whose type is a reference lends that place, a `&&T` /
+// `&mut &T`, as `&r` does on a reference binding (§7 P3 for every place,
+// 2026-12-09): `&h.r` on a reference field, `&mut m.r` on a `&mut` field, and
+// a generic body's `&self.x` at `T := &U`. The referent is lent with
+// `&h.r.*` (issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md).
+bs_rf_read :: (fn(v : &i32) -> i32)(v.*);
+bs_rf_id :: (fn(generic(U : Type), a : &U) -> &U)(a);
+BsLW :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T, n : i32));
+impl(
+  generic(T : Type),
+  BsLW(T),
+  get : (fn(self : &Self) -> Option(&T))(.Some(&self.x)),
+  pair : (fn(self : &Self) -> Tuple(&T, i32))((&self.x, self.n))
+);
+test("&h.r lends a reference field itself, a `&&T`", {
+  x := i32(1);
+  h := BsRF(r : &x, n : i32(0));
+  (rr : & &i32) = &h.r;
+  assert(rr.*.* == i32(1), "a reference to the field's reference");
+  assert(bs_rf_read(&h.r.*) == i32(1), "the referent is lent with .*");
+  assert(bs_rf_read(h.r) == i32(1), "or the field is passed bare");
+  assert(bs_rf_id(&h.r).*.* == i32(1), "a generic callee binds U to the reference");
+  t := (&h.r, i32(2));
+  assert(t.0.*.* == i32(1), "a tuple element lends the field itself");
+});
+test("a generic body lends a field of reference type as a reference to it", {
+  w := BsLW(&(str, static))(x : "xyz", n : i32(1));
+  (g : Option(& &(str, static))) = w.get();
+  assert(match(g, .Some(s) => (s.*.len() == usize(3)), .None => false), "get");
+  assert(w.pair().0.*.len() == usize(3), "through a tuple");
+  x := i32(4);
+  wr := BsLW(&i32)(x : &x, n : i32(0));
+  assert(match(wr.get(), .Some(r) => (r.*.* == i32(4)), .None => false), "at T := &i32");
+  wi := BsLW(i32)(x : i32(5), n : i32(0));
+  assert(wi.get().copied() == .Some(i32(5)), "at a value type");
+});
+comptime_expect_error(
+  bs_rf_lend_field_at_referent_slot :: (fn() -> i32)({
+    x := i32(1);
+    h := BsRF(r : &x, n : i32(0));
+    bs_rf_read(&h.r)
+  }),
+  "lend the value `h.r` refers to with `&h.r.*`"
+);
+comptime_expect_error(
+  bs_rf_mut_field_lends_its_slot :: (fn() -> unit)({
+    mut(a) := i32(1);
+    mut(m) := BsRFM(r : &mut a, n : i32(0));
+    bs_rf_bump(&mut m.r);
+  }),
+  "lend the value `m.r` refers to with `&mut m.r.*`"
+);
+// A written lend of a `&str` place is a `&&str` too (decision 49 S2 keeps
+// only the bare `&str` value): pass `s`, or lend the `str` with `&s.*`.
+bs_str_len :: (fn(s : &str) -> usize)(s.len());
+test("&s on a `&str` binding lends the binding, a `&&str`", {
+  (s : &(str, static)) = "abcd";
+  assert(bs_str_len(s) == usize(4), "the reference passed whole");
+  assert(bs_str_len(&s.*) == usize(4), "the str lent through it");
+  r := bs_rf_id(&s);
+  (rr : & &(str, static)) = r;
+  assert(rr.*.len() == usize(4), "a generic callee binds U to &str");
+});
+comptime_expect_error(
+  bs_str_lend_at_str_slot :: (fn() -> usize)({
+    (s : &(str, static)) = "abcd";
+    bs_str_len(&s)
+  }),
+  "lend the value `s` refers to with `&s.*`, or pass `s` itself"
+);
+// A literal is no place: `&"text"` is the `&str` value the literal is, as
+// std's `panic(&"…")` writes it, and a generic `&T` slot binds `T := str`.
+bs_shown :: (fn(generic(T : ?Sized), msg : &T, where(T <: Display)) -> String)(msg.to_string());
+test("&\"text\" at a generic `&T` slot is the literal's `&str`", {
+  assert(bs_shown(&"abc").len() == usize(3), "a lent literal");
+  assert(bs_shown("abc").len() == usize(3), "the literal as written");
+});
+test("&mut m.r.* lends the place a `&mut` field refers to", {
+  mut(a) := i32(1);
+  mut(m) := BsRFM(r : &mut a, n : i32(0));
+  bs_rf_bump(&mut m.r.*);
+  assert(m.r.* == i32(2), "written through the field");
+});
 // A holder made by a call whose body is evaluated at the call (a
 // `generic(...)` function, specialized there) keeps its binding's live range:
 // the body's own bindings no longer take the range away, so the place stays

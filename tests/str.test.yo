@@ -191,9 +191,10 @@ _str_or :: (fn(o : Option(&(str, static)), d : &(str, static)) -> &(str, static)
   )
 );
 _str_first :: (fn(xs : &ArrayList(&(str, static))) -> &(str, static))({
-  // `xs(0)`, not `xs.get(0)`: a getter over a list of references collapses its
-  // result type (issues/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md).
-  v := cond((xs.len() > usize(0)) => xs(usize(0)), true => "~");
+  // `get` over a list of references lends a `&&(str, static)`; the arm reads
+  // the element through it, and the static arm joins
+  // (issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md).
+  v := match(xs.get(usize(0)), .Some(s) => s.*, .None => "~");
   v
 });
 _str_ref_or :: (fn(o : &Option(&(str, static))) -> usize)(
@@ -223,10 +224,12 @@ test("a str read through a raw pointer fills a payload and a field", {
     },
     .None => assert(false, "a pushed list has a buffer")
   );
-  // `xs(1)`, not `xs.get(1)`: a getter over a list of references collapses its
-  // result type (issues/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md).
-  s1 := xs(usize(1));
-  assert(s1.len() == usize(3), "an index read yields the element");
+  assert(xs.get(usize(1)).copied() == .Some("cde"), "the getter lends the element");
+  // A method on an index read of a list of references reads the pair the
+  // element holds
+  // (issues/fixed/2026-12-09-a-method-call-on-an-index-read-of-a-str-list-emits-a-dot-on-a-pointer.md).
+  assert(xs(usize(1)).len() == usize(3), "an index read yields the element");
+  assert(xs(usize(1)) == "cde", "an index read is the pair at a `&str` operand");
 });
 test("a str payload binds the &(str, static) value", {
   assert((_str_or(Option(&(str, static)).Some("abc"), "d") == "abc") && (_str_or(Option(&(str, static)).None, "d") == "d"), "a local copy of a consumed payload is the arm's result");

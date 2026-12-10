@@ -58,6 +58,7 @@
   expr_info_set_lowered_to,
   record_local_borrow_step_pin,
   note_self_lend_operand,
+  note_pattern_field_lend,
   is_reference_self_place,
   expr_info_index_trait_ptr_type,
   note_chain_ref_binding,
@@ -479,10 +480,11 @@ _evaluate_inout_local_binding :: (
   if(hops.len() == usize(0), {
     note_self_lend_operand(ast_expr_id(&root_atom), is_mut);
   });
-  // `p := &mut h.r` over a `&` reference field lends the field itself, a
-  // `&mut &T` (VERDICTS-78 Q1), which the field access decides.
-  if(is_mut && (hops.len() > usize(0)) && ast_expr_is_fn_call_of(rhs, BF_DOT, Option(usize).Some(usize(2))), {
-    note_self_lend_operand(ast_expr_id(rhs), true);
+  // `p := &h.r` / `p := &mut h.r` over a reference field lends the field
+  // itself, a `&&T` / `&mut &T` (§7 P3 for every place, VERDICTS-78 Q1),
+  // which the field access decides.
+  if((hops.len() > usize(0)) && ast_expr_is_fn_call_of(rhs, BF_DOT, Option(usize).Some(usize(2))), {
+    note_self_lend_operand(ast_expr_id(rhs), is_mut);
   });
   // Evaluate the place as an expression (types for every hop), WITHOUT the
   // dup-on-store a value binding performs — nothing is copied.
@@ -2081,6 +2083,7 @@ _evaluate_lending_destructuring :: (fn(expr : &AstExpr, lhs : &AstExpr, rhs : &A
       // of `x`; through a reference binding `r`, `a := &r.a` reborrows.
       src_place := cond(ls.is_sigil => Rc.clone(ls.place), true => _lend_atom(&rtok.*.value.*, TokenKind.Identifier, &rtok));
       place := _lend_field(&src_place, &rd.label, &ntok);
+      note_pattern_field_lend(ast_expr_id(&place));
       b_bind := _lend_binding(expr, ls.is_mut, &name_atom, &place);
       local_borrow_alias_statement(ast_expr_id(&b_bind), ast_expr_id(expr));
       b_done := try(evaluate_initialization_assignment(&b_bind, env, ctx));

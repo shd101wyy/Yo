@@ -23,3 +23,14 @@ bump(&mut m.r.*);   // accepted: lends `a`
 ## Recommendation
 
 B: it is the verdict's sentence, it makes the place `h.r` mean the field's own storage in every lend (explicit over implicit), and the tree carries no `&mut` reference field to migrate. It lands as a follow-up to Q1 (one condition in `_reference_field_read_place`, `src/evaluator/exprs/property-access.yo`, plus the E0908/E0914 help for a `&mut` field), not inside it, because it rejects programs Q1 keeps accepting.
+
+## Decision
+
+Decided 2026-12-09 (coordinator ruling for the v0.2.87 lane `refcollapse`): **B**, as part of a wider rule. A lend of
+any place whose type is a reference lends that place itself (BORROW_CHECKER_COMPLETENESS §7 P3 for every place):
+`&h.r` is a `&&T` and `&mut h.r` a `&mut &T` on every reference field, whatever its mode. `bump(&mut m.r)` with
+`bump : fn(v : &mut i32)` is now E0601, and its help names `&mut m.r.*`. The rule came from
+`issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md`: reading the lend of a
+field as a lend of its referent made generic bodies non-parametric over a reference `T`. It landed in
+`_reference_field_read_place` (`src/evaluator/exprs/property-access.yo`). Test: `tests/borrow-spelling.test.yo`,
+`bs_rf_mut_field_lends_its_slot` and "&mut m.r.* lends the place a `&mut` field refers to".

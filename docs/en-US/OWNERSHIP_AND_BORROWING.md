@@ -354,7 +354,12 @@ A reference is a value of its own type, `&T`, not the `T` it points to.
 
 Field access, method calls and indexing look through references by
 themselves: `r.x`, `r.len()` and `r(i)` need no `.*`. `&r` lends the
-reference itself (a `&&T`); nothing converts it back to a `&T`.
+reference itself (a `&&T`); nothing converts it back to a `&T`. The same holds
+for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
+`&&T`, and so is `&p.*` when `p` points at a `&T`. That is why a generic
+`get` returning `Option(&T)` gives an `Option(&&str)` at `T := &str`. The
+referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
+expected.
 
 ### Operators
 
@@ -688,9 +693,9 @@ export(main);
   as they live.
 - A reference field is read through `.*`: `h.r.*` reads the referent, and
   `h.r.* = v` writes it through a `&mut` field. `h.r = &y` re-points the
-  field, checked as a write of the whole holder (`y` must outlive `h`), and
-  `&mut h.r` lends the field itself to a `&mut &T` slot. `h.r = v` with a
-  value `v` is E0926.
+  field, checked as a write of the whole holder (`y` must outlive `h`).
+  `&h.r` and `&mut h.r` lend the field itself, a `&&T` and a `&mut &T`;
+  `&h.r.*` lends the referent. `h.r = v` with a value `v` is E0926.
 - A type may never name its own fields as an origin (E0924): a value cannot
   contain a reference into itself, so moving a value never leaves a reference
   dangling and no pinning is needed. Store an index or an offset instead.

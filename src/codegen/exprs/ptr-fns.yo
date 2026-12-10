@@ -19,7 +19,8 @@
 { stable_label_id } :: import("../../utils.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr, call_projection_mode, unsized_lend_pair_code, index_receiver_code } :: import("./dispatch.yo");
-{ get_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, get_variable_name_for_codegen_at } :: import("../utils/index.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ thin_place_pointer_code, get_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, get_variable_name_for_codegen_at } :: import("../utils/index.yo");
 { is_array_type, is_unit_type } :: import("../../types/guards.yo");
 { t_refine_inner, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
@@ -209,6 +210,18 @@ generate_address_of :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     );
   });
   arg_code := _call_generate_expr(&arg, indent.clone(), context);
+  // A place of FAT reference type read through a thin pointer (`((*p))`,
+  // `thin_deref_code`: a `&str` element, a `&&str`'s referent) is lent as
+  // that pointer, a `&&str` (§7 P3 for every place), unless the lend itself
+  // is typed as the `&str` value (decision 49 S2 in compiler-synthesized
+  // code), whose C is the pair the place holds.
+  match(
+    thin_place_pointer_code(&arg_code, &match(&arg_ei_opt, .Some(tp_aei) => tp_aei.ty(), .None => t_unit())),
+    .Some(tp_ptr) => if(!match(t_refine_inner(&ei.ty()), Rc(.Reference(tp_p, _, _)) => !type_is_sized(&tp_p), _ => false), {
+      return(tp_ptr);
+    }),
+    .None => ()
+  );
   // A `unit` place (a `unit` field, local or parameter) has no C storage: the
   // field is elided from its struct and every unit expression emits no C, so
   // `(&<nothing>)` was invalid C. Its address is a dangling, non-null `void*`

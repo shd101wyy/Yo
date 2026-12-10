@@ -26,7 +26,7 @@
 { Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture }
 :: import("../context.yo");
-{ TypeValue, t_slot_is_mut_ref, t_refine_inner } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_mut_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { t_unit, t_type, builtin_type_keyword, is_env_first_c_type_name } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_str_reference_type } :: import("../../types/guards.yo");
@@ -475,13 +475,18 @@ evaluate_identifier_and_operator :: (
   self_lend_mode := self_lend_operand_mode(ast_expr_id(expr));
   // A slot that takes a reference to a reference forces the reading in
   // every tree (`is_self_lend_forced`).
-  is_self_place := (variable_is_reference_binding(&variable) && self_lend_mode.is_some() && (deref_rule_applies(&token, ctx) || is_self_lend_forced(ast_expr_id(expr))) && !is_reference_deref_site(&token));
+  // A binding that holds a reference by value (`s := "abc"`, `y := t.0`)
+  // is a place of reference type too: `&s` lends `s` itself (§7 P3 for
+  // every place, 2026-12-09), a `&&str` for a `&str` (decision 49 S2 keeps
+  // the bare `&str` value's reading only).
+  holds_reference := (variable_is_reference_binding(&variable) || (!variable.*.is_compile_time_only() && t_slot_is_borrow(&variable_slot_type(&variable))));
+  is_self_place := (holds_reference && self_lend_mode.is_some() && (deref_rule_applies(&token, ctx) || is_self_lend_forced(ast_expr_id(expr))) && !is_reference_deref_site(&token));
   if(is_self_place, {
     // `&mut r` writes `r` itself (a re-point through the `&mut &T`), so `r`
-    // must own its pointer: a local reference binding (`mut(r) := &x`). A
-    // `&T` parameter, a pattern binding or a capture holds no storage of its
-    // own to lend exclusively.
-    if(match(self_lend_mode, .Some(m) => m, .None => false) && !variable.*.is_ref(), {
+    // must own its pointer: a local reference binding (`mut(r) := &x`) or a
+    // binding holding a reference by value. A `&T` parameter, a pattern
+    // binding or a capture holds no storage of its own to lend exclusively.
+    if(match(self_lend_mode, .Some(m) => m, .None => false) && variable_is_reference_binding(&variable) && !variable.*.is_ref(), {
       return(
         .Err(
           dyn(

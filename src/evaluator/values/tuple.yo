@@ -30,6 +30,7 @@ import("std/fmt");
   ast_expr_strip_borrow_marker,
   ast_place_text,
   BF_ADDRESS_OF,
+  BF_DOT,
   BK_BORROW_MUT,
   BK_TUPLE
 } :: import("../../expr.yo");
@@ -185,9 +186,10 @@ evaluate_tuple_element_value :: (
     .Some(Rc(.Reference(et_pointee, _, _))) => if(is_lend, Option(TypeValue).Some(Rc.clone(et_pointee)), expected_field_type_opt.clone()),
     _ => expected_field_type_opt.clone()
   );
-  // `&r` over a reference binding lends `r`'s own storage, a `&&T`
-  // (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3).
-  if(is_lend && ast_expr_is_atom(&elem_expr), {
+  // `&r` over a reference binding, or `&h.r` over a reference field, lends
+  // its own storage, a `&&T` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
+  // §7 P3).
+  if(is_lend && (ast_expr_is_atom(&elem_expr) || ast_expr_is_fn_call_of(&elem_expr, BF_DOT, Option(usize).Some(usize(2)))), {
     note_self_lend_operand(ast_expr_id(&elem_expr), lend_is_mut);
   });
   // Evaluate the rhs expression with `expected_type` updated for this field.

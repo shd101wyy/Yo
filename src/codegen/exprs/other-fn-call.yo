@@ -16,7 +16,8 @@
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name } :: import("../functions/context.yo");
 { sm_local_field_name, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
-{ declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, box_payload_place_code, future_start_code_of_c_type } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, thin_deref_code, thin_place_pointer_code, box_payload_place_code, future_start_code_of_c_type } :: import("../utils/index.yo");
+{ t_unit } :: import("../../types/creators.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_fn_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
@@ -402,7 +403,7 @@ _c_pointer_result_as_declared :: (fn(r : &TypeValue, call : String, context : &m
 /// (issues/fixed/2026-11-14-a-reference-returning-inline-builtin-alias-call-reads-the-address-as-the-value.md).
 _inline_alias_call_code :: (fn(op : &String, args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, indent : &String) -> String)({
   code := generate_yo_inline_function_call(op, args, expr, context, indent.clone());
-  if(call_projection_mode(expr, context).is_some(), `(*${code})`, code)
+  if(call_projection_mode(expr, context).is_some(), thin_deref_code(&code, &match(context.base.get_expr_info(expr), .Some(ia_ei) => ia_ei.ty(), .None => t_unit())), code)
 });
 /// The C function name registered for a func id, if any.
 _c_func_name :: (fn(func_id : &String, context : &FunctionGenerationContext) -> Option(String))(
@@ -1174,9 +1175,14 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     // lent to a `&str` slot, `b.*` of an owner, a projection call's
     // `[T]` place) or a reference to an unsized pointee (a `&str`
     // value, a call's `&str` result) is passed as the fat pair it is: a
-    // `(*fat)` place folds to `fat`, anything else is already the pair.
+    // `(*fat)` place folds to `fat`, anything else is already the pair. A
+    // place of fat reference type read through a thin pointer (`((*p))`,
+    // `thin_deref_code`) lent to a THIN slot (`&&str`, `&&Dyn(T)`) is not such
+    // a pair: its lend is `p`.
+    tp_arg_ty := match(runtime_args.get(i).cloned(), .Some(tp_a) => match(context.base.get_expr_info(&tp_a), .Some(tp_ei) => tp_ei.ty(), .None => t_unit()), .None => t_unit());
+    thin_place_at_thin_slot := (thin_place_pointer_code(&c, &tp_arg_ty).is_some() && match(slots.get(i), .Some(tp_slot) => (t_slot_is_borrow(&tp_slot) && type_is_sized(&t_slot_pointee(&tp_slot))), .None => false));
     fat_arg := (
-      pref && match(
+      pref && !thin_place_at_thin_slot && match(
         runtime_args.get(i).cloned(),
         .Some(fa) => match(
           context.base.get_expr_info(&fa),
@@ -1237,38 +1243,42 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
         if(
           c.starts_with("(*") && c.ends_with(")"),
           c.substring(usize(2), c.len() - usize(1)),
-          if(_is_bare_literal(&c), {
-            cty := match(runtime_args.get(i).cloned(), .Some(ra) => match(context.base.get_expr_info(&ra), .Some(rei) => get_type_string(&rei.ty(), &mut context.base), .None => String.from("size_t")), .None => String.from("size_t"));
-            mut(w) := String.from("(&((");
-            w.push_str(cty.as_str());
-            w.push_str("){");
-            w.push_str(c.as_str());
-            w.push_str("}))");
-            w
-          }, if(_is_addressable_c_expr(c.clone()) && !arg_is_tag_constant, {
-            mut(w) := String.from("(&(");
-            w.push_str(match(_sm_lent_temp_slot(&c, context), .Some(slot) => slot, .None => c.clone()).as_str());
-            w.push_str("))");
-            w
-          }, {
-            cty := match(runtime_args.get(i).cloned(), .Some(ra) => match(context.base.get_expr_info(&ra), .Some(rei) => _closure_ref_spill_c_type(get_type_string(&rei.ty(), &mut context.base), &rei, context), .None => String.from("size_t")), .None => String.from("size_t"));
-            mut(spill) := String.from("__yo_ref_spill_");
-            spill_n := g_ref_spill_counter;
-            g_ref_spill_counter = (spill_n + usize(1));
-            spill.push_str(spill_n.to_string().as_str());
-            mut(decl) := indent.clone();
-            decl.push_str(cty.as_str());
-            decl.push_str(" ");
-            decl.push_str(spill.as_str());
-            decl.push_str(" = ");
-            decl.push_str(c.as_str());
-            decl.push_str(";");
-            context.base.emitter.emit_string_line(&decl);
-            mut(w) := String.from("(&(");
-            w.push_str(spill.as_str());
-            w.push_str("))");
-            w
-          }))
+          if(
+            thin_place_at_thin_slot,
+            match(thin_place_pointer_code(&c, &tp_arg_ty), .Some(tp) => tp, .None => c.clone()),
+            if(_is_bare_literal(&c), {
+              cty := match(runtime_args.get(i).cloned(), .Some(ra) => match(context.base.get_expr_info(&ra), .Some(rei) => get_type_string(&rei.ty(), &mut context.base), .None => String.from("size_t")), .None => String.from("size_t"));
+              mut(w) := String.from("(&((");
+              w.push_str(cty.as_str());
+              w.push_str("){");
+              w.push_str(c.as_str());
+              w.push_str("}))");
+              w
+            }, if(_is_addressable_c_expr(c.clone()) && !arg_is_tag_constant, {
+              mut(w) := String.from("(&(");
+              w.push_str(match(_sm_lent_temp_slot(&c, context), .Some(slot) => slot, .None => c.clone()).as_str());
+              w.push_str("))");
+              w
+            }, {
+              cty := match(runtime_args.get(i).cloned(), .Some(ra) => match(context.base.get_expr_info(&ra), .Some(rei) => _closure_ref_spill_c_type(get_type_string(&rei.ty(), &mut context.base), &rei, context), .None => String.from("size_t")), .None => String.from("size_t"));
+              mut(spill) := String.from("__yo_ref_spill_");
+              spill_n := g_ref_spill_counter;
+              g_ref_spill_counter = (spill_n + usize(1));
+              spill.push_str(spill_n.to_string().as_str());
+              mut(decl) := indent.clone();
+              decl.push_str(cty.as_str());
+              decl.push_str(" ");
+              decl.push_str(spill.as_str());
+              decl.push_str(" = ");
+              decl.push_str(c.as_str());
+              decl.push_str(";");
+              context.base.emitter.emit_string_line(&decl);
+              mut(w) := String.from("(&(");
+              w.push_str(spill.as_str());
+              w.push_str("))");
+              w
+            }))
+          )
         )
       )
     );
@@ -1509,13 +1519,13 @@ _join_args :: (fn(args : &ArrayList(String)) -> String)({
 /// `&Dyn(T)`/`&mut Dyn(T)` — given either as the reference or its pointee)?
 /// The projection's value is the fat pair itself; there is no C deref of a
 /// struct and no address to take.
-_projection_result_unsized :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t_refine_inner(t),
-    Rc(.Reference(prp, _, _)) => !type_is_sized(&prp),
-    _ => !type_is_sized(t)
-  )
-);
+/// `t` is the projection's PLACE type (`fn_result_pointee`, a call's
+/// recorded type): an unsized place (`[T]`, `Dyn(U)`) is reached through the
+/// fat pair the call returns. A place of a fat REFERENCE type (`&str`, the
+/// element of an `ArrayList(&str)`) is sized: the call returns a thin pointer
+/// to the pair, which `thin_deref_code` reads
+/// (issues/fixed/2026-12-09-a-method-call-on-an-index-read-of-a-str-list-emits-a-dot-on-a-pointer.md).
+_projection_result_unsized :: (fn(t : &TypeValue) -> bool)(!type_is_sized(&t_refine_inner(t)));
 /// The C type of an unsized projection result's fat pair (decision 49), for
 /// the temp that holds it: a pointer to its pointee (`__yo_slice_t`,
 /// `__yo_str`, a `Dyn`'s fat struct). `t` is the reference or its pointee;
@@ -2014,7 +2024,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         .None => false
       ), {
         if(!_projection_result_unsized(&ei.ty()), {
-          return(Option(String).Some(`(*${dm_call})`));
+          return(Option(String).Some(thin_deref_code(&dm_call, &ei.ty())));
         });
         // An unsized result (`-> &[T]`, `-> &Dyn(U)`) is the fat pair itself
         // (decision 49), as on the direct-call path. Its temp holds the pair
@@ -2251,7 +2261,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               if(_projection_result_unsized(&ei.ty()), {
                 return(Option(String).Some(cm_call));
               });
-              return(Option(String).Some(`(*${cm_call})`));
+              return(Option(String).Some(thin_deref_code(&cm_call, &ei.ty())));
             });
             if(is_unit_type(&ei.ty()), {
               mut(cml) := indent.clone();
@@ -2995,7 +3005,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             if(_projection_result_unsized(&result_type), {
               return(Option(String).Some(proj_call));
             });
-            return(Option(String).Some(`(*${proj_call})`));
+            return(Option(String).Some(thin_deref_code(&proj_call, &result_type)));
           });
           // `is_unit_type` does not walk the SomeT resolution chain, but
           // `get_type_string` does — and the normalization above deliberately
@@ -3326,7 +3336,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     if(_projection_result_unsized(&result_type), {
       return(Option(String).Some(out));
     });
-    return(Option(String).Some(`(*${out})`));
+    return(Option(String).Some(thin_deref_code(&out, &result_type)));
   });
   // `is_unit_type` does not walk the SomeT resolution chain, and the
   // normalization at the top of this function deliberately LEAVES

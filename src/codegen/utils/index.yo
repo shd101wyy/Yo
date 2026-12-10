@@ -2742,6 +2742,48 @@ dyn_slot_result_abi_string :: (fn(ft : &TypeValue, context : &mut CodeGenContext
 unsized_place_fat_code :: (fn(code : &String) -> String)(
   if(code.starts_with("(*") && code.ends_with(")"), code.substring(usize(2), code.len() - usize(1)), code.clone())
 );
+/// The C of the place a THIN pointer `code` points at, read as a value of
+/// type `value_ty`. A place of a FAT reference type (a `&str` element, a
+/// `&&str`'s referent, decision 49) is the pair stored there, spelled
+/// `((*p))`: the unsized-place spelling `(*F)` is a fat pointer's own
+/// convention, which `unsized_place_fat_code` folds back to `F`, and a pair
+/// read through a thin pointer must not be folded to that pointer.
+thin_deref_code :: (fn(code : &String, value_ty : &TypeValue) -> String)(
+  if(match(t_refine_inner(value_ty), Rc(.Reference(td_p, _, _)) => !type_is_sized(&td_p), _ => false), `((*${code}))`, `(*${code})`)
+);
+/// The thin pointer `p` of a `thin_deref_code` spelling `((*p))` of a place of
+/// fat reference type `place_ty`, whose address it is; `.None` for any other
+/// code or type. The type tells it from the identity spelling `(storage)` of
+/// an UNSIZED place (`h.*` on an `Rc(Dyn(T))`, whose storage may be `(*self)`).
+thin_place_pointer_code :: (fn(code : &String, place_ty : &TypeValue) -> Option(String))({
+  if(!(code.starts_with("((*") && code.ends_with("))")), {
+    return(.None);
+  });
+  if(!match(t_refine_inner(place_ty), Rc(.Reference(tp_p, _, _)) => !type_is_sized(&tp_p), _ => false), {
+    return(.None);
+  });
+  // The second `(` must close just before the last `)`: `((*a)) + ((*b))`
+  // is no place.
+  (depth : i64) = i64(0);
+  (k : usize) = usize(1);
+  n := (code.len() - usize(1));
+  while(k < n, k = (k + usize(1)), {
+    ch := code.byte_at(k);
+    cond(
+      (ch == u8(0x28)) => {
+        depth = (depth + i64(1));
+      },
+      (ch == u8(0x29)) => {
+        depth = (depth - i64(1));
+        if((depth == i64(0)) && ((k + usize(1)) < n), {
+          return(.None);
+        });
+      },
+      true => ()
+    );
+  });
+  .Some(code.substring(usize(3), code.len() - usize(2)))
+});
 /// The member of the fat C value of type `t` that holds its address word
 /// (decision 49): `data` for a pointer to a `Dyn` (a `*Dyn`, a `&Dyn`, a
 /// `Box(Dyn(...))`), `ptr` for one to a slice or a tail struct; `.None` for a
@@ -2849,6 +2891,8 @@ export(
   flush_future_value_structs,
   box_payload_place_code,
   unsized_place_fat_code,
+  thin_deref_code,
+  thin_place_pointer_code,
   fat_address_member,
   pointer_c_type_string,
   is_unsized_pointee,

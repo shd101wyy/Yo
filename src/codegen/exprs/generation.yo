@@ -130,7 +130,7 @@
 { generate_match_expression } :: import("./match.yo");
 { generate_other_function_call, _store_temp_var_to_state_machine_if_needed, sequence_operand, _cell_alloc_scope } :: import("./other-fn-call.yo");
 { is_closure_construction, generate_closure_construction, generate_yo_capture_field } :: import("./closures.yo");
-{ get_variable_name_for_codegen, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type } :: import("../utils/index.yo");
+{ get_variable_name_for_codegen, thin_deref_code, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type } :: import("../utils/index.yo");
 { sm_temp_slot_of } :: import("../async/state-machine-naming.yo");
 { is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { guard_site_is_proved, index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
@@ -787,8 +787,11 @@ _generate_index_trait_call :: (fn(expr : &AstExpr, ei : &ExprInfo, indent : &Str
   if(is_unit_type(&ei.ty()), {
     return(match(expr_info_is_index_trait_address_of(ei), .Some(true) => String.from("((void*)0)"), _ => String.from("")));
   });
-  // Auto-deref the returned pointer unless this is `&(value(i))`.
-  match(expr_info_is_index_trait_address_of(ei), .Some(true) => call_code, _ => `(*${call_code})`)
+  // Auto-deref the returned pointer unless this is `&(value(i))`. An element
+  // of a fat reference type (`&str` in an `ArrayList(&str)`) is the pair the
+  // pointer points at, never the unsized-place spelling `(*F)`
+  // (issues/fixed/2026-12-09-a-method-call-on-an-index-read-of-a-str-list-emits-a-dot-on-a-pointer.md).
+  match(expr_info_is_index_trait_address_of(ei), .Some(true) => call_code, _ => thin_deref_code(&call_code, &ei.ty()))
 });
 /// Some compile-time values ALLOCATE when they materialize in C. The clearest
 /// case is a payload-free variant of a reference-semantics enum: its comptime

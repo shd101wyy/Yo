@@ -215,6 +215,10 @@ Nothing converts a `&String` to a `&str` at a parameter: `takes(&s)` where
 `takes` wants a `&str` is E0601, and its repair writes `takes(s.as_str())`
 (`yo fix` applies it; a `&String` value `r` becomes `r.as_str()` the same way).
 
+A `&str` binding `t` is passed as it stands: `takes(t)`. `&t` lends the binding
+itself, a `&&str`, so `takes(&t)` is E0601 too; `&t.*` lends the `str` it
+refers to.
+
 std's own text parameters are `&str`: `push_str`, `concat`, `insert_str`,
 `replace`'s new value, the separator of `join`, `StringBuilder.write_str` and
 `write_line`, `std/fmt`'s padding, the names and descriptions of `std/cli`'s

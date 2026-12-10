@@ -27,6 +27,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_strip_borrow_marker,
   ast_place_text,
   BF_ADDRESS_OF,
+  BF_DOT,
   BK_BORROW_MUT
 } :: import("../../expr.yo");
 {
@@ -38,12 +39,13 @@ pragma(Pragma.AllowUnsafe);
   expr_info_converted_runtime_type,
   expr_info_set_converted_runtime_type,
   note_self_lend_operand,
+  note_self_lend_forced,
   is_reference_self_place,
   note_mut_lend_value
 } :: import("../../expr-info.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { Environment, Variable, env_adopt, get_variables_from_env, is_shared_reborrow_binding } :: import("../../env.yo");
-{ TypeValue, t_slot_is_mut_ref, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -56,7 +58,7 @@ pragma(Pragma.AllowUnsafe);
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
 { TypeField } :: import("../types/field.yo");
-{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot } :: import("../utils.yo");
+{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
@@ -333,10 +335,16 @@ try_to_call_type_with_arguments :: (
             );
           });
           actual_arg_expr = ast_expr_strip_borrow_marker(&actual_arg_expr);
-          // `&r` over a reference binding lends `r`'s own storage, a `&&T`
+          // `&r` over a reference binding, or `&h.r` over a reference field,
+          // lends its own storage, a `&&T`
           // (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3).
-          if(ast_expr_is_atom(&actual_arg_expr), {
+          if(ast_expr_is_atom(&actual_arg_expr) || ast_expr_is_fn_call_of(&actual_arg_expr, BF_DOT, Option(usize).Some(usize(2))), {
             note_self_lend_operand(ast_expr_id(&actual_arg_expr), t9_is_mut_marker);
+            // A field that takes a reference to a reference: the place lends
+            // itself in every tree.
+            if(t_slot_is_borrow(&t_slot_pointee(&member_element.ty)), {
+              note_self_lend_forced(ast_expr_id(&actual_arg_expr));
+            });
           });
         },
         _ => ()
@@ -396,10 +404,24 @@ try_to_call_type_with_arguments :: (
           is_reference_self_place(ast_expr_id(&evaluated_arg)) => {
             t9w_lend_ty = lend_place_reference_type(&evaluated_arg, &arg_info, t9w_mut.*, ctx);
           },
+          // A reference field read whose field is a reference to a
+          // reference (`t.0` with `t.0 : &&U`): the read is the place it
+          // refers to, of type `&U`, and the field takes that place's
+          // reference, as for any other pointee.
+          reference_field_read_is_place(ast_expr_id(&evaluated_arg), &arg_info.ty()) => {
+            t9w_lend_ty = lend_place_reference_type(&evaluated_arg, &arg_info, t9w_mut.*, ctx);
+          },
           is_reference_read(ast_expr_id(&evaluated_arg)) => {
             rv_lend_ty := Option(TypeValue).Some(arg_info.ty());
             expr_info_set_converted_runtime_type(&arg_info, &rv_lend_ty);
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&evaluated_arg), &arg_info);
+          },
+          // Any other written lend of a place of reference type (a raw
+          // pointer's or a reference's dereference, a subscript, a binding
+          // holding a reference by value) lends that place, a `&&T` (§7 P3
+          // for every place).
+          ((t9_is_mut_marker || t9_is_amp_marker) && deref_rule_applies(ast_expr_token(&t9_marker_written), ctx)) => {
+            t9w_lend_ty = lend_place_reference_type(&evaluated_arg, &arg_info, t9w_mut.*, ctx);
           },
           true => ()
         ),
@@ -530,6 +552,13 @@ try_to_call_type_with_arguments :: (
           `[tycall-mismatch] label=${member_element.label} expected=${type_to_string(&member_element.ty)} got=${type_to_string(&arg_type)} argval=${match(arg_info.value(), .Some(av) => value_to_string(&av), .None => String.from("<none>"))}`
         );
       });
+      // A lend of a place of reference type is a `&&T` (§7 P3 for every
+      // place): nothing coerces it to the referent the field takes.
+      t9_ref_of_ref_help := if((t9_is_mut_marker || t9_is_amp_marker) && t_slot_is_borrow(&arg_type) && are_types_compatible(&t_slot_pointee(&arg_type), &member_element.ty), {
+        rr_place := ast_place_text(&actual_arg_expr);
+        rr_sig := if(t9_is_mut_marker, "&mut ", "&");
+        Option(String).Some(`\`${rr_sig}${rr_place}\` lends the reference \`${rr_place}\` itself; lend the value it refers to with \`${rr_sig}${rr_place}.*\`, or pass \`${rr_place}\` itself`)
+      }, Option(String).None);
       // The same mistake as an argument that does not fit its parameter,
       // so the same code (E0601), whatever the message says.
       return(
@@ -537,9 +566,10 @@ try_to_call_type_with_arguments :: (
           dyn(
             Box.new(
               with_code(
-                format_error_message(
+                format_error_message_with_help(
                   ast_expr_token(&actual_arg_expr),
-                  `Incompatible types for field "${member_element.label}":\n- Expected: ${type_to_string(&member_element.ty)}\n- Given  : ${type_to_string(&arg_type)}${same_name_note(&member_element.ty, &arg_type)}`
+                  `Incompatible types for field "${member_element.label}":\n- Expected: ${type_to_string(&member_element.ty)}\n- Given  : ${type_to_string(&arg_type)}${same_name_note(&member_element.ty, &arg_type)}`,
+                  &t9_ref_of_ref_help
                 ),
                 E_INCOMPATIBLE_TYPES
               )

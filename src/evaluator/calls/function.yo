@@ -51,7 +51,8 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_capture_mode_entry,
   ast_expr_is_capture_list_params,
   BK_MUT,
-  BK_COLON
+  BK_COLON,
+  ast_place_text
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
@@ -172,7 +173,7 @@ pragma(Pragma.AllowUnsafe);
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type } :: import("./helper.yo");
+{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { check_spec_context_call, record_call_default_arg } :: import("../builtins/contracts.yo");
@@ -8679,7 +8680,12 @@ _funcval_bind_foralls :: (
     // arguments bind to incompatible types, and the 0-based index of the
     // argument that disagreed. The caller returns them (this helper reports, it does not fail).
     fa_conflicts : &mut ArrayList(String),
-    fa_conflict_args : &mut ArrayList(usize)
+    fa_conflict_args : &mut ArrayList(usize),
+    // Per argument: a written lend `&p` of a place whose type is a reference
+    // (§7 P3 for every place). Its binder at a `&T` slot is the place's own
+    // type, a `&str` included (decision 49 S2 reads only a bare `&str` value
+    // as the `str` it refers to).
+    arg_lends_place : &ArrayList(bool)
   ) -> unit
 )({
   // Structural-inference scratch env, built LAZILY on the first generic the
@@ -8744,7 +8750,7 @@ _funcval_bind_foralls :: (
               &later_info.ty(),
               match(expected_param_types.get(ptn_i).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit()),
               match(param_ct_flags.get(ptn_i).copied(), .Some(f) => f, .None => false),
-              ((ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i))),
+              ((ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false)),
               env
             );
             if(_forall_types_conflict(&fa_prev.*, &later_ty), {
@@ -8767,7 +8773,7 @@ _funcval_bind_foralls :: (
           &arg_info.ty(),
           match(expected_param_types.get(ptn_i).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit()),
           match(param_ct_flags.get(ptn_i).copied(), .Some(f) => f, .None => false),
-          ((ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i))),
+          ((ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false)),
           env
         );
         _add_forall := add_variable_to_env(
@@ -9231,7 +9237,8 @@ _partial_application_binders :: (
     &ArrayList(EvalValue).new(),
     &ArrayList(TypeValue).new(),
     &mut conflicts,
-    &mut conflict_args
+    &mut conflict_args,
+    &ArrayList(bool).new()
   );
   if(conflicts.len() > usize(0), {
     c_arg := match(conflict_args.get(usize(0)).copied(), .Some(a) => a, .None => usize(0));
@@ -9634,7 +9641,7 @@ _evaluate_funcval_runtime_call :: (
                   );
                   // A `&str` value at a `&str` slot is the `str` it refers
                   // to (decision 49 S2, `check_argument_for_parameter`).
-                  _ac_str_place := (is_str_reference_type(&_ac_aty) && is_unsized_str_type(&_ac_pty));
+                  _ac_str_place := (is_str_reference_type(&_ac_aty) && is_unsized_str_type(&_ac_pty) && !is_reference_self_place(ast_expr_id(&match(runtime_arg_exprs.get(_ac_i).cloned(), .Some(_ac_sp) => _ac_sp, .None => expr.clone()))));
                   // r1 (VERDICTS-75 row (b)): the argument IS the reference
                   // the slot takes — a receiver or value typed `&String` at a
                   // `&String` slot — so it is the slot's value, not a place
@@ -9668,7 +9675,7 @@ _evaluate_funcval_runtime_call :: (
                     // P3), and nothing coerces it to the referent the slot takes.
                     if(is_reference_self_place(ast_expr_id(&_ac_arg)) && are_types_compatible(&t_slot_pointee(&_ac_aty), &_ac_pty), {
                       _ac_sig := if(match(fn_param_mut_ref_flags(&_ac_cft.*).get(_ac_i), .Some(m) => m, .None => false), "&mut ", "&");
-                      _ac_name := _ac_tok.*.value.*.clone();
+                      _ac_name := ast_place_text(&_ac_arg);
                       try(
                         raise_flow_violation(
                           with_code(
@@ -16053,6 +16060,11 @@ Fix: wrap the call:
         fa_bound_types := ArrayList(TypeValue).new();
         fv_forall_conflicts := ArrayList(String).new();
         fv_forall_conflict_args := ArrayList(usize).new();
+        fv_arg_lends_place := ArrayList(bool).new();
+        (fv_alp_i : usize) = usize(0);
+        while(fv_alp_i < evaled_arg_infos.len(), fv_alp_i = (fv_alp_i + usize(1)), {
+          fv_arg_lends_place.push(match(fv_args.get(fv_alp_i).cloned(), .Some(fv_alp_a) => written_lend_of_place(&_unlabeled_argument(&fv_alp_a), ctx), .None => false));
+        });
         _funcval_bind_foralls(
           &forall_names,
           &param_type_names,
@@ -16073,7 +16085,8 @@ Fix: wrap the call:
           &fv_pre_forall_vals,
           &fv_pre_forall_tys,
           &mut fv_forall_conflicts,
-          &mut fv_forall_conflict_args
+          &mut fv_forall_conflict_args,
+          &fv_arg_lends_place
         );
         if(fv_forall_conflicts.len() > usize(0), {
           fc_arg := match(fv_forall_conflict_args.get(usize(0)).copied(), .Some(i) => i, .None => usize(0));
@@ -16321,7 +16334,9 @@ Fix: wrap the call:
           });
           // A `&str` value at a `&str` slot binds the `str` it refers to
           // (decision 49 S2, `check_argument_for_parameter`).
-          if(is_str_reference_type(&arg_info.ty()) && is_unsized_str_type(&resolved_decl_pt), {
+          // A written lend of a place of reference type (`&s` on `s : &str`)
+          // lends `s` itself, a `&&str` (§7 P3 for every place).
+          if(is_str_reference_type(&arg_info.ty()) && is_unsized_str_type(&resolved_decl_pt) && !written_lend_of_place(&_unlabeled_argument(&match(fv_args.get(pi).cloned(), .Some(wl_ae) => wl_ae, .None => Rc.clone(expr.*))), ctx), {
             bind_ty = resolved_decl_pt.clone();
           });
           // With an EXPLICIT call-site type application, the resolved param

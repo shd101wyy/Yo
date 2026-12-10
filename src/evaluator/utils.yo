@@ -8764,6 +8764,12 @@ reference_field_read_mode :: (fn(id : usize) -> Option(bool))(
   match(reference_field_read_type(id), .Some(rt) => Option(bool).Some(t_slot_is_mut_ref(&rt)), .None => Option(bool).None)
 );
 is_reference_field_read :: (fn(id : usize) -> bool)(reference_field_read_mode(id).is_some());
+/// The node `id` reads a reference field AS THE PLACE it refers to: its read
+/// type `read_ty` is the field's pointee, not the reference itself (which a
+/// position expecting a reference reads, the read rule N1e-2b).
+reference_field_read_is_place :: (fn(id : usize, read_ty : &TypeValue) -> bool)(
+  match(reference_field_read_type(id), .Some(rfp_ft) => are_types_compatible_exact(read_ty, &t_slot_pointee(&rfp_ft)), .None => false)
+);
 /// E0926 at a field read `text` whose field is the reference `ref_ty`, used
 /// as a whole value without `.*` (N1e-2; the binding form is
 /// `reject_reference_without_deref`). `tok` is the field label's token.
@@ -11413,7 +11419,15 @@ lend_place_reference_type :: (fn(place : &AstExpr, place_info : &ExprInfo, is_mu
   cond(
     is_raw => {
       note_origin_types_exist();
-      Option(TypeValue).Some(t_reference(&place_info.ty(), is_mut))
+      raw_ty := Option(TypeValue).Some(t_reference(&place_info.ty(), is_mut));
+      // A raw place whose type is itself a reference (`&ptr.*` with
+      // `ptr : *(&T)`): the lend is recorded, so codegen takes the place's
+      // address instead of passing the reference the place holds.
+      if(t_slot_is_borrow(&place_info.ty()), {
+        expr_info_set_converted_runtime_type(place_info, &raw_ty);
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(place), place_info);
+      });
+      raw_ty
     },
     // A string literal is no place: it is the `&(str, static)` value itself
     // (decision 49 S2), which a reference field or payload holds as it is.
@@ -11663,6 +11677,11 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
   match(
     expr_info_converted_runtime_type(&fi),
     .Some(Rc(.Reference(_, rec_mut, _))) => {
+      // A place behind a raw pointer is wherever the pointer points, as in
+      // the marker form (`_origin_push_lend`).
+      if(_lend_crosses_raw_pointer(&stripped, ctx), {
+        return(());
+      });
       // Through a reference on the way (`self.xs.index(i)` with `self.xs :
       // &(ArrayList(T), p)`), R-DEREF: that reference's origin, not the
       // root's place — as the marker form's `_origin_push_lend` does.
@@ -14701,26 +14720,34 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   match(
     e,
     Rc(.FnCall(_, svr_callee, Rc(svr_args), _, _)) => {
-      svr_is_ctor := match(
-        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&svr_callee.*)),
-        .Some(svr_ci) => match(
-          svr_ci.value(),
-          .Some(Rc(.TypeVal(_))) => true,
-          // A comptime-constructor call: the callee evaluates to a function
-          // whose declared result is `comptime(...)` (a struct built through
-          // a type application, `H(static)(r : …)`); its result is built at
-          // check time, so R-CALL does not govern it.
-          .Some(Rc(.FuncVal(scd, _))) => match(get_func_type(&scd.*.func_id), Rc(.Func({ meta : scm })) => scm.*.result_is_comptime_only, _ => false),
-          _ => !(is_function_type(&svr_ci.ty()) || is_type_value(&svr_ci.value()))
-        ),
-        .None => true
+      // A `cond(...)` or `match(...)` VALUE holds what its arms hold
+      // (VERDICTS-74 rule 4: the join of the arms — a `static` arm never
+      // wins); each arm `p => v` contributes `v`'s roots. Neither is a
+      // constructor, and a `match` scrutinee's roots are not the value's: a
+      // payload read through a binding has its own type's origin
+      // (`match(o, .Some(s) => s.*, …)` over `o : Option(&&(str, static))`
+      // is static).
+      svr_is_match := ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None);
+      svr_is_join := (svr_is_match || ast_expr_is_fn_call_of(&svr_callee.*, BK_COND, Option(usize).None));
+      svr_is_ctor := (
+        !svr_is_join && match(
+          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&svr_callee.*)),
+          .Some(svr_ci) => match(
+            svr_ci.value(),
+            .Some(Rc(.TypeVal(_))) => true,
+            // A comptime-constructor call: the callee evaluates to a function
+            // whose declared result is `comptime(...)` (a struct built through
+            // a type application, `H(static)(r : …)`); its result is built at
+            // check time, so R-CALL does not govern it.
+            .Some(Rc(.FuncVal(scd, _))) => match(get_func_type(&scd.*.func_id), Rc(.Func({ meta : scm })) => scm.*.result_is_comptime_only, _ => false),
+            _ => !(is_function_type(&svr_ci.ty()) || is_type_value(&svr_ci.value()))
+          ),
+          .None => true
+        )
       );
-      // A `cond(...)` VALUE holds what its arms hold (VERDICTS-74 rule 4:
-      // the join of the arms — a `static` arm never wins); each arm
-      // `p => v` contributes `v`'s roots. `cond` is a runtime call, so the
-      // R-CALL rule does not apply to it: the join is computed here.
-      if(!svr_is_ctor && ast_expr_is_fn_call_of(&svr_callee.*, "cond", Option(usize).None), {
-        (svr_ci2 : usize) = usize(0);
+      // The arms' join is computed here: neither is a call R-CALL governs.
+      if(svr_is_join, {
+        (svr_ci2 : usize) = if(svr_is_match, usize(1), usize(0));
         while(svr_ci2 < svr_args.len(), {
           match(
             svr_args.get(svr_ci2).cloned(),
@@ -17224,6 +17251,7 @@ export(
   reference_binding_read_type,
   note_reference_field_read,
   is_reference_field_read,
+  reference_field_read_is_place,
   reference_field_read_mode,
   reference_field_read_type,
   reject_reference_field_without_deref,

@@ -85,3 +85,25 @@ test("PriorityQueue.peek and Peekable.peek lend", {
   assert(it.next() == .Some(i32(4)), "next after peek");
   assert(it.peek().copied() == .Some(i32(5)), "peek again");
 });
+// A getter over a list of references lends a reference to the reference:
+// `get` is `Option(&T)`, so at `T := &(str, static)` it is
+// `Option(&&(str, static))`. A lend of a place whose type is a reference
+// lends that place, as `&r` does on a reference binding
+// (issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md).
+getters_lend_first_is_a :: (fn(values : &ArrayList(&(str, static))) -> bool)({
+  v := match(values.get(usize(0)), .Some(s) => s.*, .None => "none");
+  v == "a"
+});
+test("ArrayList(&str).get lends a `&&str`", {
+  mut(words) := ArrayList(&(str, static)).new();
+  words.push("a");
+  words.push("bc");
+  (g : Option(&(&(str, static)))) = words.get(usize(1));
+  assert(match(g, .Some(s) => (s.*.len() == usize(2)), .None => false), "match through the lend");
+  assert(getters_lend_first_is_a(&words), "the lend read in a match arm");
+  assert(words.get(usize(0)).copied() == .Some("a"), "copied");
+  assert(words.get(usize(1)).cloned() == .Some("bc"), "cloned");
+  assert(words.first().copied() == .Some("a"), "first");
+  assert(words.last().copied() == .Some("bc"), "last");
+  assert(words.get(usize(2)).is_none(), "out of range: none");
+});
