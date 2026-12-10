@@ -27,6 +27,7 @@
 #
 # Usage: YO=<yo-binary> [YO_STD=<std-dir>] [COUNT=1000000] [ALLOC_COUNT=100000]
 #          [CCS="gcc clang"] [WORKLOADS="1 2 3 4 5 6 7"] [RESULTS=<dir>] [HAND_ONLY=1]
+#          [YO_COMMIT=<the compiler's commit, recorded on the first line>]
 #          scripts/bench-generators.sh
 # RESULTS keeps the binaries, the emitted C and raw.tsv (one line per measurement).
 set -euo pipefail
@@ -95,7 +96,7 @@ else
   echo "neither a working perf nor valgrind is available" >&2
   exit 2
 fi
-echo "compiler: $("${YO}" --version 2>&1 | head -1); counter: ${counter} (user-space instructions); items: ${COUNT}"
+echo "compiler: $("${YO}" --version 2>&1 | head -1) at ${YO}${YO_COMMIT:+, commit ${YO_COMMIT}}; std: ${YO_STD:-bundled}; counter: ${counter} (user-space instructions); items: ${COUNT}"
 
 # ---- the builds: one per C compiler, plus a system-allocator build for the allocation count ----
 for cc in ${CCS}; do

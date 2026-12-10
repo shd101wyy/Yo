@@ -13,11 +13,12 @@
 # (e-b/repair.md) and writes the whole file again. Each round's file and grades are kept.
 #
 # Usage: OUT=<dir> YO=<yo binary> [YO_STD=<std dir>] [MODELS="haiku sonnet opus"] [ARMS="H K"]
-#          [SAMPLES=10] [ROUNDS=3] [PARALLEL=4] [CLAUDE=claude]
+#          [SAMPLES=10] [ROUNDS=3] [PARALLEL=4] [CLAUDE=claude] [YO_COMMIT=<recorded in manifest.txt>]
+#          [YO_CONTEXT_PACK=<pack/context.md>] [YO_CONTEXT_DOCS=<docs/en-US>]
 #          scripts/eval/generators/run-e-b.sh
 # Then: python3 -I scripts/eval/generators/summarize-e-b.py <OUT> [G6 code] (E1, E2, E3).
 # A sample is skipped once it has `done`; a failed or timed-out session leaves none, so a
-# second invocation retries it. The `yo` that `yo context` runs is YO's directory first on PATH.
+# second invocation retries it. The sessions' `yo` is YO (a link in <OUT>/bin, first on PATH).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 EB="${HERE}/e-b"
@@ -102,11 +103,18 @@ export OUT YO ROUNDS="${ROUNDS:-3}" CLAUDE="${CLAUDE:-claude}"
 [ -n "${YO_STD:-}" ] && export YO_STD
 YO_ABS="$(command -v "${YO}")"
 export YO="${YO_ABS}"
-export PATH="$(dirname "${YO_ABS}"):${PATH}"
-mkdir -p "${OUT}"
+mkdir -p "${OUT}/bin"
+ln -sf "${YO_ABS}" "${OUT}/bin/yo" # the sessions' `yo context` is this compiler's, whatever its file name
+export PATH="${OUT}/bin:${PATH}"
+# A binary staged outside its checkout finds no pack: pin YO_CONTEXT_PACK (and YO_CONTEXT_DOCS).
+for v in YO_CONTEXT_PACK YO_CONTEXT_DOCS; do [ -n "${!v:-}" ] && export "${v?}"; done
+if ! (cd "${OUT}" && yo context > "${OUT}/context.txt" 2>&1); then
+  echo "\`yo context\` fails with this compiler (${OUT}/context.txt): set YO_CONTEXT_PACK and YO_CONTEXT_DOCS" >&2
+  exit 2
+fi
 {
   echo "started $(date -Is)"
-  echo "yo $("${YO}" --version 2>&1 | head -1) at ${YO}"
+  echo "yo $("${YO}" --version 2>&1 | head -1) at ${YO}${YO_COMMIT:+, commit ${YO_COMMIT}}; std ${YO_STD:-bundled}"
   echo "models ${MODELS}; arms ${ARMS}; samples ${SAMPLES}; rounds ${ROUNDS}"
   (cd "${HERE}" && sha256sum e-b/guide-H.md e-b/guide-K.md e-b/task.md e-b/repair.md e-b/head.yo e-b/harness/*.yo grade-e-b.py grade.py run-e-b.sh)
 } >> "${OUT}/manifest.txt"
