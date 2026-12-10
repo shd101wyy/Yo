@@ -194,7 +194,7 @@ register_module :: (fn(comptime(config) : ModuleConfig) -> comptime(unit))({
 
 A function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives (`docs/en-US/CAPABILITIES.md`, "One kind of exit"). `ctl` and `unwind` were deleted (ERRORS_AS_VALUES E-5) and are ordinary unbound names.
 
-- A capability is an **explicit parameter**: `io : Io`, an `Allocator` argument, a `Result` result for failure. `yo effects` lists them per exported function (`io`, `alloc`, `fallible`).
+- A capability is an **explicit parameter**: `io : Io`, an `Allocator` argument, a `Result` result for failure. `yo effects` lists them per exported function, method and trait member: `io`, `alloc`, `handler` (a trait-bounded or `Dyn` value whose code the caller supplies) and `duck` for a parameter, wherever in its type; `suspends`, `lazy` and `fallible` for a result.
 - A **handler** is a value of a type that implements a trait, passed as a parameter (`out : &mut H` with `where(H <: Emit)`, `Impl(Emit)` or `Dyn(Emit)`; `plans/backlog/LEXICAL_HANDLERS.md` §3). An operation answers by returning; one that cannot answer returns a `Result` that the caller passes on with `try`.
 - A record of function values (`Callbacks :: struct(report : (fn(code : i32) -> unit))`) is the stateless form. A function literal written with `->` cannot capture runtime locals (E_FN_DEFINITION_CAPTURES); use a closure (`=>`) and an `Impl(Fn(...))` parameter.
 

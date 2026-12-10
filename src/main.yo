@@ -174,6 +174,7 @@ json :: import("std/encoding/json");
   module_load_outcome_ctx,
   mm_load_file,
   mm_preload_prelude,
+  mm_prelude_env,
   _take_load_error
 } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
@@ -197,14 +198,16 @@ json :: import("std/encoding/json");
   register_std_export
 } :: import("./diagnostics.yo");
 { eval_context_new, set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
-{ set_generic_bounds_check } :: import("./evaluator/utils.yo");
+{ set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
+{ get_type_trait_methods_for_type } :: import("./evaluator/values/type-trait-methods.yo");
+{ empty_value_cell } :: import("./value.yo");
 { register_evaluate_expression, set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
 { clear_module_cache, module_cache_keys } :: import("./evaluator/module-loader.yo");
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
 { resolve_module_path_ex, lookup_import_root, module_name_offends, module_name_kebab, renamed_module_candidates } :: import("./evaluator/exprs/import.yo");
-{ reset_trait_type_args } :: import("./expr-info.yo");
+{ reset_trait_type_args, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("./expr-info.yo");
 { run_check_watch, run_watch_once, watch_snapshot, wait_for_change, invalidate_changed_files } :: import("./check-watch.yo");
 {
   lookup_explain,
@@ -216,9 +219,9 @@ json :: import("std/encoding/json");
 { run_fix_generic_bounds } :: import("./fix-generic-bounds.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
-{ TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
-{ is_function_type, is_prelude_io_struct, is_prelude_allocator_struct } :: import("./types/guards.yo");
-{ type_to_string } :: import("./types/string.yo");
+{ TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
+{ is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_box_future_type, box_future_output, unique_box_payload_type } :: import("./types/guards.yo");
+{ type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
@@ -8638,21 +8641,29 @@ run_test :: (
   .Ok(())
 });
 /// `yo effects <path> [--exclude P] [--json]` — which capabilities each
-/// EXPORTED top-level fn of each module requires (audit §3.6, the
-/// ZEROLANG "adopt" item): an agent or a sandbox answers "may this program
-/// touch the network / allocate / fail" from the signatures, without reading
-/// bodies.
+/// EXPORTED top-level fn, each method of an exported type and each member of
+/// an exported trait requires (audit §3.6; complete since VERDICTS-101,
+/// LEXICAL_HANDLERS LH-5a): an agent or a sandbox answers "may this program
+/// touch the network / allocate / run code I hand it / fail" from the
+/// signatures, without reading bodies.
 ///
 /// Yo passes capabilities as ordinary parameters, so the report is read off
 /// the function TYPE the evaluator already computed — no new analysis, and
 /// exactly as complete as the type checker's own guarantee that a callee
 /// cannot use a capability it was not handed (docs/en-US/CAPABILITIES.md). A
-/// parameter is a capability when its type is (transitively through struct
-/// and enum fields):
+/// parameter's type is walked whole (`_effect_walk`); its leaves are:
 ///   - the prelude's `Io` (its fields are the async primitives): kind `io`;
 ///   - the prelude's `Allocator`: kind `alloc`;
-/// a result that is a `Result`, or a future whose output is one, is kind
-/// `fallible`.
+///   - an abstract value whose code the caller supplies (a type variable or
+///     `Impl(...)` bounded by a trait that declares a method, a `Dyn(...)`,
+///     a function value): kind `handler`, naming its traits;
+///   - a `duck(T)` binder: kind `duck`.
+/// A result is `suspends` when stepping it needs an `Io` (a future, a
+/// stream), `lazy` when a plain call steps it (an iterator, a coroutine, a
+/// returned closure), and `fallible` when it, a future's output, an
+/// iterator's or stream's `Item` or a coroutine's `Return` is a `Result`.
+/// A generic function is reported once, as written: a `(none)` holds for
+/// every instantiation.
 /// Human output is one line per fn; `--json` is one object per module.
 run_effects :: (
   fn(
@@ -8732,86 +8743,42 @@ run_effects :: (
       },
       _ => ()
     );
-    if(as_json, {
-      println(`  {"file":"${_json_escape(file.clone())}","functions":[`);
-    }, {
-      println(`${file}`);
-    });
-    // Count the fns first so the JSON commas land right.
-    (n_fns : usize) = usize(0);
-    (ci : usize) = usize(0);
-    while(ci < labels.len(), {
-      match(
-        types.get(ci),
-        .Some(t) => if(is_function_type(&t), {
-          n_fns = (n_fns + usize(1));
-        }),
-        .None => ()
-      );
-      ci = (ci + usize(1));
-    });
-    (seen_fns : usize) = usize(0);
+    values := match(&outcome.module_value, Rc(.StructVal(_, _, field_values)) => Rc.clone(field_values), _ => empty_value_cell());
+    // One report per fn, method and trait member, in export order; a type's
+    // methods and a trait's members follow the type or trait.
+    reports := ArrayList(_EffectFnReport).new();
     (li : usize) = usize(0);
     while(li < labels.len(), {
       name := match(labels.get_cloned(li), .Some(l) => l, .None => String.new());
       ty := match(types.get(li), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+      value := values.get(li);
       li = (li + usize(1));
-      match(
-        ty,
-        Rc(.Func({ param_types, implicit_types, result, meta })) => {
-          seen_fns = (seen_fns + usize(1));
-          fn_sep := if(seen_fns < n_fns, String.from(","), String.new());
-          entries := ArrayList(String).new();
-          json_entries := ArrayList(String).new();
-          param_labels := Rc.clone(meta.*.param_labels);
-          (pi : usize) = usize(0);
-          while((pi < param_labels.len()) && (pi < param_types.len()), {
-            plabel := match(param_labels.get_cloned(pi), .Some(l) => l, .None => String.new());
-            pty := match(slot_pointee_at(&param_types, pi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-            pi = (pi + usize(1));
-            kinds := _effect_kinds_of_type(&pty, usize(0));
-            if(kinds.len() > usize(0), {
-              entries.push(`${plabel} : ${type_to_string(&pty)} [${_join_strings(&kinds, ", ")}]`);
-              json_entries.push(`{"param":"${_json_escape(plabel.clone())}","type":"${_json_escape(type_to_string(&pty))}","via":"param","kinds":[${_json_string_list(&kinds)}]}`);
-            });
-          });
-          implicit_labels := Rc.clone(meta.*.implicit_labels);
-          (ii : usize) = usize(0);
-          while((ii < implicit_labels.len()) && (ii < implicit_types.len()), {
-            ilabel := match(implicit_labels.get_cloned(ii), .Some(l) => l, .None => String.new());
-            ity := match(implicit_types.get(ii), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-            ii = (ii + usize(1));
-            // An implicit (`using`) parameter is an effect by construction.
-            kinds := _effect_kinds_of_type(&ity, usize(0));
-            if(kinds.len() == usize(0), {
-              kinds.push(String.from("implicit"));
-            });
-            entries.push(`using ${ilabel} : ${type_to_string(&ity)} [${_join_strings(&kinds, ", ")}]`);
-            json_entries.push(`{"param":"${_json_escape(ilabel.clone())}","type":"${_json_escape(type_to_string(&ity))}","via":"implicit","kinds":[${_json_string_list(&kinds)}]}`);
-          });
-          // A `Result` result, or a future of one, can fail.
-          rty := t_slot_pointee(&result);
-          if(_result_is_fallible(&rty), {
-            entries.push(`-> ${type_to_string(&rty)} [fallible]`);
-            json_entries.push(`{"param":"result","type":"${_json_escape(type_to_string(&rty))}","via":"result","kinds":["fallible"]}`);
-          });
-          if(as_json, {
-            println(`    {"name":"${_json_escape(name.clone())}","effects":[${_join_strings(&json_entries, ",")}]}${fn_sep}`);
-          }, {
-            if(entries.len() == usize(0), {
-              println(`  ${name}: (none)`);
-            }, {
-              println(`  ${name}: ${_join_strings(&entries, "; ")}`);
-            });
-          });
-        },
-        _ => ()
+      cond(
+        is_function_type(&ty) => reports.push(_effect_report_fn(&name, &Option(String).None, &ty, false, &outcome.env)),
+        true => match(
+          value,
+          .Some(Rc(.TypeVal(exported))) => _effect_report_members(&name, &exported, &outcome.env, &mut reports),
+          _ => ()
+        )
       );
     });
     if(as_json, {
+      println(`  {"file":"${_json_escape(file.clone())}","functions":[`);
+      (ri : usize) = usize(0);
+      while(ri < reports.len(), {
+        fn_sep := if((ri + usize(1)) < reports.len(), String.from(","), String.new());
+        println(`    ${reports(ri).json.clone()}${fn_sep}`);
+        ri = (ri + usize(1));
+      });
       println(`  ]}${sep}`);
     }, {
-      if(n_fns == usize(0), {
+      println(`${file}`);
+      (ri : usize) = usize(0);
+      while(ri < reports.len(), {
+        println(`  ${reports(ri).human.clone()}`);
+        ri = (ri + usize(1));
+      });
+      if(reports.len() == usize(0), {
         println(String.from("  (no exported functions)"));
       });
     });
@@ -8824,61 +8791,560 @@ run_effects :: (
   });
   .Ok(())
 });
-/// The capability kinds a parameter of type `t` hands its callee: `io` (the
-/// prelude `Io`), `alloc` (the prelude `Allocator`). Struct and enum fields
-/// are searched two levels deep, so a record holding both reports both and an
-/// `Option(Allocator)` reports `alloc`. Empty = an ordinary value parameter.
-_effect_kinds_of_type :: (fn(t : &TypeValue, depth : usize) -> ArrayList(String))({
-  kinds := ArrayList(String).new();
-  // Both are identified by their declaration (a user struct of the same
-  // name is not one); their own fields are a context and a table.
-  cond(
-    is_prelude_io_struct(t) => _push_unique(&mut kinds, String.from("io")),
-    is_prelude_allocator_struct(t) => _push_unique(&mut kinds, String.from("alloc")),
-    (depth >= usize(2)) => (),
-    true => {
-      fields := ArrayList(TypeValue).new();
-      match(
-        t,
-        Rc(.Struct({ field_types })) => {
-          (fi : usize) = usize(0);
-          while(fi < field_types.len(), {
-            match(field_types.get(fi), .Some(x) => fields.push(x), .None => ());
-            fi = (fi + usize(1));
-          });
-        },
-        Rc(.EnumT({ variant_fields })) => {
-          (vi : usize) = usize(0);
-          while(vi < variant_fields.len(), {
-            match(
-              variant_fields.get(vi),
-              .Some(vfs) => {
-                (fi : usize) = usize(0);
-                while(fi < vfs.len(), {
-                  match(vfs.get(fi), .Some(x) => fields.push(x), .None => ());
-                  fi = (fi + usize(1));
-                });
-              },
-              .None => ()
-            );
-            vi = (vi + usize(1));
-          });
-        },
-        _ => ()
+/// One `yo effects` line, rendered both ways.
+_EffectFnReport :: struct(human : String, json : String);
+/// One capability a parameter's type holds: its kind (`io`, `alloc`,
+/// `duck`, `handler`), the field path from the parameter to it (`c.sink`),
+/// and for a handler its traits and dispatch (`static` for a type variable
+/// or `Impl(...)`, `dyn` for a `Dyn(...)` or a function value).
+_EffectLeaf :: struct(kind : String, path : String, traits : ArrayList(String), dispatch : String);
+/// The kinds of a function's result: the protocol that steps it
+/// (`future`, `stream`, `iterator`, `coroutine`, `fn`, or empty for an eager
+/// value), whether it is erased behind a box, and where a `Result` sits
+/// (`value`, `output`, `item`, `return`, or empty).
+_EffectResult :: struct(kinds : ArrayList(String), protocol : String, erased : bool, fallible_in : String);
+/// The methods of the exported type `exported`, or the members of the
+/// exported trait, as `Owner.member` reports. A trait member's `self` is
+/// the implementer, not a capability, and is not walked.
+_effect_report_members :: (
+  fn(owner : &String, exported : &TypeValue, env : &Environment, reports : &mut ArrayList(_EffectFnReport)) -> unit
+)({
+  match(
+    exported,
+    Rc(.TraitT({ body })) => {
+      member_labels := body.field_labels();
+      member_types := body.field_types();
+      (mi : usize) = usize(0);
+      while(mi < member_labels.len(), {
+        match(
+          member_types.get(mi),
+          .Some(mt) => if(is_function_type(mt), {
+            reports.push(_effect_report_fn(&member_labels(mi), &Option(String).Some(owner.clone()), mt, true, env));
+          }),
+          .None => ()
+        );
+        mi = (mi + usize(1));
+      });
+    },
+    _ => {
+      type_id_ := match(
+        exported,
+        Rc(.Struct({ id, is_source_namespace })) => if(is_source_namespace.*, String.new(), id.clone()),
+        Rc(.EnumT({ id })) => id.clone(),
+        _ => String.new()
       );
-      (k : usize) = usize(0);
-      while(k < fields.len(), {
-        inner := recur(&fields(k), depth + usize(1));
-        (ki : usize) = usize(0);
-        while(ki < inner.len(), {
-          _push_unique(&mut kinds, &inner(ki));
-          ki = (ki + usize(1));
+      if(type_id_.len() == usize(0), {
+        return(());
+      });
+      entries := get_type_trait_methods_for_type(&type_id_);
+      seen := ArrayList(String).new();
+      (ei : usize) = usize(0);
+      while(ei < entries.len(), {
+        entry := entries(ei).clone();
+        ei = (ei + usize(1));
+        if(is_function_type(&entry.ty) && !entry.label.starts_with("__") && !seen.contains(&entry.label), {
+          seen.push(entry.label.clone());
+          reports.push(_effect_report_fn(&entry.label, &Option(String).Some(owner.clone()), &entry.ty, false, env));
         });
-        k = (k + usize(1));
       });
     }
   );
-  kinds
+});
+/// The report of one function: each parameter whose type holds a capability,
+/// each implicit (`using`) parameter, and the result's kinds.
+_effect_report_fn :: (
+  fn(name : &String, owner : &Option(String), fty : &TypeValue, skip_self : bool, env : &Environment) -> _EffectFnReport
+)({
+  shown := match(owner, .Some(o) => `${o}.${name}`, .None => name.clone());
+  entries := ArrayList(String).new();
+  json_entries := ArrayList(String).new();
+  generics := ArrayList(String).new();
+  match(
+    fty,
+    Rc(.Func({ forall_types, param_types, implicit_types, result, meta })) => {
+      forall_labels := Rc.clone(meta.*.*.forall_labels);
+      (gi : usize) = usize(0);
+      while(gi < forall_labels.len(), {
+        glabel := match(forall_labels.get_cloned(gi), .Some(l) => l, .None => String.new());
+        gty := match(forall_types.get(gi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        gi = (gi + usize(1));
+        bound_names := ArrayList(String).new();
+        // A `where` clause stamps its bound on the binder the parameters
+        // hold, which can be another `SomeT` than the generic clause's.
+        (bty : TypeValue) = Rc.clone(&gty);
+        (si : usize) = usize(0);
+        while(si < param_types.len(), {
+          match(
+            param_types.get(si),
+            .Some(pt) => match(
+              _effect_find_binder(&pt, &glabel),
+              .Some(found) => {
+                bty = found;
+              },
+              .None => ()
+            ),
+            .None => ()
+          );
+          si = (si + usize(1));
+        });
+        match(
+          &bty,
+          Rc(.SomeT({ bounds })) => {
+            required := bounds.required();
+            (bi : usize) = usize(0);
+            while(bi < required.len(), {
+              bname := _effect_trait_name(&required(bi), env);
+              _push_unique(&mut bound_names, &bname);
+              bi = (bi + usize(1));
+            });
+          },
+          _ => ()
+        );
+        generics.push(`{"name":"${_json_escape(glabel.clone())}","bounds":[${_json_string_list(&bound_names)}],"duck":${_effect_json_bool(gbc_is_duck_binder(&gty) || gbc_is_duck_binder(&bty))}}`);
+      });
+      param_labels := Rc.clone(meta.*.*.param_labels);
+      (pi : usize) = usize(0);
+      while((pi < param_labels.len()) && (pi < param_types.len()), {
+        plabel := match(param_labels.get_cloned(pi), .Some(l) => l, .None => String.new());
+        pslot := match(param_types.get(pi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        pi = (pi + usize(1));
+        if(skip_self && (plabel == "self"), {
+          continue;
+        });
+        leaves := _effect_leaves_of(&pslot, &plabel, env);
+        if(leaves.len() > usize(0), {
+          ptext := _effect_type_text(&pslot, env);
+          entries.push(`${plabel} : ${ptext} [${_effect_kinds_text(&leaves)}]`);
+          (lfi : usize) = usize(0);
+          while(lfi < leaves.len(), {
+            json_entries.push(_effect_leaf_json(&plabel, &ptext, "param", &leaves(lfi)));
+            lfi = (lfi + usize(1));
+          });
+        });
+      });
+      implicit_labels := Rc.clone(meta.*.*.implicit_labels);
+      (ii : usize) = usize(0);
+      while((ii < implicit_labels.len()) && (ii < implicit_types.len()), {
+        ilabel := match(implicit_labels.get_cloned(ii), .Some(l) => l, .None => String.new());
+        ity := match(implicit_types.get(ii), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        ii = (ii + usize(1));
+        // An implicit (`using`) parameter is an effect by construction.
+        leaves := _effect_leaves_of(&ity, &ilabel, env);
+        if(leaves.len() == usize(0), {
+          leaves.push(_EffectLeaf(kind : String.from("implicit"), path : ilabel.clone(), traits : ArrayList(String).new(), dispatch : String.new()));
+        });
+        itext := _effect_type_text(&ity, env);
+        entries.push(`using ${ilabel} : ${itext} [${_effect_kinds_text(&leaves)}]`);
+        (lfi : usize) = usize(0);
+        while(lfi < leaves.len(), {
+          json_entries.push(_effect_leaf_json(&ilabel, &itext, "implicit", &leaves(lfi)));
+          lfi = (lfi + usize(1));
+        });
+      });
+      rty := t_slot_pointee(result);
+      verdict := _effect_classify_result(&rty);
+      if(verdict.kinds.len() > usize(0), {
+        rtext := _effect_type_text(&rty, env);
+        entries.push(`-> ${rtext} [${_join_strings(&verdict.kinds, ", ")}]`);
+        protocol_json := if(verdict.protocol.len() > usize(0), `"${verdict.protocol}"`, String.from("null"));
+        fallible_json := if(verdict.fallible_in.len() > usize(0), `"${verdict.fallible_in}"`, String.from("null"));
+        json_entries.push(
+          `{"param":"result","type":"${_json_escape(rtext.clone())}","via":"result","kinds":[${_json_string_list(&verdict.kinds)}],"protocol":${protocol_json},"erased":${_effect_json_bool(verdict.erased)},"fallible_in":${fallible_json}}`
+        );
+      });
+    },
+    _ => ()
+  );
+  owner_json := match(owner, .Some(o) => `"${_json_escape(o.clone())}"`, .None => String.from("null"));
+  human := if(entries.len() == usize(0), `${shown}: (none)`, `${shown}: ${_join_strings(&entries, "; ")}`);
+  _EffectFnReport(
+    human : human,
+    json : `{"name":"${_json_escape(name.clone())}","owner":${owner_json},"generics":[${_join_strings(&generics, ",")}],"effects":[${_join_strings(&json_entries, ",")}]}`
+  )
+});
+/// The capability leaves of the parameter `label : slot`.
+_effect_leaves_of :: (fn(slot : &TypeValue, label : &String, env : &Environment) -> ArrayList(_EffectLeaf))({
+  leaves := ArrayList(_EffectLeaf).new();
+  visited := HashSet(String).new();
+  _effect_walk(slot, label, env, &mut visited, &mut leaves);
+  leaves
+});
+/// The capabilities a value of type `t` hands its holder, found by a walk
+/// with no depth cap: struct fields and enum payloads, type arguments (so
+/// `Box`, `Rc`, `Arc`, `Weak`, `Option` and the collections), reference and
+/// pointer targets, and array, slice and tuple elements. `visited` holds
+/// each struct or enum id walked, so a recursive type ends. A leaf is the
+/// prelude `Io` (`io`) or `Allocator` (`alloc`), a `duck(T)` binder
+/// (`duck`), or an abstract value whose code the caller supplies
+/// (`handler`): a type variable or `Impl(...)` with a bound that declares a
+/// method, a `Dyn(...)`, or a function value. A marker bound (`Send`,
+/// `Copy`) or an unbounded variable is no leaf: the body can only move or
+/// drop the value. The walk does not enter a handler's traits or a function
+/// type's parameters: those are what the handler is handed, not what the
+/// holder holds. A type argument is walked at its holder's path, a field at
+/// `path.field`, an enum payload at `path.Variant`.
+_effect_walk :: (
+  fn(t : &TypeValue, path : &String, env : &Environment, visited : &mut HashSet(String), leaves : &mut ArrayList(_EffectLeaf)) -> unit
+)({
+  if(is_prelude_io_struct(t), {
+    _push_effect_leaf(leaves, String.from("io"), path, ArrayList(String).new(), String.new());
+    return(());
+  });
+  if(is_prelude_allocator_struct(t), {
+    _push_effect_leaf(leaves, String.from("alloc"), path, ArrayList(String).new(), String.new());
+    return(());
+  });
+  match(
+    t,
+    Rc(.Reference(pointee, _, _)) => recur(pointee, path, env, visited, leaves),
+    Rc(.ValueSlot(inner)) => recur(inner, path, env, visited, leaves),
+    Rc(.Pointer(pointee)) => recur(pointee, path, env, visited, leaves),
+    Rc(.Array({ element })) => recur(element, path, env, visited, leaves),
+    Rc(.SliceT(element)) => recur(element, path, env, visited, leaves),
+    Rc(.RefineT({ inner })) => recur(inner, path, env, visited, leaves),
+    Rc(.Tuple({ field_labels, field_types })) => {
+      (ti : usize) = usize(0);
+      while(ti < field_types.len(), {
+        tlabel := match(field_labels.get_cloned(ti), .Some(l) => if(l.len() > usize(0), l, ti.to_string()), .None => ti.to_string());
+        sub := `${path}.${tlabel}`;
+        match(field_types.get(ti), .Some(ft) => recur(&ft, &sub, env, visited, leaves), .None => ());
+        ti = (ti + usize(1));
+      });
+    },
+    Rc(.Struct({ id, field_labels, field_types, type_arguments, is_source_namespace })) => if(!is_source_namespace.* && visited.insert(id.clone()), {
+      (ai : usize) = usize(0);
+      while(ai < type_arguments.len(), {
+        match(type_arguments.get(ai), .Some(ta) => recur(&ta, path, env, visited, leaves), .None => ());
+        ai = (ai + usize(1));
+      });
+      (si : usize) = usize(0);
+      while(si < field_types.len(), {
+        slabel := match(field_labels.get_cloned(si), .Some(l) => l, .None => si.to_string());
+        sub := `${path}.${slabel}`;
+        match(field_types.get(si), .Some(ft) => recur(&ft, &sub, env, visited, leaves), .None => ());
+        si = (si + usize(1));
+      });
+    }),
+    Rc(.EnumT({ id, variant_names, variant_fields, type_arguments })) => if(visited.insert(id.clone()), {
+      (ai : usize) = usize(0);
+      while(ai < type_arguments.len(), {
+        match(type_arguments.get(ai), .Some(ta) => recur(&ta, path, env, visited, leaves), .None => ());
+        ai = (ai + usize(1));
+      });
+      (vi : usize) = usize(0);
+      while(vi < variant_fields.len(), {
+        vname := match(variant_names.get_cloned(vi), .Some(n) => n, .None => vi.to_string());
+        sub := `${path}.${vname}`;
+        match(
+          variant_fields.get(vi),
+          .Some(vfs) => {
+            (vfi : usize) = usize(0);
+            while(vfi < vfs.len(), {
+              match(vfs.get(vfi), .Some(ft) => recur(&ft, &sub, env, visited, leaves), .None => ());
+              vfi = (vfi + usize(1));
+            });
+          },
+          .None => ()
+        );
+        vi = (vi + usize(1));
+      });
+    }),
+    // As written: an `Impl(...)` the body resolved to a concrete type is
+    // still the abstract value its signature declares.
+    Rc(.SomeT({ bounds })) => cond(
+      gbc_is_duck_binder(t) => _push_effect_leaf(leaves, String.from("duck"), path, ArrayList(String).new(), String.new()),
+      true => {
+        required := bounds.required();
+        traits := _effect_handler_traits(&required, env);
+        if(traits.len() > usize(0), {
+          _push_effect_leaf(leaves, String.from("handler"), path, traits, String.from("static"));
+        });
+      }
+    ),
+    Rc(.DynT({ required_trait_types })) => {
+      required := _effect_type_list(required_trait_types);
+      traits := _effect_handler_traits(&required, env);
+      if(traits.len() > usize(0), {
+        _push_effect_leaf(leaves, String.from("handler"), path, traits, String.from("dyn"));
+      });
+    },
+    // A function value: code the caller supplies, called indirectly.
+    Rc(.Func(_, _, _, _, _, _, _)) => {
+      fn_traits := ArrayList(String).new();
+      fn_traits.push(String.from("fn"));
+      _push_effect_leaf(leaves, String.from("handler"), path, fn_traits, String.from("dyn"));
+    },
+    _ => ()
+  );
+});
+/// Record a leaf unless one of the same kind and traits is already recorded
+/// (the first path to it is kept).
+_push_effect_leaf :: (
+  fn(leaves : &mut ArrayList(_EffectLeaf), kind : String, path : &String, traits : ArrayList(String), dispatch : String) -> unit
+)({
+  (i : usize) = usize(0);
+  while(i < leaves.len(), {
+    if((leaves(i).kind == kind) && (_join_strings(&leaves(i).traits, ",") == _join_strings(&traits, ",")) && (leaves(i).dispatch == dispatch), {
+      return(());
+    });
+    i = (i + usize(1));
+  });
+  leaves.push(_EffectLeaf(kind : kind, path : path.clone(), traits : traits, dispatch : dispatch));
+});
+/// The names of the bounds in `bounds` that declare a method: the traits a
+/// handler's code is called through. A marker trait (no member of its own:
+/// `Send`, `Copy`) names nothing.
+_effect_handler_traits :: (fn(bounds : &ArrayList(TypeValue), env : &Environment) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < bounds.len(), {
+    declares := match(
+      &bounds(i),
+      Rc(.FnTraitT(_, _, _, _, _, _)) => true,
+      Rc(.FutureTraitT(_, _, _)) => true,
+      Rc(.TraitT({ body })) => {
+        member_types := body.field_types();
+        (mi : usize) = usize(0);
+        (found : bool) = false;
+        while(!found && (mi < member_types.len()), {
+          found = is_function_type(&member_types(mi));
+          mi = (mi + usize(1));
+        });
+        found
+      },
+      _ => false
+    );
+    if(declares, {
+      tname := _effect_trait_name(&bounds(i), env);
+      _push_unique(&mut out, &tname);
+    });
+    i = (i + usize(1));
+  });
+  out
+});
+/// A trait's name as written: its own name, the base of an `Fn`/`Future`
+/// trait, or for an instance of a generic trait (`Ord(T)`, which has no name
+/// of its own) the name its constructor is bound to.
+_effect_trait_name :: (fn(t : &TypeValue, env : &Environment) -> String)(
+  match(
+    t,
+    Rc(.FnTraitT({ base_name })) => base_name.clone(),
+    Rc(.FutureTraitT({ base_name })) => base_name.clone(),
+    Rc(.TraitT({ name, id })) => cond(
+      (name.len() > usize(0)) => name.clone(),
+      true => {
+        // An instance of a generic trait is named by its constructor; any
+        // other nameless trait (one held before its binding named it) by
+        // the binding of its id.
+        (key : String) = id.clone();
+        (by_fn : bool) = false;
+        match(
+          lookup_trait_ctor_fid(id),
+          .Some(fid) => {
+            key = fid;
+            by_fn = true;
+          },
+          .None => ()
+        );
+        match(
+          _effect_env_binding_name(env, &key, by_fn),
+          .Some(n) => n,
+          .None => match(
+            mm_prelude_env(),
+            .Some(penv) => match(_effect_env_binding_name(&penv, &key, by_fn), .Some(n) => n, .None => String.from("trait")),
+            .None => String.from("trait")
+          )
+        )
+      }
+    ),
+    _ => type_to_string(t)
+  )
+);
+/// The name bound in `env` to the function with id `key` (`by_fn`) or to
+/// the trait with id `key`, innermost frame first.
+_effect_env_binding_name :: (fn(env : &Environment, key : &String, by_fn : bool) -> Option(String))({
+  (fi : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    match(
+      env.frame_at(fi),
+      .Some(fr) => {
+        (vi : usize) = usize(0);
+        while(vi < fr.variables_len(), {
+          match(
+            fr.variable_at(vi),
+            .Some(v) => match(
+              v.*.value().get(usize(0)),
+              .Some(vv) => {
+                bound_here := match(
+                  &vv,
+                  Rc(.FuncVal(fd, _)) => (by_fn && (fd.*.*.func_id == key.*)),
+                  Rc(.TypeVal(Rc(.TraitT({ id : bound_id })))) => (!by_fn && (bound_id.* == key.*)),
+                  _ => false
+                );
+                if(bound_here, {
+                  return(.Some(v.*.name.clone()));
+                });
+              },
+              .None => ()
+            ),
+            .None => ()
+          );
+          vi = (vi + usize(1));
+        });
+      },
+      .None => ()
+    );
+  });
+  .None
+});
+/// The kinds of a parameter's leaves, one bracket's text: `io`, `alloc`,
+/// `duck`, then `handler: ` and every handler's traits.
+_effect_kinds_text :: (fn(leaves : &ArrayList(_EffectLeaf)) -> String)({
+  parts := ArrayList(String).new();
+  handler_traits := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < leaves.len(), {
+    if(leaves(i).kind == "handler", {
+      (ti : usize) = usize(0);
+      while(ti < leaves(i).traits.len(), {
+        _push_unique(&mut handler_traits, &leaves(i).traits(ti));
+        ti = (ti + usize(1));
+      });
+    }, {
+      _push_unique(&mut parts, &leaves(i).kind);
+    });
+    i = (i + usize(1));
+  });
+  ordered := ArrayList(String).new();
+  (ki : usize) = usize(0);
+  kind_order := ArrayList(String).new();
+  kind_order.push(String.from("io"));
+  kind_order.push(String.from("alloc"));
+  kind_order.push(String.from("implicit"));
+  kind_order.push(String.from("duck"));
+  while(ki < kind_order.len(), {
+    if(parts.contains(&kind_order(ki)), {
+      ordered.push(kind_order(ki).clone());
+    });
+    ki = (ki + usize(1));
+  });
+  if(handler_traits.len() > usize(0), {
+    ordered.push(`handler: ${_join_strings(&handler_traits, ", ")}`);
+  });
+  _join_strings(&ordered, ", ")
+});
+/// One leaf as a JSON entry.
+_effect_leaf_json :: (fn(label : &String, type_text : &String, via : &(str, static), leaf : &_EffectLeaf) -> String)({
+  out := `{"param":"${_json_escape(label.clone())}","type":"${_json_escape(type_text.clone())}","via":"${via}","kinds":["${leaf.kind}"],"path":"${_json_escape(leaf.path.clone())}"`;
+  if(leaf.kind == "handler", {
+    out.push_str(`,"traits":[${_json_string_list(&leaf.traits)}],"dispatch":"${leaf.dispatch}"`.as_str());
+  });
+  out.push_str("}");
+  out
+});
+/// A result's kinds (VERDICTS-101): `suspends` when stepping it needs an
+/// `Io` (`Impl(Future(T))`, `BoxFuture(T)`, `Impl(Stream(...))`), `lazy`
+/// when a plain call steps it (`Impl(Iterator(...))`, `Impl(Coroutine(...))`,
+/// a returned `Impl(Fn(...))`, and their `Box(Dyn(...))` forms), and
+/// `fallible` when the value, a future's output, an iterator's or stream's
+/// `Item` or a coroutine's `Return` is a `Result`.
+_effect_classify_result :: (fn(t : &TypeValue) -> _EffectResult)({
+  (protocol : String) = String.new();
+  (erased : bool) = false;
+  (fallible_in : String) = String.new();
+  (carried : Option(TypeValue)) = Option(TypeValue).None;
+  traits := ArrayList(TypeValue).new();
+  cond(
+    is_box_future_type(t) => {
+      protocol = String.from("future");
+      erased = true;
+      fallible_in = String.from("output");
+      carried = box_future_output(t);
+    },
+    true => match(
+      t,
+      Rc(.FutureTraitT(_, _, _)) => traits.push(Rc.clone(t)),
+      Rc(.SomeT({ bounds })) => {
+        traits = bounds.required();
+      },
+      _ => match(
+        unique_box_payload_type(t),
+        .Some(payload) => match(
+          &payload,
+          Rc(.DynT({ required_trait_types })) => {
+            erased = true;
+            traits = _effect_type_list(required_trait_types);
+          },
+          _ => ()
+        ),
+        .None => ()
+      )
+    )
+  );
+  (i : usize) = usize(0);
+  while((i < traits.len()) && (protocol.len() == usize(0)), {
+    match(
+      &traits(i),
+      Rc(.FutureTraitT({ output })) => {
+        protocol = String.from("future");
+        fallible_in = String.from("output");
+        carried = .Some(Rc.clone(output));
+      },
+      Rc(.FnTraitT(_, _, _, _, _, _)) => {
+        protocol = String.from("fn");
+      },
+      Rc(.TraitT({ name, assoc_constraint_labels, assoc_constraint_types })) => {
+        (assoc : String) = String.new();
+        cond(
+          (name.* == "Iterator") => {
+            protocol = String.from("iterator");
+            fallible_in = String.from("item");
+            assoc = String.from("Item");
+          },
+          (name.* == "Stream") => {
+            protocol = String.from("stream");
+            fallible_in = String.from("item");
+            assoc = String.from("Item");
+          },
+          (name.* == "Coroutine") => {
+            protocol = String.from("coroutine");
+            fallible_in = String.from("return");
+            assoc = String.from("Return");
+          },
+          true => ()
+        );
+        (ci : usize) = usize(0);
+        while((assoc.len() > usize(0)) && (ci < assoc_constraint_labels.len()), {
+          if(match(assoc_constraint_labels.get_cloned(ci), .Some(l) => (l == assoc), .None => false), {
+            carried = assoc_constraint_types.get(ci);
+          });
+          ci = (ci + usize(1));
+        });
+      },
+      _ => ()
+    );
+    i = (i + usize(1));
+  });
+  kinds := ArrayList(String).new();
+  cond(
+    ((protocol == "future") || (protocol == "stream")) => kinds.push(String.from("suspends")),
+    (protocol.len() > usize(0)) => kinds.push(String.from("lazy")),
+    true => ()
+  );
+  fallible := cond(
+    (protocol.len() == usize(0)) => {
+      fallible_in = String.from("value");
+      _is_result_type(t)
+    },
+    true => match(&carried, .Some(c) => _is_result_type(c), .None => false)
+  );
+  if(fallible, {
+    kinds.push(String.from("fallible"));
+  }, {
+    fallible_in = String.new();
+  });
+  _EffectResult(kinds : kinds, protocol : protocol, erased : erased, fallible_in : fallible_in)
 });
 /// Whether `t` is a `Result(T, E)`: an enum spelled `Result(...)` whose two
 /// variants are `Ok` and `Err`, the shape `try` accepts.
@@ -8894,26 +9360,189 @@ _is_result_type :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// Whether a function with result `t` can fail: `t` is a `Result`, or a
-/// future (a bare `FutureTraitT` or an `Impl(...)` bounded by one) whose
-/// output is.
-_result_is_fallible :: (fn(t : &TypeValue) -> bool)(
+/// A parameter or result type as written: a reference with its `&`/`&mut`,
+/// a type variable by its name (not its bounds), `Impl(...)` and `Dyn(...)`
+/// with their traits, a trait with its associated-type constraints
+/// (`Iterator(Item := i32)`) or its arguments (`Ord(T)`), an `Fn` trait with
+/// its parameter labels, and a generic type's instance with its arguments
+/// spelled the same way. Everything else is `type_to_string`'s.
+_effect_type_text :: (fn(t : &TypeValue, env : &Environment) -> String)(
   match(
     t,
-    Rc(.FutureTraitT({ output })) => _is_result_type(output),
-    Rc(.SomeT({ bounds : fb })) => {
-      required := fb.required();
-      (i : usize) = usize(0);
-      (found : bool) = false;
-      while(!found && (i < required.len()), {
-        found = match(required.get(i).cloned(), .Some(rt) => match(&rt, Rc(.FutureTraitT({ output })) => _is_result_type(output), _ => false), .None => false);
-        i = (i + usize(1));
-      });
-      found
+    Rc(.Reference(pointee, mutable, _)) => {
+      inner := recur(pointee, env);
+      shown := if(inner.starts_with("fn("), `(${inner})`, inner);
+      if(mutable.*, `&mut ${shown}`, `&${shown}`)
     },
-    _ => _is_result_type(t)
+    Rc(.ValueSlot(inner)) => if(t_slot_is_borrow(inner), `(${recur(inner, env)})`, recur(inner, env)),
+    Rc(.SomeT({ name, bounds })) => if(name.* == "Impl", {
+      required := bounds.required();
+      `Impl(${_effect_bounds_text(&required, " + ", env)})`
+    }, name.clone()),
+    Rc(.DynT({ required_trait_types })) => {
+      required := _effect_type_list(required_trait_types);
+      `Dyn(${_effect_bounds_text(&required, ", ", env)})`
+    },
+    Rc(.TraitT({ id, assoc_constraint_labels, assoc_constraint_types })) => {
+      base := _effect_trait_name(t, env);
+      cond(
+        (assoc_constraint_labels.len() > usize(0)) => {
+          parts := ArrayList(String).new();
+          (ci : usize) = usize(0);
+          while(ci < assoc_constraint_labels.len(), {
+            clabel := match(assoc_constraint_labels.get_cloned(ci), .Some(l) => l, .None => String.new());
+            ctext := match(assoc_constraint_types.get(ci), .Some(ct) => recur(&ct, env), .None => String.from("?"));
+            parts.push(`${clabel} := ${ctext}`);
+            ci = (ci + usize(1));
+          });
+          `${base}(${_join_strings(&parts, ", ")})`
+        },
+        true => match(
+          lookup_trait_type_args(id),
+          .Some(trait_args) => if(trait_args.len() > usize(0), `${base}(${_effect_bounds_text(&trait_args, ", ", env)})`, base),
+          .None => base
+        )
+      )
+    },
+    Rc(.FnTraitT({ base_name, call_param_labels, call_param_types, call_result })) => {
+      parts := ArrayList(String).new();
+      (ci : usize) = usize(0);
+      while(ci < call_param_types.len(), {
+        clabel := match(call_param_labels.get_cloned(ci), .Some(l) => l, .None => String.new());
+        ctext := match(call_param_types.get(ci), .Some(ct) => recur(&ct, env), .None => String.from("?"));
+        parts.push(if(clabel.len() > usize(0), `${clabel} : ${ctext}`, ctext));
+        ci = (ci + usize(1));
+      });
+      `${base_name}(${_join_strings(&parts, ", ")}) -> ${recur(call_result, env)}`
+    },
+    Rc(.FutureTraitT({ base_name, output })) => `${base_name}(${recur(output, env)})`,
+    Rc(.Struct({ id, name, type_arguments, is_source_namespace })) => if(is_source_namespace.*, type_to_string(t), _effect_instance_text(t, id, name, type_arguments, env)),
+    Rc(.EnumT({ id, name, type_arguments })) => _effect_instance_text(t, id, name, type_arguments, env),
+    _ => type_to_string(t)
   )
 );
+/// The traits of a bound list as `_effect_type_text` spells each, joined.
+_effect_bounds_text :: (fn(bounds : &ArrayList(TypeValue), sep : &(str, static), env : &Environment) -> String)({
+  parts := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < bounds.len(), {
+    parts.push(_effect_type_text(&bounds(i), env));
+    i = (i + usize(1));
+  });
+  _join_strings(&parts, sep)
+});
+/// A generic type's instance (`ArrayList(T)`, `Box(Dyn(Emit))`) with its
+/// arguments spelled by `_effect_type_text`: the constructor's name from the
+/// instance's display name, the arguments from its type arguments. When the
+/// display name has a different argument count (a constructor that also
+/// takes a value), `type_to_string`'s rendering is kept.
+_effect_instance_text :: (
+  fn(t : &TypeValue, id : &String, name : &String, type_arguments : &SharedList(TypeValue), env : &Environment) -> String
+)({
+  if(type_arguments.len() == usize(0), {
+    return(type_to_string(t));
+  });
+  // `Box`, `Rc`, `Arc` and `Weak` instances carry their spelling as their
+  // name; every other instance has it in the display table.
+  display := cond(
+    (name.len() > usize(0)) => if(name.find(String.from("(")).is_some(), name.clone(), {
+      return(type_to_string(t));
+    }),
+    true => match(
+      type_display_name(id),
+      .Some(d) => d,
+      .None => {
+        return(type_to_string(t));
+      }
+    )
+  );
+  open := match(
+    display.find(String.from("(")),
+    .Some(p) => p,
+    .None => {
+      return(type_to_string(t));
+    }
+  );
+  // The display name's top-level argument count.
+  (depth : usize) = usize(0);
+  (count : usize) = usize(1);
+  (ci : usize) = (open + usize(1));
+  while(ci < display.len(), {
+    b := display.byte_at(ci);
+    cond(
+      (b == u8(40)) => {
+        depth = (depth + usize(1));
+      },
+      (b == u8(41)) => if(depth > usize(0), {
+        depth = (depth - usize(1));
+      }),
+      ((b == u8(44)) && (depth == usize(0))) => {
+        count = (count + usize(1));
+      },
+      true => ()
+    );
+    ci = (ci + usize(1));
+  });
+  if(count != type_arguments.len(), {
+    return(type_to_string(t));
+  });
+  arg_texts := ArrayList(String).new();
+  (ai : usize) = usize(0);
+  while(ai < type_arguments.len(), {
+    match(type_arguments.get(ai), .Some(ta) => arg_texts.push(_effect_type_text(&ta, env)), .None => ());
+    ai = (ai + usize(1));
+  });
+  `${display.substring(usize(0), open)}(${_join_strings(&arg_texts, ", ")})`
+});
+/// `b` as a JSON literal.
+_effect_json_bool :: (fn(b : bool) -> String)(if(b, String.from("true"), String.from("false")));
+/// A shared type list as a plain list.
+_effect_type_list :: (fn(xs : &SharedList(TypeValue)) -> ArrayList(TypeValue))({
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < xs.len(), {
+    match(xs.get(i), .Some(x) => out.push(x), .None => ());
+    i = (i + usize(1));
+  });
+  out
+});
+/// The type variable named `name` inside `t` (a parameter's slot): through
+/// references, pointers, elements and type arguments. The one with bounds
+/// or a `duck(...)` clause is preferred; `.None` when `t` does not mention it.
+_effect_find_binder :: (fn(t : &TypeValue, name : &String) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.SomeT({ name : some_name, bounds })) => if((some_name.* == name.*) && ((bounds.required().len() > usize(0)) || gbc_is_duck_binder(t)), .Some(Rc.clone(t)), .None),
+    Rc(.Reference(pointee, _, _)) => recur(pointee, name),
+    Rc(.ValueSlot(inner)) => recur(inner, name),
+    Rc(.Pointer(pointee)) => recur(pointee, name),
+    Rc(.Array({ element })) => recur(element, name),
+    Rc(.SliceT(element)) => recur(element, name),
+    Rc(.Struct({ type_arguments })) => _effect_find_binder_in(type_arguments, name),
+    Rc(.EnumT({ type_arguments })) => _effect_find_binder_in(type_arguments, name),
+    Rc(.Tuple({ field_types })) => _effect_find_binder_in(field_types, name),
+    _ => .None
+  )
+);
+/// `_effect_find_binder` over each type of a list.
+_effect_find_binder_in :: (fn(ts : &SharedList(TypeValue), name : &String) -> Option(TypeValue))({
+  (i : usize) = usize(0);
+  while(i < ts.len(), {
+    match(
+      ts.get(i),
+      .Some(x) => match(
+        _effect_find_binder(&x, name),
+        .Some(found) => {
+          return(.Some(found));
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  .None
+});
 _push_unique :: (fn(xs : &mut ArrayList(String), x : &String) -> unit)({
   (i : usize) = usize(0);
   while(i < xs.len(), {
@@ -11675,18 +12304,31 @@ Examples:
       tr(
         `Usage: yo effects <file-or-dir> [options]
 
-Report which capabilities each EXPORTED top-level fn requires, read off the
-function types the type checker computed: a parameter whose type is the
-prelude Io is kind 'io', the prelude Allocator kind 'alloc'; a struct or
-enum holding them (an Option(Allocator)) reports each one's kind. A result
-that is a Result, or a future of one, is kind 'fallible'. A fn none of this
-applies to is pure with respect to capabilities: it cannot use what it was
-not handed.
+Report which capabilities each EXPORTED top-level fn, each method of an
+exported type and each member of an exported trait requires, read off the
+function types the type checker computed. A parameter's type is walked
+whole (fields, type arguments, references, elements); it reports:
+  io         the prelude Io
+  alloc      the prelude Allocator
+  handler    a value whose code the caller supplies: a type variable or
+             Impl(...) bounded by a trait that declares a method, a
+             Dyn(...), a function value; its traits are named
+  duck       a duck(T) type variable
+A result reports:
+  suspends   stepping it needs an Io: a future, a BoxFuture, a stream
+  lazy       a plain call steps it: an iterator, a coroutine, a closure
+  fallible   it is a Result, or a future's output, an item or a
+             coroutine's return is one
+'(none)' means no parameter holds an Io, an Allocator or code the caller
+supplies, and the result is an eager value that is not a Result: the fn
+cannot use what it was not handed.
 
 Options:
   --json                    One JSON object per module: {"file", "functions":
-                            [{"name", "effects": [{"param", "type", "via",
-                            "kinds"}]}]}
+                            [{"name", "owner", "generics", "effects":
+                            [{"param", "type", "via", "kinds", "path",
+                            "traits", "dispatch", "protocol", "erased",
+                            "fallible_in"}]}]}
   --exclude <path>          Exclude a directory/file (repeatable)
   --std-path <dir>          Override the std library directory
 
@@ -11695,16 +12337,27 @@ Examples:
   $ yo effects main.yo --json`,
         `用法：yo effects <file-or-dir> [options]
 
-报告每个导出的顶层函数需要哪些能力，直接读取类型检查器算出的函数类型：参数
-类型是 prelude 的 Io 时为 'io'，是 prelude 的 Allocator 时为 'alloc'；持有它们
-的结构体或枚举（如 Option(Allocator)）会报告其中每一种。结果是 Result 或其
-future 时为 'fallible'。以上都不适用的函数在能力意义上是纯函数：它用不到没有
-交给它的东西。
+报告每个导出的顶层函数、导出类型的每个方法和导出 trait 的每个成员需要哪些
+能力，直接读取类型检查器算出的函数类型。参数类型会被完整遍历（字段、类型参数、
+引用、元素），报告：
+  io         prelude 的 Io
+  alloc      prelude 的 Allocator
+  handler    由调用方提供代码的值：受声明了方法的 trait 约束的类型变量或
+             Impl(...)、Dyn(...)、函数值；会列出其 trait
+  duck       duck(T) 类型变量
+结果报告：
+  suspends   推进它需要 Io：future、BoxFuture、stream
+  lazy       普通调用即可推进：迭代器、协程、闭包
+  fallible   它本身是 Result，或 future 的输出、元素、协程的返回值是 Result
+'(none)' 表示没有参数持有 Io、Allocator 或调用方提供的代码，且结果是一个不是
+Result 的即时值：函数用不到没有交给它的东西。
 
 选项：
   --json                    每个模块一个 JSON 对象：{"file", "functions":
-                            [{"name", "effects": [{"param", "type", "via",
-                            "kinds"}]}]}
+                            [{"name", "owner", "generics", "effects":
+                            [{"param", "type", "via", "kinds", "path",
+                            "traits", "dispatch", "protocol", "erased",
+                            "fallible_in"}]}]}
   --exclude <path>          排除目录/文件（可重复）
   --std-path <dir>          覆盖标准库目录
 
@@ -12202,8 +12855,10 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
   // The generic-bounds check (E0634, plans/backlog/GENERIC_CONTRACT_MODEL.md
   // GCM-2) runs where its warning surfaces, and in the LSP, which shows the
   // open document's warnings. `yo fix --generic-bounds` turns it on itself.
+  // `yo effects` runs it for the `duck(...)` clauses it records: a duck
+  // binder is a kind of its own in the report.
   set_generic_bounds_check(
-    (subcmd == "check") || (subcmd == "compile") || (subcmd == "build") || (subcmd == "lsp")
+    (subcmd == "check") || (subcmd == "compile") || (subcmd == "build") || (subcmd == "lsp") || (subcmd == "effects")
   );
   if(subcmd == "explain", {
     try(run_explain(&argv, io));

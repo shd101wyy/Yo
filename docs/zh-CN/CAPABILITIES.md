@@ -49,27 +49,60 @@ std 授予的能力。程序把某个能力存进这样的变量，它就因程�
 
 ## 报告能力：`yo effects`
 
-`yo effects <file-or-dir>` 从每个导出的顶层 `fn` 的函数类型中读出这份清单，不读
-函数体，因此代理或沙箱可以回答"这段代码会不会做 I/O、分配内存或失败"：
+`yo effects <file-or-dir>` 从每个导出的顶层 `fn`、导出类型的每个方法和导出 trait
+的每个成员的函数类型中读出这份清单，不读函数体，因此代理或沙箱可以回答"这段代码
+会不会做 I/O、分配内存、运行我交给它的代码或失败"。对于一个含有 trait `Emit`、结构体
+`Ctx :: struct(io : Io, sink : Box(Dyn(Emit)))` 和带方法 `ping` 的类型 `Conn` 的
+模块：
 
 ```text
 lib.yo
+  Emit.emit: (none)
+  Conn.ping: io : Io [io]; -> Result(i32, i32) [fallible]
+  evens: out : &mut H [handler: Emit]
+  each: f : Impl(FnMut(x : i32) -> unit) [handler: FnMut]
+  with_ctx: c : &mut Ctx [io, handler: Emit]
+  sort: xs : &mut ArrayList(T) [handler: Ord]
   add: (none)
-  parse: -> Result(i32, String) [fallible]
-  tick: io : Io [io]
-  fill: alloc : Allocator [alloc]
-  later: io : Io [io]; -> Impl(Future(Result(i32, String))) [fallible]
+  later: io : Io [io]; -> Impl(Future(Result(i32, String))) [suspends, fallible]
+  numbers: -> Impl(Iterator(Item := Result(i64, String))) [lazy, fallible]
 ```
 
-- prelude 的 `Io` 类型的参数，或带有 `Io` 字段的结构体或枚举类型的参数，种类为
-  `io`。
-- prelude 的 `Allocator` 类型（或持有它的结构体）的参数，种类为 `alloc`。
-- `Result` 结果，或其 future，种类为 `fallible`。
+参数类型会被完整遍历：结构体字段和枚举载荷、类型参数（`Box`、`Rc`、`Option`、
+`ArrayList`）、引用和指针，以及数组、切片和元组的元素。遍历找到的东西决定参数的
+种类：
+
+- `io`：prelude 的 `Io`。
+- `alloc`：prelude 的 `Allocator`。
+- `handler`：由调用方提供代码的值，并列出其 trait。它是受声明了方法的 trait 约束
+  的类型变量或 `Impl(...)`（静态分派），或者 `Dyn(...)`、函数值（动态分派）；
+  `Fn`、`FnMut`、`FnOnce` 约束也算。标记约束（`Send`、`Copy`）或无约束的类型变量
+  不算：函数体对这样的值只能移动或丢弃。
+- `duck`：列在 `duck(...)` 子句中的类型变量。
+
+参数按书写形式打印，包括引用（`c : &mut Ctx`）。结果有自己的种类：
+
+- `suspends`：推进它需要 `Io`：`Impl(Future(T))`、`BoxFuture(T)`、
+  `Impl(Stream(...))`。
+- `lazy`：普通调用即可推进：`Impl(Iterator(...))`、`Impl(Coroutine(...))`、返回
+  的 `Impl(Fn(...))`，以及它们的 `Box(Dyn(...))` 形式。
+- `fallible`：它本身是 `Result`，或者 future 的输出、迭代器或 stream 的 `Item`、
+  协程的 `Return` 是 `Result`。
+
+因此 `(none)` 表示没有参数持有 `Io`、`Allocator` 或调用方提供的代码，且结果是一个
+不是 `Result` 的即时值。泛型函数按书写形式只报告一次，其报告对每个实例化都成立。
 
 `--json` 每个模块输出一个对象：
-`{"file", "functions": [{"name", "effects": [{"param", "type", "via", "kinds"}]}]}`，
-参数的 `"via"` 为 `"param"`，可失败的结果的 `"via"` 为 `"result"`（`"param"` 为
-`"result"`）。
+`{"file", "functions": [{"name", "owner", "generics", "effects"}]}`。`owner` 是方法
+所属的类型或 trait（顶层 `fn` 为 `null`），`generics` 把每个类型变量列为
+`{"name", "bounds", "duck"}`。每个效果有 `param`、`type`、`via`（`"param"`、
+`"implicit"` 或 `"result"`）和 `kinds`：
+
+- 参数的效果加上 `path`，即到所找到之物的字段路径（`"c.sink"`）；handler 再加上
+  `traits` 和 `dispatch`（`"static"` 或 `"dyn"`）；
+- 结果的效果（`"param": "result"`）加上 `protocol`（`"future"`、`"stream"`、
+  `"iterator"`、`"coroutine"`、`"fn"` 或 `null`）、`erased`（装箱形式）和
+  `fallible_in`（`"value"`、`"output"`、`"item"`、`"return"` 或 `null`）。
 
 这份报告只读签名，所以[上表](#每个函数都能做的事)中的操作不会出现在其中：一个打印
 输出或启动线程的函数报告为 `(none)`。

@@ -1,0 +1,47 @@
+//! Fixture for `yo effects`: result kinds (`suspends`, `lazy`, `fallible`)
+//! and capabilities found at any depth of a parameter's type.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Stream } :: import("std/async/stream");
+/// A future: stepping it needs an `Io`.
+later :: (fn(io : Io) -> Impl(Future(Result(i32, String))))(io.async((io : Io) => Result(i32, String).Ok(i32(1))));
+/// An erased future.
+boxed :: (fn(io : Io) -> BoxFuture(i32))(BoxFuture.new(io.async((io : Io) => i32(1))));
+/// An iterator: a plain call steps it; its items can fail.
+numbers :: (fn(xs : ArrayList(Result(i64, String))) -> Impl(Iterator(Item := Result(i64, String))))(xs.into_iter());
+Count :: struct(i : i64);
+impl(
+  Count,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      self.i = (self.i + i64(1));
+      .Some(self.i)
+    })
+  )
+);
+/// An erased iterator.
+boxed_numbers :: (fn(from : i64) -> Box(Dyn(Iterator(Item := i64))))(dyn(Box.new(Count(i : from))));
+/// A stream: stepping it needs an `Io`; its items can fail. The parameter
+/// is a handler of the same trait.
+pages :: (fn(generic(S : Type), s : S, where(S <: Stream(Item := Result(i32, String)))) -> Impl(Stream(Item := Result(i32, String))))(s);
+/// A returned closure.
+adder :: (fn(n : i32) -> Impl(Fn(x : i32) -> i32))((x : i32) => (x + n));
+/// An eager value that can fail.
+parse :: (fn(s : &String) -> Result(i32, String))(.Err(s.clone()));
+/// An `Io` three structs deep, behind a box, a shared pointer, an option,
+/// a reference and a list.
+C3 :: struct(io : Io);
+C2 :: struct(c : C3);
+C1 :: struct(c : C2);
+C0 :: struct(c : C1);
+export(C0, C1, C2, C3);
+deep :: (fn(a : C0) -> unit)(());
+in_box :: (fn(a : Box(C3)) -> unit)(());
+in_rc :: (fn(a : Rc(C3)) -> unit)(());
+in_option :: (fn(a : Option(Box(C3))) -> unit)(());
+in_list :: (fn(a : ArrayList(Io)) -> unit)(());
+by_ref :: (fn(a : &Io) -> unit)(());
+/// An allocator inside an option.
+placed :: (fn(alloc : Option(Allocator)) -> unit)(());
+export(later, boxed, numbers, boxed_numbers, pages, adder, parse, deep, in_box, in_rc, in_option, in_list, by_ref, placed);
