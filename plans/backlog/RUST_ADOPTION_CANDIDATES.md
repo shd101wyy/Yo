@@ -1,6 +1,6 @@
 # What else to take from Rust: adoption candidates checked against the tree
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Every other candidate is open.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). Every other candidate is open.
 
 **Status: BACKLOG — research, written 2026-10-10 at the maintainer's
 request.** Nothing here is adopted; each candidate ends with a verdict and
@@ -64,7 +64,7 @@ A candidate survives only if it passes all four:
 | rust-analyzer: completion, go-to-definition, hover, references, rename, symbols, folding, signature help, diagnostics | present | `src/lsp/` |
 | `cargo miri` / sanitizers | `--sanitize address\|thread\|undefined\|leak` | `src/main.yo` |
 | `#[must_use]` | planned as ATS A2 | `plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md` §A2 |
-| `?` | ruled back in as the `try(expr)` prelude macro 2026-09-19; **not landed** (no `try` in `std/prelude.yo`) | `plans/archive/LLM_AUTHORING_AUDIT_2026-09-19.md` §2.3 owns it |
+| `?` | the `try(expr)` builtin over `Result` and `Option` (v0.2.83) | `BF_TRY` in `src/expr.yo`, `plans/backlog/ERRORS_AS_VALUES.md` |
 | `let … else` | not needed: `x := match(opt, .Some(v) => v, .None => return(…));` is the idiom; add it to the cheatsheet, not the language | — |
 
 Two things Yo has that Rust does not, so the comparison is not one-way:
@@ -76,64 +76,11 @@ layer).
 
 ### L1. Second-class slice parameters — Rust's `&[T]` / `&str` in argument position
 
-> **Adopted 2026-11-06 by `plans/reference/VALUES_AND_OWNERSHIP.md` decision 49**, as Rust's model: `[T]` and `str` are unsized, and `&[T]`/`&str` are first-class, origin-carrying references (the `str` question below is answered yes).
+**Landed** (2026-11-06, `plans/reference/VALUES_AND_OWNERSHIP.md` decision 49): `[T]` and `str` are unsized and `&[T]`/`&str` are first-class, origin-carrying references; `ArrayList.as_slice` returns a `&[T]` (`std/collections/array-list.yo`). The design below, the "Yo today" (no view type) and the cost estimate are gone with it.
 
-```rust
-// Rust
-fn checksum(bytes: &[u8]) -> u32 { .. }
-checksum(&buf[hdr..hdr + len]);          // a view, no copy
-```
+### L2. Digit separators
 
-**Yo today.** No view type: `Slice(T)`, `ListView(T)`, `String.as_str()`
-and `ArrayList.as_slice()` were deleted (`plans/archive/SLICE_REWORK.md`,
-"if a real view type is ever needed it comes back with iteration and
-`Index`"); `arr(a..b)` and `ArrayList.slice` **copy**
-(`std/collections/array_list.yo:804`, and line 1657: "Yo has no slice type,
-so each chunk is a freshly allocated `ArrayList(T)`"); `RawSlice(T)` is
-ptr+len under `pragma(Pragma.AllowUnsafe)`. The safe workaround is the pair
-"whole buffer lent, plus a `Copy` range" (RUST_REFERENCE_PATTERNS §2.4),
-which every callee must re-derive.
-
-**Why it fits now.** The reason the view was deleted was the lack of
-consumers under the old model. Under VBD a borrow is a mode, and a view
-that can exist **only in a borrow position** is exactly a borrow: a
-`[T]` type that is a second-class reference type like any other (decision
-43): `xs : &[T]` / `xs : &mut [T]` in parameters, locals, fields of
-second-class structs and `Option(&[T])`, never the payload of a cell, and
-returned only under the single-root rule (`REFERENCES_AND_ORIGINS.md` R1,
-R3 — since the 2026-10-19 amendment, #1483: a first-class `View(T, p)`
-whose origin `p` is spelled or elided, O3's return rule, storable where
-`p` follows, O4). It is constructed at the call site from an
-`ArrayList(T)`, an `Array(T, N)`, a `String` (as `[u8]`) or a sub-range
-(`&xs(a..b)`, zero-copy), lowers to the `RawSlice` ptr+len pair, carries
-`len()` and `Index` projections, and can be the source of the borrowed
-`for`. A callee that needs to own the bytes calls `to_list()`, the visible
-copy. This is Rust's `&[T]` with the lifetime erased by second-classness,
-and Swift's `ArraySlice` without the storage.
-
-**Cost.** A new second-class kind in the evaluator (the capture-list and
-future slots already carry borrows; this is a third holder), the `[T]`
-spelling in the parser, flowability (a view of a value-rooted buffer is a
-borrow of that root; of an `Rc`-rooted one, a pinned borrow), `Index`
-projections and `len`, the verifier's `index-in-bounds` obligations on
-views. Not seed-gated in the language (new syntax the seed never sees), but
-`std` cannot use `[T]` in signatures until `SEED_VERSION` carries it
-(Generation B), so std's sub-range APIs convert in two generations.
-
-**Verdict: adopt, after V3b Generation B** (the modes must be final before
-a third second-class holder is added). Trigger to start: the count of
-`slice(`/`arr(a..b)` copies in `src/` and `std/` that exist only to pass a
-window, plus the parser/lexer/`String` cursor shapes of
-RUST_REFERENCE_PATTERNS §2.1–§2.4. One design question to file with the
-plan: whether `str` (today the view of **static** bytes) becomes the `[u8]`
-view of any `String` in borrow position, which would retire the
-literal-only condition on its `Copy` impl (decision 36).
-
-### L2. Digit separators — already here
-
-`n := 1_000;` compiles and prints 1000 (checked 2026-10-10 with a compiled
-program; the first grep of `src/lexer.yo` missed it). Nothing to do except
-say so in the cheatsheet, which does not mention the separator.
+**Landed**: `n := 1_000;` compiles. It is not in `docs/en-US` or the pack; the user-docs row belongs to the v0.3.0 docs pass (VERDICTS-108 §7.4 PR 4).
 
 ### L3. Labeled `break`/`continue`, and `break` with a value
 
@@ -206,16 +153,9 @@ evaluator's constructor path (destructure the rest), fmt. **Verdict:
 adopt**, small, after V3b Generation B so the move semantics are the
 final ones.
 
-### L6. Total ordering for floats without a `PartialOrd` split — already decided
+### L6. Total ordering for floats without a `PartialOrd` split
 
-Yo already made the call this document would have recommended:
-`impl(f64, Ord(f64)(…))` in `std/prelude.yo` (near line 3790) keeps the
-operators IEEE (`NaN < x` false) and overrides `cmp` with a total order
-(NaNs equal to each other and greater than everything, `-0 == +0`), citing
-`plans/archive/STD_API_AUDIT.md` D3.3's "no-`PartialOrd` decision".
-`ArrayList(f64).sort()` and `into_iter().sum()` on floats compile and run
-(checked 2026-10-10). Rust's `PartialEq`/`PartialOrd` split stays
-rejected (§5).
+**Landed** (decided in `plans/archive/STD_API_AUDIT.md` D3.3): `impl(f64, Ord(f64)(…))` in `std/prelude.yo` keeps the operators IEEE and overrides `cmp` with a total order. Rust's `PartialEq`/`PartialOrd` split stays rejected (§5).
 
 ### L7. `matches(x, pattern)` as a prelude macro
 
@@ -229,24 +169,11 @@ three-line `match` a model writes.
 
 ### L8. Explicit enum discriminants and C-layout enums for FFI
 
-**Yo today.** `docs/en-US/FFI.md` does not mention enums *(verify: whether
-an `enum` with no payloads can be given explicit integer values and passed
-to C as an `int`)*. Rust: `#[repr(C)] enum E { A = 1, B = 4 }`.
-
-**Verdict: verify first;** if absent, adopt as `enum(A = 1, B = 4)` for
-payload-free enums only, with `extern` acceptance and a `sizeof` golden.
-Small, and FFI code is where models most often hand-write magic numbers.
+**Landed in part.** Explicit discriminants work: `Green = 6` with the implicit increment after it (`tests/basic.test.yo`, "Discriminant values"). **Remains** *(verify)*: `docs/en-US/FFI.md` does not mention enums, and whether a payload-free `enum` is accepted by `extern` and passed to C as an `int` (with a `sizeof` golden) is not checked; the docs half is VERDICTS-108 §7.4 PR 4. Rust: `#[repr(C)] enum E { A = 1, B = 4 }`.
 
 ### L9. Associated comptime values in traits — Rust's associated `const`
 
-**Yo today.** Associated **types** (`plans/reference/ASSOCIATED_TYPES.md`);
-whether a trait may declare a comptime *value* member (`N : comptime(usize)`)
-that impls provide *(verify)*. Rust uses them for `BITS`, `MAX`, array
-lengths, sizes in generic numeric code.
-
-**Verdict: verify;** if a trait member of comptime type already works,
-document it beside associated types; if not, it is a small evaluator
-addition that `std/math` and `std/hash` would use at once.
+**Landed in part.** A trait member of comptime type works, and a bare one is a legal array length (`T.BYTES`, `tests/array.test.yo`, `_Widthy`); a computed length (`T.BYTES * 2`) is rejected there. **Remains:** `docs/en-US/TRAITS.md` has no section on it (VERDICTS-108 §7.4 PR 4).
 
 ## 3. Standard library candidates
 
@@ -297,42 +224,15 @@ gates; the 0.3 freeze does not wait for them.
 
 ### S3. `LazyCell` / `LazyLock` and a non-atomic `OnceCell`
 
-**Yo today.** `Once` and `OnceCell(T)` in `std/sync/once.yo`, both atomic
-and `OnceCell` requiring `T <: (Send, Acyclic)`. Rust has the
-single-thread `OnceCell`/`LazyCell` beside the atomic `OnceLock`/`LazyLock`.
-Under decision 41 the single-thread form is `RefCell(Option(T))` with a
-`get_or_init(f)` method, which is a four-line std addition; the lazy form
-wraps it with the initializer. **Verdict: adopt with decision 41's std PR**
-(`RefCell` is the prerequisite), and rename nothing: `OnceCell` stays the
-atomic one as today's docs say *(or verify: whether the Rust naming —
-`OnceLock` for the atomic — is worth a rename while `std/sync` is still
-unstable)*.
+**Landed in part.** `Once` and the atomic `OnceLock(T)` are in `std/sync/once.yo` (the Rust name, not the old `OnceCell`), and `Cell(T)` is in `std/sync/cell.yo`. **Remains:** `LazyLock`, `LazyCell` and a single-thread `OnceCell` (`std/sync/once.yo`'s own note: "`LazyLock`'s counterpart is still missing"); under decision 41 the single-thread form is `RefCell(Option(T))` with a `get_or_init(f)` method. **Verdict: adopt**, small.
 
 ### S4. Result context chaining — `anyhow::Context`
 
-**Yo today.** `AnyError` and `Error.source` (`std/error.yo:240`), so the
-chain exists; what is missing is the ergonomic `.context("reading config")`
-that wraps a `Result(T, E)`'s error into an `AnyError` with a message and
-the original as `source` *(verify: no `context` method on `Result` in the
-prelude)*. **Verdict: adopt now;** two methods (`context`, `with_context`)
-on `Result` where `E <: Error`, in `std/error.yo`.
+**Landed in part.** `Context` (a message over an `AnyError` cause, with `Error.source`) and `root_cause` are in `std/error.yo`. **Remains:** the ergonomic `.context("reading config")` and `with_context` on `Result(T, E)` where `E <: Error` (no `context` member on `Result` in `std/prelude.yo`). **Verdict: adopt now;** two methods.
 
 ### S5. The bench harness, and `yo bench`
 
-**Yo today.** `std/testing/bench.yo` is a `bench(name, n, f)` function
-reporting total/avg/min/max, marked unstable with the note that "Rust's
-libtest reports a median and a deviation, and `criterion` a confidence
-interval"; `tests/bench_black_box.test.yo` and
-`issues/questions/no-volatile-so-black-box-needs-inline-asm.md` hold the
-`black_box` question. CODEGEN_PERFORMANCE CP0 needs exactly a harness.
-
-**Verdict: adopt as `yo bench`** — `bench("name", () => …)` declarations in
-`*.bench.yo` files (the `test(...)` shape), auto-scaled iteration counts,
-warm-up, median and median absolute deviation, `--json`, `black_box` in
-`std/testing`, and a `--baseline <file>` diff with a tolerance. This is the
-`scripts/bench/lang-vs-c/` runner CP0 asks for, in the toolchain instead of
-a script, and the CP plan's "events removed beside time saved" lands as
-its counters. Owned by CP0 once that campaign opens.
+**Landed in part.** `std/testing/bench.yo` has the harness, `bench_auto` (calibrated iteration counts) and `black_box`. **Remains:** the subcommand. **Verdict: adopt as `yo bench`** — `bench("name", () => …)` declarations in `*.bench.yo` files (the `test(...)` shape), warm-up, median and median absolute deviation, `--json`, and a `--baseline <file>` diff with a tolerance. This is the `scripts/bench/lang-vs-c/` runner CODEGEN_PERFORMANCE CP0 asks for, in the toolchain instead of a script. Owned by CP0 once that campaign opens.
 
 ### S6. 128-bit integers
 
@@ -347,13 +247,7 @@ with a software fallback for the targets that lack it.
 
 ### T1. Doc tests: compile **and run** the code blocks
 
-**Yo today.** `AGENT_KNOWLEDGE_CONSOLIDATION.md` D4 plans to *compile* the
-code blocks in the pack, skills and manuals (its line 82: "nothing compiles
-documentation code blocks" today). Rust's `cargo test --doc` also **runs**
-them, and that is what keeps examples true: an example that compiles but
-panics is still wrong. **Verdict: adopt as the second half of D4:** a block
-fenced ` ```yo ` with a `main` runs; one without compiles; ` ```yo ignore `
-is skipped; failures name the file and block. Owned by that plan.
+**Landed**: `scripts/check-docs.py` runs every complete-program ` ```yo ` block (one with a `main`), compiles the rest, skips ` ```yo ignore `, and is a blocking gate in `.github/workflows/test.yml` (`plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md` D4).
 
 ### T2. Warning levels — `--deny warnings` and a per-site allow
 
@@ -370,13 +264,7 @@ clippy). Small.
 
 ### T3. LSP: code actions, then inlay hints
 
-**Yo today.** `src/lsp/` has completion, definition, hover, references,
-rename, symbols, folding, signature help and diagnostics; no code actions
-and no inlay hints. `yo fix` already produces structured repairs
-(`LLM_AUTHORING_AUDIT_2026-09-19.md` §3.2 asks the LSP to carry them).
-**Verdict: adopt code actions first** (the repairs exist; the LSP exposes
-them), inlay hints for `:=` binding types second (a human-facing feature;
-models read the hover). Both are protocol plumbing over existing data.
+**Landed in part.** Code actions are in (`codeActionProvider`, `src/lsp/server.yo`, carrying `yo fix`'s repairs). **Remains:** inlay hints for `:=` binding types (a human-facing feature; models read the hover). Protocol plumbing over existing data.
 
 ### T4. A fuzzing harness — `cargo fuzz`
 
@@ -436,15 +324,13 @@ change.
 | S1 iterator adapters: `min_by`/`max_by`, `unzip` | small | nothing | v0.2.89 to v0.2.90 filler (VERDICTS-108) |
 | T2 `--deny warnings` + `allow` | small | nothing | now |
 | T5 backtraces | small | runtime only | now |
-| S3 single-thread `OnceCell`/`Lazy` | small | decision 41's `RefCell` PR | with it |
-| S5 `yo bench` | medium | CP0 opens | with CP0 |
-| T3 code actions, inlay hints | medium | nothing | after `yo fix`'s four repairs |
+| S3 `LazyLock`/`LazyCell`, single-thread `OnceCell` | small | nothing | any quiet week |
+| S5 `yo bench` (the harness landed) | medium | CP0 opens | with CP0 |
+| T3 inlay hints (code actions landed) | small | nothing | any quiet week |
 | L5 record update, L3 labeled break | medium | V3b Generation B | after the flip |
 | S2 container parity: `split_at_mut` first, then `dedup_by*`, `is_sorted*`, `HashMap.drain`, `BTreeSet` | small each | the slice-reborrow S2 for `split_at_mut` | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
-| L1 slice parameters | large | V3b Generation B; a design doc | after the flip, when the copy count justifies it |
-| T1 doc tests run | medium | AGENT_KNOWLEDGE D4 | with D4 |
 | T4 fuzzing | medium | S5's declaration machinery | after S5 |
-| L8, L9 | verify first | — | — |
+| L8, L9 remainders (docs; `extern` enums) | small | — | the v0.3.0 docs pass |
 
 ## Maintenance
 

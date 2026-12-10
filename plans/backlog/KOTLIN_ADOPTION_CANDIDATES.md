@@ -1,6 +1,6 @@
 # What to take from Kotlin: adoption candidates checked against the tree
 
-**Status:** BACKLOG — research (Fable, 2026-12-02); nothing here is adopted until the maintainer decides each item.
+**Status:** BACKLOG — research (Fable, 2026-12-02); nothing here is adopted until the maintainer decides each item. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): the rows that name `derive_rule` and `derive(T, ToJson, FromJson)` (deleted by RM-3: `derive` is a closed builtin over seven traits, E0635; user derivation returns as `EXTENSIBLE_DERIVE` shape forms RF-1, with user `derive` parked, VERDICTS-99) are marked "premise stale, re-decide"; K1's `_Scoped` is replaced by `io.spawn_scoped` (AFA-6); K4's peg to C6 is settled (C6 Generation A in v0.2.88, VERDICTS-108 §4).
 
 Written at the maintainer's request ("do a research on what we could adopt
 from Kotlin for Yo"). The Kotlin member of the candidate catalogues
@@ -41,7 +41,7 @@ right now. Three are **small and local**.
 | K1 | `TaskScope`: children that cannot outlive their parent | structured concurrency, `coroutineScope`, `supervisorScope` | **Adapt** | M, std only | `ALLOCATION_FREE_ASYNC` AFA-6, `USER_DEFINED_IO_EXECUTORS` §9 | after AFA-6 (v0.2.85); not on the 0.3 table, so v0.3.1 unless pulled |
 | K2 | A labelled argument may skip defaulted parameters | named arguments with defaults | **Adapt** (skips only, never reordering) | S | the 2026-09-19 ruling on order-free named arguments (not reopened), `FUNCTION_OVERLOADING_POLICY` | v0.3.1; one seed later in `src/` |
 | K3 | `yo check --target`, `--all-targets` | `expect`/`actual` is checked for every target | **Adopt** | S | `TARGET_TRIPLES`, `testing.instructions.md` | any release; a filler from v0.2.85 |
-| K4 | A failed `assert` shows its own source text and site, then its operands | the Power-assert plugin, KEEP-0458 | **Adapt** | S (text and site), M (operand values) | `COMPTIME_METAPROGRAMMING_AUDIT` C6, Jai J3, Zig Z17 | the S half with C6; the M half after 0.3 |
+| K4 | A failed `assert` shows its own source text and site, then its operands | the Power-assert plugin, KEEP-0458 | **Adapt** | S (text and site), M (operand values) | `COMPTIME_METAPROGRAMMING_AUDIT` C6, Jai J3, Zig Z17 | the S half with C6 (Generation A v0.2.88, std's `loc` in v0.2.89); the M half after 0.3 |
 | K5 | A discarded lazy adapter, then a discarded pure call | the unused return value checker, KEEP-0412 | **Adapt**, narrowly | S | ATS A2 (E0617) | after 0.3 |
 | K6 | A task that reaches a blocking await is a compile error | `suspend` colouring, `runBlocking` | **Adapt** | M | `ALLOCATION_FREE_ASYNC` AFA-2's await graph, `ERRORS_AS_VALUES` E-6 | after AFA-7 (v0.2.86), so v0.3.1; the naming question (Q4) is cheaper before E-6c |
 
@@ -82,7 +82,7 @@ evidence is a file, a diagnostic code or a probe.
 | read-only and mutable collection interfaces | `&T` and `&mut T`, immutable bindings unless `mut(x)`. A guarantee, where Kotlin's `List` is a read-only view of something that may still change | `docs/en-US/OWNERSHIP_AND_BORROWING.md` |
 | [sequences][k-seq] (lazy) | iterators are lazy; `collect(T)` ends the chain | `std/prelude.yo` |
 | `expect`/`actual` | comptime `cond` over `platform` and `arch`. K3 is the gap | `yo-design` "Platform-specific code" |
-| compiler plugins, [KSP][k-ksp], kotlinx.serialization | `derive_rule`, `TypeInfo`, comptime; `derive(T, ToJson, FromJson)` | `docs/en-US/DERIVE_TRAITS.md` |
+| compiler plugins, [KSP][k-ksp], kotlinx.serialization | `TypeInfo`, comptime, the `derive` builtin; *(premise stale, re-decide: `derive_rule` and `derive(T, ToJson, FromJson)` are deleted, see the status line)* | `docs/en-US/DERIVE_TRAITS.md` |
 | `Nothing`, `Unit`, `typealias`, `object` | `never`, `unit`, a `::` binding, a namespace struct | `yo-syntax` |
 | `use { }` | `Drop` | `plans/reference/VALUES_AND_OWNERSHIP.md` decision 45 |
 | the unused return value checker (experimental in 2.3) | E0617 on a dropped `Result` or future. K5 is the residue | `plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md` §A2 |
@@ -148,8 +148,8 @@ child 2 finished
 The same holds for `join_all`: its handle list is detached when the awaiting
 task is aborted (`plans/archive/ASYNC_IO_API_AUDIT.md`: "aborting a joiner
 leaves the joined task running"). The repair exists only inside std:
-`_Scoped` (`std/async/index.yo:267`) aborts its task on drop, and `timeout`
-and `select` are written on it; `race_first` and `any_first` abort and join
+`_Scoped` (`std/async/index.yo:267` on 2026-12-02; deleted since, AFA-6 part A replaced it with `io.spawn_scoped`, whose task block is a field of the frame that starts it) aborted its task on drop, and `timeout`
+and `select` were written on it; `race_first` and `any_first` abort and join
 their losers by hand (`_settle`).
 `ALLOCATION_FREE_ASYNC` replaces it with `io.spawn_scoped` for a number of
 children known at compile time, and leaves `join_all` and `race` over
@@ -571,7 +571,7 @@ fallback gone, so "sync-context await" has one definition), and Q4.
 | `p.copy(age = 31)` ([data classes][k-data]) | Rust L5, functional record update | a second data point. Kotlin generates a method; with no overloading and no order-free arguments, L5's `P(age : 31, ..p)` is the Yo shape |
 | `x in 1..10` | Rust S2, container parity | `Range.contains` and `RangeInclusive.contains` are missing (*probe* `t2`: E0610); `str` has no `is_empty` either (*probe* `t8`). Methods, not an `in` operator |
 | `Flow`: a cold stream collected inside the collector's coroutine | `GENERATORS.md` Q9, async generators | *Judgment:* Q9's open rule, "a `next` future dropped while the body is at an `await`", does not arise in `Flow`, because the producer runs inside the collector's own task and `emit` calls back into it. Internal iteration is worth one paragraph when G-6 is designed |
-| `class A(b : B) : I by b` ([delegation][k-deleg]) | `DERIVE_TRAITS.md`, `derive_rule` | a std rule `derive(W, Forward(Tr, field))` would cover it with no language change. *(verify)* that a derive rule can enumerate a trait's methods; if it cannot, that reflection gap is the finding |
+| `class A(b : B) : I by b` ([delegation][k-deleg]) | `DERIVE_TRAITS.md`, `derive_rule` | *(premise stale, re-decide: there is no `derive_rule`; a user derivation is an `EXTENSIBLE_DERIVE` shape form, RF-1/RF-2.)* The 2026-12-02 reading: a std rule `derive(W, Forward(Tr, field))` would cover it with no language change; *(verify)* that a derive rule can enumerate a trait's methods |
 | `groupBy`, `associateBy`, `chunked`, `windowed` | Rust S1, iterator adapters | names stay Rust's (`STD_RUST_ALIGNMENT.md`); `ArrayList` has `chunks` and `windows`; a grouping collector is the one shape with no Rust-std name |
 
 ## 4. Rejected
@@ -593,7 +593,7 @@ fallback gone, so "sync-context await" has one definition), and Q4.
 | Exceptions, `try`/`catch`/`finally`, a catch-all `runCatching` | `ERRORS_AS_VALUES.md`. Kotlin's rich-errors proposal (KEEP-0441, KEEP-0462) argues the same direction |
 | Classes, inheritance, `open`, companion objects | `struct`, `enum`, traits, `Dyn(Trait)`, namespace structs |
 | `@Deprecated(replaceWith = …)`, [`@RequiresOptIn`][k-optin], [binary compatibility validation][k-abi] | Good designs for a language with users: a deprecation that carries its own rewrite, an unstable API that needs an opt-in at the use site, an API dump checked in CI. Yo has one user, no deprecation windows, and `yo fix` owns migrations. Rust T6 parks the API-diff gate with "reopen with a second user"; these three wait on the same trigger |
-| A compiler-plugin API | Comptime and `derive_rule` are the extension point. *(From memory:* Kotlin's plugin API changes between releases, and KSP exists to shield annotation processors from it.) |
+| A compiler-plugin API | Comptime and, since RM-3, the `EXTENSIBLE_DERIVE` shape forms (RF-1, v0.2.88–89) are the extension point (`derive_rule` is deleted). *(From memory:* Kotlin's plugin API changes between releases, and KSP exists to shield annotation processors from it.) |
 
 ## 5. Lessons that are not features
 

@@ -7,7 +7,7 @@ after VBD).** The Jai member of the candidate catalogues
 [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline. Nothing here is
 adopted; each candidate ends with a verdict and a trigger, and the catalogue
-is pull-only (`POST_VBD_PLAN.md` rule 4).
+is pull-only (`POST_VBD_PLAN.md` rule 4). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): J6's premise is restated (a module reflects as `TypeInfo.Struct`, there is no `Module` variant) and `docs/en-US/DESIGN.md`, cited below, no longer exists (its sections are in the manual pages; `AGENTS.md`'s translation table says so).
 
 **Sources and their limits.** Jai is a closed beta with no public reference.
 The Jai claims below were read on 2026-11-15 from the Jai Community Library
@@ -40,7 +40,7 @@ documents own:**
 | J3 | `#caller_location` is a separate directive from `#location` | **corrects C6**, adopted 2026-12-11 (VERDICTS-108): `source_location()` is the site where it is written; `caller_location()` is the `?=` default |
 | J4 | `enum_flags` | fold into Z13 as two acceptance criteria |
 | J5 | notes on struct members, read by metaprograms | adopt the need as typed **derive options**, on the first consumer |
-| J6 | registries generated from tagged declarations | no new feature: `TypeInfo.Module` + C8; make it a C8 gate |
+| J6 | registries generated from tagged declarations | no new feature: module reflection (a module is a `TypeInfo.Struct`) + C8; make it a C8 gate |
 | J7 | the compiler message loop ("house rules") | reject the mechanism; park the need under `yo gate` |
 | J8 | module parameters | verify first; a position if the gap is real |
 
@@ -304,9 +304,7 @@ consumer exists.
 The Jai idiom: tag procedures `@Command`, and let the build metaprogram
 collect them from the typechecked stream and generate the dispatch table.
 
-**Yo today.** `TypeInfo` has a `Module(fields)` variant
-(`plans/reference/TYPE_REFLECTION.md:74`), so a module's exports are
-reflectable, and C8's `comptime_for` walks a `ComptimeList`. Membership in a
+**Yo today.** *(Restated 2026-12-11, VERDICTS-108 §7.3: this paragraph said `TypeInfo` has a `Module(fields)` variant. It has none: a module is a source-namespace struct and reflects as `TypeInfo.Struct`, `plans/reference/TYPE_REFLECTION.md`. Whether a module's exports are its struct fields, as reflection reports them, is *(verify)*. `comptime_for` is not in `src/` or `std/`: it is C8, unlanded.)* A module's exports are then reflectable, and C8's `comptime_for` walks a `ComptimeList`. Membership in a
 module is then the tag: "every export of `commands` whose type is
 `fn(args : &Args) -> Result(unit, AnyError)`" is the registry, with no
 notes and no message loop. Whether the walk can reach an export's *value*

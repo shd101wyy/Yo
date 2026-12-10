@@ -1,6 +1,6 @@
 # What to take from goose: adoption candidates checked against the tree
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-25); nothing adopted. Superseded in part 2026-11-07: decision 49 replaced `View(T, p)` with `&[T]` (G2 now targets a slice-backed buffer), and decision 48's collector is deleted, so §2 G6/§5's collector framing is historical. G1/G3 trigger on V5 Generation B (v0.2.77).
+> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-25); nothing adopted. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): G1, G2 and G5 rest on premises that are gone and are marked "premise stale, re-decide"; G4 landed. Superseded in part 2026-11-07: decision 49 replaced `View(T, p)` with `&[T]` (G2 now targets a slice-backed buffer), and decision 48's collector is deleted, so §2 G6/§5's collector framing is historical. G1/G3 trigger on V5 Generation B (v0.2.77).
 
 **Status: BACKLOG — research, written 2026-10-25 at the maintainer's
 request, from the brainstorm of the same day.** Goose is Wouter van
@@ -107,6 +107,8 @@ ownership doc (`OWNERSHIP_AND_BORROWING`), enforced by an emit-diff gate
 on the self-build, the instrument V2c already requires for its own
 measurement.
 
+> **Premise stale, re-decide (2026-12-11, VERDICTS-108 §7.2 rule 4).** The dup/drop pair optimizer this row replaces is deleted (`_optimize_dup_drop_pairs` is not in `src/`; the compiler counts nothing), and V5, the row's trigger, closed at v0.2.82. What is left of the candidate is the guarantee on its own: a value returned into a binding, an argument slot or a container insertion is constructed in place. Whether that needs a written contract now is the re-decision.
+
 **Verdict: the strongest semantic candidate** — the ergonomics half of
 "values are cheap" stated as a contract, with goose as the existence
 proof. **Trigger:** V5's landing — the optimizer's current job disappears
@@ -119,8 +121,9 @@ offset"; structures are position independent, so "your data structure is
 already its file format"; `from_bytes` verifies "every tag, every length
 and every link", and hostile bytes yield `false`, never a bad reference.
 
-**Yo today:** nothing. `View(T, p)` (decision 43's zero-copy row,
-`REFERENCES_AND_ORIGINS.md` §3) borrows live memory; a *stored* offset
+**Yo today:** nothing. *(Premise stale, 2026-12-11: `View(T, p)` was replaced by `&[T]`
+and `unsize` in decision 49; read "a borrowed `&[T]`" for it below.)* A borrowed
+view (decision 43's zero-copy row, `REFERENCES_AND_ORIGINS.md` §3) borrows live memory; a *stored* offset
 that is checked on every dereference does not exist, and the
 serialize/deserialize story is separate from the borrow model entirely.
 
@@ -164,14 +167,7 @@ it, `ref` cells make the count nonzero by design).
 **Goose:** `reusable` values keep a hidden freelist, for lifetimes that
 do not nest.
 
-**Yo today:** covered by the allocator library already scheduled — a
-`FixedBufferAllocator`/`ArenaAllocator`-backed pool is an application of
-[`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md) A1/A3, not a new
-mechanism (`ARENA_ALLOCATOR_FEASIBILITY.md` §0.5 ships the handle-indexed
-library shape).
-
-**Verdict: fold into the ZIG plan's examples; not a separate goose
-item.** **Trigger:** A1/A3.
+**Landed** (v0.2.85, ZIG_STYLE_ALLOCATORS A6, #2292): `MemoryPool(T)` in `std/heap/pool.yo`, header-free `create`/`destroy` over chunks from an `alloc` argument. It was an application of [`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md), not a separate goose item.
 
 ### G5 — Cross-frame `return err from f`
 
@@ -179,13 +175,9 @@ item.** **Trigger:** A1/A3.
 frames up, statically checked — error propagation without `Result`
 plumbing through every intermediate frame.
 
-**Yo today:** algebraic effects already express it: an operation handled
-frames up, `unwind(expr)` discards the continuation and exits the
-enclosing `fn` (`AGENTS.md`'s effects model). Goose contributes a
-spelling, not a mechanism.
+**Yo today:** *(premise stale, 2026-12-11, VERDICTS-108 §7.2 rule 4: this paragraph described `unwind(expr)` discarding a continuation and exiting the enclosing `fn`; `ctl` and `unwind` were deleted in v0.2.86, `plans/backlog/ERRORS_AS_VALUES.md` E-5. An error propagates as a `Result` value through `try(expr)`, which returns early from the enclosing function one frame at a time.)* Goose contributes a spelling for returning past several frames at once, not a mechanism Yo has.
 
-**Verdict: noted, not a candidate.** If error propagation ever measures
-as agent friction, the sugar goes through the effect machinery.
+**Verdict (2026-10-25, re-decide):** noted, not a candidate. If error propagation ever measures as agent friction, the sugar goes through `try`.
 
 ### G6 — The escape-free profile: goose's data stacks as a Yo sub-language
 
