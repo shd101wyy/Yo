@@ -722,10 +722,6 @@ area :: (fn(s : Shape) -> i32)(
 - Never lend a match binding `&mut` when the arm can drop the last reference to its cell: `f(&mut n)` plants
   a borrow assert on the cell, and unlinking first frees it (ASan heap-use-after-free; the shape of a doubly
   linked `pop_front`). Read/write the fields you need BEFORE the assignments that drop handles.
-- `Option(&T).unwrap()` cannot reach the payload's methods yet (E0601 inside `unwrap`;
-  `issues/2026-11-05-an-option-of-a-reference-cannot-reach-its-payloads-methods.md`). Use a `match`:
-  `match(h.get(), .Some(p) => p.len(), .None => usize(0))` (the binding is a reference binding, and `.`
-  reads through it).
 
 ## Loops
 

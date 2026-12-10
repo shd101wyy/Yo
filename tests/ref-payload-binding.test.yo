@@ -448,3 +448,36 @@ test("ref payload: a `&mut` or by-value scrutinee writes the `&mut` payload", {
   _destructure_mut(&mut s);
   assert(y.n == i32(9), "a destructuring through `&mut` writes the field's referent");
 });
+// A reference held BY VALUE (a generic `T` result at `T := &_Gen`, such as
+// `unwrap`'s) is a receiver whose method's `Self` is its referent's type: a
+// GENERIC method's body, evaluated at the call, reads `self` as the `&Self` it
+// declares (issues/fixed/2026-11-05-an-option-of-a-reference-cannot-reach-its-payloads-methods.md,
+// repro 4).
+_Gen :: struct(n : i32);
+impl(
+  _Gen,
+  get : (fn(self : &Self) -> i32)(self.n),
+  gen : (fn(generic(U : Type), self : &Self, u : &U) -> i32)(self.get()),
+  gen_field : (fn(generic(U : Type), self : &Self, u : &U) -> i32)(self.n)
+);
+test("ref payload: a generic method on a reference held by value", {
+  p := _Gen(n : i32(1));
+  o := Option(&_Gen).Some(&p);
+  r := o.unwrap_or(&p);
+  assert(r.gen(&i32(2)) == i32(1), "a generic method calling a sibling");
+  assert(r.gen_field(&true) == i32(1), "a generic method reading a field");
+  (t : &_Gen) = o.unwrap_or(&p);
+  assert(t.gen(&i32(2)) == i32(1), "a typed binding of the reference");
+  u := o.unwrap();
+  assert(u.gen(&i32(2)) == i32(1), "`unwrap`'s result");
+  assert(o.unwrap().gen_field(&i32(2)) == i32(1), "a call result as the receiver");
+});
+test("ref payload: generic `String` methods on `xs.get(i).unwrap()`", {
+  mut(xs) := ArrayList(String).new();
+  xs.push(`GET / HTTP/1.1`);
+  assert(xs.get(usize(0)).unwrap().find(" ") == Option(usize).Some(usize(3)), "find");
+  assert(xs.get(usize(0)).unwrap().contains("HTTP"), "contains");
+  assert(xs.get(usize(0)).unwrap().starts_with("GET"), "starts_with");
+  line := xs.get(usize(0)).unwrap();
+  assert(line.find(`/`) == Option(usize).Some(usize(4)), "find on a binding of the reference");
+});

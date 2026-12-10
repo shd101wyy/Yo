@@ -347,7 +347,12 @@ ReceiverMethodResult :: struct(
   // The receiver's reference mode as the probe saw it (`.None` owned), and
   // whether it was the explicit `(&x)` / `(&mut x)`.
   probe_ref : Option(bool),
-  probe_explicit : bool
+  probe_explicit : bool,
+  // The type the selected method's impl was found on (its `probe_receivers`
+  // entry): the callee's `Self`. A receiver that is a reference VALUE
+  // (`o.unwrap()` at `Option(&C)`) reaches `C`'s methods with `Self = C`,
+  // not `&C`. `.None` when the probe did not run (a static call).
+  probe_self : Option(TypeValue)
 );
 derive(_SaiMemo, Clone);
 derive(ReceiverMethodResult, Clone);
@@ -2200,9 +2205,10 @@ _find_receiver_method_of :: (
       receiver_value : receiver_value,
       all_hits : hits,
       probe_ranks : probe_ranks,
-      probe_receivers : probe_receivers,
+      probe_receivers : probe_receivers.clone(),
       probe_ref : probe_ref,
-      probe_explicit : probe_explicit
+      probe_explicit : probe_explicit,
+      probe_self : probe_receivers.get(usize(0)).cloned()
     )
   )
 });
@@ -3845,7 +3851,8 @@ _select_matching_overload :: (
         probe_ranks : base.probe_ranks.clone(),
         probe_receivers : base.probe_receivers.clone(),
         probe_ref : base.probe_ref,
-        probe_explicit : base.probe_explicit
+        probe_explicit : base.probe_explicit,
+        probe_self : base.probe_receivers.get(winner_hi).cloned()
       )
     ),
     .None => .Ok(base.clone())
@@ -17349,7 +17356,14 @@ Fix: wrap the call:
           // `ctx.self_type`, which the whole body evaluation reads
           // (repurposing it regressed fs/temp + sys/bufio at runtime).
           // Instance receiver: its evaluated ExprInfo type, pointer
-          // auto-deref'd. Static receiver: the TypeVal itself.
+          // auto-deref'd; a receiver that is a reference VALUE (`r` bound
+          // from `o.unwrap()` at `Option(&C)`, a call result typed `&C`)
+          // takes the type R-PROBE found the method on (`probe_self`): `C`
+          // for `C`'s methods, `&C` for a reference impl's, as the
+          // specialization's `self` argument is recorded
+          // (`try_to_call_function_with_arguments`' `p_slot_value`;
+          // issues/fixed/2026-11-05-an-option-of-a-reference-cannot-reach-its-payloads-methods.md).
+          // Static receiver: the TypeVal itself.
           if(method_info.is_static, {
             match(
               method_info.receiver_value.clone(),
@@ -17366,6 +17380,7 @@ Fix: wrap the call:
                 m_recv_ty := match(
                   &m_ri.ty(),
                   Rc(.Pointer(m_pt)) => Rc.clone(m_pt),
+                  Rc(.Reference(_, _, _)) => match(&method_info.probe_self, .Some(m_ps) => Rc.clone(m_ps), .None => Rc.clone(m_ri.ty())),
                   _ => Rc.clone(m_ri.ty())
                 );
                 ctx.pending_method_self_type = Option(TypeValue).Some(m_recv_ty);

@@ -1988,7 +1988,11 @@ check_if_function_parameter_matches_argument :: (
     /// What the call does with the second-class argument it rejects, for the
     /// diagnostic (`consume_argument_for_parameter`): "boxed" for a box's
     /// operand.
-    (second_class_how : &(str, static)) ?= ""
+    (second_class_how : &(str, static)) ?= "",
+    /// `param_type` is the `&T` slot itself, filled by an evaluated reference
+    /// value (VERDICTS-75 row (b), the caller's `p_slot_value`): the parameter
+    /// still binds as the `&T` reference binding it declares, over `T`.
+    (param_slot_value : bool) ?= false
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2482,6 +2486,14 @@ ${ast_expr_to_string(&actual_arg)}`
     },
     .None => ()
   );
+  // A reference value that filled its `&T` slot: the parameter is that
+  // reference, bound over `T` as a lent place's is. Bound at the slot, it
+  // stored `&&T` and read as a `&T` value, so a specialized body's
+  // `self.m()` probed one reference too deep
+  // (issues/fixed/2026-11-05-an-option-of-a-reference-cannot-reach-its-payloads-methods.md).
+  if(param_slot_value && t_slot_is_borrow(&bind_pt), {
+    bind_pt = t_slot_pointee(&bind_pt);
+  });
   // A `&(str, static)` view binds as the value it is, as the def-time binder
   // does (`is_static_view_slot`).
   bound_param_opt := match(
@@ -9208,21 +9220,22 @@ try_to_call_function_with_arguments :: (
         // the pointee: it reads as the place the call lends. A reference to
         // an UNSIZED pointee (`"lit".to_string()`'s `&str`) is the fat pair
         // decision 49 S2 passes as is: it keeps the pointee too.
-        ptype := match(
+        p_slot_value := match(
           pt.get(pi),
           .Some(pv_slot) => match(
             adjusted_args.get(pi).cloned(),
             .Some(pv_arg) => match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&pv_arg)),
-              .Some(pv_info) => cond(
-                (node_is_preevaluated(ast_expr_id(&pv_arg)) && t_slot_is_borrow(&pv_slot) && type_is_sized(&t_slot_pointee(&pv_slot)) && are_types_compatible(&pv_info.ty(), &pv_slot)) => Rc.clone(pv_slot),
-                true => match(slot_pointee_at(&pt.*, pi), .Some(t) => t, .None => t_unit())
-              ),
-              .None => match(slot_pointee_at(&pt.*, pi), .Some(t) => t, .None => t_unit())
+              .Some(pv_info) => (node_is_preevaluated(ast_expr_id(&pv_arg)) && t_slot_is_borrow(&pv_slot) && type_is_sized(&t_slot_pointee(&pv_slot)) && are_types_compatible(&pv_info.ty(), &pv_slot)),
+              .None => false
             ),
-            .None => match(slot_pointee_at(&pt.*, pi), .Some(t) => t, .None => t_unit())
+            .None => false
           ),
-          .None => t_unit()
+          .None => false
+        );
+        ptype := cond(
+          p_slot_value => match(pt.get(pi), .Some(pv_slot) => pv_slot, .None => t_unit()),
+          true => match(slot_pointee_at(&pt.*, pi), .Some(t) => t, .None => t_unit())
         );
         p_owning := match(pio.get(pi), .Some(o) => o, .None => false);
         p_sink := match(pis.get(pi), .Some(o) => o, .None => false);
@@ -9382,7 +9395,8 @@ try_to_call_function_with_arguments :: (
             // A box's operand is judged as a box: a future that holds a scoped
             // task's handle, or a borrowing one, "cannot be boxed" (the AFA-4c
             // ruling's D2), not "moved into a by-value parameter".
-            if(is_box_future_new_call(expr), "boxed", "")
+            if(is_box_future_new_call(expr), "boxed", ""),
+            p_slot_value
           )
         );
         try(
@@ -9421,11 +9435,15 @@ try_to_call_function_with_arguments :: (
         callee_env_m = Rc.clone(pr.callee_env);
         caller_env_m = Rc.clone(pr.caller_env);
         try(_check_forall_bindings_after_arg(&fl.*.items, &callee_env_m, pi, &pl.*.items, &mut forall_seen, ast_expr_token(&parg)));
+        // A reference value that filled its slot is recorded as the place
+        // it refers to, as a lent place is: a specialization's `self` and
+        // `Self` are the referent's (`r.gen(u)` with `r : &P` held by value
+        // specializes as `p.gen(u)` does).
         arg_vals.push(
           ArgEntry(
             value : pr.arg_value.clone(),
-            parameter_type : Rc.clone(pr.resolved_param_type),
-            arg_type : Rc.clone(pr.arg_type)
+            parameter_type : cond(p_slot_value => t_slot_pointee(&pr.resolved_param_type), true => Rc.clone(pr.resolved_param_type)),
+            arg_type : cond(p_slot_value => t_slot_pointee(&pr.arg_type), true => Rc.clone(pr.arg_type))
           )
         );
         s7_argval_idx.push(pi);
