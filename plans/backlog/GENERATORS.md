@@ -573,7 +573,35 @@ The instruments, written before the G-1b build exists and frozen at its round 0:
 - **M1** (§9.2): `scripts/bench/generators.yo` holds W1–W7 as hand-written `Iterator`s and as `gen` blocks, the item `i64`, consumed through a generic function ("natural") and through `Box(Dyn(Iterator(Item := i64)))` made by a function that picks the arm at run time ("out of line"). A box holds no reference (E0909), so out of line W3, W4 and W5 own their source; natural they borrow it, as §1's `flatten` does. `scripts/bench-generators.sh` builds it with gcc and clang at `--optimize 2`, counts `instructions:u` at N and at N unconsumed (W3–W5 build their source in the setup), counts allocations with valgrind on a `--allocator system` build, prints `size_of` each iterator and the out-of-line `next` steps (`nm --size-sort`), checks that both arms print the same sum, and judges every gated cell. On a compiler without `gen` it builds the hand-written arms alone.
 - **M2** (§9.3): `scripts/eval/generators/run-e-b.sh`, `grade-e-b.py`, `summarize-e-b.py` and `e-b/` (the six tasks, guides H and K of 288 and 297 words with E-a's worked example, the harnesses, reference solutions, the expected output recorded from `ref-H.yo`). Each sample is one attempt and up to three repair rounds, each a fresh `claude -p` session given its previous file and the failing tasks' diagnostics; every task is graded on its own with the real compiler. The owned-source task is `words(text : String)`; E1 reads its round-0 diagnostics for G6's code.
 
-Round 0 waits for the G-1b build.
+**Round 0** (2026-12-10, the G-1b stage 1 `70b8bfebc` with its own std, x86_64 WSL2, gcc 14.3 and clang 21.1, `perf stat -e instructions:u`, 10⁶ items; raw results in the coordinator's `research/g1b-gates/m1-r0` and `m2-r0`):
+
+M1 misses. Instructions per item, hand / gen and gen ÷ hand; out of line, every `gen` arm crashes (CRASH) or yields nothing (WRONG):
+
+| Workload | gcc | clang | Out of line, both compilers |
+| --- | --- | --- | --- |
+| W1 count `0..n` | 12 / 59 = 4.92 | 10 / 10 = 1.00 | CRASH |
+| W2 `filter` then `map` | 44 / 251 = 5.70 | 37 / 147 = 3.97 | CRASH (gcc), WRONG (clang) |
+| W3 flatten rows × cols | 25 / 78 = 3.12 | 21 / 57 = 2.72 | CRASH, WRONG |
+| W4 words of a buffer | 51 / 132 = 2.60 | 79 / 132 = 1.66 | CRASH, WRONG |
+| W5 tree, the stack as a local | 99 / 179 = 1.81 | 87 / 135 = 1.55 | CRASH, WRONG |
+| W6 an owned buffer, drop glue | 28 / 115 = 4.11 | 78 / 110 = 1.41 | CRASH |
+| W7 create, take 3, drop | 85 / 209 = 2.46 | 22 / 22 = 1.00 | CRASH |
+
+- **Passes:** W1 and W7 natural under clang; no generator allocates beyond its hand-written twin.
+- **Frames**, hand / gen in bytes: W1 16/32, W2 16/160, W3 40/104, W4 16/88, W5 40/112, W6 48/96; all four gated rows miss.
+- **Causes seen in the emitted C:** the step and `next` functions have external linkage, so gcc does not inline them (clang inlines W1's); every crossing local carries a `__yo_mv_` flag, `Copy` ones included, and the step writes it on every store; the state is an `int32_t`; a borrowed capture also keeps a copy of its referent in the frame (W3's `__yo_lent_` field). Out of line, `Box.new` of a generator allocates `size_of(G)` folded to 1 byte at compile time and copies the whole frame into it, a heap overflow (repro: a boxed `count_gen` stepped through `Box(Dyn(Iterator(Item := i64)))`).
+
+M2 passes. 60 sessions of round 0 and 3 repair sessions, USD 9.68:
+
+| | H | K |
+| --- | --- | --- |
+| First attempt (of 180) | 176 (97.8%) | 179 (99.4%) |
+| Within three rounds | 180 | 180 |
+| Mean lines of passing tasks | 31.9 | 21.3 |
+
+- **E1** passes: no first attempt of the owned-source task fails on G6 (E0942, 0 of 30).
+- **E2** passes (99.4% against 97.8% − 5; 100% against 100% − 2). **E3** passes: 0.67 (E-a: 0.63).
+- H's four first-attempt failures are E0926 (Opus's `flatten` ×2, `runs`, `chunks`); K's one is E0623 (Sonnet's `words`). Lines per task, H / K: `flatten` 28.3/14.1, `runs` 28.2/19.0, `chunks` 26.3/15.8, `words` 27.9/23.7, `merge` 60.4/42.3, `ramps` 20.1/13.0.
 
 ### The decision
 
