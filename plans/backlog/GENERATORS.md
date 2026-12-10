@@ -591,6 +591,24 @@ M1 misses. Instructions per item, hand / gen and gen ÷ hand; out of line, every
 - **Frames**, hand / gen in bytes: W1 16/32, W2 16/160, W3 40/104, W4 16/88, W5 40/112, W6 48/96; all four gated rows miss.
 - **Causes seen in the emitted C:** the step and `next` functions have external linkage, so gcc does not inline them (clang inlines W1's); every crossing local carries a `__yo_mv_` flag, `Copy` ones included, and the step writes it on every store; the state is an `int32_t`; a borrowed capture also keeps a copy of its referent in the frame (W3's `__yo_lent_` field). Out of line, `Box.new` of a generator allocates `size_of(G)` folded to 1 byte at compile time and copies the whole frame into it, a heap overflow (repro: a boxed `count_gen` stepped through `Box(Dyn(Iterator(Item := i64)))`).
 
+**Round 1** (2026-12-10, `6982e1a03`: `size_of(G)` read from the C layout, `static inline` step, `next` and drop, move flags only on drop-bearing slots, the narrowest state type; the same harness and thresholds; `research/g1b-gates/m1-r1`). M1 still misses, in 8 cells. Natural gen ÷ hand and out-of-line gen − hand, round 0 → round 1:
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 4.92 → 1.00 | 1.00 → 1.00 | CRASH → +5 | CRASH → +7 | 16 / 32 → 24 |
+| W2 | 5.70 → 0.73 | 3.97 → **2.46** | CRASH → +57 | WRONG → +41 | 16 / 160 → 104 |
+| W3 | 3.12 → 1.04 | 2.72 → 1.05 | CRASH → +8 | WRONG → +4 | 40 / 104 → **80** |
+| W4 | 2.60 → 1.09 | 1.66 → 1.14 | CRASH → +24 | WRONG → **+43.5** | 16 / 88 → **64** |
+| W5 | 1.81 → 1.09 | 1.55 → 1.16 | CRASH → +12 | WRONG → +16 | 40 / 112 → 88 |
+| W6 | 4.11 → **3.28** | 1.41 → **1.29** | CRASH → **+50** | CRASH → +23 | 48 / 96 → **72** |
+| W7 | 2.46 → 0.69 | 1.00 → 1.00 | CRASH → +10 | CRASH → +21 | — |
+
+Bold cells miss (W2's gate is clang's 1.5; its gcc and out-of-line cells are recorded). No generator allocates beyond its twin. Causes in the emitted C:
+
+- **Dead values kept in the frame.** A local whose last use is the `yield` operand (W3's and W6's `v`), a `for`'s `Option` temporary and its binding (W2's `var_for_temp`, `x`) and a hoisted temporary (W6) are frame fields, stored on every item. W4's `b` does not cross its `yield` either.
+- **A borrowed capture keeps a copy of its referent** (`__yo_lent_` fields: W3 24 bytes, W4, W5).
+- **W6's step is not inlined by gcc** (818 bytes with its setup loop). It also emits the "save the old value" `memcpy` for an `i64` element assignment, which has nothing to drop, and keeps it in a frame field. The buffer writes may alias the frame's fields, so every crossing local is reloaded after them (the model's W6-spill form keeps them in C locals for one step).
+
 M2 passes. 60 sessions of round 0 and 3 repair sessions, USD 9.68:
 
 | | H | K |
