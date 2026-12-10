@@ -373,7 +373,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   type; an annotated one spells them (`(v : &mut i32) => …`).
 - `fn` and `Fn` parameters always need labels: `Fn(s : &String) -> usize`, never `Fn(&String)`.
 - `&mut` cannot combine with `sink(...)` or with `generic`/`using` parameters (erased at run time).
-- Capability records (`io : Io`, a bundle struct) and `Copy` scalars are passed by value, never `&`.
+- Capability records (`io : Io`, a record of function values) and `Copy` scalars are passed by value, never `&`.
 - The storing std APIs take their value by value (`push(value : T)`, `insert(key : K, value : V)`, `send`,
   `Mutex.new`).
 - A value moved in SOME arms of a `cond`/`match` is dropped at the end of the others (E0907 only for loop
@@ -770,7 +770,7 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
   over a cursor struct holding `&(C, p)`.
 - `for(x, arr, { body })` (3 arguments) is not valid source.
 - **Async iteration is the written-out loop** (`std/async/stream.yo`):
-  `mut(s) := stream; while(true, { n := io.await(s.next(io), io); match(n, .Some(x) => body, .None => { break; }) });`.
+  `mut(s) := stream; while(true, { n := io.await(s.next(io)); match(n, .Some(x) => body, .None => { break; }) });`.
   An `io.await` inside a function the task calls BLOCKS instead of suspending, so there is no named loop
   form.
 
@@ -941,7 +941,7 @@ slot, is E0913. A closure literal takes the trait of its slot.
 
 ```yo ignore
 io.async({ w := i32(5); w })     // WRONG — a block is not a closure
-io.async(e => { w := i32(5); w }) // CORRECT — name the bundle parameter
+io.async(e => { w := i32(5); w }) // CORRECT — name the `Io` parameter
 ```
 
 ## `Dyn`

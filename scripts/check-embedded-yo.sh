@@ -6,13 +6,14 @@
 # ---------------
 # `yo check ./std`, `yo check ./src` and the language suite cover the three
 # directories that hold `.yo` files. They do not cover Yo source that lives
-# INSIDE another file — and eight such programs gate the release, the install
+# INSIDE another file — and nine such programs gate the release, the install
 # experience and CI:
 #
 #   * the hello world `scripts/install.sh` / `scripts/install.ps1` compile with
 #     the release they just downloaded (their verification step);
 #   * the hello world `.github/workflows/install-scripts.yml` compiles after a
-#     real install, on POSIX and on Windows;
+#     real install, on POSIX and on Windows, and on Windows an async program
+#     (a spawn and two awaits) is built and run by `yo build run`;
 #   * the hello world `.github/workflows/release.yml` compiles against each
 #     freshly built bundle (three sites: bundle smoke, musl container smoke,
 #     portable-C smoke);
@@ -113,13 +114,26 @@ fi
 #---------------------------------------------------------
 awk '/cat > hello.yo <<.EOF.$/{f=1;next} f&&/^ *EOF$/{exit} f' \
   .github/workflows/install-scripts.yml > "$WORK/iw_posix.raw"
-awk '/^ *@.$/{f=1;next} f&&/^ *.@ \| Set-Content/{exit} f' \
-  .github/workflows/install-scripts.yml > "$WORK/iw_win.raw"
+# The Windows leg holds two here-strings: the hello world of "Verify —
+# compile + run a program" and the async program of "yo init + yo build run".
+# Every one is extracted, to iw_win_1.raw, iw_win_2.raw, …; fewer than two is a
+# moved marker
+# (issues/fixed/2026-12-10-the-windows-build-run-smoke-in-install-scripts-yml-is-outside-the-embedded-yo-gate.md).
+rm -f "$WORK"/iw_win_*.raw
+awk -v out="$WORK/iw_win_" '/^ *@.$/{f=1;n++;next} f&&/^ *.@ \| Set-Content/{f=0;next} f{print > (out n ".raw")}' \
+  .github/workflows/install-scripts.yml
 dedent "$WORK/iw_posix.raw" > "$WORK/iw_posix.yo"
-dedent "$WORK/iw_win.raw"   > "$WORK/iw_win.yo"
-
 check "install-scripts.yml POSIX smoke"   "installed ok" "$WORK/iw_posix.yo"
-check "install-scripts.yml Windows smoke" "installed ok" "$WORK/iw_win.yo"
+n_win=$(ls "$WORK"/iw_win_*.raw 2>/dev/null | wc -l)
+if [ "$n_win" -lt 2 ]; then
+  fail "install-scripts.yml Windows: $n_win here-string(s) extracted, expected 2 — the surrounding markers moved; update this script"
+fi
+for raw in "$WORK"/iw_win_*.raw; do
+  [ -e "$raw" ] || continue
+  k=$(basename "$raw" .raw); k=${k#iw_win_}
+  dedent "$raw" > "$WORK/iw_win_$k.yo"
+  check "install-scripts.yml Windows smoke $k" "installed ok" "$WORK/iw_win_$k.yo"
+done
 
 #---------------------------------------------------------
 # 5. .github/workflows/release.yml — three `printf` one-liners
@@ -191,5 +205,5 @@ for f in $compile_only_files; do
   compiles "$f" "$f"
 done
 
-echo "EMBEDDED_YO: sites=$((2 + 2 + site_count + 1 + 1 + $(echo $compile_only_files | wc -w))) failures=$fails"
+echo "EMBEDDED_YO: sites=$((2 + 1 + n_win + site_count + 1 + 1 + $(echo $compile_only_files | wc -w))) failures=$fails"
 [ "$fails" = "0" ] || exit 1

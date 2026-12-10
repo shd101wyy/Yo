@@ -326,7 +326,7 @@ export(main);
 | 你想要…… | 用 | 藏的是什么，怎么藏 |
 | --- | --- | --- |
 | 把**不同**具体类型的值放进同一个变量、字段或集合，并对它们调用 trait 方法 | `Box(Dyn(Trait))` + `dyn(Box.new(v))`，或 `&Dyn(Trait)` + `dyn(&v)` | 类型被**擦除**：一个胖指针 `{data, vtable}`；使用者只能用到 vtable。只能通过 `downcast(&d.*, T)` 找回具体类型。 |
-| 把多个**不同的** future（任务）放在一起 | `ArrayList(JoinHandle(T))` + `io.spawn(f)`，用 `join_all` 或 `race`（`std/async`）等待 | spawn 会**擦除**每个 future 的类型和效果包：`JoinHandle(T)` 只能 join 和 abort。`Dyn(Future(...))` 是 E0614：future 本身就是指向其状态机的一个指针。 |
+| 把多个**不同的** future（任务）放在一起 | `ArrayList(JoinHandle(T))` + `io.spawn(f)`，用 `join_all` 或 `race`（`std/async`）等待 | spawn 会**擦除**每个 future 的类型：`JoinHandle(T)` 只能 join 和 abort。`Dyn(Future(...))` 是 E0614：future 本身就是指向其状态机的一个指针。 |
 | 返回**一个**具体类型但不点名它（闭包、迭代器、future） | 返回位置的 `Impl(Trait)`、`Impl(Fn(...))`、`Impl(Future(T))` | 类型是**不透明的，但没有被擦除**：每条返回路径必须产出同一个具体类型，编译器对调用方做单态化，不装箱。 |
 | 隐藏类型所依赖的**长度**或其他值（ATS / DML 里的 `[n:nat] list(a, n)`） | 一个普通的运行时值加上契约：`ensures(r.len() == ...)`、`requires(i < xs.len())`、`refine(T, p)` | 见证是验证器推理的**幽灵值**（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)）；运行时什么都不存在。 |
 

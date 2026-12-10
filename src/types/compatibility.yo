@@ -13,7 +13,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name } :: import("./creators.yo");
-{ is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type, is_prelude_io_struct } :: import("./guards.yo");
+{ is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
 { type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity } :: import("./utils.yo");
 { TypeTag } :: import("./tags.yo");
@@ -46,18 +46,6 @@ _visited_contains :: (fn(visited : &ArrayList(String), key : &String) -> bool)(v
 _struct_decls_differ :: (fn(aid : &String, eid : &String, ata_len : usize, eta_len : usize, acfid : &String, ecfid : &String) -> bool)(
   (aid.* != eid.*) && aid.starts_with("struct_decl_") && eid.starts_with("struct_decl_") && (ata_len == usize(0)) && (eta_len == usize(0)) && acfid.is_empty() && ecfid.is_empty() && (type_binding_name(aid).is_some() || type_binding_name(eid).is_some())
 );
-_is_in_used :: (fn(used : &ArrayList(usize), idx : usize) -> bool)({
-  i := usize(0);
-  n := used.len();
-  while(i < n, {
-    ui := match(used.get(i).copied(), .Some(v) => v, .None => usize(999999));
-    if(ui == idx, {
-      return(true);
-    });
-    i = (i + usize(1));
-  });
-  false
-});
 /// Does the bound `req` mention the SomeT `self_var` (same name and frame
 /// level)? Looks inside a trait's member types and an Fn trait's signature,
 /// which `get_all_some_types` does not enter.
@@ -127,7 +115,7 @@ set_compat_type_implements_trait_fn :: (fn(f : CompatImplementsTraitFn) -> unit)
 /// TRUE when every type argument nested in a SomeT constraint list's
 /// Fn/Future trait CARRIERS is SomeT-free (deep). Gate for the narrow
 /// same-named-wrapper structural acceptance in `_compat_impl`'s SomeT arm —
-/// an unresolved carrier argument (`Future(T, E)`) must keep the strict
+/// an unresolved carrier argument (`Future(T)`) must keep the strict
 /// name+frame-level rule, else a genuinely different instantiation could be
 /// accepted. Non-carrier constraints (plain TraitT) carry no arguments and
 /// are compared by the pairwise recursion itself.
@@ -154,27 +142,12 @@ _wrapper_carrier_args_concrete :: (fn(rtts : &ArrayList(TypeValue)) -> bool)({
           ok = false;
         });
       },
-      Rc(.FutureTraitT(output : cc_fo, effect_types : cc_fets)) => {
+      Rc(.FutureTraitT(output : cc_fo)) => {
         // TOP-LEVEL SomeT check only (after the resolution chain): the gate's
-        // purpose is to reject a RAW forall carrier arg (`Future(T, E)`
-        // unresolved), not a concrete effect bundle that merely CONTAINS
-        // nested SomeTs (a bundle struct's generic function fields carry
-        // SomeTs by construction — a deep SomeT-freeness test rejected
-        // every annotated `Impl(Future(_, Ctx))` binding, the async_await
-        // arm-65 family).
+        // purpose is to reject a RAW forall carrier arg (`Future(T)`
+        // unresolved).
         if(is_some_type(resolve_cell_chain(&cc_fo)), {
           ok = false;
-        });
-        (k : usize) = usize(0);
-        while((k < cc_fets.len()) && ok, {
-          match(
-            cc_fets.get(k),
-            .Some(ft) => if(is_some_type(resolve_cell_chain(&ft)), {
-              ok = false;
-            }),
-            .None => ()
-          );
-          k = (k + usize(1));
         });
       },
       _ => ()
@@ -308,70 +281,6 @@ _future_trait_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
     _ => Option(TypeValue).None
   )
 );
-/// A SomeT's resolution when it has one, else the type itself.
-_resolved_or_self :: (fn(t : &TypeValue) -> TypeValue)(
-  match(
-    resolve_cell_chain(t),
-    Rc(.SomeT({ resolution : r })) => match(r, .Some(x) => resolve_cell_chain(&x), .None => resolve_cell_chain(t)),
-    other => other
-  )
-);
-/// True when `actual` is a future that reads an effect bundle and `expected`
-/// is a future that names none: an await or spawn through `expected` injects
-/// only an `Io`, so the body would run against a zeroed bundle (VERDICTS-68).
-/// A bundle that is exactly the prelude's `Io` is not dropped: `Future(T)`
-/// means the row `Io` (the E-6 ruling, step E-6a), and the view's await or
-/// spawn injects the call's `Io` (`emit_view_io_injection`). An unresolved
-/// (generic) bundle is not judged here: it is checked again at the concrete
-/// call.
-future_view_drops_a_bundle :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)({
-  ef := match(_future_trait_of(expected), .Some(x) => x, .None => return(false));
-  af := match(_future_trait_of(actual), .Some(x) => x, .None => return(false));
-  e_types := match(ef, Rc(.FutureTraitT(effect_types : ets)) => Rc.clone(ets), _ => no_types());
-  a_types := match(af, Rc(.FutureTraitT(effect_types : ats)) => Rc.clone(ats), _ => no_types());
-  if((e_types.len() != usize(0)) || (a_types.len() == usize(0)), {
-    return(false);
-  });
-  (drops : bool) = false;
-  (i : usize) = usize(0);
-  while(i < a_types.len(), i = (i + usize(1)), {
-    at := _resolved_or_self(match(a_types.get(i), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit)));
-    if(!is_some_type(&at), {
-      drops = true;
-    });
-  });
-  drops && !future_view_drops_only_io(actual)
-});
-/// The bundle types a future's type names that are judged by
-/// `future_view_drops_a_bundle` (an unresolved generic bundle is not).
-_future_view_bundles :: (fn(actual : &TypeValue) -> ArrayList(TypeValue))({
-  out := ArrayList(TypeValue).new();
-  af := match(_future_trait_of(actual), .Some(x) => x, .None => return(out));
-  a_types := match(af, Rc(.FutureTraitT(effect_types : ats)) => Rc.clone(ats), _ => no_types());
-  (i : usize) = usize(0);
-  while(i < a_types.len(), i = (i + usize(1)), {
-    at := _resolved_or_self(match(a_types.get(i), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit)));
-    if(!is_some_type(&at), {
-      out.push(at);
-    });
-  });
-  out
-});
-/// True when the only bundle a future view drops is the prelude's `Io`: a
-/// bundle-less `Future(T)` means row `Io` (E-6a), so that view is accepted.
-future_view_drops_only_io :: (fn(actual : &TypeValue) -> bool)({
-  bundles := _future_view_bundles(actual);
-  (bundles.len() == usize(1)) && match(bundles.get(usize(0)).cloned(), .Some(b) => is_prelude_io_struct(&b), .None => false)
-});
-/// What a rejected future view (`future_view_drops_a_bundle`) adds to its
-/// diagnostic (E0605): what the body reads from the bundle, why the view
-/// cannot supply it, and the type that names it.
-future_view_explanation :: (fn(actual : &TypeValue, expected : &TypeValue) -> String)({
-  out_s := match(_future_trait_of(expected), .Some(Rc(.FutureTraitT(output : eo))) => type_to_string(&eo), _ => String.from("T"));
-  bundles := _future_view_bundles(actual);
-  bundle_s := match(bundles.get(usize(0)).cloned(), .Some(b) => type_to_string(&b), .None => String.from("E"));
-  `The future's body takes its effects (\`${bundle_s}\`) from the effect bundle, and \`Future(${out_s})\` names no bundle: an await or spawn through it would inject only an \`Io\`. Name the bundle: \`Impl(Future(${out_s}, ${bundle_s}))\`.`
-});
 /// How an `Impl(...)` static-dispatch error (E0902) ends: `dyn_hint` names
 /// `Dyn(...)`, except for an `Impl(Future(T))`. A future cannot be a `Dyn`
 /// (VERDICTS-80, E0614): that hint names the erased future, `BoxFuture(T)`,
@@ -400,15 +309,6 @@ _compat_impl :: (
   // (plans/reference/TYPE_IDENTITY.md, Phase 3.6).
   if(is_never_type(actual), {
     return(!require_exact || is_never_type(expected));
-  });
-  // --- A bundled future may not be viewed as a bundle-less one ---------------
-  // Checked before any SomeT unwrapping: an `Impl(Future(...))` argument
-  // otherwise recurs into its concrete state-machine type, whose `Future`
-  // trait check matches by name and never reaches the effect comparison in
-  // the FutureTraitT branch below
-  // (issues/fixed/a-bundled-future-viewed-as-future-t-runs-with-a-zeroed-bundle-and-segfaults.md).
-  if(future_view_drops_a_bundle(actual, expected), {
-    return(false);
   });
   // --- ComptimeInt widening -------------------------------------------------
   if(is_comptime_int_type(actual), {
@@ -1710,69 +1610,11 @@ _compat_impl :: (
       },
       _ => false
     ),
-    // FutureTraitT: same base_name, compatible output, order-independent effects
-    Rc(.FutureTraitT(base_name : abn, output : aout, effect_types : flat_a_types)) =>
+    // FutureTraitT: same base_name, compatible output.
+    Rc(.FutureTraitT(base_name : abn, output : aout)) =>
       match(
         expected,
-        Rc(.FutureTraitT(base_name : ebn, output : eout, effect_types : flat_e_types)) => {
-          if(abn.* != ebn.*, {
-            return(false);
-          });
-          if(!recur(&aout.*, &eout.*, mode, visited), {
-            return(false);
-          });
-          // A bundle-less future (a raw `IoFuture`, `yield_now`) is compatible with
-          // any bundle: it never reads one.
-          if(flat_a_types.len() == usize(0), {
-            return(true);
-          });
-          // The other direction, a bundled future viewed as `Future(T)`:
-          // `Future(T)` means the row `Io` (the E-6 ruling, step E-6a), so a
-          // future whose bundle is the prelude's `Io` fits it, and an await
-          // or spawn through the view injects the call's `Io`
-          // (`emit_view_io_injection`). Any other bundle does not: the view
-          // supplies only an `Io`, and a handler bundle viewed this way
-          // called a null handler
-          // (issues/fixed/a-bundled-future-viewed-as-future-t-runs-with-a-zeroed-bundle-and-segfaults.md).
-          if(flat_e_types.len() == usize(0), {
-            return((flat_a_types.len() == usize(1)) && match(flat_a_types.get(usize(0)), .Some(a0) => is_prelude_io_struct(&resolve_cell_chain(&a0)), .None => false));
-          });
-          if(flat_a_types.len() != flat_e_types.len(), {
-            return(false);
-          });
-          // Order-independent set matching by effect TYPE only. Future
-          // effects compare structurally by type — a single optional
-          // effect, no label anywhere: a label
-          // equality requirement rejected `Impl(Future(i32, Ctx))` (declared
-          // label "Ctx") against io.async's return (its declared effect
-          // forall label "E", resolved to the same Ctx) — the whole
-          // async_await arm-65 family threw at the binding and hollowed.
-          used := ArrayList(usize).new();
-          ei := usize(0);
-          while(ei < flat_e_types.len(), {
-            et := match(flat_e_types.get(ei), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
-            found := false;
-            ai := usize(0);
-            while(ai < flat_a_types.len(), {
-              if(!_is_in_used(&used, ai), {
-                at := match(flat_a_types.get(ai), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
-                if(recur(resolve_cell_chain(&et), resolve_cell_chain(&at), mode, visited), {
-                  used.push(ai);
-                  found = true;
-                });
-              });
-              if(found, {
-                break;
-              });
-              ai = (ai + usize(1));
-            });
-            if(!found, {
-              return(false);
-            });
-            ei = (ei + usize(1));
-          });
-          true
-        },
+        Rc(.FutureTraitT(base_name : ebn, output : eout)) => ((abn.* == ebn.*) && recur(&aout.*, &eout.*, mode, visited)),
         _ => false
       ),
     _ => false
@@ -1822,4 +1664,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, future_view_drops_a_bundle, future_view_explanation, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);

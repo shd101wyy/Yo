@@ -14,7 +14,7 @@ the receiver as the bundle, and `yo fix --future-io-row` drops the spelled
 row. AFA-4b adds the box builtin, `__yo_box_future_new(f)` (one type
 parameter; one task block per box, which an await starts in place and a spawn
 makes the task), and a per-type `io_offset` in every task header's table.
-AFA-4c starts with the `alloc` argument: `io.spawn(f, e, alloc : .Some(a))`
+AFA-4c starts with the `alloc` argument: `io.spawn(f, alloc : .Some(a))`
 and `__yo_box_future_new(f, alloc : .Some(a))` place the task block in `a`,
 which takes it back on release; an operand that is already a block is a
 check-time error (the AFA-4c ruling of 2026-12-03, Q-A). AFA-4d adds the
@@ -60,7 +60,7 @@ allocated, reference-counted cell, without `Pin`, without immovable types and
 without a rule against borrowing a body local across an `await`? It also
 answers the design question
 [`issues/retired/2026-11-25-finish-or-retract-the-impl-future-slot-as-the-erased-future.md`](../../issues/retired/2026-11-25-finish-or-retract-the-impl-future-slot-as-the-erased-future.md):
-**retract** (B). `Impl(Future(T, E))` becomes static dispatch at every slot,
+**retract** (B). `Impl(Future(T))` becomes static dispatch at every slot,
 and the erased future gets its own type, `BoxFuture(T)`.
 
 Related: [`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (the
@@ -89,7 +89,7 @@ slot each hold a reference. Four mechanisms already cut the cost:
   continuation pair) is on every future, so the executor treats every future
   alike.
 
-A by-value `Impl(Future(T, E))` parameter is **erased, not monomorphized**:
+A by-value `Impl(Future(T))` parameter is **erased, not monomorphized**:
 one state machine serves every argument (`src/types/guards.yo:921`). A struct
 field typed `Impl(Future(...))` is the one slot that already erases, through
 `_future_field_upcast` (`src/codegen/exprs/other-fn-call.yo`).
@@ -131,7 +131,7 @@ confidence is 0.85.
 1. *A future value is cold.* `io.await` and `io.spawn` consume it (A1, landed
    2026-10-12; a second use is E0901). `io.state(&f)` of a bound future is
    `Cold` (`p7`).
-2. *A cold future points only outward.* Its type `Future(T, E, p)` names only
+2. *A cold future points only outward.* Its type `Future(T, p)` names only
    its captures (O5, O8).
 3. *Starting consumes into one of four places*, and none moves once started:
    - a **task block** (what `io.spawn` allocates);
@@ -181,8 +181,8 @@ operations cold like every other future.
   that differs from the parent's: one typed assignment from the receiver
   writes the slot when the child starts, and resume passes nothing. AFA-3
   embeds only bodies whose row is exactly `Io`; any other row took the cell
-  path until AFA-7, which writes a bundle into the same slot. `vt.bundle_offset` and `set_effect` go with E-6c; whether
-  an erased `BoxFuture` start keeps a per-type `io_offset` is AFA-4's choice.
+  path until AFA-7, which wrote a bundle into the same slot. `vt.bundle_offset` and `set_effect` went with E-6c (v0.2.86);
+  every task header's table keeps a per-type `io_offset` (AFA-4b).
 - **Abort and `unwind`.** A child's resume returns pending, ready or aborted,
   and the parent propagates statically. `JoinHandle.abort()` marks the header
   and runs the root's generated abort walk: a switch on the state that drops
@@ -200,9 +200,9 @@ operations cold like every other future.
 
 ## 2. The surface
 
-### `Impl(Future(T, E))` is static dispatch
+### `Impl(Future(T))` is static dispatch
 
-`Impl(Future(T, E))` means one concrete type per slot, like every other
+`Impl(Future(T))` means one concrete type per slot, like every other
 `Impl(Trait)`. A parameter is generic over it (so a by-value future parameter
 is monomorphized, which `p7` shows it is not today). A result is the
 function's one future. These are rejected, each with a one-line fix:
@@ -260,7 +260,7 @@ hs.push(io.spawn(one(io)));
 
 ### `io.spawn(..., alloc)` and `io.spawn_scoped`
 
-- `io.spawn(f, e, alloc : .Some(a))` places the task block, as `Box.new`
+- `io.spawn(f, alloc : .Some(a))` places the task block, as `Box.new`
   does (ALLOCATOR_PLACEMENT's rule). The named argument is the mechanism: the
   compiler's lowering of the builtin reads it, and the prelude's declaration
   of `spawn` does not list it (decided 2026-12-06 for v0.2.85). An `extern`
@@ -316,7 +316,7 @@ struct mid_task   { __YO_FUTURE_PREFIX struct mid_frame root; int32_t result; };
 static int leaf_resume(struct leaf_frame* f, __yo_future_header_t* task);          // direct call from mid_resume
 ```
 
-- **Sizes.** The value of `Impl(Future(T, E))` is the capture struct, sized
+- **Sizes.** The value of `Impl(Future(T))` is the capture struct, sized
   by the evaluator like a closure, so `size_of`, moves and generic containers
   need nothing new (`p8`). The frame is sized by the C compiler through
   struct nesting; the evaluator never needs it. Codegen needs children
@@ -494,7 +494,7 @@ gives 1,425 for `chain`). One mode alone: `BENCH_MODE=select BENCH_COUNT=100000
 
 AFA-1 (2026-12-01, x86_64 WSL2; base: the v0.2.82 release binary, develop
 `a4083b16a`; AFA-1: the tree-built compiler of `v0283/afa-1` with develop
-merged). A function that takes `Impl(Future(T, E))` by value is now
+merged). A function that takes `Impl(Future(T))` by value is now
 specialized per future type, as one taking `Impl(Fn(...))` is per closure
 (`is_function_type_generic`, `src/types/guards.yo`; the soft specialization
 trigger in `src/evaluator/calls/function.yo`); a resolved future (`IoFuture`)

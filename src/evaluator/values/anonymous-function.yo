@@ -155,7 +155,7 @@ pragma(Pragma.AllowUnsafe);
   ensures_is_runtime_checkable
 } :: import("../builtins/contracts.yo");
 { get_all_some_types, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
-{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, future_view_error, set_expr_as_consumed } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, register_capture_borrows, type_is_second_class, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, variable_is_mut_borrow, note_reference_read } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
@@ -1664,8 +1664,8 @@ evaluate_anonymous_function_implementation :: (
   // Lambda-annotation-driven generic resolution (closure params): when a
   // closure parameter carries an
   // explicit `(name : Type)` annotation and the expected Fn-trait parameter
-  // type is an UNRESOLVED SomeType (io.async's `Impl(Fn(E) -> T)` exposes
-  // `e : E`), evaluate the user's annotation and substitute that SomeType
+  // type is an UNRESOLVED SomeType (a generic `Impl(Fn(x : A) -> T)` exposes
+  // `x : A`), evaluate the user's annotation and substitute that SomeType
   // throughout `function_type` via a per-lambda binding frame that never
   // escapes (pushed here, popped before the capture snapshot below). Without
   // this the registered closure type keeps the live shared `E`; a LATER call
@@ -2465,7 +2465,7 @@ evaluate_anonymous_function_implementation :: (
   // params as SomeT (→ would defer), but codegen MUST emit its body, which needs
   // the body's ExprInfo (types) from def-time eval — otherwise the body emits
   // "Failed to transpile". Force evaluation; the def-eval-wall swallow below makes
-  // this safe even if the body touches the (SomeT) bundle param.
+  // this safe even if the body touches a SomeT param.
   if(mark_closure_for_codegen, {
     should_defer_body = false;
   });
@@ -2499,11 +2499,6 @@ evaluate_anonymous_function_implementation :: (
     // outer env's frame list — see snapshot_env / the recorded-env-aliasing
     // issue).
     body_eval_env := snapshot_env(env);
-    // NOTE: io.async's generic `E` (the effect bundle) is bound at the CALL site
-    // (`try_to_call_function_with_arguments` Step 6b, helper.yo), which resolves
-    // the closure's `e : E` param type to the concrete bundle BEFORE this body
-    // eval runs. So `e.io` / `e.exn` field
-    // accesses see a concrete receiver here without any body-env type binding.
     body_eval_ctx := create_function_body_evaluation_context(
       &function_type,
       &body_ctx_func_val,
@@ -2675,15 +2670,6 @@ evaluate_anonymous_function_implementation :: (
               try(reject_second_class_return(&cr_body_ty, ast_expr_token(&anon_eb), env, ctx));
             });
             cr_skip := (has_any_control_flow(cr_info.control_flow()) || is_void_type(&cr_ret_ty) || is_type_hierarchy_type(&cr_ret_ty) || (get_all_some_types(&cr_ret_ty).len() > usize(0)) || (get_all_some_types(&cr_body_ty).len() > usize(0)));
-            // A bundled future returned as a bundle-less
-            // `Impl(Future(T))` (VERDICTS-68, E0605).
-            if(!has_any_control_flow(cr_info.control_flow()) && !fn_result_is_ref(&function_type), {
-              match(
-                future_view_error(ast_expr_token(&body_expr), &`Function body has type \`${type_to_string(&cr_body_ty)}\`, but the declared result type is \`${type_to_string(&cr_ret_ty)}\`.`, &cr_body_ty, &cr_ret_ty),
-                .Some(cr_fv) => return(.Err(dyn(Box.new(cr_fv)))),
-                .None => ()
-              );
-            });
             if(!cr_skip && !are_types_compatible(&cr_body_ty, &cr_ret_ty), {
               cr_hint := cond(
                 is_unit_type(&cr_body_ty) => String.from(" A `{ ... }` block whose last statement ends with `;` has the value `()` — remove the semicolon after the tail expression, or return the value explicitly."),
@@ -2809,7 +2795,7 @@ evaluate_anonymous_function_implementation :: (
         // is dropped as hard-generic. Gated on mark_closure_for_codegen (so it also
         // runs on the re-eval the codegen reads, via the sticky prior-capture flag)
         // and only when the body type is concrete. Params stay as-is (the io.async
-        // bundle param is supplied via the SM __yo_param slot).
+        // `io` param is supplied via the SM __yo_param slot).
         if(mark_closure_for_codegen, {
           match(
             expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&anon_eb)),
@@ -2891,7 +2877,7 @@ evaluate_anonymous_function_implementation :: (
                 // chain (the hollow-batch blast radius —
                 // issues/retired/yo-self-hollow-test-batch-main.md, fourth round).
                 // NOT for io.async closures: substituting the body type as
-                // the given return perturbs io.async's own `_ret`/E-bundle
+                // the given return perturbs io.async's own `_ret`
                 // synthesis and FTTs the io.async statement (measured:
                 // corpus io_async_str SELF-FAIL).
                 // COMPTIME body types are excluded: a comptime_str/int/float
@@ -3404,7 +3390,7 @@ evaluate_anonymous_function_implementation :: (
                   // type. Without it the binding lowered to `void*` and
                   // received the capture struct by value — invalid C
                   // (issues/fixed/a-function-returning-impl-passed-to-a-function-typed-parameter-is-called-through-void-pointer.md).
-                  // An `Impl(Future(T, E))` RESULT counts too, for the same
+                  // An `Impl(Future(T))` RESULT counts too, for the same
                   // reason: the body's `io.async` (or the future it returns)
                   // fixed the concrete future. Without it a closure behind a
                   // `Dyn(Fn(...) -> Impl(Future(...)))` kept its bare function

@@ -6068,10 +6068,10 @@ evaluate_function_type :: (
 /// the `E`/`T` inside `Impl(Fn(e : E) -> T)`. `get_all_some_types` deliberately
 /// stops at a SomeT boundary (it never recurses into a SomeType), so
 /// `_resolve_some_types_deep` walks the `Fn` carrier here so a closure
-/// parameter's bundle type resolves at the call site.
+/// parameter's type resolves at the call site.
 ///
-/// Deliberately does NOT descend into a `Future` carrier (`Impl(Future(T, E))`):
-/// async codegen keeps the future's output/effect UNRESOLVED through
+/// Deliberately does NOT descend into a `Future` carrier (`Impl(Future(T))`):
+/// async codegen keeps the future's output UNRESOLVED through
 /// eval (the sync-future struct is registered against the wrapper SomeType id).
 /// Resolving them would change the return type's identity and break that
 /// registration. The `Fn` carrier yields the same `E`/`T` instances (shared
@@ -6088,18 +6088,18 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
     rtt := match(rtts.get(i).cloned(), .Some(t) => t, .None => t_unit());
     match(
       rtt,
-      // Future carrier — `Impl(Future(T, E))`. Without this arm the type
-      // variables living ONLY inside the Future trait's arguments were
+      // Future carrier — `Impl(Future(T))`. Without this arm the type
+      // variables living ONLY inside the Future trait's argument were
       // invisible here, so Step 9's `_resolve_some_types_deep` returned the
-      // raw declared `Impl(Future(T, E))` even though Step 6b had already
-      // bound `T := i32` / `E := Io` in callee_env from the annotation —
+      // raw declared `Impl(Future(T))` even though Step 6b had already
+      // bound `T := i32` in callee_env from the annotation —
       // the assignment's compat check then rejected two identically-
       // printing Impl SomeTs (tests/async-await.test.yo arm 65;
       // scratchpad/t5/B_io_variant.yo). The no-expected case is unaffected:
-      // an unbound T/E resolves to itself and the substitution below no-ops,
+      // an unbound T resolves to itself and the substitution below no-ops,
       // so the async pipeline's unresolved-SomeT registrations keep their
       // identity.
-      Rc(.FutureTraitT({ output : fut_out, effect_types : fut_ets })) => {
+      Rc(.FutureTraitT({ output : fut_out })) => {
         fo_inner := get_all_some_types(&fut_out);
         (foi : usize) = usize(0);
         while(foi < fo_inner.len(), {
@@ -6111,28 +6111,6 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
             .None => ()
           );
           foi = (foi + usize(1));
-        });
-        (fei : usize) = usize(0);
-        while(fei < fut_ets.len(), {
-          match(
-            fut_ets.get(fei),
-            .Some(fet) => {
-              fe_inner := get_all_some_types(&fet);
-              (fej : usize) = usize(0);
-              while(fej < fe_inner.len(), {
-                match(
-                  fe_inner.get(fej).cloned(),
-                  .Some(s2) => {
-                    acc.push(s2);
-                  },
-                  .None => ()
-                );
-                fej = (fej + usize(1));
-              });
-            },
-            .None => ()
-          );
-          fei = (fei + usize(1));
         });
       },
       Rc(.FnTraitT({ call_param_types : cpts, call_result : cr, implicit_types : its })) => {
@@ -6232,15 +6210,15 @@ _substitute_wrapper_carriers :: (fn(ns : &mut Substitution, wrapper : &TypeValue
     _ => substitute(ns, wrapper)
   )
 );
-/// A wrapper SomeT (`Impl(Future(T, E))`, `Impl(Fn(e : E) -> R)`) whose trait
+/// A wrapper SomeT (`Impl(Future(T))`, `Impl(Fn(e : E) -> R)`) whose trait
 /// carriers still name the DECLARING generic function's binders, resolved
 /// against `env` — the specialization-side analog of `_resolve_some_types_deep`
 /// for a value the caller deliberately keeps a wrapper: the per-spec rebuilds
 /// (`fw_rebind` for a future parameter, `capbind` for a closure parameter) copy
 /// the DECLARED wrapper's carrier occurrences, so the binder `T` inside
-/// `Impl(Future(T, E))` stays unresolved in the specialized body even though
+/// `Impl(Future(T))` stays unresolved in the specialized body even though
 /// the mint bound `T := i32` in the env (by NAME — the carrier is a TYPE
-/// OCCURRENCE, not a name lookup). A body's `io.await(fut, io)` then reads its
+/// OCCURRENCE, not a name lookup). A body's `io.await(fut)` then reads its
 /// result type as the raw binder: codegen lowers it `void*`, the single-pass
 /// lowering treats it as unit and stores no result
 /// (issues/fixed/2026-10-16-awaiting-a-future-parameter-typed-by-a-generic-binder-emits-a-void-pointer-result.md).
@@ -6307,7 +6285,7 @@ _resolve_some_types_deep :: (
     (r : TypeValue) = get_value_of_some_type_from_env(env, ty);
     // POISONED-LINEAGE guard: a wrapper whose OWN required traits include
     // Future must never resolve to a bare Func — io.async's declared return
-    // `Impl(Future(T, E))` and io.await's `fut` param once shared ONE wrapper
+    // `Impl(Future(T))` and io.await's `fut` param once shared ONE wrapper
     // resolution cell (substitution copied cell handles), and the async
     // return-stamp bridge wrote the CLOSURE's Fn type into it; adopting that made
     // io.await's `fut` param type `fn(e : Ctx) -> i32` and the arg check
@@ -6349,8 +6327,8 @@ _resolve_some_types_deep :: (
     // The wrapper is still an unbound SomeT (e.g. `Impl(Fn(e : E) -> T)` whose
     // `Impl` var is unbound while an inner var like `E` is now concrete). Resolve
     // the SomeTypes nested in its `Fn` carrier and substitute them back.
-    // Without it a closure bundle param stays `Impl(Fn(e : E) -> T)`, `e` lowers
-    // to `void*`, and `e.io` / `e.exn` field accesses fail.
+    // Without it a closure param stays `Impl(Fn(e : E) -> T)` and `e` lowers
+    // to `void*`.
     nested := collect_wrapper_trait_somes(&r);
     if(nested.len() == usize(0), {
       return(r);

@@ -551,7 +551,8 @@ against.
 
 **EX-0: three requests to the lanes in flight.**
 
-1. **E-6c and AFA-4 keep `io_offset`.** The E-6 ruling removes `set_effect`
+1. **E-6c and AFA-4 keep `io_offset`** (done: AFA-4b added it, E-6c left it
+   the table's only effect entry). The E-6 ruling removes `set_effect`
    and `bundle_size` and leaves a per-type `io_offset` as "AFA-4's choice".
    Choose yes, for every task-header type, not only `BoxFuture`'s. AFA-4
    needs it to start an erased block; D12 needs it to find a task's
@@ -1313,7 +1314,7 @@ sweep is `yo fix` and not a text replacement.
 | `docs/en-US/ASYNC_AWAIT.md`, `docs/zh-CN/ASYNC_AWAIT.md` | 56 | 2 | 28 each: 24 in `yo` blocks, 4 in prose |
 | `scripts/bench/` | 13 | 5 | |
 | `src/` | 6 | 3 | Comments, and three example programs in `src/diagnostics-registry.yo` |
-| `.github/` | 5 | 3 | Two instruction files; one program embedded in `install-scripts.yml`, which the latest published release compiles and no per-PR gate does (`issues/2026-12-10-the-windows-build-run-smoke-in-install-scripts-yml-is-outside-the-embedded-yo-gate.md`) |
+| `.github/` | 5 | 3 | Two instruction files; one program embedded in `install-scripts.yml`, which `scripts/check-embedded-yo.sh` compiles since E-6c-2 (`issues/fixed/2026-12-10-the-windows-build-run-smoke-in-install-scripts-yml-is-outside-the-embedded-yo-gate.md`) |
 | `std/` | 4 | 2 | One call (`join`'s tail); three doc-comment mentions |
 | `pack/context.md` | 1 | 1 | |
 | **Total** | **333** | **63** | Plus the two prelude declarations and one `__yo_scoped_join_handle_await(self, io)` call |

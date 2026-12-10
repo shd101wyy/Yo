@@ -305,7 +305,7 @@ TraitFieldInfo :: struct(
 
 ```yo
 TraitKind :: enum(
-  Future(child : Type, effects : ComptimeList(TraitInfo)),
+  Future(child : Type),
   Fn(call : FunctionInfo),
   Normal
 );

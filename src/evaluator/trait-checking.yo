@@ -214,7 +214,7 @@ _trait_type_id :: (fn(ty : &TypeValue) -> String)(
     ty,
     Rc(.TraitT(_, _, id, _, _, _)) => id.clone(),
     Rc(.FnTraitT(base_name, _, _, _, _, _)) => base_name.clone(),
-    Rc(.FutureTraitT(base_name, _, _, _, _)) => base_name.clone(),
+    Rc(.FutureTraitT(base_name, _, _)) => base_name.clone(),
     _ => String.from("")
   )
 );
@@ -598,7 +598,7 @@ _acy_expand :: (fn(t_in : &TypeValue, nodes : &mut ArrayList(TypeValue), leaves 
     Rc(.DynT(required_trait_types : _)) => leaves.push(t.clone()),
     Rc(.TypeAppT(constructor : _)) => leaves.push(t.clone()),
     Rc(.FnTraitT(_, _, _, _, _, _)) => leaves.push(t.clone()),
-    Rc(.FutureTraitT(_, _, _, _, _)) => leaves.push(t.clone()),
+    Rc(.FutureTraitT(_, _, _)) => leaves.push(t.clone()),
     // Primitives, functions (a code pointer), extern opaque C types,
     // comptime lists, types and origins hold no Yo reference.
     _ => ()
@@ -1779,7 +1779,7 @@ type_implements_trait :: (
     });
   });
   // `BoxFuture(X)`, the erased future (plans/backlog/ALLOCATION_FREE_ASYNC.md
-  // §2), is a `Future(X)` with the row `Io`: its block carries its own table,
+  // §2), is a `Future(X)`: its block carries its own table,
   // so no impl names it.
   if(is_future_trait_type(trait_type) && is_box_future_type(&target), {
     bf_ok := match(
@@ -3605,8 +3605,7 @@ extract_future_trait_from_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   match(
     ty.clone(),
     Rc(.FutureTraitT(base_name : _)) => Option(TypeValue).Some(Rc.clone(ty)),
-    // `BoxFuture(T)` is a `Future(T)`: its row is `Io`, as every bundle-less
-    // future's (the E-6 ruling).
+    // `BoxFuture(T)` is a `Future(T)` (the E-6 ruling).
     Rc(.Struct({ field_types : _ })) => match(box_future_output(ty), .Some(bo) => Option(TypeValue).Some(t_future_trait_simple(&String.from(BK_FUTURE), &bo)), .None => Option(TypeValue).None),
     Rc(.SomeT(_, _, _, _, required_trait_types_bounds, _, _)) => {
       required_trait_types := required_trait_types_bounds.required();

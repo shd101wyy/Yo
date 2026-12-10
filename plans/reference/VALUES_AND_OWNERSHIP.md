@@ -294,7 +294,7 @@ There are three kinds of type:
   A `Park` is move-only and `wait(self, io)` consumes it. The async `Channel(T)`'s `Sender` is `Clone` and its
   `Receiver` is move-only. The async `Mutex(T)` is a move-only value shared as `Arc(Mutex(T))` (or `Rc(Mutex(T))` on
   one thread); `lock(&self, io)` and `with_lock` return a future that borrows the mutex.
-- **A6. The bundle copy.** `io.spawn` and a cold `io.await` copy the effect bundle into the future. A bundle is a value
+- **A6. The bundle copy.** *Retired by ERRORS_AS_VALUES E-6c-2 (v0.2.87): a future has no effect bundle, and the task's `Io` is the receiver of `io.await`/`io.spawn`. The text below is the rule as it stood.* `io.spawn` and a cold `io.await` copy the effect bundle into the future. A bundle is a value
   whose handlers are capture-free functions, so it copies implicitly; a bundle field that is explicit-copy or move-only
   is an error at the site. Shared state reaches a task through its capture list
   (`io.async({ st : Rc.clone(&st) }(e : Io) => …)`).
@@ -435,4 +435,4 @@ There are three kinds of type:
 | A3 | `JoinHandle(T)` | §7 |
 | A4 | combinators | §7 |
 | A5 | wakers, channels, mutexes | §7 |
-| A6 | the bundle copy | §7 |
+| A6 | the bundle copy (retired by E-6c-2) | §7 |

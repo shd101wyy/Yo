@@ -141,7 +141,6 @@
   generate_await,
   generate_state,
   generate_join_handle_await,
-  emit_io_spawn_effect_injection,
   io_call_receiver,
   io_vtable_lowering_code,
   io_vtable_entry_statement,
@@ -158,7 +157,7 @@
   is_join_handle_await_call,
   is_box_future_new_call
 } :: import("../../evaluator/async/await-analysis.yo");
-{ emit_scoped_child_place } :: import("../async/state-machine.yo");
+{ emit_scoped_child_place, emit_io_injection } :: import("../async/state-machine.yo");
 { awaited_future_c_type_override } :: import("../functions/declarations.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
@@ -634,9 +633,9 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // a cold one); its handle reads `.None` like any aborted task's
   // (plans/archive/ASYNC_IO_API_AUDIT.md A2).
   // This used to be a panic, "attempted to spawn an aborted Future".
-  // Inject the bundle into the future's SM before cold-starting it (a cold
-  // future only: see emit_io_spawn_effect_injection).
-  emit_io_spawn_effect_injection(expr, spawn_var.clone(), indent.clone(), context);
+  // The task runs under the spawning `Io`: give it to the cold future before
+  // it starts (`io.spawn` consumes its future, so it is cold here).
+  emit_io_injection(&io_call_args(expr), &spawn_var, indent, context);
   // The task starts through the `Io`'s table entry `spawn`
   // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2.1).
   spawn_io_expr := io_call_receiver(expr);
