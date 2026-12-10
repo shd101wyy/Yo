@@ -80,7 +80,7 @@ The census prints these sites `verdict=bound via=impl@<file:line>` and E0634 doe
 trial still does not type the call (`resolved=0`); GCM-3 resolves it against the impl member's
 signature with `U := T`. The inherent overlap the rule exposes (two inherent blanket impls defining
 one member, a concrete member shadowing a blanket's) is
-`issues/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md`
+`issues/fixed/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md`
 (S2, fixed before GCM-3). Code: `gbc_bounds_entail`, `_gbc_blanket_providers` and
 `gbc_note_blanket_impl` in `src/evaluator/utils.yo`; tests: the `blanket_*` definitions of
 `tests/internal/generic-bounds-census.test.yo`.

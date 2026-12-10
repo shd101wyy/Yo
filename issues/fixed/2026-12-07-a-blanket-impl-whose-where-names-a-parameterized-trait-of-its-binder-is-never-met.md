@@ -3,7 +3,10 @@
 **Severity:** S2 — a valid blanket impl is never selected, so every use of the trait it provides is rejected (E0602); the workaround is to drop the bound, which leaves the body's use of `T.(==)` unbounded (a missing-bound site under GENERIC_CONTRACT_MODEL).
 
 - Filed: 2026-12-07 by lane v86-p2 (STD_RUST_ALIGNMENT P-2, the `Borrow` group), with the v0.2.84 seed and with a stage 1 of develop `d52db8f1b` plus the regex group (same result).
-- Status: open. The prelude's identity `impl(generic(T : Type), T, Equivalent(T)(...))` and `Comparable(T)` state no `where` because of it.
+- Status: fixed 2026-12-10 by GCM-3 (branch `v0287/gcm3`, v0.2.87). The prelude's `Equivalent` and `Comparable`
+  identity impls are `duck(T)` until `SEED_VERSION` carries the fix (the v0.2.86 seed still judges the bounded
+  identity never met), then take `where(T <: Eq(T))` and `where(T <: Ord(T))`
+  (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
 
 ## Reproducer
 
@@ -35,10 +38,20 @@ error[E0602]: Type i64 does not implement required trait (same : fn(self : &Self
 
 ## Root cause
 
-Not traced. The blanket's clause is judged with the trait argument still holding the impl's binder `T` rather than
-the receiver type it was matched against, so `i64 <: Eq(T)` is asked instead of `i64 <: Eq(i64)`.
+A `where` clause of a generic impl is stored as a trait value built while the impl's binders are still type
+variables, so `Eq(T)` is a trait instance with an id specific to the binder `T`. `try_match_generic_impl`
+(`src/evaluator/values/impl.yo`) judged the clause by that id after matching the receiver: no type implements the
+binder-specific `Eq(T)`, so `i64 <: Eq(T)` was asked and never met, instead of `i64 <: Eq(i64)`.
 
-## Fix sketch
+## Fix
+
+When the stored clause mentions the impl's own binders and the id check fails, `_param_clause_holds` judges it with
+the matched bindings substituted: an impl of the same base trait for the bound type, concrete or generic, whose
+members agree with the substituted clause's (as `_trait_instances_agree` judges a generic impl's own trait against a
+concrete instance), recursion-bounded. Test: `tests/where-clause-fn-inference.test.yo`, "a blanket impl's where over
+a parameterized trait of its own binder" (fails before: E0602 on `_pw_check(&i64(5), &i64(5))`).
+
+## Fix sketch (as filed)
 
 Substitute the matched receiver for the impl's binders in each `where` clause before judging it (the same
 substitution the trait argument `Same(T)` → `Same(i64)` already gets). A test: the reproducer above as a language

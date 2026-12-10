@@ -7,8 +7,8 @@
 //! with free names — `yo explain` was showing examples the compiler rejects
 //! for a different reason, or accepts.
 //!
-//! A warning's code (E0634, `_warning_code`) is read off the warnings its
-//! `bad` program raises, which do not fail the load.
+//! E0634's examples load with the generic-bounds check on, as `check` runs
+//! them (`_generic_bounds_code`); the other examples load with it off.
 //!
 //! Exempt from the `bad` half, each with the reason in `_bad_exempt`:
 //!   - E0905: reported by `compile` when a swallowed definition-time failure
@@ -35,7 +35,7 @@ import("std/fmt");
 { Explain, registry_entries } :: import("../../src/diagnostics-registry.yo");
 { mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
 { take_error_diagnostics } :: import("../../src/error.yo");
-{ Diagnostic, set_warnings_enabled, take_warnings } :: import("../../src/diagnostics.yo");
+{ Diagnostic } :: import("../../src/diagnostics.yo");
 { set_generic_bounds_check } :: import("../../src/evaluator/utils.yo");
 { format_yo_source } :: import("../../src/formatter.yo");
 /// The E13xx/E15xx band: codes raised outside the evaluator (see the header).
@@ -58,31 +58,9 @@ _bad_exempt :: (fn(code : &String) -> bool)(
 /// The `good` half is also a transcript for the toolchain band — there is no
 /// Yo program whose loading demonstrates the fix for a missing yo.toml.
 _good_exempt :: (fn(code : &String) -> bool)(_toolchain_band(code) || _deref_exempt_only(code));
-/// A code whose diagnostic is a warning: its `bad` program loads, and the code
-/// is the first warning's.
-_warning_code :: (fn(code : &String) -> bool)(code.* == "E0634");
-/// Load `src` as the module at `path` with the warnings and the generic-bounds
-/// check on, and return the code of its first coded warning in that file (""
-/// when none).
-_load_warning_code :: (fn(path : &String, src : &String, std_path : &String, io : Io) -> String)({
-  set_warnings_enabled(true);
-  set_generic_bounds_check(true);
-  _stale := take_warnings();
-  _ignored := _load_code(path, src, std_path, io);
-  ws := take_warnings();
-  set_generic_bounds_check(false);
-  set_warnings_enabled(false);
-  (mut(out) : String) = String.new();
-  (mut(wi) : usize) = usize(0);
-  while((wi < ws.len()) && out.is_empty(), {
-    w := ws.get(wi).cloned().unwrap();
-    if(w.span.path.ends_with(path.clone()), {
-      out = match(&w.code, .Some(c) => c.clone(), .None => String.new());
-    });
-    wi = (wi + usize(1));
-  });
-  out
-});
+/// A code raised by the generic-bounds check: its examples load with the
+/// check on.
+_generic_bounds_code :: (fn(code : &String) -> bool)(code.* == "E0634");
 /// The code of the first `error[EXXXX]` in a rendered diagnostic, "" when none.
 _first_code_in_text :: (fn(text : &String) -> String)(
   match(
@@ -126,11 +104,8 @@ test("every registry example reproduces its code, and every good example loads c
     i = (i + usize(1));
     bad_path := `${dir}/${e.code}_bad.yo`;
     good_path := `${dir}/${e.code}_good.yo`;
-    if(_warning_code(e.code.clone()), {
-      got_w := _load_warning_code(bad_path.clone(), e.bad.clone(), std_path.clone(), io);
-      assert(got_w == e.code, `${e.code}: the bad example must warn with ${e.code}, got "${got_w}"`);
-    });
-    if(!_bad_exempt(e.code.clone()) && !_warning_code(e.code.clone()), {
+    set_generic_bounds_check(_generic_bounds_code(e.code.clone()));
+    if(!_bad_exempt(e.code.clone()), {
       got := _load_code(bad_path.clone(), e.bad.clone(), std_path.clone(), io);
       assert(got == e.code, `${e.code}: the bad example must fail with ${e.code}, got "${got}"`);
     });

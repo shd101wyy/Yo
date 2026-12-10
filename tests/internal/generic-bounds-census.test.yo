@@ -12,14 +12,15 @@
 //! GCM-2's sweep is sized with come from it
 //! (`scripts/soundness/generic-bounds-census.sh`).
 //!
-//! The same hooks are the check behind warning E0634 (GCM-2), on by default:
-//! each `missing` site but a copy warns, as does a checked type variable passed
-//! to a callee's `duck(...)` binder; `YO_DEBUG_GENERIC_BOUNDS=off` turns it off.
+//! The same hooks are the check behind error E0634 (GCM-3), always on in
+//! `check`: each `missing` site but a copy is an error, as is a checked type
+//! variable passed to a callee's `duck(...)` binder, and every site of a body
+//! is reported.
 //!
 //! This file spawns the runner's own executable (`YO_EXE`, as
 //! `concurrent-test-runs.test.yo` does) on a tiny fixture with one site per
 //! class and verdict, and asserts the lines; a child with the knob set to
-//! another value prints none, and warns unless the value is `off`.
+//! another value prints none, and reports the errors either way.
 pragma(Pragma.SkipWasm32Emscripten); // spawns native child processes
 pragma(Pragma.SkipWasm32Wasi); // spawns native child processes
 { assert, panic } :: import("std/assert");
@@ -32,7 +33,8 @@ pragma(Pragma.SkipWasm32Wasi); // spawns native child processes
 { remove_dir_all } :: import("std/fs/walker");
 
 /// One definition per class and verdict; a definition is one site. A trial
-/// swallows what it cannot resolve, so the fixture checks clean either way.
+/// swallows what it cannot resolve, and goes on past an E0634 site, so every
+/// site is reached; the missing ones fail the check.
 FIXTURE := `op_missing :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T))) -> T)(x + y);
 op_bound :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
 method_missing :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
@@ -89,6 +91,7 @@ _write_fixture :: (fn(dir : &String, io : Io) -> String)({
 /// `yo check <fixture>` with `YO_DEBUG_GENERIC_BOUNDS` set to `knob`; the
 /// child's stderr. The child inherits this process's environment, so "off" is
 /// spelled with a value the knob does not recognize rather than by unsetting.
+/// The fixture has missing sites, so the check fails.
 _check_fixture :: (fn(yo_exe : &String, fixture : &String, knob : &String, io : Io) -> String)({
   mut(cmd) := Command.new(yo_exe.as_str());
   cmd = cmd.arg("check");
@@ -100,7 +103,7 @@ _check_fixture :: (fn(yo_exe : &String, fixture : &String, knob : &String, io : 
     io.await(cmd.output(io)),
     .Ok(out) => {
       text := String.from_bytes(out.stderr.clone());
-      assert(out.status.success(), `the fixture must check: ${text}`);
+      assert(!out.status.success(), `the fixture's missing sites must fail the check: ${text}`);
       text
     },
     .Err(_err) => panic("unexpected I/O error while spawning the checker")
@@ -126,15 +129,15 @@ _count :: (fn(text : &String, a : &String, b : &String) -> usize)({
   n
 });
 
-/// How many E0634 warnings of `text` (the `short` render) are at a site of the
+/// How many E0634 errors of `text` (the `short` render) are at a site of the
 /// fixture whose line holds `a`.
-_warned :: (fn(text : &String, a : &String) -> usize)({
+_errored :: (fn(text : &String, a : &String) -> usize)({
   mut(n) := usize(0);
   lines := text.split(String.from("\n"));
   mut(i) := usize(0);
   while(i < lines.len(), {
     line := lines.get(i).cloned().unwrap();
-    if(line.contains(&String.from("fixture.yo:")) && line.contains(&String.from(": warning[E0634]: ")), {
+    if(line.contains(&String.from("fixture.yo:")) && line.contains(&String.from(": error[E0634]: ")), {
       if(line.contains(a), {
         n = (n + usize(1));
       });
@@ -197,30 +200,24 @@ test("YO_DEBUG_GENERIC_BOUNDS=census prints one [gb] line per site, with its ver
   assert(_count(&text, String.from("verdict=missing member=quack"), String.from("site=")) == usize(1), `duck blanket impl:\n${text}`);
 });
 
-test("with the knob not set to census nothing prints, and E0634 warns at each missing site", {
+test("with the knob not set to census nothing prints, and E0634 is an error at each missing site", {
   yo_exe := env.var("YO_EXE").ok().unwrap();
   dir := `tmp/generic-bounds-census-fixture`;
   text := _census(&yo_exe, &dir, String.from("none"), io);
   assert(_count(&text, String.from("[gb]"), String.from("site=")) == usize(0), `no census line:\n${text}`);
   // op, method, smember, ctor, conv, callee, duck contagion (`duck_caller`
   // passes its checked `T` to `duck_binder`), a blanket impl's partial
-  // `where`, a `duck` blanket impl: nine. Bounded sites, copies and the duck
-  // binder's own body do not warn.
-  assert(_warned(&text, String.from("fixture.yo:")) == usize(9), `nine warnings:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:1:")) == usize(1), `op:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:3:")) == usize(1), `method:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:5:")) == usize(1), `smember:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:7:")) == usize(1), `ctor:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:8:")) == usize(1), `conv:\n${text}`);
-  assert(_warned(&text, String.from("needs `T <: Clone` (the callee's `U <: Clone`)")) == usize(1), `callee:\n${text}`);
-  assert(_warned(&text, String.from("the callee's `duck(T)` binder")) == usize(1), `duck contagion:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:26:")) == usize(1), `partial blanket:\n${text}`);
-  assert(_warned(&text, String.from("fixture.yo:30:")) == usize(1), `duck blanket:\n${text}`);
-});
-
-test("YO_DEBUG_GENERIC_BOUNDS=off turns the check off", {
-  yo_exe := env.var("YO_EXE").ok().unwrap();
-  dir := `tmp/generic-bounds-census-fixture`;
-  text := _census(&yo_exe, &dir, String.from("off"), io);
-  assert(_warned(&text, String.from("fixture.yo:")) == usize(0), `no warning:\n${text}`);
+  // `where`, a `duck` blanket impl: nine, every one reported although each
+  // body's trial goes on past it. Bounded sites, copies and the duck binder's
+  // own body are not errors.
+  assert(_errored(&text, String.from("fixture.yo:")) == usize(9), `nine errors:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:1:")) == usize(1), `op:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:3:")) == usize(1), `method:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:5:")) == usize(1), `smember:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:7:")) == usize(1), `ctor:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:8:")) == usize(1), `conv:\n${text}`);
+  assert(_errored(&text, String.from("needs `T <: Clone` (the callee's `U <: Clone`)")) == usize(1), `callee:\n${text}`);
+  assert(_errored(&text, String.from("the callee's `duck(T)` binder")) == usize(1), `duck contagion:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:26:")) == usize(1), `partial blanket:\n${text}`);
+  assert(_errored(&text, String.from("fixture.yo:30:")) == usize(1), `duck blanket:\n${text}`);
 });

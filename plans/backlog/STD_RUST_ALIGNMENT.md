@@ -69,6 +69,7 @@ Counts are `git grep` call sites on develop (`src` / `std` non-test / `tests`).
 | 12 | C | conversions | `From.from(value : &Source)`, `Into.into(self : &Self, T)`, `TryFrom`/`TryInto` likewise; `FromIterator.from_iter_add(acc, item : &Elem)` clones every collected item | by value | by value (d5 runs); `from_iter_add(acc : Self, item : Self.Elem)` | no `From` impl outside the prelude's numeric ones; `.into(` 0/1/3. Rides PR S-1 |
 | 13 | A/C | `std/io` traits | `Reader`/`Writer` with `read(buf : *u8, size : usize, io)`; `BufReader.read_line -> Option(String)`; no `read_to_end`/`read_exact`/`write_all` as provided methods; `TcpStream.write_str`/`write_string`/`write_bytes` | `Read`/`Write`/`BufRead`/`Seek` over `&mut [u8]`/`&[u8]` | `Read.read(self, buf : &mut [u8], io)`, `Write.write(self, buf : &[u8], io)`, provided `read_to_end`, `read_to_string`, `read_exact`, `write_all`; `BufRead.read_line(self, buf : &mut String, io) -> usize`, `lines()` | `Reader`/`Writer` 3/75/65; with IO-1c, post-VBD |
 | 14 | C | `Error.source` | `-> Option(Box(Dyn(Error, Clone)))`, a clone per step; `AnyError` carries an interim `Clone` bound | `Option<&(dyn Error + 'static)>` | `source : (fn(self : &Self) -> Option(&Dyn(Error)))`; drop `Clone` from `AnyError` | post-VBD; needs `Option(&Dyn(...))` results |
+| 15 | C | `Stream` combinators | an inherent blanket impl over `S <: Stream` (`std/async/stream.yo`) defines `map`, `filter`, `take`, … beside `Iterator`'s; a type that is both makes `.map` ambiguous at the call (E0616) | `StreamExt` (the `futures` crate) | §3.8 (added 2026-12-10, GCM-3) | `std/async/stream.yo` and its callers; no release |
 
 ## 3. The proposals
 
@@ -158,6 +159,18 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 | `HashSet.union`/`intersection`/`difference`/`symmetric_difference -> Result(Self, HashSetError)`; `ArrayList.shrink_to_fit -> Result` | `-> Self`; `-> unit` (D9: an allocation failure panics) | few |
 | `replace_first`, `replace_all` ("deprecated aliases still exported") | deleted (`replacen(p, to, 1)`, `replace`) | few |
 | `Metadata.size()`, the `DirEntry` field `name`, `process.pid()` | `len()`, the field `file_name` (a field, as its siblings are), `process.id()` (and `Child.id()` beside it) | few |
+
+### 3.8 `Stream`'s combinators live on `StreamExt` (row 15)
+
+Filed 2026-12-10 by GCM-3 (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
+`Stream`'s combinators are an inherent blanket impl over `S <: Stream`, and `Iterator`'s are another
+that defines the same names. The coherence rule for inherent blanket impls was narrowed for them
+(the Fable consult `BLANKET_IMPL_BOUNDS` §3, amended 2026-12-10): two such impls over unrelated bounds may share
+a member, and a receiver that meets both is an error at the call. Moving the combinators to a
+`StreamExt` trait with one blanket trait impl (`impl(generic(S : Type), where(S <: Stream), S,
+StreamExt(...))`), as in Rust, gives the trait member a qualified form, `(S <: StreamExt).map(s, f)`,
+and would let rule (a) return to registration-time coherence: no two inherent blanket impls would
+define one member.
 
 ## 4. Class D: divergences to keep, and to print in the pack and `docs/` so models stop expecting the Rust form
 

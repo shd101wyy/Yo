@@ -396,3 +396,33 @@ test("a supertrait clause over a parameterized trait applied to Self", {
   comptime_assert(Type.impls(_SsP, _SsSameSelf), "_SsP implements _SsSameSelf");
   comptime_assert(!Type.impls(_SsQ, _SsSameSelf), "_SsQ's _SsSame(i32) is not _SsSame(_SsQ)");
 });
+// A blanket impl whose `where` names a parameterized trait of its own binder:
+// `T <: Eq(T)` is judged at the matched receiver, `i64 <: Eq(i64)`, not left
+// holding the binder and never met
+// (issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md).
+_PwSame :: (fn(comptime(K) : ?Sized) -> comptime(Trait))(trait(pw_same : (fn(self : &Self, key : &K) -> bool)));
+impl(generic(T : Type), where(T <: Eq(T)), T, _PwSame(T)(pw_same : ((self, key) -> T.(==)(self, key))));
+_pw_check :: (fn(generic(Q : Type), a : &Q, b : &Q, where(Q <: _PwSame(Q))) -> bool)(a.pw_same(b));
+_PwNoEq :: struct(x : i32);
+test("a blanket impl's where over a parameterized trait of its own binder", {
+  assert(_pw_check(&i64(5), &i64(5)), "i64 is _PwSame(i64) through Eq(i64)");
+  assert(!_pw_check(&i64(5), &i64(6)), "the identity's body is Eq(i64)'s ==");
+  comptime_assert(Type.impls(i64, _PwSame(i64)), "i64 implements _PwSame(i64)");
+  comptime_assert(!Type.impls(_PwNoEq, _PwSame(_PwNoEq)), "_PwNoEq has no Eq(_PwNoEq), so no _PwSame(_PwNoEq)");
+});
+// A generic body over a map's key type calls the `K`-keyed lookups: its
+// `K <: (Eq(K), Hash)` or `K <: Ord(K)` gives the callee's
+// `K <: Equivalent(K)` or `K <: Comparable(K)` through the prelude's identity
+// impls (VERDICTS-107).
+_wc_has :: (fn(generic(K : Type, V : Type), m : &HashMap(K, V), k : &K, where(K <: (Eq(K), Hash))) -> bool)(m.contains_key(k));
+_wc_hasb :: (fn(generic(K : Type, V : Type), m : &BTreeMap(K, V), k : &K, where(K <: Ord(K))) -> bool)(m.contains_key(k));
+test("a generic body over a map's key type calls its K-keyed lookups", {
+  mut(h) := HashMap(i64, i32).new();
+  h.insert(i64(7), i32(1));
+  assert(_wc_has(&h, &i64(7)), "HashMap(i64, i32) holds 7");
+  assert(!_wc_has(&h, &i64(8)), "HashMap(i64, i32) lacks 8");
+  mut(b) := BTreeMap(i64, i32).new();
+  b.insert(i64(7), i32(1));
+  assert(_wc_hasb(&b, &i64(7)), "BTreeMap(i64, i32) holds 7");
+  assert(!_wc_hasb(&b, &i64(8)), "BTreeMap(i64, i32) lacks 8");
+});
