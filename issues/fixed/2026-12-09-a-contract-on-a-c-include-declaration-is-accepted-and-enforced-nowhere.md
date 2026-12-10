@@ -52,3 +52,7 @@ Read, not traced to a line. The run-time form of a contract is spliced into the 
 VERDICTS-104's ruling, recorded as D11a item 7: a declaration with no body may not carry a contract. `requires`, `ensures`, `decreases` and `assumed()` on a `c_include` or `extern` function type become a compile error that names the wrapper as the place for the clause. It is scheduled with DEFAULT_ON_VERIFICATION S2b (v0.2.88). A `requires` checked at each call site is an open question of that plan (§5), not part of this fix.
 
 The fixing PR adds the test: the reproducer above must fail to compile, and `rg -n "requires\(|ensures\(" std/libc std/sys` must find no clause on a declaration (none today).
+
+## Fixed
+
+v0.2.88, DEFAULT_ON_VERIFICATION step S2b (lane `sf`, branch `v0288/s2b`). `reject_ffi_member_contract` (`src/evaluator/exprs/extern.yo`), called for every member of an `extern(...)` and a `c_include(...)` before its type is evaluated, rejects a `requires`, `ensures`, `decreases` or `assumed()` anywhere in the member as E0946 (`yo explain E0946`), with the help line that names the wrapper. Test: `tests/internal/verifier-assumed.test.yo`, "a contract on a c_include declaration is E0946", over `tests/spec/fixtures/invalid/contract-on-c-include.yo` (the reproducer above). `yo check ./std` passes, so no std declaration carries a clause.

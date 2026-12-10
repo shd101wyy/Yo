@@ -27,6 +27,7 @@ pragma(Pragma.AllowUnsafe);
   AstExprNode,
   ExprId,
   BK_TUPLE,
+  BK_BEGIN,
   BK_RETURN,
   BK_DYN_LOWER,
   BK_IMM,
@@ -8422,6 +8423,208 @@ probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
     error : replace(&mut ctx.subset_error, Option(VcSubsetError).None)
   )
 });
+/// S2b of plans/backlog/DEFAULT_ON_VERIFICATION.md (§2.4 item 4): the
+/// `ensures-trivial` probes of a function's own contract, built from its
+/// signature alone, so they run on a function whose body is outside the
+/// subset too, and their cache keys hold no body.
+VcTrivialProbes :: struct(
+  /// One `ensures-trivial` obligation per `ensures` clause the probe could
+  /// encode (`VcProbe.pre_drop` holds the clause's index): the function's
+  /// `requires` and parameter refinements are assumed, the result and every
+  /// parameter the function may change are fresh, and the clause is the
+  /// goal. Proved means the clause holds for any body.
+  clauses : ArrayList(VcObligation),
+  /// The clauses the probe could not encode (`unprobed`), by index, and the
+  /// construct that stopped each.
+  unprobed : ArrayList(usize),
+  unprobed_why : ArrayList(String),
+  /// `requires-sat`: the same premises with the goal `false`. Proved means
+  /// no input meets them, so a trivial clause sits behind a contradiction
+  /// (the function is `contradictory`).
+  premises : Option(VcObligation)
+);
+/// Build the `ensures-trivial` probes of `input` (`VcTrivialProbes`). A
+/// parameter or a `requires` the walk cannot encode is left out of the
+/// premises, which only makes a clause harder to call trivial.
+probe_ensures_trivial :: (fn(input : &VerifyFnInput) -> VcTrivialProbes)({
+  ctx := _enter_function(input);
+  ctx.subset_error = Option(VcSubsetError).None;
+  _assume_own_requires(&mut ctx, input);
+  ctx.subset_error = Option(VcSubsetError).None;
+  (pi : usize) = usize(0);
+  while(pi < input.param_names.len(), {
+    match(
+      input.param_names.get(pi).cloned(),
+      .Some(pn) => if(_callee_param_is_mut_ref(&input.func_id, pi) || _contracts_mention_old_of(&input.requires_exprs, &input.ensures_exprs, pn.clone()), {
+        match(
+          ctx.vars.get(pn.clone()).cloned(),
+          .Some(cur) => {
+            post_sort := _binding_sort(&ctx, pn.clone(), &cur);
+            fresh := _next_fresh(&mut ctx);
+            ctx.vars.insert(pn.clone(), Rc.new(VcTermNode.Var(name : `__yo_post${fresh.to_string()}_${pn}`, sort : post_sort)));
+            ()
+          },
+          .None => ()
+        );
+      }),
+      .None => ()
+    );
+    pi = (pi + usize(1));
+  });
+  match(
+    &input.return_label,
+    .Some(lbl) => match(
+      _type_sort(&input.result_type),
+      .Some(rs) => {
+        ctx.vars.insert(lbl.clone(), Rc.new(VcTermNode.Var(name : lbl.clone(), sort : rs)));
+        ()
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  unprobed := ArrayList(usize).new();
+  unprobed_why := ArrayList(String).new();
+  (ei : usize) = usize(0);
+  while(ei < input.ensures_exprs.len(), {
+    match(
+      input.ensures_exprs.get(ei).cloned(),
+      .Some(ens) => {
+        ctx.subset_error = Option(VcSubsetError).None;
+        term := _expr_term(&mut ctx, &ens);
+        err := replace(&mut ctx.subset_error, Option(VcSubsetError).None);
+        match(
+          term,
+          .Some(ett) => if(err.is_none(), {
+            _emit(
+              &mut ctx,
+              `ensures-trivial#${ei.to_string()}`,
+              ArrayList(VcTerm).new(),
+              &ett,
+              Option(GuardSite).None,
+              false,
+              Option(VcProbe).Some(VcProbe(kind : String.from("ensures-trivial"), callee : input.func_id.clone(), pre_drop : ei))
+            );
+          }, {
+            unprobed.push(ei);
+            unprobed_why.push(match(&err, .Some(e) => e.construct.clone(), .None => String.from("an ensures clause outside the subset")));
+          }),
+          .None => {
+            unprobed.push(ei);
+            unprobed_why.push(match(&err, .Some(e) => e.construct.clone(), .None => String.from("an ensures clause outside the subset")));
+          }
+        );
+      },
+      .None => ()
+    );
+    ei = (ei + usize(1));
+  });
+  clauses := replace(&mut ctx.obligations, ArrayList(VcObligation).new());
+  _emit(
+    &mut ctx,
+    String.from("requires-sat"),
+    ArrayList(VcTerm).new(),
+    Rc.new(VcTermNode.BoolLit(false)),
+    Option(GuardSite).None,
+    false,
+    Option(VcProbe).Some(VcProbe(kind : String.from("requires-sat"), callee : input.func_id.clone(), pre_drop : usize(0)))
+  );
+  mut(premise_obls) := replace(&mut ctx.obligations, ArrayList(VcObligation).new());
+  VcTrivialProbes(
+    clauses : clauses,
+    unprobed : unprobed,
+    unprobed_why : unprobed_why,
+    premises : premise_obls.pop()
+  )
+});
+/// Whether an identifier atom of `e` is one of `names`.
+_names_any_atom :: (fn(e : &AstExpr, names : &ArrayList(String)) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => {
+      (hit : bool) = false;
+      for(names, n => {
+        if(n.* == tok.*.*.value.*, {
+          hit = true;
+        });
+      });
+      hit
+    },
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      (hit : bool) = _names_any_atom(&head.*, names);
+      for(&args, a => {
+        if(!hit && _names_any_atom(a, names), {
+          hit = true;
+        });
+      });
+      hit
+    }
+  )
+);
+/// Whether `e` is the identifier atom `name`.
+_is_atom_named :: (fn(e : &AstExpr, name : &String) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => (tok.*.*.value.* == name.*),
+    Rc(.FnCall(_, _, _, _, _)) => false
+  )
+);
+/// The function's outputs a clause can state something about: the result's
+/// label and every parameter the function may change (`&mut`).
+_output_names :: (fn(input : &VerifyFnInput) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  match(&input.return_label, .Some(l) => out.push(l.clone()), .None => ());
+  (i : usize) = usize(0);
+  while(i < input.param_names.len(), {
+    if(_callee_param_is_mut_ref(&input.func_id, i), {
+      out.push(input.param_names(i).clone());
+    });
+    i = (i + usize(1));
+  });
+  out
+});
+/// S2b's shape rule (§2.4 item 4): an `ensures` clause that names neither the
+/// result nor a `&mut` parameter states nothing about what the function does,
+/// so it is `trivial` with no solver.
+ensures_clause_names_an_output :: (fn(input : &VerifyFnInput, clause : &AstExpr) -> bool)(
+  _names_any_atom(clause, &_output_names(input))
+);
+/// The expression a body yields: the last statement of a block, else the body.
+_body_tail :: (fn(body : &AstExpr) -> AstExpr)(
+  match(
+    body,
+    Rc(.FnCall(_, _, Rc(stmts), _, _)) => if(
+      ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) && (stmts.len() > usize(0)),
+      _body_tail(&stmts(stmts.len() - usize(1))),
+      Rc.clone(body.*)
+    ),
+    Rc(.Atom(_, _)) => Rc.clone(body.*)
+  )
+);
+/// S2b's `restated` count (§2.4 item 5): the clause is `r == e` (or
+/// `e == r`) where `r` is the result's label and `e` is, as written, the
+/// expression the body yields. Such a clause restates the body and says
+/// nothing a reader of the body does not already have.
+ensures_clause_restates_body :: (fn(input : &VerifyFnInput, clause : &AstExpr) -> bool)(
+  match(
+    &input.return_label,
+    .Some(lbl) => match(
+      clause,
+      Rc(.FnCall(_, head, Rc(args), _, _)) => if(
+        ast_expr_is_atom_of(&head.*, "==") && (args.len() == usize(2)),
+        {
+          tail := ast_expr_to_string(&_body_tail(&input.body));
+          lhs_is_r := _is_atom_named(&args(usize(0)), lbl);
+          rhs_is_r := _is_atom_named(&args(usize(1)), lbl);
+          ((lhs_is_r && (ast_expr_to_string(&args(usize(1))) == tail)) || (rhs_is_r && (ast_expr_to_string(&args(usize(0))) == tail)))
+        },
+        false
+      ),
+      Rc(.Atom(_, _)) => false
+    ),
+    .None => false
+  )
+);
 /// Symbolically execute one function definition. Always returns a result —
 /// subset violations land in `.error`, never thrown.
 verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
@@ -8857,6 +9060,10 @@ export(
   VerifyFnInput,
   verify_function_body,
   probe_assumed_contract,
+  VcTrivialProbes,
+  probe_ensures_trivial,
+  ensures_clause_names_an_output,
+  ensures_clause_restates_body,
   register_recursion_cliques,
   register_frame_tasks
 );

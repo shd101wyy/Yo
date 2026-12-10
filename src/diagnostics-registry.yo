@@ -112,6 +112,7 @@ json :: import("std/encoding/json");
   E_GEN_FRAME_CYCLE,
   E_AWAIT_IN_GEN_BODY,
   E_TRY_IN_GEN_BODY,
+  E_CONTRACT_ON_DECLARATION,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1173,6 +1174,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "ParseError :: enum(Bad);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(.Ok(i32(1)));\nnumbers :: (fn(text : &str) -> Impl(Iterator(Item := Result(i32, ParseError))))(\n  gen({ text }() => {\n    yield(parse(text));\n  })\n);\n",
       "The `Result` is the item: the consumer sees the error.",
       "`Result` 就是项：使用者能看到错误。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_CONTRACT_ON_DECLARATION,
+      "a contract on a declared function",
+      "在声明的函数上写了契约",
+      "A function declared by `extern(...)` or `c_include(...)` carries `requires`, `ensures`, `decreases` or `assumed()`.",
+      "由 `extern(...)` 或 `c_include(...)` 声明的函数带有 `requires`、`ensures`、`decreases` 或 `assumed()`。",
+      "A contract is checked where the function's body is: its `requires` on entry and its `ensures` at every return are asserts spliced into the body, and the verifier proves them against the body. A declaration has no body, so a clause on it would be checked nowhere and would still read as a check. Write the contract on the Yo function that calls the declaration inside `unsafe(...)`: that function has a body, so its `ensures` is asserted at every return, and its callers prove against it.",
+      "契约在函数体所在之处检查：它的 `requires` 在入口处、`ensures` 在每次返回处，都是拼接进函数体的断言，验证器也针对函数体证明它们。声明没有函数体，因此写在声明上的子句不会在任何地方被检查，却仍然看起来像一个检查。请把契约写在于 `unsafe(...)` 中调用该声明的 Yo 函数上：那个函数有函数体，所以它的 `ensures` 会在每次返回处被断言，它的调用方也针对它求证。",
+      "pragma(Pragma.AllowUnsafe);\nc_include(\"<stdlib.h>\", abs : (fn(x : int, ensures(r >= int(0))) -> (r : int)));\nmain :: (fn() -> unit)({\n  _a := unsafe(abs(int(-2)));\n});\nexport(main);\n",
+      "pragma(Pragma.AllowUnsafe);\nc_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmagnitude :: (fn(x : int, requires(x > int(-1000)), ensures(r >= int(0))) -> (r : int))(unsafe(abs(x)));\nmain :: (fn() -> unit)({\n  _a := magnitude(int(-2));\n});\nexport(main);\n",
+      "`magnitude` has a body, so its `ensures` is asserted at every return and its callers prove against it.",
+      "`magnitude` 有函数体，所以它的 `ensures` 会在每次返回处被断言，它的调用方也针对它求证。"
     )
   );
   out.push(

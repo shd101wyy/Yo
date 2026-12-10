@@ -35,7 +35,7 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
 { take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
@@ -905,7 +905,16 @@ VerifyFnReport :: struct(
   /// the proof needing it.
   assumes : ArrayList(String),
   /// S2: the satisfiability probes this function ran (`VerifyProbeReport`).
-  probes : ArrayList(VerifyProbeReport)
+  probes : ArrayList(VerifyProbeReport),
+  /// S2b: the `ensures` clauses that claim nothing, each as
+  /// `ensures#N (<why>)`: the `ensures-trivial` probe proved it for any body,
+  /// or it names neither the result nor a `&mut` parameter (the shape rule).
+  /// A warning, and a failure in a module with the strict pragma.
+  trivial : ArrayList(String),
+  /// S2b: the clauses the probe could not encode (`unprobed`), and the
+  /// clauses that are `r == <the body's own tail expression>` (`restated`).
+  (unprobed : usize) ?= usize(0),
+  (restated : usize) ?= usize(0)
 );
 derive(VerifyFnReport, Clone);
 /// True when a report passed WITHOUT proving anything: outcome `ok` and an
@@ -958,7 +967,9 @@ _verify_outcome_passes_by_default :: (fn(outcome : &String) -> bool)(
 /// and `verify`, and no invocation changes it
 /// (plans/backlog/DEFAULT_ON_VERIFICATION.md D13):
 ///
-/// - `ok` passes everywhere.
+/// - A `trivial` clause (S2b) fails a strict module, even on an `ok`
+///   function; elsewhere it is a warning.
+/// - `ok` passes everywhere else.
 /// - `refuted` and `contradictory` (an `assumed()` contract no input
 ///   satisfies, never intentional) fail in every mode.
 /// - In a module with the strict pragma (`verify`) every other outcome fails
@@ -969,6 +980,7 @@ _verify_outcome_passes_by_default :: (fn(outcome : &String) -> bool)(
 ///   findings degrade to their runtime assert (`verify_report_is_degraded`).
 verify_report_is_failure :: (fn(rp : &VerifyFnReport) -> bool)(
   cond(
+    ((rp.mode == "verify") && (rp.trivial.len() > usize(0))) => true,
     (rp.outcome == "ok") => false,
     ((rp.outcome == "refuted") || (rp.outcome == "contradictory")) => true,
     ((rp.mode == "verify") || rp.is_law) => true,
@@ -1007,7 +1019,12 @@ VerifySummary :: struct(
   /// The reports of modules with the strict pragma (mode `verify`), and how
   /// many of them are `ok` and not vacuous (`verify_coverage_gap`).
   (strict : usize) ?= usize(0),
-  (strict_covered : usize) ?= usize(0)
+  (strict_covered : usize) ?= usize(0),
+  /// S2b: `ensures` clauses that are `trivial`, `unprobed` and `restated`,
+  /// summed over the reports.
+  (trivial : usize) ?= usize(0),
+  (unprobed : usize) ?= usize(0),
+  (restated : usize) ?= usize(0)
 );
 summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifySummary)({
   names := verify_outcome_names();
@@ -1025,7 +1042,13 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
   (probe_cached : usize) = usize(0);
   (strict : usize) = usize(0);
   (strict_covered : usize) = usize(0);
+  (trivial : usize) = usize(0);
+  (unprobed : usize) = usize(0);
+  (restated : usize) = usize(0);
   for(&reports, rp => {
+    trivial = (trivial + rp.trivial.len());
+    unprobed = (unprobed + rp.unprobed);
+    restated = (restated + rp.restated);
     if(rp.mode == "verify", {
       strict = (strict + usize(1));
       if((rp.outcome == "ok") && !verify_report_is_vacuous(&rp.*), {
@@ -1073,7 +1096,10 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
     probe_queries : probe_queries,
     probe_cached : probe_cached,
     strict : strict,
-    strict_covered : strict_covered
+    strict_covered : strict_covered,
+    trivial : trivial,
+    unprobed : unprobed,
+    restated : restated
   )
 });
 /// The count recorded for `outcome` in a summary ("" / unknown name -> 0).
@@ -1376,6 +1402,7 @@ verify_and_strip_tasks :: (
               subset_source : String.new(),
               func_id : t.func_id.clone(),
               is_law : t.is_law,
+              trivial : ArrayList(String).new(),
               assumes : ArrayList(String).new(),
               probes : probes
             )
@@ -1413,6 +1440,7 @@ verify_and_strip_tasks :: (
                 subset_source : String.new(),
                 func_id : t.func_id.clone(),
                 is_law : t.is_law,
+                trivial : ArrayList(String).new(),
                 assumes : ArrayList(String).new(),
                 probes : ArrayList(VerifyProbeReport).new()
               )
@@ -1445,6 +1473,7 @@ verify_and_strip_tasks :: (
                 subset_source : err.source.clone(),
                 func_id : t.func_id.clone(),
                 is_law : t.is_law,
+                trivial : ArrayList(String).new(),
                 assumes : ArrayList(String).new(),
                 probes : ArrayList(VerifyProbeReport).new()
               )
@@ -1508,6 +1537,7 @@ verify_and_strip_tasks :: (
                 subset_source : String.new(),
                 func_id : t.func_id.clone(),
                 is_law : t.is_law,
+                trivial : ArrayList(String).new(),
                 assumes : ArrayList(String).new(),
                 probes : probes
               )
@@ -1521,6 +1551,7 @@ verify_and_strip_tasks :: (
   });
   _fill_assumes(&mut reports, &task_ids);
   _cap_on_unproven_lemmas(&mut reports);
+  _scan_trivial_ensures(&mut reports, tasks, cfg, binary);
   (si : usize) = usize(0);
   while(si < strip_reports.len(), {
     match(
@@ -1534,6 +1565,139 @@ verify_and_strip_tasks :: (
     si = (si + usize(1));
   });
   reports
+});
+/// S2b of plans/backlog/DEFAULT_ON_VERIFICATION.md (§2.4 items 4 and 5): an
+/// `ensures` clause that claims nothing is `trivial`. Every written clause
+/// of a function that runs (not a `logic` function, a `lemma` or a `law`,
+/// which are specification) is read three ways, from the signature alone,
+/// so a body outside the subset changes nothing:
+///
+/// - the shape rule, with no solver: a clause that names neither the result
+///   nor a `&mut` parameter is `trivial`;
+/// - otherwise the `ensures-trivial` probe: the clause proved under the
+///   `requires` with the result and the changed parameters fresh holds for
+///   any body, so it is `trivial`; a clause the probe cannot encode is
+///   `unprobed`. When a clause is trivial and the `requires-sat` probe
+///   finds the premises themselves unsatisfiable, the function is
+///   `contradictory`;
+/// - `restated`: the clause is `r == <the body's tail expression>`.
+///
+/// The probes run at the small budget and are never escalated, like S2's.
+_scan_trivial_ensures :: (
+  fn(reports : &mut ArrayList(VerifyFnReport), tasks : &ArrayList(VerifyTask), cfg : &VerifyRunConfig, binary : &String) -> unit
+)({
+  index_of := HashMap(String, usize).new();
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    _ := index_of.insert(reports(ri).fn_id.clone(), ri);
+    ri = (ri + usize(1));
+  });
+  pcfg := small_budget_config(cfg);
+  (ti : usize) = usize(0);
+  while(ti < tasks.len(), {
+    t := tasks(ti).clone();
+    is_spec := (
+      t.is_law || is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false)
+    );
+    if((t.ensures_exprs.len() > usize(0)) && !is_spec && !t.fn_id.starts_with("impl-variance@"), {
+      match(
+        index_of.get(t.fn_id.clone()).copied(),
+        .Some(ix) => {
+          mut(rp) := reports(ix).clone();
+          _trivial_scan_one(&t, &pcfg, binary, &mut rp);
+          reports(ix) = rp;
+        },
+        .None => ()
+      );
+    });
+    ti = (ti + usize(1));
+  });
+  ()
+});
+/// `_scan_trivial_ensures` for one task, into its report.
+_trivial_scan_one :: (fn(t : &VerifyTask, pcfg : &VerifyRunConfig, binary : &String, rp : &mut VerifyFnReport) -> unit)({
+  input := _task_input(t, pcfg);
+  built := probe_ensures_trivial(&input);
+  (probe_trivial : bool) = false;
+  (ei : usize) = usize(0);
+  while(ei < t.ensures_exprs.len(), {
+    clause := t.ensures_exprs(ei).clone();
+    if(ensures_clause_restates_body(&input, &clause), {
+      rp.restated = (rp.restated + usize(1));
+    });
+    if(!ensures_clause_names_an_output(&input, &clause), {
+      rp.trivial.push(`ensures#${ei.to_string()} (names neither the result nor a &mut parameter)`);
+    }, {
+      (found : bool) = false;
+      (ci : usize) = usize(0);
+      while(ci < built.clauses.len(), {
+        if(match(&built.clauses(ci).probe, .Some(pk) => (pk.pre_drop == ei), .None => false), {
+          found = true;
+          pr := _run_trivial_probe(&built.clauses(ci), pcfg, binary, &t.fn_id, String.from("ensures-trivial"));
+          if(pr.result == "unsat", {
+            probe_trivial = true;
+            rp.trivial.push(`ensures#${ei.to_string()} (holds for any body)`);
+          });
+          rp.probes.push(pr);
+        });
+        ci = (ci + usize(1));
+      });
+      if(!found, {
+        rp.unprobed = (rp.unprobed + usize(1));
+      });
+    });
+    ei = (ei + usize(1));
+  });
+  if(probe_trivial, {
+    match(
+      &built.premises,
+      .Some(pobl) => {
+        pr := _run_trivial_probe(pobl, pcfg, binary, &t.fn_id, String.from("requires-sat"));
+        if((pr.result == "unsat") && (rp.outcome != "refuted"), {
+          rp.outcome = String.from("contradictory");
+        });
+        rp.probes.push(pr);
+      },
+      .None => ()
+    );
+  });
+  ()
+});
+/// One S2b probe query (`ensures-trivial` or `requires-sat`) as a report.
+/// `unsat` means the goal held for every model of the premises: the clause
+/// holds for any body, or (`requires-sat`) no input meets the `requires`.
+_run_trivial_probe :: (
+  fn(obl : &VcObligation, pcfg : &VerifyRunConfig, binary : &String, fn_id : &String, kind : String) -> VerifyProbeReport
+)({
+  // `<fn_id>/ensures-trivial#N` or `<fn_id>/requires-sat`.
+  name := obl.name.clone();
+  match(
+    &obl.pre,
+    .Some(pv) => {
+      return(
+        VerifyProbeReport(
+          name : name,
+          kind : kind,
+          callee : fn_id.clone(),
+          result : match(pv, .PreProved => String.from("unsat"), .PreRefuted => String.from("sat")),
+          detail : String.from("folded"),
+          queries : usize(0),
+          cached : usize(0)
+        )
+      );
+    },
+    .None => ()
+  );
+  r := run_vc_query(&obl.query, pcfg, binary.clone(), false);
+  VerifyProbeReport(
+    name : name,
+    kind : kind,
+    callee : fn_id.clone(),
+    result : _probe_result_of(&r.verdict),
+    detail : _probe_detail_of(&r.verdict),
+    queries : usize(1),
+    cached : if(r.cached, usize(1), usize(0))
+  )
 });
 /// A lemma has no run-time fallback: it never runs, so when its proof does
 /// not hold no assert stays behind it (plans/backlog/SPEC_AND_PROOF.md §4.3).

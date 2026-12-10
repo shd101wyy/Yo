@@ -45,6 +45,10 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 调用方从不展开被调方的函数体 —— 只读签名。`runtime` 模式文件里的
 函数在验证调用点仍然提供可用的契约；只是它自己的函数体不被验证。
 
+由 `extern(...)` 或 `c_include(...)` 声明的函数没有函数体，因此不带契约：写在那里的
+`requires`、`ensures`、`decreases` 或 `assumed()` 是 E0946，因为没有任何东西会检查它。
+请在于 `unsafe(...)` 中调用该声明的 Yo 函数上写契约，它的 `ensures` 会在每次返回处被断言。
+
 调用除结果之外可能改变的东西称为它的**框架（frame）**。传给 `&mut`
 参数的实参，以及契约用 `old(...)` 关联的列表实参，会被重新绑定为被调方
 返回后的值。调用方的其余状态只有在被调方的框架受检时才保持不变：
@@ -670,12 +674,13 @@ yo verify ./spec          # spec/ 中的每个文件都带 pragma(Pragma.Verify)
 `--format json` 中列出每个函数。
 
 每次运行都会以一行汇总结尾 —— 九种结果的计数（包含 0，便于 grep）、其中
-有多少 `ok` 是**空洞的**（完全没有讨还任何义务）、求解器查询数与缓存
+有多少 `ok` 是**空洞的**（完全没有讨还任何义务）、`trivial`、`unprobed` 与
+`restated` 子句的数量、求解器查询数与缓存
 命中率、经常量折叠讨还（不经求解器）的义务数、可满足性探测发出的查询数，
 以及墙上时间：
 
 ```
-verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered; 0 trivial, 0 unprobed, 1 restated) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` 在 `summary` 对象中给出同样的数字：
@@ -684,9 +689,9 @@ verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradic
 "summary": { "total": 3, "ok": 2, "assumed": 1, "outside-subset": 0,
              "unproven": 0, "infeasible": 0, "contradictory": 0,
              "refuted": 0, "solver-error": 0, "subset-error": 0,
-             "vacuous": 1, "covered": 1, "queries": 3, "cached": 2,
-             "folded": 1, "probe_queries": 2, "probe_cached": 1,
-             "elapsed_ms": 46 }
+             "vacuous": 1, "covered": 1, "trivial": 0, "unprobed": 0,
+             "restated": 1, "queries": 3, "cached": 2, "folded": 1,
+             "probe_queries": 2, "probe_cached": 1, "elapsed_ms": 46 }
 ```
 
 每个函数条目（`functions[]`）携带 `fn_id`、`mode`、`outcome`、
@@ -695,7 +700,7 @@ verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradic
 （`proved` / `refuted` / `unproven` / `solver-error` / `infeasible`，最后一种带
 `infeasible_by`，给出那个 `assumed()` 函数）、`cached`、
 `folded`、`goal`（按 SMT-LIB 渲染的义务本体 —— 求解器被问的东西）
-与 `model`（反例绑定，仅 `refuted`），以及 `site`。对应运行期守卫（`divisor-nonzero`、`shift-in-width`、`index-in-bounds`）的义务会给出该守卫：`"site": {"module", "row", "column", "class"}`，与守卫自身的 `(at file:row:col)` 消息一样从 1 开始计数。契约、循环与 assert 义务为 `"site": null`。义务名在函数内唯一：守卫义务带上其位置（`…/divisor-nonzero@12:9`），仍然重复的名字（同一被调用方的 `requires#0` 被调用两次）按遍历顺序加上 `~2`、`~3`……加 `--elision` 时，报告还会列出溢出义务（`div-no-overflow`、`no-overflow`、`neg-no-overflow`），每条都带 `"elision_only": true`；它们从不改变函数的 `outcome` 或 `vacuous`。另有两个字段说明证明依赖什么（§证明依赖什么）：`assumes` 是函数的证明所用到的 `assumed()` 函数 id（已排序）；`probes[]` 每个可满足性探测一个对象，含 `name`、`kind`（`contract-sat` / `call-feasible`）、`callee`、`result`（`sat` / `unsat` / `dead-path` / `unknown` / `solver-error` / `outside-subset`）、`detail`、`queries` 与 `cached`。
+与 `model`（反例绑定，仅 `refuted`），以及 `site`。对应运行期守卫（`divisor-nonzero`、`shift-in-width`、`index-in-bounds`）的义务会给出该守卫：`"site": {"module", "row", "column", "class"}`，与守卫自身的 `(at file:row:col)` 消息一样从 1 开始计数。契约、循环与 assert 义务为 `"site": null`。义务名在函数内唯一：守卫义务带上其位置（`…/divisor-nonzero@12:9`），仍然重复的名字（同一被调用方的 `requires#0` 被调用两次）按遍历顺序加上 `~2`、`~3`……加 `--elision` 时，报告还会列出溢出义务（`div-no-overflow`、`no-overflow`、`neg-no-overflow`），每条都带 `"elision_only": true`；它们从不改变函数的 `outcome` 或 `vacuous`。另有两个字段说明证明依赖什么（§证明依赖什么）：`assumes` 是函数的证明所用到的 `assumed()` 函数 id（已排序）；`probes[]` 每个探测一个对象，含 `name`、`kind`（`contract-sat` / `call-feasible` / `ensures-trivial` / `requires-sat`）、`callee`、`result`（`sat` / `unsat` / `dead-path` / `unknown` / `solver-error` / `outside-subset`；对 `ensures-trivial` 而言，`unsat` 表示该子句对任何函数体都成立）、`detail`、`queries` 与 `cached`。`trivial` 列出函数的平凡子句（`ensures#N (<原因>)`），`unprobed` 与 `restated` 统计函数中这两类子句的数量（§平凡的 `ensures`）。
 
 `--explain <模式>` 把报告收窄到 id 匹配（id 的子串 —— id 形如
 `fn@<文件>:<行>` / `law@<文件>:<行>:<列>`，因此匹配文件路径或
@@ -708,6 +713,28 @@ verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradic
     fn@src/my_spec.yo:12/refine#1: PROVED (folded)
       goal: (not (= (_ bv5 32) (_ bv0 32)))
 ```
+
+### 平凡的 `ensures`
+
+对任何函数体都成立的 `ensures` 对函数本身什么也没断言，它是 `trivial`（平凡的）。会运行的
+函数（`logic` 函数、`lemma` 与 `law` 是规约，不按这种方式检查）所写的每条子句都只依据
+签名检查，因此函数体在子集之外也不影响结果：
+
+- **按形状，不需要求解器：** 既不提及结果、也不提及任何 `&mut` 参数的子句是平凡的。
+  对 `x : i32` 参数写 `ensures(x > 0)`，只是重复了调用方传入的东西。
+- **按探测：** 否则由 `ensures-trivial` 探测请求求解器在 `requires` 之下证明该子句，
+  其中结果以及函数可能改变的每个参数都不受约束。证出即表示它对任何函数体都成立：
+  `ensures((r > 0) || (r <= 0))` 是平凡的。若 `requires` 本身没有任何输入能满足，
+  该函数则是 `contradictory`。
+
+平凡子句是一条警告，打印在函数那一行之下（`warning: ensures#0 (holds for any body):
+a trivial ensures claims nothing about the function`）；在带严格 pragma 的模块中，它会让
+该函数失败，即使函数是 `ok`。这些探测使用小预算、从不升级预算，其缓存键不含函数体，
+所以只有修改契约才会重新求解。
+
+另有两个计数会被报告，但从不导致失败：`unprobed`，即探测无法编码的子句（它提及了子集
+之外的值，例如 `String`）；`restated`，即形如 `r == e`、而 `e` 正是函数体按原样产出的
+表达式的子句。复述的子句不算平凡，但它没有说出读函数体的人不知道的任何东西。
 
 ## 自动义务（AoRTE）
 
