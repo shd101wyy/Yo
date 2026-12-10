@@ -95,7 +95,7 @@
   BF_SLICE_PTR,
   BF_SLICE_FROM_RAW_PARTS
 } :: import("../../expr.yo");
-{ has_any_control_flow, ExprInfo, lookup_macro_expansion, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_macro_expansion, scope_variables } :: import("../../expr-info.yo");
+{ has_any_control_flow, ExprInfo, lookup_lowering, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_lowered_to, scope_variables } :: import("../../expr-info.yo");
 { is_func_val, is_unknown_val, is_struct_val, is_enum_val, EvalValue } :: import("../../value.yo");
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
 { t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
@@ -986,21 +986,21 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   );
   // The `__yo_drop` builtin is lowered by its dedicated generator
   // (generate_drop), which resolves the operation from the value's TYPE and is
-  // authoritative — it must never be diverted through a macro_expansion.
+  // authoritative — it must never be diverted through a lowered_to.
   // `__yo_drop(x)` stays a builtin call all the way to codegen
   // (see the stub note in evaluator/builtins/drop.yo). Because the
   // builtin expr survives here, a stale id-keyed side-table entry (from a colliding
   // expr id) could otherwise mis-route it and double-emit `f(x)(x)`. Route it first.
   if(ast_expr_is_fn_call_of(expr, BF_DROP, Option(usize).None), return(generate_drop(expr, indent.clone(), context)));
-  // Macro expansion: generate the already-expanded form. Prefer the per-expr
+  // A lowered call: generate the node it was rewritten to. Prefer the per-expr
   // ExprInfo; fall back to the durable id-keyed side-table when a later eval
-  // pass overwrote this call's ExprInfo without `macro_expansion` (e.g. a macro
-  // call like `if(...recur...)` — see record_macro_expansion in expr-info.yo).
+  // pass overwrote this call's ExprInfo without `lowered_to` (e.g. a cast in a
+  // cond arm — see record_lowering in expr-info.yo).
   match(
-    expr_info_macro_expansion(&ei),
+    expr_info_lowered_to(&ei),
     .Some(mx) => return(_call_generate_expr(&mx, indent.clone(), context)),
     .None => match(
-      lookup_macro_expansion(ast_expr_id(expr)),
+      lookup_lowering(ast_expr_id(expr)),
       .Some(mx) => return(_call_generate_expr(&mx, indent.clone(), context)),
       .None => ()
     )
@@ -1016,7 +1016,7 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BF_YO_DROP_ARRAY_ELEMENT, Option(usize).None), return(generate_yo_drop_array_element(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_DROP_TUPLE_ELEMENT, Option(usize).None), return(generate_yo_drop_tuple_element(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_CAPTURE_FIELD, Option(usize).None), return(generate_yo_capture_field(expr, indent.clone(), context)));
-  // (BF_DROP routed above, before the macro_expansion check.)
+  // (BF_DROP routed above, before the lowered_to check.)
   if(ast_expr_is_fn_call_of(expr, BF_YO_DYN_DROP, Option(usize).None), return(generate_yo_dyn_drop(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_INCR_RC_ATOMIC, Option(usize).None), return(generate_yo_incr_rc_atomic(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_DECR_RC_ATOMIC, Option(usize).None), return(generate_yo_decr_rc_atomic(expr, indent.clone(), context)));

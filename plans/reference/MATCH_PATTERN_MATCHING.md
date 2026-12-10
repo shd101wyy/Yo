@@ -96,7 +96,7 @@ recorded by the 2026-09-30 closeout audit):
    that name at the position's access path and emits the same node through
    the ordinary expression emitter. String equality, floats and user `Eq`
    impls need no pattern-specific code. The tests hang off the pattern node as
-   its `macro_expansion` so codegen's function/type collectors see them.
+   its `lowered_to` so codegen's function/type collectors see them.
 2. **Unreachability is SINGLE-ARM subsumption**, not full usefulness: an arm is
    an error only when one earlier unguarded arm alone covers it (duplicate
    variant/literal, anything after `_`/a binding). A collectively redundant

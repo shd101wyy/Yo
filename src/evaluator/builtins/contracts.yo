@@ -94,7 +94,7 @@
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_macro_expansion, lookup_method_callee_value, note_stripped_statement, is_stripped_statement } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, expr_info_lowered_to, lookup_method_callee_value, note_stripped_statement, is_stripped_statement } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -2753,7 +2753,7 @@ prepare_callsite_contracts :: (
   .Ok(())
 });
 /// Walk a task body and stash evaluated contract instances for every
-/// contracted callee call. Follows `ExprInfo.macro_expansion` for macro
+/// contracted callee call. Follows `ExprInfo.lowered_to` for lowered
 /// calls (the optimizer-family discipline). Plain recursion: cond/match
 /// arms and begin blocks are FnCall args, so every call site is reached.
 _prepare_callsite_contracts :: (
@@ -2773,7 +2773,7 @@ _prepare_callsite_contracts :: (
       // A lowered call: the semantics live in the expansion.
       expanded := match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
-        .Some(ei) => expr_info_macro_expansion(&ei),
+        .Some(ei) => expr_info_lowered_to(&ei),
         .None => Option(AstExpr).None
       );
       match(
@@ -3876,7 +3876,7 @@ _ReturnEnsures :: struct(
 derive(_ReturnEnsures, Clone);
 /// A call in the body of a function with an `ensures`, recorded so that an
 /// expansion put there (`try`'s) is held to the same rules as the body
-/// (`check_contracted_macro_expansion`): `depth` is the call's
+/// (`check_contracted_lowering`): `depth` is the call's
 /// function-literal depth in the body, and `returns` what a `return(...)` of
 /// the expansion checks (only at depth 0, only when the `ensures` is asserted
 /// at run time).
@@ -4144,7 +4144,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
 /// An expansion put at a call in the body of a function with an `ensures` is
 /// held to the body's rules: each `return(...)` of the expansion that leaves
 /// the function checks the `ensures`. `expansion` is returned rewritten.
-check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr) -> Result(AstExpr, AnyError))(
+check_contracted_lowering :: (fn(call : &AstExpr, expansion : AstExpr) -> Result(AstExpr, AnyError))(
   match(
     _contracted_site_of(call),
     .None => .Ok(expansion),
@@ -4160,7 +4160,7 @@ check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr) ->
 /// `to` is a call the evaluator synthesized to stand for the call `from`
 /// (`try`'s second half, `__yo_try_match`, which expands to the `match`
 /// holding `try`'s `return`): it is held to the rules recorded for `from`'s
-/// site, so `check_contracted_macro_expansion` checks that `return`.
+/// site, so `check_contracted_lowering` checks that `return`.
 inherit_contracted_site :: (fn(from : &AstExpr, to : &AstExpr) -> unit)(
   match(
     _contracted_site_of(from),
@@ -4740,7 +4740,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
 export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses, register_inherited_literal_verify_task);
-export(wrap_function_body_with_contracts, check_contracted_macro_expansion, inherit_contracted_site, _is_contract_assert_call);
+export(wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
   set_verify_mode_override,
