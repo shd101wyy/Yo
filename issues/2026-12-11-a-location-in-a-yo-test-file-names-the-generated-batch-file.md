@@ -9,11 +9,12 @@ deleted after the run; the test still runs and fails or passes correctly.
 
 ## Repro
 
-`issues/repros/2026-12-11-a-location-in-a-yo-test-file.test.yo`, run with a v0.2.88 stage-1 binary:
+`issues/repros/2026-12-11-a-location-in-a-yo-test-file.test.yo`. Measured 2026-12-11 with the v0.2.88 stage-1
+binary on a copy of it at `tests/zz-cl-probe.test.yo`:
 
 ```
-$ yo test issues/repros/2026-12-11-a-location-in-a-yo-test-file.test.yo -v | grep PROBE
-PROBE issues/repros/.yo_selftest_batch_2900470_1_0.yo:10:45 issues/repros/.yo_selftest_batch_2900470_1_0.yo:10:200
+$ yo test ./tests/zz-cl-probe.test.yo --std-path ./std --parallel 1 -v | grep PROBE
+PROBE tests/.yo_selftest_batch_2900470_1_0.yo:10:45 tests/.yo_selftest_batch_2900470_1_0.yo:10:200
 ```
 
 The call `_here()` is line 4, column 8 of the test file, and `source_location()` line 5, column 24.
