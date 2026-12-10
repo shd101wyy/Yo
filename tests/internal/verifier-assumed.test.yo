@@ -317,6 +317,32 @@ test("an uncontracted fn whose body fails the subset degrades to the passing out
   );
 });
 
+// DEFAULT_ON_VERIFICATION D13: the strict pragma means proved. The outcomes
+// that pass in a `verify+` module (`assumed`, `outside-subset`) fail in a
+// module with `pragma(Pragma.Verify);`, by the one rule `check`, `compile`,
+// `build` and `verify` share.
+test("in a strict-pragma module assumed and outside-subset fail (no solver needed)", {
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/strict-pragma-assumed-and-outside-subset.yo"),
+    io,
+    true
+  );
+  assert(reports.len() == usize(2), `both functions report, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("assumed")) == usize(1), `assumed_double is assumed, got: [${_reports_dump(&reports)}]`);
+  assert(
+    _count_outcome(&reports, String.from("outside-subset")) == usize(1),
+    `plain_read is outside-subset, got: [${_reports_dump(&reports)}]`
+  );
+  for(&reports, rp => {
+    assert(rp.mode == "verify", `the strict pragma resolves to verify, got '${rp.mode}'`);
+    assert(verify_report_is_failure(&rp.*), `${rp.fn_id} (${rp.outcome}) must fail under the strict pragma`);
+    // The same report in a verify+ module passes.
+    mut(plus) := rp.*.clone();
+    plus.mode = String.from("verify+");
+    assert(!verify_report_is_failure(&plus), `${rp.fn_id} (${rp.outcome}) passes in a verify+ module`);
+  });
+});
+
 // S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability and
 // feasibility probes over assumed() contracts
 // (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md).
@@ -345,18 +371,17 @@ test("a contradictory assumed contract is reported, and a proof through it is in
     _probe_result(&bad, String.from("call-feasible")) == "unsat",
     `the probe after bad's call to oracle must answer unsat`
   );
-  denied := ArrayList(String).new();
-  assert(verify_report_is_failure(&oracle, &denied), "a contradictory contract fails a verify-mode run");
-  assert(verify_report_is_failure(&bad, &denied), "an infeasible proof fails a verify-mode run");
+  assert(verify_report_is_failure(&oracle), "a contradictory contract fails a verify-mode run");
+  assert(verify_report_is_failure(&bad), "an infeasible proof fails a verify-mode run");
   // verify+: a contradictory contract still fails; an infeasible proof
   // degrades to its runtime assert like any proof that did not hold.
   mut(oracle_plus) := oracle.clone();
   oracle_plus.mode = String.from("verify+");
   mut(bad_plus) := bad.clone();
   bad_plus.mode = String.from("verify+");
-  assert(verify_report_is_failure(&oracle_plus, &denied), "a contradictory contract fails in verify+ too");
+  assert(verify_report_is_failure(&oracle_plus), "a contradictory contract fails in verify+ too");
   assert(
-    !verify_report_is_failure(&bad_plus, &denied) && verify_report_is_degraded(&bad_plus, &denied),
+    !verify_report_is_failure(&bad_plus) && verify_report_is_degraded(&bad_plus),
     "an infeasible proof degrades to the runtime assert in verify+"
   );
 });

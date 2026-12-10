@@ -128,7 +128,6 @@ pragma(Pragma.AllowUnsafe);
   VerifyProbeReport,
   verify_report_is_vacuous,
   verify_outcome_names,
-  is_verify_outcome_name,
   verify_report_is_failure,
   verify_report_is_degraded,
   VerifySummary,
@@ -960,13 +959,12 @@ _run_contract_verification :: (
       _print_verify_fn_report(&rp.*, false);
     });
     // The pass/fail rule lives in the driver so this site, `yo verify`
-    // and the self-verification sweep cannot disagree. `check`/`compile`
-    // pass no deny set: `--strict` belongs to `yo verify`, and silently
-    // hardening every build would change what today's code compiles.
-    if(verify_report_is_failure(&rp.*, ArrayList(String).new()), {
+    // and the self-verification sweep cannot disagree: the module's pragma
+    // decides it, never the command (DEFAULT_ON_VERIFICATION.md D13).
+    if(verify_report_is_failure(&rp.*), {
       all_ok = false;
     }, {
-      if(verify_report_is_degraded(&rp.*, ArrayList(String).new()), {
+      if(verify_report_is_degraded(&rp.*), {
         // A lemma never runs, so it leaves no assert behind; what rests on
         // it is capped at `unproven` and keeps its own (SPEC_AND_PROOF.md §4.3).
         if(is_lemma_fn(&rp.func_id), {
@@ -2433,10 +2431,6 @@ run_verify_cmd :: (
   (elision : bool) = false;
   (jobs_opt : Option(usize)) = Option(usize).None;
   (explain_fn : Option(String)) = Option(String).None;
-  // B0 (plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A1): the outcomes
-  // that FAIL the run on top of the default rule. Empty = today's behavior.
-  (denied : ArrayList(String)) = ArrayList(String).new();
-  (strict : bool) = false;
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
@@ -2518,45 +2512,6 @@ run_verify_cmd :: (
         elision = true;
         ai = (ai + usize(1));
       },
-      // `--strict` is the laws gate: a run must not pass because every
-      // contract was `assumed()` away, or because a body quietly fell out of
-      // the verifiable subset, or because a proof rests on a path an
-      // assumed() contract makes infeasible. It is exactly
-      // `--deny assumed,outside-subset,unproven,infeasible`.
-      (a_name == "--strict") => {
-        strict = true;
-        denied.push(String.from("assumed"));
-        denied.push(String.from("outside-subset"));
-        denied.push(String.from("unproven"));
-        denied.push(String.from("infeasible"));
-        ai = (ai + usize(1));
-      },
-      (a_name == "--deny") => {
-        v4 := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
-        (start : usize) = usize(0);
-        (di : usize) = usize(0);
-        while(di <= v4.len(), {
-          at_end := (di == v4.len());
-          if(at_end || (v4.byte_at(di) == u8(44)), {
-            piece := v4.substring(start, di).trim();
-            if(piece.len() > usize(0), {
-              if(!is_verify_outcome_name(piece.clone()), {
-                return(
-                  .Err(
-                    dyn(
-                      Box.new(`verify: --deny does not know the outcome '${piece}' — expected one of ${_verify_join_strs(verify_outcome_names(), String.from(", "))}`)
-                    )
-                  )
-                );
-              });
-              denied.push(piece);
-            });
-            start = (di + usize(1));
-          });
-          di = (di + usize(1));
-        });
-        ai = (ai + _opt_step(&a_val));
-      },
       (a_name == "--explain") => {
         explain_fn = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
@@ -2565,7 +2520,7 @@ run_verify_cmd :: (
         return(
           .Err(
             dyn(
-              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--verify-mode runtime|verify|verify+] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision] [--strict] [--deny <outcomes>]`)
+              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--verify-mode runtime|verify|verify+] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision]`)
             )
           )
         );
@@ -2579,13 +2534,12 @@ run_verify_cmd :: (
       }
     );
   });
-  // V3: the mode. The flag wins over the per-file pragmas (which are the
-  // source of truth inside a file); with neither, `yo verify` defaults to
-  // `verify` — this IS the verification command, and the plan's AoRTE
-  // promise is that zero-contract files still get bounds/div-by-zero
-  // obligations.
+  // V3: the mode of a file with no verify pragma (a pragma always wins:
+  // `resolve_verify_mode`). It defaults to `verify+`, so zero-contract files
+  // still get their bounds/div-by-zero obligations, and a file with no pragma
+  // is never strict (DEFAULT_ON_VERIFICATION.md D13).
   if(mode_str.len() == usize(0), {
-    mode_str = String.from("verify");
+    mode_str = String.from("verify+");
   });
   match(
     verify_mode_of_string(mode_str.clone()),
@@ -2751,8 +2705,8 @@ run_verify_cmd :: (
   (bad : usize) = usize(0);
   (refuted_n : usize) = usize(0);
   for(&reports, rp => {
-    // Same driver-side rule, now consulting `--deny` / `--strict`.
-    if(verify_report_is_failure(&rp.*, denied.clone()), {
+    // Same driver-side rule as `check` and `compile`.
+    if(verify_report_is_failure(&rp.*), {
       bad = (bad + usize(1));
       if(rp.outcome == "refuted", {
         refuted_n = (refuted_n + usize(1));
@@ -2779,12 +2733,7 @@ run_verify_cmd :: (
     vs2.push(JsonValue.Bool(harness_ok));
     vs2.push(JsonValue.Array(_verify_self_test_json(&results)));
     vs2.push(
-      _verify_summary_json(
-        summarize_verify_reports(&reports),
-        strict,
-        denied.clone(),
-        verify_elapsed_ms
-      )
+      _verify_summary_json(summarize_verify_reports(&reports), verify_elapsed_ms)
     );
     vs2.push(JsonValue.Array(fn_entries));
     println(json.stringify(JsonValue.Object(keys : ks2, values : vs2)));
@@ -2805,14 +2754,6 @@ run_verify_cmd :: (
       );
     });
     println(_verify_summary_line(summarize_verify_reports(&reports), verify_elapsed_ms));
-    if(strict, {
-      println(
-        tr(
-          String.from("verify: strict — assumed, outside-subset, unproven and infeasible count as failures"),
-          String.from("verify：strict —— assumed、outside-subset、unproven 与 infeasible 均视为失败")
-        )
-      );
-    });
     println(
       cond(
         harness_ok => tr(String.from("verify: harness OK"), String.from("verify：自检通过")),
@@ -2835,8 +2776,9 @@ run_verify_cmd :: (
   // RV-6 (plans/backlog/AGENT_ONLY_POSITION.md): a run that covered nothing
   // is not a pass. Both checks come after the failures above, so a run that
   // found a real problem still says that first.
+  run_sum := summarize_verify_reports(&reports);
   match(
-    verify_coverage_gap(&summarize_verify_reports(&reports), strict),
+    verify_coverage_gap(&run_sum),
     .Some(VerifyCoverageGap.NoFunction) => {
       return(
         .Err(
@@ -2855,7 +2797,7 @@ run_verify_cmd :: (
       return(
         .Err(
           dyn(
-            Box.new(`verify: strict — nothing was proved at ${target_path}: all ${reports.len().to_string()} ok function(s) are vacuous (no obligation was discharged)`)
+            Box.new(`verify: nothing was proved at ${target_path}: all ${run_sum.strict.to_string()} function(s) of its strict-pragma modules are vacuous (no obligation was discharged)`)
           )
         )
       );
@@ -2902,10 +2844,8 @@ _verify_hit_rate :: (fn(sum : &VerifySummary) -> String)(
     String.new()
   )
 );
-/// The same numbers as JSON, plus what the deny set was.
-_verify_summary_json :: (
-  fn(sum : &VerifySummary, strict : bool, denied : &ArrayList(String), elapsed_ms : i64) -> JsonValue
-)({
+/// The same numbers as JSON.
+_verify_summary_json :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> JsonValue)({
   names := verify_outcome_names();
   ks := ArrayList(String).new();
   vs := ArrayList(JsonValue).new();
@@ -2939,10 +2879,6 @@ _verify_summary_json :: (
   vs.push(JsonValue.Int(i64(sum.probe_cached)));
   ks.push(String.from("elapsed_ms"));
   vs.push(JsonValue.Int(elapsed_ms));
-  ks.push(String.from("strict"));
-  vs.push(JsonValue.Bool(strict));
-  ks.push(String.from("denied"));
-  vs.push(_verify_json_strs(denied));
   JsonValue.Object(keys : ks, values : vs)
 });
 /// One function report as JSON (the verify subcommand's V3 shape).
@@ -11865,13 +11801,19 @@ ensures, caller-side requires discharge, assert sites, and the automatic
 bounds/div-by-zero/shift-width checks (AoRTE) — are proved or refuted
 with concrete counter-examples. Non-zero exit on any failure.
 
+What fails is the module's pragma, never a flag: in a module with
+pragma(Pragma.Verify); every function must be ok (assumed, outside-subset,
+unproven and infeasible fail too); in a verify+ module assumed and
+outside-subset pass and an unproven obligation keeps its runtime assert. A
+law that is not ok fails in every mode. The summary counts every outcome.
+
 The solver is resolved from YO_Z3_PATH, then the pinned install in the
 solver cache (<yo cache>/solvers/), and is downloaded from this release's
 assets when neither exists.
 
 Options:
-  --verify-mode <mode>      runtime | verify | verify+ (default verify;
-                            the file pragma is source of truth when present)
+  --verify-mode <mode>      runtime | verify | verify+ for a file with no
+                            verify pragma (default verify+); a pragma wins
   --solver-path <path>      Use this z3 binary (overrides discovery)
   --rlimit <n>              Solver resource budget (default 5000000)
   --format <text|json>      Output format (default text)
@@ -11882,19 +11824,11 @@ Options:
                             hardware thread); the verdicts do not depend on it
   --elision                 Also prove the overflow obligations that let
                             yo compile remove a guard (they never fail a run)
-  --strict                  Fail on assumed, outside-subset, unproven and
-                            infeasible too (= --deny assumed,outside-subset,
-                            unproven,infeasible). Without it a run passes even
-                            when every contract was assumed() away — use it as
-                            the gate for a spec/ directory.
-  --deny <outcomes>         Comma-separated outcomes that fail the run, from
-                            ok, assumed, outside-subset, unproven, infeasible,
-                            contradictory, refuted, solver-error, subset-error
 
 Examples:
   $ yo verify ./src
   $ yo verify --solver-path /usr/bin/z3 --format json
-  $ yo verify ./spec --strict
+  $ yo verify ./spec
   $ yo verify ./tests/spec/verify-straight-line.test.yo --explain abs`,
         `用法：yo verify [路径] [选项]
 
@@ -11903,12 +11837,18 @@ Examples:
 履行、assert 位点，以及自动的越界/除零/移位宽度检查（AoRTE）——都会
 被证明，或带具体反例被驳倒。任何失败都以非零退出码结束。
 
+什么算失败由模块的 pragma 决定，从不由选项决定：带 pragma(Pragma.Verify);
+的模块中每个函数都必须是 ok（assumed、outside-subset、unproven 与
+infeasible 也算失败）；verify+ 模块中 assumed 与 outside-subset 通过，
+未证明的义务保留其运行时断言。不是 ok 的 law 在任何模式下都失败。
+摘要行统计每种结果的数量。
+
 求解器依次从 YO_Z3_PATH、求解器缓存（<yo 缓存>/solvers/）中的固定安装解析，
 都不存在时从本版本的发布资产下载。
 
 选项：
-  --verify-mode <模式>     runtime | verify | verify+（默认 verify；
-                           文件内 pragma 存在时以 pragma 为准）
+  --verify-mode <模式>     没有验证 pragma 的文件所用的模式：runtime |
+                           verify | verify+（默认 verify+）；pragma 优先
   --solver-path <路径>     使用指定的 z3 二进制（覆盖自动发现）
   --rlimit <n>             求解器资源预算（默认 5000000）
   --format <text|json>     输出格式（默认 text）
@@ -11918,19 +11858,11 @@ Examples:
                            结论与它无关
   --elision                同时证明让 yo compile 移除守卫的溢出义务
                            （它们从不导致运行失败）
-  --strict                 assumed、outside-subset、unproven 与 infeasible
-                           也算失败（等价于 --deny assumed,outside-subset,
-                           unproven,infeasible）。不加此选项时，即使所有
-                           契约都被 assumed() 掉，运行仍会通过 —— 用它作为
-                           spec/ 目录的门禁。
-  --deny <结果>            以逗号分隔、视为失败的结果名，取值来自
-                           ok、assumed、outside-subset、unproven、infeasible、
-                           contradictory、refuted、solver-error、subset-error
 
 示例：
   $ yo verify ./src
   $ yo verify --solver-path /usr/bin/z3 --format json
-  $ yo verify ./spec --strict
+  $ yo verify ./spec
   $ yo verify ./tests/spec/verify-straight-line.test.yo --explain abs`
       )
     ),

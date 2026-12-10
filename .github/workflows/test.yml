@@ -801,7 +801,8 @@ jobs:
       # this job red on develop (`Invalid binding to "mut"`). The
       # `yo verify` steps below stay on the seed: std/collections and
       # tests/spec are inputs it can still read. The std/spec harness step
-      # runs stage 1: it asserts the tree's exit-code rule.
+      # and the laws gate run stage 1: they assert the tree's exit-code rule
+      # and the tree's strict pragma.
       - name: "Stage 1: download the self-hosted compiler (built once by the `stage1` job)"
         uses: actions/download-artifact@v8
         with:
@@ -928,18 +929,16 @@ jobs:
           set -o pipefail
           yo verify ./tests/spec/verify-straight-line.test.yo --format json | tee verify-battery.json
 
-      # B0 (plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A1): `--strict`
-      # makes `assumed`, `outside-subset` and `unproven` hard failures, so a
-      # run cannot go green because every contract was `assumed()` away.
-      #
-      # Seed-gated until the seed carried `--strict`: v0.2.40 and later do, and
-      # the seed (SEED_VERSION) runs this step. The battery proves everything it
-      # declares (7 ok, 0 assumed under v0.2.45), which is what makes it a valid
-      # strict gate. The std/collections step above stays non-strict on
-      # purpose: dogfooding uses `assumed()`.
-      - name: yo verify --strict (the laws gate)
+      # The laws gate (DEFAULT_ON_VERIFICATION D13): the battery carries the
+      # strict pragma, under which every function must be `ok` (`assumed`,
+      # `outside-subset`, `unproven` and `infeasible` fail), so a run cannot go
+      # green because a contract was `assumed()` away. No flag decides it. The
+      # battery proves everything it declares, which is what makes it a valid
+      # strict gate. Stage 1, not the seed: the seed's strict pragma is the
+      # lenient one until the seed carries D13.
+      - name: yo verify (the laws gate, strict pragma)
         if: matrix.part == 'harness'
-        run: yo verify ./tests/spec/verify-straight-line.test.yo --strict
+        run: /tmp/yo-stage1 verify ./tests/spec/verify-straight-line.test.yo
 
       # DEFAULT_ON_VERIFICATION step S0: every fixture of
       # tests/spec/fixtures/valid runs under Pragma.Verify and under
