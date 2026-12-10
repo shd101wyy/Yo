@@ -8,10 +8,12 @@ The current `TypeTag` enum provides flat type identification (40+ fieldless vari
 
 All compound variants implemented and tested. 54 tests passing (48 derive + 6 compound TypeInfo).
 
+The enum below is `TypeInfo` in `std/prelude.yo` as it stands. There is no `Module` variant: a module is a source-namespace struct (`is_module_type`), and `__yo_type_get_info` builds `TypeInfo.Struct` for it. There is no `Slice` variant either (the builtin slice type was retired, `plans/archive/SLICE_REWORK.md`).
+
 ## Goals
 
 1. Replace `TypeTag` with `TypeInfo` — compound variants carry structural metadata
-2. Represent `TypeField` in Yo for struct/enum/union/tuple/module/trait field iteration
+2. Represent `TypeField` in Yo for struct/enum/union/tuple/trait field iteration
 3. Represent function parameters (forall, normal, implicit, where) in Yo
 4. Implement `ComptimeEq` for `TypeInfo` — enable `match` and comparison at compile time
 5. Implement `ComptimeEq` for `Type` — enable `(i32 == i32)` at compile time using `areTypesCompatible`
@@ -50,9 +52,9 @@ TypeInfo :: enum(
   ULongLong,
   LongDouble,
   Void,
+  Str, // `str`, the static string view
   // === Compound types (with metadata) ===
   Array(element : Type, length : comptime_int),
-  Slice(element : Type),
   Tuple(fields : ComptimeList(TypeFieldInfo)),
   Struct(
     fields : ComptimeList(TypeFieldInfo),
@@ -71,16 +73,13 @@ TypeInfo :: enum(
     negative_traits : ComptimeList(TraitInfo)
   ),
   // === Meta types ===
-  Module(
-    fields : ComptimeList(TypeFieldInfo)
-  ),
   Trait(
     fields : ComptimeList(TraitFieldInfo),
     kind : TraitKind
   ),
   Type(level : comptime_int),
-  SomeType(
-    name : comptime_string,
+  Some(
+    name : comptime_str,
     required_traits : ComptimeList(TraitInfo),
     negative_traits : ComptimeList(TraitInfo),
     resolved_type : Type // unit if unresolved
@@ -88,11 +87,10 @@ TypeInfo :: enum(
   // === Comptime Only ===
   ComptimeInt,
   ComptimeFloat,
-  ComptimeString,
+  ComptimeStr,
   ComptimeList(element : Type), // ComptimeList(T) carries element type
 
   // === Metaprogramming (fieldless) ===
-  Expr,
   TypeApplication,
   // === References (decision 43 step 1) ===
   // `&T` (mutable = false) or `&mut T`, with its origin. Step 1: only a
@@ -123,7 +121,7 @@ TraitInfo :: struct(
 
 ```yo
 TraitFieldInfo :: struct(
-  name : comptime_string,
+  name : comptime_str,
   field_type : Type,
   is_associated_type : bool // true when `unassignedSomeType` exists (e.g., `X : Type`)
 );
@@ -157,7 +155,7 @@ TraitKind :: enum(
 
 ```yo
 TypeFieldInfo :: struct(
-  name : comptime_string,
+  name : comptime_str,
   field_type : Type
 );
 ```
@@ -168,7 +166,7 @@ This replaces the existing `FieldInfo` struct (which has the same fields). `Fiel
 
 ```yo
 ParamInfo :: struct(
-  name : comptime_string,
+  name : comptime_str,
   param_type : Type,
   is_comptime : bool,
   is_quote : bool,
@@ -180,7 +178,7 @@ ParamInfo :: struct(
 
 ```yo
 ForallParamInfo :: struct(
-  name : comptime_string,
+  name : comptime_str,
   param_type : Type // The constraint type (usually Type)
 );
 ```
@@ -189,7 +187,7 @@ ForallParamInfo :: struct(
 
 ```yo
 ImplicitParamInfo :: struct(
-  name : comptime_string,
+  name : comptime_str,
   param_type : Type
 );
 ```
@@ -198,7 +196,7 @@ ImplicitParamInfo :: struct(
 
 ```yo
 VariantInfo :: struct(
-  name : comptime_string,
+  name : comptime_str,
   fields : ComptimeList(TypeFieldInfo),
   field_count : comptime_int,
   has_discriminant : bool
@@ -227,17 +225,16 @@ impl(
   is_union : ...,
   is_tuple : ...,
   is_array : ...,
-  is_slice : ...,
+  is_str : ...,
   is_function : ...,
   is_pointer : ..., // matches .Ptr(...) => true
   is_trait : ...,
-  is_module : ...,
   is_void : ...,
   is_primitive : ..., // matches all primitive variants
   is_integer : ...,
   is_float : ...,
   is_numeric : ...,
-  is_comptime : ... // ComptimeInt, ComptimeFloat, ComptimeString, ComptimeList, Expr
+  is_comptime : ... // ComptimeInt, ComptimeFloat, ComptimeStr, ComptimeList
 );
 ```
 
@@ -314,13 +311,13 @@ The builtin `__yo_are_types_compatible` already exists. We just need to wire it 
 
 ### Phase 2: Compound variants with data ✅
 
-4. ✅ **Simple compound variants** — Array(element, length), Slice(element), Ptr(pointee), Arc(child), ComptimeList(element), Type(level).
+4. ✅ **Simple compound variants** — Array(element, length), Ptr(pointee), ComptimeList(element), Type(level).
 
 5. ✅ **Struct/enum/union/tuple compound variants** — Struct(fields, kind), Enum(variants), Union(fields), Tuple(fields). Built `ComptimeList(TypeFieldInfo)` via `bindComptimeList` utility.
 
 6. ✅ **Function compound variant** — Function(info : FunctionInfo) with params, return_type, forall_params, implicit_params, is_closure.
 
-7. ✅ **Module/trait/dyn/sometype compound variants** — Module(fields), Trait(fields, kind), Dyn(required, negative), SomeType(name, required, negative, resolved).
+7. ✅ **Trait/dyn/sometype compound variants** — Trait(fields, kind), Dyn(required, negative), Some(name, required, negative, resolved).
 
 ### Phase 3: Guard methods & testing ✅
 

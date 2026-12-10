@@ -37,7 +37,7 @@ documents own:**
 | --- | --- | --- |
 | J1 | a compiler-emitted call chain (Jai's `Stack_Trace_Node`): stack traces on every target, with no libc and no debug info | **adopt**, medium |
 | J2 | arena mark/release and a high-water mark (Jai's temporary storage, without the ambient part) | **adopt as a rider** on `ZIG_STYLE_ALLOCATORS.md` A4, small |
-| J3 | `#caller_location` is a separate directive from `#location` | **corrects C6**: `source_location()` cannot be a `?=` default as C6 writes it |
+| J3 | `#caller_location` is a separate directive from `#location` | **corrects C6**, adopted 2026-12-11 (VERDICTS-108): `source_location()` is the site where it is written; `caller_location()` is the `?=` default |
 | J4 | `enum_flags` | fold into Z13 as two acceptance criteria |
 | J5 | notes on struct members, read by metaprograms | adopt the need as typed **derive options**, on the first consumer |
 | J6 | registries generated from tagged declarations | no new feature: `TypeInfo.Module` + C8; make it a C8 gate |
@@ -248,6 +248,8 @@ definition tells a reader what the parameter receives. C6 must also say what
 a call through a function value passes. A function type carries no defaults,
 so the parameter is explicit there, and a wrapper forwards its own `loc`.
 This is a design input to C6, not a separate PR.
+
+**Adopted 2026-12-11 (VERDICTS-108 §4):** the split, with the decisions and the two generations written into C6.
 
 ### J4. `enum_flags` — two acceptance criteria for Z13
 

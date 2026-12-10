@@ -1143,8 +1143,8 @@ it in those words (2026-10-20).
   land together: the drop fix without the rejection is a use-after-free
   (`issues/fixed/2026-11-07-a-holder-returned-over-a-borrowed-temporary-is-accepted-when-bound.md`).
 - **Associated type constructors over `Origin`.** Rust's GATs
-  (`type Item<'a>`) are not needed for lending iterators (elision gives
-  the lending reading, O2). Position: an associated type may be a
+  (`type Item<'a>`) are not needed for an inherent lending `next` (elision
+  gives the lending reading, O2); a trait-dispatched one needs the member below. Position: an associated type may be a
   comptime fn over `Origin` once a counted need appears; not in N1–N3.
   Scheduled 2026-11-07 for Rust parity: `LendingIterator` with a trait
   member of kind `fn(Origin) -> Type` (`BORROW_CHECKER_COMPLETENESS.md` §7 P7, v0.2.78).

@@ -597,7 +597,7 @@ Rust's shape, exactly: `impl(&MyColl, IntoIterator(Item := &T, …))` and
 `impl(&mut MyColl, IntoIterator(…))` make `for(&c, …)` work on a user
 container, and the iterator they return carries `c`'s place as its
 origin (O3). A `LendingIterator` (Rust's GAT `type Item<'a>`) needs no
-GAT in Yo: the elided `next(self : &mut Self) -> Option(&T)` IS the
+GAT in Yo for an inherent `next`: the elided `next(self : &mut Self) -> Option(&T)` IS the
 lending reading (the item's origin is `self`, O2). Position recorded in
 `issues/retired/borrowed-for-over-user-defined-collections.md`.
 
