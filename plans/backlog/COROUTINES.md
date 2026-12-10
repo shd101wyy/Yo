@@ -2,6 +2,8 @@
 
 **Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. `gen` was adopted on 2026-12-08 behind two gates on G-1's merge (GENERATORS §9). C-1 builds on G-1's general body. `gen` and `coro` ship in 0.3, before v0.3.0 (maintainer, 2026-12-08, amending VERDICTS-100): a gate miss on G-1 is more repair rounds, and if G-1 or C-1 slips the 0.3 freeze and v0.3.0 move with it; nothing moves to v0.3.x. Audited 2026-12-01 ([#2215](https://github.com/shd101wyy/Yo/issues/2215)); the rulings are folded into §1–§11, and each finding's status is in "Audit #2215" at the end.
 
+**Amended 2026-12-10 ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md), adopted by the maintainer):** `gen` and `coro` stay two heads of one suspendable body (§4, §11); `coro` ships in 0.3 as planned; two eval arms are added to §9 row 3; no std adapter to `Iterator` in 0.3 (Q12).
+
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
 This plan assumes the world [`GENERATORS`](GENERATORS.md) assumes: [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) through E-5, [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7, [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O1–O10. It also assumes GENERATORS.md itself: every rule here is stated as a difference from a `G` rule.
@@ -321,6 +323,8 @@ A `gen` body is the `R = unit`, `Return = unit` `coro` body: one kind of body, o
 
 The bridge is explicit, as Rust's `iter::from_coroutine` is: a std adapter that wraps a coroutine with a done flag and implements `Iterator` (Q12). It is written when a use appears; in most cases the author should have written `gen`.
 
+**Why two words for one body** ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md)). The head word fixes what the body's types do not: the trait, what happens after the end, where `try` sends a failure, and the consumer. A per-type `Iterator` impl written by the compiler for every `coro` whose `R` and `Return` are `unit` would be coherent (it is what G-1b writes for `gen`), and it is rejected because it is implicit: the traits of a value would follow from a parameter count and from whether the body ends in a value, and one value would have two protocols that disagree after the end. `gen` is that impl selected by a written word.
+
 ## 5. Lowering, and what G-1 builds
 
 One C struct and one `resume` function per `coro` expression: the generator's lowering (GENERATORS.md §6) with three differences.
@@ -573,6 +577,8 @@ Built with GENERATORS G-0c on the branch `v0283/gen0` (v0.2.83). The model, the 
 | 3 | An eval arm: the same push tasks (a framed decoder, a handshake, a tick-driven controller) written as a state struct and as a `coro`, on a C-1 build, graded on first-attempt compile and on behaviour, with the consumer loop graded separately | Scope | Where models go wrong, so the diagnostics, the `yo explain` pages and the pack target it. The consumer side is where errors are expected |
 | 4 | G-1 is merged behind its gates M1 and M2 (GENERATORS §9), with the corpus green in `target` mode | **Gate** | Whether the shared body, its diagnostics and its repairs work for models at all (G-4, in C-1's release, is too late to gate it) |
 
+Two more arms run on the same C-1 build ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md); recorded, not gates). **B:** GENERATORS §9.3's six tasks written as `from_coroutine(coro(() => …))`, the adapter given in the head file, against arm K's recorded numbers. **X:** one file with three of the six iterator tasks and the three push tasks, one guide that is the planned pack entry; the measure is the wrong-head rate on first attempts (a `coro` where an iterator is asked, a `gen` with a parameter or a `return(v)`, `for` over a coroutine, `resume` on a generator), by tier.
+
 Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry no threshold.
 
 ## 10. The PRs
@@ -588,7 +594,7 @@ The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The
 | **C-1** | after G-3, v0.2.89 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo`; the coroutine benchmarks on the C-1 build | M | §9's gates; the corpus in `target` mode; §5's table on the C-1 build; ASan; an emit-diff of `src/main.yo` with no change |
 | **C-2** | v0.2.90 | A | The `Box(C) <: Coroutine(R)` prelude impl (`C : ?Sized`); the `Dyn` rows; C12's `yo fix` repair | M | the `Dyn` rows run |
 | **C-3** | v0.2.89 | A | C14; CV-1 (lane E) | M | contract fixtures |
-| **C-4** | v0.2.90 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo`. Limited to the C-1/C-3 surface: no `Box(C)` forwarding, no `Dyn`; the docs' erased-form section merges after C-2 or in v0.3.0's docs pass | M | develop's battery |
+| **C-4** | v0.2.90 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo`. Limited to the C-1/C-3 surface: no `Box(C)` forwarding, no `Dyn`; the docs' erased-form section merges after C-2 or in v0.3.0's docs pass; the docs are a section of `GENERATORS.md`; the pack entry is completed, not added | M | develop's battery |
 | **C-5** | on demand | A, B | CV-2; delegation; lending yields; the fixed-origin argument | L each | — |
 
 - **Seed gating.** C-1 adds one builtin name. The prelude text (the trait and the enum) is plain Yo that the v0.2.80 seed accepts, so it can land in the same PR. std writes `coro` one release later (C-4).
@@ -620,6 +626,8 @@ Rejected surfaces:
 | A fused coroutine | After completion no `T` is left to return |
 | A blanket `Iterator` impl for `Coroutine(unit)` | §4 |
 | A distinct word for the two-way `yield` | It would say two things differ that do not |
+| Only `coro`, no `gen` | GENERATORS §11's row ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md)) |
+| One word, with the protocol chosen by the slot's type | The same text would be an `Iterator` at one slot and a `Coroutine` at another, and a binding with no slot would have no reading |
 
 Open questions:
 
@@ -636,7 +644,7 @@ Open questions:
 | **Q9** | A `coro` expression at compile time | An error on day one, as GENERATORS Q7 |
 | **Q10** | Histories and trace contracts | CV-2, on demand |
 | **Q11** | C16's "drop is a use" for a type whose drop never reads through the origin (`ArrayList(&T)`) | Strict in v1: such a value is live until its drop. Relaxing it needs a per-type fact the checker does not have |
-| **Q12** | The iterator adapter over `Coroutine(unit)(Yield := Y, Return := unit)` | Explicit, in std, with a done flag; written when a use appears |
+| **Q12** | The iterator adapter over `Coroutine(unit)(Yield := Y, Return := unit)` | Not in 0.3 ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md)): an iterator from a body is written `gen`. The eval's arm B carries an adapter in its head file. Written when a program needs to turn a coroutine it does not own into an iterator |
 | **Q13** | Infinite coroutines (`Return := never`) | Not in 0.3 (audit #2215, ruling 10). Infinite coroutines use `Return := unit` and a `.Complete(_) => ()` arm in v1; loop divergence plus uninhabited-variant exhaustiveness is one additive post-0.3 change. Today `while(true, …)` with no `break` types `unit` (E0604 against `-> never`), and a `never` payload does not make a variant uninhabited (E0607: the arm is still required) |
 
 ## Audit #2215

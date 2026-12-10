@@ -2,6 +2,8 @@
 
 **Status: ADOPTED 2026-12-08 (VERDICTS-100), not built; G-1 (v0.2.87) merges behind two gates on its own build, §9.2's table and §9.3's gate run (§9, "The decision"); `gen` and `coro` ship in 0.3 whatever the gates read, so a miss is another repair round (maintainer, 2026-12-08).** Design ready (VERDICTS-97, 2026-11-28); the question is [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md). Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built. The decision was taken at v0.2.86 on conditions 1, 4 and 5; conditions 2 and 3 are G-1's merge gates. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
 
+**Amended 2026-12-10 ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md), adopted by the maintainer):** `gen` and `coro` stay two heads of one suspendable body, and the user docs and the pack teach them as one concept (§10, §11). Nothing in G-1b changes.
+
 The fact base is `origin/develop` `bab404f2e` and the released v0.2.80. The reasoning, the measurements and the ranked alternatives are in the coordinator's `VERDICTS-97.md`; its probes, C model, census scripts and eval harness are the `v97-probes/` directory beside it. *Judgment* marks an assessment.
 
 This plan assumes the world its prerequisites build: [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) through E-5 (`try`, no `ctl`, no `unwind`), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7 (frames, static `Impl(Trait)` slots, no cell fallback), and [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O1–O10 with [`BORROW_CHECKER_COMPLETENESS`](BORROW_CHECKER_COMPLETENESS.md) P4.
@@ -617,7 +619,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 No file in `std/`, `src/`, `tests/` or `docs/` spells `Impl(Iterator(` or `Dyn(Iterator(` today, which is why the first two went unseen.
 
-**Documentation that changes at G-4** (the user docs describe only the current language): a new `docs/en-US/GENERATORS.md` with its `zh-CN` twin, which says when to push with a handler and when to pull with `gen`; `ASYNC_AWAIT.md` (`yield_now`, at G-0b); `TRAITS.md`'s iterator section; `FORMAL_VERIFICATION.md` (`yields`); `ERROR_HANDLING.md` (`try` in a `gen` body); `pack/context.md`; `.github/instructions/yo-syntax.instructions.md` (the reserved names, the `gen` form).
+**Documentation that changes at G-4** (the user docs describe only the current language): a new `docs/en-US/GENERATORS.md` with its `zh-CN` twin, which says when to push with a handler and when to pull with `gen`; `ASYNC_AWAIT.md` (`yield_now`, at G-0b); `TRAITS.md`'s iterator section; `FORMAL_VERIFICATION.md` (`yields`); `ERROR_HANDLING.md` (`try` in a `gen` body); `pack/context.md`; `.github/instructions/yo-syntax.instructions.md` (the reserved names, the `gen` form). The page is written for both heads: C-4 adds its section to `GENERATORS.md` and no second page is created; the pack has one entry, "Suspendable bodies", which G-4 writes with the `gen` line and C-4 completes.
 
 ## 11. Rejected, and open
 
@@ -635,6 +637,7 @@ No file in `std/`, `src/`, `tests/` or `docs/` spells `Impl(Iterator(` or `Dyn(I
 | Heap-allocated generator objects (C#, Python, Kotlin `sequence`, C++20 by default) | Allocation per generator; fails `heap.Tlsf` budgets for no gain |
 | Stackful coroutines | Assembly per target, a stack to size, no portable wasm (VERDICTS-95 §2.4) |
 | Effekt and Koka handlers | §0 |
+| Only `coro`: a generator is a zero-parameter `coro` with a `unit` result, made an `Iterator` by a std adapter or by an impl the compiler writes for that shape ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md)) | It removes a word and no concept: `Iterator` stays, so a body that makes one still needs a spelling. The adapter is that spelling with a done flag, without G14, and outside the verifier's subset; the compiler-written impl changes a value's traits with a parameter count. Neither can make a `Stream`. `gen` is the compiler-written impl selected by a written word |
 | A task and a channel | 580 ns per item (VERDICTS-95 `g01b`) |
 
 Open questions:
