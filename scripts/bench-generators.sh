@@ -114,6 +114,7 @@ for cc in ${CCS}; do [ -x "${OUT}/bench-${cc}" ] && { first_cc=${cc}; break; }; 
 [ -z "${BUILD_ONLY:-}" ] || { echo "built in ${OUT}"; exit 0; }
 
 raw="${OUT}/raw.tsv"
+rm -f "${OUT}/wrong.txt"
 printf 'what\tcc\tw\tgen\tout\tvalue\n' > "${raw}"
 
 instructions() { # <binary> <env...>: user-space instructions of one run
@@ -142,7 +143,7 @@ per_item() { # <binary> <w> <gen> <out>: instructions per item (the consumed run
   fi
   awk "BEGIN { printf \"%.2f\", (${full} - ${base}) / ${COUNT} }"
 }
-num() { case "$1" in '' | CRASH | -) return 1 ;; esac; }
+num() { case "$1" in '' | CRASH | WRONG | -) return 1 ;; esac; }
 
 heap_allocs() { # <env...>: allocations of one run of the system-allocator build
   env "$@" valgrind --tool=memcheck --leak-check=no "${OUT}/bench-alloc" 2>&1 >/dev/null |
@@ -183,7 +184,9 @@ for w in ${WORKLOADS}; do
         if [ "${g}" = 0 ]; then
           hand_sum=${LAST_SUM}
         elif [ "${v}" != CRASH ] && [ "${LAST_SUM}" != "${hand_sum}" ]; then
-          echo "SUM MISMATCH: W${w} ${cc} out=${o}: hand ${hand_sum}, gen ${LAST_SUM}" >&2
+          # A wrong answer is a failed cell (WRONG, a MISS when gated), not a number.
+          echo "W${w} ${cc} out=${o}: gen sum ${LAST_SUM}, hand ${hand_sum}" >> "${OUT}/wrong.txt"
+          IPI["${cc},${w},${g},${o}"]=WRONG
           sum_fault=1
         fi
       done
@@ -249,7 +252,7 @@ for cc in ${CCS}; do
   [ -x "${bin}" ] || continue
   csrc="${OUT}/bench-${cc}.c"
   echo "${cc}:"
-  nm --size-sort -S "${bin}" | awk '$4 ~ /_next$/ { print strtonum("0x" $2), $4, $1 }' | while read -r size sym addr; do
+  nm --size-sort -S "${bin}" | awk '$4 ~ /_(next|step)$/ { print strtonum("0x" $2), $4, $1 }' | while read -r size sym addr; do
     hash=$(printf '%s' "${sym}" | sed -n 's/^__yo_wrap___yo_t_\([0-9]*\)___.*/\1/p')
     name="${sym}"
     if [ -n "${hash}" ] && [ -f "${csrc}" ]; then
@@ -270,7 +273,7 @@ for cc in ${CCS}; do
   done
 done
 
-[ "${sum_fault}" = 0 ] || { echo; echo "a gen arm's sum differs from its hand-written arm's: the table is void" >&2; exit 4; }
+[ "${sum_fault}" = 0 ] || { echo; echo "WRONG cells (a gen arm's sum differs from the hand-written arm's):"; cat "${OUT}/wrong.txt"; }
 if [ "${ARMS}" = 0 ]; then
   echo
   echo "no gen arms built: no gate judged"
@@ -290,11 +293,11 @@ for cc in ${CCS}; do
   for w in ${WORKLOADS}; do
     h=${IPI["${cc},${w},0,0"]}
     g=${IPI["${cc},${w},1,0"]}
-    r=CRASH
+    r=${g}
     num "${h}" && num "${g}" && r=$(awk "BEGIN { printf \"%.2f\", ${g} / ${h} }")
     ho=${IPI["${cc},${w},0,1"]}
     go=${IPI["${cc},${w},1,1"]}
-    d=CRASH
+    d=${go}
     num "${ho}" && num "${go}" && d=$(awk "BEGIN { printf \"%.1f\", ${go} - ${ho} }")
     case "${w}" in
       1 | 3 | 4 | 5 | 6)
