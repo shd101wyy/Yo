@@ -625,6 +625,20 @@ W6's hand twin fell from 29 instructions per item (round 1) to 17 under gcc: on 
 
 **Instrument correction** (2026-12-11, VERDICTS-109). W4's `gen` arm bound `n := buf.len()` before its loop, so it kept three words across each `yield` where `HWords` keeps two and reads the length in every `next`; the model's arms both keep two. The arm now reads the length at the head of each iteration, as the twin does. The hoisted form's cost on `c3e332a09` stays on record: a 32-byte frame against 16, and +23.0 (gcc) and +42.5 (clang) instructions per item out of line, because a length loaded from the frame is not known to equal the buffer's and the per-byte bounds check stays. Rounds 0–2 above were measured on the first instrument. Round 0 restarts.
 
+**Round 0′** (2026-12-11, `c3e332a09` again, the corrected instrument `3e659d51c`; `research/g1b-gates/m1-r0p`). M1 misses in one cell, W6 gcc natural. Every other cell is as in round 2 except W4:
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 1.00 | 1.00 | +5 | +11 | 16 / 24 |
+| W2 | 0.86 | 0.86 | +9 | +22 | 16 / 56 |
+| W3 | 0.71 | 0.86 | +7 | +3 | 40 / 48 |
+| W4 | 51 / 51.5 = 1.01 | 79.5 / 79.5 = 1.00 | +6 | +18 | 16 / 24 |
+| W5 | 1.07 | 1.14 | +12 | +16 | 40 / 64 |
+| W6 | 17 / 23 = **1.35** | 0.69 | +21 | +18 | 48 / 56 |
+| W7 | 0.69 | 1.00 | +10 | +27 | — |
+
+No generator allocates beyond its twin.
+
 M2 passes. 60 sessions of round 0 and 3 repair sessions, USD 9.68:
 
 | | H | K |
