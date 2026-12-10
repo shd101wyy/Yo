@@ -204,7 +204,7 @@ y := identity(true); // 类型推断：y: bool
 `Ord(T)`）、方法（`x.clone()` 需要 `Clone`）、`T.member`（`T.default()` 需要 `Default`）以及调用
 `where` 要求 `T` 满足某约束的函数，都需要相应的约束。没有任何 trait 提供 `T` 的字段、`T` 值的数值转换
 或 `T(...)`；类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`。没有
-约束提供的用法会产生警告 E0634，无论该函数是否被调用；自 v0.2.87 起它是错误。
+约束提供的用法是错误 E0634，无论该函数是否被调用；函数体中每一处这样的用法都会报告。
 `yo fix <path> --generic-bounds` 会写出它能确定的约束。
 
 ```yo
@@ -216,7 +216,9 @@ add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> 
 头部都接受它（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。每一项都必须是该签名声明的类型参数：
 `generic(...)` 中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字、空的
 `duck()` 以及 trait 成员的 `Self` 都报 E0629。`duck` 具有传染性：在定义处检查的函数体不能把自己的类型
-变量传给被调用方的 `duck` 参数（E0634）；调用方要把该变量列入自己的 `duck(...)`。
+变量传给被调用方的 `duck` 参数（E0634）；调用方要把该变量列入自己的 `duck(...)`。以 `duck` 参数为接收者的
+blanket impl（`impl(generic(U : Type), duck(U), U, ...)`）不向在定义处检查的函数体提供任何东西：这样的函数体要把
+该 impl 的 trait 声明为约束（`where(T <: Tr)`），若是固有成员，则把它的类型变量列入自己的 `duck(...)`。
 
 ```yo
 { println } :: import("std/fmt");

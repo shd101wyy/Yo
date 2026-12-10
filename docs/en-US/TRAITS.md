@@ -186,6 +186,23 @@ rule the first impl registered won silently and the other was dead code. Two ins
 generic trait are different traits (`Eq(String)` and `Eq(str)`), and blanket impls whose bounds
 do not overlap are fine.
 
+An inherent blanket impl, one whose receiver is a bare type variable
+(`impl(generic(T : Type), where(T <: Bound), T, m : ...)`), defines `m` on every type that meets
+`Bound`, and a generic body whose bounds entail `Bound` calls it. Each of these is E0612 too, in
+either order:
+
+- a second inherent blanket impl defining `m` whose bounds entail the first's, or the first's
+  entail its own (every receiver of the narrower impl meets the wider one);
+- a concrete inherent `m` (`impl(P, m : ...)`) on a type that satisfies `Bound`;
+- an `m` that one of the impl's own `where` traits, or their supertraits, declares.
+
+Two inherent blanket impls whose bounds are unrelated may both define `m`: `std`'s `Iterator` and
+`Stream` combinators both define `map`. A call is ambiguous only on a receiver that meets both
+bounds, and the ambiguity is an error at that call, never the impl registered first: a concrete
+receiver's `x.m()` is E0616, naming both impls, and a generic body whose bounds entail both is
+E0634. An inherent member has no qualified form, so the remedy is a receiver that meets one bound,
+or a member renamed in one impl.
+
 ### Trait Method Disambiguation
 
 When a type implements multiple traits that define methods with the same name, `where` clause constraints determine which trait's method is used:

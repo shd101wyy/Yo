@@ -1036,11 +1036,13 @@ Equivalent :: (fn(comptime(K) : ?Sized) -> comptime(Trait))(
   )
 );
 export(Equivalent);
-// The identity. It states no `where(T <: Eq(T))`: a blanket whose bound names a
-// parameterized trait of its own binder is never met
-// (issues/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md);
-// the body is evaluated only for the `K` of a collection, which is `Eq(K)`.
-impl(generic(T : Type), T, Equivalent(T)(equivalent : ((self, key) -> T.(==)(self, key))));
+// The identity. Its `T` is `duck`, checked at each instantiation: the bound
+// it means, `where(T <: Eq(T))`, names a parameterized trait of its own
+// binder, which the seed judges never met
+// (issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md;
+// the bound replaces `duck` once `SEED_VERSION` carries the fix). The body is
+// evaluated only for the `K` of a collection, which is `Eq(K)`.
+impl(generic(T : Type), duck(T), T, Equivalent(T)(equivalent : ((self, key) -> T.(==)(self, key))));
 /// Comparable trait — `Equivalent` for the ordered collections: `self`
 /// compared with a key of type `K`, in `K`'s `Ord` order (the `equivalent`
 /// crate's `Comparable`). `BTreeMap(K, V)` takes its lookup key as any `Q`
@@ -1053,8 +1055,9 @@ Comparable :: (fn(comptime(K) : ?Sized) -> comptime(Trait))(
   )
 );
 export(Comparable);
-// The identity, unbounded for the same reason as `Equivalent`'s.
-impl(generic(T : Type), T, Comparable(T)(compare : ((self, key) -> T.cmp(self, key))));
+// The identity, `duck` for the same reason as `Equivalent`'s (its bound is
+// `where(T <: Ord(T))`).
+impl(generic(T : Type), duck(T), T, Comparable(T)(compare : ((self, key) -> T.cmp(self, key))));
 /// Clone trait — deep-copy a value.
 Clone :: trait(
   /// Create an independent clone of `self`.

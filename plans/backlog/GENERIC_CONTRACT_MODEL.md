@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep started and its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below).** Answers
+> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 built (v0.2.87): E0634 is an error ("The error" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 > (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
@@ -252,12 +252,80 @@ constructor's `V` reached through a field's type, an associated type a `where` b
   trait (recursively, depth 8). Visibility is registration order: the impl counts once its module has
   loaded, so an impl only in a caller's module does not. A `duck` blanket impl provides nothing.
   The inherent overlap it exposes is
-  `issues/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md` (S2, before GCM-3).
+  `issues/fixed/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md` (S2, fixed in GCM-3, below).
 - **An applied trait entails by its members**: the declared `Eq(K)` entails a callee's `Eq(K)`.
 - **The LSP publishes the document's coded warnings** (E0634); the uncoded families stay the CLI's.
 - **`yo fix --generic-bounds`** (`src/fix-generic-bounds.yo`) writes each bound the warning names
   into the `where(...)` of the `fn(...)` or `impl(...)` that declares the binder, rewrites
   `T(<literal>)`, adds `duck(T)` for contagion, and reports the rest (rc 1).
+
+## The error (GCM-3, v0.2.87)
+
+E0634 is an error. Nothing else about the check changed: the same hooks, the same classes (the
+`copy` class still the census's alone), the same messages and helps.
+
+- **The trial goes on past it.** `_gbc_error` (`src/evaluator/utils.yo`) does not throw: a trial
+  swallows what it throws, and the rule is that every site of a body is reported. It records a
+  coded Error diagnostic in a deferred-error stash (`emit_deferred_error`, `src/diagnostics.yo`),
+  deduped by span and message. `mm_eval_entry_exprs` (`src/module-manager.yo`) takes the stash when
+  the entry's evaluation ends and fails the entry with it, ahead of the evaluator's own error if
+  there is one, on both channels (the rendered text and the typed diagnostics). The env and ctx are
+  kept, so the LSP still serves hover from the failed document. A watch round's revalidation
+  (`mm_revalidate_apply`) reports the stash as its failures.
+- **Where it runs:** `check`, `compile`, `build`, `test` (its compile children, and its in-process
+  batches) and the LSP; not `verify`, `doc` or the other subcommands. It covers every module the
+  program reaches: std's and a dependency's sites are errors too (the warning's std and cache
+  filter was the warnings channel's, which E0634 no longer uses). The LSP publishes it as an error
+  through the typed channel; its coded-warning path and `set_warnings_enabled(true)` in the LSP arm
+  are deleted.
+- **No switch:** `YO_DEBUG_GENERIC_BOUNDS=off` is deleted (no deprecation window: the plan named no
+  knob that stays). `YO_DEBUG_GENERIC_BOUNDS=census` stays: it is the census instrument
+  (`scripts/soundness/generic-bounds-census.sh`), and prints its lines beside the errors.
+- **`yo fix --generic-bounds`** records each site for the rewrite instead of raising it, so a file
+  with missing bounds still evaluates for the fix.
+- **The inherent blanket-impl overlap** (the S2 above) is fixed first: an inherent blanket impl over a
+  bare type variable may not define a member that (a) another such impl defines when one impl's
+  bounds entail the other's, (b) a concrete inherent impl of a type it covers defines, in either
+  order, or (c) one of its own `where` traits or their supertraits declares; each is E0612
+  (`_check_inherent_blanket_coherence`, `_check_concrete_inherent_coherence`,
+  `src/evaluator/values/impl.yo`). Rule (a) is narrowed from "whatever the bounds": std's `Iterator`
+  and `Stream` combinators are two inherent blanket impls over unrelated bounds that both define
+  `map` (`std/async/stream.yo`), and a type may be both. Such a call is ambiguous at the use, never
+  the first-registered impl's member: a concrete receiver that meets both bounds is E0616 naming both
+  impls (`_select_matching_overload`, `inherent_blanket_providers`), and a generic body whose bounds
+  entail both is E0634 `ambiguous` (the Fable consult `BLANKET_IMPL_BOUNDS` §3, amended 2026-12-10). Moving
+  `Stream`'s combinators to a `StreamExt` trait would restore registration-time coherence
+  (`plans/backlog/STD_RUST_ALIGNMENT.md`). The `ambiguous` verdict also stays for two blanket TRAIT
+  impls whose traits declare one member name.
+- **An overload candidate's trial reports nothing of its own.** A `Call` tuple's candidates and a
+  method's are tried on clones before the real call; each trial's sites are rolled back
+  (`gbc_mark`, `gbc_rollback_to`), so a rejected candidate's are not errors and an accepted one's
+  are raised again by the real call. A candidate whose trial recorded a site is one the body's bounds
+  do not admit, and it is chosen only when no other candidate applies: `~x` under `T <: BitNot`
+  dispatches to `bit_not`, not to `comptime_bit_not` (whose `_Self <: (Comptime, ComptimeBitNot)`
+  the body does not declare).
+- **A closure trait entails the one it serves:** a bound `F <: FnMut(A) -> B` provides a callee's
+  `F <: FnOnce(A) -> B` (`fn_trait_base_serves`, same arity).
+- **A parameterized where clause of a blanket impl's own binder is judged**
+  (`_param_clause_holds`): `where(T <: Eq(T))` was stored with the binder-specific trait id and was
+  never met (issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md).
+  The prelude's `Equivalent` and `Comparable` identity impls are `duck(T)` until `SEED_VERSION`
+  carries the fix, then take `where(T <: Eq(T))` and `where(T <: Ord(T))`.
+- **GCM-2's rule stands: a `duck` blanket impl provides nothing to a checked body**
+  ([VERDICTS-107](../verdicts/VERDICTS-107-gcm3-duck-blanket.md)). The prelude's two identities are
+  `duck` behind a seed bridge scoped to `std/prelude.yo` (`g_gbc_duck_bridge`, set by
+  `gbc_note_duck_impl` for an impl `is_prelude_or_generated_file` places there): without it,
+  `HashMap`'s and `BTreeMap`'s own `K`-keyed lookups (`Q := K` into `where(Q <: Equivalent(K))`) lack
+  `K <: Equivalent(K)`, 18 E0634 sites in std. Generation B is decided: the identities take their
+  bounds and the bridge is deleted, before GCM-4 (`plans/backlog/SEED_VERSION_AUTOMATION.md`, "the
+  prelude's identity impls take their bounds").
+- **Cost:** `check ./src` 6,370,055,250,170 → 6,442,515,356,278 instructions (+1.14%), `check ./std`
+  287,378,066,640 → 291,649,072,037 (+1.49%): a stage 1 of develop `231ff12e0` (which already runs the
+  check, as a warning) against one of GCM-3 `54d5b5a6c`, both built by the v0.2.86 seed. Accepted
+  (VERDICTS-107 §6); an attribution profile is owed by Generation B.
+- **Still open, not GCM-3's:** a bounded use the trial cannot resolve (`bound` with `resolved=0`,
+  a member of a blanket impl among them) stops the body's trial there, so a missing site after it in
+  the same expression is not reached; the copy class (above).
 
 ## Risks
 

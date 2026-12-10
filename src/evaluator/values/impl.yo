@@ -153,10 +153,10 @@ pragma(Pragma.AllowUnsafe);
   sync_in_flight_ctx_at,
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl } :: import("../utils.yo");
+{ check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -185,6 +185,8 @@ _c_len_3 :: (fn(xs : &ArrayList(ArrayList(GenericImplEntry))) -> usize)(xs.len()
 _c_len_4 :: (fn(xs : &ArrayList(ArrayList(String))) -> usize)(xs.len());
 /// `ArrayList(ConcreteTraitImpl)` (2 uses)
 _c_len_5 :: (fn(xs : &ArrayList(ConcreteTraitImpl)) -> usize)(xs.len());
+/// `ArrayList(ConcreteInherentMember)` (3 uses)
+_c_len_cim :: (fn(xs : &ArrayList(ConcreteInherentMember)) -> usize)(xs.len());
 /// `ArrayList(MoveOnlyDecl)` (3 uses)
 _c_len_6 :: (fn(xs : &ArrayList(MoveOnlyDecl)) -> usize)(xs.len());
 /// `ArrayList(GenericImplEntry)` (1 use)
@@ -311,6 +313,18 @@ ConcreteTraitImpl :: struct(base_key : String, receiver_ty : TypeValue, trait_ty
 (g_o7b_spelled_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (g_concrete_trait_impls : RefCell(ArrayList(ConcreteTraitImpl))) = RefCell(ArrayList(ConcreteTraitImpl)).new(ArrayList(ConcreteTraitImpl).new());
 (g_concrete_trait_impl_owners : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// A registered CONCRETE inherent member (`impl(P, k : ...)`): its receiver,
+/// name and site, kept so an inherent blanket impl registered LATER can be
+/// checked against it (rule (b) of `_check_inherent_blanket_coherence`, in
+/// either registration order). Owner-tagged and purged with the concrete
+/// trait impls.
+ConcreteInherentMember :: struct(receiver_ty : TypeValue, name : String, site : String);
+derive(ConcreteInherentMember, Clone);
+(g_concrete_inherent_members : RefCell(ArrayList(ConcreteInherentMember))) = RefCell(ArrayList(ConcreteInherentMember)).new(ArrayList(ConcreteInherentMember).new());
+(g_concrete_inherent_member_owners : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// How deep `_param_clause_holds` has recursed (a generic impl's own clause
+/// judged through it): bounded, as the trait checks are.
+(mut(g_param_clause_depth) : usize) = usize(0);
 // Registry storage (two parallel ArrayLists — avoids HashMap dependency).
 (g_impl_registry_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (g_impl_registry_entry_lists : RefCell(ArrayList(ArrayList(GenericImplEntry)))) = RefCell(ArrayList(ArrayList(GenericImplEntry))).new(ArrayList(ArrayList(GenericImplEntry)).new());
@@ -750,6 +764,14 @@ purge_concrete_trait_impls_owned_by :: (fn(owner : &String) -> unit)({
     if(match(g_concrete_trait_impl_owners.with({ i }(xs) => xs.get(i).cloned()), .Some(o) => (o == owner.*), .None => false) && (i < g_concrete_trait_impls.with(_c_len_5)), {
       g_concrete_trait_impls.with_mut(xs => xs.drain(i .. (i + usize(1))));
       g_concrete_trait_impl_owners.with_mut(xs => xs.drain(i .. (i + usize(1))));
+    });
+  });
+  (mi : usize) = g_concrete_inherent_member_owners.with(_c_len_2);
+  while(mi > usize(0), {
+    mi = (mi - usize(1));
+    if(match(g_concrete_inherent_member_owners.with({ mi }(xs) => xs.get(mi).cloned()), .Some(o) => (o == owner.*), .None => false) && (mi < g_concrete_inherent_members.with(_c_len_cim)), {
+      g_concrete_inherent_members.with_mut(xs => xs.drain(mi .. (mi + usize(1))));
+      g_concrete_inherent_member_owners.with_mut(xs => xs.drain(mi .. (mi + usize(1))));
     });
   });
   purge_move_only_decls_owned_by(owner);
@@ -1861,6 +1883,14 @@ try_match_generic_impl :: (
                 _ => ()
               );
             });
+            // A clause whose trait applies a parameterized trait to the
+            // impl's own binders (`T <: Eq(T)`) is stored built for the
+            // binder, which no type implements by id; it is judged with the
+            // bindings substituted (`_param_clause_holds`)
+            // (issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md).
+            if(!wcj_impl && wcj_enforced && !_where_trait_mentions_no_forall(&wcj_trait, &entry.forall_some_types), {
+              wcj_impl = _param_clause_holds(&wcj_bound, &wcj_trait, &_forall_substitution(entry, &pre_where_bindings, &match_env, unify_base - usize(1)), &match_env);
+            });
             if(!wcj_impl && wcj_enforced, {
               wc_ok = false;
             });
@@ -2940,6 +2970,103 @@ _generic_impl_trait_site_shape :: (fn(entry : &GenericImplEntry) -> String)({
   mut(canon_w) := _subst_clone(&canon);
   `${_decl_identity_key_of(substitute(&mut canon_w, &entry.receiver_type_pattern), usize(0))}\n${_decl_identity_key_of(substitute(&mut canon_w, &entry.trait_type), usize(0))}|${entry.trait_key}`
 });
+/// The impl's forall binders mapped to what the match bound them to (an
+/// unbound or abstract one is left out).
+_forall_substitution :: (fn(entry : &GenericImplEntry, pre_where : &ArrayList(Option(TypeValue)), env : &Environment, min_frame : usize) -> Substitution)({
+  mut(out) := subst_new();
+  (fi : usize) = usize(0);
+  while(fi < entry.forall_some_types.len(), fi = (fi + usize(1)), {
+    fs := match(entry.forall_some_types.get(fi).cloned(), .Some(t) => t, .None => t_unit());
+    fs_name := match(entry.forall_names.get(fi).cloned(), .Some(n) => n, .None => String.new());
+    match(
+      &fs,
+      Rc(.SomeT({ name : fs_n, frame_level : fs_l })) => match(
+        _pre_where_or_resolve(&entry.forall_some_types, pre_where, env, &fs, &fs_name, min_frame),
+        .Some(fs_b) => if(!is_some_type(&fs_b), {
+          subst_add(&mut out, &fs_n.*, fs_l.*, &fs_b);
+        }),
+        .None => ()
+      ),
+      _ => ()
+    );
+  });
+  out
+});
+/// Whether `bound` implements the where-clause trait `clause` with the impl's
+/// binders substituted (`subst`): an impl of the same base trait for `bound`,
+/// concrete or generic, whose members agree with the substituted ones, as
+/// `_trait_instances_agree` judges a generic impl's own trait against a
+/// concrete instance.
+_param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Substitution, env : &Environment) -> bool)({
+  if(g_param_clause_depth >= usize(8), {
+    return(false);
+  });
+  mut(s_w) := _subst_clone(subst);
+  wanted := substitute(&mut s_w, clause);
+  if(get_all_some_types(&wanted).len() > usize(0), {
+    return(false);
+  });
+  base := get_base_trait_key(clause);
+  if(base.is_empty(), {
+    return(false);
+  });
+  (out : bool) = false;
+  (ci : usize) = usize(0);
+  while((ci < g_concrete_trait_impls.with(_c_len_5)) && !out, ci = (ci + usize(1)), {
+    match(
+      g_concrete_trait_impls.with({ ci }(xs) => xs.get(ci).cloned()),
+      .Some(cr) => if((cr.base_key == base) && are_types_compatible_exact(&cr.receiver_ty, bound) && _trait_members_agree(&cr.trait_ty, &wanted), {
+        out = true;
+      }),
+      .None => ()
+    );
+  });
+  if(!out, {
+    g_param_clause_depth = (g_param_clause_depth + usize(1));
+    bucket := _generic_impl_bucket(&base);
+    (bi : usize) = usize(0);
+    while((bi < bucket.len()) && !out, bi = (bi + usize(1)), {
+      ge := bucket(bi).clone();
+      match(
+        try_match_generic_impl(bound, &ge, env, true),
+        .Some(ge_b) => if(_trait_instances_agree(&ge, &ge_b, &wanted), {
+          out = true;
+        }),
+        .None => ()
+      );
+    });
+    g_param_clause_depth = (g_param_clause_depth - usize(1));
+  });
+  out
+});
+/// Whether two instances of one trait declare the same members with
+/// compatible types.
+_trait_members_agree :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
+  match(
+    a,
+    Rc(.TraitT({ body : a_body })) => {
+      a_labels := a_body.field_labels();
+      a_types := a_body.field_types();
+      (ok : bool) = true;
+      (ai : usize) = usize(0);
+      while((ai < a_labels.len()) && ok, ai = (ai + usize(1)), {
+        a_lbl := match(a_labels.get(ai).cloned(), .Some(l) => l, .None => String.new());
+        a_ty := match(a_types.get(ai).cloned(), .Some(t) => t, .None => t_unit());
+        match(
+          _trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(b)), &a_lbl),
+          .Some(b_ty) => if(!are_types_compatible(&a_ty, &b_ty) && !are_types_compatible(&b_ty, &a_ty), {
+            ok = false;
+          }),
+          .None => {
+            ok = false;
+          }
+        );
+      });
+      ok
+    },
+    _ => false
+  )
+);
 /// Coherence at a GENERIC trait impl: an identical impl (same receiver
 /// pattern and trait, binders renamed by position) from another site is a
 /// duplicate (rule 1), and a registered concrete impl the new entry covers is
@@ -2955,6 +3082,9 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
   mut(canon_k) := _subst_clone(&canon);
   mut(shown_w) := _subst_clone(&shown);
   shown_receiver := type_to_string(substitute(&mut shown_w, &entry.receiver_type_pattern));
+  if(!match(&entry.trait_type, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false) && is_some_type(&entry.receiver_type_pattern), {
+    return(_check_inherent_blanket_coherence(entry, env, tok, &shown_receiver));
+  });
   if(!match(&entry.trait_type, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false), {
     // An INHERENT generic impl: the duplicate-inherent-method rule
     // (plans/reference/FUNCTION_OVERLOADING_POLICY.md) for a generic
@@ -3054,6 +3184,197 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
       .None => ()
     );
     ci = (ci + usize(1));
+  });
+  .Ok(())
+});
+/// Coherence at an inherent BLANKET impl, one whose receiver is a bare type
+/// variable (`impl(generic(T), where(T <: A), T, m : ...)`). Such an impl
+/// defines its members on every type its bounds admit, and a generic body
+/// whose bounds entail them is typed with them (the generic-bounds check,
+/// plans/backlog/GENERIC_CONTRACT_MODEL.md), so no other definition of a
+/// member name may compete with it for a type
+/// (issues/fixed/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md):
+/// (a) no second inherent blanket impl defines it, whatever the bounds of
+/// either (no disjointness reasoning exists); (b) no concrete inherent impl of
+/// a type the impl covers defines it (`_check_concrete_inherent_coherence` is
+/// the other registration order); (c) none of its own `where` traits, nor
+/// their supertraits, declares it. All three are E0612.
+_check_inherent_blanket_coherence :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token, shown_receiver : &String) -> Result(unit, AnyError))({
+  own_traits := _inherent_blanket_receiver_bounds(entry);
+  (fi : usize) = usize(0);
+  while(fi < entry.field_names.len(), fi = (fi + usize(1)), {
+    f_name := match(entry.field_names.get(fi).cloned(), .Some(n) => n, .None => String.new());
+    match(
+      gbc_bound_providing(&own_traits, &f_name),
+      .Some(declaring) => {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    tok,
+                    `Method "${f_name}" is declared by \`${type_to_string(&declaring)}\`, a bound of this blanket impl's \`${shown_receiver.*}\`: an inherent member of that name would compete with the trait's for every type the impl covers.`,
+                    Option(String).Some(`give the member another name, or implement it through the trait`)
+                  ),
+                  E_CONFLICTING_IMPL
+                )
+              )
+            )
+          )
+        );
+      },
+      .None => ()
+    );
+    match(
+      _inherent_blanket_overlapping(entry, &own_traits, &f_name),
+      .Some(prev) => {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    tok,
+                    `Method "${f_name}" is already defined by the inherent blanket impl at ${prev}, and one impl's bounds entail the other's: every type that meets the narrower bounds would have two.`,
+                    Option(String).Some(`give one member another name, or provide the member through a trait`)
+                  ),
+                  E_CONFLICTING_IMPL
+                )
+              )
+            )
+          )
+        );
+      },
+      .None => ()
+    );
+    (ci : usize) = usize(0);
+    while(ci < g_concrete_inherent_members.with(_c_len_cim), ci = (ci + usize(1)), {
+      match(
+        g_concrete_inherent_members.with({ ci }(xs) => xs.get(ci).cloned()),
+        .Some(cm) => if((cm.name == f_name) && try_match_generic_impl(&cm.receiver_ty, entry, env, true).is_some(), {
+          return(.Err(dyn(Box.new(_inherent_shadow_error(tok, &f_name, &cm.receiver_ty, &cm.site, &entry.site)))));
+        }),
+        .None => ()
+      );
+    });
+  });
+  .Ok(())
+});
+/// The bounds an inherent blanket impl puts on its receiver binder: its
+/// `where` traits whose subject is the receiver.
+_inherent_blanket_receiver_bounds :: (fn(entry : &GenericImplEntry) -> ArrayList(TypeValue))({
+  receiver_id := _gbc_some_id(&entry.receiver_type_pattern);
+  mut(out) := ArrayList(TypeValue).new();
+  (wi : usize) = usize(0);
+  while(wi < entry.where_constraint_traits.len(), wi = (wi + usize(1)), {
+    w_subject := match(entry.where_constraint_some_types.get(wi).cloned(), .Some(t) => t, .None => t_unit());
+    if(_gbc_some_id(&w_subject) == receiver_id, {
+      match(entry.where_constraint_traits.get(wi).cloned(), .Some(t) => out.push(t), .None => ());
+    });
+  });
+  out
+});
+/// Whether the bounds `a` entail every one of `b` (`gbc_bounds_entail`).
+_bounds_entail_all :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue)) -> bool)({
+  (ok : bool) = true;
+  (bi : usize) = usize(0);
+  while((bi < b.len()) && ok, bi = (bi + usize(1)), {
+    match(
+      b.get(bi).cloned(),
+      .Some(w) => {
+        ok = gbc_bounds_entail(a, &w);
+      },
+      .None => ()
+    );
+  });
+  ok
+});
+/// The site of a registered inherent blanket impl over a bare type variable
+/// that defines `name` and whose receiver bounds entail `own`, or are entailed
+/// by them (rule (a) of `_check_inherent_blanket_coherence`). Two such impls
+/// whose bounds are unrelated (`Iterator` and `Stream`) may share a name: a
+/// type that meets both makes a call of it E0616 (`inherent_blanket_providers`)
+/// and a generic body whose bounds entail both makes it E0634 (`ambiguous`).
+_inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList(TypeValue), name : &String) -> Option(String))({
+  bucket := _generic_impl_bucket(&get_trait_key(&t_unit()));
+  (out : Option(String)) = Option(String).None;
+  (bi : usize) = usize(0);
+  while((bi < bucket.len()) && out.is_none(), bi = (bi + usize(1)), {
+    match(
+      bucket.get(bi).cloned(),
+      .Some(ge) => if((ge.site != entry.site) && is_some_type(&ge.receiver_type_pattern) && ge.field_names.contains(name), {
+        other := _inherent_blanket_receiver_bounds(&ge);
+        if(_bounds_entail_all(own, &other) || _bounds_entail_all(&other, own), {
+          out = Option(String).Some(ge.site.clone());
+        });
+      }),
+      .None => ()
+    );
+  });
+  out
+});
+/// The sites of the inherent blanket impls over a bare type variable that
+/// define `name` and cover `receiver_ty`: two or more make a call of `name`
+/// on it ambiguous (E0616, `_select_matching_overload`).
+inherent_blanket_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment) -> ArrayList(String))({
+  bucket := _generic_impl_bucket(&get_trait_key(&t_unit()));
+  mut(out) := ArrayList(String).new();
+  (bi : usize) = usize(0);
+  while(bi < bucket.len(), bi = (bi + usize(1)), {
+    match(
+      bucket.get(bi).cloned(),
+      .Some(ge) => if(is_some_type(&ge.receiver_type_pattern) && ge.field_names.contains(name) && !out.contains(&ge.site) && try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
+        out.push(ge.site.clone());
+      }),
+      .None => ()
+    );
+  });
+  out
+});
+/// E0612 for a concrete inherent member `name` of `receiver_ty` (at
+/// `concrete_site`) beside the inherent blanket impl at `blanket_site`, which
+/// covers the type; raised at `tok`, the later of the two.
+_inherent_shadow_error :: (fn(tok : &Token, name : &String, receiver_ty : &TypeValue, concrete_site : &String, blanket_site : &String) -> YoError)(
+  with_code(
+    format_error_message_with_help(
+      tok,
+      `Method "${name.*}" of type "${type_to_string(receiver_ty)}" is defined by its inherent impl (${concrete_site.*}) and by the inherent blanket impl at ${blanket_site.*}, which covers the type. A type has one inherent member of a name; there is no specialization.`,
+      Option(String).Some(`give the concrete member another name, or provide it through a trait the blanket impl does not cover`)
+    ),
+    E_CONFLICTING_IMPL
+  )
+);
+/// The other registration order of rule (b) of
+/// `_check_inherent_blanket_coherence`: a concrete inherent member `name` of
+/// `receiver_ty` (at `site`) that a registered inherent blanket impl covers is
+/// E0612. Records the member for a blanket impl registered later.
+_check_concrete_inherent_coherence :: (fn(receiver_ty : &TypeValue, name : &String, site : &String, env : &Environment, tok : &Token) -> Result(unit, AnyError))({
+  bucket := _generic_impl_bucket(&get_trait_key(&t_unit()));
+  (bi : usize) = usize(0);
+  while(bi < bucket.len(), bi = (bi + usize(1)), {
+    match(
+      bucket.get(bi).cloned(),
+      .Some(ge) => if(is_some_type(&ge.receiver_type_pattern) && ge.field_names.contains(name) && try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
+        return(.Err(dyn(Box.new(_inherent_shadow_error(tok, name, receiver_ty, site, &ge.site)))));
+      }),
+      .None => ()
+    );
+  });
+  (known : bool) = false;
+  (ki : usize) = usize(0);
+  while((ki < g_concrete_inherent_members.with(_c_len_cim)) && !known, ki = (ki + usize(1)), {
+    match(
+      g_concrete_inherent_members.with({ ki }(xs) => xs.get(ki).cloned()),
+      .Some(cm) => if((cm.name == name.*) && (cm.site == site.*), {
+        known = true;
+      }),
+      .None => ()
+    );
+  });
+  if(!known, {
+    g_concrete_inherent_members.with_mut({ receiver_ty : Rc.clone(receiver_ty), name : name.clone(), site : site.clone() }(xs) => xs.push(ConcreteInherentMember(receiver_ty : Rc.clone(receiver_ty), name : name.clone(), site : site.clone())));
+    g_concrete_inherent_member_owners.with_mut(xs => xs.push(registration_owner()));
   });
   .Ok(())
 });
@@ -5247,6 +5568,9 @@ _c3_eval_colon_pair :: (
       },
       .None => ()
     );
+    // An inherent blanket impl that covers the receiver may not define the
+    // same name (issues/fixed/2026-12-08-two-inherent-blanket-impls-may-define-one-member-and-a-concrete-member-may-shadow-a-blanket.md).
+    try(_check_concrete_inherent_coherence(&st.receiver_ty, &method_name, &_impl_site_string(&name_tok), &st.env, &name_tok));
   });
   // Compute the expected type for this method from the trait's
   // field-by-label. This lets anonymous lambdas (e.g. the body
@@ -6144,6 +6468,12 @@ _stamp_impl_where_bound :: (fn(st : &TypeValue, tr : &TypeValue) -> unit)(
     _ => ()
   )
 );
+/// Whether the impl `expr` is declared in `std/prelude.yo`: its `duck`
+/// binders take the seed bridge (VERDICTS-107; `gbc_note_duck_impl`), deleted
+/// in GCM-3 Generation B (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
+_impl_in_prelude :: (fn(expr : &AstExpr, ctx : &EvalContext) -> bool)(
+  is_prelude_or_generated_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone()), ctx.std_path.clone())
+);
 evaluate_module_value :: (
   fn(
     expr : &AstExpr,
@@ -6370,7 +6700,7 @@ evaluate_module_value :: (
             receiver_arg_idx = (receiver_arg_idx + usize(1));
             try(check_duck_clause(&a1, &impl_type_binders));
             // The generic-bounds census notes the duck binders.
-            if(generic_bounds_check_on(), gbc_note_duck_impl(&a1, &forall_names, &forall_some_types));
+            if(generic_bounds_check_on(), gbc_note_duck_impl(&a1, &forall_names, &forall_some_types, _impl_in_prelude(expr, ctx)));
           },
           true => {
             scanning_clauses = false;
@@ -6507,7 +6837,7 @@ evaluate_module_value :: (
       });
       if(ast_expr_is_fn_call_of(&w_expr, BK_DUCK, .None), {
         try(check_duck_clause(&w_expr, &impl_type_binders));
-        if(generic_bounds_check_on(), gbc_note_duck_impl(&w_expr, &forall_names, &forall_some_types));
+        if(generic_bounds_check_on(), gbc_note_duck_impl(&w_expr, &forall_names, &forall_some_types, _impl_in_prelude(expr, ctx)));
       });
     });
     // The generic-bounds check: a member body may call a sibling on the
@@ -8490,7 +8820,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl);
 export(get_base_trait_key);
-export(find_methods_from_generic_impls, _substitute_self_in_method_ty);
+export(find_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
 export(find_associated_type_from_generic_impls);
 export(is_concrete_impl_being_registered);
 export(mark_concrete_impl_being_registered);

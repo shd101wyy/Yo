@@ -101,13 +101,13 @@ env_mod :: import("std/env");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
 { TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
 { clear_type_display_names, type_to_string } :: import("./types/string.yo");
-{ render_any_error, stash_error_diagnostics, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("./error.yo");
+{ render_any_error, stash_error_diagnostics, take_error_diagnostics, YoError, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("./error.yo");
 { await_graph_begin_entry, await_graph_next_cycle } :: import("./evaluator/async/await-analysis.yo");
 { source_expr_end_byte, source_span_from_anchor } :: import("./evaluator/utils.yo");
 { get_func_type } :: import("./function-value.yo");
 { is_unit_type } :: import("./types/guards.yo");
 { t_unit, clear_type_binding_names } :: import("./types/creators.yo");
-{ emit_rendered_text, emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span } :: import("./diagnostics.yo");
+{ emit_rendered_text, emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span, Diagnostic, take_deferred_errors } :: import("./diagnostics.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -2016,6 +2016,12 @@ mm_revalidate_apply :: (
     );
     oi = (oi + usize(1));
   });
+  // The errors the re-forced definitions raised without stopping (E0634).
+  reval_deferred := take_deferred_errors();
+  if(reval_deferred.len() > usize(0), {
+    (reval_err : AnyError) = dyn(Box.new(YoError(diagnostics : reval_deferred)));
+    failures.push(render_any_error(&reval_err));
+  });
   RevalOutcome(
     applied : true,
     failures : failures,
@@ -2186,6 +2192,29 @@ _take_load_error :: (fn() -> Option(String))({
   r := g_load_module_error.clone();
   g_load_module_error = Option(String).None;
   r
+});
+/// Stash `err` as the entry's failure, as `_failed_load_outcome` does.
+_stash_entry_error :: (fn(err : &AnyError) -> unit)({
+  _stash_load_error(render_any_error(err));
+  stash_error_diagnostics(err);
+});
+/// Stash the deferred errors `errs` (E0634, `emit_deferred_error`) as the
+/// failure of the entry's evaluation, ahead of whatever error the evaluation
+/// itself stashed: both channels, the rendered text and the typed
+/// diagnostics, carry them first.
+_stash_deferred_errors :: (fn(errs : &ArrayList(Diagnostic)) -> unit)({
+  prior_text := _take_load_error();
+  mut(all) := errs.clone();
+  match(take_error_diagnostics(), .Some(prior) => all.extend(prior), .None => ());
+  (deferred_err : AnyError) = dyn(Box.new(YoError(diagnostics : errs.clone())));
+  text := match(
+    prior_text,
+    .Some(pt) => `${render_any_error(&deferred_err)}\n\n${pt}`,
+    .None => render_any_error(&deferred_err)
+  );
+  _stash_load_error(&text);
+  (all_err : AnyError) = dyn(Box.new(YoError(diagnostics : all)));
+  stash_error_diagnostics(&all_err);
 });
 /// Evaluate a module's top-level exprs, catching any evaluator error locally so
 /// the caller can unregister the currently-loading entry before re-raising.
@@ -2905,9 +2934,33 @@ mm_eval_entry_exprs :: (
   // every LATER file in a directory check (see
   // issues/fixed/yo-self-dir-check-state-corruption-after-failure.md).
   unregister_loading(entry_abs.clone());
+  // The errors the evaluation raised without stopping (E0634): the entry
+  // fails with them, its env and ctx kept as for any other failure.
+  // The entry-level rejections run as they do without them, and their error
+  // is stashed behind the deferred ones.
+  deferred := take_deferred_errors();
   match(
     out_vals.get(usize(0)).cloned(),
     .Some(mv) => {
+      if(deferred.len() > usize(0), {
+        match(
+          _reject_non_unit_main(&mv),
+          .Ok(_) => match(_reject_unboxed_await_cycle(), .Ok(_) => (), .Err(ac_err) => _stash_entry_error(&ac_err)),
+          .Err(nu_err) => _stash_entry_error(&nu_err)
+        );
+        _stash_deferred_errors(&deferred);
+        return(
+          .Ok(
+            ModuleLoadOutcome(
+              ok : false,
+              module_value : mv,
+              module_type : match(out_tys.get(usize(0)).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
+              env : env,
+              ctx : ctx
+            )
+          )
+        );
+      });
       try(_reject_non_unit_main(&mv));
       try(_reject_unboxed_await_cycle());
       .Ok(
@@ -2926,15 +2979,20 @@ mm_eval_entry_exprs :: (
     // serves hover/completion/signature help from that table while the
     // document has an error (issues/fixed/lsp-analysis-state-lost-on-parse-and-eval-errors.md);
     // `check`/`build` read only `ok` on this path.
-    .None => .Ok(
-      ModuleLoadOutcome(
-        ok : false,
-        module_value : Rc.new(EvalValueNode.UnitVal),
-        module_type : Rc.new(TypeValueNode.Unit),
-        env : env,
-        ctx : ctx
+    .None => {
+      if(deferred.len() > usize(0), {
+        _stash_deferred_errors(&deferred);
+      });
+      .Ok(
+        ModuleLoadOutcome(
+          ok : false,
+          module_value : Rc.new(EvalValueNode.UnitVal),
+          module_type : Rc.new(TypeValueNode.Unit),
+          env : env,
+          ctx : ctx
+        )
       )
-    )
+    }
   )
 });
 /// The load outcome for `std/prelude.yo`, built from the CACHED env rather

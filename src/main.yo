@@ -11728,7 +11728,7 @@ Options:
                             longer resolves is pointed at the one module
                             its kebab-case spelling reaches. Prints the
                             rename map
-  --generic-bounds          Write the bounds the warning E0634 asks for:
+  --generic-bounds          Write the bounds the error E0634 asks for:
                             x + y in a generic body adds
                             where(T <: Add(T)(Output := T)), x.clone()
                             adds Clone, T(0) becomes T.from_int_literal(0)
@@ -11761,7 +11761,7 @@ Examples:
                             并改写指向它们的 import、[modules] 条目与
                             build.yo 的 root；不再能解析的 import 改为指向其
                             kebab-case 写法所指的唯一模块。打印重命名映射
-  --generic-bounds          写出警告 E0634 要求的约束：泛型函数体中的
+  --generic-bounds          写出错误 E0634 要求的约束：泛型函数体中的
                             x + y 添加 where(T <: Add(T)(Output := T))，
                             x.clone() 添加 Clone，T(0) 改为
                             T.from_int_literal(0) 并添加 FromIntLiteral，
@@ -12846,19 +12846,20 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
   });
   // Warnings channel (D15): exactly the edges that surface warnings turn
   // collection on; the flush at the end of main prints whatever accumulated,
-  // in the process's current format, without touching the exit code. `yo fix`
-  // stays off (it consumes the error channel only); the LSP turns it on in its
-  // own arm and drains the stash per analysis.
+  // in the process's current format, without touching the exit code. The
+  // LSP and `yo fix` stay off — they consume the error channel only, and
+  // the LSP's process lives long enough that an unflushed stash would leak.
   set_warnings_enabled(
     (subcmd == "check") || (subcmd == "compile") || (subcmd == "build")
   );
   // The generic-bounds check (E0634, plans/backlog/GENERIC_CONTRACT_MODEL.md
-  // GCM-2) runs where its warning surfaces, and in the LSP, which shows the
-  // open document's warnings. `yo fix --generic-bounds` turns it on itself.
-  // `yo effects` runs it for the `duck(...)` clauses it records: a duck
-  // binder is a kind of its own in the report.
+  // GCM-3): an error in `check`, `compile`, `build`, `test` (its compile
+  // children, or its in-process batches) and the LSP. `yo fix
+  // --generic-bounds` turns it on itself. `yo effects` runs it for the
+  // `duck(...)` clauses it records: a duck binder is a kind of its own in
+  // the report.
   set_generic_bounds_check(
-    (subcmd == "check") || (subcmd == "compile") || (subcmd == "build") || (subcmd == "lsp") || (subcmd == "effects")
+    (subcmd == "check") || (subcmd == "compile") || (subcmd == "build") || (subcmd == "test") || (subcmd == "lsp") || (subcmd == "effects")
   );
   if(subcmd == "explain", {
     try(run_explain(&argv, io));
@@ -12869,9 +12870,6 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     set_color_enabled(false);
     set_codegen_tables_enabled(false);
     set_match_arms_table_enabled(false);
-    // Warnings reach the client: each analysis drains the stash
-    // (`analyze_document`), so it does not grow across the session.
-    set_warnings_enabled(true);
     try(run_lsp_server(io));
   }, if(subcmd == "compile", {
     // The Phase-4 warm gate intercepts before run_compile ever sees the

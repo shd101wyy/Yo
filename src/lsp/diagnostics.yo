@@ -28,7 +28,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { Error } :: import("std/error");
 { parse } :: import("../parser.yo");
-{ Diagnostic, Severity, Repair, take_warnings } :: import("../diagnostics.yo");
+{ Diagnostic, Severity, Repair } :: import("../diagnostics.yo");
 { stash_error_diagnostics, take_error_diagnostics } :: import("../error.yo");
 { AstExpr } :: import("../expr.yo");
 { ExprInfoTable, expr_info_table_new } :: import("../expr-info.yo");
@@ -626,9 +626,6 @@ analyze_document :: (
   ) -> ArrayList(LspDiag)
 )({
   _ensure_prelude(std_path.clone(), io);
-  // Warnings an earlier evaluation left (another request, the prelude) are
-  // not this document's: drop them, so the stash holds this round's alone.
-  _stale_warnings := take_warnings();
   entry_abs := mm_resolve_entry_abs(doc_fs_path.clone(), std_path.clone());
   outcome := match(
     _parse_document(entry_abs.clone(), text.clone()),
@@ -652,9 +649,6 @@ analyze_document :: (
   typed := take_error_diagnostics();
   parse_text := _take_parse_error();
   load_text := _take_load_error();
-  // The warnings this round raised, drained unconditionally like the error
-  // channels; the document's coded ones are reported after the errors.
-  round_warnings := take_warnings();
   // P3 typed channel first: structured diagnostics for BOTH parse and eval
   // failures (every stage throws YoError now). The text parsers remain the
   // fallback for non-structured string throws only.
@@ -713,37 +707,6 @@ analyze_document :: (
       },
       .None => ()
     );
-  });
-  if(round_warnings.len() > usize(0), {
-    // This document's own coded warnings (E0634): a warning raised in an
-    // imported module (std's included) is that module's, and the uncoded
-    // families (unused variables, module names) stay the CLI's.
-    own_w := ArrayList(Diagnostic).new();
-    (owi : usize) = usize(0);
-    while(owi < round_warnings.len(), {
-      match(
-        round_warnings.get(owi).cloned(),
-        .Some(w) => {
-          if(w.code.is_some() && ((w.span.path == entry_abs) || w.span.path.ends_with(entry_abs.clone())), {
-            own_w.push(w);
-          });
-        },
-        .None => ()
-      );
-      owi = (owi + usize(1));
-    });
-    mapped_w := _typed_to_lsp(&own_w, entry_abs.clone());
-    (wi : usize) = usize(0);
-    while(wi < mapped_w.len(), {
-      match(
-        mapped_w.get(wi).cloned(),
-        .Some(wd) => {
-          diags.push(wd);
-        },
-        .None => ()
-      );
-      wi = (wi + usize(1));
-    });
   });
   diags
 });

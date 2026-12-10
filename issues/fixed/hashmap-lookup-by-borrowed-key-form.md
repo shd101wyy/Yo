@@ -67,6 +67,6 @@ its argument `&K`, so it needs nothing new.
   `k : &Q, where(Q <: Comparable(K))`. The identity keeps every existing call; `map.get("name")` on a
   `HashMap(String, V)` allocates nothing.
 - The identity impls state no `where(T <: Eq(T))` / `where(T <: Ord(T))`:
-  `issues/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md`.
+  `issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md`.
 - Tests: `tests/collections/hash-map.test.yo`, `hash-set.test.yo`, `btree-map.test.yo` (the `Equivalent` and
   `Comparable` tests).

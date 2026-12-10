@@ -129,7 +129,7 @@ and a second run renames nothing. Strings the compiler cannot see as a module
 path (a path in a comment, a shell script or a test's string literal) are
 not rewritten.
 
-`yo fix <path>... --generic-bounds` writes the bounds warning E0634 asks for
+`yo fix <path>... --generic-bounds` writes the bounds error E0634 asks for
 (below). Each site names its binder and, when one trait provides the use, the
 bound: `x + y` is `Add(T)(Output := T)`, `x == y` `Eq(T)`, `x < y` `Ord(T)`,
 `x.clone()` `Clone`, a call's `where(U <: Hash)` `Hash`. The bound goes into
@@ -197,6 +197,37 @@ out of the only handle; a uniquely owned value or `Box(T)`; and
 `Arc(Mutex(T))` or atomics across threads. Which door fits depends on why the
 state is shared, so there is no repair.
 
+## Generic bounds (E0634)
+
+A generic body is checked once, at its definition, against the bounds its
+signature declares, whether or not the function is ever called: a type
+variable provides only what its `where(...)` bounds declare, with their
+supertraits and the blanket impls over them. An operator, a method, a field,
+`T.member`, `T(...)` or a numeric conversion on a type variable, and a call
+passing it where the callee requires a bound the caller's bounds do not
+entail, are error E0634; so is passing a checked type variable to a callee's
+`duck(...)` binder, unless the caller lists it in its own `duck(...)` —
+
+```text
+error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
+  --> main.yo:5:49
+  |
+5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+  |                                                 ^^^^^
+help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
+```
+
+The check does not stop at a body's first such use: every site is reported,
+and the file fails. It runs in `check`, `compile`, `build`, `test` and the
+language server, over every module the program reaches, a dependency's
+included. An integer literal of type `T` is
+`T.from_int_literal(0)` under `T <: FromIntLiteral`; `T(0)` is E0634, whose
+help writes it. `yo fix <path> --generic-bounds` (above) writes the bounds it
+can name. A binder whose uses only an instantiation can judge goes in the
+signature's `duck(...)` clause, and its uses are then checked at each
+instantiation (`FUNCTIONS.md`, "Generic function";
+`plans/backlog/GENERIC_CONTRACT_MODEL.md`).
+
 ## Warnings
 
 `check`, `compile` and `build` also carry warning-severity diagnostics for
@@ -235,28 +266,6 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 It is a warning and never an error, and `yo fmt` does not rename files: a
 file name is a repository fact, so the compiler points at it and
 `yo fix <root> --module-names` (above) renames it.
-
-The third family is **generic bounds**, E0634. A generic body is checked
-against the bounds its signature declares: an operator, a method, `T.member`,
-`T(...)` or a numeric conversion on a type variable, and a call passing it
-where the callee requires a bound, must be provided by a declared bound (or by
-a trait a bound entails, a supertrait or a blanket impl over it); a checked
-type variable passed to a callee's `duck(...)` binder must be in the caller's
-`duck(...)` too —
-
-```text
-warning[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
-  --> main.yo:5:49
-  |
-5 | twice :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
-  |                                                 ^^^^^
-help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
-```
-
-`yo fix <path> --generic-bounds` (above) writes the bounds. Uses in `std` and
-in dependencies are not reported, and `YO_DEBUG_GENERIC_BOUNDS=off` turns the
-check off. It is a warning for now; it becomes an error in a later release
-(`plans/backlog/GENERIC_CONTRACT_MODEL.md`, GCM-3).
 
 ## Error codes and `yo explain`
 

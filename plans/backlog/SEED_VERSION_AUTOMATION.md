@@ -102,6 +102,29 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-10): the prelude's identity impls take their bounds (GENERIC_CONTRACT_MODEL GCM-3)
+
+**Generation A (v0.2.87):** the evaluator judges a blanket impl's parameterized `where` clause over its own binder
+(`_param_clause_holds`; `where(T <: Eq(T))` was never met,
+`issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md`). The
+prelude's `Equivalent` and `Comparable` identity impls stay `duck(T)`: under the v0.2.86 seed the bounded identity
+is never met, so every `HashMap`/`BTreeMap` lookup in `src/` fails E0602. A `duck` blanket impl provides nothing to a
+checked body, except one declared in the prelude (the seed bridge,
+[VERDICTS-107](../verdicts/VERDICTS-107-gcm3-duck-blanket.md)), so `HashMap`'s `K`-keyed lookups entail
+`K <: Equivalent(K)`.
+
+**Generation B (v0.2.88, once `SEED_VERSION` is v0.2.87):** the first GCM PR of v0.2.88, merged before GCM-4, and a
+blocker for the v0.2.88 cut. No decision is open:
+
+1. the identities take `where(T <: Eq(T))` and `where(T <: Ord(T))` in place of `duck(T)` (`std/prelude.yo`); their
+   comments lose the seed note;
+2. the bridge is deleted: `g_gbc_duck_bridge` and its use in `_gbc_blanket_is_duck` (`src/evaluator/utils.yo`),
+   `gbc_note_duck_impl`'s `bridge` parameter and `_impl_in_prelude` (`src/evaluator/values/impl.yo`);
+3. `git grep -n 'duck(' -- std` prints nothing;
+4. stage-1 `check ./std` and `check ./src` are green, and `instructions:u` is recorded against the PR's base
+   (`_param_clause_holds` then runs on every identity match), with the attribution profile VERDICTS-107 §6 owes;
+5. `issues/2026-12-10-e0634-names-a-trait-constructors-bound-by-its-member-set.md` is fixed in or before this PR.
+
 ## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
 
 **Generation A (v0.2.87):** `test.yml`'s `verify` job (`harness` leg) restores and saves the verify cache at two paths:

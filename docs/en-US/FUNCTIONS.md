@@ -224,8 +224,8 @@ its `where(...)` bounds (and their supertraits) declare. An operator (`x + y` ne
 `T.member` (`T.default()` needs `Default`) and a call of a function whose `where` requires a bound of
 `T` each need the bound. No trait provides a field of `T`, a numeric conversion of a `T` value or
 `T(...)`; an integer literal of type `T` is `T.from_int_literal(0)` under `T <: FromIntLiteral`. A use
-no bound provides is warning E0634, whether or not the function is called; from v0.2.87 it is an
-error. `yo fix <path> --generic-bounds` writes the bounds it can name.
+no bound provides is error E0634, whether or not the function is called, and every such use of a body
+is reported. `yo fix <path> --generic-bounds` writes the bounds it can name.
 
 ```yo
 add :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
@@ -238,7 +238,10 @@ an `impl` header (`impl(generic(T : Type), duck(T), Soa(T), ...)`). Each entry m
 that signature declares: a `generic(...)` type binder or a `comptime(T) : Type` parameter. A value
 parameter, a value or origin binder, an undeclared name, an empty `duck()` and a trait member's `Self`
 are E0629. `duck` is contagious: a body checked at its definition cannot pass its own type variable to
-a callee's `duck` binder (E0634); the caller lists that variable in its own `duck(...)`.
+a callee's `duck` binder (E0634); the caller lists that variable in its own `duck(...)`. A blanket impl
+over a `duck` binder (`impl(generic(U : Type), duck(U), U, ...)`) provides nothing to a body checked at
+its definition: such a body declares the impl's trait as a bound (`where(T <: Tr)`), or, for an
+inherent member, lists its variable in its own `duck(...)`.
 
 ```yo
 { println } :: import("std/fmt");
