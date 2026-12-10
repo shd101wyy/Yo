@@ -369,6 +369,17 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   comptime_expect_error({
     _h := io.spawn_scoped(_ready_now(io));
   }, "not inside an `io.async` body");
+  // A scoped child has no block to place, so `spawn_scoped` declares no
+  // `alloc` (rule 6 of the default-parameter ruling): passing one is E0603.
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
+      io.async((e : Io) => {
+        h := e.spawn_scoped(_ready_now(e), alloc : .None);
+        _r := e.await(h.join(e));
+      })
+    );
+    io.await(f(io));
+  }, "Argument count mismatch");
   // D2: returned.
   comptime_expect_error({
     f :: (fn(io : Io) -> Impl(Future(unit)))(

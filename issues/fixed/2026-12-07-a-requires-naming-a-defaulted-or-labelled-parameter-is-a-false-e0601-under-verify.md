@@ -5,7 +5,7 @@
 **Severity:** S2 — a correct call to a contracted function fails `yo check` (and `yo verify`) with a type error reported at the callee's contract, when the call leaves a defaulted parameter out or passes the named parameter by label; the positional call of the same function proves.
 
 **Found by:** the probes made for the design question
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
 (2026-12-07, `~/Workspace/Yo-wt/v0273/fable/default-params-probes/`). Re-run on 2026-12-07 with
 the tree binary of `integ/v0285-b3` (stage 1 of `5d650b5d6`); the probes gave the same
 result on the v0.2.84 seed.
@@ -79,7 +79,7 @@ write a default (`extern` declarations).
 ## Fix
 
 Step D-0 of the ruling in
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
 (rule 3: an omitted argument is the call with the default written).
 
 - Step 7 of `try_to_call_function_with_arguments` (`src/evaluator/calls/helper.yo`) records the

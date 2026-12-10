@@ -201,20 +201,34 @@ body's `name.to_string()` becomes `name.to_owned()`, and the doc line naming thi
 ## Seed-gated follow-up (2026-12-07): the prelude declares `alloc` on `spawn` and `BoxFuture.new` (D-2)
 
 **Generation A (the default-parameter ruling's D-1, v0.2.86):** an `extern` declaration's `?=` is honored
-(`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`), and the
+(`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`), and the
 `io.spawn` / `__yo_box_future_new` lowerings bind a DECLARED `alloc` parameter as any other
 (`calls/function.yo`, `g_io_alloc_dispatching`); the tree's prelude still declares neither, so the label
 match `_io_call_without_alloc` stays for it. The seed (v0.2.85) honors no `extern` default.
 
-**Generation B (v0.2.87, once `SEED_VERSION` is v0.2.86):** `std/prelude.yo` declares
+**Generation B DONE (v0.2.87, with `SEED_VERSION` at v0.2.86):** `std/prelude.yo` declares
 `(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and `__yo_box_future_new`; `_io_call_without_alloc`,
 `note_io_call_alloc`, `io_call_alloc_arg` and `g_io_call_allocs` go, codegen reads the bound argument;
 ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declaration does not list it"
 sentences; the question doc moves to `issues/fixed/`. AFA-6's numbers must not move. A mistyped `alloc`
 (`alloc : i32(1)`) then fails as any argument does (`Cannot unify incompatible types: "Option(Allocator)" and
 "i32"`), so `tests/async/join-handle.test.yo`'s `comptime_expect_error` expecting "is an `Option(Allocator)`"
-changes its text, and its `io.spawn(_placed_slow(io), alloc : .Some(heap))` passes the bundle first (`io,
-alloc : ...`: a label does not skip a parameter). D-1 ran this generation against a copy of the prelude: join-handle and box-future pass.
+changes its text. D-1 ran this generation against a copy of the prelude: join-handle and box-future pass.
+As built (on E-6c-2's future without an effect row): `io.spawn(f, alloc : a)` is
+`__yo_io_spawn(f, io, alloc : a)` (the receiver is inserted as the second argument), and the mistyped
+`alloc` reads as any argument does.
+
+**Generation A of a new gate (v0.2.87, D-2):** the flowability rule R3 reads an omitted defaulted
+argument from the call's bound arguments, and a payload-less variant (`.None`) is flowable
+(`issues/fixed/2026-12-10-an-omitted-default-argument-is-not-flowable-so-a-spawned-handle-cannot-be-stored.md`).
+The v0.2.86 seed does not, and it rejects `handles.push(e.spawn(f))` against the D-2 prelude. Writing the
+default does not help once the future has no effect row (E-6c-2): the seed gives the receiver only to a
+one-argument call, and the tree gives it to every call, so no spelling with a written `alloc` passes both. So
+`src/resolver.yo` (`_resolve_round`, with the file's `pragma(Pragma.AllowUnsafe)`) and `src/build-runner.yo`
+(the batch's spawns) write `handles.push(unsafe(e.spawn(f)))`, `unsafe(expr)` being flowable.
+
+**Generation B (once `SEED_VERSION` carries D-2):** those two calls drop `unsafe(...)`, and `src/resolver.yo`
+its `pragma(Pragma.AllowUnsafe)`.
 
 ## Seed-gated follow-up (2026-12-04): the repository's `yo.lock` moves to format 3 and the v2 reading goes
 

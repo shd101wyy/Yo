@@ -406,6 +406,12 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
     });
     return(recur(&base, ctx, opts));
   });
+  // A variant written without a payload (`.None`, a `.`/1 call whose one
+  // argument is the variant's name): its value is its tag, a constant that
+  // carries no pointer.
+  if(ast_expr_is_fn_call_of(&expr, BF_DOT, Option(usize).Some(usize(1))), {
+    return(true);
+  });
   // R4: `cond(arm1, arm2, …)` — every `=>` arm body must be flowable.
   if(ast_expr_is_fn_call_of(&expr, "cond", Option(usize).None), {
     (i : usize) = usize(0);
@@ -639,7 +645,12 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
     ai = (ai + usize(1));
   });
   // For every ref-typed param (or, in slice mode, a slice-source-capable param),
-  // the corresponding argument must be flowable.
+  // the corresponding argument must be flowable. A parameter the call leaves
+  // out is bound to its declared default, a compile-time known value, which
+  // the call's bound arguments carry (rule 3 of the default-parameter ruling,
+  // issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
+  // `hs.push(io.spawn(f))` passes `spawn`'s `alloc` default.
+  bound_args := match(_info(ctx, &expr), .Some(bi) => match(bi.runtime_arg_exprs_in_order(), .Some(ra) => ra, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
   (pi : usize) = usize(0);
   (all_ok : bool) = true;
   while((pi < param_types.len()) && all_ok, {
@@ -649,7 +660,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
     needs_check := (p_is_ref || _slice_src);
     if(needs_check, {
       match(
-        eff_args.get(pi).cloned(),
+        match(eff_args.get(pi).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => bound_args.get(pi).cloned()),
         .Some(a) => {
           if(!recur(&a, ctx, opts), {
             all_ok = false;

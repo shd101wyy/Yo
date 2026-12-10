@@ -23,7 +23,6 @@ pragma(Pragma.AllowUnsafe);
   clone_expr_fresh_ids,
   ast_rewritten_node,
   note_rewritten_node,
-  note_io_call_alloc,
   ast_call_args_unmarked,
   next_global_expr_id,
   alloc_global_expr_id,
@@ -134,7 +133,7 @@ pragma(Pragma.AllowUnsafe);
 { check_literal_fits, comptime_int_value_misfit } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
-{ evaluate_expression, evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { try_to_implement_function_by_function_type } :: import("./function-type.yo");
@@ -1216,65 +1215,16 @@ _synth_name_atom :: (fn(name : &(str, static), at : &Token) -> AstExpr)(
     )
   )
 );
-/// `Option(Allocator)`, the type of a cell primitive's allocator argument
-/// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
-/// own instantiation, evaluated in `env` from names synthesized at `at`. Both
-/// names are prelude exports, which no module can shadow.
-/// `io.spawn(f, alloc : a)` and `__yo_box_future_new(f, alloc : a)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
-/// §2, AFA-4; the AFA-4c ruling, Q-A): the allocator places the task block,
-/// as `Box.new`'s does (plans/reference/ALLOCATOR_PLACEMENT.md). `a` is
-/// checked as an `Option(Allocator)` and recorded under the call's id
-/// (`note_io_call_alloc`); the result is the call without it, which the
-/// caller dispatches. `.None` when the last argument is not `alloc : a`.
-/// The argument goes by label, as on `Box.new`.
-_io_call_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError))({
-  if(args.len() < usize(2), {
-    return(.Ok(Option(AstExpr).None));
-  });
-  last := Rc.clone(args(args.len() - usize(1)));
-  if(!ast_expr_is_fn_call_of(&last, ":", Option(usize).Some(usize(2))), {
-    return(.Ok(Option(AstExpr).None));
-  });
-  label := match(&last, Rc(.FnCall(_, _, Rc(la), _, _)) => la.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
-  is_alloc := match(label, .Some(l) => (ast_expr_is_atom(&l) && (ast_expr_token(&l).*.value.* == "alloc")), .None => false);
-  if(!is_alloc, {
-    return(.Ok(Option(AstExpr).None));
-  });
-  tok := ast_expr_token(&last);
-  opt_ty := try(_cell_allocator_type(&tok, env, ctx));
-  saved_expected := ctx.expected_type.clone();
-  ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(opt_ty), env : Rc.clone(env.*)));
-  alloc_out := ArrayList(AstExpr).new();
-  alloc_err := evaluate_expression_guarded(&_unlabeled_argument(&last), env, ctx, &mut alloc_out);
-  ctx.expected_type = saved_expected;
-  match(alloc_err, .Some(ae) => return(.Err(ae)), .None => ());
-  alloc_expr := match(alloc_out.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Ok(Option(AstExpr).None)));
-  alloc_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&alloc_expr)), .Some(ai) => Rc.clone(ai.ty()), .None => Rc.new(TypeValueNode.Unit));
-  if(!are_types_compatible(&alloc_ty, &opt_ty), {
-    return(.Err(dyn(Box.new(format_error_message(&tok, `\`alloc\` is an \`Option(Allocator)\`, got \`${type_to_string(&alloc_ty)}\`.`)))));
-  });
-  note_io_call_alloc(expr, &alloc_expr);
-  rest := ArrayList(AstExpr).new();
-  (ri : usize) = usize(0);
-  while(ri < (args.len() - usize(1)), ri = (ri + usize(1)), {
-    rest.push(Rc.clone(args(ri)));
-  });
-  match(
-    expr,
-    Rc(.FnCall(sa_id, sa_fb, _, sa_infix, sa_tok)) => .Ok(Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(sa_id.*, Rc.clone(sa_fb.*), Rc.new(rest), sa_infix.*, Rc.clone(sa_tok.*))))),
-    Rc(.Atom(_, _)) => .Ok(Option(AstExpr).None)
-  )
-});
-/// The AFA-4c ruling's D1: an `alloc` places only a cold `io.async` future,
-/// whose value has a constructor. An operand that is already a block (a box,
-/// an `IoFuture`) does not resolve to an `io.async`
-/// instance (`await_graph_instance_of`), and its block cannot be placed
-/// again. Judged after the call (`call`, without the `alloc`) is dispatched,
-/// on its future operand's type; reported at the written `alloc` argument.
 /// The io builtin calls being dispatched with a declared `alloc`
 /// (`_evaluate_function_call_unanchored`): the dispatch evaluates the same
 /// call, which must take the ordinary path.
 (g_io_alloc_dispatching : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+/// The AFA-4c ruling's D1: an `alloc` places only a cold `io.async` future,
+/// whose value has a constructor. An operand that is already a block (a box,
+/// an `IoFuture`) does not resolve to an `io.async`
+/// instance (`await_graph_instance_of`), and its block cannot be placed
+/// again. Judged after the call is dispatched, on the type of `call`'s future
+/// operand; reported at `written`'s `alloc` argument, its last.
 _reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   w_args := ast_call_args_unmarked(written);
   at := match(w_args.last().cloned(), .Some(a) => a, .None => return(.Ok(())));
@@ -1292,6 +1242,10 @@ _reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &S
   );
   return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`BoxFuture.new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))), E_ALLOC_OF_A_BLOCK)))));
 });
+/// `Option(Allocator)`, the type of a cell primitive's allocator argument
+/// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
+/// own instantiation, evaluated in `env` from names synthesized at `at`. Both
+/// names are prelude exports, which no module can shadow.
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(TypeValue, AnyError))({
   ty_args := ArrayList(AstExpr).new();
   ty_args.push(_synth_name_atom("Allocator", at));
@@ -10788,7 +10742,7 @@ _is_lowered_async_builtin :: (fn(name : &String) -> bool)(
 /// Does a call with no function value reach an `extern` declaration by its
 /// declared name, so the declaration's parameter defaults apply (rule 1 of the
 /// default-parameter ruling,
-/// issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md)?
+/// issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md)?
 /// The declaration's own value is a compile-time placeholder; a runtime
 /// function value (`f := ext`) passes every argument (rule 4). The lowered io
 /// builtins are the prelude's methods (`io.spawn` is `Io`'s `spawn :
@@ -13717,8 +13671,8 @@ _evaluate_function_call_unanchored :: (
   // same way, so codegen lowers it as the box's start.
   {
     (iob_marker : String) = String.new();
-    // The index of a declared `alloc` parameter of the builtin, when its
-    // declaration has one.
+    // The index of the builtin's declared `alloc` parameter (`io.spawn`,
+    // `__yo_box_future_new`).
     (iob_alloc_idx : Option(usize)) = Option(usize).None;
     match(
       &callee_info_opt,
@@ -13741,62 +13695,39 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
-    // `io.spawn(f, alloc : a)` and `__yo_box_future_new(f, alloc : a)` place
-    // the task block in `a`. A declaration that lists `(alloc :
-    // Option(Allocator)) ?= .None` binds it as any parameter (the
-    // default-parameter ruling's D-1): the call is dispatched as written, and
-    // a WRITTEN `alloc` is checked (the AFA-4c ruling's D1) and recorded for
-    // codegen from the bound arguments; an omitted one is the global
-    // allocator, as before. A declaration without it (Generation A's
-    // prelude) keeps the label match: the call is dispatched without the
-    // allocator, which is recorded for codegen (`_io_call_without_alloc`).
-    if(((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new")) && iob_alloc_idx.is_some(), {
-      ia_idx := iob_alloc_idx.unwrap();
-      if((args.len() > ia_idx) && !g_io_alloc_dispatching.with({ ia_id : ast_expr_id(expr) }(xs) => xs.contains(&ia_id)), {
+    // `io.spawn(f, alloc : a)` and `__yo_box_future_new(f, alloc : a)`
+    // place the task block in `a`: the prelude declares `(alloc :
+    // Option(Allocator)) ?= .None` on both, and the call binds it as any
+    // defaulted parameter (step D-2 of the default-parameter ruling,
+    // issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md).
+    // A WRITTEN `alloc` is checked once the call is dispatched (the AFA-4c
+    // ruling's D1); codegen reads the bound argument (`io_call_bound_alloc`).
+    // An omitted one is the default `.None`, the global allocator.
+    match(
+      iob_alloc_idx,
+      .Some(ia_idx) => if((args.len() > ia_idx) && !g_io_alloc_dispatching.with({ ia_id : ast_expr_id(expr) }(xs) => xs.contains(&ia_id)), {
         _ := g_io_alloc_dispatching.with_mut({ ia_id : ast_expr_id(expr) }(xs) => xs.insert(ia_id));
         ia_res := _evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx);
         _ := g_io_alloc_dispatching.with_mut({ ia_id : ast_expr_id(expr) }(xs) => xs.remove(&ia_id));
         ia_out := try(ia_res);
-        ia_bound := match(
-          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ia_out)),
-          .Some(ia_info) => match(ia_info.runtime_arg_exprs_in_order(), .Some(ia_rt) => ia_rt.get(ia_idx).cloned(), .None => Option(AstExpr).None),
-          .None => Option(AstExpr).None
-        );
-        match(
-          ia_bound,
-          .Some(ia_a) => {
-            try(_reject_alloc_of_a_block(expr, expr, &iob_marker, ctx));
-            note_io_call_alloc(expr, &ia_a);
-          },
-          .None => ()
-        );
+        try(_reject_alloc_of_a_block(expr, expr, &iob_marker, ctx));
         return(.Ok(ia_out));
-      });
-    });
-    if(((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new")) && iob_alloc_idx.is_none(), {
-      match(
-        try(_io_call_without_alloc(expr, &args, env, ctx)),
-        .Some(sa_call) => {
-          note_rewritten_node(&sa_call);
-          sa_out := try(_evaluate_function_call_unanchored(&sa_call, env, given_type, given_value, ctx));
-          try(_reject_alloc_of_a_block(expr, &ast_rewritten_node(expr), &iob_marker, ctx));
-          return(.Ok(sa_out));
-        },
-        .None => ()
-      );
-    });
+      }),
+      .None => ()
+    );
     // `io.await(f)`, `io.spawn(f)` and `io.spawn_scoped(f)` give the task
-    // their receiver: the builtin's last parameter is that `Io`
+    // their receiver: the builtin's second parameter is that `Io`
     // (`__yo_io_await(fut, io)`), and the call is dispatched as
-    // `__yo_io_await(f, io)` (the E-6 ruling). The call is recorded as
+    // `__yo_io_await(f, io)` (the E-6 ruling); `io.spawn(f, alloc : a)` is
+    // `__yo_io_spawn(f, io, alloc : a)`. The call is recorded as
     // rewritten under its own id (`note_rewritten_node`), so every reader of
     // its arguments sees the `Io` (`io_call_args`). The receiver is read
     // again as the argument. A call written with more arguments
     // (`io.await(f, e)`) gets the ordinary argument-count error, counting the
-    // receiver as a method call does. The dispatched call, whose last
+    // receiver as a method call does. The dispatched call, whose second
     // argument is the receiver given here (`g_injected_io_receivers`), is
     // not given it again.
-    ri_given := match(args.last().cloned(), .Some(ri_last) => g_injected_io_receivers.with({ ri_id : ast_expr_id(&ri_last) }(m) => m.contains(&ri_id)), .None => false);
+    ri_given := match(args.get(usize(1)).cloned(), .Some(ri_second) => g_injected_io_receivers.with({ ri_id : ast_expr_id(&ri_second) }(m) => m.contains(&ri_id)), .None => false);
     if(((iob_marker == "__yo_io_await") || (iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_io_spawn_scoped")) && !ri_given, {
       match(
         Rc.clone(func_expr),
@@ -13809,7 +13740,7 @@ _evaluate_function_call_unanchored :: (
               g_injected_io_receivers.with_mut({ ra_io_id : ast_expr_id(&ra_io) }(m) => {
                 _new := m.insert(ra_io_id);
               });
-              ra_args.push(ra_io);
+              ra_args.insert(usize(1), ra_io);
               match(
                 expr,
                 Rc(.FnCall(ra_id, ra_fb, _, ra_infix, ra_tok)) => {

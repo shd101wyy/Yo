@@ -5,7 +5,7 @@
 **Severity:** S3 — no wrong verdict and no error: the caller's verification is reported as `outside-subset` ("logic function call arity mismatch"), so its coverage is lost silently for a call the language accepts.
 
 **Found by:** the probes made for the design question
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
 (2026-12-07, `~/Workspace/Yo-wt/v0273/fable/default-params-probes/`). Re-run on 2026-12-07 with the tree binary of `integ/v0285-b3`.
 
 ## Reproducer
@@ -46,7 +46,7 @@ doc's `## Ruling` (v0.2.86).
 ## Fix
 
 Step D-0 of the ruling in
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
 (rule 3: an omitted argument is the call with the default written).
 
 - Step 7 of `try_to_call_function_with_arguments` (`src/evaluator/calls/helper.yo`) records the

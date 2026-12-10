@@ -896,7 +896,7 @@ task runs under").
   [`ALLOCATOR_PLACEMENT`](../reference/ALLOCATOR_PLACEMENT.md) B1 and B2
   deleted for allocators. It cannot be a defaulted parameter either: a
   default is a compile-time value
-  (`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`,
+  (`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`,
   "Nothing new in the language"), and an `Io` is a run-time one. And the
   signature would stop saying that the function runs tasks:
   `docs/en-US/CAPABILITIES.md` makes the `io : Io` parameter the capability.

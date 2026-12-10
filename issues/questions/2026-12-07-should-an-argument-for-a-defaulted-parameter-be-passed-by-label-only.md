@@ -2,7 +2,7 @@
 
 **Kind:** design question: an open decision, not a defect. Filed 2026-12-07 as
 Q3 of the ruling on default parameter values
-(`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`,
+(`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`,
 `## Ruling`), which the maintainer left undecided there.
 
 ## The question

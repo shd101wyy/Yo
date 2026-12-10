@@ -57,7 +57,9 @@ for correctness, only for placement. Placement is one argument at the creation s
 2. **There is one spelling for placement: a defaulted `(alloc : Option(Allocator)) ?= .None`.** It is the
    parameter `rc`/`box`/`arc` already have (`std/prelude.yo:9763`, `:9966`, `:10108`), and `Rc.new`/`Box.new`/
    `Arc.new` inherit it (`plans/archive/STATIC_ARGUMENT_INFERENCE.md` A2). The containers take the same
-   parameter, so `new_in`/`with_capacity_in` are deleted. A user function that passes placement on declares the
+   parameter, so `new_in`/`with_capacity_in` are deleted. `io.spawn` and `BoxFuture.new`, which place a task
+   block, declare it too (v0.2.87, step D-2 of
+   `issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`). A user function that passes placement on declares the
    same parameter, which a safe file can do once step A2 makes `Allocator` an opaque handle (§6).
 3. **The global allocator is declared in the root module** (step C, `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7): `global_allocator :: heap.Mimalloc;`. Without a
    declaration it is `heap.System`. `--allocator` survives only as `yo test --allocator debug`, which wraps the

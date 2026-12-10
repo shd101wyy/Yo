@@ -5,7 +5,7 @@
 **Severity:** S3 — a `?=` on a parameter in three positions gives no diagnostic at the declaration and is never applied; a call that relies on it fails with E0603, which names no default.
 
 **Found by:** the probes made for the design question
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
 (2026-12-07, `~/Workspace/Yo-wt/v0273/fable/default-params-probes/`). Re-run on 2026-12-07 with the tree binary of `integ/v0285-b3`.
 
 The three positions:
@@ -89,7 +89,7 @@ to Q2), with registry text in both languages, `yo explain`, and a cli-case; a ce
 ## Fix
 
 Rule 5 of the ruling in
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md` (step
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md` (step
 D-1): a parameter `?=` no call can use is E1107 at the `?=`.
 
 - `param_default_in_type_expr` (`src/evaluator/utils.yo`) finds a `?=` parameter inside a `fn(...)`

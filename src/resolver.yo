@@ -18,6 +18,8 @@
 //! Seed-gated shapes: every async body here has ONE loop with awaits, its
 //! awaits at statement level, and no local matched twice
 //! (issues/fixed/async-match-on-the-same-local-twice-redeclares-its-c-copy.md).
+// `unsafe` only for the spawn in `_resolve_round` until `SEED_VERSION` carries D-2.
+pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { println } :: import("std/fmt");
 { Path } :: import("std/path");
@@ -1422,7 +1424,9 @@ _resolve_round :: (
     handles := ArrayList(JoinHandle(Result(bool, AnyError))).new();
     (i : usize) = usize(0);
     while(i < count, {
-      handles.push(e.spawn(_resolve_package(Rc.clone(state), i, e)));
+      // `unsafe` until `SEED_VERSION` sees an omitted default as flowable
+      // (plans/backlog/SEED_VERSION_AUTOMATION.md, D-2).
+      handles.push(unsafe(e.spawn(_resolve_package(Rc.clone(state), i, e))));
       i = (i + usize(1));
     });
     outs := e.await(join_all(handles, e));
