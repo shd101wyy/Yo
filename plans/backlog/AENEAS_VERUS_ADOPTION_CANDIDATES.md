@@ -24,7 +24,7 @@ Companions, which this document builds on and does not repeat:
 google/anneal is [`ANNEAL_ADOPTION_CANDIDATES.md`](ANNEAL_ADOPTION_CANDIDATES.md); its §1 compares
 the three tools from Anneal's side and reaches the same next step (structs as datatypes).
 The decision registry's query script (AGENT_ONLY_POSITION DC-3) is not on develop yet, so each
-candidate's `Touches:` line comes from a grep over `plans/`.
+candidate's `Affects:` line comes from a grep over `plans/`.
 
 ## 0. The verdict in six sentences
 
@@ -272,7 +272,7 @@ havoc set is per field; start with whole-value havoc and an invariant, as arrays
 **Verdict: adopt, as the first S5 lever, in the same release as AV2. Confidence 85%.** What would
 decide it: Q1's spike. If structs-with-opaque-fields moves fewer than a third of the 1,578 to
 `ok` or to a callee obstacle, strings (L1) stay first.
-Touches: FV's subset table; DEFAULT_ON_VERIFICATION S5 and G4; SELF_VERIFICATION L3, L6, D2;
+Affects: FV's subset table; DEFAULT_ON_VERIFICATION S5 and G4; SELF_VERIFICATION L3, L6, D2;
 VALUES_AND_OWNERSHIP decisions 42 and 43.
 
 ### AV2 A type with no model is an opaque sort, not a subset error
@@ -306,7 +306,7 @@ green that rests on never looking inside a value says so (RV-6).
 candidate with the soundness boundary left out, run as a count. The risk is the one D11a names for
 contracts outside the subset: an `ok` that proved little. The `vacuous` and `trivial` probes
 already report that.
-Touches: VALUES_AND_OWNERSHIP decision 46; FV's subset table; AGENT_ONLY_POSITION RV-6.
+Affects: VALUES_AND_OWNERSHIP decision 46; FV's subset table; AGENT_ONLY_POSITION RV-6.
 
 ### AV3 A library type's model is declared in std, not in `vc.yo`
 
@@ -349,7 +349,7 @@ Confidence 70%.** What would decide it: whether v0.2.88's string work can take t
 without slipping. If not, land strings hard-wired as planned and move both models to std with
 `HashMap`. *Judgment:* the hard-wired form does not scale past three types, and a user's type over
 a raw buffer has no way in at all.
-Touches: SELF_VERIFICATION L1 and L4; TPD R1; FSTAR_ADOPTION_CANDIDATES F2.
+Affects: SELF_VERIFICATION L1 and L4; TPD R1; FSTAR_ADOPTION_CANDIDATES F2.
 
 ### AV4 `returns(e)`: a contracted function that a specification can call
 
@@ -381,7 +381,7 @@ is its specification, is the form behind the 82.2%.
 **Verdict: adopt, S, seed-gated (a new signature clause: Generation A/B). Confidence 75%.** What
 would decide it: the count of E0928 hits in the std contract sweep. If the sweep never wants to
 name a non-transparent function in a clause, do not build it.
-Touches: SPEC_AND_PROOF §4.2 (E0928); DEFAULT_ON_VERIFICATION D11a item 2; VERDICTS-104.
+Affects: SPEC_AND_PROOF §4.2 (E0928); DEFAULT_ON_VERIFICATION D11a item 2; VERDICTS-104.
 
 ### AV5 A local `&mut` to a fixed place is that place
 
@@ -405,7 +405,7 @@ has no fixed path and stays a subset error, with its own reason (AV13 is that ca
 decide when: std binds no local `&mut` at all (0 lines match `= &mut ` in its non-test files) and
 101 lines match in `src/`. So this is a SELF_VERIFICATION item, and std's coverage does not wait
 for it.
-Touches: VALUES_AND_OWNERSHIP decision 43; SELF_VERIFICATION L6.
+Affects: VALUES_AND_OWNERSHIP decision 43; SELF_VERIFICATION L6.
 
 ### AV6 A returned `&mut`: the put-back is derived from the body, declared otherwise
 
@@ -446,7 +446,7 @@ use ends, over the places in the returned origin"), gated on the first verified 
 model writes nothing. Confidence 65%.** What would decide it: Q1's spike counts the functions
 whose obstacle is an element write; for the rest, R3's own gate (the first verified caller of a
 returned `&mut`) stands.
-Touches: TPD R3; VALUES_AND_OWNERSHIP decision 43;
+Affects: TPD R3; VALUES_AND_OWNERSHIP decision 43;
 `issues/questions/modifies-clause-for-callee-side-effects.md`.
 
 ### AV7 Specifications run under `yo test --props`
@@ -475,7 +475,7 @@ needs and Verus's 638 assumed specifications do not have.
 **Verdict: adopt, M, as part of RV-2. Confidence 70%.** What would decide it: the share of
 clauses in the std sweep that are unrunnable for a reason other than an unbounded quantifier. A
 small share means RV-2 alone is enough.
-Touches: DEFAULT_ON_VERIFICATION D11a item 4; AGENT_ONLY_POSITION RV-2; TPD R2.
+Affects: DEFAULT_ON_VERIFICATION D11a item 4; AGENT_ONLY_POSITION RV-2; TPD R2.
 
 ### AV8 The proof-only change: same erased program, same contracts
 
@@ -503,7 +503,7 @@ code alone.
 85%.** What would decide it: nothing to measure. It makes D11a's "Independence" ruling a check.
 ANNEAL AN2 finds a *weakened* contract with the solver; this is the cheaper gate that a proof pass
 changed none.
-Touches: AGENT_ONLY_POSITION FL-3, Q6 and RV-1; DEFAULT_ON_VERIFICATION D13; VERDICTS-104.
+Affects: AGENT_ONLY_POSITION FL-3, Q6 and RV-1; DEFAULT_ON_VERIFICATION D13; VERDICTS-104.
 
 ### AV9 Triggers are inferred and reported, not written
 
@@ -529,7 +529,7 @@ is a timeout somewhere else. By default a model writes none.
 **Verdict: adapt, S–M, inside T1/T4. Confidence 70%.** What would decide it: T1's first twenty
 lemmas. If the inferred trigger is the one a person would write for at least eighteen, inference is
 the default.
-Touches: TPD §4 item 3; THEOREM_PROVING_NEXT T4a and T4b; FSTAR_ADOPTION_CANDIDATES F3.
+Affects: TPD §4 item 3; THEOREM_PROVING_NEXT T4a and T4b; FSTAR_ADOPTION_CANDIDATES F3.
 
 ### AV10 Type invariants at the `_` boundary
 
@@ -550,7 +550,7 @@ if a quantified invariant is measured to slow clients.
 
 **Verdict: later, L, after AV1. Confidence 60% that it is the next item after AV1 to AV4.** What
 would decide it: the std sweep's count of clauses repeated across the methods of one type.
-Touches: FV's D11 (type invariants) and Open Question 6; ADA_SPARK_LESSONS §4 item 3;
+Affects: FV's D11 (type invariants) and Open Question 6; ADA_SPARK_LESSONS §4 item 3;
 FSTAR_ADOPTION_CANDIDATES F1(c).
 
 ### AV11 A panic is an obligation; integers as bounded mathematical integers
@@ -568,7 +568,7 @@ the question is open with a recommendation. Integers are exact-width bit-vectors
 consequence ("inside the subset a partial operation is proved or declared by a `requires`") is the
 same choice for indexing and division. This audit appends that evidence to the question and
 proposes nothing of its own.
-Touches: `issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md`;
+Affects: `issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md`;
 DEFAULT_ON_VERIFICATION D6; ADA_SPARK_LESSONS item 5; TPD E3.
 
 ### AV12 Linear ghost state (`tracked`) and permissions
@@ -584,7 +584,7 @@ behind `ArrayList`.
 **Verdict: later, L.** Yo's origin checker could check ghost values as Verus's borrow checker
 does; the expensive half is a model writing permission-passing code. Trigger: R1 lands and a
 second raw-buffer type wants the same proof.
-Touches: TPD R1; FSTAR_ADOPTION_CANDIDATES F2; `plans/reference/MEMORY_SAFETY.md`.
+Affects: TPD R1; FSTAR_ADOPTION_CANDIDATES F2; `plans/reference/MEMORY_SAFETY.md`.
 
 ### AV13 Prophecies: `final`, `after_borrow`, `has_resolved`
 
@@ -604,7 +604,7 @@ a path returned by a call without any temporal vocabulary.
 **Verdict: reject. Confidence 80%.** Reopen when a function that must be verified rebinds a
 `&mut` inside a loop or stores one in a holder (`Cursor(T, p)`), and the count is more than a
 handful.
-Touches: TPD R3.
+Affects: TPD R3.
 
 ## 6. Rejected, with the reason
 

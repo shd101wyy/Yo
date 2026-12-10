@@ -23,7 +23,7 @@ yo check main.yo           # type-check; run after EVERY edit
 yo fix main.yo             # apply diagnostics' repairs
 yo explain E0901           # a diagnostic's full explanation, offline
 yo compile main.yo -o app  # emit C, run the C compiler
-yo test ./tests            # run *.test.yo files; a run that ran no test exits 1
+yo test ./tests            # run *.test.yo files
 yo fmt file.yo             # format; --check verifies
 yo build                   # a project: build.yo + yo.toml (yo init creates both)
 ```
@@ -344,8 +344,8 @@ export(main);
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (a bare `str` there is E0619). A
   backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec (checked,
-  E0931), and `${x:?}` writes `Debug`.
+  `${x:>8}`, `${f:.2}` take a Rust format spec (E0931), and
+  `${x:?}` writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
   `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. The read
@@ -358,7 +358,7 @@ export(main);
   enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
   an `Option`, the `.Some` value or `return(.None)`. The body returns the same
   kind (E0934); not in `test(...)`. `opt.ok_or(err)` and `res.ok()` convert.
-- Errors of several enums: a variant holding each, and one
+- Several error enums: a variant holding each, and
   `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.
