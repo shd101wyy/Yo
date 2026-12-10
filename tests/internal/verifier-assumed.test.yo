@@ -443,6 +443,8 @@ test("a satisfiable assumed contract keeps its callers ok, and each ok names it"
 // S2b of plans/backlog/DEFAULT_ON_VERIFICATION.md (§2.4 items 4, 5 and 7): an
 // `ensures` that claims nothing is `trivial`; the `unprobed` and `restated`
 // counts; a contract on a declaration is E0946.
+/// The report whose id ends in `:<row>` (the id's row, which is the line
+/// before the `fn` keyword's: issues/2026-12-06-a-verify-report-id-names-the-row-before-the-fn-keyword.md).
 _report_at :: (fn(reports : &ArrayList(VerifyFnReport), row : usize) -> VerifyFnReport)({
   suffix := `:${row.to_string()}`;
   (mut(found) : Option(VerifyFnReport)) = Option(VerifyFnReport).None;
@@ -462,7 +464,7 @@ _report_at :: (fn(reports : &ArrayList(VerifyFnReport), row : usize) -> VerifyFn
 });
 test("a clause that names neither the result nor a &mut parameter is trivial by shape (no solver needed)", {
   reports := _load_reports(String.from("./tests/spec/fixtures/valid/ensures-trivial-warnings.yo"), io, true);
-  shape := _report_at(&reports, usize(9));
+  shape := _report_at(&reports, usize(8));
   assert(shape.trivial.len() == usize(1), `shape_trivial has one trivial clause, got ${shape.trivial.len().to_string()}`);
   shape_why := shape.trivial.get(usize(0)).cloned().unwrap();
   assert(shape_why.contains(String.from("names neither the result")), `the shape rule says why: ${shape_why}`);
@@ -470,7 +472,7 @@ test("a clause that names neither the result nor a &mut parameter is trivial by 
   mut(strict) := shape.clone();
   strict.mode = String.from("verify");
   assert(verify_report_is_failure(&strict), "and a failure under the strict pragma");
-  restated := _report_at(&reports, usize(13));
+  restated := _report_at(&reports, usize(12));
   assert(restated.restated == usize(1), `r == the body's tail is restated, got ${restated.restated.to_string()}`);
   assert(restated.trivial.len() == usize(0), "a restated clause is not trivial");
 });
@@ -479,13 +481,13 @@ test("the ensures-trivial probe flags a clause that holds for any body, and only
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/valid/ensures-trivial-warnings.yo"), io, true);
-  probe := _report_at(&reports, usize(11));
+  probe := _report_at(&reports, usize(10));
   assert(probe.trivial.len() == usize(1), `probe_trivial has one trivial clause, got: [${_reports_dump(&reports)}]`);
   probe_why := probe.trivial.get(usize(0)).cloned().unwrap();
   assert(probe_why.contains(String.from("holds for any body")), `the probe says why: ${probe_why}`);
   assert(_probe_result(&probe, String.from("ensures-trivial")) == "unsat", "the probe proved the clause with the body dropped");
   assert(probe.outcome == "ok", `a trivial clause changes no outcome, got '${probe.outcome}'`);
-  specified := _report_at(&reports, usize(15));
+  specified := _report_at(&reports, usize(14));
   assert(specified.trivial.len() == usize(0), "r > x under x < 100 is not trivial");
   assert(_probe_result(&specified, String.from("ensures-trivial")) == "sat", "the probe found a body that breaks it");
   assert(specified.restated == usize(0), "r > x is not a restatement");
@@ -495,13 +497,13 @@ test("under the strict pragma a trivial clause fails, a contradiction behind one
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/ensures-trivial-strict.yo"), io, true);
-  probe := _report_at(&reports, usize(9));
+  probe := _report_at(&reports, usize(8));
   assert(probe.trivial.len() == usize(1), `probe_trivial is trivial, got: [${_reports_dump(&reports)}]`);
   assert(verify_report_is_failure(&probe), "a trivial clause fails a strict module even on an ok function");
-  behind := _report_at(&reports, usize(11));
+  behind := _report_at(&reports, usize(10));
   assert(behind.outcome == "contradictory", `a trivial clause behind unsatisfiable requires is contradictory, got '${behind.outcome}'`);
   assert(_probe_result(&behind, String.from("requires-sat")) == "unsat", "the requires-sat probe found no input");
-  unprobed := _report_at(&reports, usize(13));
+  unprobed := _report_at(&reports, usize(12));
   assert(unprobed.unprobed == usize(1), `a clause over a String is unprobed, got ${unprobed.unprobed.to_string()}`);
   assert(unprobed.trivial.len() == usize(0), "an unprobed clause is not called trivial");
 });
