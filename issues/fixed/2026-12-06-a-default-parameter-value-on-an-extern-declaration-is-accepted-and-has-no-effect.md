@@ -5,7 +5,7 @@
 **Severity:** S3 — a `?=` default written on an `extern` parameter produces no diagnostic, and the call that leaves the parameter out fails with E0603, which names no default.
 
 **Found by:** ALLOCATION_FREE_ASYNC AFA-6 (lane v85-afa6), while probing the
-facts of `issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`.
+facts of `issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`.
 
 ## Reproducer
 
@@ -63,7 +63,7 @@ after; none is added with this filing, because nothing is fixed yet.
 ## Fix
 
 Step D-1 of the ruling in
-`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
+`issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`
 (option 2, rule 1: an `extern` declaration's `?=` is honored as a definition's, `"C"` and `"Yo"`).
 
 - `evaluate_extern` (`src/evaluator/exprs/extern.yo`) keeps `FuncMeta.origin_id`, the id of the

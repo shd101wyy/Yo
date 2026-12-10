@@ -7,10 +7,8 @@ builtin's named argument, documented as it is; whether the declaration may
 spell it is the maintainer's decision.
 
 **Status:** DECIDED by the maintainer 2026-12-07: option 2, with dates (see
-`## Ruling`). The verifier fix (D-0) and the compiler side (D-1) land in
-v0.2.86; the prelude's `alloc` on `__yo_io_spawn` and `__yo_box_future_new`
-(D-2) in v0.2.87, once `SEED_VERSION` is v0.2.86. The doc stays here until D-2
-lands. Q3 (label-only defaulted arguments) stays open:
+`## Ruling`). RESOLVED 2026-12-10: every step landed (`## Resolution`). Q3
+(label-only defaulted arguments) stays open:
 `issues/questions/2026-12-07-should-an-argument-for-a-defaulted-parameter-be-passed-by-label-only.md`.
 
 ## The question
@@ -186,3 +184,23 @@ recommendation above is overruled on one point: no interim error for `?=` on an
 - **Q4. An interim coded error for `?=` on an `extern` in v0.2.85?** No; add one
   only if D-1 slips past v0.2.86.
 - **Q5. Does D-0 gate D-1?** Yes: rule 3 is what makes a default safe to read past.
+
+## Resolution
+
+Every step landed: D-0 and D-1 in v0.2.86 (#2361, #2362), D-2 in v0.2.87 (`v0287/d2`).
+
+- `std/prelude.yo` declares `(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and
+  `__yo_box_future_new`, so `io.spawn` and `BoxFuture.new` show `alloc` in their signatures and
+  ALLOCATOR_PLACEMENT rule 2 has no exception.
+- The label match (`_io_call_without_alloc`) and its side table (`g_io_call_allocs`,
+  `note_io_call_alloc`, `io_call_alloc_arg`) are deleted. The call binds `alloc` as any defaulted
+  parameter; a written `alloc` is still checked against a future that is already a block (the AFA-4c
+  ruling's D1, E0937), and codegen reads the bound argument (`_io_call_bound_alloc`).
+- `io.spawn(f, alloc : a)` keeps working without the bundle: the receiver is inserted as the bundle
+  when the second argument is labelled for a later parameter. `io.spawn_scoped` declares no `alloc`,
+  so passing one is still E0603 (rule 6).
+- A mistyped `alloc` now fails as any argument does (a type mismatch naming `Option(Allocator)`).
+- Found on the way and fixed with it: an omitted default argument was not flowable, so storing a
+  spawned handle (`hs.push(io.spawn(f))`) was a false use-after-free error
+  (`issues/fixed/2026-12-10-an-omitted-default-argument-is-not-flowable-so-a-spawned-handle-cannot-be-stored.md`).
+- AFA-6's numbers are unchanged: the `YO_ASYNC_STATS` goldens in `tests/cli-cases` pass as recorded.

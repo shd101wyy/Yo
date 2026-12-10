@@ -87,7 +87,6 @@
   ast_expr_is_atom,
   ast_expr_is_local_borrow_mode_call,
   io_call_args,
-  io_call_alloc_arg,
   BF_SIZE_OF_VAL,
   BF_ALIGN_OF_VAL,
   BF_UNSIZE,
@@ -581,15 +580,46 @@ _generate_box_future_new :: (fn(expr : &AstExpr, indent : &String, context : &mu
   box_type_name := match(context.base.get_expr_info(expr), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"));
   `((${box_type_name})${_io_start_code(expr, &future_type_name, &future_code, indent, context)})`
 });
+/// The `alloc` argument the io builtin call `expr` writes (`io.spawn(f,
+/// alloc : a)`, `__yo_box_future_new(f, alloc : a)`), as the call bound it:
+/// the prelude declares `(alloc : Option(Allocator)) ?= .None` on both (step
+/// D-2 of the default-parameter ruling,
+/// issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md).
+/// `.None` when the call leaves it out, so the default, the global
+/// allocator, starts the future through its constructor.
+_io_call_bound_alloc :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> Option(AstExpr))({
+  func_expr := match(expr, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), _ => return(Option(AstExpr).None));
+  (labels : ArrayList(String)) = match(
+    context.base.get_expr_info(&func_expr),
+    .Some(fei) => match(fei.ty(), Rc(.Func({ meta : fm })) => fm.*.param_labels.*.items.clone(), _ => ArrayList(String).new()),
+    .None => ArrayList(String).new()
+  );
+  (idx : Option(usize)) = Option(usize).None;
+  (li : usize) = usize(0);
+  while(li < labels.len(), li = (li + usize(1)), {
+    if(labels(li) == "alloc", {
+      idx = .Some(li);
+    });
+  });
+  match(
+    idx,
+    .Some(i) => if(
+      io_call_args(expr).len() > i,
+      match(context.base.get_expr_info(expr), .Some(ei) => match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.get(i).cloned(), .None => Option(AstExpr).None), .None => Option(AstExpr).None),
+      Option(AstExpr).None
+    ),
+    .None => Option(AstExpr).None
+  )
+});
 /// The start of the `io.async` value `code` of C type `c_type` for the io
-/// builtin call `expr`: its constructor, or, when the evaluator recorded an
-/// `alloc : a` argument (`io_call_alloc_arg`, AFA-4), its placed constructor
-/// in `a`. An `alloc` on a future that is already a block is the
-/// evaluator's error (the AFA-4c ruling's D1), so reaching codegen with one
-/// is an internal error, never a dropped argument.
+/// builtin call `expr`: its constructor, or, when the call writes an `alloc`
+/// argument (`_io_call_bound_alloc`, AFA-4), its placed constructor in it. An
+/// `alloc` on a future that is already a block is the evaluator's error (the
+/// AFA-4c ruling's D1), so reaching codegen with one is an internal error,
+/// never a dropped argument.
 _io_start_code :: (fn(expr : &AstExpr, c_type : &String, code : &String, indent : &String, context : &mut FunctionGenerationContext) -> String)(
   match(
-    io_call_alloc_arg(expr),
+    _io_call_bound_alloc(expr, context),
     .Some(alloc_arg) => {
       scope := _cell_alloc_scope(&alloc_arg, expr, indent, context);
       match(

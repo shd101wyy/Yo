@@ -420,10 +420,42 @@ test("A placed task spawned inside a task, and an aborted one", {
   assert((counts.allocs == usize(2)) && (counts.frees == usize(2)), "each placed block went back once");
 });
 test("A spawn's alloc is checked", {
-  comptime_expect_error(io.spawn(_placed_one(io), alloc : i32(1)), "is an `Option(Allocator)`");
+  // `alloc` is a declared parameter, so a mistyped one fails as any argument does.
+  comptime_expect_error(io.spawn(_placed_one(io), alloc : i32(1)), "\"Option(Allocator)\" and \"i32\"");
   // The AFA-4c ruling's D1: a box is a block already.
   comptime_expect_error(io.spawn(BoxFuture.new(_placed_one(io)), alloc : .None), "cannot place this task");
   assert(true, "rejected at check time");
+});
+// A call that leaves `alloc` out binds its default, a compile-time constant,
+// so the handle it returns may be stored
+// (issues/fixed/2026-12-10-an-omitted-default-argument-is-not-flowable-so-a-spawned-handle-cannot-be-stored.md).
+test("A spawn that leaves alloc out, or writes it, returns a handle a collection may hold", {
+  counts := _Placed(allocs : usize(0), frees : usize(0));
+  heap := Allocator.from_raw(addr_of(counts));
+  {
+    mut(hs) := ArrayList(JoinHandle(i32)).new();
+    hs.push(io.spawn(_placed_one(io)));
+    hs.push(io.spawn(_placed_slow(io)));
+    hs.push(io.spawn(_placed_slow(io), alloc : .Some(heap)));
+    hs.push(io.spawn(_placed_one(io), alloc : .Some(heap)));
+    hs.push(io.spawn(_placed_one(io), alloc : .None));
+    mut(boxes) := ArrayList(BoxFuture(i32)).new();
+    boxes.push(BoxFuture.new(_placed_one(io)));
+    boxes.push(BoxFuture.new(_placed_slow(io), alloc : .Some(heap)));
+    assert(counts.allocs == usize(3), "the placed tasks and the placed box from the allocator");
+    (mut(sum) : i32) = i32(0);
+    while(hs.len() > usize(0), {
+      match(
+        hs.pop(),
+        .Some(h) => {
+          sum = (sum + match(h.await(io), .Some(v) => v, .None => i32(0)));
+        },
+        .None => ()
+      );
+    });
+    assert(sum == i32(7), "every stored handle joins");
+  };
+  assert(counts.frees == usize(3), "each placed block went back once");
 });
 _spawn_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => cond(

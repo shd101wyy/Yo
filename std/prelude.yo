@@ -14027,7 +14027,7 @@ extern(
   __yo_io_async : (fn(generic(T : Type), action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))),
   __yo_io_await : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> T),
   __yo_io_state : (fn(generic(T : Type), fut : &Impl(Future(T))) -> FutureState),
-  __yo_io_spawn : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> JoinHandle(T)),
+  __yo_io_spawn : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io, (alloc : Option(Allocator)) ?= .None) -> JoinHandle(T)),
   __yo_io_spawn_scoped : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> ScopedJoinHandle(T)),
   __yo_io_native : (fn() -> Io)
 );
@@ -14044,7 +14044,10 @@ impl(
   /// Inspect the current state of a `Future` without blocking.
   state : __yo_io_state,
   /// Spawn a `Future` as an independent task on this `Io`'s loop
-  /// (`IoVTable.spawn`), returning a `JoinHandle`.
+  /// (`IoVTable.spawn`), returning a `JoinHandle`. `alloc : .Some(a)` places
+  /// the task block in `a`, which takes it back when the task is released;
+  /// with `alloc`, `f` is an `io.async` future (one that is already a block,
+  /// a box or an `IoFuture`, has nothing to place: E0937).
   spawn : __yo_io_spawn,
   /// Start a `Future` as a scoped child of the calling task
   /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4), returning a
@@ -14064,7 +14067,7 @@ impl(
 // type, so futures of different bodies fit one `BoxFuture(T)`.
 extern(
   "Yo",
-  __yo_box_future_new : (fn(generic(T : Type), f : Impl(Future(T))) -> BoxFuture(T))
+  __yo_box_future_new : (fn(generic(T : Type), f : Impl(Future(T)), (alloc : Option(Allocator)) ?= .None) -> BoxFuture(T))
 );
 impl(
   generic(T : Type),
