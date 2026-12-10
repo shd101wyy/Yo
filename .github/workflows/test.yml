@@ -368,11 +368,13 @@ jobs:
       - name: No unresolved conflict markers anywhere in the tree
         run: |
           set -euo pipefail
-          # `<<<<<<< ` (7 <, space, ref name) is unambiguous; the ======= and
-          # >>>>>>> middles only ever appear in its company, so one pattern
-          # suffices with zero false positives (a setext `====` heading rule
-          # is not 7 `=` followed by a space-prefixed label on its own line).
-          if git grep -nE '^<{7} ' -- .; then
+          # A marker is 7 `<`, `|` (diff3/zdiff3 base) or `>` followed by a
+          # space and a label, at column 0. A hand resolution can delete the
+          # `<<<<<<<` line and keep the others (a stray `|||||||` base block
+          # shipped in plans/ROADMAP.md that way), so all three are matched.
+          # `=======` is left out: alone it is a setext heading rule. Docs that
+          # quote a marker indent the quote.
+          if git grep -nE '^(<{7}|\|{7}|>{7}) ' -- .; then
             echo "::error::unresolved conflict markers are committed. Resolve them by hand; there is no longer any generated file in the tree to regenerate instead."
             exit 1
           fi
