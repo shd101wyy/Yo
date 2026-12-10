@@ -15,6 +15,20 @@ D12 are unchanged. D3's last sentence, two rules of §5, one bullet of §8, R2
 and R3 are marked where they stand. The maintainer adopted every
 recommendation of that amendment on 2026-12-02 (§15.7).
 
+**Amended 2026-12-10 (§16, designed by Fable 5.2 and adopted by the
+maintainer that day):** `io.async`, `io.await(f)` and `io.spawn(f)` stay as
+they are, and three things change around them. (1) `JoinHandle(T).await`
+takes no `io`: the wait runs on the `Io` its task was started under, which
+the task block already records, so the handle stays one pointer (JH-A in
+v0.2.88, JH-B in v0.2.89, before the 0.3 freeze; beside EX-0 these are the
+plan's only dated parts, and the rest carries targets). (2) A root declaration,
+`global_io :: <value>`, chooses the `Io` that `main`, a `Thread`, a pool
+worker and a test body are handed; it is a per-thread factory, and no `Io`
+becomes reachable by name (with EX-3, target v0.3.3). (3) Under
+`YO_ASYNC_STRICT=1` a task that registers a wait with an executor other than
+its own panics (with EX-3). D10, three statements of §5, one of §10 and one
+of §13 are marked where they stand. Nothing of §16 is built.
+
 The maintainer asked, on 2026-12-02:
 
 > What if we want to support users defining their own Io in the future, like
@@ -156,7 +170,7 @@ Two names mislead when carried over:
 | --- | --- | --- |
 | `Future(T)` | `JoinHandle(T)` | Zig's future is a handle to work that has already been handed to the `Io`. Yo's `Future(T)` is cold: a value that has run nothing |
 | `io.async(f, args)` | `io.spawn(f)` | `io.async` in Yo builds the cold value and starts nothing |
-| `future.await(io)` | `h.await(io)`, `io.await(h.join(io))` | |
+| `future.await(io)` | `h.await(io)`, `io.await(h.join(io))` | From JH-B the first is `h.await()` (§16.4) |
 | `future.cancel(io)` | `h.abort()`, then an await | §9 |
 | `io.concurrent` | none, and none is needed | `io.spawn` on an event loop always interleaves. Zig's axis is "inline or concurrent"; Yo's is "this thread or any thread" (§7) |
 
@@ -203,7 +217,7 @@ to K4, plus K2's blocking operations.
 | **D7** | **The handle `spawn_send` returns is a local proxy**: a `JoinHandle(T)` on the caller's loop, completed through a `Waker`. `JoinHandle` stays `!Send` |
 | **D8** | **The ABI of §3 reaches Yo as builtins on an opaque `Task`**, plus two entries, `schedule` and `post`. No offset is public and no `Executor` trait is added (§8) |
 | **D9** | **Abort stays Yo's cancellation.** No `error.Canceled`, no `cancel(io)` (§9) |
-| **D10** | **`main` keeps its two signatures.** A user executor is built in `main` and entered by a sync-context `await` on its `Io`. A program that never asks for the native `Io` does not link the reactor (§5) |
+| **D10** | **`main` keeps its two signatures.** A user executor is built in `main` and entered by a sync-context `await` on its `Io`. A program that never asks for the native `Io` does not link the reactor (§5) *(amended, §16.5: an entry point's `io : Io` is the native one unless the root declares `global_io`)* |
 | **D11** | **`BoxFuture(T)` is `!Send` and `!Sync`.** A sendable erased future is a later, separate std type, not a third parameter |
 | **D12** | **A task's `Io` stays reachable from its header**: a per-type `io_offset` in `__yo_future_vtable_t`, on every task-header type |
 
@@ -221,7 +235,10 @@ their closure the new thread's native `Io` the same way.
 
 **Decided (D10): nothing is added to `main`.** The native `Io` is the only
 one the runtime can build without running user code, so it is the only one an
-entry point hands out. A user executor is a value like any other:
+entry point hands out. *(Amended, §16.5: the root's `global_io` declaration
+names code the runtime runs to get a thread's `Io`, so an entry point hands
+out that one. `main`'s two signatures, and the two examples below, stand.)*
+A user executor is a value like any other:
 
 ```yo ignore
 // K4: a pool. `main` runs on the native loop; `pio` is this thread's Io with the pool behind `spawn_send`.
@@ -261,7 +278,8 @@ most of EX-3's runtime work.
   pragma is for the module's `IoOps` impl.)*
 - `Thread(T).spawn` and the pool keep handing out a native `Io` (the pool's
   variant of it after EX-2, §7). A target without the native runtime has no
-  `Thread`.
+  `Thread`. *(Amended, §16.5: they hand out what `global_io` makes for the
+  new thread, so `Thread` needs OS threads and not the native loop.)*
 - The main wrapper cleans up the native loop only. A user executor's teardown
   is its `Drop`.
 - An `Io` is two `Copy` words with no origin, so nothing stops a copy from
@@ -278,7 +296,10 @@ most of EX-3's runtime work.
 - **A program-wide default executor** chosen in `yo.toml`, in `build.yo` or by
   a root declaration (Rust's `#[tokio::main]`, a Zig root option). It is a
   hidden global and a second way to do a two-line job, and it would make
-  `main`'s `io` mean something the file does not say.
+  `main`'s `io` mean something the file does not say. *(Amended, §16.5: the
+  root-declaration form is adopted as `global_io`, for the entry points a
+  two-line `main` cannot reach. `yo.toml` and `build.yo` stay rejected, and
+  so does an `Io` reachable by name.)*
 - **A generic `main`** over an executor type. The executor is a run-time
   value; D1 keeps it out of types.
 
@@ -545,7 +566,8 @@ against.
 
 **Nothing else changes in AFA-3 or AFA-4.** In particular: no atomic header,
 no thread field in a block, no change to the frame's `Io` slot, no change to
-`JoinHandle`.
+`JoinHandle`. *(§16.4: still true of its layout. `JoinHandle.await` loses its
+`io` parameter, and the frame's `Io` slot is what the wait reads.)*
 
 **Waits for after 0.3:** a cold future's `Send` (EX-1), `submit` and
 `io.spawn_send` (EX-2), the `Task` builtins, `schedule`, `post` and the
@@ -559,9 +581,11 @@ Sizes are rough and count compiler, runtime C, std and tests together.
 | Stage | When | Seed | Content | Size | Acceptance |
 | --- | --- | --- | --- | --- | --- |
 | **EX-0** | v0.2.84 | no | This plan. §10's three requests, carried by the AFA and E-6 lanes | docs, plus about 30 lines in those lanes | The `spawn` doc comment states D3; `BoxFuture`'s markers are explicit; `io_offset` survives E-6c |
+| **JH-A** (§16.8) | v0.2.88, after E-6c-2 | A | The compiler accepts `h.await()` beside `h.await(io)`: with no `io`, a wait on a task that is not terminal runs on the task's own `Io`. `yo fix --handle-await` | about 250 lines | `h.await()` passes in `tests/async/join-handle.test.yo` against the unchanged prelude; a handle spawned through a counting decorator is waited through that decorator; no emit-diff at a `h.await(io)` site |
+| **JH-B** (§16.8) | v0.2.89, on the seed that carries JH-A | B | The prelude's two builtins drop `io`; std, tests, benches, both doc languages, the pack and the instruction files are swept (333 sites, §16.9); the `h.await(io)` lowering and the fix rule are deleted; `yo effects` reports a handle parameter as kind `io`; EX-0's request 3 | about 100 lines of compiler and std, plus the sweep | `git grep -E '\.await\(io\)' -- std src tests docs pack scripts` finds only the user-method test and the note's own cli-case (§16.9); `h.await(io)` is E0603 with a note; develop's battery |
 | **EX-1** | after AFA-7 and E-6c (one lowering, no row) | A | A cold future's `Send` and `Sync` derived from its capture struct; `Impl(Future(T), Send)` as a bound; E0602 names the capture | about 300 lines | §0's program type-checks and runs under TSan; a future capturing an `Rc`, an `Io` or a borrow is rejected with the capture named |
 | **EX-2** | after EX-1 | A, then B | `submit` in the native table (A), then in the prelude with `io.spawn_send` and `pool.io` (B); the worker loop interleaves; `join_all` counts tasks; both doc languages | about 1,000 lines, two releases | A `spawn_send` fan-out on a pool of 4 uses 4 threads and joins every result; the same program on the native `Io` runs on one. Abort of a proxy aborts the worker's task. `tests/thread-pool*.test.yo` and the TSan leg stay green. `async-chain`'s `spawn` row is no worse |
-| **EX-3** | after AFA-8 | A, B, C | `std/async/executor` (`Task`; `IoOps`, `Io.from` and `Io.from_raw`, §15), `schedule` and `post`, operation completion on `IoOp`, wake routing with the native fast path, the reactor linked on demand, guard rail 5 amended. Two in-tree executors as the proof: a deterministic simulation executor in `std/io/sim` (virtual time, a seeded schedule) and a blocking `Io` | 2,000 to 3,000 lines, three releases | The async suites pass unchanged on the simulation executor. A program with a sync `main` and the blocking `Io` links no reactor (checked on the emitted C). `async-chain` rows are within noise of their AFA-8 numbers on the native `Io` |
+| **EX-3** | after AFA-8 | A, B, C | `std/async/executor` (`Task`; `IoOps`, `Io.from` and `Io.from_raw`, §15), `schedule` and `post`, operation completion on `IoOp`, wake routing with the native fast path, the reactor linked on demand, guard rail 5 amended. Two in-tree executors as the proof: a deterministic simulation executor in `std/io/sim` (virtual time, a seeded schedule) and a blocking `Io`. From §16: the `executor` entry beside `schedule` and `post`, and in Generation B the root `global_io` declaration (GI) and the strict check (XE) | 2,000 to 3,000 lines, three releases; GI and XE add about 600 | The async suites pass unchanged on the simulation executor. A program with a sync `main` and the blocking `Io` links no reactor (checked on the emitted C). `async-chain` rows are within noise of their AFA-8 numbers on the native `Io` |
 | **EX-4** | deferred | | K5: the IO plan's §7 prerequisites, in its order | unsized | A measured workload the per-thread model cannot serve |
 
 EX-1 and EX-2 do not wait for AFA-8. EX-3 does: before it, an operation is a
@@ -612,7 +636,8 @@ heap cell whose shape AFA-8 replaces.
   the same surface with what exists.
 - **An `Executor` trait as the interface** (§8; §15's `IoOps` fills a
   table and is not an interface), **`error.Canceled`** (§9),
-  **an `Init` for `main`** and **a program-wide default executor** (§5).
+  **an `Init` for `main`** and **a program-wide default executor** (§5;
+  amended by §16.5 for the root declaration).
 - **Stackful fibers, fiber stealing, and an `Io` whose `io.async` body runs
   on another thread**: rejected by the IO plan's §7, unchanged.
 
@@ -639,6 +664,10 @@ Nothing is edited by this PR. On adoption:
   guard rail 1 admits `std/async/executor`. The allocator half of the same
   amendment edits `ALLOCATOR_PLACEMENT.md` §11.1 at
   [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) A1.
+- From §16: the IO plan's §2.1 (`JoinHandle.await` calls the task's own
+  `Io`'s `run_until`, at JH-B) and its §2 and §3 (`global_io`, the `executor`
+  entry, at EX-3); the user-facing statements each stage rewrites are listed
+  in §16.10.
 
 ## 15. Amendment: a Yo-written `Io` is built from an `IoOps` impl
 
@@ -820,3 +849,589 @@ sleeps : Cell(i32))`.
 3. **A decorator-only `IoOps` before AFA-8**, so tests drop the pragma
    sooner. *Recommendation:* no. The operation members would be rewritten at
    AFA-8, and the tests that build an `Io` are few.
+
+## 16. Amendment: a task's wait runs on its own `Io`, the root declares `global_io`, and a task waits only on its own executor
+
+**Status: amendment, designed 2026-12-10 (Fable 5.2) and adopted by the
+maintainer that day. Nothing is built. The fact base is `origin/develop`
+`3882a2ec3`; "measured" means a program compiled that day with the v0.2.86
+seed against this tree's `std/`.**
+
+The maintainer asked three things. Users may define their own executors, so
+can `io.spawn(f)` or `io.await(f)` reach the wrong `io`? Should they become
+`fut.await()` and `fut.spawn()`? And should `Io` be like `Allocator`: a
+global one plus placement by argument, with a similar memory layout? The
+coordinator answered with three changes, which the maintainer accepted as a
+direction. This section checks each against the tree, decides the open
+points and gives each part a stage. §16.13 lists where it departs from the
+coordinator's proposal.
+
+**In one paragraph.** The surface of D1 stays: a future is cold, so the `io`
+of `io.await(f)` and `io.spawn(f)` is not an executor the future could
+disagree with; it is the one the body runs under. The one entry that could
+name the wrong executor is `h.await(io)`, where the task is already running
+and the argument only chooses whose `run_until` drives. It becomes
+`h.await()`: the wait runs on the `Io` the task was started under, which the
+task block has recorded since E-6 and D12. The handle stays one pointer, as a
+`Box` placed in an allocator does: the block names its owner, the handle does
+not. After 0.3, with EX-3, the root module may declare `global_io`, the
+sibling of `global_allocator`, which chooses what the runtime's entry points
+hand out; and the strict mode `yo test` already arms panics when a task
+waits on an executor that is not its own.
+
+### 16.1 What stays, and why
+
+`io.async`, `io.await(f)`, `io.spawn(f)` and `io.spawn_scoped(f)` keep their
+spelling and meaning (D1, and the E-6 ruling's "the receiver is the `Io` the
+task runs under").
+
+- **There is no wrong `io` for a cold future.** A future value holds its
+  captures and has run nothing (ALLOCATION_FREE_ASYNC §1). The body's `io` is
+  its binder, written from the receiver when the future starts. Awaiting one
+  future under a decorator and another under the bare loop is the feature K1
+  exists for.
+- **`fut.await()` and `fut.spawn()` need an executor the call does not
+  name.** That is a current executor per thread: the thread-local
+  [`ALLOCATOR_PLACEMENT`](../reference/ALLOCATOR_PLACEMENT.md) B1 and B2
+  deleted for allocators. It cannot be a defaulted parameter either: a
+  default is a compile-time value
+  (`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md`,
+  "Nothing new in the language"), and an `Io` is a run-time one. And the
+  signature would stop saying that the function runs tasks:
+  `docs/en-US/CAPABILITIES.md` makes the `io : Io` parameter the capability.
+- **`fut.await(io)` is a respelling.** The same two values meet at the same
+  call, and no error becomes impossible.
+
+### 16.2 What is true today
+
+- **A handle is one pointer.** `JoinHandle(T)` and `ScopedJoinHandle(T)` are
+  `struct(__future : *T)`, move-only, `!Send` and `!Sync` (`std/prelude.yo`).
+- **`h.await(io)` drives whatever `io` it is given.** It is the builtin
+  `__yo_join_handle_await(self, io)`. In a sync context and in a task alike
+  it lowers to `io.vtable.run_until(io.ctx, fut)` and then reads the result
+  (`generate_join_handle_await`, `src/codegen/exprs/await.yo`). Nothing
+  relates the argument to the task.
+- **No wrong executor is reachable yet.** A thread has one complete executor,
+  the native loop; a handle cannot leave its thread; and a Yo-written `Io`
+  forwards `run_until` (guard rail 5).
+  `tests/async/io-interface.test.yo` ("a sync await through a field receiver
+  and JoinHandle.await call the handed Io's run_until") awaits a natively
+  spawned handle through a decorator, and passes because the decorator
+  forwards.
+- **It becomes reachable at EX-3.** A test body holds the native `io`, builds
+  a simulation executor and spawns on it. `h.await(io)` with the native `io`
+  then drives a loop that never runs the task, and hangs.
+- **A task already records its `Io`.** `io.spawn(f)` and a sync-context
+  `io.await(f)` copy the receiver into the root frame's `Io` slot before the
+  entry is called (`__yo_future_set_io`, `src/codegen/types/generation.yo`),
+  and the task type's table says where the slot is (`io_offset`;
+  `_slot_io_offset`, `src/codegen/exprs/async.yo`; D12, built by AFA-4b and
+  E-6c-1). Measured: a state machine and a no-await `sync_fut_t` both carry
+  `io_offset = offsetof(…, __yo_param_0)`; a body with no binder is rejected
+  ("expected 1 regular parameters, got 0"), so every `io.async` task has the
+  slot once E-6c-2 has deleted bundle rows.
+- **One header kind has no slot: an operation cell.**
+  `io.spawn(io.vtable.*.sleep(io.ctx, ms))` compiles, the header's `vt` is
+  null, and `__yo_future_set_io` writes nothing. Three tests do this
+  (`tests/async/join-handle.test.yo`, `tests/async/sm-protocol.test.yo`
+  twice); std does not, and guard rail 1 keeps `IoFuture` inside `std/sys`.
+- **`h.join(io)` does not use its `io` to reach the task.** The argument is
+  the receiver of the `io.async` that builds the cold future. The body parks
+  on its binder's `io`, registers the park as a waiter of the task
+  (`__yo_join_wait_add`) and ends with `self.await(io)` on a task that is
+  terminal by then (`std/async/index.yo`). A scoped child's join ends in
+  `__yo_scoped_join_handle_await(self, io)` the same way. `join_all`,
+  `race`, `any`, `race_first` and `any_first` are futures built on these.
+- **`abort`, `state`, `is_finished`, `as_ptr` and `Thread(T).join` take no
+  `io`.** `spawn_blocking` returns a future, not a handle; it makes its park
+  on its `io` parameter and brackets the native loop by name
+  (`__yo_async_loop_self_ptr`, `__yo_async_blocking_begin`, `std/thread.yo`).
+- **One function decides what an entry point is handed.**
+  `entry_param_c_value` (`src/codegen/utils/index.yo`) emits
+  `__yo_io_native()` for `main`'s `io` (`_main_call_args`) and for a
+  `Thread` or pool closure's (`src/codegen/exprs/parallelism.yo`). std never
+  calls `Io.native()`: one test, one cli-case and the manual do.
+- **`global_allocator` is built** (ZIG_STYLE_ALLOCATORS C0 Generation A,
+  v0.2.87): an entry-module `::` declaration, checked by E0960 to E0965.
+  E0941 to E0959 and E0966 upward are free on develop and on every
+  `v0286` to `v0289` branch of the remote.
+- **Yo has no debug build.** `--release` was removed as an alias of
+  `--optimize 2`, and std has no assertion that compiles out
+  (`std/assert.yo`, "Stability"). The existing opt-in async check is
+  `YO_ASYNC_STRICT=1`: a cached read of the environment in
+  `__yo_async_poll_step` (`src/codegen/async/runtime-core.yo`), set by
+  `yo test` for every test binary (`src/main.yo`).
+- **`yo effects` reads an `Io` out of a parameter's type**: the prelude `Io`,
+  or a struct or enum that holds one, two levels deep
+  (`_effect_kinds_of_type`, `src/main.yo`). LH-5a, in flight for v0.2.87,
+  walks the whole type.
+- **EX-0's request 3 has not landed.** The `spawn` entry's doc comment says
+  "Start a cold future as a task on this loop", and neither it nor the IO
+  plan's §3 states D3. Requests 1 and 2 landed.
+
+### 16.3 Decisions
+
+| | Decision |
+| --- | --- |
+| **X1** | D1 stands. No `fut.await()`, `fut.spawn()` or `fut.await(io)`, and no current executor per thread |
+| **X2** | **`JoinHandle(T).await` takes no `io`.** A wait on a task that is not terminal calls `run_until` on the `Io` the task was started under |
+| **X3** | **The task block is the record, and the handle stays one pointer.** The wait reads the root frame's `Io` slot through the task type's `io_offset`. No method hands that `Io` out of a handle |
+| **X4** | **A wait on a terminal task calls no entry.** `join`'s last step and a scoped child's are such waits, so `__yo_scoped_join_handle_await` loses its `io` too |
+| **X5** | **`join`, `join_all`, `race`, `any`, `race_first`, `any_first`, `timeout` and `select` keep `io`.** It is the receiver of the cold future they build, as in every function that returns one |
+| **X6** | **An operation cell has no slot, and its wait drives the thread's native loop**, which is the only executor that makes a pending cell today. At EX-3, `io.spawn` and `BoxFuture.new` of an operation value are rejected (E0971), unless AFA-9 has removed the cell by then |
+| **X7** | **`global_io :: <value>;` in the entry module chooses what the runtime's entry points hand out**: `main`'s `io`, a `Thread` closure's, a pool task's, a test body's. The value's type implements `GlobalIo`, a per-thread factory. With no declaration it is the native `Io`, as today |
+| **X8** | **No `Io` is reachable by name.** There is no `Io.global()`. Reading `global_io` as a value is an error, and `addr_of(global_io)` needs the pragma that `Io.native()` needs |
+| **X9** | **A task registers a wait only with its own executor.** Under `YO_ASYNC_STRICT=1` a wait that crosses executors on one thread panics where it is registered. Two `Io` values name one executor when their `executor` entries answer the same pointer; a decorator forwards the entry |
+| **X10** | X2 to X5 land before the 0.3 freeze, as JH-A (v0.2.88) and JH-B (v0.2.89). X6's rejection, X7, X8 and X9 land with EX-3's Generation B |
+
+*Judgment:* X3 at about 0.85, against a handle that stores a copy of the
+`Io` (§16.12). X7 at about 0.7: it reverses §5, on the evidence of §16.5.
+
+Registry: this amendment adds the rows `USER_DEFINED_IO_EXECUTORS.X2`, `.X7`
+and `.X9` to `plans/DECISIONS.tsv`. It changes no row.
+`ERRORS_AS_VALUES.future-no-row` ("the `Io` is the receiver of
+`io.await`/`io.spawn`") is X1, and `VALUES_AND_OWNERSHIP.A3` (the handle is
+move-only, and joining consumes it) is untouched.
+
+### 16.4 Change 1: `h.await()`
+
+**The signatures.** Everything not listed is unchanged.
+
+```yo ignore
+// std/prelude.yo, from JH-B
+extern(
+  "Yo",
+  __yo_join_handle_await : (fn(generic(T : Type), self : JoinHandle(T)) -> Option(T)),
+  __yo_scoped_join_handle_await : (fn(generic(T : Type), self : ScopedJoinHandle(T)) -> Option(T))
+);
+impl(generic(T : Type), JoinHandle(T), await : __yo_join_handle_await);
+
+// std/async, unchanged: a function that builds a cold future takes `io`
+join : (fn(self : Self, io : Io) -> Impl(Future(Option(T))))      // on both handle types
+join_all : (fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(ArrayList(Option(T)))))
+
+// What a program writes
+h := io.spawn(work(io));
+r := h.await();                   // main, or any plain function: drives the task's own loop
+r := io.await(h.join(io));        // inside a task: suspends
+```
+
+`abort`, `state`, `is_finished`, `as_ptr`, the two `Drop` impls,
+`Thread(T).join` and `spawn_blocking` are unchanged: none takes an `io` to
+reach a loop.
+
+**The lowering.**
+
+```c
+void* fut = h.__future;
+if (state(fut) != -1 && state(fut) != -2) {     // not terminal (X4)
+  Io io;
+  if (__yo_task_io(fut, &io))                   // the root frame's Io slot, at vt->io_offset
+    io.vtable->run_until(io.ctx, fut);
+  else
+    __yo_io_run_until(fut);                     // an operation cell: the native loop (X6)
+}
+/* read the result and release the handle's reference, as today */
+```
+
+`__yo_task_io` is emitted beside `__yo_future_set_io`, which writes the slot
+it reads. It is the reader EX-3's `Task.io()` needs (§8), built early.
+
+**Representation and size.** `JoinHandle(T)` stays `struct(__future : *T)`:
+8 bytes in a local, in a frame that holds a handle across an `await` and in
+each element of an `ArrayList(JoinHandle(T))`. A scoped child's block is
+already a field of its parent's frame (AFA-6) and its handle one pointer
+beside it; neither grows. The task block does not grow either: the `Io` slot
+is the body's own parameter. So AFA-8's frames pay nothing, where a handle
+holding its own copy would pay 16 bytes per handle.
+
+**Why the slot can be trusted.** The handle holds a reference to the block
+until its await or its drop, so the slot outlives the read. The slot is a
+`Copy` parameter of the root frame: the abort walk drops nothing in it, and
+the ASan poisoning of AFA-3 covers a finished child's await slot, not the
+root's parameters. A spawned `BoxFuture` is a block of its body's type, with
+that type's `io_offset`. A `spawn_send` proxy (D7) is an ordinary task on the
+caller's loop.
+
+**Decorators, and why change 1 compares nothing.** `h.await()` receives no
+`Io`, so there is nothing to compare the owner with. The slot holds the spawn
+receiver exactly. If that was a decorator, the wait calls the decorator's
+`run_until`, which forwards (guard rail 5; §15.2's provided body). A
+decorator's state must outlive the tasks spawned through it, which is
+already the rule for their bodies (§15.4).
+
+**X4.** A terminal task needs no loop, so the wait calls no entry. `join`'s
+last line becomes `self.await()`, and the scoped builtin stops taking the
+`io` it never needed. A decorator no longer sees a `run_until` call for a
+task that had already finished. Inside a task, `h.await()` of a task that is
+still running blocks and nests the loop, as `h.await(io)` does today, and
+`YO_ASYNC_STRICT=1` panics there; `io.await(h.join(io))` stays the form for a
+task.
+
+**X6.** An operation cell is the one hot value of future type
+(ALLOCATION_FREE_ASYNC §1), and `spawn` leaves it as it is: the handle is a
+second view of a running operation. Through 0.3 only the native table makes a
+pending cell: a Yo-written `Io` answers with `IoFuture.completed`, forwards,
+or builds on the native `park` (rule 4). So driving the native loop is exact.
+EX-3 lets a Yo-written executor complete an operation later, and then a
+cell's loop cannot be read from the cell. EX-3 therefore rejects the two
+expressions that put a cell behind a handle, statically, by the operand's
+type: `io.spawn(op)` and `BoxFuture.new(op)`. The replacement is
+`io.spawn(io.async((io : Io) => io.await(op)))`. With that error the
+fallback branch is unreachable and is deleted, so the lowering names no
+native symbol, which §5's reactor-on-demand rule needs. AFA-8 Generation C
+already deletes the cell `sleep` and `park` that two of the three test sites
+use.
+
+**`h.await()` hides no effect.** A handle is made only by `io.spawn`, which
+took an `io`; the function waiting on it was handed the handle; and it can
+start no operation with it (X3: no accessor). In the words of
+`docs/en-US/CAPABILITIES.md`, the wait takes "a value the caller hands
+over". `yo effects` reports a parameter that is, or holds, a `JoinHandle` or
+a `ScopedJoinHandle` as kind `io`, so a function that may run a loop still
+shows in the report.
+
+**The old spelling.** From JH-B, `h.await(io)` is E0603 (argument count),
+with a note: "`JoinHandle.await` takes no `io`: the wait runs on the `Io`
+the task was started under". Agents trained on earlier Yo will write the old
+form, so the note is part of the change.
+
+### 16.5 Change 2: the root `global_io` declaration
+
+**What it decides.** Which `Io` implementation an entry point hands to code
+that asks for one: `main :: (fn(io : Io) -> unit)`, the closure of
+`Thread(T).spawn`, a pool task, a test body. Nothing else. A function still
+reaches an `Io` only through a parameter.
+
+**Why §5's rejection is reversed for this form.**
+
+1. **The runtime owns entry points a `main` cannot reach.** §5's two-line
+   `main` chooses the executor for what `main` awaits. A `Thread` closure
+   and a pool task are handed `__yo_io_native()` by generated code, whatever
+   `main` built, and std code that starts a thread passes that on. A program
+   on a target with no native loop then has no `Thread` (§5 says so).
+2. **The file does say it.** §5's objection was that `main`'s `io` would
+   mean something the file does not say. The declaration is legal only in
+   the entry module (E0966), the module that holds `main`.
+   `global_allocator` set that precedent and its mechanism.
+3. **EX-3's own acceptance needs it.** "The async suites pass unchanged on
+   the simulation executor" has no other route: a test body is handed its
+   `io` by the runner's generated `main`.
+4. **It gives `main(io : Io)` a meaning with no native runtime.** One
+   program text runs hosted and freestanding.
+
+`yo.toml`, `build.yo` and a `yo compile` flag stay rejected: C0's Generation B
+deletes `--allocator` for the same reason. D10's two signatures stand, and a
+`main` that takes no `io` and builds its executor by hand stays legal.
+
+**Grammar and rules.** They are C0's
+([`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) §7.1), with `GlobalIo`
+for `GlobalAlloc`:
+
+```yo ignore
+// The entry module
+{ Deterministic } :: import("std/io/sim");
+global_io :: Deterministic(seed : u64(42));
+
+main :: (fn(io : Io) -> unit)({
+  io.await(app(io));              // the simulation's Io; so is every Thread's and every test body's
+});
+export(main);
+```
+
+- `global_io :: <value>;` at the entry module's top level binds a comptime
+  value that is constant-emittable. The compiler emits it once, as the C
+  static `__yo_global_io`.
+- `addr_of(global_io)` names that static, and any other use of the name is
+  an error (E0969), as for `global_allocator`.
+- The value's type implements `GlobalIo`:
+
+```yo ignore
+// std/async/executor (EX-3)
+GlobalIo :: trait(
+  /// The calling thread's `Io`. The runtime calls it on a thread each time it
+  /// hands that thread's code an `io : Io`. Every call on one thread answers
+  /// the same value until `thread_exit`.
+  thread_io : (fn(state : *Self) -> Io),
+  /// The calling thread is ending: release what `thread_io` made for it.
+  thread_exit : (fn(state : *Self) -> unit)
+);
+// The default, spelled out: `global_io :: Native;`
+NativeIo :: struct();
+impl(NativeIo, GlobalIo(thread_io : ((state) -> Io.native()), thread_exit : ((state) -> ())));
+```
+
+- **A factory, not an `Io`.** An `Io` is one thread's loop (D2), so one
+  static cannot be the value. `thread_io` runs on the thread it answers for.
+  The receiver is `state : *Self` for C6's reason: every thread calls
+  through the one static.
+- **Per-thread state** is the executor's: a `thread_local` binding in its
+  module, or `Io.from(&STATE)` over one static state for a program that
+  starts no thread (§15.3). A per-thread `Io` built at run time uses
+  `Io.from_raw` until §15.6's safe source of `static` exists.
+- **Codegen.** `entry_param_c_value` emits `thread_io` called on
+  `&__yo_global_io` where it emits `__yo_io_native()` today, and
+  `thread_exit` is called where the runtime runs its thread-exit hook (the
+  main wrapper, and a thread's cleanup). With no declaration both are
+  today's code.
+
+**Errors.** Fresh codes beside C0's block; the PR that builds them checks
+again that they are free.
+
+| Code | Raised when |
+| --- | --- |
+| E0966 | `global_io` is declared outside the entry module, or in a library build |
+| E0967 | The value is not constant-emittable (C0's rule: it owns a heap value, or holds a pointer that is not null, a function or `addr_of` of a `::` constant) |
+| E0968 | The value's type has no `GlobalIo` impl |
+| E0969 | `global_io` is read as a value |
+| E0970 | On a target with no native runtime: an entry point takes an `io : Io` and the root declares no `global_io`, or `Io.native()` is called |
+| E0971 | `io.spawn` or `BoxFuture.new` of an operation value (X6) |
+
+**How it meets what exists.**
+
+| With | Rule |
+| --- | --- |
+| `global_allocator` | Independent declarations with one rule set. `thread_io` runs after module initializers and may allocate. A `GlobalAlloc` method has no `Io` and cannot ask for one |
+| `Io.native()` | Unchanged: the calling thread's native loop, under the pragma. A program links the reactor when it references it (§5), so a root whose `global_io` is not built on the native loop links none. A decorator used as `global_io` calls `Io.native()` in its `thread_io` |
+| `main` | `main(io : Io)` receives `thread_io`'s answer. `main()` asks for nothing, and D10's hand-built executor is unchanged |
+| `Thread(T).spawn`, `spawn(&pool, cb)`, `spawn_on` | The closure receives `thread_io`'s answer on the new thread; `thread_exit` runs when that thread ends. After EX-2 the pool's `submit` decorates that value (§7) |
+| `spawn_blocking` | It brackets the native loop by name, which is wrong under any complete executor, declared or hand-built. GI moves the bracket behind the park's token (R5) |
+| `yo test` | A test file is an entry module and may declare `global_io`. `yo test --io sim` is the runner's override, as `yo test --allocator debug` is the heap's: each test root is compiled as if it declared std's simulation executor, unless it declares its own. No `yo compile` or `yo build` flag exists |
+| A library build | E0966. Whether a library's thread entries call the program's `thread_io` follows the ruling on `issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` |
+| Freestanding and no-libc targets | [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P0 to P9 keep the native runtime, so nothing changes there. On a target with none (its P10), `global_io` is how an entry point gets an `Io` at all; without it, E0970 |
+
+**X8.** `Allocator.global()` exists because allocation is ambient
+(`docs/en-US/CAPABILITIES.md`, "What every function may do"). An `Io` is a
+capability, so the parity stops here: the declaration adds no accessor.
+`addr_of(global_io)` is a raw pointer and so needs
+`pragma(Pragma.AllowUnsafe)`, the gate `Io.native()` has. It is how an
+executor's module reads its own state, a simulation's clock for one.
+
+### 16.6 Change 3: a task waits only on its own executor
+
+**The rule.** Every wait a task registers is registered with the executor
+that runs the task. Two complete executors on one thread stay legal, in
+sequence and nested: a test body on the native loop that drives a simulation
+with a sync-context `sio.await(...)` is EX-3's own test shape. What cannot
+work is a wait that crosses them: the task is suspended on a loop that the
+thread is not driving, and nothing will wake it.
+
+**Looking through decorators.** One entry is added to `IoVTable`, in the
+Generation A and B pair that adds `schedule` and `post` (R6):
+
+```yo ignore
+/// The identity of the complete executor this `Io`'s tasks run on.
+executor : (fn(ctx : ?*void) -> ?*void)
+```
+
+The native table answers its loop pointer. `IoOps`'s provided body forwards
+to `inner`, and answers `state` when `inner` is `.None` (§15.2). Two `Io`
+values name one executor when the answers are equal. A table copied from the
+native one, today's decorator, answers the native loop without knowing.
+
+**Where it is checked.** Three registrations, each with both `Io` values in
+hand:
+
+| Registration | Compared |
+| --- | --- |
+| An in-task `x.await(f)` or `x.spawn_scoped(f)` | `x` and the task's `Io`. Omitted at compile time when `x` is the body's own binder, the usual site. An operation's entry is called through the frame's `Io` (guard rail 1), so this covers operations by induction |
+| A join wait (`h.join(io)`, and the list combinators' `_wait_any`) | The waiting task's `Io` and the joined task's |
+| A park waited on (`p.wait(io)`) | The `Io` that made the park (its token, §6) and the waiting task's |
+
+Not checked, because they are not waits of a task: `io.spawn(f)` on another
+executor (a detached start), a sync-context `io.await` (it is the driver),
+`h.await()` (it drives the owner) and `Waker.wake` (it goes through `post`).
+
+**When, and what it costs.** The check is armed by `YO_ASYNC_STRICT=1`,
+which `yo test` sets, beside the nested-loop panic that variable already
+arms; it becomes the default when that one does. Unarmed, a registration
+that was not omitted costs one cached load and a predicted branch. Armed, it
+compares the two `Io` values word for word and calls the two `executor`
+entries only when they differ. It adds no byte to a handle, a header or a
+frame. The panic names the registration: "a task waited on another
+executor: nothing will wake it while this thread drives only its own. Wait
+from a sync context with `h.await()`, or start both on one `Io`."
+
+*Judgment:* the rule is per wait, not per thread, at about 0.8. A `turn`
+entry (§6, not decided) would let one executor drive another; the executor
+that does so would then answer for both, and the rule is revisited there.
+
+### 16.7 Parity with `Allocator`
+
+| | `Allocator` | `Io` |
+| --- | --- | --- |
+| The value | `{ ctx, vtable }`, two words, `Copy` | The same, and `!Send` |
+| A typed table | `AllocOps`, `Allocator.from`, `from_raw` | `IoOps`, `Io.from`, `from_raw` (§15) |
+| Who records the owner | The placed block: an owner prefix `{ ctx, vtable }` | The task block: the root frame's `Io` slot, found through `io_offset` |
+| The handle | `Box(T)`: one pointer | `JoinHandle(T)`: one pointer |
+| The wrong owner | Impossible: a free routes by the prefix | Impossible from JH-B: a wait routes by the slot |
+| With no record | An untagged block is the global allocator's | An operation cell is the native loop's (X6) |
+| The root declaration | `global_allocator`: one static, shared by every thread | `global_io`: one static factory, one `Io` per thread |
+| Reachable by name | `Allocator.global()`: allocation is ambient | Nothing: an `Io` is a capability |
+
+### 16.8 Stages
+
+| Stage | Release | Seed | Content | Acceptance |
+| --- | --- | --- | --- | --- |
+| **JH-A** | v0.2.88, branched after E-6c-2 merges | A | Compiler only. Against the prelude's two-parameter declaration the `io` argument of `h.await` may be left out, and codegen then emits §16.4's lowering; a call that passes `io` lowers as today. `__yo_task_io`. `yo fix --handle-await` drops the argument of a call resolved to the builtin (`AGENTS.no-compat-shims`). About 250 lines | `tests/async/join-handle.test.yo`: `h.await()` in `main`, in a plain function and as a `join` tail; a task spawned through a counting decorator and still suspended is waited through that decorator's `run_until`; a finished one calls no entry; an operation cell's handle still waits. No emit-diff at a `h.await(io)` site. A cli-case for the fix |
+| **JH-B** | v0.2.89, once `SEED_VERSION` carries JH-A | B | The prelude's two builtins lose `io`. `std/async`'s two lines. The sweep of §16.9 by the seed's `yo fix`. The compiler's pass-`io` lowering and the fix rule are deleted; E0603 gets §16.4's note. `yo effects`' handle kind. EX-0's request 3 (the `spawn` entry's doc comment and the IO plan's §3 state D3). The documents of §16.10 | The grep of §11's row finds only its two exceptions. `tests/async/io-interface.test.yo`'s second decorator test asserts the opposite of today's: a natively spawned handle's wait does not reach the decorator. `scripts/check-embedded-yo.sh`, `scripts/check-docs.py`, develop's battery |
+| **GI** | EX-3's Generation B; target v0.3.3 | A | The `global_io` declaration, `GlobalIo` and `Native` in `std/async/executor`, E0966 to E0970, the entry and thread-exit calls, `yo test --io sim`, `spawn_blocking`'s bracket behind the park's token. One generation: std gains a trait and no use of a new builtin. About 400 lines | A root declaring the simulation executor runs `main`, a `Thread` and a pool task on it. A `main(io : Io)` under a root that declares the blocking `Io` links no reactor (checked on the emitted C). The five errors have cli goldens. The async suites pass under `yo test --io sim` (EX-3's acceptance) |
+| **XE** | EX-3's Generation B; target v0.3.3 | A, B | The `executor` entry, in the pair that carries `schedule` and `post`; the three checks of §16.6; E0971. About 200 lines | Each of the three crossings panics with its message under `yo test`, and the same programs on one executor pass. Unarmed, `async-chain` and the channel ping-pong are within noise |
+
+**Why JH fits before the freeze.** JH-A is seed-neutral and changes no
+emitted C for existing code. JH-B needs no Generation C: the compiler's
+source holds no `h.await(io)` (its 6 hits are comments and diagnostic
+examples), so the old lowering goes in the PR that sweeps the tree. That
+leaves v0.2.90 free. If JH-A misses v0.2.88, JH-B moves to v0.2.90. If it
+misses v0.2.89 the pair moves to v0.3.1 and v0.3.2, and 0.3 ships
+`h.await(io)`: the freeze is not held for it.
+
+**Order against the lanes in flight.** JH-A reads the vtable E-6c-2
+reshapes (`{resume, cancel_pending, io_offset}`), so it branches after that
+merges. AFA-8 Generation B rewrites `join`'s body in v0.2.88; JH-B edits its
+last line a release later.
+
+**EX-3's target.** EX-3 had no release. So that GI and XE have one, this
+amendment targets its Generation A at v0.3.2, B at v0.3.3 and C at v0.3.4,
+after AG-1 (v0.3.1), which builds on the same state-machine lowering that
+EX-3's wake routing edits. If AFA-9 is adopted, EX-3's Generation A follows
+AFA-9's last generation (§15.6: the operation members are written once). A
+target, not a gate.
+
+### 16.9 The migration count
+
+`git grep` on `3882a2ec3`, outside `plans/`, `issues/` and `code-reviews/`
+(records; 109 more occurrences there are not rewritten). `.await(io)` is a
+handle's wait at every site but one, because `io.await(io)` means nothing.
+The one is `t.await(io)` in `tests/async/join-handle.test.yo`, a user type's
+own method, which stays. The fix rule resolves the callee, which is why the
+sweep is `yo fix` and not a text replacement.
+
+| Where | Occurrences | Files | Note |
+| --- | --- | --- | --- |
+| `tests/` | 248 | 47 | 245 `.await(io)`, 13 of them in 12 cli-cases; `h.await(e)` twice and `h.await(fake)` once |
+| `docs/en-US/ASYNC_AWAIT.md`, `docs/zh-CN/ASYNC_AWAIT.md` | 56 | 2 | 28 each: 24 in `yo` blocks, 4 in prose |
+| `scripts/bench/` | 13 | 5 | |
+| `src/` | 6 | 3 | Comments, and three example programs in `src/diagnostics-registry.yo` |
+| `.github/` | 5 | 3 | Two instruction files; one program embedded in `install-scripts.yml`, which the latest published release compiles and no per-PR gate does (`issues/2026-12-10-the-windows-build-run-smoke-in-install-scripts-yml-is-outside-the-embedded-yo-gate.md`) |
+| `std/` | 4 | 2 | One call (`join`'s tail); three doc-comment mentions |
+| `pack/context.md` | 1 | 1 | |
+| **Total** | **333** | **63** | Plus the two prelude declarations and one `__yo_scoped_join_handle_await(self, io)` call |
+
+Not migrated, by X5: 99 `.join(io)` and about 90 combinator calls.
+
+### 16.10 Statements that become wrong, by the stage that rewrites them
+
+Nothing below is edited by this amendment: the manual and the pack describe
+the language as built.
+
+- **JH-B.**
+  - `docs/*/ASYNC_AWAIT.md`: every `handle.await(io)`; "Waiting for spawned
+    tasks from inside a task" ("`handle.await(io)` is a blocking wait").
+  - `docs/*/CAPABILITIES.md`: the `yo effects` kinds gain the handle.
+  - `pack/context.md`: the async example's `a.await(io)`.
+  - `.github/instructions/yo-design.instructions.md` (the `JoinHandle`
+    block, three mentions) and `c-codegen.instructions.md` (the
+    `handle.await(io)` lowering).
+  - `std/prelude.yo`: the doc comments of `JoinHandle`, `await` and the
+    `spawn` entry. `std/async/index.yo`: the module docs and `join`'s.
+  - The IO plan's §2.1: "`JoinHandle.await` from a sync context becomes
+    `io.vtable.run_until(io.ctx, f)`" becomes the task's own `Io`.
+- **GI.**
+  - `docs/*/ASYNC_AWAIT.md`, "An `Io` is a value": "`main` receives the
+    calling thread's native `Io`. A `Thread` or pool task is handed its
+    worker's", and the paragraph that says `Io.native()` "exists for the
+    runtime's entry points".
+  - `std/prelude.yo`: `Io`'s doc comment, the same sentence.
+  - `docs/*/CAPABILITIES.md`: the "Start a thread" row ("an `Io` for the new
+    thread's own event loop").
+  - `docs/*/EXPLICIT_ALLOCATORS.md` gains the sibling declaration.
+  - §5, D10 and §13 here, already marked.
+- **XE.** `docs/*/ASYNC_AWAIT.md`: the `YO_ASYNC_STRICT=1` paragraph gains
+  the second panic. The IO plan's §3 gains the `executor` entry.
+
+### 16.11 Risks
+
+| | Risk | Answer |
+| --- | --- | --- |
+| R11 | **JH is new work in two release rows that are already full**, with one release of slack before the freeze | JH-A is small and seed-neutral, and §16.8 says where the pair goes on each slip. 0.3 is not held for it |
+| R12 | **A header with no `Io` slot.** The wait falls back to the native loop | True of an operation cell only, measured (§16.2); exact while only the native table makes a pending cell. EX-3 rejects the two expressions that hand one out (E0971) |
+| R13 | **The slot holds a decorator whose state has died** (a decorator on the stack, today's test pattern) | The task's body already runs on that `Io`, so the program was wrong before the wait. `Io.from` requires a static state at EX-3 (§15.4) |
+| R14 | **A program counted on choosing the loop**: `h.await(decorated)` on a natively spawned task, to see the wait | One test does. It asserts the new rule after JH-B. To observe a task's waits, spawn it through the decorator |
+| R15 | **`global_io` changes every library's `Io` from one line** | That is its purpose, and `global_allocator`'s. An operation the executor does not serve completes with `-ENOSYS` (§15.2), which std returns as an `Err` |
+| R16 | **A `thread_io` that is not idempotent** hands one thread two loops | The trait's contract; XE's check then fires on the first wait across them |
+| R17 | **The strict check rejects a legal program**: one executor driven by another | None exists in the tree, and none can until a `turn` entry does (§16.6) |
+| R18 | **E0966 to E0971 are taken by another lane first** | The building PR takes the next free codes; the numbers here are a reservation by convention only |
+| R19 | **EX-3's target (v0.3.2 to v0.3.4) meets AG-2 and AG-3 in v0.3.2** | Both edit async codegen. EX-3's Generation A is runtime C and builtins; if they collide, EX-3 moves one release, and GI and XE with it |
+
+### 16.12 Rejected
+
+- **`fut.await()` and `fut.spawn()`**; **`fut.await(io)`**. §16.1.
+- **A globally reachable `Io`** (`Io.global()`, or `global_io` readable as a
+  value). `io : Io` in a signature would stop meaning anything, and the
+  value would be wrong on every thread but one (X8).
+- **A handle that stores its `Io`** (`struct(__future : *T, __io : Io)`),
+  the proposal's wording. It works, and it gives an operation cell a
+  recorded spawner. It costs 16 bytes in every handle, in every frame that
+  holds one across an `await` and in every list element; it keeps a second
+  copy of a fact the task block has; it changes a prelude struct the seed's
+  codegen builds by field name; and it is not what `Box` does (§16.7).
+- **The owner `Io` in every task header.** 16 bytes on every task and every
+  operation, for a value the root frame already holds.
+- **Deleting `JoinHandle.await`** and leaving `io.await(h.join(io))`. One
+  spelling, no lowering to change. But a sync-context wait would then drive
+  the awaiter's loop, which is the hazard, and X2 makes that wait correct by
+  construction instead of checked in strict mode.
+- **`h.join()` without `io`.** The argument does not reach the task's loop,
+  so dropping it prevents no error (the argument made against
+  `fut.await(io)`). The body would need an `Io` to write `io.async` with,
+  which X3 does not give it. And `join` would be the one function returning
+  a future that takes no `io`, beside `join_all(handles, io)`.
+- **`JoinHandle(T)` as a `Future`, so that `io.await(h)` works.** A value of
+  future type is cold (ALLOCATION_FREE_ASYNC §1), and a handle names a
+  running task.
+- **Keeping `h.await(io)` and checking `io` against the task's `Io`.** A
+  redundant argument that can only be right or panic.
+- **One executor per thread as the checked rule.** It rejects the nested
+  simulation that EX-3's tests are made of. The rule is per wait (X9).
+- **The check in every build.** A park is on the channel fast path that
+  AFA-8 took to zero cells; the cost belongs to the mode that already arms
+  the nested-loop check.
+- **A check compiled in by a debug build.** Yo has none (§16.2).
+- **`--io` on `yo compile` or `yo build`, a `yo.toml` key, a `build.yo`
+  option.** §5, and C0's deletion of `--allocator`.
+- **`global_io` as an `Io` value, or as an `IoOps` type.** One static cannot
+  be every thread's loop. A factory can make the native `Io`, which has no
+  `IoOps` impl (§15.5).
+- **Rejecting `io.spawn` of an operation before 0.3.** It is reachable only
+  from a file that calls `io.vtable` under the pragma, and the fallback is
+  exact until EX-3.
+
+### 16.13 Decided 2026-12-10, and where this departs from the proposal
+
+The maintainer adopted the direction; the points below were decided in this
+design.
+
+1. **The surface of D1 stays.** As proposed.
+2. **`h.await()`.** As proposed, and before 0.3: JH-A in v0.2.88, JH-B in
+   v0.2.89.
+3. **Departure: the handle records nothing.** The proposal was "a
+   `JoinHandle` records the `Io` that spawned it". The task block already
+   does, so the handle reads it and stays one pointer (X3). What a program
+   observes is the same.
+4. **Narrowed: only `await` loses `io`**, with the scoped join's last step.
+   The proposal named "any other handle entry that takes an `io` only to
+   reach the owner loop". There is none: `join` and the combinators take
+   `io` to build a cold future (X5).
+5. **Added: a wait on a terminal task calls no entry** (X4), and an
+   operation cell's wait has a rule (X6).
+6. **`global_io`.** As proposed: a root declaration, not a reachable value,
+   with EX-3. Decided here: it is a per-thread factory (`GlobalIo`), it
+   also governs test bodies, its errors are E0966 to E0970, and the test
+   runner has one override.
+7. **Departure: the check is per wait and armed by `YO_ASYNC_STRICT=1`.**
+   The proposal was a debug-build check that one thread does not run two
+   complete executors. Yo has no debug build, and two executors on one
+   thread are legal when no wait crosses them.
+8. **EX-3 gets a target** (v0.3.2 to v0.3.4) so that GI and XE have a
+   release.
