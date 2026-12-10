@@ -16,10 +16,15 @@
 { default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, is_verify_outcome_name, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
-{ run_vc_query, verify_cache_dir } :: import("../../src/verifier/driver.yo");
-{ _z3_exists_sync, z3_version_of_binary, SolverProbe, probe_solver_at, solver_unavailable_line, z3_host_triple, z3_release_asset_name, Z3_VERSION } :: import("../../src/verifier/z3.yo");
+{ run_vc_query, verify_cache_dir, _cache_lookup, _cache_store, verify_cache_epoch_dir_name } :: import("../../src/verifier/driver.yo");
+{ _z3_exists_sync, _z3_temp_path, _z3_read_file_sync, z3_version_of_binary, SolverProbe, probe_solver_at, solver_unavailable_line, z3_host_triple, z3_release_asset_name, Z3_VERSION } :: import("../../src/verifier/z3.yo");
 { set_current_target, parse_target, host_target } :: import("../../src/target.yo");
 { current_dir } :: import("std/env");
+{ Path } :: import("std/path");
+{ metadata } :: import("std/fs/metadata");
+{ remove_dir_all } :: import("std/fs/walker");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
 // ---------------------------------------------------------------------------
 // Small term-construction helpers (shared by the golden tests below)
 // ---------------------------------------------------------------------------
@@ -555,8 +560,10 @@ test("real z3: second run is a cache hit (YO_TEST_Z3=1)", {
   if(!enabled, {
     println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
   }, {
+    root := _z3_temp_path(String.from("vcache-hit"));
     mut(cfg) := default_verify_run_config();
     cfg.no_cache = true;
+    cfg.cache_root = Option(String).Some(root.clone());
     binary := match(
       resolve_solver_sync(&cfg),
       .Resolved(path) => path,
@@ -565,30 +572,59 @@ test("real z3: second run is a cache hit (YO_TEST_Z3=1)", {
         String.new()
       }
     );
-    first := verifier_harness_self_test(&cfg, binary.clone());
+    q := _golden_query(u64(2));
+    first := run_vc_query(&q, &cfg, &binary);
+    assert(!first.cached, "no-cache run must not be cached");
+    mut(cfg2) := default_verify_run_config();
+    cfg2.cache_root = Option(String).Some(root.clone());
+    stored := run_vc_query(&q, &cfg2, &binary);
+    assert(!stored.cached, "the first cached run asks the solver, and stores");
+    second := run_vc_query(&q, &cfg2, &binary);
+    assert(second.cached, "cached run must hit");
     match(
-      first.get(usize(0)).cloned(),
-      .Some(r) => {
-        assert(!r.cached, "no-cache run must not be cached");
-      },
-      .None => ()
+      &second.verdict,
+      .Proved(_) => (),
+      _ => {
+        assert(false, "cached verdict must still be Proved");
+      }
     );
-    cfg2 := default_verify_run_config();
-    second := verifier_harness_self_test(&cfg2, binary.clone());
-    match(
-      second.get(usize(0)).cloned(),
-      .Some(r2) => {
-        assert(r2.cached, "cached run must hit");
-        match(
-          &r2.verdict,
-          .Proved(_) => (),
-          _ => {
-            assert(false, "cached verdict must still be Proved");
-          }
-        );
-      },
-      .None => ()
+    io.await(remove_dir_all(Path.new(root.as_str()), io)).unwrap();
+  });
+});
+// The harness self-test exists to catch a solver that answers wrongly, so it
+// must spawn the solver on every run: it reads and writes no cache, whatever
+// the run's config says
+// (issues/fixed/2026-12-09-the-solver-self-test-is-answered-from-the-verify-cache.md).
+test("real z3: the harness self-test never reads or writes the verify cache (YO_TEST_Z3=1)", {
+  enabled := match(
+    env.var("YO_TEST_Z3"),
+    .Ok(v) => (v == "1"),
+    .Err(_) => false
+  );
+  if(!enabled, {
+    println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
+  }, {
+    root := _z3_temp_path(String.from("vcache-selftest"));
+    mut(cfg) := default_verify_run_config();
+    cfg.cache_root = Option(String).Some(root.clone());
+    binary := match(
+      resolve_solver_sync(&cfg),
+      .Resolved(path) => path,
+      _ => {
+        assert(false, "no solver found: set YO_Z3_PATH or install the pinned z3");
+        String.new()
+      }
     );
+    (mut(round) : usize) = usize(0);
+    while(round < usize(2), {
+      results := verifier_harness_self_test(&cfg, binary.clone());
+      assert(results.len() == usize(2), "two self-test queries");
+      for(&results, r => {
+        assert(!r.cached, "a self-test verdict comes from the solver, never the cache");
+      });
+      round = (round + usize(1));
+    });
+    assert(!_z3_exists_sync(&root), "and the self-test stored nothing");
   });
 });
 
@@ -850,8 +886,8 @@ test("real z3: a --rlimit run stores its verdict under its own budget's key (YO_
     }
   );
   solver := z3_version_of_binary(&binary).unwrap();
-  own := `${verify_cache_dir()}/${verify_cache_key(&q, &cfg, &solver)}.json`;
-  default_slot := `${verify_cache_dir()}/${verify_cache_key(&q, &base, &solver)}.json`;
+  own := `${verify_cache_dir(&cfg)}/${verify_cache_key(&q, &cfg, &solver)}.json`;
+  default_slot := `${verify_cache_dir(&cfg)}/${verify_cache_key(&q, &base, &solver)}.json`;
   assert(_z3_exists_sync(&own), "the verdict is cached under the run's own budget");
   assert(!_z3_exists_sync(&default_slot), "and NOT under the default budget's key, where a default run would reuse it");
 });
@@ -900,3 +936,36 @@ _verdict_kind :: (fn(v : &VerifyVerdict) -> String)(
     .Infeasible(_) => String.from("infeasible")
   )
 );
+// ---------------------------------------------------------------------------
+// The cache lives under `<root>/e<EPOCH>/`, and a hit marks its entry used
+// (issues/fixed/2026-12-08-the-verify-cache-is-global-and-never-collected.md)
+// ---------------------------------------------------------------------------
+test("verify cache: entries live under the epoch directory of the run's root", {
+  root := _z3_temp_path(String.from("vcache-root"));
+  mut(cfg) := default_verify_run_config();
+  cfg.cache_root = Option(String).Some(root.clone());
+  assert(verify_cache_dir(&cfg) == `${root}/${verify_cache_epoch_dir_name()}`, "the run's directory is <root>/e<EPOCH>");
+  assert(verify_cache_epoch_dir_name().starts_with("e"), "named for the epoch");
+  _cache_store(&String.from("k1"), &String.from("q"), &VerifyVerdict.Unproven(String.from("unknown: incomplete")), &cfg);
+  assert(_z3_exists_sync(&`${root}/${verify_cache_epoch_dir_name()}/k1.json`), "the entry is <root>/e<EPOCH>/<key>.json");
+  io.await(remove_dir_all(Path.new(root.as_str()), io)).unwrap();
+});
+test("verify cache: a hit advances the entry's mtime, a miss touches nothing", {
+  root := _z3_temp_path(String.from("vcache-touch"));
+  mut(cfg) := default_verify_run_config();
+  cfg.cache_root = Option(String).Some(root.clone());
+  _cache_store(&String.from("k2"), &String.from("q"), &VerifyVerdict.Unproven(String.from("unknown: incomplete")), &cfg);
+  entry := `${verify_cache_dir(&cfg)}/k2.json`;
+  before := io.await(metadata(&Path.new(entry.as_str()), io)).unwrap();
+  io.await(sleep(Duration.from_millis(i64(50)), io));
+  assert(_cache_lookup(&String.from("absent"), &cfg).is_none(), "an absent key is a miss");
+  unchanged := io.await(metadata(&Path.new(entry.as_str()), io)).unwrap();
+  assert(unchanged.modified_time() == before.modified_time(), "a miss does not touch the entry");
+  text_before := _z3_read_file_sync(&entry).unwrap();
+  assert(_cache_lookup(&String.from("k2"), &cfg).is_some(), "the stored key hits");
+  after := io.await(metadata(&Path.new(entry.as_str()), io)).unwrap();
+  assert(after.modified().duration_since(before.modified()).is_ok(), "a hit moves mtime forward");
+  assert((after.modified().secs != before.modified().secs) || (after.modified().nanos != before.modified().nanos), "a hit changes mtime");
+  assert(_z3_read_file_sync(&entry).unwrap() == text_before, "and keeps the entry's text");
+  io.await(remove_dir_all(Path.new(root.as_str()), io)).unwrap();
+});

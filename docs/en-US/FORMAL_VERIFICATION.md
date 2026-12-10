@@ -1095,10 +1095,22 @@ compile` and `yo build` fail. `--require-solver` (on `check`, `compile` and
 `build`) or `YO_REQUIRE_SOLVER=1` turns the line into an error for every
 mode, so what CI proves is what ships. Whether a solver ran, and which one,
 is part of each `yo build` artifact's cache stamp: an artifact built without
-the solver is rebuilt once it is installed. Verdicts are cached per-obligation under
-`~/.cache/yo/verify-cache/` (keyed by the sha256 of the query, the
-solver binary's own `--version` output, and the run options); pass
-`--no-cache` to bypass. The query is the one the solver receives: the names
+the solver is rebuilt once it is installed. Verdicts are cached per-obligation
+in the project, under `<project>/yo-out/verify-cache/e<EPOCH>/<key>.json`
+(keyed by the sha256 of the query, the solver binary's own `--version` output,
+and the run options); pass `--no-cache` to bypass. The project is the
+directory of the nearest `yo.toml` at or above the file you check, compile or
+verify (the root `import("dep")` resolves through), so deleting `yo-out/`
+clears that project's verdicts and nothing else; a file outside any project
+uses the per-user `<cache>/verify-cache/` (`yo cache path`). `YO_VERIFY_CACHE_DIR`
+replaces both, which lets CI, or several worktrees of one repository, share
+one directory on purpose (two worktrees otherwise do not share verdicts).
+`<EPOCH>` is the cache format's epoch: a verifier change that the query text
+does not capture bumps it, and the old directory is never read again. A hit
+rewrites its entry, so its modification time means "last used"; `yo cache gc`
+removes the global directory's old epochs and entries unused for 30 days, and
+`yo cache clean` removes it whole. A verdict is always recomputable, so
+nothing a sweep removes is lost but time. The query is the one the solver receives: the names
 the compiler generates are numbered in order of appearance, and a query
 declares only the sorts and datatypes it uses, so a function keeps its
 verdicts when lines are inserted above it, when its file is named by

@@ -62,6 +62,8 @@ yo-out/
         └── my-project.wasm
 ```
 
+`yo-out/verify-cache/` beside the target directories holds the verifier's cached verdicts for this project (one `e<EPOCH>/` directory per cache-format epoch; see [Formal Verification](FORMAL_VERIFICATION.md)), so deleting `yo-out/` clears them and nothing else.
+
 ## `build.yo`
 
 The build file is a regular Yo source file that imports the `std/build` module. All build functions run at compile time and register artifacts and steps. What the package IS — its name, the modules other packages may import, and its dependencies — lives in the data file `yo.toml` next to it (see [Dependencies](#dependencies)); `build.yo` only says how to build it.
@@ -1207,10 +1209,10 @@ Dependencies are stored globally, once per distinct tree, so two projects (or tw
 # Show cache location
 yo cache path           # e.g., ~/.cache/yo
 
-# Remove the dependency store (package trees, mirrors, tag lists); cached Yo versions stay
+# Remove the dependency store (package trees, mirrors, tag lists) and the global verify cache; cached Yo versions stay
 yo cache clean
 
-# Remove only what no recorded project's yo.lock references any more
+# Remove only what no recorded project's yo.lock references any more, and the verify cache's stale entries
 yo cache gc
 ```
 
@@ -1225,6 +1227,7 @@ The layout under the cache root:
 ├── index/<sha256(url)>.tags      # the last `git ls-remote --tags` answer per remote (the tag source under --offline)
 ├── store.lock                    # the lock held while a tree is renamed into the store
 ├── projects                      # every project `yo install` ran in — what `yo cache gc` keeps
+├── verify-cache/e<EPOCH>/        # verifier verdicts for files outside any project (a project's own live in its `yo-out/verify-cache/`)
 └── versions/                     # cached Yo toolchains (`yo version`)
 ```
 
@@ -1368,11 +1371,11 @@ yo cache <action>
 
 Actions:
   path                   Print the global cache directory path
-  clean                  Remove the dependency store (store/, git/, index/); cached Yo versions are kept
-  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references
+  clean                  Remove the dependency store (store/, git/, index/) and the global verify cache (verify-cache/); cached Yo versions are kept
+  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references, and the verify cache's stale entries
 ```
 
-`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
+`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. It also sweeps the global verify cache (`<cache>/verify-cache/`, and `$YO_VERIFY_CACHE_DIR` when set): every `e<EPOCH>/` directory but the current one, every flat `<key>.json` left from before the epoch directories, and current-epoch entries no run has used in 30 days (a hit refreshes an entry's modification time). A verdict is always recomputable, so neither `clean` nor `gc` loses anything but time. A project's own `yo-out/verify-cache/` goes with its `yo-out/`. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
 
 ## Documentation Generation
 

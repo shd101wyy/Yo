@@ -16,6 +16,7 @@ pragma(Pragma.AllowUnsafe);
 { env } :: import("std/env");
 base64 :: import("std/encoding/base64");
 { Duration } :: import("std/time/duration");
+{ SystemTime } :: import("std/time/instant");
 { sleep } :: import("std/time/sleep");
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
@@ -1713,6 +1714,85 @@ gc_store :: (
     )
   })
 });
+/// What sweeping one verify cache root found and did (`gc_verify_cache`).
+VerifyGcReport :: struct(
+  /// Entries of the current epoch kept (used within the age limit).
+  entries_kept : usize,
+  /// Current-epoch entries removed because no run asked for them within the
+  /// age limit.
+  entries_expired : usize,
+  /// Epoch directories other than the current one, removed wholesale.
+  epochs_removed : usize,
+  /// Flat `<key>.json` files from before the cache had epoch directories.
+  legacy_removed : usize
+);
+/// `yo cache gc` on one verify cache root (`<root>/e<EPOCH>/<key>.json`): every
+/// directory but `current_epoch` goes wholesale, so does every flat `*.json`
+/// left from before the epoch directories, and a current-epoch entry whose
+/// mtime is more than `max_age_days` old goes too (a hit rewrites its entry,
+/// so mtime reads "last used"). A verdict is always recomputable: nothing a
+/// sweep removes is lost. Anything else under the root is left alone.
+gc_verify_cache :: (
+  fn(
+    root : &String,
+    current_epoch : &String,
+    max_age_days : usize,
+    io : Io
+  ) -> Impl(Future(Result(VerifyGcReport, AnyError)))
+)({
+  owned_root := root.clone();
+  owned_epoch := current_epoch.clone();
+  io.async((e : Io) => {
+    present := e.await(exists(Path.new(owned_root.as_str()), e));
+    if(!present, {
+      return(.Ok(VerifyGcReport(entries_kept : usize(0), entries_expired : usize(0), epochs_removed : usize(0), legacy_removed : usize(0))));
+    });
+    now := SystemTime.now().as_unix_secs();
+    cutoff := (now - (i64(max_age_days) * i64(86400)));
+    (kept : usize) = usize(0);
+    (expired : usize) = usize(0);
+    (epochs : usize) = usize(0);
+    (legacy : usize) = usize(0);
+    entries := try(e.await(read_dir(Path.new(owned_root.as_str()), e)));
+    (i : usize) = usize(0);
+    while(i < entries.len(), {
+      name := entries(i).file_name.clone();
+      is_dir := match(entries(i).file_type, .Directory => true, _ => false);
+      full := `${owned_root}/${name}`;
+      i = (i + usize(1));
+      cond(
+        (is_dir && (name != owned_epoch)) => {
+          try(e.await(remove_dir_all(Path.new(full.as_str()), e)));
+          epochs = (epochs + usize(1));
+        },
+        is_dir => {
+          current := try(e.await(read_dir(Path.new(full.as_str()), e)));
+          (ci : usize) = usize(0);
+          while(ci < current.len(), {
+            entry_name := current(ci).file_name.clone();
+            entry_path := `${full}/${entry_name}`;
+            ci = (ci + usize(1));
+            if(entry_name.ends_with(".json"), {
+              md := try(e.await(symlink_metadata(Path.new(entry_path.as_str()), e)));
+              if(md.modified_time() < cutoff, {
+                try(e.await(remove_file(Path.new(entry_path.as_str()), e)));
+                expired = (expired + usize(1));
+              }, {
+                kept = (kept + usize(1));
+              });
+            });
+          });
+        },
+        name.ends_with(".json") => {
+          try(e.await(remove_file(Path.new(full.as_str()), e)));
+          legacy = (legacy + usize(1));
+        },
+        true => ()
+      );
+    });
+    .Ok(VerifyGcReport(entries_kept : kept, entries_expired : expired, epochs_removed : epochs, legacy_removed : legacy))
+  })
+});
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
@@ -1754,5 +1834,7 @@ export(
   git_remote_url,
   fetch_package,
   GcReport,
-  gc_store
+  gc_store,
+  VerifyGcReport,
+  gc_verify_cache
 );

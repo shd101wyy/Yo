@@ -423,7 +423,7 @@ Suggested order: AN6 (filed), AN3 step 1, AN8 and AN7 with S6a, AN4 before S6b, 
 
 | Finding | Probe | Severity | Issue |
 | --- | --- | --- | --- |
-| The solver self-test is answered from the verify cache, so `verify: harness OK` is printed by a run whose solver answers `unsat` to everything | `p4` | S3 | `issues/2026-12-09-the-solver-self-test-is-answered-from-the-verify-cache.md` |
+| The solver self-test is answered from the verify cache, so `verify: harness OK` is printed by a run whose solver answers `unsat` to everything | `p4` | S3 | `issues/fixed/2026-12-09-the-solver-self-test-is-answered-from-the-verify-cache.md` |
 | A loop with `invariant(true)` and no `decreases` proves two contradictory `ensures` clauses, and the `ok` carries no marker | `p1` | by design (D12); a design question | AN3 here |
 | A hand-edited cache file turns `refuted` into `ok` | `p3` | by design; a local cache is not evidence | AN6 here |
 

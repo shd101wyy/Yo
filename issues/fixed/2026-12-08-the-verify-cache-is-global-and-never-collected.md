@@ -2,7 +2,7 @@
 
 **Severity:** S3: unbounded disk growth that no command reclaims. No wrong verdict.
 
-**Status: OPEN.** Filed 2026-12-08 from `plans/backlog/DEFAULT_ON_VERIFICATION.md` §5 item 10, which judged it an S-sized item for S4 and left it unfiled. The fix moves the cache into the project (maintainer, 2026-12-08). **Measured on:** the coordinator box, 2026-12-08, `origin/develop` `bfadf49ba`.
+**Status: FIXED 2026-12-09 (v0.2.87, VCACHE-1).** Filed 2026-12-08 from `plans/backlog/DEFAULT_ON_VERIFICATION.md` §5 item 10, which judged it an S-sized item for S4 and left it unfiled. The fix moves the cache into the project (maintainer, 2026-12-08). **Measured on:** the coordinator box, 2026-12-08, `origin/develop` `bfadf49ba`.
 
 ## Symptom
 
@@ -49,3 +49,15 @@ A cost to state, not a blocker: two worktrees of one repo no longer share verdic
 - **`tests/internal/verifier.test.yo`:** a hit advances the entry's mtime.
 
 All three fail before the fix: today the entry lands in the global directory, `gc` does not look at `verify-cache`, and `_cache_lookup` only reads.
+
+## Fix (2026-12-09)
+
+Landed as the recommendation says, with these decisions where it left a choice open:
+
+- **One root per run, not per file.** The solver pool answers many functions at once, so a run's `VerifyRunConfig.cache_root` is the root of its entry file (`yo check`/`yo compile`: the file; `yo verify`: the first collected file), not one root per function. A `yo verify` over directories of two projects therefore writes all its verdicts to the first one's `yo-out/`. Verdicts stay valid wherever they sit, so the cost is only a cold miss.
+- **`YO_VERIFY_CACHE_DIR` is the `verify-cache` root**, not an epoch directory: entries land in `<it>/e<EPOCH>/`, so the same sweep serves the override. `yo cache gc` sweeps it as well as the global root (CI prunes the shared directory this way); `yo cache clean` removes the global root only, because the override names a directory the user chose on purpose.
+- **Touch-on-hit is a rewrite of the entry with its own text** (`_cache_lookup`), not `utime(2)`: the driver's file shims are the portable set (a 1-arg Windows `mkdir` already forced `system(3)` there), and an entry another process reads mid-rewrite is corrupt, which is a miss.
+- **`yo cache gc` prints one `Verify cache <root>: ...` line per existing root**, and nothing for a root that does not exist, so the existing `cache-gc` goldens are unchanged.
+- The global root now comes from `get_global_cache_dir` (the driver had a second copy of the resolution order, without the Windows default).
+
+Tests: `tests/cli-cases/verify-cache-lands-in-the-project-yo-out`, `verify-cache-dir-override`, `verify-cache-outside-a-project-is-global` and `cache-gc-verify-cache` (a stand-in solver script that answers `unsat` and logs each query, so no Z3 is needed and the solver calls are counted), and two hermetic tests at the end of `tests/internal/verifier.test.yo`.

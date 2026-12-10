@@ -2,7 +2,7 @@
 
 **Severity:** S3: CI time. Verdicts are correct, but each run pays the full solver cost again.
 
-**Status: OPEN.** Filed 2026-12-08 from `plans/backlog/DEFAULT_ON_VERIFICATION.md` §5 item 13. Its judgment is that "CI persists `<cache>/verify-cache` between runs" and "no new mechanism is needed beyond `YO_CACHE_DIR`", but no workflow does this.
+**Status: FIXED 2026-12-09 (v0.2.87, VCACHE-2).** Filed 2026-12-08 from `plans/backlog/DEFAULT_ON_VERIFICATION.md` §5 item 13. Its judgment is that "CI persists `<cache>/verify-cache` between runs" and "no new mechanism is needed beyond `YO_CACHE_DIR`", but no workflow does this.
 
 ## Symptom
 
@@ -42,3 +42,11 @@ The workflow change is its own check:
 - a second `develop` run of the `verify` job logs `cached: proved` for the `std/spec` obligations;
 - its `harness` leg's wall time drops, with before → after taken from the two runs' step timings;
 - a PR that edits one `std/spec` contract re-solves only that function's obligations.
+
+## Fix (2026-12-09)
+
+`test.yml` restores the cache with `actions/cache/restore@v4` and saves it with `actions/cache/save@v4`, in the two jobs whose cost is solver time: the `verify` job's `harness` leg and `verify-src` (the self-verification sweep). The key is `verify-cache-<job>-<os>-z3<pin>-e<EPOCH>-<run id>` with a restore-key up to the epoch, so each run starts from the newest compatible cache and saves its own; only a `develop` push saves, after a prune step (other epoch directories, entries unused for 30 days). `guard-elision` stays uncached: its no-solver twin asserts a cold, solver-less build, and its 30-minute job is not where the solver time goes.
+
+The `harness` leg restores two directories, because the `yo verify` steps run the seed and a seed from before VCACHE-1 still writes the per-user `~/.cache/yo/verify-cache` (drop that path once `SEED_VERSION` carries the project-local cache); the tree-built binaries write `yo-out/verify-cache`.
+
+**The `YO_TEST_Z3` audit.** Every `YO_TEST_Z3=1` test (20 files under `tests/internal/`) runs the verifier in process with `default_verify_run_config()` and asserts on the verdicts it computes; only `verifier.test.yo` sets `no_cache`, for one run of one test. With a restored cache a regression in the encoder or the response parser would answer from a stored verdict and pass. So every `yo test` step of the `verify` job sets `YO_VERIFY_CACHE_DIR` to `/tmp/yo-verify-cache-tests`, a directory that is empty on the runner and never restored or saved, which makes those tests cold by construction (the override beats the global and the project root alike). The `yo verify` steps are the CLI end of the pipeline and take the cache: a hit there returns the verdict a solve would.

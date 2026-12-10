@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a check that covers nothing on a warm cache. `yo verify` prints `verify: harness OK` when both self-test verdicts came from `~/.cache/yo/verify-cache`, so a solver that answers `unsat` to every query passes the test meant to catch it. It needs a solver that is wrong and still reports the pinned version, which no normal install produces.
 
+**Status: FIXED 2026-12-09 (v0.2.87, with VCACHE-1).**
+
 Found 2026-12-09 while probing for `plans/backlog/ANNEAL_ADOPTION_CANDIDATES.md` (AN6). `yo 0.2.85` built from `ba0b91b93` (develop's parent plus a two-file codegen fix; `src/verifier/` is develop's), Z3 5.1.0.
 
 ## Reproducer
@@ -55,3 +57,7 @@ Read in `src/verifier/driver.yo`. `verifier_harness_self_test` sends its two que
 The self-test runs with the cache off, whatever the run's `cfg` says: a copy of `cfg` with `no_cache : true` for the two queries, about 30 ms at the measured 12 to 14 ms per solver start. A second, separate test may check that a stored verdict reads back.
 
 The fixing PR adds the test: with a warm cache and a solver stand-in that answers `unsat` to every query, `yo verify` must print `harness FAILED` and exit non-zero.
+
+## Fix (2026-12-09)
+
+`verifier_harness_self_test` runs its two queries with a copy of the run's config whose `no_cache` is true (and its doc comment now says the self-test never touches the cache), so it spawns the solver on every `yo verify`. Tests: `tests/cli-cases/verify-self-test-never-reads-the-cache` (a stand-in solver `smart-z3.sh` with two moods: `good` answers the self-test as Z3 does and warms the cache on the first run; the file `mode` is then switched to `lying`, which answers `unsat` to every query under the same version string, and the second `yo verify` must print `verify: harness FAILED` and exit non-zero; before the fix it printed `harness OK`), and `tests/internal/verifier.test.yo` ("the harness self-test never reads or writes the verify cache"; the old "second run is a cache hit" test used the self-test and now uses an ordinary query).
