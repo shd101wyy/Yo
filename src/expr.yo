@@ -3924,7 +3924,20 @@ instantiate_param_default :: (fn(de : &AstExpr, call : &AstExpr) -> AstExpr)({
   if(!is_caller_location_default(de), {
     return(clone_expr_fresh_ids(de));
   });
-  at := ast_expr_token(call);
+  // A method call's site is its method name (`x.site()` is `site`), the
+  // column a reader looks for; any other call's is its own token, the head.
+  at := match(
+    call,
+    Rc(.FnCall(_, func, _, _, _)) => cond(
+      ast_expr_is_fn_call_of(&func.*, BF_DOT, .Some(usize(2))) => match(
+        func.*,
+        Rc(.FnCall(_, _, Rc(dot_args), _, _)) => match(dot_args.get(usize(1)).cloned(), .Some(Rc(.Atom(_, name_tok))) => Rc.clone(name_tok), _ => ast_expr_token(call)),
+        _ => ast_expr_token(call)
+      ),
+      true => ast_expr_token(call)
+    ),
+    _ => ast_expr_token(call)
+  );
   head := Rc.new(
     TokenData(
       kind : TokenKind.Identifier,
