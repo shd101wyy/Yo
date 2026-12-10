@@ -120,12 +120,14 @@ instructions() { # <binary> <env...>: user-space instructions of one run
   local bin=$1
   shift
   if [ "${counter}" = perf ]; then
-    env "$@" "${PERF}" stat -x, -e instructions:u -o "${OUT}/stat" "${bin}" > "${OUT}/run.out"
-    sed -n 's/^\([0-9]*\),,instructions.*/\1/p' "${OUT}/stat"
+    env "$@" "${PERF}" stat -x, -e instructions:u -o "${OUT}/stat" "${bin}" > "${OUT}/run.out" 2> "${OUT}/run.err" || true
+    n=$(sed -n 's/^\([0-9]*\),,instructions.*/\1/p' "${OUT}/stat")
   else
-    env "$@" valgrind --tool=callgrind --callgrind-out-file=/dev/null "${bin}" 2>&1 > "${OUT}/run.out" |
-      sed -n 's/^==[0-9]*== Collected : \([0-9]*\).*/\1/p'
+    n=$(env "$@" valgrind --tool=callgrind --callgrind-out-file=/dev/null "${bin}" 2>&1 > "${OUT}/run.out" |
+      sed -n 's/^==[0-9]*== Collected : \([0-9]*\).*/\1/p')
   fi
+  # A run that does not print its sum line crashed: its cell reads CRASH (a MISS when gated).
+  if grep -q ' sum ' "${OUT}/run.out"; then echo "${n}"; else echo CRASH; fi
 }
 
 sum_of() { sed -n 's/.* sum \(-\{0,1\}[0-9]*\)$/\1/p' "${OUT}/run.out"; }
@@ -134,8 +136,13 @@ per_item() { # <binary> <w> <gen> <out>: instructions per item (the consumed run
   local bin=$1 w=$2 g=$3 o=$4 full base
   base=$(instructions "${bin}" BENCH_W="${w}" BENCH_GEN="${g}" BENCH_OUT="${o}" BENCH_COUNT="${COUNT}" BENCH_CONSUME=0)
   full=$(instructions "${bin}" BENCH_W="${w}" BENCH_GEN="${g}" BENCH_OUT="${o}" BENCH_COUNT="${COUNT}")
+  if [ "${base}" = CRASH ] || [ "${full}" = CRASH ]; then
+    echo CRASH
+    return
+  fi
   awk "BEGIN { printf \"%.2f\", (${full} - ${base}) / ${COUNT} }"
 }
+num() { case "$1" in '' | CRASH | -) return 1 ;; esac; }
 
 heap_allocs() { # <env...>: allocations of one run of the system-allocator build
   env "$@" valgrind --tool=memcheck --leak-check=no "${OUT}/bench-alloc" 2>&1 >/dev/null |
@@ -175,7 +182,7 @@ for w in ${WORKLOADS}; do
         printf 'ipi\t%s\t%s\t%s\t%s\t%s\n' "${cc}" "${w}" "${g}" "${o}" "${v}" >> "${raw}"
         if [ "${g}" = 0 ]; then
           hand_sum=${LAST_SUM}
-        elif [ "${LAST_SUM}" != "${hand_sum}" ]; then
+        elif [ "${v}" != CRASH ] && [ "${LAST_SUM}" != "${hand_sum}" ]; then
           echo "SUM MISMATCH: W${w} ${cc} out=${o}: hand ${hand_sum}, gen ${LAST_SUM}" >&2
           sum_fault=1
         fi
@@ -183,6 +190,8 @@ for w in ${WORKLOADS}; do
       h=${IPI["${cc},${w},0,${o}"]}
       if [ "${ARMS}" = 0 ]; then
         cell="${h}/-"
+      elif ! num "${h}" || ! num "${IPI["${cc},${w},1,${o}"]}"; then
+        cell="${h}/${IPI["${cc},${w},1,${o}"]}"
       elif [ "${o}" = 0 ]; then
         cell="${h}/${IPI["${cc},${w},1,${o}"]} = $(awk "BEGIN { printf \"%.2f\", ${IPI["${cc},${w},1,${o}"]} / ${h} }")"
       else
@@ -206,7 +215,8 @@ if command -v valgrind >/dev/null 2>&1; then
       for g in ${ARMS}; do
         base=$(heap_allocs BENCH_W="${w}" BENCH_GEN="${g}" BENCH_OUT="${o}" BENCH_COUNT="${ALLOC_COUNT}" BENCH_CONSUME=0)
         full=$(heap_allocs BENCH_W="${w}" BENCH_GEN="${g}" BENCH_OUT="${o}" BENCH_COUNT="${ALLOC_COUNT}")
-        v=$(awk "BEGIN { printf \"%.4f\", (${full} - ${base}) / ${ALLOC_COUNT} }")
+        v=CRASH
+        [ -n "${base}" ] && [ -n "${full}" ] && v=$(awk "BEGIN { printf \"%.4f\", (${full} - ${base}) / ${ALLOC_COUNT} }")
         ALLOC["${w},${g},${o}"]=${v}
         printf 'alloc\t%s\t%s\t%s\t%s\t%s\n' "${first_cc}" "${w}" "${g}" "${o}" "${v}" >> "${raw}"
         cell="${cell:+${cell}/}${v}"
@@ -274,16 +284,18 @@ misses=0
 verdict() { # <ok 0|1> <text>
   if [ "$1" = 1 ]; then echo "PASS  $2"; else echo "MISS  $2"; misses=$((misses + 1)); fi
 }
-le() { awk "BEGIN { exit !($1 <= $2) }" && echo 1 || echo 0; }
+le() { num "$1" && awk "BEGIN { exit !($1 <= $2) }" && echo 1 || echo 0; }
 for cc in ${CCS}; do
   [ -x "${OUT}/bench-${cc}" ] || continue
   for w in ${WORKLOADS}; do
     h=${IPI["${cc},${w},0,0"]}
     g=${IPI["${cc},${w},1,0"]}
-    r=$(awk "BEGIN { printf \"%.2f\", ${g} / ${h} }")
+    r=CRASH
+    num "${h}" && num "${g}" && r=$(awk "BEGIN { printf \"%.2f\", ${g} / ${h} }")
     ho=${IPI["${cc},${w},0,1"]}
     go=${IPI["${cc},${w},1,1"]}
-    d=$(awk "BEGIN { printf \"%.1f\", ${go} - ${ho} }")
+    d=CRASH
+    num "${ho}" && num "${go}" && d=$(awk "BEGIN { printf \"%.1f\", ${go} - ${ho} }")
     case "${w}" in
       1 | 3 | 4 | 5 | 6)
         verdict "$(le "${r}" 1.25)" "W${w} ${cc} natural gen÷hand ${r} <= 1.25"
@@ -303,7 +315,8 @@ for cc in ${CCS}; do
 done
 if command -v valgrind >/dev/null 2>&1; then
   for w in ${WORKLOADS}; do
-    d=$(awk "BEGIN { printf \"%.4f\", ${ALLOC["${w},1,0"]} - ${ALLOC["${w},0,0"]} }")
+    d=CRASH
+    num "${ALLOC["${w},1,0"]}" && num "${ALLOC["${w},0,0"]}" && d=$(awk "BEGIN { printf \"%.4f\", ${ALLOC["${w},1,0"]} - ${ALLOC["${w},0,0"]} }")
     verdict "$(le "${d}" 0)" "W${w} allocations per item, gen beyond hand ${d} <= 0 (natural)"
   done
 fi
