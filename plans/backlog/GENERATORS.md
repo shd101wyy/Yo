@@ -639,6 +639,20 @@ W6's hand twin fell from 29 instructions per item (round 1) to 17 under gcc, whe
 
 No generator allocates beyond its twin.
 
+**Round 1′** (2026-12-11, `89cf3ebe2` on develop `7d20cdb7c`: late frame entry, VERDICTS-109; the instrument of round 0′; `research/g1b-gates/m1-r1p`). **M1 passes: every gated cell, in one complete table.**
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 12 / 12 = 1.00 | 10 / 10 = 1.00 | +5 | +11 | 16 / 24 |
+| W2 | 44 / 38 = 0.86 | 37 / 32 = 0.86 | +9 | +22 | 16 / 56 |
+| W3 | 24 / 18 = 0.75 | 21 / 18 = 0.86 | +7 | +3 | 40 / 48 |
+| W4 | 51 / 51.5 = 1.01 | 79.5 / 79.5 = 1.00 | +6 | +18 | 16 / 24 |
+| W5 | 99 / 106 = 1.07 | 87 / 97 = 1.12 | +12 | +15.5 | 40 / 64 |
+| W6 | 17 / 21 = 1.23 | 78 / 40 = 0.51 | +24 | +18 | 48 / 56 |
+| W7 | 85 / 59 = 0.69 | 22 / 22 = 1.00 | +10 | +27 | — |
+
+No generator allocates beyond its twin. The margins are thin in two cells: W6 under gcc is 1.23 against 1.25, and out of line +24.0 against 24.
+
 M2 passes. 60 sessions of round 0 and 3 repair sessions, USD 9.68:
 
 | | H | K |
