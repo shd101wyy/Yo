@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token, find_matching_bracket, intern_token_str, empty_token_text, TokenData } :: import("./token.yo");
 { tokenize_shared, tokenize_span } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
-{ YoError, format_error_message, format_raw_error, format_error_message_with_repair_at, format_error_message_with_help, with_code } :: import("./error.yo");
+{ YoError, format_error_message, format_raw_error, format_error_message_with_repair_at, format_error_message_with_help, with_code, record_spread_error } :: import("./error.yo");
 { Span, E_TEMPLATE_SPEC_INVALID } :: import("./diagnostics.yo");
 {
   AstExpr,
@@ -1375,6 +1375,9 @@ impl(
       )
     )
   }),
+  /// One item of a brace group that can be a field. The `...` atom and a
+  /// `...(e)` call are admitted for a binder's field list (`{ ... } := c`);
+  /// a record value's `.{ ... }` is E0012 before its items reach here.
   is_valid_struct_field_arg : (fn(self : &mut Self, expr : &AstExpr) -> bool)(
     match(
       expr,
@@ -1498,6 +1501,13 @@ impl(
           args.push(Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(unit_tok))), Rc.new(ArrayList(AstExpr).new()), false, unit_tok)));
         });
         break;
+      });
+      // A record value has no spread: `.{ ... }`, `.{ ...(base), x : 1 }` and
+      // `.{ x : 1, ...base }` are E0012, named here before the operand parses
+      // (a paren-less `...base` would be E0008). A binder's `{ ... }` has no
+      // dot and keeps its meaning.
+      if(dot_before.is_some() && (curr2.*.kind == TokenKind.Operator) && (curr2.*.value.* == "...") && match(separator_is_comma, .Some(__sc) => __sc, .None => true), {
+        return(.Err(dyn(Box.new(record_spread_error(&curr2)))));
       });
       arg_pr := try(self.parse_expression(idx));
       args.push(Rc.clone(arg_pr.expr));

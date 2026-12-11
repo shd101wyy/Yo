@@ -150,6 +150,29 @@ struct Point {
 };
 ```
 
+### 修改部分字段
+
+要修改结构体值的部分字段，把值移动到一个 `mut` 绑定中，再给要改的字段赋值。移动取走整个值，之后 `base` 不再可用（要保留原值，从 `base.clone()` 开始）；被覆盖字段的旧值在赋值处被释放。带默认值的字段 `(port : i32) ?= i32(8080)` 在构造调用中可以省略。
+
+```yo
+{ println } :: import("std/fmt");
+
+Config :: struct(
+  (port : i32) ?= i32(8080),
+  workers : i32
+);
+
+main :: (fn() -> unit)({
+  base := Config(workers : i32(4));
+  mut(c) := base;
+  c.port = i32(9090);
+  println(&c.port);
+});
+export(main);
+```
+
+在需要表达式的位置，把这些步骤写成一个块：`{ mut(c) := base; c.port = i32(9090); c }`。Yo 没有记录展开：记录值或构造调用中的 `...` 是 E0012。
+
 ## 元组
 
 元组定义为不同类型元素的序列，用逗号分隔，括号包围。

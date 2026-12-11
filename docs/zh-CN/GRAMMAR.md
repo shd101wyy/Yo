@@ -215,9 +215,9 @@ Block ::=
 FieldList ::=                                         ;; 仅绑定位置
   | '{' (Binder (',' Binder)* ','?)? '}'
 
-;; 记录的 Field 是裸标识符（改写为 `name : name`）、`key : value` 对、
-;; 借用简写 `&y` / `&mut y` 或展开 `...base`。`.{ 1, 2 }` 是错误，提示写元组 `(1, 2)`。
-Field ::= Identifier | Identifier ':' Expression | '&' Identifier | '&mut' Identifier | '...' Expression
+;; 记录的 Field 是裸标识符（改写为 `name : name`）、`key : value` 对或
+;; 借用简写 `&y` / `&mut y`。`.{ 1, 2 }` 是错误，提示写元组 `(1, 2)`；记录值中的 `...` 是 E0012。
+Field ::= Identifier | Identifier ':' Expression | '&' Identifier | '&mut' Identifier
 Binder ::= Identifier | 'mut' '(' Identifier ')' | Identifier ':' Pattern | '&' Identifier | '&mut' Identifier | '...'
 
 ;; `.{}` 是空记录，即零字段结构体的“值”；`{}` 和 `()` 是 unit

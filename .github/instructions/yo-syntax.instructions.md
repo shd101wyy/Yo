@@ -10,7 +10,7 @@ description: "Use when writing or editing Yo code: how everything is spelled —
 `plans/reference/BRACE_BLOCKS.md`.
 
 - **A record value is always `.{ … }`**: `.{ x : 1, y : 2 }`, `.{ x, y }` (puns), `.{ x }`, `.{}` (empty
-  record), `.{ &y }`, `.{ ...base, x : 1 }`. With an expected struct type it is that type's value
+  record), `.{ &y }`. With an expected struct type it is that type's value
   (`(p : Point) = .{ x : 1, y : 2 }`), as `.Some(x)` is the expected enum's; with none it is an anonymous
   record. Effect records and build options too: `io.await(fut, .{ io, raise })`,
   `build.executable(.{ name : "n", root : "r" })`.
@@ -23,6 +23,9 @@ description: "Use when writing or editing Yo code: how everything is spelled —
   repair deletes it).
 - `(a, b)` is the only tuple spelling (`.{ 1, 2 }` is E0007 naming it); `Point(x : 1, y : 2)` is a named
   struct's constructor.
+- No record spread: a `...` in a record value or a constructor call is E0012. To change some fields, move
+  the value and assign them, `mut(q) := base; q.x = i32(1);` (the block `{ mut(q) := base; q.x = i32(1); q }`
+  where an expression goes); a constant default is a field default, `(port : i32) ?= i32(8080)`.
 - Record fields use spaces around `:`, and an infix field value is grouped: `.{ x : (1 + 2), y : 3 }`.
 - Diagnostics print a record as `_(x : …, y : …)` (the parser's internal form).
 

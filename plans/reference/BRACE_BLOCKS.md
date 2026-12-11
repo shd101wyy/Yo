@@ -13,7 +13,8 @@ The whole rule, for the cheatsheet: **`.{ … }` builds a record; `{ names }` on
 other `{ … }` is a block.**
 
 1. **A record value is `.{ … }`, always.** `.{ x : 1, y : 2 }`, `.{ x, y }` (puns), `.{ x }` (one field, no comma
-   needed), `.{}` (empty record), `.{ &y }`, `.{ ...base, x : 1 }`. Fields are spelled exactly as today. With an
+   needed), `.{}` (empty record), `.{ &y }`. A record value has no spread: a `...` in it is E0012
+   ([VERDICTS-108](../verdicts/VERDICTS-108-audit-issues-2401-2406.md) §2). With an
    expected struct type it is that type's value, as `.Some(x)` is the expected enum's; with none it is an
    anonymous record. A leading dot already means "the type comes from context" (`.None`, `.Some(x)`).
 2. **A bare `{ … }` in expression position is always a block.** `{ e }` yields `e`, `{ s; e }` yields `e`,

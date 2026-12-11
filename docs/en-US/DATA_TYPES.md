@@ -152,6 +152,29 @@ struct Point {
 };
 ```
 
+### Changing some fields
+
+To change some fields of a struct value, move the value into a `mut` binding and assign the fields that change. The move takes the whole value, so `base` is gone afterwards (start from `base.clone()` to keep it), and each overwritten field's old value is dropped at its assignment. A field with a default, `(port : i32) ?= i32(8080)`, may be left out of a constructor call.
+
+```yo
+{ println } :: import("std/fmt");
+
+Config :: struct(
+  (port : i32) ?= i32(8080),
+  workers : i32
+);
+
+main :: (fn() -> unit)({
+  base := Config(workers : i32(4));
+  mut(c) := base;
+  c.port = i32(9090);
+  println(&c.port);
+});
+export(main);
+```
+
+Where an expression is expected, write the same steps as a block: `{ mut(c) := base; c.port = i32(9090); c }`. Yo has no record spread: a `...` in a record value or a constructor call is E0012.
+
 ## Tuple
 
 A tuple is defined as a sequence of elements of different types, separated by commas and enclosed in parentheses.

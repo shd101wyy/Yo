@@ -80,3 +80,27 @@ test("binder positions keep bare braces", {
   (f : Impl(Fn(n : i32) -> i32)) = ({ k }(n : i32) => (n * k));
   assert(f(i32(4)) == i32(8));
 });
+// Yo has no record spread (VERDICTS-108 §2): a `...` in a constructor call is
+// E0012; in a record value it is a parse error (the cli-case
+// `a-record-spread-is-e0012`). Changing some fields moves the value and
+// assigns them.
+test("a constructor call takes no spread (E0012)", {
+  base := Point(x : i32(1), y : i32(2));
+  comptime_expect_error(Point(...), "Yo has no record spread");
+  comptime_expect_error(Point(...(base)), "Yo has no record spread");
+  comptime_expect_error(Point(y : i32(9), ...(base)), "Yo has no record spread");
+  comptime_expect_error(Shape.At(...(base)), "Yo has no record spread");
+  mut(q) := base;
+  q.x = i32(5);
+  assert((q.x + q.y) == i32(7));
+  r := {
+    mut(c) := q;
+    c.y = i32(40);
+    c
+  };
+  assert((r.x + r.y) == i32(45));
+});
+test("a binder's `{ ... }` still binds every field", {
+  { ... } := Point(x : i32(3), y : i32(4));
+  assert((x + y) == i32(7));
+});

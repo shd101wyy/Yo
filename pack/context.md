@@ -52,7 +52,9 @@ main :: (fn() -> unit)({
   y := ((a + b) * i32(4)); // no precedence: group mixed operators
   z := (a - b - i32(1)); // one operator chains left: ((a - b) - 1)
   r := .{ x : a, y : b }; // `.{ ... }` is a record value
-  { x, y : ry } := r; // `{ names }` on a binding side picks fields
+  mut(s) := r; // update: move, then assign (no `...`)
+  s.x = a;
+  { x, y : ry } := s; // `{ names }` on a binding side picks fields
   v := {
     t := (x + ry);
     t * i32(2) // any other `{ ... }` is a block; it yields its tail

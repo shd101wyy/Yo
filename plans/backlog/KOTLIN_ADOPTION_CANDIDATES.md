@@ -568,7 +568,7 @@ fallback gone, so "sync-context await" has one definition), and Q4.
 
 | Kotlin | Owner | What Kotlin adds |
 | --- | --- | --- |
-| `p.copy(age = 31)` ([data classes][k-data]) | Rust L5, functional record update | a second data point. Kotlin generates a method; with no overloading and no order-free arguments, L5's `P(age : 31, ..p)` is the Yo shape |
+| `p.copy(age = 31)` ([data classes][k-data]) | Rust L5, functional record update | L5 is rejected (VERDICTS-108 §2): the Yo shape is `mut(q) := p; q.age = 31;`, and a `...` in a record value or a constructor call is E0012 |
 | `x in 1..10` | Rust S2, container parity | `Range.contains` and `RangeInclusive.contains` are missing (*probe* `t2`: E0610); `str` has no `is_empty` either (*probe* `t8`). Methods, not an `in` operator |
 | `Flow`: a cold stream collected inside the collector's coroutine | `GENERATORS.md` Q9, async generators | *Judgment:* Q9's open rule, "a `next` future dropped while the body is at an `await`", does not arise in `Flow`, because the producer runs inside the collector's own task and `emit` calls back into it. Internal iteration is worth one paragraph when G-6 is designed |
 | `class A(b : B) : I by b` ([delegation][k-deleg]) | `DERIVE_TRAITS.md`, `derive_rule` | *(premise stale, re-decide: there is no `derive_rule`; a user derivation is an `EXTENSIBLE_DERIVE` shape form, RF-1/RF-2.)* The 2026-12-02 reading: a std rule `derive(W, Forward(Tr, field))` would cover it with no language change; *(verify)* that a derive rule can enumerate a trait's methods |

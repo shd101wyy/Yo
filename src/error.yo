@@ -28,6 +28,7 @@
   E_STRUCT_LITERAL_VS_BLOCK,
   E_CALL_SYNTAX,
   E_COMPOUND_ASSIGNMENT,
+  E_RECORD_SPREAD,
   E_ENUM_VARIANT_NOT_FOUND,
   E_MODULE_FIELD_NOT_FOUND,
   E_FIELD_NOT_FOUND,
@@ -712,6 +713,19 @@ take_error_diagnostics :: (fn() -> Option(ArrayList(Diagnostic)))({
 /// reworded message must not move it
 /// (issues/fixed/diagnostic-codes-are-assigned-by-substring-matching-the-message-text.md).
 with_code :: (fn(err : &YoError, code : &(str, static)) -> YoError)(_with_primary_code(err, _coded(code)));
+/// E0012 at a `...` in a record value or a constructor call's arguments:
+/// Yo has no record spread (VERDICTS-108 §2). Raised by the parser for a
+/// `.{ ... }` field and by the type call for a constructor argument.
+record_spread_error :: (fn(tok : &Token) -> YoError)(
+  with_code(
+    format_error_message_with_help(
+      tok,
+      &String.from("Yo has no record spread: `...` in a record value or a constructor call copies no fields."),
+      Option(String).Some(String.from("Move the value and assign the fields that change: `mut(q) := base; q.x = i32(1);`, or the block `{ mut(q) := base; q.x = i32(1); q }` where an expression goes. A constant default is a field default: `(port : i32) ?= i32(8080)`."))
+    ),
+    E_RECORD_SPREAD
+  )
+);
 /// `err` with `code` on its primary diagnostic. A re-raise that rebuilds an
 /// error from another one's rendered text (a swallowed trial, a derive's
 /// generated body) carries that error's code over with this; `.None` leaves
@@ -1031,7 +1045,7 @@ format_warning_messages :: (
   )
 });
 export(TokenAndError, TokenAndWarning, YoError, ExitWith);
-export(yo_error_from_diagnostics, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, with_code_carried, _with_primary_help, _with_primary_subject);
+export(yo_error_from_diagnostics, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, with_code_carried, record_spread_error, _with_primary_help, _with_primary_subject);
 export(format_error_message_with_repair, format_error_message_with_repair_at, with_primary_repair_at_token, format_error_message_with_rename);
 /// The swallowed cause WITHOUT the freshness guard and without clearing —
 /// for `yo fix`, which runs after a whole file's evaluation and wants the

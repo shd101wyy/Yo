@@ -229,9 +229,9 @@ FieldList ::=                                         ;; binder position only
   | '{' (Binder (',' Binder)* ','?)? '}'
 
 ;; A record Field is a bare identifier (rewritten to `name : name`), a
-;; `key : value` pair, a borrow pun `&y` / `&mut y`, or a spread `...base`.
-;; `.{ 1, 2 }` is an error naming the tuple `(1, 2)`.
-Field ::= Identifier | Identifier ':' Expression | '&' Identifier | '&mut' Identifier | '...' Expression
+;; `key : value` pair, or a borrow pun `&y` / `&mut y`. `.{ 1, 2 }` is an
+;; error naming the tuple `(1, 2)`; a `...` in a record value is E0012.
+Field ::= Identifier | Identifier ':' Expression | '&' Identifier | '&mut' Identifier
 Binder ::= Identifier | 'mut' '(' Identifier ')' | Identifier ':' Pattern | '&' Identifier | '&mut' Identifier | '...'
 
 ;; `.{}` is the empty record, a zero-field struct VALUE; `{}` and `()` are
