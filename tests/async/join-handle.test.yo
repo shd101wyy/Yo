@@ -476,7 +476,6 @@ test("an io.async body that spawns its own function's future starts it", {
 // records it, and the wait reads it there
 // (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §16.4, JH-A).
 // ---------------------------------------------------------------------------
-_externs :: import("std/sys/externs");
 IO_future :: import("std/sys/future");
 /// A decorator over the native `Io` that counts `spawn` and `run_until`
 /// and forwards both.
@@ -508,12 +507,10 @@ _slow :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
 );
 /// A plain function that waits for a task it is handed.
 _wait_plain :: (fn(h : JoinHandle(i32)) -> i32)(match(h.await(), .Some(v) => v, .None => i32(-1)));
-/// `join`'s shape: park until the task is terminal, then wait for it.
+/// `join`'s shape: wait in place until the task is terminal, then wait for it.
 _join_tail :: (fn(h : JoinHandle(i32), io : Io) -> Impl(Future(Option(i32))))(
   io.async({ h }(io : Io) => {
-    w := IO_future.park(io);
-    unsafe(_externs.__yo_join_wait_add(&w, h.as_ptr()));
-    _w := io.await(w);
+    _w := io.await(IO_future.join_wait(h.as_ptr(), io));
     h.await()
   })
 );
@@ -550,7 +547,8 @@ test("h.await() of a finished task calls no entry", {
   assert(c.runs == i32(0), `no wait reached run_until: ${c.runs}`);
 });
 test("h.await() of an operation cell's handle waits on the native loop", {
-  h := io.spawn(io.vtable.*.sleep(io.ctx, u64(10)));
+  // The runtime's sleep cell: the table's sleep starts in place (AFA-8).
+  h := io.spawn(unsafe(_externs.__yo_async_sleep_start(u64(10))));
   assert(!h.is_finished(), "the sleep is pending");
   assert(h.await().is_some(), "the operation completed");
 });
