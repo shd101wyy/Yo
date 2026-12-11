@@ -379,3 +379,51 @@ comptime_assert(Type.neq(struct(x : i32), A), "an anonymous record is not A");
 comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into A");
 ```
 
+
+## Shape Forms
+
+Three builtin forms walk the fields and variants of a run-time value whose type is known where the form is written. They give a trait you write one body for every type: the type's `impl` names a helper function, and the form calls it once per field.
+
+| Form | Value |
+| --- | --- |
+| `Type.fold_fields(x, init, helper)` | `helper(helper(init, "a", &x.a), "b", &x.b)` over the fields of a struct, in declaration order; for an enum, over the fields of the active variant |
+| `Type.variant_index(x)` | the active variant's position in the enum's declaration, a `usize` from 0 |
+| `Type.variant_name(x)` | the active variant's name, a `&(str, static)` |
+
+```yo
+{ assert } :: import("std/assert");
+
+Total :: trait(total : (fn(self : &Self) -> i32));
+impl(i32, Total(total : (fn(self : &Self) -> i32)(self.*)));
+
+// The helper: checked once, at its definition, under its bound.
+total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)(acc + f.total());
+
+Line :: struct(a : i32, b : i32);
+impl(Line, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+
+Shape :: enum(Dot, Seg(a : i32, b : i32));
+impl(Shape, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+
+main :: (fn() -> unit)({
+  assert(Line(a : i32(1), b : i32(2)).total() == i32(3), "1 + 2");
+  s := Shape.Seg(a : i32(4), b : i32(5));
+  assert(s.total() == i32(9), "the active variant's fields");
+  assert((Type.variant_index(&s) == usize(1)) && (Type.variant_name(&s) == "Seg"), "Seg");
+});
+export(main);
+```
+
+`Line`'s `total` is the code `total_field(total_field(i32(0), "a", &self.a), "b", &self.b)`, and `Shape`'s is a `match` with one arm per variant, where `.Dot` gives `i32(0)`. A field added to either type is folded as well, so the `impl` never falls out of step with the type.
+
+- `x` is lent: `&value`, a field path `&value.part`, or a reference such as `self`. The form only reads it.
+- `helper` is a named function of the shape `(fn(generic(F : Type), acc : A, name : &str, field : &F, where(F <: Tr)) -> A)`, where `name` is the field's name. Each call the form writes is an ordinary call, checked where the form is written: a field whose type does not implement the bound is E0602, reported at the form and naming the field, with a note at the helper's bound.
+- The type of `x` is a struct or an enum whose fields are known at the form: a concrete type, or a generic type inside its own `impl`, where a field of type `T` is passed under the `impl`'s `where`:
+
+  ```yo ignore
+  Wrapper :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+  impl(generic(T : Type), where(T <: Total), Wrapper(T), Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+  ```
+
+- On a bare type variable `T` the form is E0634: no bound provides a type's fields. A binder listed in `duck(T)` is folded at each instantiation instead.
+- A struct with a `_`-private field is folded only in the module that declares it and its same-directory siblings (E0405). A malformed form (an operand that is not lent, a helper that is not a named function, a struct given to `Type.variant_index`) is E0636.

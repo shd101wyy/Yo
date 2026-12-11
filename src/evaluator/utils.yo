@@ -1796,13 +1796,16 @@ gbc_unprovided_site :: (
   if(verdict == "missing", {
     t := _gbc_some_name(ty);
     is_ctor := (String.from(kind) == "ctor");
+    is_shape := (String.from(kind) == "shape");
     literal := (is_ctor && (rewrite_byte > u32(0)));
     message := cond(
       is_ctor => `\`${member.*}(...)\` constructs a value of the type variable \`${t}\`, and no trait provides a constructor`,
+      is_shape => `\`${member.*}\` walks the fields of a value of the type variable \`${t}\`, and no bound provides a type's fields`,
       true => `\`${member.*}\` converts a value of the type variable \`${t}\`, and no bound of \`${t}\` provides the conversion`
     );
     help := cond(
       literal => Option(String).Some(`write \`${t}.from_int_literal(...)\` and add \`${t} <: FromIntLiteral\` to the \`where(...)\` of the signature that declares \`${t}\``),
+      is_shape => Option(String).Some(`write the form where the fields are known: a concrete type, or a generic type such as \`Wrapper(${t})\` in its own \`impl\`; or list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\` to fold it at each instantiation instead`),
       true => Option(String).None
     );
     bound := cond(
@@ -1991,7 +1994,7 @@ gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx :
   help := `list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\`: \`duck\` is contagious`;
   _gbc_error(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
 });
-export(generic_bounds_check_on, set_generic_bounds_check, GbcMark, gbc_mark, gbc_rollback_to, gbc_raised_since, gbc_set_trial_where, gbc_errors_raised, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
+export(generic_bounds_check_on, set_generic_bounds_check, GbcMark, gbc_mark, gbc_rollback_to, gbc_raised_since, gbc_set_trial_where, gbc_errors_raised, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_recording, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
 // ---------------------------------------------------------------------------
 // check_duck_clause
 // ---------------------------------------------------------------------------
@@ -14741,6 +14744,17 @@ _static_value_roots :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
   if(_static_place_read(e, ctx), {
     return(());
   });
+  // A lowered call (`try`, a shape form) holds what the code it lowers to
+  // holds, as `origin_of` reads it: its own arguments are the lowering's
+  // operands, not values the result keeps.
+  match(
+    lookup_lowering(ast_expr_id(e)),
+    .Some(svr_lowered) => {
+      _static_value_roots(&svr_lowered, env, ctx, out, (depth + u32(1)));
+      return(());
+    },
+    .None => ()
+  );
   svr_roots := origin_of(e, env, ctx);
   (svr_i : usize) = usize(0);
   while(svr_i < svr_roots.len(), {

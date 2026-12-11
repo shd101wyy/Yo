@@ -42,7 +42,16 @@ borrowed_match_scrutinee_kind :: (fn(tok : &Token) -> u8)(
     true => match(g_borrowed_match_sites.with({ tok : &tok.* }(m) => m.get(_borrowed_match_site_key(tok)).copied()), .Some(k) => k, .None => u8(0))
   )
 );
-export(borrowed_match_scrutinee_kind);
+/// Record that the `match` at `tok` takes its scrutinee through the borrow
+/// `kind` (1 for `&`, 2 for `&mut`): a lowering that re-mints a parsed
+/// `match` at its own site (`evaluate_shape_form`) carries the marker the
+/// parse recorded at the template's position.
+note_borrowed_match_site :: (fn(tok : &Token, kind : u8) -> unit)({
+  key := _borrowed_match_site_key(tok);
+  _old := g_borrowed_match_sites.with_mut({ key, kind }(m) => m.insert(key, kind));
+  ()
+});
+export(borrowed_match_scrutinee_kind, note_borrowed_match_site);
 /// The bindings declared mutable with `mut(name)` (decision 47 step 2,
 /// plans/reference/VALUES_AND_OWNERSHIP.md): locals, pattern and destructuring bindings,
 /// `mut(x) ::`, `comptime(mut(x)) :=` and the module-level `static mut`

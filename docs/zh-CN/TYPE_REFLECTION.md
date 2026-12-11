@@ -379,3 +379,51 @@ comptime_assert(Type.neq(struct(x : i32), A), "an anonymous record is not A");
 comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into A");
 ```
 
+
+## 形状形式（Shape Forms）
+
+三个内建形式遍历一个运行时值的字段和变体，前提是在写下形式的地方该值的类型已知。它们让你自己编写的 trait 对每个类型都只用一个函数体：类型的 `impl` 指定一个辅助函数，形式对每个字段调用它一次。
+
+| 形式 | 值 |
+| --- | --- |
+| `Type.fold_fields(x, init, helper)` | 按声明顺序对结构体的字段计算 `helper(helper(init, "a", &x.a), "b", &x.b)`；对枚举则作用于当前变体的字段 |
+| `Type.variant_index(x)` | 当前变体在枚举声明中的位置，从 0 开始的 `usize` |
+| `Type.variant_name(x)` | 当前变体的名字，类型为 `&(str, static)` |
+
+```yo
+{ assert } :: import("std/assert");
+
+Total :: trait(total : (fn(self : &Self) -> i32));
+impl(i32, Total(total : (fn(self : &Self) -> i32)(self.*)));
+
+// 辅助函数：在定义处依照其约束只检查一次。
+total_field :: (fn(generic(F : Type), acc : i32, name : &str, f : &F, where(F <: Total)) -> i32)(acc + f.total());
+
+Line :: struct(a : i32, b : i32);
+impl(Line, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+
+Shape :: enum(Dot, Seg(a : i32, b : i32));
+impl(Shape, Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+
+main :: (fn() -> unit)({
+  assert(Line(a : i32(1), b : i32(2)).total() == i32(3), "1 + 2");
+  s := Shape.Seg(a : i32(4), b : i32(5));
+  assert(s.total() == i32(9), "the active variant's fields");
+  assert((Type.variant_index(&s) == usize(1)) && (Type.variant_name(&s) == "Seg"), "Seg");
+});
+export(main);
+```
+
+`Line` 的 `total` 就是代码 `total_field(total_field(i32(0), "a", &self.a), "b", &self.b)`，而 `Shape` 的是一个每个变体一个分支的 `match`，其中 `.Dot` 得到 `i32(0)`。给任一类型新增的字段也会被折叠，因此这个 `impl` 永远不会与类型脱节。
+
+- `x` 是借出的：`&value`、字段路径 `&value.part`，或 `self` 这样的引用。形式只读取它。
+- `helper` 是一个具名函数，形如 `(fn(generic(F : Type), acc : A, name : &str, field : &F, where(F <: Tr)) -> A)`，其中 `name` 是字段名。形式写出的每个调用都是普通调用，在写下形式的地方检查：若某字段的类型未实现该约束，报 E0602，位置在形式处并指明该字段，另附一条指向辅助函数约束的说明。
+- `x` 的类型是在形式处字段已知的结构体或枚举：具体类型，或在其自身 `impl` 中的泛型类型，此时类型为 `T` 的字段在该 `impl` 的 `where` 下传递：
+
+  ```yo ignore
+  Wrapper :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+  impl(generic(T : Type), where(T <: Total), Wrapper(T), Total(total : (fn(self : &Self) -> i32)(Type.fold_fields(self, i32(0), total_field))));
+  ```
+
+- 对裸类型变量 `T` 使用形式报 E0634：没有任何约束提供类型的字段。列在 `duck(T)` 中的参数改为在每次实例化时折叠。
+- 带有 `_` 私有字段的结构体只能在声明它的模块及同目录的兄弟模块中折叠（E0405）。形式写法不对（操作数没有借出、辅助函数不是具名函数、把结构体交给 `Type.variant_index`）报 E0636。

@@ -146,7 +146,9 @@ export(main);
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
-  `debug_string()` come with `Display` and `Debug`.
+  `debug_string()` come with `Display` and `Debug`. One step per field:
+  `Type.fold_fields(self, init, helper)` calls `helper(acc, "f", &self.f)`
+  for each field (`--doc TYPE_REFLECTION`).
 - `impl(...)` statements end with `;`. A generic impl:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
@@ -583,7 +585,6 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 
 ## Where to look next
 
-- `yo context --list`, then `yo context <module>`: the real API surface.
 - The manuals ship with the toolchain: `yo context --docs` lists them,
   `yo context --doc INDEX` maps them by topic, `yo context --doc STRINGS`
   prints one. Contracts (`requires`, `ensures`) are proved by `yo verify`

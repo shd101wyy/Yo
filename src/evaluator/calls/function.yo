@@ -55,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -201,7 +201,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   nm := stable_module_id(String.from("call_result_"), &env.module_path().*);
   create_runtime_unknown_val_with_name(ty, &nm)
 });
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
 { E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
@@ -11141,7 +11141,7 @@ _accessor_help_sentence :: (fn(info : &AccessorCallInfo) -> String)({
 _reported_at_user_call :: (fn(err : AnyError, call : &AstExpr, call_tok : &Token, env : &Environment, ctx : &EvalContext) -> AnyError)({
   err_in_std := match(primary_diagnostic_path(&err), .Some(ep) => is_std_module_path(&ep, ctx.std_path.clone()), .None => false);
   if(!err_in_std, {
-    return(err);
+    return(_unmet_bound_reported_at_call(err, call, call_tok, ctx));
   });
   ai := _copying_accessor_info(call, env, ctx);
   accessor_help := match(
@@ -11192,6 +11192,52 @@ _reported_at_user_call :: (fn(err : AnyError, call : &AstExpr, call_tok : &Token
       dyn(Box.new(match(&accessor_help, .Some(h) => _with_primary_help(&shown, &h.*), .None => shown)))
     },
     .None => err
+  )
+});
+/// An unmet `where` bound of a callee written in user code is raised at the
+/// callee's `<:` (`validate_concrete_type_constraints`): it is reported at
+/// the call that passed the type instead, with the bound as a note
+/// (plans/backlog/EXTENSIBLE_DERIVE.md O5). A helper call a shape form
+/// wrote names the field it passes (`bound_call_subject`).
+_unmet_bound_reported_at_call :: (fn(err : AnyError, call : &AstExpr, call_tok : &Token, ctx : &EvalContext) -> AnyError)({
+  if(!match(primary_diagnostic_code(&err), .Some(c) => (c == E_TRAIT_NOT_IMPLEMENTED), .None => false), {
+    return(err);
+  });
+  ye := match(downcast(&err.*, YoError), .Some(y) => y.clone(), .None => return(err));
+  callee := match(call, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), Rc(.Atom(_, _)) => return(err));
+  fid := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)),
+    .Some(ci) => match(ci.value(), .Some(Rc(.FuncVal(fvd, _))) => fvd.*.func_id.clone(), _ => return(err)),
+    .None => return(err)
+  );
+  wheres := get_func_where_clause_exprs(&fid);
+  (mut(at_bound) : bool) = false;
+  (mut(wi) : usize) = usize(0);
+  while((wi < wheres.len()) && !at_bound, {
+    at_bound = primary_is_at_token(&ye, &ast_expr_token(&wheres(wi)));
+    wi = (wi + usize(1));
+  });
+  if(!at_bound, {
+    return(err);
+  });
+  callee_name := match(
+    &callee,
+    Rc(.Atom(_, ctok)) => ctok.*.*.value.*.clone(),
+    Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.last().cloned(), .Some(last) => ast_expr_to_string(&last), .None => ast_expr_to_string(&callee))
+  );
+  anchored := reanchor_primary_at(&ye, call_tok, `required by this bound of \`${callee_name}\``);
+  dyn(
+    Box.new(
+      match(
+        bound_call_subject(ast_expr_id(call)),
+        .Some(subject) => {
+          was := match(ye.diagnostics.get(usize(0)).cloned(), .Some(d) => d.message.clone(), .None => String.new());
+          stem := cond(was.ends_with(".") => was.substring(usize(0), (was.len() - usize(1))), true => was.clone());
+          with_primary_message(&anchored, &`${stem}: the shape form passes ${subject} to \`${callee_name}\`.`)
+        },
+        .None => anchored
+      )
+    )
   )
 });
 /// `_evaluate_function_call_unanchored` under a trap that hands the error

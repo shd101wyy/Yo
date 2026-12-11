@@ -10,8 +10,18 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 {
   AstExpr,
+  ExprId,
+  BF_DOT,
+  BF_ADDRESS_OF,
+  BK_BORROW_MUT,
+  ast_expr_strip_borrow_marker,
+  clone_expr_fresh_ids,
+  borrowed_match_scrutinee_kind,
+  note_borrowed_match_site,
   AstExprNode,
   ast_expr_token,
   ast_expr_id,
@@ -28,13 +38,14 @@ pragma(Pragma.AllowUnsafe);
   Environment,
   Variable,
   add_variable_to_env,
+  add_comptime_var,
   synthetic_token,
   get_variables_from_env,
   snapshot_env,
   variable_value_type
 } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, SharedList, no_labels, no_types, t_origin_kind, t_origin_named, t_maybe_sized_kind, shared_list } :: import("../../types/definitions.yo");
-{ t_unit } :: import("../../types/creators.yo");
+{ TypeValue, TypeValueNode, SharedList, no_labels, no_types, t_origin_kind, t_origin_named, t_maybe_sized_kind, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
+{ t_unit, resolve_enum_shell } :: import("../../types/creators.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_type_value } :: import("../../value.yo");
 { EvalContext } :: import("../context.yo");
@@ -43,7 +54,8 @@ pragma(Pragma.AllowUnsafe);
   new_expr_info,
   expr_info_table_get,
   expr_info_table_set,
-  expr_info_adopt_env
+  expr_info_adopt_env,
+  record_bound_call_subject
 } :: import("../../expr-info.yo");
 {
   format_error_message,
@@ -53,16 +65,17 @@ pragma(Pragma.AllowUnsafe);
   with_code,
   with_code_carried
 } :: import("../../error.yo");
-{ rust_std_name_hint, E_VARIABLE_NOT_FOUND, E_ARGUMENT_COUNT_MISMATCH, E_PRIVATE_MEMBER, E_NOT_DERIVABLE } :: import("../../diagnostics.yo");
+{ rust_std_name_hint, E_VARIABLE_NOT_FOUND, E_ARGUMENT_COUNT_MISMATCH, E_PRIVATE_MEMBER, E_NOT_DERIVABLE, E_SHAPE_FORM } :: import("../../diagnostics.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_where_clause_form, trait_constructor_params_of, trait_constructor_spelling } :: import("../utils.yo");
+{ check_where_clause_form, trait_constructor_params_of, trait_constructor_spelling, variable_is_reference_binding, gbc_unprovided_site, gbc_recording } :: import("../utils.yo");
+{ _expand_to, _retoken, _placed_id } :: import("./try.yo");
 { AnyError } :: import("std/error");
 { type_to_string } :: import("../../types/string.yo");
 { push_copy_pending, clear_copy_pending, flip_prelude_env } :: import("../trait-checking.yo");
 { debug_knob, stable_type_id_owner, canonical_module_path, canonical_module_dir, private_member_blocked } :: import("../../utils.yo");
-{ type_decl_module } :: import("../../types/guards.yo");
+{ type_decl_module, is_some_type } :: import("../../types/guards.yo");
 { is_std_module_path } :: import("../memory-safety.yo");
-{ Token } :: import("../../token.yo");
+{ Token, TokenKind } :: import("../../token.yo");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -212,24 +225,6 @@ _derive_eval_impl :: (
     .None => new_expr_info(caller_env, t_unit())
   );
   .Ok(expr_info_adopt_env(&result_info))
-});
-/// Bind a comptime-only variable
-/// (isCompileTimeOnly=true, isOwningTheRcValue=false).
-add_comptime_var :: (
-  fn(env : &Environment, name : &String, ty : &TypeValue, value : &EvalValue) -> unit
-)({
-  _r := add_variable_to_env(
-    env,
-    name.clone(),
-    ty,
-    Option(EvalValue).Some(Rc.clone(value.*)),
-    true,
-    false,
-    false,
-    false,
-    synthetic_token(name, &env.module_path().*)
-  );
-  ()
 });
 /// `derive(P, Eq)` names a trait constructor without its arguments: `Eq` is a
 /// function from the right-hand type to a trait, and a derive implements the
@@ -1436,4 +1431,420 @@ _evaluate_derive_executing :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_derive, add_comptime_var);
+// ---------------------------------------------------------------------------
+// Shape forms (plans/backlog/EXTENSIBLE_DERIVE.md RF-1a)
+// ---------------------------------------------------------------------------
+/// The shape forms over a run-time value whose type's shape is known at the
+/// form: `Type.fold_fields(x, init, helper)`, `Type.variant_index(x)` and
+/// `Type.variant_name(x)`. Each lowers, through the walker the seven
+/// derivations read (`_derive_shape_of`), to ordinary code: nested calls of
+/// the helper for a struct, a `match` with one arm per variant for an enum.
+_ShapeForm :: enum(FoldFields, VariantIndex, VariantName);
+derive(_ShapeForm, Copy, Clone);
+_shape_form_named :: (fn(name : &String) -> Option(_ShapeForm))(
+  cond(
+    (name.* == "fold_fields") => Option(_ShapeForm).Some(_ShapeForm.FoldFields),
+    (name.* == "variant_index") => Option(_ShapeForm).Some(_ShapeForm.VariantIndex),
+    (name.* == "variant_name") => Option(_ShapeForm).Some(_ShapeForm.VariantName),
+    true => Option(_ShapeForm).None
+  )
+);
+_shape_form_spelling :: (fn(form : _ShapeForm) -> String)(
+  match(
+    form,
+    .FoldFields => String.from("Type.fold_fields"),
+    .VariantIndex => String.from("Type.variant_index"),
+    .VariantName => String.from("Type.variant_name")
+  )
+);
+/// The form a call `Type.<name>(...)` spells. `Type` is a builtin type
+/// keyword, resolved before any binding, so its spelling is its identity.
+_shape_form_of :: (fn(expr : &AstExpr) -> Option(_ShapeForm))({
+  callee := match(expr, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(_, _)) => return(Option(_ShapeForm).None));
+  if(!ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))), {
+    return(Option(_ShapeForm).None);
+  });
+  dot_args := match(&callee, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  obj := Rc.clone(dot_args(usize(0)));
+  prop := Rc.clone(dot_args(usize(1)));
+  if(!(ast_expr_is_atom(&obj) && ast_expr_is_atom(&prop) && (ast_expr_token(&obj).*.value.* == "Type")), {
+    return(Option(_ShapeForm).None);
+  });
+  pname := ast_expr_token(&prop).*.value.*.clone();
+  _shape_form_named(&pname)
+});
+/// The call is a shape form (`evaluate_shape_form` takes it).
+is_shape_form_call :: (fn(expr : &AstExpr) -> bool)(_shape_form_of(expr).is_some());
+/// E0636 at `tok`.
+_shape_form_error :: (fn(tok : &Token, message : String) -> AnyError)(dyn(Box.new(with_code(format_error_message(tok, &message), E_SHAPE_FORM))));
+/// A place a form may read: a name, or a field path rooted at one.
+_shape_form_is_place :: (fn(e : &AstExpr) -> bool)(
+  cond(
+    ast_expr_is_atom(e) => (ast_expr_token(e).*.kind == TokenKind.Identifier),
+    ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => match(
+      e,
+      Rc(.FnCall(_, _, Rc(pa), _, _)) => {
+        base := Rc.clone(pa(usize(0)));
+        field := Rc.clone(pa(usize(1)));
+        (recur(&base) && ast_expr_is_atom(&field) && (ast_expr_token(&field).*.kind == TokenKind.Identifier))
+      },
+      Rc(.Atom(_, _)) => false
+    ),
+    true => false
+  )
+);
+/// A helper a form calls: a name, or a module member `m.helper`.
+_shape_form_is_named_fn :: (fn(e : &AstExpr) -> bool)(_shape_form_is_place(e));
+/// `name` names a reference binding in `env` (`self : &Self`, `r := &x`).
+_shape_form_is_reference_binding :: (fn(e : &AstExpr, env : &Environment) -> bool)(
+  ast_expr_is_atom(e) && {
+    name := ast_expr_token(e).*.value.*.clone();
+    match(get_variables_from_env(env, &name).last().cloned(), .Some(v) => variable_is_reference_binding(&v), .None => false)
+  }
+);
+/// The operand of a form, read: the place it lends (`&x` lends `x`; a
+/// reference binding `self` lends what it refers to) and whether it was
+/// written with the `&` marker.
+_ShapeOperand :: struct(root : AstExpr, marked : bool);
+_shape_form_operand :: (fn(form : _ShapeForm, operand : &AstExpr, env : &Environment) -> Result(_ShapeOperand, AnyError))({
+  spelled := _shape_form_spelling(form);
+  otok := ast_expr_token(operand);
+  if(ast_expr_is_fn_call_of(operand, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
+    return(.Err(_shape_form_error(&otok, `\`${spelled}\` only reads its operand: lend it read-only, \`${spelled}(&${ast_expr_to_string(&ast_expr_strip_borrow_marker(operand))}, ...)\`.`)));
+  });
+  if(ast_expr_is_fn_call_of(operand, BF_ADDRESS_OF, Option(usize).Some(usize(1))), {
+    place := ast_expr_strip_borrow_marker(operand);
+    if(!_shape_form_is_place(&place), {
+      return(.Err(_shape_form_error(&otok, `\`${spelled}\` lends a place: a variable or a field path (\`&x\`, \`&x.part\`), not \`${ast_expr_to_string(&place)}\`. Bind the value to a local first.`)));
+    });
+    if(_shape_form_is_reference_binding(&place, env), {
+      return(.Err(_shape_form_error(&otok, `\`${ast_expr_to_string(&place)}\` is already a reference: pass it as it is, \`${spelled}(${ast_expr_to_string(&place)}, ...)\`.`)));
+    });
+    return(.Ok(_ShapeOperand(root : place, marked : true)));
+  });
+  if(_shape_form_is_reference_binding(operand, env), {
+    return(.Ok(_ShapeOperand(root : Rc.clone(operand.*), marked : false)));
+  });
+  .Err(_shape_form_error(&otok, `\`${spelled}\` reads the fields of its operand without taking it: lend it, \`${spelled}(&${ast_expr_to_string(operand)}, ...)\`, or pass a reference such as \`self\`.`))
+});
+/// The type of the place `place` (a name or a field path), read off the
+/// binding's type and each step's field type, through references.
+_shape_form_place_type :: (fn(place : &AstExpr, env : &Environment) -> Option(TypeValue))(
+  match(
+    place,
+    Rc(.Atom(_, ptok)) => {
+      name := ptok.*.*.value.*.clone();
+      match(get_variables_from_env(env, &name).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None)
+    },
+    Rc(.FnCall(_, _, Rc(pa), _, _)) => {
+      base := Rc.clone(pa(usize(0)));
+      field := ast_expr_token(&pa(usize(1))).*.value.*.clone();
+      match(recur(&base, env), .Some(bt) => _shape_form_field_type(&resolve_enum_shell(&t_slot_pointee(&bt)), &field), .None => Option(TypeValue).None)
+    }
+  )
+);
+/// The type of the field `field` of the struct `t`.
+_shape_form_field_type :: (fn(t : &TypeValue, field : &String) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.Struct({ field_labels : labels, field_types : types })) => {
+      (mut(out) : Option(TypeValue)) = Option(TypeValue).None;
+      (mut(i) : usize) = usize(0);
+      while((i < labels.len()) && out.is_none(), {
+        if(match(labels.get_cloned(i), .Some(l) => (l == field.*), .None => false), {
+          out = types.get(i);
+        });
+        i = (i + usize(1));
+      });
+      out
+    },
+    _ => Option(TypeValue).None
+  )
+);
+/// Each form's expansion, built once per call and per lowered code and
+/// evaluated again on every later pass over the call, as `try`'s is.
+(g_shape_form_expansions : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+/// Monotonic counter for the names one expansion binds.
+(mut(g_shape_form_counter) : usize) = usize(0);
+/// The lowered code of `form` over `shape`, with holes: `root` for the
+/// operand's place, `init` for the initial value, `helper_<i>` for the
+/// helper of the `i`-th call (one hole per call, so each call's subject is
+/// known); `subjects` receives each call's "field `a` of `T`".
+_shape_form_code :: (
+  fn(
+    form : _ShapeForm,
+    shape : &_DeriveShape,
+    ty_name : &String,
+    marked : bool,
+    holes : &String,
+    subjects : &mut ArrayList(String)
+  ) -> String
+)({
+  root := `__yo_sf_root_${holes}`;
+  init := `__yo_sf_init_${holes}`;
+  match(
+    shape,
+    .Struct(fields) => {
+      (mut(acc) : String) = init.clone();
+      (mut(i) : usize) = usize(0);
+      while(i < fields.len(), {
+        name := fields(i).name.clone();
+        acc = `__yo_sf_helper_${holes}_${subjects.len().to_string()}(${acc}, "${name}", &${root}.${name})`;
+        subjects.push(`field \`${name}\` of \`${ty_name.*}\``);
+        i = (i + usize(1));
+      });
+      acc
+    },
+    .Enum(variants) => {
+      scrutinee := cond(marked => `&${root}`, true => root.clone());
+      mut(arms) := ArrayList(String).new();
+      (mut(vi) : usize) = usize(0);
+      while(vi < variants.len(), {
+        v := variants.index(vi);
+        has_fields := !v.fields.is_empty();
+        pattern := cond(
+          (has_fields && match(form, .FoldFields => false, _ => true)) => `.${v.name}(..)`,
+          has_fields => _derive_variant_pattern(v, &`sf_${holes}`),
+          true => `.${v.name}`
+        );
+        body := match(
+          form,
+          .VariantIndex => `usize(${vi.to_string()})`,
+          .VariantName => `"${v.name}"`,
+          .FoldFields => {
+            (mut(acc) : String) = init.clone();
+            (mut(fi) : usize) = usize(0);
+            while(fi < v.fields.len(), {
+              name := v.fields(fi).name.clone();
+              acc = `__yo_sf_helper_${holes}_${subjects.len().to_string()}(${acc}, "${name}", __sf_${holes}_${name})`;
+              subjects.push(`field \`${name}\` of \`${ty_name.*}.${v.name}\``);
+              fi = (fi + usize(1));
+            });
+            acc
+          }
+        );
+        arms.push(`${pattern} => ${body}`);
+        vi = (vi + usize(1));
+      });
+      matched := `match(${scrutinee}, ${arms.join(", ")})`;
+      match(
+        form,
+        // The arms are string literals, bound to a `&(str, static)` local so the
+        // value has its run-time type whatever it is compared with. Since #2421
+        // (issues/fixed/2026-12-11-a-cond-or-match-of-string-literals-compared-with-a-literal-is-an-ice.md)
+        // the bare `match` has that type too; the binding is kept as the spelled type.
+        .VariantName => `{ (__yo_sf_name_${holes} : &(str, static)) = ${matched}; __yo_sf_name_${holes} }`,
+        _ => matched
+      )
+    }
+  )
+});
+/// `template` with every node re-minted at `at` (fresh ids, each token
+/// keeping its own text and kind), and each hole atom replaced: `root` by a
+/// fresh copy of the operand's place at each use, `init` and `helper` by the
+/// user's own node at its first use and a fresh copy after. A call whose
+/// callee is a helper hole records its subject (`record_bound_call_subject`),
+/// which E0602 at that call names.
+_shape_form_place :: (
+  fn(
+    template : &AstExpr,
+    at : &Token,
+    holes : &String,
+    root : &AstExpr,
+    init : &Option(AstExpr),
+    helper : &Option(AstExpr),
+    subjects : &ArrayList(String),
+    used : &mut HashSet(String),
+    ids : &mut HashMap(ExprId, ExprId)
+  ) -> AstExpr
+)(
+  match(
+    template,
+    Rc(.Atom(old_id, tok)) => {
+      name := tok.*.*.value.*.clone();
+      cond(
+        (name == `__yo_sf_root_${holes}`) => clone_expr_fresh_ids(root),
+        (name == `__yo_sf_init_${holes}`) => _shape_form_hole_use(init, &name, used),
+        name.starts_with(`__yo_sf_helper_${holes}_`) => _shape_form_hole_use(helper, &`__yo_sf_helper_${holes}`, used),
+        true => Rc.new(AstExprNode.Atom(_placed_id(old_id.*, ids), _retoken(&tok.*, at)))
+      )
+    },
+    Rc(.FnCall(old_id, f, Rc(args), infix, tok)) => {
+      new_id := _placed_id(old_id.*, ids);
+      // A helper call: its subject is the field it passes.
+      match(
+        &f.*,
+        Rc(.Atom(_, ftok)) => {
+          prefix := `__yo_sf_helper_${holes}_`;
+          fname := ftok.*.*.value.*.clone();
+          (mut(si) : usize) = usize(0);
+          while(fname.starts_with(&prefix) && (si < subjects.len()), {
+            if(fname == `${prefix}${si.to_string()}`, {
+              record_bound_call_subject(new_id, &subjects(si));
+            });
+            si = (si + usize(1));
+          });
+        },
+        Rc(.FnCall(_, _, _, _, _)) => ()
+      );
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        a := Rc.clone(args(i));
+        new_args.push(recur(&a, at, holes, root, init, helper, subjects, used, ids));
+        i = (i + usize(1));
+      });
+      new_tok := _retoken(&tok.*, at);
+      // A `match(&x, …)` the parse peeled keeps its marker at the new site.
+      bm_kind := borrowed_match_scrutinee_kind(&tok.*);
+      if(bm_kind != u8(0), {
+        note_borrowed_match_site(&new_tok, bm_kind);
+      });
+      Rc.new(AstExprNode.FnCall(new_id, recur(&f.*, at, holes, root, init, helper, subjects, used, ids), Rc.new(new_args), infix.*, new_tok))
+    }
+  )
+);
+/// The user's node for a hole: itself at its first use, a fresh copy after.
+_shape_form_hole_use :: (fn(node : &Option(AstExpr), key : &String, used : &mut HashSet(String)) -> AstExpr)(
+  match(
+    node,
+    .Some(n) => cond(
+      used.contains(key) => clone_expr_fresh_ids(n),
+      true => {
+        used.insert(key.clone());
+        Rc.clone(n.*)
+      }
+    ),
+    .None => make_err_expr()
+  )
+);
+/// Evaluate a shape form: check its operand and helper, read the operand's
+/// type, and evaluate the code it lowers to in its place.
+evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  tok := ast_expr_token(expr);
+  form := match(_shape_form_of(expr), .Some(f) => f, .None => return(.Err(_shape_form_error(&tok, String.from("not a shape form")))));
+  spelled := _shape_form_spelling(form);
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  is_fold := match(form, .FoldFields => true, _ => false);
+  want := cond(is_fold => usize(3), true => usize(1));
+  if(args.len() != want, {
+    return(
+      .Err(
+        _shape_form_error(
+          &tok,
+          cond(
+            is_fold => `\`${spelled}\` takes three arguments: the value, the initial accumulator and the helper, \`${spelled}(&x, init, helper)\`.`,
+            true => `\`${spelled}\` takes one argument, the enum value: \`${spelled}(&x)\`.`
+          )
+        )
+      )
+    );
+  });
+  operand := try(_shape_form_operand(form, &args(usize(0)), env));
+  init_node := cond(is_fold => Option(AstExpr).Some(Rc.clone(args(usize(1)))), true => Option(AstExpr).None);
+  helper_node := cond(is_fold => Option(AstExpr).Some(Rc.clone(args(usize(2)))), true => Option(AstExpr).None);
+  match(
+    &helper_node,
+    .Some(h) => if(!_shape_form_is_named_fn(h), {
+      return(.Err(_shape_form_error(&ast_expr_token(h), `the helper of \`${spelled}\` is a named function, \`(fn(generic(F : Type), acc : A, name : &str, field : &F, where(F <: Tr)) -> A)\`, checked once at its definition; a closure literal would be checked once per field.`)));
+    }),
+    .None => ()
+  );
+  // The operand's type, read off its place's bindings and field types: the
+  // place itself is evaluated where the expansion uses it (a bare reference
+  // binding evaluated on its own is a whole-value read, E0926).
+  read_ty := match(
+    _shape_form_place_type(&operand.root, env),
+    .Some(t) => t,
+    .None => {
+      try(evaluate_expression_raw(&clone_expr_fresh_ids(&operand.root), env, ctx));
+      return(.Err(_shape_form_error(&tok, `\`${spelled}\` cannot read the type of \`${ast_expr_to_string(&operand.root)}\`.`)));
+    }
+  );
+  target := resolve_enum_shell(&t_slot_pointee(&read_ty));
+  // A type variable provides no fields: the generic-bounds check reports it
+  // at the definition (E0634); a `duck` binder is folded at each
+  // instantiation. The trial goes on with the initial value in its place.
+  if(is_some_type(&target), {
+    gbc_unprovided_site("shape", &spelled, &target, env, &tok, ctx, u32(0));
+    if(gbc_recording(ctx), {
+      placeholder := match(
+        form,
+        .FoldFields => match(&init_node, .Some(n) => Rc.clone(n.*), .None => make_err_expr()),
+        .VariantIndex => try(generate_expr_from_code(&String.from("usize(0)"))),
+        .VariantName => try(generate_expr_from_code(&String.from("\"\"")))
+      );
+      evaluated := try(evaluate_expression_raw(&placeholder, env, ctx));
+      return(.Ok(_expand_to(expr, &evaluated, ctx)));
+    });
+    return(.Err(_shape_form_error(&tok, `\`${spelled}\` walks the fields of \`${type_to_string(&target)}\`, a type variable: no bound provides a type's fields. Write the form where the type is known (a concrete type, or a generic type in its own \`impl\`).`)));
+  });
+  is_struct := match(&target, Rc(.Struct({ id : _ })) => true, _ => false);
+  is_enum := match(&target, Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => true, _ => false);
+  shown := type_to_string(&target);
+  if(!is_struct && !is_enum, {
+    return(.Err(_shape_form_error(&tok, `\`${spelled}\` walks the fields of a struct or an enum, and \`${shown}\` is neither.`)));
+  });
+  if(!is_fold && !is_enum, {
+    return(.Err(_shape_form_error(&tok, `\`${spelled}\` reads the active variant of an enum, and \`${shown}\` is a struct.`)));
+  });
+  if(is_fold, {
+    try(_check_shape_field_privacy(&target, &spelled, &tok));
+  });
+  shape := _derive_shape_of(&target);
+  match(
+    &shape,
+    .Enum(variants) => if(variants.is_empty(), {
+      return(.Err(_shape_form_error(&tok, `\`${spelled}\` reads a value of \`${shown}\`, an enum without variants, which has no value.`)));
+    }),
+    .Struct(_) => ()
+  );
+  k := g_shape_form_counter;
+  g_shape_form_counter = (k + usize(1));
+  holes := k.to_string();
+  mut(subjects) := ArrayList(String).new();
+  code := _shape_form_code(form, &shape, &shown, operand.marked, &holes, &mut subjects);
+  // The key is the code with this call's holes named by K = 0, so a later
+  // pass over the same call finds the expansion it built.
+  key := `${ast_expr_id(expr).to_string()}:${_shape_form_code(form, &shape, &shown, operand.marked, &String.from("K"), &mut ArrayList(String).new())}`;
+  built := match(
+    g_shape_form_expansions.with({ key : &key }(m) => m.get(key).cloned()),
+    .Some(b) => b,
+    .None => {
+      template := try(generate_expr_from_code(&code));
+      mut(used) := HashSet(String).new();
+      mut(ids) := HashMap(ExprId, ExprId).new();
+      b := _shape_form_place(&template, &tok, &holes, &operand.root, &init_node, &helper_node, &subjects, &mut used, &mut ids);
+      g_shape_form_expansions.with_mut({ key : key.clone(), b : Rc.clone(b) }(m) => m.insert(key, b));
+      b
+    }
+  );
+  evaluated := try(evaluate_expression_raw(&built, env, ctx));
+  .Ok(_expand_to(expr, &evaluated, ctx))
+});
+/// D15's rule for a fold (`_check_derive_field_privacy`): it reads every
+/// field, so a struct with a `_`-private field is folded only in its
+/// declaring module and that module's same-directory siblings (E0405).
+_check_shape_field_privacy :: (fn(target : &TypeValue, spelled : &String, tok : &Token) -> Result(unit, AnyError))(
+  match(
+    target,
+    Rc(.Struct({ id : sid, field_labels : labels, is_source_namespace : sns })) => {
+      if(sns.*, {
+        return(.Ok(()));
+      });
+      decl := type_decl_module(sid);
+      (mut(i) : usize) = usize(0);
+      while(i < labels.len(), {
+        label := labels(i).clone();
+        if(private_member_blocked(&label, &decl, &tok.*.*.module_path.*), {
+          ty_str := type_to_string(target);
+          return(.Err(dyn(Box.new(with_code(format_error_message(tok, `\`${spelled.*}\` reads every field of ${ty_str}, and its field "${label}" is private to its declaring module. Write the form in the module that declares ${ty_str}, or in a sibling in its directory.`), E_PRIVATE_MEMBER)))));
+        });
+        i = (i + usize(1));
+      });
+      .Ok(())
+    },
+    _ => .Ok(())
+  )
+);
+export(evaluate_derive, evaluate_shape_form, is_shape_form_call);
