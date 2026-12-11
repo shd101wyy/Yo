@@ -135,15 +135,12 @@ extern(
   __yo_io_op_future : (fn(op : *IoOp) -> IoFuture),
   // An `Io` that knows an operation's answer at once completes it in place.
   __yo_io_op_complete : (fn(op : *IoOp, result : i32) -> unit),
-  // The native table's in-place executor entries (AFA-8), which the
-  // prelude's `IoVTable` reaches once its `sleep`, `park` and `yield` take an
-  // `op` (Generation B, on a seed that carries them).
-  __yo_async_yield_op : (fn(op : *IoOp) -> unit),
-  __yo_async_sleep_op : (fn(op : *IoOp, milliseconds : u64) -> unit),
-  __yo_async_park_op : (fn(op : *IoOp, token : *u8) -> unit),
-  __yo_waker_new : (fn(future : &IoFuture) -> *u8),
+  // The runtime's timer as a cell of its own, the shape the table's `sleep`
+  // had before AFA-8: what a test spawns as a raw future. Generation C
+  // deletes it with the other cell entries.
+  __yo_async_sleep_start : (fn(milliseconds : u64) -> IoFuture),
   // A park token (`Park`, AFA-8): the park's own state, which the operation
-  // waiting on it is started against in place (`__yo_async_park_op`). `new`
+  // waiting on it is started against in place (`IoVTable.park`). `new`
   // holds the park's reference, `waker` adds a waker handle (released by
   // `__yo_waker_release`), `drop` drops the park's reference.
   __yo_waker_park_new : (fn() -> *u8),
@@ -334,10 +331,7 @@ export(
   __yo_io_op_new,
   __yo_io_op_future,
   __yo_io_op_complete,
-  __yo_async_yield_op,
-  __yo_async_sleep_op,
-  __yo_async_park_op,
-  __yo_waker_new,
+  __yo_async_sleep_start,
   __yo_waker_park_new,
   __yo_waker_park_waker,
   __yo_waker_park_drop,

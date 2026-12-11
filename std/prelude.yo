@@ -13900,9 +13900,9 @@ export(__yo_io_future_t);
 /// maps Winsock's codes to errno). `sys/dns` resolves to its own `DNS_ERR_*`
 /// codes. `io.state` reads an in-flight operation as `Running`: it was
 /// submitted when it was created, so it is never `Cold`. The operations that
-/// make one are the `IoVTable` entries. `std/sys` wraps each in a cold
-/// future, which calls the entry when it is awaited, so std code never holds
-/// one that is running (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8).
+/// make one are the backend's `IoVTable` entries. `std/sys` wraps each in a
+/// cold future, which calls the entry when it is awaited, so std code never
+/// holds one that is running (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8).
 ///
 /// The memory given to an operation (a buffer, an address or its length)
 /// must stay valid until its future is terminal. Dropping a pending
@@ -13934,6 +13934,10 @@ export(IoOp);
 /// starts a cold future as a task on this loop, `run_until` drives this loop
 /// until the future is terminal (an await from a sync context). Both only
 /// forward the pointer: they never read, retain or free the task themselves.
+/// The executor's operations (`sleep`, `park`, `yield_now`) start in an `IoOp`
+/// the caller owns, in the frame that awaits them; the backend's operations
+/// still return an `IoFuture` cell (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// AFA-8, AFA-9).
 IoVTable :: struct(
   // Executor
   /// Start a cold future as a task on this loop.
@@ -13943,13 +13947,14 @@ IoVTable :: struct(
   run_until : (fn(ctx : ?*void, fut : *void) -> unit),
   /// The loop's monotonic clock, in nanoseconds.
   now : (fn(ctx : ?*void) -> u64),
-  /// A timer that resolves after `milliseconds`.
-  sleep : (fn(ctx : ?*void, milliseconds : u64) -> IoFuture),
-  /// A future only a `Waker` completes (`std/async/waker`).
-  park : (fn(ctx : ?*void) -> IoFuture),
-  /// A future completed by the loop's next ready-task drain: one turn of the
-  /// loop, with an I/O poll in between.
-  yield : (fn(ctx : ?*void) -> IoFuture),
+  /// Start a timer in `op` that resolves after `milliseconds`.
+  sleep : (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit),
+  /// Start a wait in `op` that only a `Waker` of the park `token` completes
+  /// (`std/async/waker`); at once when the park was woken already.
+  park : (fn(ctx : ?*void, op : *IoOp, token : *u8) -> unit),
+  /// Start a wait in `op` that the loop's next ready-task drain completes:
+  /// one turn of the loop, with an I/O poll in between.
+  yield_now : (fn(ctx : ?*void, op : *IoOp) -> unit),
   // Files
   openat : (fn(ctx : ?*void, dirfd : i32, path : *u8, flags : i32, mode : i32) -> IoFuture),
   read : (fn(ctx : ?*void, fd : i32, buffer : *u8, size : u32, offset : u64) -> IoFuture),

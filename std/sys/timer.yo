@@ -20,6 +20,8 @@
 //! stable surface meanwhile.
 pragma(Pragma.AllowUnsafe);
 { IoError } :: import("./errors.yo");
+// The timer starts in place, in the frame that awaits it (AFA-8).
+{ __yo_io_op_new, __yo_io_op_future } :: import("./externs.yo");
 /// Suspend the current async task for `milliseconds`, without blocking the
 /// event loop — the one operation in `std/sys` that exists purely to yield
 /// time back to the loop.
@@ -37,6 +39,10 @@ pragma(Pragma.AllowUnsafe);
 /// If Linux can create neither backend, the sleep completes at once with that
 /// errno instead of exiting the process (plans/reference/DROP_LIBURING.md §3.6).
 sleep :: (fn(milliseconds : u64, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.sleep(e.ctx, milliseconds)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.sleep(e.ctx, op, milliseconds);
+    e.await(__yo_io_op_future(op))
+  })
 );
 export(sleep);

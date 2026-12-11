@@ -53,7 +53,7 @@ pragma(Pragma.AllowUnsafe);
 { Display } :: import("../fmt");
 import("../string");
 IO_timer :: import("../sys/timer");
-{ __yo_join_wait_add } :: import("../sys/externs.yo");
+{ __yo_join_wait_add, __yo_join_wait_new } :: import("../sys/externs.yo");
 IO_future :: import("../sys/future.yo");
 impl(
   generic(T : Type),
@@ -73,9 +73,8 @@ impl(
   /// joined task: it keeps running (abort it first if its work is unwanted).
   join : (fn(self : Self, io : Io) -> Impl(Future(Option(T))))(
     io.async({ self }(io : Io) => {
-      w := IO_future.park(io);
-      unsafe(__yo_join_wait_add(&w, self.as_ptr()));
-      _w := io.await(w);
+      // The wait starts in place, in this frame (AFA-8).
+      _w := io.await(IO_future.join_wait(self.as_ptr(), io));
       // Terminal now: this read returns without driving the loop.
       self.await(io)
     })
@@ -94,9 +93,7 @@ impl(
       // A child that has completed is joined without a wait; an aborted one
       // may still be Aborting, so it is waited for.
       if(self.state() != FutureState.Completed, {
-        w := IO_future.park(io);
-        unsafe(__yo_join_wait_add(&w, self.as_ptr()));
-        _w := io.await(w);
+        _w := io.await(IO_future.join_wait(self.as_ptr(), io));
       });
       // Terminal now: this read returns without driving the loop.
       __yo_scoped_join_handle_await(self, io)
@@ -114,9 +111,10 @@ _task_ptrs :: (fn(generic(T : Type), handles : &ArrayList(JoinHandle(T))) -> Arr
   out
 });
 /// A wait that resolves when ANY of `tasks` is terminal. Tasks that are
-/// terminal already resolve it at once.
-_wait_any :: (fn(tasks : &ArrayList(*void), io : Io) -> IoFuture)({
-  w := IO_future.park(io);
+/// terminal already resolve it at once. One wait registered with a run-time
+/// number of tasks is a cell of its own (`__yo_join_wait_new`).
+_wait_any :: (fn(tasks : &ArrayList(*void), _io : Io) -> IoFuture)({
+  w := unsafe(__yo_join_wait_new());
   (mut(i) : usize) = usize(0);
   while(i < tasks.len(), i = (i + usize(1)), {
     unsafe(__yo_join_wait_add(&w, tasks(i)));
@@ -354,7 +352,8 @@ timeout :: (
     // One wait over the operand and the deadline: resolves when either ends.
     // An operand that completed as it started needs none.
     if(child.state() != FutureState.Completed, {
-      w := IO_future.park(io);
+      // A wait on two tasks is a cell of its own (`__yo_join_wait_new`).
+      w := unsafe(__yo_join_wait_new());
       unsafe(__yo_join_wait_add(&w, child.as_ptr()));
       unsafe(__yo_join_wait_add(&w, deadline.as_ptr()));
       _w := io.await(w);
@@ -439,7 +438,8 @@ select :: (
         true => {
           // Wait on the operands still running: an aborted one would resolve
           // the wait at once.
-          w := IO_future.park(io);
+          // A wait on two tasks is a cell of its own (`__yo_join_wait_new`).
+          w := unsafe(__yo_join_wait_new());
           if(sa != FutureState.Aborted, {
             unsafe(__yo_join_wait_add(&w, a.as_ptr()));
           });

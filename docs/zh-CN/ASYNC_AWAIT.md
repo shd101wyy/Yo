@@ -856,9 +856,11 @@ while(i < rest.len(), i = (i + usize(1)), {
 });
 ```
 
-这些等待之下是一个运行时原语：
-一个由任务完成或中止来唤醒的 park future（通过任务的 `io` 创建的 park，加上
-`std/sys/externs` 的 `__yo_join_wait_add`）；`race`、`timeout` 和 `select` 会把多个任务加到同一个等待上。
+这些等待之下是一个运行时原语：一个由任务完成或中止来完成的 join 等待。
+等待单个任务时，它在发起 join 的帧里启动，不做任何分配（`std/sys/future` 的
+`join_wait`）；`race`、`any`、`timeout` 和 `select` 把多个任务登记到同一个等待上，
+这个等待是运行时单独分配的一个 cell（`std/sys/externs` 的 `__yo_join_wait_new`
+和 `__yo_join_wait_add`）。
 
 ### 作用域子任务：`io.spawn_scoped`
 

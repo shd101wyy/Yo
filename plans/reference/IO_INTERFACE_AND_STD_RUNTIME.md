@@ -95,8 +95,10 @@ IoVTable :: struct(
   spawn : (fn(ctx : ?*void, fut : *void) -> unit),        // start a cold future as a task on this loop
   run_until : (fn(ctx : ?*void, fut : *void) -> unit),    // drive this loop until `fut` is terminal (sync contexts)
   now : (fn(ctx : ?*void) -> u64),                        // the loop's monotonic clock, ns
-  sleep : (fn(ctx : ?*void, ms : u64) -> IoFuture),
-  park : (fn(ctx : ?*void) -> IoFuture),                  // the primitive every Yo-written op is built from
+  // the executor's operations start in the caller's `op`, a field of the awaiting frame (AFA-8)
+  sleep : (fn(ctx : ?*void, op : *IoOp, ms : u64) -> unit),
+  park : (fn(ctx : ?*void, op : *IoOp, token : *u8) -> unit), // a wait only a `Waker` of `token` completes
+  yield_now : (fn(ctx : ?*void, op : *IoOp) -> unit),     // one turn of the loop
   // fs: today's __yo_async_*_start set, verbatim, each with a leading ctx
   openat : (fn(ctx : ?*void, dirfd : i32, path : *u8, flags : i32, mode : i32) -> IoFuture),
   read : (fn(ctx : ?*void, fd : i32, buffer : *u8, size : u32, offset : u64) -> IoFuture),
@@ -214,7 +216,7 @@ above `__YO_FUTURE_PREFIX`.
 | `Io` injection | `__yo_future_set_io(f, &io, sizeof io)` writes the receiver at `io_offset` when `io.await(f)` / `io.spawn(f)` starts a block; an embedded child gets it by one typed assignment |
 | Waker token | `__yo_waker_token_t` and its ownership counter (the cross-thread inbox of `__yo_loop_t`) |
 | `IoFuture` | `__yo_io_future_t` = the prefix plus `int32_t result`, `cancel_fn` and `backend_link` |
-| Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park`, `yield` (§2). `sleep`, `park` and `yield` have two shapes, which the native table fills by the field's signature: the cell shape returns an `IoFuture` (`__yo_async_<op>_start`), the in-place shape takes the caller's `op : *IoOp` after `ctx` and returns nothing (`__yo_async_<op>_op`; AFA-8) |
+| Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park`, `yield_now` (§2). `sleep`, `park` and `yield_now` take the caller's `op : *IoOp` after `ctx` and return nothing (`__yo_async_sleep_op`, `_park_op`, `_yield_op`; AFA-8). The native table fills a field by its signature, so the runtime's cell shape (an `IoFuture` result, `__yo_async_<op>_start`) is still accepted until AFA-8 Generation C deletes it |
 | Operation in place (AFA-8) | `IoOp` is the prelude's name for the opaque C type `__yo_io_op_t`, a typedef of `__yo_io_future_t` (an `extern` type of its own, because a bare `__yo_io_future_t` parameter lowers to a pointer to one). A frame that starts an operation has one field for it, `__yo_op` (`__YO_IO_OP_SLOT_SIZE`: the extent and owner prefix of an allocator-placed cell, then the operation), placed by `__yo_io_op_place(slot, task)` with the header's tag bit and one reference (the awaiter's). Its owner is the task the frame runs in: the operation holds one reference to that task, released by its last release (`__yo_io_op_slot_free`). `__yo_io_op_new()` lowers to the placement in an `io.async` body and is a cell of its own anywhere else; `__yo_io_op_complete(op, r)` completes one at its start |
 
 **Guard rails from the allocation-free async plan** (decided 2026-11-25,
@@ -391,7 +393,7 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
   entries exist and in what order.
   - The labels the native Io offers are `native_io_entry_c_name`
     (`src/codegen/async/runtime-core.yo`):
-    - `spawn`, `run_until`, `now`, `sleep`, `park` and `yield`;
+    - `spawn`, `run_until`, `now`, `sleep`, `park` and `yield_now`;
     - every `__yo_async_<op>_start` as `<op>` (`openat`, `read`, …,
       `getnameinfo`), with `__yo_async_spawn_start_cwd` as `spawn_cwd`;
     - the watch registrations `poll_init`/`poll_start`/`poll_stop`/

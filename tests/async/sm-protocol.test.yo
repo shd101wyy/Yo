@@ -42,9 +42,7 @@ impl(
 // built on, each holding the task as a raw pointer; the handle stays here.
 _wait_for_task :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    w := IO_future.park(io);
-    unsafe(_externs.__yo_join_wait_add(&w, task));
-    _w := io.await(w);
+    _w := io.await(IO_future.join_wait(task, io));
     i32(1)
   })
 );
@@ -228,8 +226,8 @@ test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // Through the runtime: on Windows the fd is a SOCKET, and the CRT's
   // close() on it hits the invalid-parameter handler (abort, exit code 22).
   _c := io.await(tcp.close(fd, io));
-  // A pending raw future: a park no waker fires.
-  h2 := io.spawn(io.vtable.*.park(io.ctx));
+  // A pending raw future: a join wait no task is added to.
+  h2 := io.spawn(unsafe(_externs.__yo_join_wait_new()));
   h2.abort();
   assert(h2.await(io).is_none(), "the aborted raw future reads .None");
 });
@@ -438,30 +436,28 @@ test("the native executor entries drive and leave tasks as the table promises", 
   assert(h.await(io) == Option(i32).Some(i32(9)), "the task completed once, with its result");
 });
 
-// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8, Generation A: the executor's
-// operations started in place, in the frame that awaits them. These are the
-// runtime entries the in-place `IoVTable` shape calls (`yield(ctx, op)`,
-// `sleep(ctx, op, ms)`, `park(ctx, op, token)`) and the in-place join wait;
-// the prelude and std move to them in Generation B (std/sys/externs.yo
-// declares them meanwhile).
+// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8: the executor's operations
+// started in place, in the frame that awaits them, through the native
+// table's in-place entries (`yield_now(ctx, op)`, `sleep(ctx, op, ms)`,
+// `park(ctx, op, token)`) and the in-place join wait.
 _op_yield :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    unsafe(_externs.__yo_async_yield_op(op));
+    io.vtable.*.yield_now(io.ctx, op);
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_sleep :: (fn(ms : u64, io : Io) -> Impl(Future(i32)))(
   io.async({ ms }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    unsafe(_externs.__yo_async_sleep_op(op, ms));
+    io.vtable.*.sleep(io.ctx, op, ms);
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
 _op_park :: (fn(token : *u8, io : Io) -> Impl(Future(i32)))(
   io.async({ token }(io : Io) => {
     op := unsafe(_externs.__yo_io_op_new());
-    unsafe(_externs.__yo_async_park_op(op, token));
+    io.vtable.*.park(io.ctx, op, token);
     io.await(unsafe(_externs.__yo_io_op_future(op)))
   })
 );
