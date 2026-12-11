@@ -533,8 +533,121 @@ _list_sort_of_ctor :: (fn(name : &String) -> Option(VcSort))({
 });
 _list_len_term :: (fn(elem : &VcSort, xs : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _list_len_acc(elem), idx : usize(1), t : Rc.clone(xs))));
 _list_contents_term :: (fn(elem : &VcSort, xs : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _list_contents_acc(elem), idx : usize(0), t : Rc.clone(xs))));
+// ---------------------------------------------------------------------------
+// Strings — lever L1 of plans/backlog/SELF_VERIFICATION.md. `str`, `&str`,
+// `String` and a reference to one are the datatype `ByteStr` with one
+// constructor `ByteStr_mk (contents : Array BV64 BV8) (len : BV64)`: the
+// list model's pair, over bytes. Not z3's `(Seq (_ BitVec 8))`, which the
+// plan's lever text names: with the length read as `int2bv` of `seq.len`,
+// `(a + b).len() == a.len() + b.len()` is `unknown` at 5,000,000 (measured
+// 2026-12-11, z3 5.1.0; with `bv2nat` lengths too), while the pair proves it
+// and a literal's bytes and a concatenation's in milliseconds; R2 task 2
+// measured the same for lists. A datatype of its own, not `List_bv8`: a list
+// method answers by its NAME from the receiver's sort (`_list_receiver`), and
+// `String.pop` is not the list's `pop`. What the walk models: a literal (its
+// decoded bytes), `len`, `is_empty`, a byte read (`byte_at(i)`, `s(i)`,
+// `s.as_bytes()(i)`, under `index-in-bounds`), `==` and `!=` (extensional,
+// as for lists), `+` (the bytes of both), and the views and copies that keep
+// the bytes (`as_str`, `clone`, `String.from`, `&s.*`). Every other method is
+// a callee, proved against its contract or outside the subset.
+// ---------------------------------------------------------------------------
+_str_dt_name :: (fn() -> String)(String.from("ByteStr"));
+_str_ctor_name :: (fn() -> String)(String.from("ByteStr_mk"));
+_str_contents_acc :: (fn() -> String)(String.from("ByteStr_mk_contents"));
+_str_len_acc :: (fn() -> String)(String.from("ByteStr_mk_len"));
+_byte_sort :: (fn() -> VcSort)(Rc.new(VcSortNode.BvS(width : usize(8))));
+/// The `ByteStr` sort, its datatype registered once per process on the list
+/// datatypes' side channel (the query build appends every entry, the
+/// encoder keeps the ones a query names).
+_str_sort :: (fn() -> VcSort)({
+  dt := _str_dt_name();
+  (found : bool) = false;
+  (i : usize) = usize(0);
+  while((i < g_list_datatypes.with(_c_len_3)) && !found, {
+    match(
+      g_list_datatypes.with({ i }(xs) => xs.get(i).cloned()),
+      .Some(entry) => if(entry.starts_with(`${dt}|`), {
+        found = true;
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  if(!found, {
+    decl := `${dt}|${_str_ctor_name()} ((${_str_contents_acc()} (Array (_ BitVec 64) (_ BitVec 8))) (${_str_len_acc()} (_ BitVec 64)))`;
+    g_list_datatypes.with_mut(xs => xs.push(decl.clone()));
+  });
+  Rc.new(VcSortNode.DataS(name : dt))
+});
+_is_str_sort :: (fn(s : &VcSort) -> bool)(match(s, Rc(.DataS(n)) => (n.* == _str_dt_name()), _ => false));
+_str_len_term :: (fn(s : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _str_len_acc(), idx : usize(1), t : Rc.clone(s))));
+_str_contents_term :: (fn(s : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _str_contents_acc(), idx : usize(0), t : Rc.clone(s))));
+_str_ctor_term :: (fn(contents : &VcTerm, len : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Ctor(name : _str_ctor_name(), args : _two_terms(contents, len))));
+/// std's `String`: the newtype named `String` over one `ArrayList(u8)` field
+/// `_bytes` (std/string/string.yo).
+_is_std_string_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t_refine_inner(t),
+    Rc(.Struct({ id : s_id, name : s_name, field_labels : s_fls, field_types : s_fts, is_newtype : s_nt })) => {
+      display := cond(
+        (s_name.len() > usize(0)) => s_name.clone(),
+        true => match(type_display_name(s_id.clone()), .Some(d) => d, .None => String.new())
+      );
+      fields_ok := ((s_fls.*.items.len() == usize(1)) && match(s_fls.*.items.get(usize(0)).cloned(), .Some(l0) => (l0 == "_bytes"), .None => false));
+      bytes_ok := match(
+        s_fts.*.items.get(usize(0)).cloned(),
+        .Some(ft) => match(_list_elem_sort(&ft), .Some(Rc(.BvS(bw))) => (bw == usize(8)), _ => false),
+        .None => false
+      );
+      (s_nt && (display == "String") && fields_ok && bytes_ok)
+    },
+    _ => false
+  )
+);
+/// A string value's type: `str`, std's `String`, or a reference to either.
+_is_text_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t_refine_inner(t),
+    Rc(.Str) => true,
+    Rc(.Reference(tp, _, _)) => _is_text_type(&tp),
+    Rc(.ValueSlot(tv)) => _is_text_type(&tv),
+    _ => _is_std_string_type(t)
+  )
+);
+/// Whether the expression `a` is a string: its type says so, or (a contract
+/// clause's node may carry no ExprInfo) it is a name bound to a `ByteStr`.
+_is_text_operand :: (fn(ctx : &VcCtx, a : &AstExpr) -> bool)(
+  match(
+    expr_info_table_get(&ctx.table, ast_expr_id(a)),
+    .Some(ai) => (_is_text_type(&ai.ty()) || match(ai.value(), .Some(Rc(.StrLit(_))) => true, _ => false)),
+    .None => (ast_expr_is_atom(a) && match(ctx.vars.get(ast_expr_text(a).*).cloned(), .Some(Rc(.Var(_, vs))) => _is_str_sort(&vs), _ => false))
+  )
+);
+/// A literal's bytes: `StrLit` holds the decoded text with its quotes
+/// (`decode_str_lit_escapes`), so the content is what lies between them.
+_str_lit_term :: (fn(quoted : &String) -> VcTerm)({
+  raw := cond(
+    (quoted.len() >= usize(2)) => quoted.substring(usize(1), (quoted.len() - usize(1))),
+    true => String.new()
+  );
+  (contents : VcTerm) = Rc.new(VcTermNode.ArrConst(sort : Rc.new(VcSortNode.ArrS(elem : _byte_sort(), len : usize(0))), lit : Rc.new(VcTermNode.BvLit(value : u64(0), width : usize(8)))));
+  (i : usize) = usize(0);
+  while(i < raw.len(), {
+    contents = _app3(
+      VcOp.StoreOp,
+      &contents,
+      Rc.new(VcTermNode.BvLit(value : u64(i), width : usize(64))),
+      Rc.new(VcTermNode.BvLit(value : u64(raw.byte_at(i)), width : usize(8)))
+    );
+    i = (i + usize(1));
+  });
+  _ := _str_sort();
+  _str_ctor_term(&contents, Rc.new(VcTermNode.BvLit(value : u64(raw.len()), width : usize(64))))
+});
 _type_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
   cond(
+    // L1: a string (`str`, `String`, a reference to one) is a `ByteStr`.
+    _is_text_type(t) => Option(VcSort).Some(_str_sort()),
     // V6 task 2: a generic type parameter verifies as an UNINTERPRETED
     // sort — values of it support equality and pass-through only (the
     // binop path fails the subset loudly on anything else).
@@ -2153,9 +2266,10 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
       d_same := match(
         (expr_info_table_get(&ctx.table, ast_expr_id(e)), expr_info_table_get(&ctx.table, ast_expr_id(&d_obj))),
         (.None, _) => true,
-        (.Some(de), .Some(oe)) => (type_key(&de.ty()) == type_key(&oe.ty())),
+        (.Some(de), .Some(oe)) => ((type_key(&de.ty()) == type_key(&oe.ty())) || (_is_text_type(&de.ty()) && _is_text_type(&oe.ty()))),
         _ => false
       );
+      // A `String`'s `.*` is its `str` view (`Deref`): the same bytes (L1).
       if(d_same, {
         return(_expr_term(ctx, &d_obj));
       });
@@ -2203,6 +2317,14 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   match(
     info.value(),
     .Some(v) => if(!_contains_return(&ctx.table, e), {
+      // L1: a string literal (or a constant folded to one) is its bytes.
+      match(
+        &v,
+        Rc(.StrLit(sl_raw)) => {
+          return(Option(VcTerm).Some(_str_lit_term(&sl_raw.*)));
+        },
+        _ => ()
+      );
       match(
         _type_sort(&info.ty()),
         .Some(sort) => {
@@ -3960,7 +4082,7 @@ _havoc_binding_sort :: (fn(old_ : &VcTerm) -> VcSort)(
     Rc(.Ctor(cn, _)) => match(
       _list_sort_of_ctor(&cn.*),
       .Some(ls) => ls,
-      .None => Rc.new(VcSortNode.BoolS)
+      .None => cond((cn.* == _str_ctor_name()) => _str_sort(), true => Rc.new(VcSortNode.BoolS))
     ),
     Rc(.App(.IteOp, iargs)) => match(
       iargs.get(usize(1)).cloned(),
@@ -3990,13 +4112,14 @@ _vc_term_sort :: (fn(ctx : &VcCtx, t : &VcTerm) -> Option(VcSort))(
     Rc(.Ctor(cn, _)) => match(
       _list_sort_of_ctor(&cn.*),
       .Some(ls) => Option(VcSort).Some(ls),
-      .None => ctx.ctor_sorts.get(cn.clone()).cloned()
+      .None => cond((cn.* == _str_ctor_name()) => Option(VcSort).Some(_str_sort()), true => ctx.ctor_sorts.get(cn.clone()).cloned())
     ),
     Rc(.Proj(pacc, _, _)) => match(
       ctx.acc_sorts.get(pacc.clone()).cloned(),
       .Some(ps) => Option(VcSort).Some(ps),
       .None => cond(
-        _is_list_len_acc(&pacc.*) => Option(VcSort).Some(Rc.new(VcSortNode.BvS(width : usize(64)))),
+        (_is_list_len_acc(&pacc.*) || (pacc.* == _str_len_acc())) => Option(VcSort).Some(Rc.new(VcSortNode.BvS(width : usize(64)))),
+        (pacc.* == _str_contents_acc()) => Option(VcSort).Some(Rc.new(VcSortNode.ArrS(elem : _byte_sort(), len : usize(0)))),
         true => Option(VcSort).None
       )
     ),
@@ -4751,20 +4874,141 @@ _list_append_contents :: (fn(ctx : &mut VcCtx, elem : &VcSort, c1 : &VcTerm, l1 
 /// Two list values are equal when their lengths are and every element
 /// below the length is (the slots past the length are not part of the
 /// value). The datatype's own `=` would also compare those slots.
-_list_ext_eq :: (fn(ctx : &mut VcCtx, elem : &VcSort, a : &VcTerm, b : &VcTerm) -> VcTerm)({
-  la := _list_len_term(elem, a);
+_list_ext_eq :: (fn(ctx : &mut VcCtx, elem : &VcSort, a : &VcTerm, b : &VcTerm) -> VcTerm)(
+  _ext_eq(ctx, _list_len_term(elem, a), _list_contents_term(elem, a), _list_len_term(elem, b), _list_contents_term(elem, b))
+);
+/// Two (length, contents) pairs are equal when the lengths are and every
+/// element below the length is: the bytes past it are not part of the value.
+_ext_eq :: (fn(ctx : &mut VcCtx, la : &VcTerm, ca : &VcTerm, lb : &VcTerm, cb : &VcTerm) -> VcTerm)({
   kn := `__yo_lk${_next_fresh(ctx).to_string()}`;
   k := Rc.new(VcTermNode.Var(name : kn.clone(), sort : Rc.new(VcSortNode.BvS(width : usize(64)))));
   names := ArrayList(String).new();
   names.push(kn);
   sorts := ArrayList(VcSort).new();
   sorts.push(Rc.new(VcSortNode.BvS(width : usize(64))));
-  sel_a := _app2(VcOp.SelectOp, _list_contents_term(elem, a), &k);
-  body := _app2(VcOp.ImpOp, _app2(VcOp.BvUlt, &k, &la), _app2(VcOp.EqOp, &sel_a, _app2(VcOp.SelectOp, _list_contents_term(elem, b), &k)));
+  sel_a := _app2(VcOp.SelectOp, ca, &k);
+  body := _app2(VcOp.ImpOp, _app2(VcOp.BvUlt, &k, la), _app2(VcOp.EqOp, &sel_a, _app2(VcOp.SelectOp, cb, &k)));
   _app2(
     VcOp.AndOp,
-    _app2(VcOp.EqOp, &la, _list_len_term(elem, b)),
+    _app2(VcOp.EqOp, la, lb),
     Rc.new(VcTermNode.Quant(kind : VcQuantKind.Forall, names : names, sorts : sorts, body : body, triggers : ArrayList(VcTerm).new()))
+  )
+});
+/// L1: an operator over two strings. `==` and `!=` compare the bytes, `+`
+/// joins them (`String`'s `Add`); every other operator (the `Ord` ones) is
+/// outside the subset.
+_str_binop_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, op : VcOp, a : &VcTerm, b : &VcTerm) -> Option(VcTerm))({
+  if((op == VcOp.EqOp) || (op == VcOp.DistinctOp), {
+    eq := _ext_eq(ctx, _str_len_term(a), _str_contents_term(a), _str_len_term(b), _str_contents_term(b));
+    return(Option(VcTerm).Some(cond((op == VcOp.EqOp) => eq, true => _app1(VcOp.NotOp, &eq))));
+  });
+  if(op == VcOp.BvAdd, {
+    la := _str_len_term(a);
+    contents := _list_append_contents(ctx, _byte_sort(), _str_contents_term(a), &la, _str_contents_term(b));
+    return(Option(VcTerm).Some(_str_ctor_term(&contents, _app2(VcOp.BvAdd, &la, _str_len_term(b)))));
+  });
+  _fail_subset(ctx, String.from("an operator over strings other than `==`, `!=` and `+`"), e);
+  Option(VcTerm).None
+});
+/// L1: the byte at `i` of the string `s`, under `index-in-bounds` (every
+/// byte read of a string panics past the end). Inside a quantifier the
+/// spec's own guards carry the bounds, as for a list read.
+_str_byte_read :: (fn(ctx : &mut VcCtx, e : &AstExpr, s : &VcTerm, i : &VcTerm) -> VcTerm)({
+  if(ctx.quant_depth == usize(0), {
+    _emit(
+      ctx,
+      String.from("index-in-bounds"),
+      ArrayList(VcTerm).new(),
+      _lt_unsigned_term(_idx64(i), _str_len_term(s)),
+      _guard_site(e, String.from("index-in-bounds"))
+    );
+  });
+  _app2(VcOp.SelectOp, _str_contents_term(s), _idx64(i))
+});
+/// The receiver and method name of the method call `e` (`recv.m(...)`, the
+/// call whose callee is the dot-call `.(recv, m)`), else `.None`.
+MethodCallShape :: struct(recv : AstExpr, method : String);
+_method_call_shape :: (fn(e : &AstExpr) -> Option(MethodCallShape))(
+  match(
+    e,
+    Rc(.FnCall(_, Rc(.FnCall(_, df, Rc(da), _, _)), _, _, _)) => cond(
+      ((ast_expr_text(&df.*).* == ".") && (da.len() == usize(2)) && ast_expr_is_atom(&da(usize(1)))) => Option(MethodCallShape).Some(MethodCallShape(recv : da(usize(0)).clone(), method : ast_expr_text(&da(usize(1))).*.clone())),
+      true => Option(MethodCallShape).None
+    ),
+    _ => Option(MethodCallShape).None
+  )
+);
+/// L1: a call the walk models over strings, else `.None` (the call goes on
+/// to the callee path); `.Some(.None)` is a modeled call whose operand is
+/// outside the subset (already recorded). `recv.len()`, `recv.is_empty()`,
+/// `recv.byte_at(i)`, the views and copies `recv.as_str()` and
+/// `recv.clone()`, `String.from(s)`, and the byte read `recv.as_bytes()(i)`.
+_str_call_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo) -> Option(Option(VcTerm)))({
+  n := args.len();
+  // `s.as_bytes()(i)`: the callee is itself the method call `s.as_bytes()`.
+  as_bytes_recv := match(
+    e,
+    Rc(.FnCall(_, f, _, _, _)) => cond(
+      (n == usize(1)) => match(
+        _method_call_shape(&f.*),
+        .Some(ms) => cond(
+          ((ms.method == "as_bytes") && (_fn_call_args(&f.*).len() == usize(0)) && _is_text_operand(ctx, &ms.recv)) => Option(AstExpr).Some(ms.recv.clone()),
+          true => Option(AstExpr).None
+        ),
+        .None => Option(AstExpr).None
+      ),
+      true => Option(AstExpr).None
+    ),
+    _ => Option(AstExpr).None
+  );
+  match(
+    as_bytes_recv,
+    .Some(abr) => {
+      st := _expr_term(ctx, &abr);
+      it := _expr_term(ctx, args.get(usize(0)).cloned().unwrap());
+      if(st.is_none() || it.is_none(), {
+        return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+      });
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).Some(_str_byte_read(ctx, e, st.unwrap(), it.unwrap()))));
+    },
+    .None => ()
+  );
+  shape := match(
+    _method_call_shape(e),
+    .Some(sh) => sh,
+    .None => {
+      return(Option(Option(VcTerm)).None);
+    }
+  );
+  // `String.from(s)` over a string: a copy of its bytes (std's `From(str)`).
+  if((shape.method == "from") && (n == usize(1)) && _is_std_string_type(&info.ty()) && _is_text_operand(ctx, args.get(usize(0)).cloned().unwrap()), {
+    return(Option(Option(VcTerm)).Some(_expr_term(ctx, args.get(usize(0)).cloned().unwrap())));
+  });
+  if(!_is_text_operand(ctx, &shape.recv), {
+    return(Option(Option(VcTerm)).None);
+  });
+  modeled := (((shape.method == "len") && (n == usize(0))) || ((shape.method == "is_empty") && (n == usize(0))) || ((shape.method == "as_str") && (n == usize(0))) || ((shape.method == "clone") && (n == usize(0))) || ((shape.method == "byte_at") && (n == usize(1))));
+  if(!modeled, {
+    return(Option(Option(VcTerm)).None);
+  });
+  recv_t := match(
+    _expr_term(ctx, &shape.recv),
+    .Some(rt) => rt,
+    .None => {
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  Option(Option(VcTerm)).Some(
+    cond(
+      (shape.method == "len") => Option(VcTerm).Some(_str_len_term(&recv_t)),
+      (shape.method == "is_empty") => Option(VcTerm).Some(_app2(VcOp.EqOp, _str_len_term(&recv_t), Rc.new(VcTermNode.BvLit(value : u64(0), width : usize(64))))),
+      (shape.method == "byte_at") => match(
+        _expr_term(ctx, args.get(usize(0)).cloned().unwrap()),
+        .Some(it) => Option(VcTerm).Some(_str_byte_read(ctx, e, &recv_t, &it)),
+        .None => Option(VcTerm).None
+      ),
+      true => Option(VcTerm).Some(recv_t)
+    )
   )
 });
 /// The operator/cast/call dispatch.
@@ -4814,6 +5058,14 @@ _call_term :: (
   -> Option(VcTerm)
 )({
   n := args.len();
+  // --- strings (L1): `s.len()`, `s.byte_at(i)`, `String.from(s)`, … ------
+  match(
+    _str_call_term(ctx, e, args, info),
+    .Some(st) => {
+      return(st);
+    },
+    .None => ()
+  );
   // --- integer casts: i32(x), u8(x), i64(x), … ---------------------------
   cast_w := _cast_width(head);
   if(cast_w.is_some() && (n == usize(1)), {
@@ -4888,6 +5140,9 @@ _call_term :: (
     });
     bt := b_opt.unwrap();
     op := op0;
+    if(_is_text_operand(ctx, args.get(usize(0)).cloned().unwrap()) || _is_text_operand(ctx, args.get(usize(1)).cloned().unwrap()), {
+      return(_str_binop_term(ctx, e, op, &at, &bt));
+    });
     // A boxed trait object is opaque (`_is_boxed_dyn_type`): its `==` is
     // its trait's, which the sort cannot model.
     if(_arg_is_boxed_dyn(ctx, args.get(usize(0)).cloned().unwrap()) || _arg_is_boxed_dyn(ctx, args.get(usize(1)).cloned().unwrap()), {
@@ -5537,6 +5792,18 @@ _call_term :: (
       ),
       .None => Option(VcSort).None
     );
+    // A string bound to `head` (L1): `s(i)` is its byte `i`.
+    str_bound := match(ctx.vars.get(head.clone()).cloned(), .Some(Rc(.Var(_, sv_sort))) => _is_str_sort(&sv_sort), _ => false);
+    if(str_bound, {
+      s_t := ctx.vars.get(head.clone()).cloned().unwrap();
+      return(
+        match(
+          _expr_term(ctx, args.get(usize(0)).cloned().unwrap()),
+          .Some(it) => Option(VcTerm).Some(_str_byte_read(ctx, e, &s_t, &it)),
+          .None => Option(VcTerm).None
+        )
+      );
+    });
     match(
       list_elem,
       .Some(les) => {
@@ -5832,9 +6099,9 @@ _list_len_read_by_var :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))(
     .Some(rv) => match(
       &rv,
       Rc(.Var(_, rv_sort)) => match(
-        _list_sort_elem(&rv_sort.*),
+        cond(_is_str_sort(&rv_sort.*) => Option(VcSort).Some(_byte_sort()), true => _list_sort_elem(&rv_sort.*)),
         .Some(les) => {
-          len_t := _list_len_term(&les, &rv);
+          len_t := cond(_is_str_sort(&rv_sort.*) => _str_len_term(&rv), true => _list_len_term(&les, &rv));
           Option(VcTerm).Some(
             cond(
               (mname == "len") => len_t,
@@ -8145,7 +8412,7 @@ _array_elem_width :: (fn(t : &VcTerm) -> usize)(
     Rc(.Var(_, Rc(.ArrS(ael, _)))) => _sort_width(&ael.*),
     Rc(.Var(_, Rc(.FunS(_, frg)))) => _sort_width(&frg.*),
     Rc(.Proj(pacc, _, _)) => match(
-      _list_elem_of_contents_acc(&pacc.*),
+      cond((pacc.* == _str_contents_acc()) => Option(VcSort).Some(_byte_sort()), true => _list_elem_of_contents_acc(&pacc.*)),
       .Some(pel) => _sort_width(&pel),
       .None => usize(1)
     ),
@@ -8172,7 +8439,7 @@ _term_width :: (fn(t : &VcTerm) -> usize)(
     // A Proj carries no sort; the list `len` accessor is the one whose
     // width a caller consults (`xs.get(xs.len())`, `xs(xs.len() - 1)`).
     Rc(.Proj(pacc, _, _)) => cond(
-      _is_list_len_acc(&pacc.*) => usize(64),
+      (_is_list_len_acc(&pacc.*) || (pacc.* == _str_len_acc())) => usize(64),
       true => usize(1)
     ),
     Rc(.Quant(_, _, _, _, _)) => usize(1),

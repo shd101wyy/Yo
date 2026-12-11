@@ -1,0 +1,31 @@
+// L1 of plans/backlog/SELF_VERIFICATION.md: strings in the verifier's subset.
+// `str` and `String` are the byte pair (contents, len) the list model uses:
+// `len()` and `is_empty()` are the length, a byte read (`byte_at(i)`, `s(i)`,
+// `s.as_bytes()(i)`) carries `index-in-bounds`, `==` compares the bytes, `+`
+// joins them, and a literal is its decoded bytes. `ordered` compares with
+// `<`, which the walk does not model: an uncontracted function outside the
+// subset, which passes.
+pragma(Pragma.Verify);
+{ String } :: import("std/string");
+
+first_byte :: (fn(s : &str, requires(s.len() > usize(0))) -> (r : u8))(s.as_bytes()(usize(0)));
+
+last_byte :: (fn(s : &String, requires(!s.is_empty())) -> (r : u8))(s.byte_at(s.len() - usize(1)));
+
+indexed :: (fn(s : &String, i : usize, requires(i < s.len())) -> (r : u8))(s(i));
+
+joined_len :: (fn(a : &String, b : &String, ensures(r == (a.len() + b.len()))) -> (r : usize))((a.clone() + b.clone()).len());
+
+keyword_len :: (fn(s : &str, requires(s == "match"), ensures(r == usize(5))) -> (r : usize))(s.len());
+
+literal_byte :: (fn(ensures(r == u8(105))) -> (r : u8))("hi".as_bytes()(usize(1)));
+
+escaped_len :: (fn(ensures(r == usize(2))) -> (r : usize))("a\n".len());
+
+greeting :: (fn(name : &String, ensures(r.len() == (usize(7) + name.len()))) -> (r : String))(String.from("hello, ") + name.clone());
+
+greeting_len :: (fn(name : &String, ensures(r == (usize(7) + name.len()))) -> (r : usize))(greeting(name).len());
+
+same_bytes :: (fn(a : &String, ensures(r)) -> (r : bool))(a.clone() == a.as_str());
+
+ordered :: (fn(a : &str, b : &str) -> (r : bool))(a < b);
