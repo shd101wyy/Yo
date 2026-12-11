@@ -173,9 +173,8 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   lexer's mark on an identifier it made from source text: the compiler mints `__yo_tpl_N`, `__yo_self`,
   `__yo_pat_s` and `__yo_contract_ret_K` into user modules under the user's path, and a minted token is never
   rejected (no list of minted names). A program the compiler synthesizes and lexes itself is
-  exempt (`auto-generated://`); the test runner's batch program prints each test's AST back to text, so it
-  names the `__yo_` identifiers the parser minted into it (`__yo_tpl_N`) in a last line,
-  `// yo-batch-minted: a b c `, and names its own binders `_yo_…` (`_yo_batch_env`, `_yo_test_idx`). Uses are legal: calling a builtin by name without
+  exempt (`auto-generated://`); so is the `main` `yo test` appends to a test file it compiles with
+  `--test-harness` (`__yo_test_env`, `__yo_test_idx`, `__yo_test_io`). Uses are legal: calling a builtin by name without
   declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.

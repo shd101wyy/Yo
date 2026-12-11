@@ -19,7 +19,7 @@ if [ -n "$batch_cs" ]; then
   markers=$(cat $batch_cs | grep -c 'Failed to transpile\|Unknown type:')
   hollow=0
   for c in $batch_cs; do
-    if sed -n '/^void __yo_user_main() {/,/^}/p' "$c" | grep -q 'Failed to transpile'; then hollow=1; fi
+    if sed -n '/^void __yo_user_main(.*) {$/,/^}/p' "$c" | grep -q 'Failed to transpile'; then hollow=1; fi
   done
   for c in $batch_cs; do cp "$c" "/tmp/${TAG}_${n}.batch.c"; done
 fi

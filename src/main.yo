@@ -80,10 +80,11 @@ pragma(Pragma.AllowUnsafe);
 { malloc : valve_malloc, free : valve_free } :: GlobalAllocator;
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, collect_minted_yo_names } :: import("./expr.yo");
+{ AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, AstExprNode } :: import("./expr.yo");
 { ExprInfoTable, expr_info_table_new, print_spec_report_if_requested, ExprInfo, global_allocator_decl, is_bundle_linked } :: import("./expr-info.yo");
 { Token, TokenKind } :: import("./token.yo");
-{ parse, Parser } :: import("./parser.yo");
+{ parse, Parser, generate_expr_from_code } :: import("./parser.yo");
+{ set_test_harness_module } :: import("./evaluator/memory-safety.yo");
 { tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
@@ -1129,13 +1130,11 @@ _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr
 // ── Module file and directory names (plans/archive/KEBAB_CASE_NAMES.md Part C) ──
 /// Paths whose NAMES the naming rule leaves alone even inside a project:
 /// cli-case fixtures (their trees are goldens), the origins corpus and issue
-/// repros (inputs kept exactly as reported), and the batch file `yo test`
-/// generates and deletes (`.yo_selftest_batch_<pid>_<n>_<i>.yo`: a name the
-/// runner owns, which a rename would only chase). The content store is excluded
+/// repros (inputs kept exactly as reported). The content store is excluded
 /// by its root, the caller's other check. `--module-names` still rewrites the
 /// imports inside such a file, so it keeps resolving after the rename.
 _module_name_exempt :: (fn(abs : &String) -> bool)(
-  abs.contains("/tests/cli-cases/") || abs.contains("/tests/origins/corpus/") || abs.contains("/issues/repros/") || abs.contains("/.yo_selftest_batch_")
+  abs.contains("/tests/cli-cases/") || abs.contains("/tests/origins/corpus/") || abs.contains("/issues/repros/")
 );
 /// `abs` as a person reads it: relative to the working directory when it
 /// lives under it, else as given.
@@ -4985,6 +4984,11 @@ run_compile :: (
   // batch compiles — a runtime harness; legs without Z3 could not compile
   // verify-pragma fixtures otherwise).
   (no_verify : bool) = false;
+  // `--test-harness <ordinals>`: compile the entry as one `yo test` batch, the
+  // comma-separated ordinals of its top-level `test(...)` declarations
+  // (`test_harness_program`). Set by the test runner only. `.None` = a plain
+  // compile.
+  (test_harness : Option(ArrayList(usize))) = Option(ArrayList(usize)).None;
   // `-v/--verbose`: print every C-compiler invocation ("Compiling with: …")
   // as it is about to run (`_run_cc_plan`), so the assembled argv — sanitizer
   // flags included — is assertable from any log. The test runner forwards its
@@ -5076,6 +5080,21 @@ run_compile :: (
       (a_name == "--no-verify") => {
         no_verify = true;
         ai = (ai + usize(1));
+      },
+      (a_name == "--test-harness") => {
+        th_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        mut(th) := ArrayList(usize).new();
+        th_parts := th_raw.split(",");
+        (tpi : usize) = usize(0);
+        while(tpi < th_parts.len(), tpi = (tpi + usize(1)), {
+          match(
+            th_parts(tpi).parse(u64).ok(),
+            .Some(n) => th.push(usize(n)),
+            .None => return(.Err(dyn(Box.new(`--test-harness takes comma-separated test ordinals, got "${th_raw}"`))))
+          );
+        });
+        test_harness = .Some(th);
+        ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--compile-timeout-ms") => {
         compile_timeout_ms = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
@@ -5705,7 +5724,14 @@ run_compile :: (
       )
     );
     src := String.from_bytes(src_bytes);
-    exprs := try(parse(&src, input_path.clone()));
+    // A batch's whole file is a test file, whatever its name (the class-1
+    // exemption); any other compile clears the mark an in-process runner left.
+    set_test_harness_module(&match(&test_harness, .Some(_) => input_path.clone(), .None => String.new()));
+    exprs := match(
+      &test_harness,
+      .Some(th) => try(test_harness_program(&try(parse(&src, input_path.clone())), th)),
+      .None => try(parse(&src, input_path.clone()))
+    );
     profile_record_phase(String.from("read+parse entry"), prof_parse_t0.elapsed().as_nanos());
     // Demand-driven module loading. The entry module's eval context reuses the
     // shared ExprInfoTable (created above, also used by the prelude load and every
@@ -6620,36 +6646,118 @@ _is_main_definition :: (fn(e : &AstExpr) -> bool)(
     )
 );
 /// `export(...)` with `main` removed — `None` when nothing else was exported
-/// (the statement is dropped). The batch exports its own `main`.
-_export_without_main :: (fn(e : &AstExpr) -> Option(String))({
-  if(!ast_expr_is_fn_call_of(e, BK_EXPORT, .None), {
-    return(Option(String).Some(ast_expr_to_string(e)));
-  });
-  kept := ArrayList(String).new();
+/// (the statement is dropped). The harness exports its own `main`.
+_export_without_main :: (fn(e : &AstExpr) -> Option(AstExpr))(
   match(
     e,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      (ai : usize) = usize(0);
-      while(ai < args.len(), {
-        match(
-          args.get(ai).cloned(),
-          .Some(a) => if(!(ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == "main")), {
-            kept.push(ast_expr_to_string(&a));
-          }),
-          .None => ()
-        );
-        ai = (ai + usize(1));
-      });
-    },
-    _ => ()
-  );
-  cond(
-    (kept.len() == usize(0)) => Option(String).None,
-    true => Option(String).Some(String.from("export(") + kept.join(", ") + String.from(")"))
+    Rc(.FnCall(id, f, Rc(args), infix, tok)) => cond(
+      !ast_expr_is_fn_call_of(e, BK_EXPORT, .None) => Option(AstExpr).Some(Rc.clone(e.*)),
+      true => {
+        kept := ArrayList(AstExpr).new();
+        (ai : usize) = usize(0);
+        while(ai < args.len(), ai = (ai + usize(1)), {
+          a := Rc.clone(args(ai));
+          if(!(ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == "main")), {
+            kept.push(a);
+          });
+        });
+        cond(
+          (kept.len() == usize(0)) => Option(AstExpr).None,
+          true => Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(id.*, Rc.clone(f.*), Rc.new(kept), infix.*, Rc.clone(tok.*))))
+        )
+      }
+    ),
+    _ => Option(AstExpr).Some(Rc.clone(e.*))
   )
+);
+/// The program `yo test` compiles for one batch of a test file: the file's
+/// own top-level expressions, with every `test("name", body)` declaration,
+/// the file's own `main` and `main` in an `export` dropped, and a `main` whose
+/// `YO_TEST_INDEX` arms hold the bodies of the selected tests (`selected`,
+/// ordinals among the file's top-level `test` forms, in batch order). The
+/// file's nodes are kept as parsed, so every token keeps the file's path,
+/// line and column: a diagnostic, a panic site and a `source_location()` in a
+/// test file name the file
+/// (issues/fixed/2026-12-11-a-location-in-a-yo-test-file-names-the-generated-batch-file.md).
+/// The bodies stay inside `main`, so the `__yo_user_main` hollow gate in
+/// `src/codegen/functions/generation.yo` covers every one of them.
+test_harness_program :: (fn(exprs : &ArrayList(AstExpr), selected : &ArrayList(usize)) -> Result(ArrayList(AstExpr), AnyError))({
+  out := ArrayList(AstExpr).new();
+  mut(bodies) := ArrayList(AstExpr).new();
+  (bi : usize) = usize(0);
+  while(bi < selected.len(), bi = (bi + usize(1)), {
+    bodies.push(make_err_expr());
+  });
+  (ordinal : usize) = usize(0);
+  (ei : usize) = usize(0);
+  while(ei < exprs.len(), ei = (ei + usize(1)), {
+    e := Rc.clone(exprs(ei));
+    cond(
+      ast_expr_is_fn_call_of(&e, BK_TEST, .None) => {
+        (si : usize) = usize(0);
+        while(si < selected.len(), si = (si + usize(1)), {
+          if(selected(si) == ordinal, {
+            bodies(si) = match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
+          });
+        });
+        ordinal = (ordinal + usize(1));
+      },
+      _is_main_definition(&e) => (),
+      true => match(_export_without_main(&e), .Some(kept) => out.push(kept), .None => ())
+    );
+  });
+  mut(arms) := String.new();
+  (j : usize) = usize(0);
+  while(j < selected.len(), j = (j + usize(1)), {
+    arms.push_str(`(__yo_test_idx == \`${j}\`) => { __yo_test_body_${j}; }, `.as_str());
+  });
+  out.push(try(generate_expr_from_code(&String.from("__yo_test_env :: import(\"std/env\")"))));
+  // An index this batch has no arm for, or no index at all, means the runner
+  // and the batch disagree: fail, never pass with no test run. emcc 4.0.12's
+  // node glue forwards no environment, and every emcc batch "passed" having
+  // run nothing (issues/fixed/an-emcc-test-batch-passes-without-running-a-test.md).
+  // `__yo_test_io := io` keeps `io` used when no selected body names it.
+  main_template := try(
+    generate_expr_from_code(
+      &`main :: (fn(io : Io) -> unit)({ __yo_test_io := io; match(__yo_test_env.env.var("YO_TEST_INDEX"), .Ok(__yo_test_idx) => cond(${arms}true => __yo_panic("yo test: YO_TEST_INDEX names no test in this batch")), .Err(_) => __yo_panic("yo test: YO_TEST_INDEX is not set (this runtime did not forward the environment), so no test ran")); })`
+    )
+  );
+  out.push(_fill_test_arms(&main_template, &bodies));
+  out.push(try(generate_expr_from_code(&String.from("export(main)"))));
+  .Ok(out)
 });
-/// One extracted `test("name", { body })` declaration (source-string form).
-TestDecl :: struct(name : String, body_src : String);
+/// `e` with each atom `__yo_test_body_<j>` replaced by `bodies(j)`, the
+/// test's own nodes.
+_fill_test_arms :: (fn(e : &AstExpr, bodies : &ArrayList(AstExpr)) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => {
+      (found : Option(AstExpr)) = Option(AstExpr).None;
+      if(tok.*.*.value.*.starts_with("__yo_test_body_"), {
+        (j : usize) = usize(0);
+        while(j < bodies.len(), j = (j + usize(1)), {
+          if(tok.*.*.value.* == `__yo_test_body_${j}`, {
+            found = .Some(Rc.clone(bodies(j)));
+          });
+        });
+      });
+      match(found, .Some(b) => b, .None => Rc.clone(e.*))
+    },
+    Rc(.FnCall(id, f, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := Rc.clone(args(i));
+        new_args.push(recur(&a, bodies));
+      });
+      Rc.new(AstExprNode.FnCall(id.*, recur(&f.*, bodies), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// One `test("name", { body })` declaration the runner selected: its name and
+/// its ordinal among the file's top-level `test(...)` forms, which
+/// `--test-harness` names.
+TestDecl :: struct(name : String, ordinal : usize);
 /// Run `*.test.yo` files — and plain modules with in-file `test(...)`
 /// declarations — with the self-hosted pipeline, using the BATCHED strategy:
 /// per file, parse and split `test(name, body)` declarations from the
@@ -7893,22 +8001,19 @@ run_test :: (
     });
     src_bytes := try(io.await(read(Path.new(file.as_str()), io)));
     src := String.from_bytes(src_bytes);
-    // The RAW parse: the batch is source text rendered from this tree and
-    // parsed again, so it must keep what the desugar strips and records by
-    // token (decision 47's `mut(name)` and `thread_local(name)`,
-    // `desugar_if_calls`); the batch's own parse desugars it.
+    // The selection is by ordinal among the top-level `test(...)` forms, which
+    // the batch compile counts the same way (`test_harness_program`).
     batch_parser := try(Parser.new(&src, &file));
     prog := try(batch_parser.get_program());
     tests := ArrayList(TestDecl).new();
-    non_test := ArrayList(String).new();
-    // The `__yo_` names the parser minted into the AST printed below, which
-    // the batch program declares (`reject_reserved_binder`).
-    minted_names := ArrayList(String).new();
+    (test_ordinal : usize) = usize(0);
     (pi : usize) = usize(0);
     while(pi < prog.len(), {
       e := match(prog.get(pi).cloned(), .Some(x) => x, .None => make_err_expr());
       pi = (pi + usize(1));
       if(ast_expr_is_fn_call_of(&e, BK_TEST, .None), {
+        ordinal := test_ordinal;
+        test_ordinal = (test_ordinal + usize(1));
         targs := match(Rc.clone(e), Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(), _ => ArrayList(AstExpr).new());
         if(targs.len() >= usize(2), {
           // Go through extract_test_name, which strips the surrounding quotes a
@@ -7917,26 +8022,10 @@ run_test :: (
           // value. Taking ntok.value directly printed `✓ "name"` and made
           // --test-name-pattern match against the quote characters.
           tname := match(extract_test_name(&e), .Some(n) => n, .None => String.from("unnamed_test"));
-          tbody := match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
           keep := match(&name_regex, .Some(nre) => nre.is_match(tname.as_str()), .None => true);
           if(keep, {
-            collect_minted_yo_names(&tbody, &mut minted_names);
-            tests.push(TestDecl(name : tname, body_src : ast_expr_to_string(&tbody)));
+            tests.push(TestDecl(name : tname, ordinal : ordinal));
           });
-        });
-      }, {
-        // A program's own `main` / `export(main)` stays out of the batch: the
-        // batch defines and exports the `main` that runs the tests (in-file
-        // tests in a module that is also a program — Rust binaries have them).
-        if(!_is_main_definition(&e), {
-          collect_minted_yo_names(&e, &mut minted_names);
-          match(
-            _export_without_main(&e),
-            .Some(stmt) => {
-              non_test.push(stmt);
-            },
-            .None => ()
-          );
         });
       });
     });
@@ -7945,7 +8034,7 @@ run_test :: (
     if(list_only, {
       (li : usize) = usize(0);
       while(li < tests.len(), {
-        lt := match(tests.get(li).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+        lt := match(tests.get(li).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), ordinal : usize(0)));
         if(json_lines, {
           println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(lt.name.clone())}"}`);
         }, {
@@ -7972,74 +8061,20 @@ run_test :: (
           ((batch_start + batch_size) < tests.len()) => (batch_start + batch_size),
           true => tests.len()
         );
-        // Synthesize the batched program (mirror generateBatchedTestProgram).
-        prog_src := String.new();
-        (ni : usize) = usize(0);
-        while(ni < non_test.len(), {
-          match(
-            non_test.get(ni).cloned(),
-            .Some(l) => {
-              prog_src.push_str(l.as_str());
-              prog_src.push_str(";\n");
-            },
-            .None => ()
-          );
-          ni = (ni + usize(1));
-        });
-        prog_src.push_str("_yo_batch_env :: import(\"std/env\");\n");
-        // `main` takes the calling thread's native `Io`: a test body awaits
-        // through `io` from this sync context (`IoVTable.run_until`).
-        prog_src.push_str("main :: (fn(io : Io) -> unit)({\n");
-        // A test body need not name `io` (an implicit `using(io : Io)`
-        // parameter picks it up from scope); this use keeps the unused
-        // lint quiet for the batches that never name it. `_`-prefixed names
-        // are exempt from the lint.
-        prog_src.push_str("  _yo_batch_io := io;\n");
-        prog_src.push_str("  match(_yo_batch_env.env.var(\"YO_TEST_INDEX\"),\n");
-        prog_src.push_str("    .Ok(_yo_test_idx) => cond(\n");
-        // Arms are numbered RELATIVE to the batch (0..n-1), so YO_TEST_INDEX below
-        // is the within-batch index, not the file-wide one.
+        // The batch is the test file itself, compiled with `--test-harness`
+        // naming this batch's tests (`test_harness_program`): its tokens keep
+        // the file's path, line and column.
+        mut(harness_ordinals) := String.new();
         (ti : usize) = batch_start;
         while(ti < batch_end, {
-          t := match(tests.get(ti).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
-          prog_src.push_str("      (_yo_test_idx == `");
-          prog_src.push_str((ti - batch_start).to_string().as_str());
-          prog_src.push_str("`) => { ");
-          prog_src.push_str(t.body_src.as_str());
-          prog_src.push_str("; },\n");
+          t := match(tests.get(ti).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), ordinal : usize(0)));
+          if(ti > batch_start, {
+            harness_ordinals.push_str(",");
+          });
+          harness_ordinals.push_str(t.ordinal.to_string().as_str());
           ti = (ti + usize(1));
         });
-        // An index this batch has no arm for, or no index at all, means the
-        // runner and the batch disagree: fail, never pass with no test run.
-        // emcc 4.0.12's node glue forwards no environment, and every emcc
-        // batch "passed" having run nothing
-        // (issues/fixed/an-emcc-test-batch-passes-without-running-a-test.md).
-        prog_src.push_str("      true => __yo_panic(\"yo test: YO_TEST_INDEX names no test in this batch\")\n");
-        prog_src.push_str("    ),\n");
-        prog_src.push_str("    .Err(_) => __yo_panic(\"yo test: YO_TEST_INDEX is not set (this runtime did not forward the environment), so no test ran\")\n");
-        prog_src.push_str("  );\n");
-        prog_src.push_str("});\n");
-        prog_src.push_str("export(main);\n");
-        // The batch's lexer takes every identifier for one a person wrote, so
-        // the names the parser minted into the printed AST (`__yo_tpl_N`, ...)
-        // are declared here, after the program so no line number moves.
-        prog_src.push_str("// yo-batch-minted:");
-        (mn_i : usize) = usize(0);
-        while(mn_i < minted_names.len(), {
-          match(
-            minted_names.get(mn_i).cloned(),
-            .Some(mn) => {
-              prog_src.push_str(" ");
-              prog_src.push_str(mn.as_str());
-            },
-            .None => ()
-          );
-          mn_i = (mn_i + usize(1));
-        });
-        prog_src.push_str(" \n");
-        // Write the batch program NEXT TO the test file —
-        // the batch must inherit the test file's relative-import base, so a
-        // /tmp placement breaks every `import("./...")` in non-test content.
+        // The batch's binary and C file sit NEXT TO the test file.
         batch_dir := match(
           file.rfind(`/`),
           .Some(sidx) => file.substring(usize(0), sidx),
@@ -8050,11 +8085,10 @@ run_test :: (
         // overwrite each other's artifacts, the batch index so a multi-batch
         // file does not have its batches overwrite each other (and so
         // YO_KEEP_BATCH leaves all of them behind for inspection). Every
-        // consumer keys on the `.yo_selftest_batch_` prefix — .gitignore's
-        // `.yo_selftest_batch_*`, the codegen/evaluator batch detectors — so
-        // the pid slots in right after it.
+        // consumer keys on the `.yo_selftest_batch_` prefix (.gitignore's
+        // `.yo_selftest_batch_*`, the formatter's skip), so the pid slots in
+        // right after it.
         batch_base := `${batch_dir}/.yo_selftest_batch_${runner_pid}_${fi.to_string()}_${bi.to_string()}`;
-        tmp_yo := `${batch_base}.yo`;
         tmp_bin := `${batch_base}${batch_ext}`;
         // The C sidecar does NOT simply append `.c`: run_compile STRIPS a
         // known target-format extension first (`.html`/`.wasm`/`.exe`/`.js`,
@@ -8063,7 +8097,6 @@ run_test :: (
         // that was never written throws `file or directory not found` and
         // aborts the rest of the cleanup with it.
         tmp_c := if(run_is_wasi || run_is_emcc, `${batch_base}.c`, `${tmp_bin}.c`);
-        try(io.await(write_string(Path.new(tmp_yo.as_str()), prog_src.as_str(), io)));
         // HISTORICAL (2026-08-05 → 2026-09-17): batches compiled in CHILD
         // processes because a second in-process compile emitted 47 FTT
         // markers (issues/fixed/yo-self-second-batch-in-process-ftt.md) —
@@ -8093,7 +8126,9 @@ run_test :: (
         if(test_in_process, {
           cargv.push(String.from("--compile-watch-mode"));
         });
-        cargv.push(tmp_yo.clone());
+        cargv.push(file.clone());
+        cargv.push(String.from("--test-harness"));
+        cargv.push(harness_ordinals.clone());
         cargv.push(String.from("-o"));
         cargv.push(tmp_bin.clone());
         // Forward the runner's compiler/target choices to the child compile
@@ -8283,11 +8318,11 @@ run_test :: (
           // `__yo_user_main` marker gate catches
           // (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §1.2).
           eprintln(
-            `yo: error: test: ${file} — 0 of ${(batch_end - batch_start).to_string()} tests in this batch ran: the batch failed to compile (${if(test_in_process, String.from("in-process"), String.from("exit != 0"))}). The generated batch is ${tmp_yo} (keep it with YO_KEEP_BATCH=1).`
+            `yo: error: test: ${file} — 0 of ${(batch_end - batch_start).to_string()} tests in this batch ran: the batch failed to compile (${if(test_in_process, String.from("in-process"), String.from("exit != 0"))}).`
           );
           (bfi : usize) = batch_start;
           while(bfi < batch_end, {
-            bft := match(tests.get(bfi).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+            bft := match(tests.get(bfi).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), ordinal : usize(0)));
             failed = (failed + usize(1));
             if(json_lines, {
               println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(bft.name.clone())}","status":"failed","duration_ms":0,"message":"the batch failed to compile; this test did not run"}`);
@@ -8356,7 +8391,7 @@ run_test :: (
         });
         (ri : usize) = batch_start;
         while((ri < batch_end) && (!bailed && !batch_failed), {
-          t := match(tests.get(ri).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
+          t := match(tests.get(ri).cloned(), .Some(x) => x, .None => TestDecl(name : String.from(""), ordinal : usize(0)));
           // std/env's portable wrapper, NOT raw libc setenv — Windows has no
           // setenv (the v0.2.0 windows seed leg failed on it); env.set_var
           // branches to _putenv_s there.
@@ -8485,14 +8520,13 @@ run_test :: (
         // Clean up the batch artifacts — they live in
         // the test file's directory, not /tmp. Debug affordance:
         // YO_KEEP_BATCH=1 skips the cleanup so a
-        // failing batch's .yo/.c can be inspected — batch-only miscompiles
+        // failing batch's .c can be inspected — batch-only miscompiles
         // (the collections residuals) are unreproducible otherwise.
         if(proc_env.var("YO_KEEP_BATCH").is_err(), {
           // Tolerant removal (retry + warn), NOT a raw remove_file: Windows
           // holds a just-exited batch .exe for a few ms (process reaping /
           // Defender), and the raw throw aborted the whole suite — see
           // _remove_batch_artifact.
-          _remove_batch_artifact(tmp_yo.clone(), io);
           _remove_batch_artifact(tmp_bin.clone(), io);
           _remove_batch_artifact(tmp_c.clone(), io);
           // Emscripten's second output: the JS glue at `tmp_bin` is paired
@@ -11641,7 +11675,7 @@ Options:
   --std-path <dir>          Override the std library directory
 
 Environment:
-  YO_KEEP_BATCH=1           Leave the generated batch .yo/.c files in place
+  YO_KEEP_BATCH=1           Leave each batch's generated .c file and binary in place
   YO_TEST_SANITIZE=<kind>   Sanitizer for test binaries (default address)
   YO_TEST_LEAK_VERDICT=0    Do not fail a test on a LeakSanitizer report
   YO_TEST_IN_PROCESS=1      Compile every batch in ONE resident evaluator (opt-in:
@@ -11688,7 +11722,7 @@ Examples:
   --std-path <dir>          覆盖标准库目录
 
 环境变量：
-  YO_KEEP_BATCH=1           保留生成的批次 .yo/.c 文件
+  YO_KEEP_BATCH=1           保留每个批次生成的 .c 文件和可执行文件
   YO_TEST_SANITIZE=<kind>   测试二进制使用的清理器（默认 address）
   YO_TEST_LEAK_VERDICT=0    LeakSanitizer 报告不判定测试失败
   YO_TEST_IN_PROCESS=1      所有批次在同一个常驻求值器中编译（可选：约快 2 倍，

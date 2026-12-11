@@ -77,7 +77,7 @@ both numbers are equal.
   reaches the child through the environment.
 - A tree-built stage-1 walks up to the repo's `./std` and needs no override. Codegen changes in `src/`
   are only observable under it: the seed emits the old code whatever std it reads.
-- `YO_KEEP_BATCH=1` keeps the generated `.yo`/`.c`/binary beside the test file, to confirm a batch really
+- `YO_KEEP_BATCH=1` keeps each batch's `.c` and binary beside the test file, to confirm a batch really
   transpiled:
 
   ```bash
@@ -667,7 +667,7 @@ tests), and passing many files to one `yo test` call fails in 0 s.
 - **`check` swallows `test(...)` body errors**, so a `src/` change to a type the `tests/internal` files
   construct or copy (a record turned from a shared handle into a value, a retyped field) shows only when
   `yo test` compiles each file. Cheaper sweep: generate each file in the shape `yo test` compiles (its
-  non-test lines, then a `main` whose arms hold the test bodies), named `*.yo_selftest_batch_*.yo` so the
+  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo` so the
   test-file exemptions (E0611 `unwrap`) apply, in a sibling directory at the same depth as
   `tests/internal` so `../../src` imports resolve, and run one `check` over that directory (~40 min for
   all files).
@@ -795,10 +795,11 @@ synthesized in `src/main.yo`). One expression codegen cannot transpile turns the
 `__yo_user_main` marker gate in `src/codegen/functions/generation.yo` makes this a hard error. **Never
 weaken that gate to get a job green.** Debugging one:
 
-- `YO_KEEP_BATCH=1` keeps `.yo_selftest_batch_<pid>_<fi>_<bi>.yo`; compile it directly to iterate.
+- A batch is the test file itself, compiled with `--test-harness <ordinals>` (the 0-based positions of
+  the batch's tests among the file's top-level `test(...)` forms): `yo compile tests/x.test.yo
+  --test-harness 0,2 -o x` builds that batch, and `YO_TEST_INDEX=1 ./x` runs its second test. Every
+  location in it is the test file's own.
 - To read the marker text you need a pre-gate binary (with the gate, the compile aborts before writing C).
-- Batch bodies are `ast_expr_to_string()` re-prints, not source slices: rule out a round-trip defect by
-  testing the natural source form too.
 
 ### Counting untranspiled bodies: never anchor to start-of-line
 
