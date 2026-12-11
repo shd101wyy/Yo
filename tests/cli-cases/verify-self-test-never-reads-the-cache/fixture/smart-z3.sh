@@ -14,4 +14,10 @@ if [ "$(cat "$here/mode")" = "good" ] && grep -q '(_ bv3 32)' "$2"; then
   echo "((x #x00000002))"
   exit 0
 fi
+# In `good` mode S2b's probes (`ensures-trivial`, `requires-sat`, small budget)
+# answer `sat`: the clause is not trivial and the requires is met.
+if [ "$(cat "$here/mode")" = "good" ] && grep -q ':rlimit 200000)' "$2"; then
+  echo "sat"
+  exit 0
+fi
 echo "unsat"

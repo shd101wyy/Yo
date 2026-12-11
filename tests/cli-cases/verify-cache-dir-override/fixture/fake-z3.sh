@@ -6,4 +6,10 @@ if [ "$1" = "--version" ]; then
   exit 0
 fi
 echo "query" >> "$(dirname "$0")/solver-calls.log"
+# S2b's probes (`ensures-trivial`, `requires-sat`) run at the small budget:
+# answering them `sat` says the clause is not trivial and the requires is met.
+if grep -q ':rlimit 200000)' "$2"; then
+  echo "sat"
+  exit 0
+fi
 echo "unsat"
