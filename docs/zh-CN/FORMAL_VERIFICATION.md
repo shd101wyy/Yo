@@ -147,7 +147,22 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
   `&Self` 成员不是观察者，其实现不受此限制。
 - **观察者会运行**：读取观察者的子句与其他子句一样在运行时断言，无论调用是
   直接的还是经由泛型约束。
-- 经由类型变量或 `Dyn` 读取的观察者在验证子集之外。
+- **经由类型变量或 trait 对象，观察者是 receiver 的函数**，除此之外对它
+  一无所知：相等的 receiver 项给出相等的值。泛型执行者只凭成员的契约即可
+  证明，对每个实现都成立：
+
+  ```yo
+  twice :: (
+    fn(generic(C : Type), c : &mut C, where(C <: Counter), requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(2)))) ->
+      unit
+  )({
+    c.tick();
+    c.tick();
+  });
+  ```
+
+  断言更多（两次调用得到 `+ 3`）的执行者会被驳倒。没有被其 trait 的任何
+  子句读取、不带契约的成员不是观察者，经由约束读取它的子句在验证子集之外。
 
 ### 泛型函数
 
@@ -198,7 +213,7 @@ deadline_dyn :: (fn(clock : &Dyn(Clock), floor : i64, requires(floor >= i64(0)),
 
 声称超出成员 `ensures` 所给出的结论、或在其 `requires` 之外调用它的函数体，
 会在自己的任务中被驳倒，与实现无关。trait 未声明契约的成员在这样的调用处
-位于子集之外。
+位于子集之外，除非它是观察者（§观察者）。
 
 泛型函数的契约子句在函数自身的类型上求值。在那里无法求值的子句（它读取
 类型变量的任何约束都不提供的成员）不会被丢弃：该函数被报告为子集之外，
@@ -894,7 +909,7 @@ refuted  fn@src/math.yo:8 [verify]
 | `str` 与 `String` 值及其引用 —— 列表模型的字节二元组（contents, len）：`s.len()`、`s.is_empty()`、在 `index-in-bounds`（`i < s.len()`）义务下的字节读取 `s.byte_at(i)`、`s(i)` 或 `s.as_bytes()(i)`、按字节比较的 `==` 与 `!=`、`a + b`（两者的字节相接，其 `len()` 为两者之和）、字面量（解码转义后的字节），以及 `s.as_str()`、`s.clone()`、`String.from(s)` 与 `&s.*`（同样的字节）。因此 `requires(s == "match")` 推出 `s.len() == 5`，`(a.clone() + b.clone()).len()` 能证明 `ensures(r == (a.len() + b.len()))`。`<` 等排序运算符，以及上述之外的方法（除非方法带有契约）都在子集之外 | ✅ 已支持（L1） |
 | Ghost 代码（`ghost`、`logic` 与 `lemma` 擦除） | ✅ 已支持（V5 任务 3） |
 | Trait 方法契约 —— 无契约 impl 方法的**继承** + **可变性**义务（`trait.requires ⇒ impl.requires` 逆变、`impl.ensures ⇒ trait.ensures` 协变，合成为 `impl-variance@…` 任务） | ✅ 已支持（V6 任务 1） |
-| 具体 receiver 上 trait 子句中的观察者（§观察者）：被子句读取、不带契约的 `&Self` 成员在那里的含义就是它的函数体；每个实现都是单个表达式（E0637） | ✅ 已支持（LH-2） |
+| trait 子句中的观察者（§观察者）：被子句读取、不带契约的 `&Self` 成员在具体 receiver 上的含义是它的函数体，经由约束或 `Dyn` 时是 receiver 的未解释函数；每个实现都是单个表达式（E0637） | ✅ 已支持（LH-2） |
 | 带契约的**泛型**函数在调用点 —— 每个单态化调用点结算 `requires` 并假设 `ensures`（泛型函数体本身在其自身任务中被抽象地验证一次） | ✅ 已支持（V6 任务 2） |
 | 互递归 —— 函数组每个成员都带 `decreases(M)`；组内调用证明被调方测度在实参上递减（函数组由调用图推导） | ✅ 已支持（V6 任务 4） |
 | 泛型函数体的抽象验证：类型参数是未解释排序（相等与透传），对约束中带契约成员的调用、以及对 `&Dyn(Tr)` 上成员的调用，即该 trait 的契约（§泛型函数） | ✅ 已支持（GCM-4） |
