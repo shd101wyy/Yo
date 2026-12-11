@@ -410,10 +410,19 @@ test("a blanket impl's where over a parameterized trait of its own binder", {
   comptime_assert(Type.impls(i64, _PwSame(i64)), "i64 implements _PwSame(i64)");
   comptime_assert(!Type.impls(_PwNoEq, _PwSame(_PwNoEq)), "_PwNoEq has no Eq(_PwNoEq), so no _PwSame(_PwNoEq)");
 });
+// The prelude's identity impls take their bounds: a type is `Equivalent` to
+// itself exactly when it is `Eq`, and `Comparable` to itself exactly when it is
+// `Ord` (GENERIC_CONTRACT_MODEL GCM-3 Generation B).
+test("the prelude's identity impls hold for the Eq and Ord types only", {
+  comptime_assert(Type.impls(i64, Equivalent(i64)), "i64 is Equivalent(i64) through Eq(i64)");
+  comptime_assert(Type.impls(String, Comparable(String)), "String is Comparable(String) through Ord(String)");
+  comptime_assert(!Type.impls(_PwNoEq, Equivalent(_PwNoEq)), "_PwNoEq has no Eq(_PwNoEq), so no Equivalent(_PwNoEq)");
+  comptime_assert(!Type.impls(_PwNoEq, Comparable(_PwNoEq)), "_PwNoEq has no Ord(_PwNoEq), so no Comparable(_PwNoEq)");
+});
 // A generic body over a map's key type calls the `K`-keyed lookups: its
 // `K <: (Eq(K), Hash)` or `K <: Ord(K)` gives the callee's
 // `K <: Equivalent(K)` or `K <: Comparable(K)` through the prelude's identity
-// impls (VERDICTS-107).
+// impls, whose `where` it entails.
 _wc_has :: (fn(generic(K : Type, V : Type), m : &HashMap(K, V), k : &K, where(K <: (Eq(K), Hash))) -> bool)(m.contains_key(k));
 _wc_hasb :: (fn(generic(K : Type, V : Type), m : &BTreeMap(K, V), k : &K, where(K <: Ord(K))) -> bool)(m.contains_key(k));
 test("a generic body over a map's key type calls its K-keyed lookups", {

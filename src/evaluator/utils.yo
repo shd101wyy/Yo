@@ -89,7 +89,9 @@ pragma(Pragma.AllowUnsafe);
   expr_info_set_converted_runtime_type,
   record_skipped_operand_drops,
   clear_skipped_operand_drops,
-  is_dyn_place
+  is_dyn_place,
+  lookup_trait_ctor_head,
+  lookup_trait_type_args
 } :: import("../expr-info.yo");
 {
   Environment,
@@ -583,12 +585,6 @@ derive(GbcFrame, Clone);
 (g_gbc_printed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// The SomeT ids of the binders a `duck(...)` clause lists.
 (g_gbc_duck : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-/// The seed bridge (VERDICTS-107): the ids of the `duck` receiver binders of
-/// impls declared in `std/prelude.yo`, whose blanket impls still provide to a
-/// checked body. Deleted in GCM-3 Generation B
-/// (`plans/backlog/SEED_VERSION_AUTOMATION.md`, "the prelude's identity impls
-/// take their bounds").
-(g_gbc_duck_bridge : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// A registered blanket impl whose receiver is a bare type variable
 /// (`impl(generic(U), where(...), U, ...)`): its receiver binder's id, its
 /// trait (`inherent` when none), the members an inherent one defines, its
@@ -920,10 +916,8 @@ gbc_note_duck_clause :: (fn(duck_expr : &AstExpr, env : &Environment) -> unit)({
   ()
 });
 /// `gbc_note_duck_clause` for an impl header, whose binders are the SomeTs
-/// `somes` parallel to their names. `bridge`: the impl is declared in
-/// `std/prelude.yo`, so its binders also take the seed bridge
-/// (`g_gbc_duck_bridge`).
-gbc_note_duck_impl :: (fn(duck_expr : &AstExpr, names : &ArrayList(String), somes : &ArrayList(TypeValue), bridge : bool) -> unit)({
+/// `somes` parallel to their names.
+gbc_note_duck_impl :: (fn(duck_expr : &AstExpr, names : &ArrayList(String), somes : &ArrayList(TypeValue)) -> unit)({
   entries := match(
     duck_expr,
     Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(),
@@ -943,15 +937,7 @@ gbc_note_duck_impl :: (fn(duck_expr : &AstExpr, names : &ArrayList(String), some
               hit = true;
               match(
                 somes.get(ni).cloned(),
-                .Some(st) => {
-                  gbc_note_duck(&st);
-                  if(bridge, {
-                    id := _gbc_some_id(&st);
-                    if(!id.is_empty(), {
-                      g_gbc_duck_bridge.with_mut({ id }(s) => s.insert(id));
-                    });
-                  });
-                },
+                .Some(st) => gbc_note_duck(&st),
                 .None => ()
               );
             });
@@ -1272,13 +1258,8 @@ gbc_forget_blanket_impl :: (fn(site : &String) -> unit)({
 });
 /// A blanket impl whose own receiver binder is `duck` provides nothing to a
 /// checked body (calling it would pass a checked variable to a `duck` binder).
-/// The seed bridge (VERDICTS-107): one declared in `std/prelude.yo` still
-/// provides, so the `Equivalent` and `Comparable` identities, `duck` until
-/// `SEED_VERSION` judges their `where(T <: Eq(T))`, give `HashMap`'s and
-/// `BTreeMap`'s `K`-keyed lookups `K <: Equivalent(K)`. Deleted in GCM-3
-/// Generation B.
 _gbc_blanket_is_duck :: (fn(e : &GbcBlanket) -> bool)(
-  g_gbc_duck.with({ id : e.receiver_id.clone() }(s) => s.contains(&id)) && !g_gbc_duck_bridge.with({ id : e.receiver_id.clone() }(s) => s.contains(&id))
+  g_gbc_duck.with({ id : e.receiver_id.clone() }(s) => s.contains(&id))
 );
 /// Whether `bounds` entail every `where` bound of the blanket impl `e`, each
 /// on its receiver binder (a bound on another binder is not decided here, so
@@ -1558,9 +1539,62 @@ _gbc_suggest :: (fn(kind : &String, member : &String, t : &String, unary : bool,
     true => _gbc_trait_declaring(env, member)
   )
 );
+/// A type argument of a bound, for a message: a type variable's name, after
+/// `env` resolves one a call bound; otherwise the type.
+_gbc_arg_text :: (fn(a : &TypeValue, env : &Option(Environment)) -> String)({
+  r := match(env, .Some(e) => get_value_of_some_type_from_env(e, a), .None => Rc.clone(a));
+  cond(
+    is_some_type(&r) => _gbc_some_name(&r),
+    true => type_to_string(&r)
+  )
+});
+/// A parameterized trait's application as its constructor call wrote it
+/// (`Same(Q)`, `Eq(K)`, `Add(T)(Output := T)`): the constructor's name, the
+/// type arguments the mint recorded (`register_trait_ctor_head`,
+/// `register_trait_type_args`) and the associated-type constraints. `env`
+/// resolves a type variable a call bound (the callee's `Q` to the caller's
+/// `K`). None for a named trait or one no constructor call minted.
+_gbc_applied_text :: (fn(tr : &TypeValue, env : Option(Environment)) -> Option(String))(
+  match(
+    tr,
+    Rc(.TraitT(ap_name, _, ap_id, _, ap_al, ap_at)) => cond(
+      !ap_name.is_empty() => Option(String).None,
+      true => match(
+        lookup_trait_ctor_head(ap_id),
+        .Some(ap_head) => {
+          ap_args := match(lookup_trait_type_args(ap_id), .Some(l) => l, .None => ArrayList(TypeValue).new());
+          mut(ap_parts) := ArrayList(String).new();
+          (ap_i : usize) = usize(0);
+          while(ap_i < ap_args.len(), {
+            match(ap_args.get(ap_i), .Some(ap_a) => ap_parts.push(_gbc_arg_text(ap_a, &env)), .None => ());
+            ap_i = (ap_i + usize(1));
+          });
+          mut(ap_text) := `${ap_head}(${ap_parts.join(", ")})`;
+          mut(ap_assoc) := ArrayList(String).new();
+          (ap_j : usize) = usize(0);
+          while(ap_j < ap_al.len(), {
+            match(
+              (ap_al.*.*.items.get(ap_j).cloned(), ap_at.*.*.items.get(ap_j).cloned()),
+              (.Some(ap_l), .Some(ap_t)) => ap_assoc.push(`${ap_l} := ${_gbc_arg_text(&ap_t, &env)}`),
+              _ => ()
+            );
+            ap_j = (ap_j + usize(1));
+          });
+          if(ap_assoc.len() > usize(0), {
+            ap_text.push_str(`(${ap_assoc.join(", ")})`.as_str());
+          });
+          Option(String).Some(ap_text)
+        },
+        .None => Option(String).None
+      )
+    ),
+    _ => Option(String).None
+  )
+);
 /// A bound as a signature writes it, for the type variable `t`: a named
-/// trait's name; an applied operator trait by the operator it declares
-/// (`Eq(T)`); none when neither spells it.
+/// trait's name; a parameterized trait's application (`Same(T)`,
+/// `_gbc_applied_text`); an applied operator trait by the operator it
+/// declares (`Eq(T)`); none when none spells it.
 _gbc_spell_trait :: (fn(tr : &TypeValue, t : &String) -> Option(String))(
   match(
     tr,
@@ -1568,7 +1602,7 @@ _gbc_spell_trait :: (fn(tr : &TypeValue, t : &String) -> Option(String))(
       !sp_name.is_empty() => Option(String).Some(sp_name.clone()),
       true => {
         sp_labels := sp_body.field_labels();
-        (sp_out : Option(String)) = Option(String).None;
+        (sp_out : Option(String)) = _gbc_applied_text(tr, Option(Environment).None);
         (sp_i : usize) = usize(0);
         while((sp_i < sp_labels.len()) && sp_out.is_none(), {
           match(
@@ -1969,9 +2003,17 @@ gbc_callee_site :: (
   _gbc_print("callee", &verdict, &member, &target, &bounds, &via, usize(0), usize(1), tok, &String.new());
   if((verdict == "missing") && recorded, {
     t := _gbc_some_name(&target);
-    spelled := _gbc_spell_trait(trait_ty, &t);
+    // The caller's half resolves the callee's binders through the call
+    // (`Q <: Same(Q)` needs `K <: Same(K)`); the callee's half is its bound
+    // as written.
+    spelled := match(
+      _gbc_applied_text(trait_ty, Option(Environment).Some(callee_env.clone())),
+      .Some(ap) => Option(String).Some(ap),
+      .None => _gbc_spell_trait(trait_ty, &t)
+    );
     wanted := match(&spelled, .Some(sp) => sp.clone(), .None => _gbc_trait_text(trait_ty));
-    message := `this call needs \`${t} <: ${wanted}\` (the callee's \`${label.*} <: ${wanted}\`), and no bound of \`${t}\` entails it (${_gbc_bounds_phrase(&bounds, &t)})`;
+    callee_wants := match(_gbc_spell_trait(trait_ty, label), .Some(sp) => sp, .None => _gbc_trait_text(trait_ty));
+    message := `this call needs \`${t} <: ${wanted}\` (the callee's \`${label.*} <: ${callee_wants}\`), and no bound of \`${t}\` entails it (${_gbc_bounds_phrase(&bounds, &t)})`;
     _gbc_error(tok, &target, message, spelled, Option(String).None, false, String.new(), u32(0));
   });
   ()
