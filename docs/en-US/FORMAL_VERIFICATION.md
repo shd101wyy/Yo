@@ -200,6 +200,35 @@ A caller that violates the generic's `requires` (passing `flag = false`
 to a `requires(flag)` callee) is refuted at the call site with a
 counter-example.
 
+Inside the generic body, a method its bound provides is the trait's member,
+the same for every instantiation. A call of one whose trait declares a
+contract is proved against that contract, once: the body proves the member's
+`requires` with the member's parameters bound to the arguments, rebinds each
+argument the member may write (a `&mut` parameter, the receiver included) to
+a fresh term, and assumes the member's `ensures` over a fresh result. No
+implementation is read; each `impl` answers for its own body in its own
+tasks. A call on a trait object (`&Dyn(Tr)`, `&mut Dyn(Tr)`), whose value is
+opaque, is the same call:
+
+```yo
+Clock :: trait(
+  now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+
+deadline :: (
+  fn(generic(C : Type), clock : &C, floor : i64, where(C <: Clock), requires(floor >= i64(0)), ensures(d >= i64(0))) -> (d : i64)
+)(clock.now(floor));
+
+deadline_dyn :: (fn(clock : &Dyn(Clock), floor : i64, requires(floor >= i64(0)), ensures(d >= i64(0))) -> (d : i64))(
+  clock.now(floor)
+);
+```
+
+A body that claims more than the member's `ensures` gives, or calls it
+outside its `requires`, is refuted in its own task, whatever the
+implementation. A member whose trait declares no contract is outside the
+subset at such a call.
+
 ### Loop invariants
 
 A `while` loop is verified through an invariant. `invariant(...)` is the
@@ -1114,7 +1143,8 @@ runtime assert).
 | Observers in a trait's clauses on a concrete receiver (§Observers): a contract-free `&Self` member a clause reads means its body there; each implementation is one expression (E0637) | ✅ verified (LH-2) |
 | Contracted GENERIC functions at call sites — `requires` discharged and `ensures` assumed per monomorphized call site (the generic body itself is verified once, abstractly, in its own task) | ✅ verified (V6 task 2) |
 | MUTUAL recursion — `decreases(M)` on every clique member; clique-edge calls prove the callee's measure at the actuals (cliques derived from the call graph) | ✅ verified (V6 task 4) |
-| Generic bodies verified abstractly (uninterpreted type sorts, trait-constraint axioms), `Refine` | V6 |
+| Generic bodies verified abstractly: a type parameter is an uninterpreted sort (equality and pass-through), and a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (§Generic functions) | ✅ verified (GCM-4) |
+| Trait-constraint axioms (laws a bound states without a member call), `Refine` | V6 |
 | `object`/heap, string mutation (`push_str`, `push_byte`, …), floats, effects, `unsafe`, FFI | outside the subset |
 
 Integers are modeled as **exact-width two's-complement bitvectors**.
