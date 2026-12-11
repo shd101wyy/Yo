@@ -40,7 +40,7 @@ yo: error: compile: C compiler failed (exit 1)
 Not traced to a line. The payload binding `c` is a `&Dyn(Speak)`, a fat pointer (data + vtable) held by value. The
 variant constructor's argument is emitted as a read through a thin reference binding (`(*c)`), the shape a
 `&i32` payload binding would need when it is bound by address. The sibling for a slice reborrow in a tuple literal is
-`issues/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md`; both are
+`issues/fixed/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md` (fixed by #2431, which does not cover this case: still reproduced after it); both are
 an unsized reference treated as a thin one at a constructor argument.
 
 ## Fix
