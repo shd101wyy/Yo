@@ -117,7 +117,7 @@ for t in tests/comptime.test.yo tests/prelude.test.yo tests/arc.test.yo tests/as
   if [ -n "$batch_cs" ]; then
     hollow=0
     for c in $batch_cs; do
-      if sed -n '/^void __yo_user_main() {/,/^}/p' "$c" | grep -q 'Failed to transpile'; then hollow=1; fi
+      if sed -n '/^void __yo_user_main(.*) {$/,/^}/p' "$c" | grep -q 'Failed to transpile'; then hollow=1; fi
     done
   fi
   echo "$name rc=$rc hollow=$hollow $(grep -oE '[0-9]+ passed' "/tmp/${P}_${name}.log" | tail -1)"

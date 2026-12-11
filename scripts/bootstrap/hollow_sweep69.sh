@@ -63,7 +63,7 @@ for t in $(cat "$SHARD_FILES"); do
       # the declaration" mechanism (comptime-only enum payloads and vtable
       # associated-type members — 3 of them in the compiler's own emitted C),
       # so it stays in the informational `markers` count only.
-      if sed -n '/^void __yo_user_main() {/,/^}/p' "$c" | grep -q 'Failed to transpile\|// Error:'; then hollow=1; fi
+      if sed -n '/^void __yo_user_main(.*) {$/,/^}/p' "$c" | grep -q 'Failed to transpile\|// Error:'; then hollow=1; fi
     done
   fi
   summary=$(grep -oE '[0-9]+ passed' "$OUT/$n.log" | tail -1)
