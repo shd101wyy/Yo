@@ -126,6 +126,48 @@ mismatch is reported as an unbound name at the obligation. An impl that
 strengthens the precondition is refuted with the dispatch
 counter-example (`i = 0` for the twin of the example above).
 
+### Observers: a contract about a handler's state
+
+A trait whose contract speaks about the state behind `self` names that state
+through an **observer**: a member with a `self : &Self` receiver and no
+`requires` or `ensures`, which a clause of a member of the same trait reads.
+
+```yo
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+impl(
+  i64,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.*),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(2)))) -> unit)({
+  c.tick();
+  c.tick();
+});
+```
+
+- **On a concrete receiver an observer means its body** in that type's
+  `impl`: `count` on `i64` is `self.*`. `tick`'s own task proves the
+  `ensures` it inherits through it (a `tick` that adds two is refuted), and
+  `twice` proves its `ensures` from `tick`'s contract: the `&mut` receiver is
+  a fresh term after each call, and `old(...)` reads the term before it.
+- **Each implementation of an observer has a `logic` function's form**: one
+  expression with a value on every path, with no loop, no assignment, no
+  `return` and no `panic` (E0637, in every mode). That form is what makes the
+  observer a function of its receiver. A `&Self` member that no clause of the
+  trait reads is not an observer, and its implementations are not restricted.
+- **An observer runs**: a clause that reads one is asserted at run time like
+  any other clause, whether the call is direct or through a generic bound.
+- Read through a type variable or a `Dyn`, an observer is outside the subset.
+
 ### Generic functions
 
 A **generic** function's contracts discharge at its call sites — the
@@ -1039,6 +1081,7 @@ runtime assert).
 | `str` and `String` values, and references to them — the byte pair (contents, len) of the list model: `s.len()`, `s.is_empty()`, a byte read `s.byte_at(i)`, `s(i)` or `s.as_bytes()(i)` under `index-in-bounds` (`i < s.len()`), `==` and `!=` over the bytes, `a + b` (the bytes of both; its `len()` is the sum), a literal (its bytes, escapes decoded), and `s.as_str()`, `s.clone()`, `String.from(s)` and `&s.*` (the same bytes). So `requires(s == "match")` gives `s.len() == 5`, and `(a.clone() + b.clone()).len()` proves `ensures(r == (a.len() + b.len()))`. `<` and the other ordering operators, and every method but these, are outside the subset unless the method carries a contract | ✅ verified (L1) |
 | Ghost code (`ghost`, `logic` and `lemma` erasure) | ✅ verified (V5 task 3) |
 | Trait-method contracts — INHERITANCE onto clause-less impl methods + the VARIANCE obligations (`trait.requires ⇒ impl.requires` contravariant, `impl.ensures ⇒ trait.ensures` covariant) as synthetic `impl-variance@…` tasks | ✅ verified (V6 task 1) |
+| Observers in a trait's clauses on a concrete receiver (§Observers): a contract-free `&Self` member a clause reads means its body there; each implementation is one expression (E0637) | ✅ verified (LH-2) |
 | Contracted GENERIC functions at call sites — `requires` discharged and `ensures` assumed per monomorphized call site (the generic body itself is verified once, abstractly, in its own task) | ✅ verified (V6 task 2) |
 | MUTUAL recursion — `decreases(M)` on every clique member; clique-edge calls prove the callee's measure at the actuals (cliques derived from the call graph) | ✅ verified (V6 task 4) |
 | Generic bodies verified abstractly (uninterpreted type sorts, trait-constraint axioms), `Refine` | V6 |

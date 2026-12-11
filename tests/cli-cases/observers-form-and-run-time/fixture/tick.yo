@@ -1,0 +1,42 @@
+// The clauses that read an observer run: the implementation of `tick`
+// inherits the trait's `ensures`, which calls `count` before and after the
+// body. `Twice` breaks it, called directly and through a generic caller that
+// knows its receiver only through the trait.
+{ println } :: import("std/fmt");
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+Once :: struct(n : i64);
+impl(
+  Once,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.n),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);
+Twice :: struct(n : i64);
+impl(
+  Twice,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.n),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(2));
+    })
+  )
+);
+step :: (fn(generic(C : Type), c : &mut C, where(C <: Counter)) -> unit)({
+  c.tick();
+});
+main :: (fn() -> unit)({
+  (o : Once) = Once(n : i64(0));
+  step(&mut o);
+  o.tick();
+  println(`once: ${o.count()}`);
+  (t : Twice) = Twice(n : i64(0));
+  step(&mut t);
+  println(`twice: ${t.count()}`);
+});
+export(main);

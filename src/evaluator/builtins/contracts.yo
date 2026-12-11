@@ -84,12 +84,13 @@
   trait_method_return_label,
   hook_func_requires,
   hook_func_ensures,
-  hook_func_return_label
+  hook_func_return_label,
+  trait_member_is_observer
 } :: import("../values/type-trait-methods.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT } :: import("../../diagnostics.yo");
+{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -2631,6 +2632,51 @@ reject_clauseless_member_function :: (
   );
   .Ok(())
 });
+/// OB3 of plans/backlog/LEXICAL_HANDLERS.md §7.4: an `impl` member that
+/// implements an observer (`trait_member_is_observer`) is what a clause of
+/// the trait means on this receiver, so its body has a `logic` function's
+/// form: one expression with a value on every path, no loop, no assignment,
+/// no early exit (`_spec_forbidden_calls`). Checked in every mode: the form is
+/// what makes the observer a function of its receiver, which the verifier
+/// assumes wherever a clause reads it (E0637).
+reject_observer_member_form :: (
+  fn(trait_id : &String, label : &String, member_val : &EvalValue, receiver_name : &String, trait_name : &String) -> Result(unit, AnyError)
+)({
+  if(!trait_member_is_observer(trait_id, label), {
+    return(.Ok(()));
+  });
+  body := match(
+    member_val,
+    Rc(.FuncVal(__ob_fvd, _)) => Rc.clone(__ob_fvd.*.*.body),
+    _ => {
+      return(.Ok(()));
+    }
+  );
+  forbidden := _spec_forbidden_calls();
+  match(
+    _first_call_named(&body, &forbidden),
+    .Some(hit) => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(&hit),
+                  `Type "${receiver_name.*}" implements the observer "${label.*}" of trait "${trait_name.*}", which a clause of the trait reads, so its body is what that clause means: one expression with a value on every path, and '${_callee_text(&hit)}(...)' is not allowed in it`,
+                  Option(String).Some(String.from("compute the value as one expression (`cond`, `match`, `:=` bindings in a block), or keep the state the clause needs in a field the observer returns"))
+                ),
+                E_OBSERVER_FORM
+              )
+            )
+          )
+        )
+      );
+    },
+    .None => ()
+  );
+  .Ok(())
+});
 /// Whether two predicate lists are the SAME AST NODES in the same order
 /// (node-id identity) — true when one side is a lambda origin-copy of the
 /// other, i.e. not independently declared contracts.
@@ -4756,6 +4802,7 @@ export(
   evaluated_for_verify,
   take_verify_tasks,
   reject_clauseless_member_function,
+  reject_observer_member_form,
   prepare_callsite_contracts,
   callsite_contracts_for,
   record_call_default_arg,

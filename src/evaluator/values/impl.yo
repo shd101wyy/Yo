@@ -95,7 +95,7 @@ pragma(Pragma.AllowUnsafe);
   owner_visible_from_current,
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
-{ reject_clauseless_member_function, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
+{ reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
@@ -6035,6 +6035,21 @@ _c3_eval_colon_pair :: (
         ),
         .None => ()
       );
+      // OB3 (plans/backlog/LEXICAL_HANDLERS.md §7.4): an observer's body is
+      // what a clause of the trait means on this receiver (E0637).
+      match(
+        current_trait_ty,
+        .Some(__ob_tt) => try(
+          reject_observer_member_form(
+            &type_id_or_empty(&__ob_tt.*),
+            &method_name,
+            &method_val,
+            &type_to_string(&st.receiver_ty),
+            &type_to_string(&__ob_tt.*)
+          )
+        ),
+        .None => ()
+      );
       // Make this field visible to later fields' `Self.X`
       // within the SAME trait entry. Only TYPE-valued fields
       // (associated types like `Output : u8`) — `Self.X` never
@@ -6342,6 +6357,14 @@ _c2_eval_inner_field :: (
             &type_to_string(&g_cl_tt.*),
             ast_expr_token(&g_name_expr)
           )
+        ),
+        .None => ()
+      );
+      // The generic-impl twin of OB3 (E0637).
+      match(
+        &st.current_trait_ty,
+        .Some(g_ob_tt) => try(
+          reject_observer_member_form(&type_id_or_empty(&g_ob_tt.*), &g_mname, &g_mval, &type_to_string(&st.receiver_ty), &type_to_string(&g_ob_tt.*))
         ),
         .None => ()
       );
