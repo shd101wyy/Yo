@@ -311,22 +311,7 @@ reserved_yo_name_message :: (fn(name : &String) -> String)(
 reserved_yo_name_help :: (fn() -> String)(
   String.from("delete it and call the std API for the facility, or give your own symbol its own name.")
 );
-/// Is `tok` an identifier the runner's batch program declares as minted? `yo
-/// test` prints each test's AST back to text, and the batch's lexer takes every
-/// identifier for one a person wrote. The runner therefore appends the `__yo_`
-/// names the parser minted into the printed AST (the atoms whose
-/// `TokenData.written` is false: `__yo_tpl_N`, ...) as a last line,
-/// `// yo-batch-minted: a b c `, and a binder named there is not a person's.
-_is_declared_minted_in_batch :: (fn(tok : &Token) -> bool)({
-  if(!tok.*.*.module_path.*.contains(String.from(".yo_selftest_batch_")), {
-    return(false);
-  });
-  match(
-    tok.*.*.input.*.rfind(String.from("\n// yo-batch-minted:")),
-    .Some(at) => tok.*.*.input.*.substring(at, tok.*.*.input.*.len()).contains(` ${tok.*.*.value.*} `),
-    .None => false
-  )
-});
+
 /// The E0407 text for a binder named `name` outside the `__yo_` namespace,
 /// `.None` when the name may be bound. The reserved set is read from the
 /// compiler, not listed here: the call heads its dispatch reaches by spelling
@@ -519,7 +504,7 @@ reject_reserved_binder :: (fn(tok : &Token, ctx : &EvalContext) -> Result(unit, 
   });
   name := tok.*.*.value.*.clone();
   if(is_yo_namespace_name(&name), {
-    if(!may_bind_yo_namespace_name(&tok.*.*.module_path.*, &ctx.std_path) && !_is_declared_minted_in_batch(tok), {
+    if(!may_bind_yo_namespace_name(&tok.*.*.module_path.*, &ctx.std_path), {
       try(raise_flow_violation(&format_error_message_with_help(tok, &reserved_yo_name_message(&name), &Option(String).Some(reserved_yo_name_help())), ctx));
     });
     return(.Ok(()));
@@ -688,6 +673,22 @@ is_class1_panic_receiver_type :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The entry module `yo test` compiles as a batch (`--test-harness`), as an
+/// absolute path; empty in any other compile.
+(g_test_harness_module : RefCell(String)) = RefCell(String).new(String.new());
+/// Record the entry `yo test` compiles as a batch (`""` for any other
+/// compile).
+set_test_harness_module :: (fn(path : &String) -> unit)({
+  abs := if(path.len() == usize(0), String.new(), _lex_abs_path(path));
+  g_test_harness_module.with_mut({ abs }(m) => {
+    m.* = abs.clone();
+  });
+});
+/// Is `mp` (any spelling) the module `yo test` compiles as a batch?
+is_test_harness_module :: (fn(mp : &String) -> bool)({
+  harness := g_test_harness_module.with(m => m.clone());
+  (harness.len() > usize(0)) && (_lex_abs_path(mp) == harness)
+});
 /// Files exempt from the class-1 ban: test files (`*.test.yo` — an unwrapped `.None` fails the test loudly
 /// with a perfect diagnostic, which is the test doing its job),
 /// compiler-synthesized expansions (inheriting the caller's policy, like
@@ -711,12 +712,11 @@ is_class1_panic_exempt_file :: (fn(module_path : &Option(String)) -> bool)(
       if(mp.starts_with(String.from("auto-generated://")), {
         return(true);
       });
-      // `yo test` concatenates *.test.yo files into
-      // `.yo_selftest_batch_<pid>_<n>_<m>.yo` — the batch loses the .test.yo
-      // suffix this exemption matches, so the batch artifact is exempted by
-      // its own distinctive name (found via the wasm32_wasi leg: every test
-      // whose body unwraps a Result rejected with E0611).
-      if(mp.contains(String.from(".yo_selftest_batch_")), {
+      // The file `yo test` compiles as a batch (`--test-harness`), whatever
+      // its name: a plain module with in-file tests is one (found via the
+      // wasm32_wasi leg: every test whose body unwraps a Result rejected
+      // with E0611).
+      if(is_test_harness_module(mp), {
         return(true);
       });
       if(mp.ends_with(String.from(".test.yo")), {
@@ -728,6 +728,8 @@ is_class1_panic_exempt_file :: (fn(module_path : &Option(String)) -> bool)(
 );
 export(
   register_file_pragma,
+  set_test_harness_module,
+  is_test_harness_module,
   file_has_pragma,
   _clear_pragma_registry,
   _clear_pragma_for_module,
