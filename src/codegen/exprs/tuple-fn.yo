@@ -13,9 +13,9 @@
 { atom_read_is_referent_place } :: import("./atom.yo");
 { type_key, get_variable_type_string } :: import("../utils/index.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ TypeValue, no_types, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, no_types } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ _store_temp_var_to_state_machine_if_needed, sequence_operand, reference_operand_is_value, place_addr_code } :: import("./other-fn-call.yo");
+{ _store_temp_var_to_state_machine_if_needed, sequence_operand, reference_operand_is_value, reference_slot_operand } :: import("./other-fn-call.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 /// Args of a FnCall (empty for an Atom).
 _args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
@@ -63,12 +63,15 @@ _build_tuple :: (fn(arg_exprs : &ArrayList(AstExpr), c_name : &String, expr : &A
         // a binding whose C storage is the pointer (`atom_read_is_referent_place`:
         // a match binding of an `Option(&U)` payload, a by-ref binding), the
         // `(a, b)` that `IterZip.next` builds at `A := &U`.
+        // A reference to an UNSIZED pointee (`&[T]`, `&str`, decision 49) is
+        // the fat pair, which a lend of an unsized place (`(&a.*, n)`) reads
+        // through (`reference_slot_operand`).
         e_leaf_place := (ast_expr_is_atom(&arg) && (is_chain_ref_binding_leaf(ast_expr_token(&arg)) || atom_read_is_referent_place(&arg, context)));
-        e_is_ref := (match(elem_types.get(i), .Some(et) => t_slot_is_borrow(&et), .None => false) && (e_leaf_place || !reference_operand_is_value(&arg, context)));
+        (e_code, e_is_ref) := reference_slot_operand(&elem_code, &match(elem_types.get(i), .Some(et) => et, .None => t_unit()), !e_leaf_place && reference_operand_is_value(&arg, context));
         // Sequenced against the later elements (`sequence_operand`,
         // other-fn-call.yo): C leaves initializers unordered, and a later
         // element's statements run before this literal.
-        args_list.push_str(sequence_operand(&arg, if(e_is_ref, place_addr_code(&match(elem_types.get(i), .Some(et) => t_slot_pointee(&et), .None => t_unit()), &elem_code), elem_code), arg_exprs, i, e_is_ref, indent, context).as_str());
+        args_list.push_str(sequence_operand(&arg, e_code, arg_exprs, i, e_is_ref, indent, context).as_str());
       }),
       .None => ()
     );
