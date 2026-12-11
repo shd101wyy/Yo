@@ -674,10 +674,39 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`link_bundled("mimalloc")` at a module's top level links the mimalloc that
-ships with the compiler into every program that imports the module (its source,
-include directory and defines), which is what a mimalloc `GlobalAlloc` needs.
-Another name, or mimalloc on a wasm target, is E0965.
+std ships two global allocators: `System` (`std/heap/system`, the C library's
+heap) and `Mimalloc` (`std/heap/mimalloc`, the mimalloc that ships with the
+compiler). Importing `std/heap/mimalloc` links mimalloc into the program; it is
+not available on wasm targets. A root picks its heap per target with a
+compile-time `cond` over `std/process`'s `platform`, importing each module in
+the arm that uses it, so another target never links it:
+
+```yo
+{ println } :: import("std/fmt");
+{ platform, Platform } :: import("std/process");
+
+global_allocator :: cond(
+  (platform == Platform.Linux) => {
+    { Mimalloc } :: import("std/heap/mimalloc");
+    Mimalloc
+  },
+  true => {
+    { System } :: import("std/heap/system");
+    System
+  }
+);
+
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+});
+export(main);
+```
+
+`link_bundled("mimalloc")` at a module's top level, which `std/heap/mimalloc`
+uses, links the mimalloc that ships with the compiler into every program that
+imports the module (its source, include directory and defines). Another name,
+or mimalloc on a wasm target, is E0965.
 
 ## Threads and async tasks
 
@@ -787,7 +816,7 @@ impl(
         .Some(q) => {
           n := cond((old_size < new_size) => old_size, true => new_size);
           unsafe(memcpy(q, ptr.unwrap(), n));
-          GlobalAllocator.aligned_free(ptr);
+          GlobalAllocator.aligned_free(ptr, align);
           .Some(q)
         },
         .None => .None
@@ -795,7 +824,7 @@ impl(
     ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       unsafe(state.*.frees = (state.*.frees + usize(1)));
-      GlobalAllocator.aligned_free(ptr);
+      GlobalAllocator.aligned_free(ptr, align);
     })
   )
 );

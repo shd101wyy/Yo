@@ -603,9 +603,37 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-在模块顶层写 `link_bundled("mimalloc")`，会把随编译器分发的 mimalloc（源文件、包含
-目录和宏定义）链接进每个导入该模块的程序，这正是基于 mimalloc 的 `GlobalAlloc` 所需
-要的。其他名字，或在 wasm 目标上使用 mimalloc，是 E0965。
+std 提供两个全局分配器：`System`（`std/heap/system`，C 库的堆）和 `Mimalloc`
+（`std/heap/mimalloc`，随编译器分发的 mimalloc）。导入 `std/heap/mimalloc` 会把
+mimalloc 链接进程序；它在 wasm 目标上不可用。根模块可以用 `std/process` 的
+`platform` 上的编译期 `cond` 按目标选择堆，并只在使用某个模块的分支里导入它，这样
+其他目标就不会链接它：
+
+```yo
+{ println } :: import("std/fmt");
+{ platform, Platform } :: import("std/process");
+
+global_allocator :: cond(
+  (platform == Platform.Linux) => {
+    { Mimalloc } :: import("std/heap/mimalloc");
+    Mimalloc
+  },
+  true => {
+    { System } :: import("std/heap/system");
+    System
+  }
+);
+
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+});
+export(main);
+```
+
+在模块顶层写 `link_bundled("mimalloc")`（`std/heap/mimalloc` 就是这样做的），会把
+随编译器分发的 mimalloc（源文件、包含目录和宏定义）链接进每个导入该模块的程序。
+其他名字，或在 wasm 目标上使用 mimalloc，是 E0965。
 
 ## 线程与异步任务
 
@@ -702,7 +730,7 @@ impl(
         .Some(q) => {
           n := cond((old_size < new_size) => old_size, true => new_size);
           unsafe(memcpy(q, ptr.unwrap(), n));
-          GlobalAllocator.aligned_free(ptr);
+          GlobalAllocator.aligned_free(ptr, align);
           .Some(q)
         },
         .None => .None
@@ -710,7 +738,7 @@ impl(
     ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       unsafe(state.*.frees = (state.*.frees + usize(1)));
-      GlobalAllocator.aligned_free(ptr);
+      GlobalAllocator.aligned_free(ptr, align);
     })
   )
 );

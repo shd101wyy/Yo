@@ -1,0 +1,49 @@
+//! `Mimalloc`: the bundled mimalloc as the program's global allocator.
+//!
+//! ```yo ignore
+//! // The root module.
+//! { Mimalloc } :: import("std/heap/mimalloc");
+//! global_allocator :: Mimalloc;
+//! ```
+//!
+//! - **Linked by importing it.** The module's `link_bundled("mimalloc")` adds
+//!   the compiler's bundled `vendor/mimalloc` sources to the link of every
+//!   program that imports it; a missing `vendor/mimalloc` is an error that
+//!   names the path. mimalloc is not available on wasm targets (E0965): a
+//!   root that picks its heap per target imports this module only in the arm
+//!   that uses it, so another target never links it.
+//! - **One family.** mimalloc serves every alignment from one heap, so `free`
+//!   ignores the alignment and `realloc` keeps an aligned block aligned.
+//! - **Only Yo's blocks.** It replaces the program's six `__yo_*` entry points,
+//!   not the C library's `malloc`: a buffer that C code allocates or frees
+//!   stays on libc's heap.
+//! - **Thread-safe**, with per-thread heaps and no state of its own here.
+//!
+//! The design is `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7.
+pragma(Pragma.AllowUnsafe);
+{ GlobalAlloc } :: import("./index.yo");
+link_bundled("mimalloc");
+_mi :: c_include(
+  "<mimalloc.h>",
+  mi_malloc_aligned : (fn(size : usize, alignment : usize) -> ?*void),
+  mi_realloc_aligned : (fn(p : ?*void, newsize : usize, alignment : usize) -> ?*void),
+  mi_free : (fn(p : ?*void) -> unit)
+);
+/// The bundled mimalloc as the program's global allocator (`GlobalAlloc`).
+/// It has no state; its one value is `Mimalloc`.
+MimallocAlloc :: struct();
+// Copied implicitly: `global_allocator :: Mimalloc;` copies the constant.
+derive(MimallocAlloc, Clone, Copy);
+impl(
+  MimallocAlloc,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(unsafe(_mi.mi_malloc_aligned(size, align))),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
+      unsafe(_mi.mi_realloc_aligned(ptr, new_size, align))
+    ),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(_mi.mi_free(ptr)))
+  )
+);
+/// The bundled mimalloc, for `global_allocator :: Mimalloc;`.
+Mimalloc :: MimallocAlloc();
+export(MimallocAlloc, Mimalloc);
