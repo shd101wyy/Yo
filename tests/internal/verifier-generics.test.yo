@@ -162,3 +162,33 @@ test("a generic callee's requires VIOLATION refutes", {
   assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `flag=false must refute the requires discharge, got: [${_reports_dump(&reports)}]`);
   assert(_count_outcome(&reports, String.from("ok")) == usize(1), `only the generic callee may verify, got: [${_reports_dump(&reports)}]`);
 });
+
+// GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS LH-1): a generic body
+// proves its calls of a bound's contracted member against the trait's
+// clauses, without reading an implementation.
+test("a generic body proves through its bound's contracted members", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/generic-bound-member.yo"),
+    io,
+    true
+  );
+  // good_now, deadline, twice, use_it.
+  assert(_count_outcome(&reports, String.from("ok")) == reports.len(), `every task proves, got: [${_reports_dump(&reports)}]`);
+  assert(reports.len() == usize(4), `four tasks, got: [${_reports_dump(&reports)}]`);
+});
+
+test("a generic body that a bound member's contract does not support refutes", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/generic-bound-member-false.yo"),
+    io,
+    true
+  );
+  // `late` claims more than `now` gives; `zero_step` breaks `bump`'s requires.
+  assert(_count_outcome(&reports, String.from("refuted")) == usize(2), `both performers refute, got: [${_reports_dump(&reports)}]`);
+});

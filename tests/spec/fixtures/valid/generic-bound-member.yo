@@ -1,0 +1,42 @@
+// GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS LH-1): a contracted generic
+// body that calls its bound's members is proved once, against the trait's
+// clauses: the member is the same for every instantiation. A handler is a
+// value of a type that implements the trait; the performer reads none of
+// them.
+pragma(Pragma.Verify);
+
+Clock :: trait(
+  now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+Counter :: trait(
+  bump : (fn(self : &mut Self, by : i64, requires(by > i64(0)), ensures(r >= by)) -> (r : i64))
+);
+
+// A handler (an integer stands in for a struct, which the subset lacks).
+good_now :: (fn(self : &i64, floor : i64, ensures(t >= floor)) -> (t : i64))(
+  cond((self.* >= floor) => self.*, true => floor)
+);
+impl(i64, Clock(now : good_now));
+
+// The performer: its `ensures` follows from `now`'s.
+deadline :: (
+  fn(generic(C : Type), clock : &C, floor : i64, where(C <: Clock), requires(floor >= i64(0)), ensures(d >= i64(0))) -> (d : i64)
+)(
+  clock.now(floor)
+);
+
+// Two operations on a handler lent exclusively: each call's `requires` is
+// proved and its `ensures` assumed.
+twice :: (
+  fn(generic(K : Type), k : &mut K, where(K <: Counter), ensures(s >= i64(3))) -> (s : i64)
+)({
+  a := k.bump(i64(1));
+  b := k.bump(i64(2));
+  (a + b)
+});
+
+// The installer relies on the performer's contract.
+use_it :: (fn(ensures(r >= i64(0))) -> (r : i64))({
+  c := i64(7);
+  deadline(&c, i64(3))
+});

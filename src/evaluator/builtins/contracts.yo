@@ -2744,6 +2744,53 @@ register_callsite_contracts :: (
 callsite_contracts_for :: (fn(call_id : &String) -> Option(CallsiteContracts))(
   g_callsite_contracts.with({ call_id : &call_id.* }(m) => m.get(call_id).cloned())
 );
+/// GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS LH-1): a method call on a
+/// type-variable receiver that a bound's contracted trait member answers
+/// (`clock.now(floor)` under `where(C <: Clock)`). The member is the same for
+/// every instantiation, so its contract is the trait's: the body is verified
+/// once against it. Keyed by the callee (the dot node) id; `member_ty` is the
+/// trait member's function type (its parameter labels, `self` first, and
+/// slots), `params` its labels and `ret_label` the label its clauses name the
+/// result by. Written by the method dispatch, read by the call-site stash and
+/// the verifier's walk.
+BoundMemberCall :: struct(
+  trait_id : String,
+  label : String,
+  member_ty : TypeValue,
+  params : ArrayList(String),
+  ret_label : Option(String)
+);
+derive(BoundMemberCall, Clone);
+(g_bound_member_calls : RefCell(HashMap(String, BoundMemberCall))) = RefCell(HashMap(String, BoundMemberCall)).new(HashMap(String, BoundMemberCall).new());
+/// Record that the dot callee `callee_id` resolves to the contracted member
+/// `label` of the trait `trait_id` through a bound. Only a member with a
+/// clause is recorded: an uncontracted one gives the walk nothing to use.
+register_bound_member_call :: (fn(callee_id : &String, trait_id : &String, label : &String, member_ty : &TypeValue) -> unit)({
+  if((trait_method_requires(trait_id.clone(), label.clone()).len() == usize(0)) && (trait_method_ensures(trait_id.clone(), label.clone()).len() == usize(0)), {
+    return(());
+  });
+  key_owned := callee_id.clone();
+  bm := BoundMemberCall(
+    trait_id : trait_id.clone(),
+    label : label.clone(),
+    member_ty : Rc.clone(member_ty),
+    params : _func_type_param_labels(member_ty),
+    ret_label : trait_method_return_label(trait_id.clone(), label.clone())
+  );
+  _ := g_bound_member_calls.with_mut({ key_owned, bm }(m) => m.insert(key_owned, bm));
+});
+/// The bound member the dot callee `callee_id` resolved to, if any.
+lookup_bound_member_call :: (fn(callee_id : &String) -> Option(BoundMemberCall))(
+  g_bound_member_calls.with({ callee_id : &callee_id.* }(m) => m.get(callee_id).cloned())
+);
+/// The parameter labels of a function type, in order.
+_func_type_param_labels :: (fn(fty : &TypeValue) -> ArrayList(String))(
+  match(
+    fty,
+    Rc(.Func({ meta : ftl_m })) => ftl_m.*.*.param_labels.*.items.clone(),
+    _ => ArrayList(String).new()
+  )
+);
 /// Rule 3 of the default-parameter ruling
 /// (issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
 /// an omitted argument is the call with the default written. Step 7 of
@@ -2800,7 +2847,21 @@ prepare_callsite_contracts :: (
     ctx : &mut EvalContext
   ) -> Result(unit, AnyError)
 )({
-  try(_prepare_callsite_contracts(body, env, ctx));
+  try(_prepare_callsite_contracts(body, env, ctx, false));
+  .Ok(())
+});
+/// The stash for an abstractly verified (generic) body: only its calls of a
+/// bound's contracted member (`BoundMemberCall`), whose clauses are typed at
+/// the body's own type variables. Its other contracted calls keep their raw
+/// clauses, as before.
+prepare_bound_member_contracts :: (
+  fn(
+    body : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
+)({
+  try(_prepare_callsite_contracts(body, env, ctx, true));
   .Ok(())
 });
 /// Walk a task body and stash evaluated contract instances for every
@@ -2811,7 +2872,8 @@ _prepare_callsite_contracts :: (
   fn(
     e : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext
+    ctx : &mut EvalContext,
+    bound_only : bool
   ) -> Result(unit, AnyError)
 )({
   // A trailing `; ()` — a sole un-semicoloned `match(...)` would be an
@@ -2830,15 +2892,19 @@ _prepare_callsite_contracts :: (
       match(
         expanded,
         .Some(xp) => {
-          try(_prepare_callsite_contracts(&xp, env, ctx));
+          try(_prepare_callsite_contracts(&xp, env, ctx, bound_only));
         },
         .None => {
-          try(_stash_callsite_contracts(e, &f.*, env, ctx));
+          if(bound_only, {
+            try(_stash_bound_member_contracts(e, &f.*, env, ctx));
+          }, {
+            try(_stash_callsite_contracts(e, &f.*, env, ctx));
+          });
           (ai : usize) = usize(0);
           while(ai < args.len(), {
             match(
               args.get(ai).cloned(),
-              .Some(a) => try(_prepare_callsite_contracts(&a, env, ctx)),
+              .Some(a) => try(_prepare_callsite_contracts(&a, env, ctx, bound_only)),
               .None => ()
             );
             ai = (ai + usize(1));
@@ -3032,13 +3098,65 @@ _stash_callsite_contracts :: (
     ),
     .None => ArrayList(String).new()
   );
-  recv_expr := _callsite_method_receiver(ctx, f, &fvd_params);
+  ev := try(_contract_instance(e, f, env, ctx, &raw_reqs, &raw_enss, &fvd_params, &get_func_type(&fid), hook_func_return_label(fid.clone())));
+  register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss);
+  .Ok(())
+});
+/// GCM-4: stash the trait's clauses for a call of a bound's contracted
+/// member (`BoundMemberCall`), with the member's parameters bound to unknowns
+/// of the call's types (the receiver a type variable of the body). A
+/// `requires` that does not evaluate at these types leaves the call
+/// unstashed, so the walk reports it as outside the subset rather than
+/// skipping a precondition.
+_stash_bound_member_contracts :: (
+  fn(
+    e : &AstExpr,
+    f : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
+)({
+  bm := match(lookup_bound_member_call(&ast_expr_id(f).to_string()), .Some(b) => b, .None => return(.Ok(())));
+  raw_reqs := trait_method_requires(bm.trait_id.clone(), bm.label.clone());
+  raw_enss := trait_method_ensures(bm.trait_id.clone(), bm.label.clone());
+  match(
+    _contract_instance(e, f, env, ctx, &raw_reqs, &raw_enss, &bm.params, &bm.member_ty, bm.ret_label.clone()),
+    .Ok(ev) => register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss),
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[bound-member requires dropped] ${_err.*.to_string()}`);
+      });
+    }
+  );
+  .Ok(())
+});
+/// The clauses `raw_reqs` and `raw_enss` of a callee with parameters
+/// `params` (slots from `fty`) and return label `ret_label`, evaluated as
+/// fresh-id clones at the call `e`: each parameter an unknown of the call's
+/// argument type (the receiver's for `self`), the label one of the call's
+/// type. A `requires` that fails to evaluate is an error; an `ensures` that
+/// fails is dropped (`_callsite_ensures_or_drop`).
+_contract_instance :: (
+  fn(
+    e : &AstExpr,
+    f : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    raw_reqs : &ArrayList(AstExpr),
+    raw_enss : &ArrayList(AstExpr),
+    fvd_params : &ArrayList(String),
+    fty : &TypeValue,
+    ret_label : Option(String)
+  ) -> Result(CallsiteContracts, AnyError)
+)({
+  recv_expr := _callsite_method_receiver(ctx, f, fvd_params);
   ret_ty := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
     .Some(ei) => ei.ty(),
     .None => t_unit()
   );
   site_env := Rc.clone(env);
+  site_depth := site_env.frames_len();
   site_env.push_frame(false);
   (bi : usize) = usize(0);
   while(bi < fvd_params.len(), {
@@ -3063,7 +3181,7 @@ _stash_callsite_contracts :: (
       // A reference parameter stays one in the clauses (`ensures(r == v.*)`,
       // decision 43 step 2 N1e-1), as in the callee's own predicates.
       match(
-        (__pv, _callee_param_slot(&get_func_type(&fid), &__pn)),
+        (__pv, _callee_param_slot(fty, &__pn)),
         (.Some(__pvv), .Some(__ps)) => if(t_slot_is_borrow(&__ps), {
           if(t_slot_is_mut_ref(&__ps), {
             variable_set_is_ref(&__pvv, true);
@@ -3077,7 +3195,7 @@ _stash_callsite_contracts :: (
     bi = (bi + usize(1));
   });
   match(
-    hook_func_return_label(fid.clone()),
+    ret_label,
     .Some(rl) => {
       add_variable_to_env(
         &site_env,
@@ -3098,7 +3216,17 @@ _stash_callsite_contracts :: (
   while(ri < raw_reqs.len(), {
     match(
       raw_reqs.get(ri).cloned(),
-      .Some(p) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx))),
+      .Some(p) => match(
+        evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx),
+        .Ok(v) => ev_reqs.push(v),
+        .Err(err) => {
+          // The shared env gets its frames back before the error leaves.
+          while(site_env.frames_len() > site_depth, {
+            site_env.pop_frame();
+          });
+          return(.Err(err));
+        }
+      ),
       .None => ()
     );
     ri = (ri + usize(1));
@@ -3130,8 +3258,7 @@ _stash_callsite_contracts :: (
     ei = (ei + usize(1));
   });
   site_env.pop_frame();
-  register_callsite_contracts(ast_expr_id(e).to_string(), &ev_reqs, &ev_enss);
-  .Ok(())
+  .Ok(CallsiteContracts(reqs : ev_reqs, enss : ev_enss))
 });
 /// Evaluate one callee ENSURES clause at a call site into `out`, or push
 /// nothing when it does not evaluate for the call's concrete types. The
@@ -4755,17 +4882,17 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
   (ci : usize) = usize(0);
   while(ci < ev_reqs.len(), {
-    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
+    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false)), .None => ());
     ci = (ci + usize(1));
   });
   (cj : usize) = usize(0);
   while(cj < ev_enss.len(), {
-    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
+    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false)), .None => ());
     cj = (cj + usize(1));
   });
   ctx.is_law_clause = prev_law_clause;
   // The proof block's lemma calls: their contract instances at these sites.
-  try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx));
+  try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx, false));
   pred_env.pop_frame();
   register_verify_task(
     VerifyTask(
@@ -4806,6 +4933,10 @@ export(
   reject_observer_member_form,
   prepare_callsite_contracts,
   callsite_contracts_for,
+  BoundMemberCall,
+  register_bound_member_call,
+  lookup_bound_member_call,
+  prepare_bound_member_contracts,
   record_call_default_arg,
   call_default_arg,
   register_specialized_base,
