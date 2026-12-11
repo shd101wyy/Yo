@@ -185,6 +185,35 @@ b := unsafe(open_file(p, flags : i32(2))); // C: open_file(p, 2)
 
 通过函数值、字段或函数类型参数的调用要传入每一个参数。写在没有调用能使用的位置的默认值是错误 E1107：参数或字段的 `fn` 类型中、trait 方法要求的参数上，以及可变参数签名中（可变参数调用无法区分省略的参数和可变参数）。在 `pragma(Pragma.Verify)` 下，省略的参数同样是默认值：被调用方的 `requires` 与 `ensures` 看到的就是它的值。
 
+### 调用方的位置
+
+`source_location()` 是它被书写的位置，类型为 `SourceLocation`：一个预导入（prelude）结构体，字段为 `file : &(str, static)`、`line : u32` 和 `column : u32`（均从 1 开始）。它是 `Copy` 的，打印为 `file:line:column`。`file` 是相对于该文件所在包根目录的路径（标准库为 `std/...`）；以相对路径指定的入口文件则保持输入时的写法。
+
+`caller_location()` 是一次调用的位置。它只能作为运行时 `SourceLocation` 参数的完整默认值书写，每个省略该参数的直接调用都会传入自己的文件、行和列：
+
+```yo
+{ println } :: import("std/fmt");
+
+check :: (fn(ok : bool, (loc : SourceLocation) ?= caller_location()) -> unit)(
+  cond(ok => (), true => println(`check failed at ${loc}`))
+);
+
+main :: (fn() -> unit)({
+  check(false); // 打印这次调用的文件、行和列
+});
+export(main);
+```
+
+包装函数把自己的 `loc` 传下去，即可报告它自己的调用方：
+
+```yo ignore
+check_positive :: (fn(n : i32, (loc : SourceLocation) ?= caller_location()) -> unit)(
+  check(n > i32(0), loc)
+);
+```
+
+位置是普通的运行时参数，因此泛型辅助函数不会按调用点特化。通过函数值、`Fn` 参数或 `Dyn` 的调用要显式传入该参数，因为函数类型不携带默认值。在其他任何位置（函数体、常量、`comptime` 参数的默认值、包裹它的默认值）使用 `caller_location()` 都是错误 E1108。
+
 ## 泛型函数
 
 你可以使用 `generic` 来定义泛型函数：

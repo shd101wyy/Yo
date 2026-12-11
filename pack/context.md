@@ -68,6 +68,12 @@ export(main);
   then the body. `::` binds at compile time, `:=` at run time; module-level
   `::`, `impl` and `derive` are order-independent. Only `export`ed names leave
   a module; `main` returns `unit` and is exported.
+- A parameter default is `(k : T) ?= v`, a compile-time value fixed at the
+  definition. `(loc : SourceLocation) ?= caller_location()` is filled per
+  call: each direct call that omits it passes its own `file:line:column`; a
+  wrapper forwards its `loc`, and a call through a function value passes it
+  (elsewhere `caller_location()` is E1108). `source_location()` is the site
+  where it is written.
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:

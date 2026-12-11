@@ -224,6 +224,12 @@ Tree :: (fn(comptime(T) : Type) -> comptime(Type))(
 - Names in a default resolve where the function is defined, not in the caller's module.
 - A struct FIELD default follows the same rule: `(root_decl : String) ?= String.new()` is rejected, so a
   `String` or collection field is spelled at every construction site.
+- The one per-call default: `(loc : SourceLocation) ?= caller_location()` receives the site of each direct
+  call that omits it (a method call's site is its method name). A wrapper forwards `loc`; a call through a
+  function value passes it. `caller_location()` anywhere else, or on a `comptime` parameter, is E1108;
+  `source_location()` is the site where it is written. `file` is relative to the package root (`std/...`).
+  In a `*.test.yo` run by `yo test` both name the test file and its source line (`yo test` compiles
+  the file itself, `--test-harness`).
 
 ### Return-slot modifiers: `comptime` goes on the label; a borrow result is a projection
 

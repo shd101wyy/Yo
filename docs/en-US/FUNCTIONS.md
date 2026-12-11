@@ -203,6 +203,45 @@ omitted argument from a variadic one). Under `pragma(Pragma.Verify)` an omitted
 argument is the default too: a callee's `requires` and `ensures` see its
 value.
 
+### The caller's location
+
+`source_location()` is the place where it is written, as a `SourceLocation`:
+a prelude struct of `file : &(str, static)`, `line : u32` and `column : u32`
+(both from 1). It is `Copy` and prints as `file:line:column`. `file` is the
+path relative to the file's package root (`std/...` for the standard
+library), or, for an entry file named by a relative path, the path as typed.
+
+`caller_location()` is the place of a call. It is written only as the whole
+default of a runtime `SourceLocation` parameter, and each direct call that
+leaves the argument out passes its own file, line and column:
+
+```yo
+{ println } :: import("std/fmt");
+
+check :: (fn(ok : bool, (loc : SourceLocation) ?= caller_location()) -> unit)(
+  cond(ok => (), true => println(`check failed at ${loc}`))
+);
+
+main :: (fn() -> unit)({
+  check(false); // prints the file, line and column of this call
+});
+export(main);
+```
+
+A wrapper reports its own caller by passing its `loc` on:
+
+```yo ignore
+check_positive :: (fn(n : i32, (loc : SourceLocation) ?= caller_location()) -> unit)(
+  check(n > i32(0), loc)
+);
+```
+
+The location is an ordinary run-time argument, so a generic helper is not
+specialized per call site. A call through a function value, a `Fn` parameter
+or a `Dyn` passes the argument explicitly, since a function type carries no
+defaults. `caller_location()` anywhere else (a body, a constant, a `comptime`
+parameter's default, a default that wraps it) is error E1108.
+
 ## Generic function
 
 You can use `generic` to define generic functions:
