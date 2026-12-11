@@ -36,6 +36,8 @@
   default_verify_run_config,
   resolve_solver_sync,
   verify_registered_functions,
+  verify_report_is_failure,
+  verify_report_is_degraded,
   VerifyFnReport
 } :: import("../../src/verifier/driver.yo");
 
@@ -68,7 +70,11 @@ _arm :: (fn(rel_path : &String, std_path : &String) -> unit)({
   clear_module_cache();
 });
 /// Evaluate a fixture that must LOAD CLEANLY, then run the verify pass.
-_verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport))({
+_verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport))(
+  _verify_fixture_with_rlimit(rel_path, Option(usize).None, io)
+);
+/// `_verify_fixture` at a solver budget of `rlimit` when given.
+_verify_fixture_with_rlimit :: (fn(rel_path : &String, rlimit : Option(usize), io : Io) -> ArrayList(VerifyFnReport))({
   std_path := resolve_std_path();
   _arm(rel_path.clone(), std_path.clone());
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_law: unexpected throw");
@@ -82,7 +88,14 @@ _verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport)
       assert(outcome.ok, `fixture ${rel_path} must evaluate cleanly`);
     }
   );
-  cfg := default_verify_run_config();
+  mut(cfg) := default_verify_run_config();
+  match(
+    rlimit,
+    .Some(n) => {
+      cfg.encode_opts.rlimit = n;
+    },
+    .None => ()
+  );
   binary := match(resolve_solver_sync(&cfg), .Resolved(p) => p, _ => String.new());
   verify_registered_functions(&cfg, &binary)
 });
@@ -296,6 +309,26 @@ test("law: a false law REFUTES with a counter-example", {
 // plans/backlog/SPEC_AND_PROOF.md §3.3: `law(fn-type, { proof })`. Without the
 // block the claim needs induction, which Z3 does not do; the block cites the
 // lemma over the law's parameters.
+// DEFAULT_ON_VERIFICATION D13: nothing runs a law, so a law the solver gives
+// up on fails in `verify+` too and is never told a runtime assert stays
+// (issues/fixed/2026-12-09-an-unproven-law-in-a-verify-plus-module-is-told-its-runtime-assert-stays.md).
+test("law: an unproven law in a verify+ module fails, with no runtime-assert fallback", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/law-unproven-verify-plus.yo"), Option(usize).Some(usize(20000)), io);
+  match(
+    _first_law(&reports),
+    .Some(rp) => {
+      assert(rp.is_law, "a law's report carries its kind");
+      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.outcome == "unproven", `the solver gives up on the law at this budget, got '${rp.outcome}'`);
+      assert(verify_report_is_failure(&rp), "an unproven law fails in verify+");
+      assert(!verify_report_is_degraded(&rp), "a law is never degraded: the fallback note is not printed for it");
+    },
+    .None => assert(false, "no law@ report was produced — the law did not register")
+  );
+});
 test("law: a proof block cites a lemma and the law PROVES", {
   if(!_have_z3(), {
     return(());

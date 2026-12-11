@@ -351,7 +351,7 @@ vouched std contract.
 - The verifier does not walk the body. Callers assume the contract, as with
   `assumed()`. The outcome is `owed`, with the contract's source text in the
   JSON entry, so the list of `owed` functions is an agent's work queue.
-- `--strict` and the strict pragma fail on it. The default mode reports it
+- The strict pragma fails on it (`--strict` is deleted, [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13). The default mode reports it
   in the build's summary and passes: an unwritten body is a legitimate
   state of a program under construction, and it panics honestly at run
   time.

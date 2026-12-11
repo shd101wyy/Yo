@@ -895,6 +895,9 @@ VerifyFnReport :: struct(
   subset_source : String,
   /// The FuncVal id: the `assumes` closure follows calls by it.
   func_id : String,
+  /// The report is a `law`'s (`VerifyTask.is_law`): nothing runs it, so it
+  /// fails unless `ok` in every proving mode (D13).
+  (is_law : bool) ?= false,
   /// S2: the report ids of the `assumed()` contracts this function's proofs
   /// rest on, sorted: the callee contracts on a proved obligation's path,
   /// and transitively those of the callees verified in the same run. By
@@ -929,9 +932,9 @@ verify_correctness_obligation_count :: (fn(rp : &VerifyFnReport) -> usize)({
   });
   n
 });
-/// The outcome vocabulary, in report order. `--deny` validates against this
-/// and the usage error lists it, so the CLI can never drift from the set of
-/// outcomes `verify_and_strip_tasks` actually produces.
+/// The outcome vocabulary, in report order. The summary line and the JSON
+/// summary print one count per name, so a report can never carry an outcome
+/// the summary does not count.
 verify_outcome_names :: (fn() -> ArrayList(String))({
   out := ArrayList(String).new();
   out.push(String.from("ok"));
@@ -945,55 +948,37 @@ verify_outcome_names :: (fn() -> ArrayList(String))({
   out.push(String.from("subset-error"));
   out
 });
-/// True when `name` is one of the outcomes above.
-is_verify_outcome_name :: (fn(name : &String) -> bool)(
-  _str_list_contains(verify_outcome_names(), name)
-);
-_str_list_contains :: (fn(xs : &ArrayList(String), needle : &String) -> bool)({
-  (i : usize) = usize(0);
-  while(i < xs.len(), {
-    match(
-      xs.get(i).cloned(),
-      .Some(x) => {
-        if(x == needle.*, {
-          return(true);
-        });
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  false
-});
-/// The outcomes that pass WITHOUT being denied: a proof, contracts the author
-/// declared `assumed()`, and a contract-less body the walk could not enter
-/// (infrastructure — nothing was promised). Everything else is a finding.
+/// The outcomes that pass in a `verify+` module: a proof, contracts the
+/// author declared `assumed()`, and a contract-less body the walk could not
+/// enter (infrastructure — nothing was promised).
 _verify_outcome_passes_by_default :: (fn(outcome : &String) -> bool)(
   (outcome.* == "ok") || (outcome.* == "assumed") || (outcome.* == "outside-subset")
 );
-/// Does this report FAIL the run, given the `--deny` set?
+/// Does this report FAIL the run? One rule for `check`, `compile`, `build`
+/// and `verify`, and no invocation changes it
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D13):
 ///
-/// With an empty deny set: `refuted` and `contradictory` (an `assumed()`
-/// contract no input satisfies, never intentional) fail in every mode, the
-/// other findings fail in `verify` and degrade to a runtime assert in
-/// `verify+`, and the three outcomes above pass. `--deny` (and its alias
-/// `--strict`) turns named outcomes into hard failures in EVERY mode — which
-/// is the point of a laws gate: a run must not go green because every contract
-/// was `assumed()` away
-/// (plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A1/B0).
-verify_report_is_failure :: (fn(rp : &VerifyFnReport, denied : &ArrayList(String)) -> bool)({
-  if(_str_list_contains(denied, rp.outcome.clone()), {
-    return(true);
-  });
-  if(_verify_outcome_passes_by_default(rp.outcome.clone()), {
-    return(false);
-  });
-  (rp.outcome == "refuted") || (rp.outcome == "contradictory") || (rp.mode == "verify")
-});
+/// - `ok` passes everywhere.
+/// - `refuted` and `contradictory` (an `assumed()` contract no input
+///   satisfies, never intentional) fail in every mode.
+/// - In a module with the strict pragma (`verify`) every other outcome fails
+///   too: the pragma claims that every function of the module is proved.
+/// - A `law` fails unless `ok` in every mode: nothing runs it, so it has no
+///   runtime assert to fall back to.
+/// - In a `verify+` module `assumed` and `outside-subset` pass, and the other
+///   findings degrade to their runtime assert (`verify_report_is_degraded`).
+verify_report_is_failure :: (fn(rp : &VerifyFnReport) -> bool)(
+  cond(
+    (rp.outcome == "ok") => false,
+    ((rp.outcome == "refuted") || (rp.outcome == "contradictory")) => true,
+    ((rp.mode == "verify") || rp.is_law) => true,
+    true => false
+  )
+);
 /// True when the report is a finding that `verify+` degraded to a runtime
 /// assert rather than a failure — the case that prints the fallback note.
-verify_report_is_degraded :: (fn(rp : &VerifyFnReport, denied : &ArrayList(String)) -> bool)(
-  !verify_report_is_failure(rp, denied) && !_verify_outcome_passes_by_default(rp.outcome.clone())
+verify_report_is_degraded :: (fn(rp : &VerifyFnReport) -> bool)(
+  !verify_report_is_failure(rp) && !_verify_outcome_passes_by_default(rp.outcome.clone())
 );
 /// Per-outcome counts over a report list, in `verify_outcome_names()` order,
 /// plus the derived tallies the summary line prints. Counting lives here so
@@ -1018,7 +1003,11 @@ VerifySummary :: struct(
   /// the cache answered. Not part of `queries` (which counts obligations),
   /// so the probes' cost reads on its own.
   (probe_queries : usize) ?= usize(0),
-  (probe_cached : usize) ?= usize(0)
+  (probe_cached : usize) ?= usize(0),
+  /// The reports of modules with the strict pragma (mode `verify`), and how
+  /// many of them are `ok` and not vacuous (`verify_coverage_gap`).
+  (strict : usize) ?= usize(0),
+  (strict_covered : usize) ?= usize(0)
 );
 summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifySummary)({
   names := verify_outcome_names();
@@ -1034,7 +1023,15 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
   (folded : usize) = usize(0);
   (probe_queries : usize) = usize(0);
   (probe_cached : usize) = usize(0);
+  (strict : usize) = usize(0);
+  (strict_covered : usize) = usize(0);
   for(&reports, rp => {
+    if(rp.mode == "verify", {
+      strict = (strict + usize(1));
+      if((rp.outcome == "ok") && !verify_report_is_vacuous(&rp.*), {
+        strict_covered = (strict_covered + usize(1));
+      });
+    });
     for(&rp.probes, pr => {
       probe_queries = (probe_queries + pr.queries);
       probe_cached = (probe_cached + pr.cached);
@@ -1074,7 +1071,9 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
     cached : cached,
     folded : folded,
     probe_queries : probe_queries,
-    probe_cached : probe_cached
+    probe_cached : probe_cached,
+    strict : strict,
+    strict_covered : strict_covered
   )
 });
 /// The count recorded for `outcome` in a summary ("" / unknown name -> 0).
@@ -1103,21 +1102,23 @@ verify_covered_count :: (fn(sum : &VerifySummary) -> usize)(
 /// plans/backlog/AGENT_ONLY_POSITION.md: no green without coverage).
 VerifyCoverageGap :: enum(
   /// The target set held no function to verify: a mistyped path, a file with
-  /// no `verify`/`verify+` pragma, or `--verify-mode runtime` (which verifies
-  /// nothing).
+  /// no function, or `--verify-mode runtime` over files with no pragma (which
+  /// verifies nothing).
   NoFunction,
-  /// `--strict`, and every `ok` function was vacuous: not one obligation was
-  /// discharged.
+  /// The run verified functions of modules with the strict pragma, and every
+  /// one of them that is `ok` is vacuous: not one obligation was discharged
+  /// in a module that claims to be proved.
   NothingProved
 );
 derive(VerifyCoverageGap, Copy, Clone);
 /// The coverage floor of a run whose functions all passed: it covered at
-/// least one function, and under `--strict` proved something. One vacuous
-/// function stays a pass; only a run made of nothing else is a gap.
-verify_coverage_gap :: (fn(sum : &VerifySummary, strict : bool) -> Option(VerifyCoverageGap))(
+/// least one function, and the functions of its strict modules proved
+/// something. One vacuous function stays a pass; only strict modules made of
+/// nothing else are a gap.
+verify_coverage_gap :: (fn(sum : &VerifySummary) -> Option(VerifyCoverageGap))(
   cond(
     (sum.total == usize(0)) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NoFunction),
-    (strict && (verify_covered_count(sum) == usize(0))) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NothingProved),
+    ((sum.strict > usize(0)) && (sum.strict_covered == usize(0))) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NothingProved),
     true => Option(VerifyCoverageGap).None
   )
 );
@@ -1374,6 +1375,7 @@ verify_and_strip_tasks :: (
               subset_construct : String.from("contracts assumed — body outside the verifiable subset (assumed())"),
               subset_source : String.new(),
               func_id : t.func_id.clone(),
+              is_law : t.is_law,
               assumes : ArrayList(String).new(),
               probes : probes
             )
@@ -1410,6 +1412,7 @@ verify_and_strip_tasks :: (
                 subset_construct : `body's definition-time evaluation failed (swallowed at load): ${msg}`,
                 subset_source : String.new(),
                 func_id : t.func_id.clone(),
+                is_law : t.is_law,
                 assumes : ArrayList(String).new(),
                 probes : ArrayList(VerifyProbeReport).new()
               )
@@ -1441,6 +1444,7 @@ verify_and_strip_tasks :: (
                 subset_construct : err.construct.clone(),
                 subset_source : err.source.clone(),
                 func_id : t.func_id.clone(),
+                is_law : t.is_law,
                 assumes : ArrayList(String).new(),
                 probes : ArrayList(VerifyProbeReport).new()
               )
@@ -1503,6 +1507,7 @@ verify_and_strip_tasks :: (
                 subset_construct : String.new(),
                 subset_source : String.new(),
                 func_id : t.func_id.clone(),
+                is_law : t.is_law,
                 assumes : ArrayList(String).new(),
                 probes : probes
               )
@@ -2102,7 +2107,6 @@ export(
   verify_report_is_vacuous,
   verify_correctness_obligation_count,
   verify_outcome_names,
-  is_verify_outcome_name,
   verify_report_is_failure,
   verify_report_is_degraded,
   VerifySummary,

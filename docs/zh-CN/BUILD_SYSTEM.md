@@ -35,7 +35,7 @@ my-project/
 │   └── lib.test.yo       ← 库的测试
 ├── spec/
 │   ├── README.md         ← 声明之墙：law（法则声明）在此，证明在代码里
-│   └── example.yo        ← 种子法则；`yo verify ./spec --strict` 可将其证毕
+│   └── example.yo        ← 种子法则；`yo verify ./spec` 可将其证毕
 ├── .gitignore
 ├── AGENTS.md             ← AI 编码代理的指引（以 `yo context` 开头）
 ├── CLAUDE.md             ← 一行：@AGENTS.md
@@ -814,12 +814,12 @@ Options:
 - `src/main.yo` — 可执行文件入口
 - `src/lib.yo` — 库代码
 - `tests/main.test.yo` — 测试文件
-- `spec/README.md`、`spec/example.yo` — 验证规约：README 说明“声明之墙”（law 是人写在此处的声明，证明是代码中的契约与不变式），种子法则让新项目的 `yo verify ./spec --strict` 直接为绿
+- `spec/README.md`、`spec/example.yo` — 验证规约：README 说明“声明之墙”（law 是人写在此处的声明，证明是代码中的契约与不变式），种子法则让新项目的 `yo verify ./spec` 直接为绿（该文件带 `pragma(Pragma.Verify);`，其中每个法则与函数都必须得证）
 - `.gitignore`、`README.md`
 
 随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
 
-- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包），并包含 `yo verify ./spec --strict`
+- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包），并包含 `yo verify ./spec`
 - `CLAUDE.md` — 只有一行 `@AGENTS.md`，因为 Claude Code 读取 `CLAUDE.md` 而不是 `AGENTS.md`
 
 ## 多目标构建
@@ -911,9 +911,9 @@ members = ["packages/*", "examples/demo"]
 ```yo
 build :: import("std/build");
 
-// mode：build.VerifyMode.Verify（默认）或 build.VerifyMode.VerifyOrAssert；
-// strict 传递 `--strict`（零义务的空洞 `ok` 视为失败）。
-proofs :: build.verify(.{ name : "proofs", root : "./src", mode : build.VerifyMode.Verify, strict : false });
+// mode：build.VerifyMode.VerifyOrAssert（默认）或 build.VerifyMode.Verify，
+// 用于根目录下没有验证 pragma 的文件。
+proofs :: build.verify(.{ name : "proofs", root : "./src", mode : build.VerifyMode.VerifyOrAssert });
 
 exe :: build.executable(.{ name : "app", root : "./src/main.yo" });
 
@@ -924,9 +924,10 @@ install.depend_on(proofs);
 
 验证步骤是 DAG 的叶节点（它不依赖任何东西；其他步骤依赖它），像测试套件一样
 在子编译器进程中运行，逐函数流式输出报告，并按 `yo verify` 非零退出的同一规
-则让构建失败：被驳倒的义务总是失败；`verify` 模式下未证明的义务也失败。只有
-根目录下带 `pragma(Pragma.Verify)` / `pragma(Pragma.VerifyOrAssert)` 的文件会
-被验证；步骤的 mode 是对这些文件的 `--verify-mode` 覆盖。
+则让构建失败：被驳倒的义务总是失败；在带 `pragma(Pragma.Verify);` 的模块中，
+除 `ok` 以外的每种结果都失败。根目录下的每个文件都会被验证：带验证 pragma 的
+文件按其 pragma 的模式，没有的文件按步骤的 `mode`。严格与否由模块的 pragma
+决定，从不由步骤决定（[FORMAL_VERIFICATION.md § 严格 pragma](FORMAL_VERIFICATION.md#严格-pragma不会悄悄变绿的门禁)）。
 
 ```bash
 yo build install     # 先构建 app，再证明 ./src

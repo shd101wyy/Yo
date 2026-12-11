@@ -71,7 +71,7 @@ and the scope creep the verifier's risk table already guards against.
 | `distinct(a, b)` | proof-only `requires` clause: two list parameters are different lists (the alias frame condition) | `BF_DISTINCT` |
 | spec-transparent pure fns | an uncontracted pure runtime fn is unfoldable inside specs; a recursive one needs `decreases` | ATS lessons A3 |
 | `decreases(a, b, …)` | lexicographic measures | ATS lessons A5 |
-| `yo verify --strict` | `assumed` / `outside-subset` / `unproven` fail the run; summaries always count them (a fourth class, hypothesis vacuity, is planned — FORMAL_VERIFICATION "Vacuity checking") | B0 |
+| `yo verify --strict` (deleted by [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13; the strict pragma `pragma(Pragma.Verify);` is the gate) | `assumed` / `outside-subset` / `unproven` fail the run; summaries always count them (a fourth class, hypothesis vacuity, is planned — FORMAL_VERIFICATION "Vacuity checking") | B0 |
 
 The measurement that justifies everything below (R2 task 1 of the
 indexed-types plan; Z3 5.1.0, the verifier's own preamble): **Z3 does not
@@ -138,7 +138,8 @@ family per measure, every lemma a unit `ghost_fn` with `ensures` (+
 **Rules.**
 
 1. A lemma is an obligation, not an axiom — the library itself verifies
-   under `--strict` in the CI verify job
+   under the strict pragma in the CI verify job (`--strict` is deleted,
+   [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13)
    (`tests/spec/fixtures/negative/lemma_member_frame_false.yo` already pins
    that a false lemma is refuted, and the law using it is *not* reported
    proved).

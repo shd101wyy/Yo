@@ -143,6 +143,18 @@ blocker for the v0.2.88 cut. No decision is open:
    (`_param_clause_holds` then runs on every identity match), with the attribution profile VERDICTS-107 §6 owes;
 5. `issues/2026-12-10-e0634-names-a-trait-constructors-bound-by-its-member-set.md` is fixed in or before this PR.
 
+## Seed-gated follow-up (2026-12-10): `__yo_build_verify` takes three arguments (DEFAULT_ON_VERIFICATION SF, D13)
+
+**Generation A (v0.2.88):** `build.verify`'s `strict` field is deleted, and the builtin takes three arguments
+(`name, root, mode`). It still accepts a fourth, which must be `false` (`true` is an error naming the strict pragma),
+because the seed evaluates the tree's `std/build.yo` and the seed's builtin requires four: `std/build.yo`'s `verify`
+passes the literal `false` as the fourth argument.
+
+**Generation B (v0.2.89, once `SEED_VERSION` is v0.2.88):** `std/build.yo`'s `verify` passes three arguments (drop the
+`false` and its comment), and `src/evaluator/builtins/build.yo` takes exactly three: its `args.len() > usize(3)`
+arm becomes the arity error `__yo_build_verify expects 3 arguments (name, root, mode)`. `plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SF row and
+`plans/verdicts/VERDICTS-105.md` ("Release and seed split") are the record.
+
 ## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
 
 **Generation A (v0.2.87):** `test.yml`'s `verify` job (`harness` leg) restores and saves the verify cache at two paths:

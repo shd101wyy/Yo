@@ -13,7 +13,7 @@
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
 { Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts, ensure_z3 } :: import("../../src/verifier/z3.yo");
-{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, is_verify_outcome_name, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap } :: import("../../src/verifier/driver.yo");
+{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
 { run_vc_query, verify_cache_dir, _cache_lookup, _cache_store, verify_cache_epoch_dir_name } :: import("../../src/verifier/driver.yo");
@@ -737,47 +737,51 @@ _rp :: (fn(outcome : &String, mode : &String, obligations : usize) -> VerifyFnRe
     probes : ArrayList(VerifyProbeReport).new()
   )
 });
-test("verify outcome vocabulary: every outcome the driver can emit is nameable", {
+_law_rp :: (fn(outcome : &String, mode : &String) -> VerifyFnReport)({
+  mut(rp) := _rp(outcome, mode, usize(1));
+  rp.fn_id = String.from("law@src/x.yo:1:1");
+  rp.is_law = true;
+  rp
+});
+test("verify outcome vocabulary: nine outcomes, each with a summary count", {
   names := verify_outcome_names();
   assert(names.len() == usize(9), "nine outcomes");
-  assert(is_verify_outcome_name(String.from("ok")), "ok");
-  assert(is_verify_outcome_name(String.from("outside-subset")), "outside-subset");
-  assert(is_verify_outcome_name(String.from("solver-error")), "solver-error");
-  assert(is_verify_outcome_name(String.from("infeasible")), "infeasible");
-  assert(is_verify_outcome_name(String.from("contradictory")), "contradictory");
-  assert(!is_verify_outcome_name(String.from("nonsense")), "an unknown name is rejected — the --deny usage error lists the set");
+  assert(names(usize(0)) == "ok", "ok first");
+  assert(names(usize(8)) == "subset-error", "subset-error last");
 });
-test("verify_report_is_failure: with no deny set this is the historical rule", {
-  none := ArrayList(String).new();
-  assert(!verify_report_is_failure(_rp(String.from("ok"), String.from("verify"), usize(1)), none.clone()), "ok passes");
-  assert(!verify_report_is_failure(_rp(String.from("assumed"), String.from("verify"), usize(0)), none.clone()), "assumed passes by default");
-  assert(!verify_report_is_failure(_rp(String.from("outside-subset"), String.from("verify"), usize(0)), none.clone()), "outside-subset passes by default");
-  assert(verify_report_is_failure(_rp(String.from("refuted"), String.from("verify+"), usize(1)), none.clone()), "a refutation fails even in verify+");
-  assert(verify_report_is_failure(_rp(String.from("unproven"), String.from("verify"), usize(1)), none.clone()), "unproven fails in verify");
-  assert(!verify_report_is_failure(_rp(String.from("unproven"), String.from("verify+"), usize(1)), none.clone()), "unproven degrades in verify+");
-  assert(verify_report_is_degraded(_rp(String.from("unproven"), String.from("verify+"), usize(1)), none.clone()), "...and that degradation is reported");
+// DEFAULT_ON_VERIFICATION D13: the module's pragma decides, never a flag.
+test("verify_report_is_failure: a strict-pragma module fails every outcome but ok", {
+  assert(!verify_report_is_failure(_rp(String.from("ok"), String.from("verify"), usize(1))), "ok passes");
+  assert(!verify_report_is_failure(_rp(String.from("ok"), String.from("verify"), usize(0))), "a vacuous ok passes");
+  assert(verify_report_is_failure(_rp(String.from("assumed"), String.from("verify"), usize(0))), "assumed fails under the strict pragma");
+  assert(verify_report_is_failure(_rp(String.from("outside-subset"), String.from("verify"), usize(0))), "outside-subset fails under the strict pragma");
+  assert(verify_report_is_failure(_rp(String.from("unproven"), String.from("verify"), usize(1))), "unproven fails in verify");
+  assert(verify_report_is_failure(_rp(String.from("infeasible"), String.from("verify"), usize(1))), "infeasible fails in verify");
+  assert(verify_report_is_failure(_rp(String.from("subset-error"), String.from("verify"), usize(0))), "subset-error fails in verify");
+  assert(!verify_report_is_degraded(_rp(String.from("assumed"), String.from("verify"), usize(0))), "a failure is never a degradation");
+});
+test("verify_report_is_failure: a verify+ module passes assumed and degrades a finding", {
+  assert(!verify_report_is_failure(_rp(String.from("assumed"), String.from("verify+"), usize(0))), "assumed passes in verify+");
+  assert(!verify_report_is_failure(_rp(String.from("outside-subset"), String.from("verify+"), usize(0))), "outside-subset passes in verify+");
+  assert(!verify_report_is_degraded(_rp(String.from("assumed"), String.from("verify+"), usize(0))), "a pass is not a degradation");
+  assert(verify_report_is_failure(_rp(String.from("refuted"), String.from("verify+"), usize(1))), "a refutation fails even in verify+");
+  assert(!verify_report_is_failure(_rp(String.from("unproven"), String.from("verify+"), usize(1))), "unproven degrades in verify+");
+  assert(verify_report_is_degraded(_rp(String.from("unproven"), String.from("verify+"), usize(1))), "...and that degradation is reported");
   // S2: a contradictory assumed() contract fails in every mode; a proof
   // voided by one is a finding the mode decides, like unproven.
-  assert(verify_report_is_failure(_rp(String.from("contradictory"), String.from("verify+"), usize(0)), none.clone()), "a contradictory contract fails even in verify+");
-  assert(verify_report_is_failure(_rp(String.from("infeasible"), String.from("verify"), usize(1)), none.clone()), "infeasible fails in verify");
-  assert(verify_report_is_degraded(_rp(String.from("infeasible"), String.from("verify+"), usize(1)), none.clone()), "infeasible degrades in verify+");
+  assert(verify_report_is_failure(_rp(String.from("contradictory"), String.from("verify+"), usize(0))), "a contradictory contract fails even in verify+");
+  assert(verify_report_is_degraded(_rp(String.from("infeasible"), String.from("verify+"), usize(1))), "infeasible degrades in verify+");
 });
-test("verify_report_is_failure: --strict turns the passing outcomes into failures", {
-  mut(strict) := ArrayList(String).new();
-  strict.push(String.from("assumed"));
-  strict.push(String.from("outside-subset"));
-  strict.push(String.from("unproven"));
-  assert(verify_report_is_failure(_rp(String.from("assumed"), String.from("verify"), usize(0)), strict.clone()), "assumed fails under --strict");
-  assert(verify_report_is_failure(_rp(String.from("outside-subset"), String.from("verify"), usize(0)), strict.clone()), "outside-subset fails under --strict");
-  assert(
-    verify_report_is_failure(_rp(String.from("unproven"), String.from("verify+"), usize(1)), strict.clone()),
-    "unproven fails under --strict even in verify+ — the deny set outranks the mode"
-  );
-  assert(!verify_report_is_failure(_rp(String.from("ok"), String.from("verify"), usize(1)), strict.clone()), "a real proof still passes");
-  assert(
-    !verify_report_is_degraded(_rp(String.from("unproven"), String.from("verify+"), usize(1)), strict.clone()),
-    "a denied outcome is a failure, never a degradation"
-  );
+test("verify_report_is_failure: a law that is not ok fails in verify+ too", {
+  assert(!verify_report_is_failure(_law_rp(String.from("ok"), String.from("verify+"))), "a proved law passes");
+  assert(verify_report_is_failure(_law_rp(String.from("unproven"), String.from("verify+"))), "nothing runs a law: unproven fails in verify+");
+  assert(verify_report_is_failure(_law_rp(String.from("solver-error"), String.from("verify+"))), "solver-error fails for a law in verify+");
+  assert(verify_report_is_failure(_law_rp(String.from("infeasible"), String.from("verify+"))), "infeasible fails for a law in verify+");
+  assert(!verify_report_is_degraded(_law_rp(String.from("unproven"), String.from("verify+"))), "a law never degrades to a runtime assert");
+  // The kind decides, not the id's text.
+  mut(named_like_a_law) := _rp(String.from("unproven"), String.from("verify+"), usize(1));
+  named_like_a_law.fn_id = String.from("law@src/x.yo:1:1");
+  assert(!verify_report_is_failure(&named_like_a_law), "a report is a law's by its kind, not its id");
 });
 test("summarize_verify_reports: counts, vacuous, queries and cache hits", {
   mut(reports) := ArrayList(VerifyFnReport).new();
@@ -809,29 +813,38 @@ test("verify_coverage_gap: a run with no function covered nothing", {
   empty := ArrayList(VerifyFnReport).new();
   sum := summarize_verify_reports(&empty);
   assert(verify_covered_count(&sum) == usize(0), "no function, no coverage");
-  assert(_gap_name(verify_coverage_gap(&sum, false)) == "no-function", "zero functions is a gap without --strict");
-  assert(_gap_name(verify_coverage_gap(&sum, true)) == "no-function", "and with it");
+  assert(_gap_name(verify_coverage_gap(&sum)) == "no-function", "zero functions is a gap");
 });
-test("verify_coverage_gap: --strict wants one function that proved something", {
+test("verify_coverage_gap: the strict modules of a run must prove something", {
   mut(vacuous_only) := ArrayList(VerifyFnReport).new();
   vacuous_only.push(_rp(String.from("ok"), String.from("verify"), usize(0)));
   vsum := summarize_verify_reports(&vacuous_only);
   assert(verify_covered_count(&vsum) == usize(0), "a vacuous ok covers nothing");
-  assert(_gap_name(verify_coverage_gap(&vsum, false)) == "none", "without --strict a vacuous function stays a pass");
-  assert(_gap_name(verify_coverage_gap(&vsum, true)) == "nothing-proved", "under --strict a run of vacuous oks proved nothing");
+  assert(vsum.strict == usize(1), "one report from a strict module");
+  assert(_gap_name(verify_coverage_gap(&vsum)) == "nothing-proved", "a strict module of vacuous oks proved nothing");
+  mut(plus_only) := ArrayList(VerifyFnReport).new();
+  plus_only.push(_rp(String.from("ok"), String.from("verify+"), usize(0)));
+  psum := summarize_verify_reports(&plus_only);
+  assert(_gap_name(verify_coverage_gap(&psum)) == "none", "a vacuous function of a verify+ module stays a pass");
   mut(mixed) := ArrayList(VerifyFnReport).new();
   mixed.push(_rp(String.from("ok"), String.from("verify"), usize(0)));
   mixed.push(_rp(String.from("ok"), String.from("verify"), usize(2)));
   msum := summarize_verify_reports(&mixed);
   assert(verify_covered_count(&msum) == usize(1), "one of the two covered something");
-  assert(_gap_name(verify_coverage_gap(&msum, true)) == "none", "one vacuous function among proved ones stays a pass");
+  assert(msum.strict_covered == usize(1), "the covered one is strict");
+  assert(_gap_name(verify_coverage_gap(&msum)) == "none", "one vacuous function among proved ones stays a pass");
+  mut(proved_elsewhere) := ArrayList(VerifyFnReport).new();
+  proved_elsewhere.push(_rp(String.from("ok"), String.from("verify"), usize(0)));
+  proved_elsewhere.push(_rp(String.from("ok"), String.from("verify+"), usize(2)));
+  esum := summarize_verify_reports(&proved_elsewhere);
+  assert(_gap_name(verify_coverage_gap(&esum)) == "nothing-proved", "a proof in a verify+ module does not cover the strict one");
 });
-test("verify_coverage_gap: assumed and outside-subset stay documented passes without --strict", {
+test("verify_coverage_gap: assumed and outside-subset in a verify+ module stay documented passes", {
   mut(reports) := ArrayList(VerifyFnReport).new();
-  reports.push(_rp(String.from("assumed"), String.from("verify"), usize(0)));
-  reports.push(_rp(String.from("outside-subset"), String.from("verify"), usize(0)));
+  reports.push(_rp(String.from("assumed"), String.from("verify+"), usize(0)));
+  reports.push(_rp(String.from("outside-subset"), String.from("verify+"), usize(0)));
   sum := summarize_verify_reports(&reports);
-  assert(_gap_name(verify_coverage_gap(&sum, false)) == "none", "a run of only assumed and outside-subset functions still passes by design");
+  assert(_gap_name(verify_coverage_gap(&sum)) == "none", "a run of only assumed and outside-subset functions still passes by design");
 });
 
 // ---------------------------------------------------------------------------

@@ -35,7 +35,7 @@ my-project/
 │   └── lib.test.yo       ← Test file for the library
 ├── spec/
 │   ├── README.md         ← The claims wall: laws live here, proofs in the code
-│   └── example.yo        ← A seed law; `yo verify ./spec --strict` proves it green
+│   └── example.yo        ← A seed law; `yo verify ./spec` proves it green
 ├── .gitignore
 ├── AGENTS.md             ← Guidance for AI coding agents (starts with `yo context`)
 ├── CLAUDE.md             ← One line: @AGENTS.md
@@ -847,13 +847,13 @@ Creates the following files:
 - `src/main.yo` — Executable entry point
 - `src/lib.yo` — Library code
 - `tests/main.test.yo` — Test file
-- `spec/README.md`, `spec/example.yo` — the verification spec: the README states the claims/proofs wall (laws are claims written here by humans; proofs are the contracts and invariants in the code), and the seed law keeps `yo verify ./spec --strict` green on a fresh project
+- `spec/README.md`, `spec/example.yo` — the verification spec: the README states the claims/proofs wall (laws are claims written here by humans; proofs are the contracts and invariants in the code), and the seed law keeps `yo verify ./spec` green on a fresh project (the file carries `pragma(Pragma.Verify);`, so every law and function in it must be proved)
 - `.gitignore`, `README.md`
 
 Then it writes two entry points for AI coding agents, each only if absent:
 
 - `AGENTS.md` — a toolchain recipe whose first command is `yo context` (the
-  version-matched language pack) and that includes `yo verify ./spec --strict`
+  version-matched language pack) and that includes `yo verify ./spec`
 - `CLAUDE.md` — one line, `@AGENTS.md`, because Claude Code reads `CLAUDE.md`
   and not `AGENTS.md`
 
@@ -950,9 +950,9 @@ nothing, and a missing solver there is a hint, not a failure.
 ```yo
 build :: import("std/build");
 
-// mode: build.VerifyMode.Verify (the default) or build.VerifyMode.VerifyOrAssert;
-// strict passes `--strict` (a vacuous `ok` with zero obligations fails).
-proofs :: build.verify(.{ name : "proofs", root : "./src", mode : build.VerifyMode.Verify, strict : false });
+// mode: build.VerifyMode.VerifyOrAssert (the default) or build.VerifyMode.Verify,
+// for the files under the root that carry no verify pragma.
+proofs :: build.verify(.{ name : "proofs", root : "./src", mode : build.VerifyMode.VerifyOrAssert });
 
 exe :: build.executable(.{ name : "app", root : "./src/main.yo" });
 
@@ -964,9 +964,11 @@ install.depend_on(proofs);
 A verify step is a leaf of the DAG (it depends on nothing; steps depend on it),
 runs in the child compiler like a test suite, streams the per-function report,
 and fails the build on the same rule `yo verify` exits non-zero on: a refuted
-obligation always; an unproven one in `verify` mode. Only files carrying
-`pragma(Pragma.Verify)` / `pragma(Pragma.VerifyOrAssert)` under the root are
-verified; the step's mode is the `--verify-mode` override for them.
+obligation always; in a module with `pragma(Pragma.Verify);` every outcome but
+`ok`. Every file under the root is verified: a file with a verify pragma in its
+pragma's mode, a file with none in the step's `mode`. Strictness lives in the
+modules' pragma, never in the step
+([FORMAL_VERIFICATION.md § The strict pragma](FORMAL_VERIFICATION.md#the-strict-pragma-a-gate-that-cannot-go-quietly-green)).
 
 ```bash
 yo build install     # builds app, then proves ./src
