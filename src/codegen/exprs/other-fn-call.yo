@@ -1317,21 +1317,24 @@ place_addr_code :: (fn(pointee : &TypeValue, code : &String) -> String)(
     true => `(&(${code}))`
   )
 );
-/// N2b (decision 43 step 3, T9): the field's argument is a recorded LEND
-/// (its converted runtime type is a `Reference` — the marker was peeled out
-/// of the tree), so the C field takes the PLACE'S ADDRESS.
-_lend_field_addr :: (fn(a : &AstExpr, code : &String, context : &FunctionGenerationContext) -> String)(
-  match(
-    context.base.get_expr_info(a),
-    .Some(lei) => match(
-      expr_info_converted_runtime_type(&lei),
-      .Some(Rc(.Reference(lf_p, _, _))) => cond(
-        !type_is_sized(&lf_p) => unsized_place_fat_code(code),
-        true => place_addr_code(&lf_p, code)
-      ),
-      _ => code.clone()
-    ),
-    .None => code.clone()
+/// The C operand filling a slot of type `slot_ty` of a composite (a struct
+/// field, an enum payload, a tuple element), from the argument's code
+/// `code`, and whether it is a lend whose address was taken (the `is_ref`
+/// that `sequence_operand` takes). A reference slot (decision 43 step 3, T9)
+/// filled by a lend takes the PLACE: the `&` marker was peeled out of the
+/// tree, and the C slot holds the place's address. A reference VALUE
+/// (`is_value`: a by-value `&U` binding, a call's result, VERDICTS-23 R3) is
+/// what the slot holds as it is. A reference to an UNSIZED pointee
+/// (decision 49: `&[T]`, `&str`, `&Dyn(T)`) is the fat pair itself: a lend
+/// of an unsized place (`&a.*`, read `(*F)` through its pair) is that pair,
+/// never an address of it; a reference value already is the pair, and a
+/// `(*p)` in it is a read (`p.*` over a `*(&str)`), not a place.
+reference_slot_operand :: (fn(code : &String, slot_ty : &TypeValue, is_value : bool) -> Tuple(String, bool))(
+  cond(
+    !t_slot_is_borrow(slot_ty) => (code.clone(), false),
+    !type_is_sized(&t_slot_pointee(slot_ty)) => (if(is_value, code.clone(), unsized_lend_pair_code(code)), false),
+    is_value => (code.clone(), false),
+    true => (place_addr_code(&t_slot_pointee(slot_ty), code), true)
   )
 );
 /// The struct a constructor call builds: the call's own type when it is an
@@ -1673,20 +1676,13 @@ _generate_runtime_enum_construct :: (
                 // later operand cannot invalidate (no temporary: a copy of
                 // the place would be what the address named). A reference to
                 // an UNSIZED pointee (`&Dyn(T)`, decision 49) is the fat pair
-                // itself — the payload slot holds the pair, never an address.
-                f_is_ref := (t_slot_is_borrow(&fty) && type_is_sized(&t_slot_pointee(&fty)));
+                // itself — the payload slot holds the pair, never an address
+                // (`reference_slot_operand`).
                 fcode := match(
                   rt_args.get(i).cloned(),
                   .Some(a) => {
-                    f_code_raw := _call_generate_expr(&a, indent.clone(), context);
-                    // A lend of an unsized place (`&b.*`, a reference
-                    // binding read) is the pair its place reads through; a
-                    // reference VALUE (`p.*` over a `*(&str)`) already is
-                    // the pair, and its `(*p)` is the read, not a place.
-                    f_arg_is_fat_value := match(context.base.get_expr_info(&a), .Some(fa_ei) => (t_slot_is_borrow(&fa_ei.ty()) && !type_is_sized(&t_slot_pointee(&fa_ei.ty()))), .None => false);
-                    f_code := if(t_slot_is_borrow(&fty) && !f_is_ref && !f_arg_is_fat_value, unsized_lend_pair_code(&f_code_raw), f_code_raw);
-                    f_takes_addr := (f_is_ref && !reference_operand_is_value(&a, context));
-                    sequence_operand(&a, if(f_takes_addr, place_addr_code(&t_slot_pointee(&fty), &f_code), f_code), rt_args, i, f_takes_addr, indent, context)
+                    (f_code, f_takes_addr) := reference_slot_operand(&_call_generate_expr(&a, indent.clone(), context), &fty, reference_operand_is_value(&a, context));
+                    sequence_operand(&a, f_code, rt_args, i, f_takes_addr, indent, context)
                   },
                   .None => String.from("")
                 );
@@ -2673,7 +2669,14 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           vs_args := if(vs_args_raw.len() == rt_fields.len(), vs_args_raw, _ctor_args_from_labeled(wrapped.clone(), &vs_fncall_args));
           vs_value := cond(
             (vs_is_newtype && (rt_fields.len() == usize(1)) && (vs_args.len() == usize(1))) => {
-              inner := match(vs_args.get(usize(0)).cloned(), .Some(a) => _lend_field_addr(&a, &_call_generate_expr(&a, indent.clone(), context), context), .None => String.from(""));
+              inner := match(
+                vs_args.get(usize(0)).cloned(),
+                .Some(a) => {
+                  (nt_code, _nt_takes_addr) := reference_slot_operand(&_call_generate_expr(&a, indent.clone(), context), &match(rt_fields.get(usize(0)).cloned(), .Some(f) => Rc.clone(f.ty), .None => t_unit()), reference_operand_is_value(&a, context));
+                  nt_code
+                },
+                .None => String.from("")
+              );
               mut(nt_out) := String.from("((");
               nt_out.push_str(vs_cname.as_str());
               nt_out.push_str(")(");
@@ -2730,7 +2733,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                       // passed as a pointer operand: a hoisted temporary
                       // would be a copy of the place, and the field would
                       // point at it (decision 43 step 3, T9).
-                      vs_fv := sequence_operand(&a, _lend_field_addr(&a, &_call_generate_expr(&a, indent.clone(), context), context), &vs_args, rfi, _is_recorded_lend(&a, context), indent, context);
+                      (vs_code, vs_takes_addr) := reference_slot_operand(&_call_generate_expr(&a, indent.clone(), context), &match(rt_fields.get(rfi).cloned(), .Some(f) => Rc.clone(f.ty), .None => t_unit()), reference_operand_is_value(&a, context));
+                      vs_fv := sequence_operand(&a, vs_code, &vs_args, rfi, vs_takes_addr, indent, context);
                       cl_out.push_str(vs_fv.as_str());
                     },
                     .None => ()
@@ -3415,4 +3419,4 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
-export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _resolve_var_name_in_context, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, operand_hold_type, operand_hold_field);
+export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _resolve_var_name_in_context, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);
