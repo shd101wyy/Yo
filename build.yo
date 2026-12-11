@@ -26,31 +26,12 @@ build :: import("std/build");
 // the plain -O2 build moved here.
 // NOT Debug: a -O0 compiler binary hits the 1 GiB main-stack ceiling on deep
 // comptime recursion (AGENTS.md "Common Pitfalls").
-// Allocator per HOST platform, matching the settled release-bundle decisions:
-// macOS measured vendored mimalloc v3 slower AND fatter than libsystem, so the
-// macOS bundles ship `system` (release.yml seed-cross-emit matrix); Windows
-// dropped mimalloc entirely (plans/reference/WINDOWS_ALLOCATOR_DECISION.md). Linux keeps
-// mimalloc — the bundles are musl-only and musl's malloc is far slower — and
-// that matches the Linux CI legs' explicit `--allocator mimalloc`.
-// Re-measured 2026-08-22 (M4, `check ./src --std-path ./std`): mimalloc-v3
-// binary 225.6 s / 16.0 GB footprint vs system 97.5 s / 14.4 GB — the v3
-// abandoned-page reclaim-on-free path alone was ~40% of user CPU
-// (issues/fixed/macos-yo-build-still-mimalloc-despite-settled-decision.md).
-host_allocator :: cond(
-  (
-    (build.target_host == build.CompilationTarget.X86_64_Unknown_Linux_Gnu)
-    || (build.target_host == build.CompilationTarget.X86_64_Unknown_Linux_Musl)
-    || (build.target_host == build.CompilationTarget.Aarch64_Unknown_Linux_Gnu)
-    || (build.target_host == build.CompilationTarget.Aarch64_Unknown_Linux_Musl)
-  ) => build.AllocatorKind.Mimalloc,
-  true => build.AllocatorKind.System
-);
-
+// The heap is not chosen here: `src/main.yo` declares it per compile target
+// (`global_allocator`; plans/verdicts/VERDICTS-113-c0-genb-roots.md).
 yo_exe :: build.executable(.{
   name : "yo",
   root : "./src/main.yo",
-  optimize : build.Optimize.ReleaseSafe,
-  allocator : host_allocator
+  optimize : build.Optimize.ReleaseSafe
 });
 
 tests :: build.test(.{

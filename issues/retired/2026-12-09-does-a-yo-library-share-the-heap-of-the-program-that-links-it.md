@@ -59,3 +59,12 @@ working, keeps Generation B small, and turns the one unsound combination into
 a diagnostic. (a) can follow later as an opt-in (`build.static_library(.{
 shared_heap : true })`) if a user needs a library and a program on one custom
 heap; (c) is not portable enough to be the default.
+
+## Decision
+
+**Option (b), decided 2026-12-12 (`plans/verdicts/VERDICTS-113-c0-genb-roots.md` Q3, adopted by the coordinator).** A
+library keeps its own entry points, and its blocks come from the C library's heap, always: a library has no `allocator`
+field in `std/build.yo`, cannot declare `global_allocator` (E0960, whose message now says this), and after C0 Generation
+B part 3 has no flag. The one unsound combination, a program on another heap freeing a library's block, is filed as
+`issues/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`; its `yo build` error
+lands no later than C0 Generation B part 3. No opt-in shared heap is planned until a user needs one.

@@ -320,7 +320,7 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
 - **`check` misses codegen-enforced rules** (the hollow-`io.async`-body rule E0905): gate those with
-  `yo compile src/main.yo --skip-c-compiler`.
+  `yo compile src/main.yo --skip-c-compiler --std-path ./std`.
 - **Errors in `test(...)` bodies are swallowed unless `--test-bodies` is passed**
   (`src/evaluator/exprs/test.yo`). Gate an edited `*.test.yo` with `yo check <file> --test-bodies`
   (its trial has known false positives: it takes a different generic-inference path than the real batch).
@@ -790,7 +790,7 @@ yo test ./tests/internal/parser.test.yo --parallel 1
 ### A hollow batch voids EVERY test in it, not one
 
 The runner inlines all test bodies of a batch into one `__yo_user_main` (a `match` on `YO_TEST_INDEX`,
-synthesized in `src/main.yo`). One expression codegen cannot transpile turns the whole function into a
+synthesized in `src/cli.yo`). One expression codegen cannot transpile turns the whole function into a
 `// Failed to transpile` comment: the binary runs nothing and every test in the batch "passes". The
 `__yo_user_main` marker gate in `src/codegen/functions/generation.yo` makes this a hard error. **Never
 weaken that gate to get a job green.** Debugging one:

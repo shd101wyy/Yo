@@ -197,16 +197,21 @@ Acceptance: channel ping-pong, `Mutex.lock` and a `yield` loop cost 0 cells per 
 has none of these: `link_bundled` is an unknown name to it (E0401 in `check ./std`), its `__yo_aligned_free` is an
 object-like macro over a one-argument function, and it reads `__yo_build_executable`'s slot 4 as the allocator.
 
-**Generation B (once `SEED_VERSION` carries Generation A, v0.2.87 or later):**
+**Generation B (once `SEED_VERSION` carries Generation A, v0.2.87 or later), in three pieces
+(`plans/verdicts/VERDICTS-113-c0-genb-roots.md` Q4; `ZIG_STYLE_ALLOCATORS.md` §7.1). c0b-1 (v0.2.88) carries the first
+two items below and the last clause of the third (`src/main.yo` declares its heap, `build.yo` drops
+`host_allocator`); c0b-2 and c0b-3 (v0.2.89) the rest. None of it waits for a newer
+seed: v0.2.87 accepts the seven-argument `__yo_build_executable`.**
 - `std/heap/mimalloc.yo` (`MimallocAlloc`, `Mimalloc`) with `link_bundled("mimalloc");` at its top.
 - The prelude's `__yo_aligned_free` takes `align`; `std/allocator.yo` and the prelude's `Box` pass it; the declared
   arm drops `__YO_GA_ALIGNED` and the one-argument form goes (§7.3 C3).
 - `std/build.yo` calls the seven-argument `__yo_build_executable`; `build.AllocatorKind`, `heap_size` and the
-  nine-argument reading go; `src/main.yo` declares its heap (the per-target choice, §7.1's OPEN item) and `build.yo`
+  nine-argument reading go; `src/main.yo` declares its heap (the per-target choice, decided by VERDICTS-113) and `build.yo`
   drops `host_allocator`.
 - `--allocator` on compile and build, `--heap-size` and `--debug-heap` are deleted (E0964 with them); `yo test
   --allocator debug` stays. Before that, `heap.Tlsf` (error 5) and `heap.Debug` land in std, and
-  `issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` is decided.
+  `issues/retired/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` is decided (option
+  (b), VERDICTS-113 Q3).
 - The sweep of §7.1 (workflows, cli-cases, docs, instruction files, skills).
 
 ## Seed-gated follow-up (2026-12-08): the future's effect row is deleted (ERRORS_AS_VALUES E-6c-2)

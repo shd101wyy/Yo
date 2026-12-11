@@ -1379,7 +1379,7 @@ jobs:
           YO_MAIN_STACK_MB: "4096"
         run: |
           YO_STD="$PWD/std" ./yo-stage1 compile src/main.yo \
-            --optimize 2 --allocator mimalloc --std-path ./std \
+            --optimize 2 --std-path ./std \
             --emit-c --skip-c-compiler -o /tmp/stage2 > /dev/null
           # std/http in the compiler closure (D6 PR-3) puts OpenSSL headers
           # into the emitted C — flags via pkg-config.
@@ -1866,11 +1866,9 @@ jobs:
       # the emit's RSS ~72% over its live set (15.5 GB observed vs 9.0 GB
       # for the same emit on macOS), which put the libc-allocator runs right
       # at the 16 GB box's edge — stage-3 thrashed swap until the runner
-      # agent starved ("runner has received a shutdown signal"). The
-      # --allocator flag changes the emitted C (a small __yo_malloc →
-      # mi_malloc header block), so BOTH emit commands pass it and the
-      # fixpoint compares mimalloc-flavored C on both sides (verified to
-      # hold locally). Stage-1 is now itself a self-hosted emit (the seed),
+      # agent starved ("runner has received a shutdown signal"). src/main.yo
+      # declares mimalloc as its heap on Linux (`global_allocator`), so both
+      # emits are mimalloc-flavored and the fixpoint compares like with like. Stage-1 is now itself a self-hosted emit (the seed),
       # so it runs niced with the zswap prep the stage-2 emit uses.
       - name: Tune zswap for the emits
         run: echo Y | sudo tee /sys/module/zswap/parameters/enabled || true
@@ -1910,7 +1908,7 @@ jobs:
           # HOME forwarded for the dependency store — see the note above.
           sudo systemd-run --scope -p MemoryHigh=11G -p MemoryMax=14G \
             env HOME="$HOME" YO_MAIN_STACK_MB=4096 nice -n 10 /usr/bin/time -v \
-            /tmp/yo-stage1 compile src/main.yo --optimize 2 --emit-c --skip-c-compiler --allocator mimalloc -o /tmp/yo-stage2
+            /tmp/yo-stage1 compile src/main.yo --optimize 2 --emit-c --skip-c-compiler -o /tmp/yo-stage2
           kill $SAMPLER || true
           markers=$(grep -cE '^\s*// (Failed to transpile|Unknown type:)' /tmp/yo-stage2.c || true)
           echo "stage-2 markers: $markers"
@@ -2018,7 +2016,7 @@ jobs:
           # HOME forwarded for the dependency store — see the note above.
           sudo systemd-run --scope -p MemoryHigh=11G -p MemoryMax=14G \
             env HOME="$HOME" YO_MAIN_STACK_MB=4096 nice -n 10 /usr/bin/time -v \
-            /tmp/stage2/yo-stage2-bin compile src/main.yo --optimize 2 --emit-c --skip-c-compiler --allocator mimalloc -o /tmp/yo-stage3
+            /tmp/stage2/yo-stage2-bin compile src/main.yo --optimize 2 --emit-c --skip-c-compiler -o /tmp/yo-stage3
           kill $SAMPLER || true
           if cmp -s /tmp/stage2/yo-stage2.c /tmp/yo-stage3.c; then
             echo "FIXPOINT_HOLDS: stage-2 and stage-3 C are byte-identical"
@@ -2648,7 +2646,7 @@ jobs:
         env:
           YO_MAIN_STACK_MB: "4096"
         run: |
-          yo compile src/main.yo --optimize 2 --allocator mimalloc --std-path ./std \
+          yo compile src/main.yo --optimize 2 --std-path ./std \
             --emit-c --skip-c-compiler -o yo-musl > /dev/null
           ls -la yo-musl.c
 
