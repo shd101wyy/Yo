@@ -3290,6 +3290,35 @@ _bounds_entail_all :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue)) 
   });
   ok
 });
+/// The inherent blanket impls over a bare type variable that define `name`,
+/// copied out of the unit-key bucket. Each entry is tested in place, so only a
+/// match is copied: `inherent_blanket_providers` runs for every method call
+/// with two inherent candidates, and copying the whole bucket there
+/// (`_generic_impl_bucket`, then each entry again) was most of GCM-3's extra
+/// allocation calls in `check src/main.yo`.
+_inherent_blankets_defining :: (fn(name : &String) -> ArrayList(GenericImplEntry))({
+  key := get_trait_key(&t_unit());
+  (ki : usize) = usize(0);
+  while(ki < g_impl_registry_keys.with(_c_len_2), ki = (ki + usize(1)), {
+    if(g_impl_registry_keys.with({ ki, key : &key }(xs) => (xs(ki) == key.*)), {
+      return(
+        g_impl_registry_entry_lists.with({ ki, name }(ls) => {
+          mut(out) := ArrayList(GenericImplEntry).new();
+          if(ki < ls.len(), {
+            (bi : usize) = usize(0);
+            while(bi < ls(ki).len(), bi = (bi + usize(1)), {
+              if(is_some_type(&ls(ki)(bi).receiver_type_pattern) && ls(ki)(bi).field_names.contains(name), {
+                out.push(ls(ki)(bi).clone());
+              });
+            });
+          });
+          out
+        })
+      );
+    });
+  });
+  ArrayList(GenericImplEntry).new()
+});
 /// The site of a registered inherent blanket impl over a bare type variable
 /// that defines `name` and whose receiver bounds entail `own`, or are entailed
 /// by them (rule (a) of `_check_inherent_blanket_coherence`). Two such impls
@@ -3297,13 +3326,13 @@ _bounds_entail_all :: (fn(a : &ArrayList(TypeValue), b : &ArrayList(TypeValue)) 
 /// type that meets both makes a call of it E0616 (`inherent_blanket_providers`)
 /// and a generic body whose bounds entail both makes it E0634 (`ambiguous`).
 _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList(TypeValue), name : &String) -> Option(String))({
-  bucket := _generic_impl_bucket(&get_trait_key(&t_unit()));
+  bucket := _inherent_blankets_defining(name);
   (out : Option(String)) = Option(String).None;
   (bi : usize) = usize(0);
   while((bi < bucket.len()) && out.is_none(), bi = (bi + usize(1)), {
     match(
       bucket.get(bi).cloned(),
-      .Some(ge) => if((ge.site != entry.site) && is_some_type(&ge.receiver_type_pattern) && ge.field_names.contains(name), {
+      .Some(ge) => if(ge.site != entry.site, {
         other := _inherent_blanket_receiver_bounds(&ge);
         if(_bounds_entail_all(own, &other) || _bounds_entail_all(&other, own), {
           out = Option(String).Some(ge.site.clone());
@@ -3318,13 +3347,13 @@ _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList
 /// define `name` and cover `receiver_ty`: two or more make a call of `name`
 /// on it ambiguous (E0616, `_select_matching_overload`).
 inherent_blanket_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment) -> ArrayList(String))({
-  bucket := _generic_impl_bucket(&get_trait_key(&t_unit()));
+  bucket := _inherent_blankets_defining(name);
   mut(out) := ArrayList(String).new();
   (bi : usize) = usize(0);
   while(bi < bucket.len(), bi = (bi + usize(1)), {
     match(
       bucket.get(bi).cloned(),
-      .Some(ge) => if(is_some_type(&ge.receiver_type_pattern) && ge.field_names.contains(name) && !out.contains(&ge.site) && try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
+      .Some(ge) => if(!out.contains(&ge.site) && try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
         out.push(ge.site.clone());
       }),
       .None => ()
@@ -3350,27 +3379,23 @@ _inherent_shadow_error :: (fn(tok : &Token, name : &String, receiver_ty : &TypeV
 /// `receiver_ty` (at `site`) that a registered inherent blanket impl covers is
 /// E0612. Records the member for a blanket impl registered later.
 _check_concrete_inherent_coherence :: (fn(receiver_ty : &TypeValue, name : &String, site : &String, env : &Environment, tok : &Token) -> Result(unit, AnyError))({
-  bucket := _generic_impl_bucket(&get_trait_key(&t_unit()));
+  bucket := _inherent_blankets_defining(name);
   (bi : usize) = usize(0);
   while(bi < bucket.len(), bi = (bi + usize(1)), {
     match(
       bucket.get(bi).cloned(),
-      .Some(ge) => if(is_some_type(&ge.receiver_type_pattern) && ge.field_names.contains(name) && try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
+      .Some(ge) => if(try_match_generic_impl(receiver_ty, &ge, env, true).is_some(), {
         return(.Err(dyn(Box.new(_inherent_shadow_error(tok, name, receiver_ty, site, &ge.site)))));
       }),
       .None => ()
     );
   });
+  // Compared in place: a copied member is three copies per element per
+  // registration.
   (known : bool) = false;
   (ki : usize) = usize(0);
   while((ki < g_concrete_inherent_members.with(_c_len_cim)) && !known, ki = (ki + usize(1)), {
-    match(
-      g_concrete_inherent_members.with({ ki }(xs) => xs.get(ki).cloned()),
-      .Some(cm) => if((cm.name == name.*) && (cm.site == site.*), {
-        known = true;
-      }),
-      .None => ()
-    );
+    known = g_concrete_inherent_members.with({ ki, name, site }(xs) => ((xs(ki).name == name.*) && (xs(ki).site == site.*)));
   });
   if(!known, {
     g_concrete_inherent_members.with_mut({ receiver_ty : Rc.clone(receiver_ty), name : name.clone(), site : site.clone() }(xs) => xs.push(ConcreteInherentMember(receiver_ty : Rc.clone(receiver_ty), name : name.clone(), site : site.clone())));
