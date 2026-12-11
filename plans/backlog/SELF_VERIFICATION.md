@@ -1,5 +1,7 @@
 # Yo verifies Yo — the self-verification campaign
 
+> **Amended 2026-12-11 ([`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md)):** the ladder is the `src/` lane of [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md); M3 and M4 are its gate PD3. D1 is replaced by RV-1's count per module, and L8 is PD4a's lever.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE, waiting for VBD to finish (v0.2.79). Updated 2026-11-07: M0 landed (verify-src sweep, ratchet, required CI job); M1 (the semantic kernel) is next. The pre-VBD census and baseline are re-recorded after the v0.2.77 parser drop, and D2 is restated for value-typed EvalContext/Environment (#1813).
 
 **ACTIVE 2026-09-18; amended 2026-10-18; rewritten 2026-10-26 for the
@@ -455,7 +457,8 @@ new `ok`-with-obligations count in its PR description.
   add a per-function skip keyed on the function's source hash + callee contract set +
   solver pin (the `INCREMENTAL_COMPILATION_ZIG_LESSONS.md` per-definition
   hash), so `yo check ./src` under `Pragma.Verify` pays only for edited
-  functions. Needed before any `src/` module opts in by default.
+  functions. Needed before any `src/` module opts in by default. Built when
+  PROVED_BY_DEFAULT's gate PD4a fails (2026-12-11).
 - **L9 Laws and lemmas** (B1/B2 of the Bend plan): the M1/M3 consistency
   proofs between CTFE and the encoding are `law`s over recursive spec
   functions.
@@ -642,7 +645,7 @@ Each is a `law` or an `ensures`, each a separate PR.
 
 | # | Question | Decision | Consequence in the plan |
 | --- | --- | --- | --- |
-| D1 | `verify` vs `verify+` for `src/` modules | **`verify+` while a module is being annotated, flipped to `verify` in the PR that finishes it.** The ratchet counts only `verify` modules; a `verify+` module contributes nothing to any claim on the ladder | M2–M4 module PRs come in pairs: "annotate under `verify+`" (build stays green, refutations are still errors) and "flip to `verify`" (the claim) |
+| D1 | `verify` vs `verify+` for `src/` modules | *Replaced 2026-12-11 by RV-1's count of functions that are not `ok`, per module (PROVED_BY_DEFAULT; the strict pragma is deleted at DEFAULT_ON_VERIFICATION S6a). It read:* **`verify+` while a module is being annotated, flipped to `verify` in the PR that finishes it.** The ratchet counts only `verify` modules; a `verify+` module contributes nothing to any claim on the ladder | M2–M4 module PRs come in pairs: "annotate under `verify+`" (build stays green, refutations are still errors) and "flip to `verify`" (the claim) |
 | D2 | L6 heap model: flat per-type heaps vs singleton `inout` objects | **Singleton `inout` treatment first** for `EvalContext`, `Environment` and `Variable` cells (one live instance per verified call, modeled exactly like a global under L5), **then measure**: if the signatures still outside the subset after L3+L4+L5+singletons exceed 5% of the census, add Burstall-Bornat flat heaps for the remainder; otherwise flat heaps are not built | L6 in M4 starts as an extension of L5, not a new model; the 5% trigger is written into the M4 exit criteria |
 | D3 | L7 inference domain | **Zones (difference-bound constraints) plus interval bounds and `len` relations** — the AoRTE shapes are `0 <= i < len(a)` and `j <= i`, which zones capture at O(n²) cost; full octagons are not built unless the measured closure rate on the M2 front-end loops is below 80% | L7 = intervals + zones + Houdini; the 80% number is measured on the M2 modules before M4 starts |
 | D4 | Where the comptime operator implementations live | **Fact, not a choice** (looked up): one width-generic core in `src/evaluator/builtins/comptime_numeric_fns.yo` — `apply_bounds(n : i64, ty : TypeValue)` wraps to the width, `check_int_overflow`, `bit_not_int`, `make_int_val`, dispatched by `evaluate_yo_comptime_numeric_functions` over the op name and the `TypeValue`. So M1 task 1 is ~5–10 contracts on the carrier helpers, quantified over width and signedness, **after a small refactor**: the dispatcher extracts `(bits : u8, signed : bool)` from the `TypeValue` once and the pure helpers take those integers, so they verify before L3 exists | M1 task 1 gains the refactor as its first step; the `TypeValue` → `(bits, signed)` extraction is itself contracted (`ensures` bits ∈ {8,16,32,64}) |
