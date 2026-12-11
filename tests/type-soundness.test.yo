@@ -224,6 +224,27 @@ test("soundness: the arm join does not depend on arm order", {
   comptime_expect_error(cond(c => 300, true => u8(1)), "does not fit in u8");
 });
 // ---------------------------------------------------------------------------
+// issues/fixed/2026-12-11-a-cond-or-match-of-string-literals-compared-with-a-literal-is-an-ice.md:
+// a `cond`/`match` decided at run time whose arms are all literals has the
+// literals' run-time type, so an operator on it is the run-time one.
+// ---------------------------------------------------------------------------
+_RtColor :: enum(Red, Blue);
+test("soundness: a run-time cond or match of literals has a run-time type", {
+  c := _RtColor.Blue;
+  n := i32(2);
+  assert(match(&c, .Red => "R", .Blue => "B") == "B", "match of str literals == literal");
+  assert(cond((n == i32(1)) => "R", true => "B") == "B", "cond of str literals == literal");
+  assert("B" == match(&c, .Red => "R", .Blue => "B"), "literal == match of str literals");
+  assert(cond((n == i32(1)) => "R", true => "B") != "R", "cond of str literals != literal");
+  assert(match(&c, .Red => 1, .Blue => 2) == 2, "match of int literals == literal");
+  assert((cond((n == i32(1)) => 1, true => 2) + 40) == 42, "cond of int literals + literal");
+  assert(cond((n == i32(1)) => 1.5, true => 2.5) == 2.5, "cond of float literals == literal");
+  assert(match(&c, .Red => 1.5, .Blue => 2.5) > 2.0, "match of float literals > literal");
+  assert(match(i32(1), (k && (k == n)) => "a", _ => "b") == "b", "a known scrutinee with a run-time guard");
+  (x : u8) = u8(2);
+  assert(x == cond((n == i32(1)) => 1, true => 2), "a typed operand still types the arms");
+});
+// ---------------------------------------------------------------------------
 // issues/fixed/equality-operator-without-an-eq-impl-evaluates-to-unit.md
 // (Phase 1.6): an operator whose trait lookup misses on a concrete type is
 // an error, never `unit`.
