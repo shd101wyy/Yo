@@ -20,13 +20,14 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_token, ast_expr_text } :: import("../../expr.yo");
 { EvalValue, is_func_val, is_struct_val, is_unknown_val, value_contains_unknown } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_pointer_type, is_tuple_type, is_reference_struct_type, is_reference_enum_type, is_newtype_type, is_module_type, is_unique_box_type, cell_handle_view, is_dyn_cell_type } :: import("../../types/guards.yo");
 { Environment } :: import("../../env.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { sanitize_for_c_identifier, c_field_name, c_variant_member_name, get_variable_name_for_codegen, get_enum_variant_c_name, can_optimize_as_nullable_pointer, type_key, extern_c_global_matches, get_variable_name_for_codegen_at, get_type_string, box_payload_place_code, unsized_place_fat_code, thin_deref_code } :: import("../utils/index.yo");
 { generate_comptime_value } :: import("./comptime-value.yo");
+{ atom_is_by_value_borrow_parameter } :: import("./atom.yo");
 { is_reference_self_place } :: import("../../expr-info.yo");
 { dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, type_is_sized } :: import("../../types/utils.yo");
 /// True if `s` is all ASCII digits (non-empty).
@@ -442,8 +443,11 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
   // A thin reference's referent of FAT reference type (`rr.*` on a
   // `&&str`) is the pair the pointer points at, `((*rr))` (`thin_deref_code`):
   // never the unsized-place spelling `(*F)` a receiver or lend folds to `F`.
+  // A `&T` parameter passed by value at a FAT `T` (`x : &&str`, `self :
+  // &Self` at `Self := &str`) holds the pair itself: its `.*` is its storage.
   if((field_name == "*") && match(&object_type, Rc(.Reference(_, _, _)) => true, _ => false), {
-    return(thin_deref_code(&object_code, &t_slot_pointee(&object_type)));
+    fat_referent := (t_slot_is_borrow(&t_slot_pointee(&object_type)) && !type_is_sized(&t_slot_pointee(&t_slot_pointee(&object_type))));
+    return(if(fat_referent && atom_is_by_value_borrow_parameter(&object_expr, context), `(${object_code})`, thin_deref_code(&object_code, &t_slot_pointee(&object_type))));
   });
   // `b.*` on the unique `Box` (V1 step 2): the box is a C-transparent newtype
   // over its cell pointer, so the payload place is that pointer's dereference,
