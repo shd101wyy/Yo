@@ -275,7 +275,7 @@ A row earns a place by one of two tests: safe code cannot write it (an expressiv
 
 ### 6.4 Work list
 
-- **New issue doc (bug, E6):** `issues/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md`, **Severity: S2** — a program `yo check` accepts fails in the C compiler, with no workaround (E0912). Repro `v108-probes/tupref.yo`. Fix in `src/codegen/` (the tuple-element path does not collapse `&x.*` of an unsized place as the tail-expression path does, compare `ArrayList`'s `deref_mut`), with a test in `tests/`. v0.2.88 or v0.2.89; row 1 waits for it.
+- **New issue doc (bug, E6):** `issues/fixed/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md`, **Severity: S2** — a program `yo check` accepts fails in the C compiler, with no workaround (E0912). Repro `v108-probes/tupref.yo`. Fix in `src/codegen/` (the tuple-element path does not collapse `&x.*` of an unsized place as the tail-expression path does, compare `ArrayList`'s `deref_mut`), with a test in `tests/`. v0.2.88 or v0.2.89; row 1 waits for it.
 - Row 1: `std/prelude.yo`, the `[T]` impl; tests for both halves written, the owner frozen while a half lives (E0911), `mid > len` panics.
 - Rows 2–3: `std/prelude.yo`, one PR; tests beside the existing adapter tests.
 - Rows 4–6: one PR per container (`array-list.yo`, `hash-map.yo` and its `.test.yo`).
