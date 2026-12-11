@@ -2772,9 +2772,12 @@ derive(BoundMemberCall, Clone);
 (g_bound_member_calls : RefCell(HashMap(String, BoundMemberCall))) = RefCell(HashMap(String, BoundMemberCall)).new(HashMap(String, BoundMemberCall).new());
 /// Record that the dot callee `callee_id` resolves to the contracted member
 /// `label` of the trait `trait_id` through a bound. Only a member with a
-/// clause is recorded: an uncontracted one gives the walk nothing to use.
+/// clause or an observer is recorded: any other uncontracted member gives the
+/// walk nothing to use.
 register_bound_member_call :: (fn(callee_id : &String, trait_id : &String, label : &String, member_ty : &TypeValue) -> unit)({
-  if((trait_method_requires(trait_id.clone(), label.clone()).len() == usize(0)) && (trait_method_ensures(trait_id.clone(), label.clone()).len() == usize(0)), {
+  // An observer (LEXICAL_HANDLERS §7.4, OB2) has no clause, and the walk
+  // reads it as a function of its receiver.
+  if((trait_method_requires(trait_id.clone(), label.clone()).len() == usize(0)) && (trait_method_ensures(trait_id.clone(), label.clone()).len() == usize(0)) && !trait_member_is_observer(trait_id, label), {
     return(());
   });
   key_owned := callee_id.clone();

@@ -1,0 +1,22 @@
+// LEXICAL_HANDLERS §7.4 (LH-2): through the bound, the observer means only
+// what `tick`'s contract says about it. A performer that claims three steps
+// for two calls is REFUTED, and one that calls `tick` without `requires`
+// headroom is refuted at the call.
+pragma(Pragma.Verify);
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+claims_three :: (
+  fn(generic(C : Type), c : &mut C, where(C <: Counter), requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(3)))) ->
+    unit
+)({
+  c.tick();
+  c.tick();
+});
+
+no_headroom :: (fn(generic(C : Type), c : &mut C, where(C <: Counter)) -> unit)({
+  c.tick();
+});
