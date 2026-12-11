@@ -17,10 +17,21 @@ function.
 
 ```yo
 Count :: struct(i : i64, n : i64);
-impl(Count, Iterator(Item : i64, next : (fn(self : &mut Self) -> Option(i64))(cond((self.i >= self.n) => .None, true => {
-  self.i = (self.i + i64(1));
-  .Some(self.i)
-}))));
+impl(
+  Count,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))(
+      cond(
+        (self.i >= self.n) => .None,
+        true => {
+          self.i = (self.i + i64(1));
+          .Some(self.i)
+        }
+      )
+    )
+  )
+);
 first :: (fn(generic(I : ?Sized, A : Type), x : &mut I, where(I <: Iterator(Item := A))) -> Option(A))(x.next());
 main :: (fn() -> unit)({
   (mut(b) : Box(Dyn(Iterator(Item := i64)))) = dyn(Box.new(Count(i : i64(0), n : i64(3))));
