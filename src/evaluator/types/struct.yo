@@ -48,7 +48,7 @@ import("std/fmt");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { type_is_comptime_only_full, type_implements_future, extract_future_trait_from_type } :: import("../trait-checking.yo");
-{ future_slot_identity, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ future_slot_identity, reject_fn_pointer_future_result, impl_iterator_item_of } :: import("../async/await-analysis.yo");
 { E_IMPL_FUTURE_FIELD } :: import("../../diagnostics.yo");
 { _ctfe_args_equal } :: import("../calls/comptime-fn.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -216,6 +216,33 @@ evaluate_struct_type :: (
             )
           )
         )
+      );
+    });
+    // `struct(f : Impl(Iterator(...)))` (GENERATORS G11, E0631): a
+    // generator's type cannot be written either.
+    if(!field.is_comptime, {
+      match(
+        impl_iterator_item_of(&field.ty),
+        .Some(item) => {
+          it := type_to_string(&item);
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      ast_expr_token(&arg),
+                      &`The field \`${field.label}\` cannot be typed \`Impl(Iterator(Item := ${it}))\`: a field has one type, and \`Impl(Iterator(Item := ${it}))\` is the one iterator a function returns (a generator's type is its body's), whose type cannot be written`,
+                      Option(String).Some(`store a \`Box(Dyn(Iterator(Item := ${it})))\` (\`dyn(Box.new(it))\`), or make the struct generic over the iterator's type`)
+                    ),
+                    E_IMPL_FUTURE_FIELD
+                  )
+                )
+              )
+            )
+          );
+        },
+        .None => ()
       );
     });
     // A field typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).

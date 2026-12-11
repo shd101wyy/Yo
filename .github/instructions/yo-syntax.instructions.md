@@ -160,6 +160,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   the type. The repair renames the binder and every use its syntactic scope gives it (`scoped_atoms_of`,
   `src/expr.yo`) to `name_`, one `Repair` with `also_at` spans; there is none when a use heads a call, is a
   brace pun, the binder is an exported top-level name or a type name, or `name_` is taken.
+  Names that collide in practice: `old` (a contract builtin), `gen` and `yield` (generator blocks).
 - **`__yo_` is the compiler's namespace** (VERDICTS-72): outside the std tree, E0407 rejects every binder a person
   wrote with a name that starts with `__yo_`, and `pragma(Pragma.AllowUnsafe)` does not unlock it (`src/`,
   `tests/` and fetched dependencies are user code). That is an `extern(...)` or `c_include(...)` member of either

@@ -17,6 +17,8 @@
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures, live_block_statements } :: import("../functions/context.yo");
+{ sm_local_field_name, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
+{ CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { _get_deferred_drop_target_variable } :: import("./return.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { _looks_like_minted_temp } :: import("./drop-dup.yo");
@@ -280,6 +282,54 @@ _flush_stmt_lent_temp_drops :: (fn(stmt : &AstExpr, next_stmt : &Option(AstExpr)
   });
 });
 /// The `begin` block generation.
+/// Late frame entry (`LateFrameEntry`), before the block statement `stmt` is
+/// emitted: a local whose entry statement this is moves from its C local
+/// into its frame field (its move flag turns "present" here, not at the
+/// binding), and reads go to the field again; a local this statement binds
+/// is held out of the state machine's variables, so the binding declares a
+/// C local and an exit before the entry drops that local.
+late_frame_entry_before :: (fn(stmt : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+  if(context.late_frame_entries.len() == usize(0), {
+    return(());
+  });
+  sid := ast_expr_id(stmt);
+  (i : usize) = usize(0);
+  while(i < context.late_frame_entries.len(), i = (i + usize(1)), {
+    le := match(context.late_frame_entries.get(i).cloned(), .Some(x) => x, .None => return(()));
+    if(le.entry_stmt == sid, {
+      match(
+        context.late_frame_held.remove(&le.id),
+        .Some(cv) => {
+          field := `sm->${sm_local_field_name(&le.id)}`;
+          context.base.emitter.emit_string_line(`${indent.*}${field.clone()} = ${le.c_name.clone()};  // enters the frame before its first suspension`);
+          match(sm_move_flag_of(&field, sm_owns_fnonce_captures(context)), .Some(flag) => context.base.emitter.emit_string_line(`${indent.*}${flag} = 0;`), .None => ());
+          match(
+            &mut context.state_machine_variables,
+            .Some(smv) => {
+              _prev_cv := smv.insert(le.id.clone(), cv);
+            },
+            .None => ()
+          );
+        },
+        .None => ()
+      );
+    });
+  });
+  (j : usize) = usize(0);
+  while(j < context.late_frame_entries.len(), j = (j + usize(1)), {
+    le := match(context.late_frame_entries.get(j).cloned(), .Some(x) => x, .None => return(()));
+    if(le.bind_stmt == sid, {
+      held := match(&mut context.state_machine_variables, .Some(smv) => smv.remove(&le.id), .None => Option(CapturedVariable).None);
+      match(
+        held,
+        .Some(cv) => {
+          _prev_held := context.late_frame_held.insert(le.id.clone(), cv);
+        },
+        .None => ()
+      );
+    });
+  });
+});
 generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.from("")));
   value_type := Rc.clone(ei.ty());
@@ -329,6 +379,7 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
             .Some(arg_ei) => {
               note_line_position(&mut context.base.emitter, &arg);
               is_last := (idx == (n - usize(1)));
+              late_frame_entry_before(&arg, &indent2, context);
               result := _call_generate_expr(&arg, indent2.clone(), context);
               if(
                 !(is_last && is_returning),
@@ -401,6 +452,7 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
           stmts.get(idx).cloned(),
           .Some(arg) => {
             note_line_position(&mut context.base.emitter, &arg);
+            late_frame_entry_before(&arg, &indent2, context);
             arg_code := _call_generate_expr(&arg, indent2.clone(), context);
             if(arg_code.len() > usize(0), {
               line := indent2.clone();
@@ -435,4 +487,4 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     }
   )
 });
-export(generate_begin, _flush_stmt_lent_temp_drops);
+export(generate_begin, _flush_stmt_lent_temp_drops, late_frame_entry_before);

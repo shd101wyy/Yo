@@ -10,6 +10,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
 { TypeValue, TypeValueNode, no_types, no_labels, t_slot_pointee, t_refine_inner } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
 { type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
@@ -260,6 +261,24 @@ _emit_runtime_fields :: (fn(fields : &ArrayList(RuntimeStructField), context : &
 });
 /// Generate a struct/object declaration. Newtypes lower to a typedef;
 /// reference-semantics structs carry the RC header.
+/// The frame of each generator type, by its struct id
+/// (plans/backlog/GENERATORS.md §6): a generator's type has no field of its
+/// own in the language, and its C struct is the frame the codegen lays out
+/// (exprs/gen.yo, `preregister_gen_frames`), before the type declarations.
+(g_gen_frame_fields : RefCell(HashMap(String, ArrayList(RuntimeStructField)))) = RefCell(HashMap(String, ArrayList(RuntimeStructField))).new(HashMap(String, ArrayList(RuntimeStructField)).new());
+/// Record the frame fields of the generator type `struct_id`.
+register_gen_frame_fields :: (fn(struct_id : &String, sink(fields) : ArrayList(RuntimeStructField)) -> unit)({
+  g_gen_frame_fields.with_mut({ k : struct_id.clone(), fields }(m) => m.insert(k, fields));
+});
+/// The C fields of the struct type `ty`: a generator type's frame, any other
+/// struct's runtime fields.
+_c_struct_fields :: (fn(ty : &TypeValue) -> ArrayList(RuntimeStructField))(
+  match(
+    match(ty, Rc(.Struct({ id : sid })) => g_gen_frame_fields.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()), _ => Option(ArrayList(RuntimeStructField)).None),
+    .Some(fs) => fs,
+    .None => get_runtime_struct_fields(ty)
+  )
+);
 generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, context : &mut CodeGenContext) -> unit)(
   match(
     struct_type,
@@ -292,7 +311,7 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
         context.emitter.emit_declaration_line("");
         return(());
       });
-      runtime_fields := get_runtime_struct_fields(struct_type);
+      runtime_fields := _c_struct_fields(struct_type);
       // Before ANY line of this struct is emitted — see the helper's header.
       _prewarm_runtime_field_types(&runtime_fields, context);
       cond(
@@ -2114,7 +2133,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
         dset := HashSet(String).new();
         cond(
           (e.kind == "struct") => {
-            rfs := get_runtime_struct_fields(&e.ty);
+            rfs := _c_struct_fields(&e.ty);
             nf := rfs.len();
             (fi : usize) = usize(0);
             while(fi < nf, {
@@ -2427,5 +2446,6 @@ export(
   generate_future_trait_declaration,
   _emit_type_runtime_preamble,
   generate_type_declarations,
+  register_gen_frame_fields,
   generate_dyn_box_types
 );

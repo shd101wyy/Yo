@@ -155,7 +155,7 @@ test("merged match arms keep each arm's kind and the numbering continues after t
   ss := suspension_sites_of(&result.suspension_points, &String.from("m.yo"));
   only_await := suspension_kinds_crossed(row_key(u64(2)), row_key(u64(3)), &ss.sites);
   assert(only_await.contains(SuspensionKind.Await) && !only_await.contains(SuspensionKind.Yield), "a range over the first arm crosses its await only");
-  only_yield := suspension_kinds_crossed(row_key(u64(3)), row_key(u64(4)), &ss.sites);
+  only_yield := suspension_kinds_crossed(row_key(u64(3)), row_key(u64(5)), &ss.sites);
   assert(only_yield.contains(SuspensionKind.Yield) && !only_yield.contains(SuspensionKind.Await), "a range over the second arm crosses its yield only");
 });
 test("the liveness answers which kinds a range crosses", {
@@ -178,8 +178,12 @@ test("the liveness answers which kinds a range crosses", {
   // range is after its definition and up to its last use, inclusive.
   none := suspension_kinds_crossed(row_key(u64(4)), row_key(u64(5)), &ss.sites);
   assert(none.is_empty(), "rows 4..5: nothing");
+  // A yield's item is read before it suspends: a last use at the yield does
+  // not cross it, while a last use at an await does.
   last_use := suspension_kinds_crossed(row_key(u64(3)), row_key(u64(4)), &ss.sites);
-  assert(last_use.contains(SuspensionKind.Yield), "a last use at the yield crosses it");
+  assert(last_use.is_empty(), "a last use at the yield does not cross it");
+  at_await := suspension_kinds_crossed(row_key(u64(5)), row_key(u64(6)), &ss.sites);
+  assert(at_await.contains(SuspensionKind.Await), "a last use at the await crosses it");
 });
 test("a point from another module makes the positions incomparable", {
   mut(stmts) := ArrayList(AstExpr).new();

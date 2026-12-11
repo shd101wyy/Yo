@@ -35,6 +35,7 @@
 { register_impl_closure_call_mappings, set_sm_atom_resolver } :: import("./exprs/closures.yo");
 { _generate_sm_atom } :: import("./exprs/atom.yo");
 { preregister_async_block_types, generate_deferred_async_blocks, emit_fused_await } :: import("./exprs/async.yo");
+{ preregister_gen_frames, generate_deferred_gen_steps } :: import("./exprs/gen.yo");
 { register_inline_await_emitter, register_fused_await_emitter } :: import("./async/fsm.yo");
 { emit_inline_await } :: import("./async/state-machine.yo");
 { assemble_chunks } :: import("./chunk-assembly.yo");
@@ -517,6 +518,9 @@ typedef enum {
   // its constructor took the sync-future pointer
   // (issues/fixed/an-io-async-future-in-a-generic-struct-field-lowers-to-two-c-types.md).
   preregister_async_block_types(&mut ctx);
+  // A generator's type is its frame: laid out before the type declarations,
+  // so that a type holding a generator by value is declared after it.
+  preregister_gen_frames(&mut ctx);
   // The prelude's `Io` in the program's types links the reactor:
   // `__yo_io_native()` builds it from the loop and the native table.
   if(io_native_needs_reactor(&ctx.base), {
@@ -585,7 +589,11 @@ static Slice_uint8_t_u42_ __yo_args;
   profile_memory_mark("emit: dyn scaffolding");
   // Deferred async-block implementations (resume / dispose / ctor),
   // after all regular + dyn functions to avoid nesting.
+  // The generators' steps: an `io.async` block in a step is deferred like
+  // any other, and a `gen` in an `io.async` body is emitted after them.
+  generate_deferred_gen_steps(&mut ctx);
   generate_deferred_async_blocks(&mut ctx);
+  generate_deferred_gen_steps(&mut ctx);
   try(raise_codegen_error());
   profile_memory_mark("emit: deferred async blocks");
   // Module-level mutable variable declarations (file-scope statics). Emitted for

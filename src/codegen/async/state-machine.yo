@@ -7,7 +7,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_flags, fn_param_mut_ref_flags } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, no_flags, fn_param_mut_ref_flags, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { is_some_type, is_dyn_type, is_unit_type } :: import("../../types/guards.yo");
 { extract_future_trait_from_type, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { lookup_lowering, lookup_method_callee_value, some_resolution, scope_variables, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements } :: import("../../expr-info.yo");
@@ -15,13 +15,13 @@
 { SuspensionCapturedVariable, SuspensionKind, SuspensionKindSet, SuspensionPoint } :: import("../../evaluator/shared/suspension-analysis-types.yo");
 { is_io_future_type, collect_branch_await_exprs, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_async_call, is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_COND, BK_MATCH, BK_WHILE, BK_BEGIN } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_COND, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_GEN, BF_YIELD } :: import("../../expr.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 { generate_step_expression } :: import("../exprs/while-loop.yo");
 { Token, TokenKind } :: import("../../token.yo");
 { lookup_match_arms, pattern_binding_atoms } :: import("../../pattern.yo");
-{ Variable, Environment, variable_value_type } :: import("../../env.yo");
-{ type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
+{ Variable, Environment, variable_value_type, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
+{ type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, type_carries_origin } :: import("../../types/utils.yo");
 {
   FunctionGenerationContext,
   InAsyncStateMachine,
@@ -34,7 +34,8 @@
   sm_lowering_next_state,
   sm_lowering_note_moved_into_slot,
   sm_lowering_push_suspension,
-  live_block_statements
+  live_block_statements,
+  LateFrameEntry
 } :: import("../functions/context.yo");
 { expr_contains_await, expr_contains_while_with_await, await_fusion_candidate } :: import("../../expr-traversal.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
@@ -48,7 +49,7 @@
 { _call_emit_fused_await } :: import("./fsm.yo");
 { emit_async_future_completion } :: import("../exprs/async-completion.yo");
 { generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
-{ _flush_stmt_lent_temp_drops } :: import("../exprs/begin.yo");
+{ _flush_stmt_lent_temp_drops, late_frame_entry_before } :: import("../exprs/begin.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 CLEANUP_SEGMENT :: usize.MAX;
@@ -68,7 +69,10 @@ CrossBoundaryResult :: struct(
   /// rule about one kind (GENERATORS G6, G7) asks for that kind. A local
   /// kept by the conservative fallback (a foreign node, a binding the walk
   /// cannot place) crosses every kind the body has.
-  crossed_kinds : HashMap(String, SuspensionKindSet)
+  crossed_kinds : HashMap(String, SuspensionKindSet),
+  /// The crossing locals of a generator body that enter the frame late
+  /// (`LateFrameEntry`); empty for an `io.async` body.
+  late_entries : ArrayList(LateFrameEntry)
 );
 /// A body local's live range for the single-pass lowering, in source-position
 /// keys (`_lv_pos`): it holds a value from `def_end` (the end of its
@@ -104,8 +108,23 @@ _LiveWalk :: struct(
   bindings : HashSet(String),
   /// The ids declared under each source name: a read the walk cannot
   /// resolve (its node carries no environment) counts as a use of each.
-  names : HashMap(String, ArrayList(String))
+  names : HashMap(String, ArrayList(String)),
+  /// The body suspends only at `yield`s, each a statement of its own: a
+  /// read in a condition or a scrutinee is placed where it happens, and an
+  /// expression's result temporary is live from the expression to its
+  /// consumer (`_lv_note_temp`). An `io.async` body keeps the statement-end
+  /// rule.
+  precise : bool,
+  /// The result temporaries of the walked expressions, by name.
+  temps : HashMap(String, _LiveVar),
+  /// The bindings that may enter the frame late (`_lv_note_late_candidates`).
+  late_candidates : ArrayList(_LateCandidate)
 );
+/// A binding `bind` of a block, the first later statement of that block
+/// that suspends (`entry`), and the statements between them (`prefix`,
+/// ending at `prefix_end`).
+_LateCandidate :: struct(id : String, name : String, name_key : ExprId, bind : AstExpr, entry : AstExpr, prefix : ArrayList(AstExpr), bind_end : u64, prefix_end : u64);
+derive(_LateCandidate, Clone);
 /// A token's source position as one ordered key (row major).
 _source_key :: (fn(tok : &Token) -> u64)(
   (u64(tok.*.*.row) * u64(1048576)) + u64(tok.*.*.column)
@@ -154,13 +173,27 @@ suspension_sites_of :: (fn(points : &ArrayList(SuspensionPoint), module_path : &
   });
   SuspensionSites(sites : sites, foreign : foreign)
 });
+/// The end of the `yield` call among `points` whose site is `pos`.
+_yield_site_end :: (fn(points : &ArrayList(SuspensionPoint), pos : u64, w : &mut _LiveWalk) -> u64)({
+  (i : usize) = usize(0);
+  while(i < points.len(), i = (i + usize(1)), {
+    p := points(i).clone();
+    if(match(p.kind, .Yield => true, .Await => false) && (_source_key(&ast_expr_token(&p.expr)) == pos), {
+      return(_lv_span_end(&p.expr, w));
+    });
+  });
+  pos
+});
 /// The kinds of the suspensions strictly after `def_end` and at or before
 /// `end`: the kinds a local live over that range crosses (K3). Empty when it
-/// crosses none, and then it needs no field.
+/// crosses none, and then it needs no field. A `yield`'s site is the end of
+/// its call, after its item is read, so a local last read in it (`end` at
+/// the site) does not cross it; a read after the resume ends later.
 suspension_kinds_crossed :: (fn(def_end : u64, end : u64, sites : &ArrayList(SuspensionSite)) -> SuspensionKindSet)({
   (crossed : SuspensionKindSet) = SuspensionKindSet.empty();
   for(sites, site => {
-    if((site.pos > def_end) && (site.pos <= end), {
+    reaches := match(site.kind, .Yield => (site.pos < end), .Await => (site.pos <= end));
+    if((site.pos > def_end) && reaches, {
       crossed = crossed.with(site.kind);
     });
   });
@@ -231,7 +264,8 @@ _lv_declare :: (fn(id : &String, name : &String, def_end : u64, scope_end : u64,
   });
 });
 /// Record a use of `id` at `at`: a local defined before an enclosing loop is
-/// live through the whole loop (the loop comes back to it).
+/// live through the whole loop (the loop comes back to it), past its last
+/// position, so it crosses a `yield` that ends the loop's body.
 _lv_use :: (fn(id : &String, at : u64, w : &mut _LiveWalk) -> unit)(
   match(
     w.vars.get(id).copied(),
@@ -244,13 +278,22 @@ _lv_use :: (fn(id : &String, at : u64, w : &mut _LiveWalk) -> unit)(
       while(li < w.loop_starts.len(), li = (li + usize(1)), {
         ls := match(w.loop_starts.get(li).copied(), .Some(x) => x, .None => u64(0));
         le := match(w.loop_ends.get(li).copied(), .Some(x) => x, .None => u64(0));
-        if((m.def_end < ls) && (le > m.last), {
-          m.last = le;
+        if((m.def_end < ls) && ((le + u64(1)) > m.last), {
+          m.last = (le + u64(1));
         });
       });
       w.vars.insert(id.clone(), m);
     },
     .None => ()
+  )
+);
+/// The end of a local's live range: its last use, or past the end of its
+/// scope when it must reach a scope-end drop or has its address taken (the
+/// drop runs after the scope's last statement, a `yield` included).
+_lv_end :: (fn(lv : _LiveVar, ty : &TypeValue) -> u64)(
+  cond(
+    ((lv.to_scope_end || type_contains_rc_cell_or_move_only(ty)) && ((lv.scope_end + u64(1)) > lv.last)) => (lv.scope_end + u64(1)),
+    true => lv.last
   )
 );
 /// Set one `_LiveVar` flag in place (the write the handle spelling used to
@@ -406,10 +449,215 @@ _lv_pattern_bindings :: (fn(pat : &AstExpr, scope_end : u64, w : &mut _LiveWalk,
     }
   )
 );
+/// The result temporary of `e`, if the evaluator gave it one, holds `e`'s
+/// value from `e`'s end to `consumed_at`; one that owns a value lives to its
+/// scope-end drop (`_lv_end`).
+_lv_note_temp :: (fn(e : &AstExpr, consumed_at : u64, block_end : u64, w : &mut _LiveWalk, context : &FunctionGenerationContext) -> unit)(
+  match(
+    context.base.get_expr_info(e),
+    .Some(info) => match(
+      info.variable_name(),
+      .Some(tn) => {
+        def_end := _lv_span_end(e, w);
+        lv := match(
+          w.temps.get(tn.clone()).copied(),
+          .Some(prev) => _LiveVar(def_end : prev.def_end, last : if(consumed_at > prev.last, consumed_at, prev.last), scope_end : prev.scope_end, to_scope_end : false),
+          .None => _LiveVar(def_end : def_end, last : if(consumed_at > def_end, consumed_at, def_end), scope_end : block_end, to_scope_end : false)
+        );
+        w.temps.insert(tn, lv);
+      },
+      .None => ()
+    ),
+    .None => ()
+  )
+);
+/// A match pattern that binds by copy: no guard, no `mut` binder, no
+/// reference pattern. Its bindings are read out of the scrutinee as the arm
+/// is entered.
+_lv_pattern_binds_by_copy :: (fn(pat : &AstExpr) -> bool)(
+  match(
+    pat.clone(),
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(pat, "&&", Option(usize).None) || ast_expr_is_fn_call_of(pat, BK_MUT, Option(usize).None) || ast_expr_is_address_of_call(pat.clone(), Option(usize).None) || ast_expr_is_fn_call_of(pat, BK_BORROW_MUT, Option(usize).None), {
+        return(false);
+      });
+      (ok : bool) = recur(&func_box);
+      (i : usize) = usize(0);
+      while(ok && (i < args.len()), i = (i + usize(1)), {
+        ok = match(args.get(i).cloned(), .Some(a) => recur(&a), .None => true);
+      });
+      ok
+    }
+  )
+);
+/// The scrutinee of a `match` with these arguments is read only as an arm
+/// is entered (`precise` walks): a local of a type with nothing to drop and
+/// no borrow, matched by copying patterns, so no binding keeps it.
+_lv_scrutinee_read_at_entry :: (fn(args : &ArrayList(AstExpr), context : &FunctionGenerationContext) -> bool)({
+  (scrutinee_ok : bool) = false;
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    a := match(args.get(i).cloned(), .Some(x) => x, .None => return(false));
+    if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+      match(
+        &a,
+        Rc(.FnCall(_, _, Rc(arm_args), _, _)) => if(!match(arm_args.get(usize(0)).cloned(), .Some(pat) => _lv_pattern_binds_by_copy(&pat), .None => false), {
+          return(false);
+        }),
+        Rc(.Atom(_, _)) => ()
+      );
+    }, {
+      scrutinee_ok = (ast_expr_is_atom(&a) && match(context.base.get_expr_info(&a), .Some(si) => (!t_slot_is_borrow(&si.ty()) && !type_contains_rc_cell_or_move_only(&si.ty())), .None => false));
+    });
+  });
+  scrutinee_ok
+});
+/// The name atom of the local a block statement binds (`x := v`,
+/// `(x : T) = v`).
+_lv_binding_name_atom :: (fn(st : &AstExpr) -> Option(AstExpr))(
+  match(
+    st.clone(),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      (ast_expr_is_fn_call_of(st.clone(), ":=", Option(usize).Some(usize(2))) || (ast_expr_is_fn_call_of(st.clone(), "=", Option(usize).Some(usize(2))) && match(args.get(usize(0)).cloned(), .Some(l) => ast_expr_is_fn_call_of(&l, ":", Option(usize).None), .None => false))) => {
+        lhs := match(args.get(usize(0)).cloned(), .Some(l) => l, .None => return(Option(AstExpr).None));
+        name_atom := match(lhs.clone(), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => lhs.clone()), Rc(.Atom(_, _)) => lhs.clone());
+        cond(
+          match(name_atom.clone(), Rc(.Atom(_, ntok)) => (ntok.*.kind == TokenKind.Identifier), Rc(.FnCall(_, _, _, _, _)) => false) => Option(AstExpr).Some(name_atom),
+          true => Option(AstExpr).None
+        )
+      },
+      true => Option(AstExpr).None
+    ),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+);
+/// `e` holds a `yield` of this body (one inside a nested `gen` belongs to
+/// that generator).
+_lv_contains_yield :: (fn(e : &AstExpr) -> bool)({
+  match(lookup_lowering(ast_expr_id(e)), .Some(x) => return(recur(&x)), .None => ());
+  match(
+    e.clone(),
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(e.clone(), BF_YIELD, Option(usize).None) => true,
+      ast_expr_is_fn_call_of(e.clone(), BF_GEN, Option(usize).None) => false,
+      true => {
+        (found : bool) = recur(&func_box);
+        (i : usize) = usize(0);
+        while(!found && (i < args.len()), i = (i + usize(1)), {
+          found = match(args.get(i).cloned(), .Some(a) => recur(&a), .None => false);
+        });
+        found
+      }
+    )
+  )
+});
+/// Each binding of the block `stmts` and the first later statement of the
+/// block that holds a `yield`, with the statements between (a candidate for
+/// late frame entry when there are some).
+_lv_note_late_candidates :: (fn(stmts : &ArrayList(AstExpr), w : &mut _LiveWalk, context : &FunctionGenerationContext) -> unit)({
+  pending := ArrayList(_LateCandidate).new();
+  pending_at := ArrayList(usize).new();
+  (k : usize) = usize(0);
+  while(k < stmts.len(), k = (k + usize(1)), {
+    st := match(stmts.get(k).cloned(), .Some(x) => x, .None => return(()));
+    if(_lv_contains_yield(&st), {
+      (pi : usize) = usize(0);
+      while(pi < pending.len(), pi = (pi + usize(1)), {
+        at := pending_at(pi);
+        if((at + usize(1)) < k, {
+          prefix := ArrayList(AstExpr).new();
+          (q : usize) = (at + usize(1));
+          while(q < k, q = (q + usize(1)), {
+            match(stmts.get(q).cloned(), .Some(x) => prefix.push(x), .None => ());
+          });
+          c := pending(pi).clone();
+          prefix_end := match(stmts.get(k - usize(1)).cloned(), .Some(x) => _lv_span_end(&x, w), .None => c.bind_end);
+          w.late_candidates.push(_LateCandidate(id : c.id.clone(), name : c.name.clone(), name_key : c.name_key, bind : c.bind.clone(), entry : st.clone(), prefix : prefix, bind_end : c.bind_end, prefix_end : prefix_end));
+        });
+      });
+      pending.clear();
+      pending_at.clear();
+    });
+    match(
+      _lv_binding_name_atom(&st),
+      .Some(na) => {
+        name := ast_expr_text(&na).*.clone();
+        match(
+          _lv_resolve_keyed(ast_expr_id(&na), &st, &name, w, context),
+          .Some(v) => {
+            pending.push(_LateCandidate(id : _lv_id(&v, w), name : name.clone(), name_key : ast_expr_id(&na), bind : st.clone(), entry : st.clone(), prefix : ArrayList(AstExpr).new(), bind_end : _lv_span_end(&st, w), prefix_end : u64(0)));
+            pending_at.push(k);
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
+});
+/// `t` may hold an address: a reference, a raw pointer, or a type that
+/// carries an origin.
+_lv_type_holds_address :: (fn(t : &TypeValue) -> bool)(
+  t_slot_is_borrow(t) || type_carries_origin(t) || match(t, Rc(.Pointer(_)) => true, _ => false)
+);
+/// No value in `e` (a variable read, a call's result, an argument; not a
+/// callee) can hold an address, so no borrow taken in `e` outlives it.
+_lv_address_free :: (fn(e : &AstExpr, is_callee : bool, context : &FunctionGenerationContext) -> bool)({
+  match(lookup_lowering(ast_expr_id(e)), .Some(x) => return(recur(&x, is_callee, context)), .None => ());
+  match(
+    e.clone(),
+    Rc(.Atom(_, tok)) => cond(
+      (tok.*.kind != TokenKind.Identifier) => true,
+      true => match(
+        context.base.get_expr_info(e),
+        .Some(info) => {
+          vs := scope_variables(ast_expr_id(e), &info.env(), tok.*.value.*.clone());
+          match(vs.last().cloned(), .Some(v) => !_lv_type_holds_address(&variable_slot_type(&v)), .None => true)
+        },
+        .None => true
+      )
+    ),
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
+      if(!is_callee && match(context.base.get_expr_info(e), .Some(info) => _lv_type_holds_address(&info.ty()), .None => false), {
+        return(false);
+      });
+      (ok : bool) = recur(&func_box, true, context);
+      (i : usize) = usize(0);
+      while(ok && (i < args.len()), i = (i + usize(1)), {
+        ok = match(args.get(i).cloned(), .Some(a) => recur(&a, false, context), .None => true);
+      });
+      ok
+    }
+  )
+});
+/// `tok` lies in `(from, to]`.
+_lv_pos_within :: (fn(tok : &Token, from : u64, to : u64, w : &mut _LiveWalk) -> bool)({
+  pos := _lv_pos(tok, w);
+  ((pos > from) && (pos <= to))
+});
+/// `v` is moved out at a position in `(from, to]`.
+_lv_moved_within :: (fn(v : &Variable, from : u64, to : u64, w : &mut _LiveWalk) -> bool)({
+  if(match(v.*.*.consumed_at_token(), .Some(ct) => _lv_pos_within(&ct, from, to, w), .None => false), {
+    return(true);
+  });
+  moves := variable_undone_moves(v);
+  (i : usize) = usize(0);
+  while(i < moves.len(), i = (i + usize(1)), {
+    if(match(moves.get(i).cloned(), .Some(m) => _lv_pos_within(&m.moved_at, from, to, w), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// Walk `e`: `stmt_end` is where the statement being walked ends (a read is
 /// emitted no earlier than the awaits before it in the same statement), and
 /// `block_end` where the innermost block ends (its locals' scope).
 _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWalk, context : &FunctionGenerationContext) -> unit)({
+  if(w.precise, {
+    _lv_note_temp(e, stmt_end, block_end, w, context);
+  });
   match(
     lookup_lowering(ast_expr_id(e)),
     .Some(expanded) => {
@@ -525,9 +773,13 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
           while(i < args.len(), i = (i + usize(1)), {
             match(args.get(i).cloned(), .Some(a) => recur(a.clone(), _lv_span_end(&a, w), blk_end, w, context), .None => ());
           });
+          if(w.precise, {
+            _lv_note_late_candidates(&args, w, context);
+          });
         },
         ast_expr_is_fn_call_of(e.clone(), BK_MATCH, Option(usize).None) => {
           recur(&func_box, stmt_end, block_end, w, context);
+          at_entry := (w.precise && _lv_scrutinee_read_at_entry(&args, context));
           (i : usize) = usize(0);
           while(i < args.len(), i = (i + usize(1)), {
             match(
@@ -567,7 +819,7 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
                   Rc(.Atom(_, _)) => ()
                 );
               }, {
-                recur(&a, stmt_end, block_end, w, context);
+                recur(&a, if(at_entry, _lv_span_end(&a, w), stmt_end), block_end, w, context);
               }),
               .None => ()
             );
@@ -582,6 +834,12 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
           while(i < args.len(), i = (i + usize(1)), {
             match(args.get(i).cloned(), .Some(a) => recur(&a, stmt_end, block_end, w, context), .None => ());
           });
+        },
+        // A condition is read before its branch runs (`precise` walks).
+        (w.precise && ast_expr_is_fn_call_of(e.clone(), "=>", Option(usize).Some(usize(2)))) => {
+          recur(&func_box, stmt_end, block_end, w, context);
+          match(args.get(usize(0)).cloned(), .Some(c) => recur(&c, _lv_span_end(&c, w), block_end, w, context), .None => ());
+          match(args.get(usize(1)).cloned(), .Some(b) => recur(&b, stmt_end, block_end, w, context), .None => ());
         },
         // `&x` / `y := &mut x`: a pointer to the local can outlive any use
         // of its name, so it lives to the end of its scope.
@@ -626,6 +884,15 @@ compute_cross_boundary_variables :: (
 )({
   captured_variables := &analysis.captured_variables;
   body_tok := ast_expr_token(body_expr.clone());
+  // Suspension positions and kinds, of every point of the body.
+  points := ArrayList(SuspensionPoint).new();
+  for(&analysis.await_points, ap => points.push(ap.base.clone()));
+  (only_yields : bool) = (points.len() > usize(0));
+  for(&points, pt => {
+    if(match(pt.kind, .Yield => false, .Await => true), {
+      only_yields = false;
+    });
+  });
   (mut(w) : _LiveWalk) = _LiveWalk(
     module_path : body_tok.*.module_path.*.clone(),
     foreign : false,
@@ -638,14 +905,29 @@ compute_cross_boundary_variables :: (
     await_pos : ArrayList(u64).new(),
     await_stmt_end : ArrayList(u64).new(),
     bindings : HashSet(String).new(),
-    names : HashMap(String, ArrayList(String)).new()
+    names : HashMap(String, ArrayList(String)).new(),
+    precise : only_yields,
+    temps : HashMap(String, _LiveVar).new(),
+    late_candidates : ArrayList(_LateCandidate).new()
   );
   body_end := _lv_span_end(body_expr.clone(), &mut w);
   _lv_walk(body_expr.clone(), body_end, body_end, &mut w, context);
-  // Suspension positions and kinds, of every point of the body.
-  points := ArrayList(SuspensionPoint).new();
-  for(&analysis.await_points, ap => points.push(ap.base.clone()));
-  { sites : sus, foreign : sus_foreign } := suspension_sites_of(&points, &w.module_path);
+  { sites : sus_at, foreign : sus_foreign } := suspension_sites_of(&points, &w.module_path);
+  // A `yield(v)` suspends once its item is evaluated: its site is the end of
+  // the call, so a local its argument reads last is dead there. An await's
+  // site stays its call's token.
+  sus := ArrayList(SuspensionSite).new();
+  (si : usize) = usize(0);
+  while(si < sus_at.len(), si = (si + usize(1)), {
+    site := sus_at(si);
+    sus.push(
+      match(
+        site.kind,
+        .Yield => SuspensionSite(pos : _yield_site_end(&points, site.pos, &mut w), kind : site.kind),
+        .Await => site
+      )
+    );
+  });
   if(sus_foreign, {
     w.foreign = true;
   });
@@ -740,11 +1022,20 @@ compute_cross_boundary_variables :: (
             consumed_temps.contains(cv.base.name.clone()) => false,
             true => match(
               w.vars.get(id.clone()).copied(),
-              // Not declared in this body as the walk sees it (a minted temp,
-              // a binding it cannot place): keep its field.
-              .None => true,
+              // Not declared in this body as the walk sees it: an
+              // expression's result temporary has the range the walk noted
+              // (`_lv_note_temp`); any other (a binding it cannot place)
+              // keeps its field.
+              .None => match(
+                w.temps.get(cv.base.name.clone()).copied(),
+                .Some(tlv) => {
+                  crossed = suspension_kinds_crossed(tlv.def_end, _lv_end(tlv, &cv.base.ty), &sus);
+                  !crossed.is_empty()
+                },
+                .None => true
+              ),
               .Some(lv) => {
-                end := if((lv.to_scope_end || type_contains_rc_cell_or_move_only(&cv.base.ty)) && (lv.scope_end > lv.last), lv.scope_end, lv.last);
+                end := _lv_end(lv, &cv.base.ty);
                 crossed = suspension_kinds_crossed(lv.def_end, end, &sus);
                 !crossed.is_empty()
               }
@@ -757,7 +1048,7 @@ compute_cross_boundary_variables :: (
             match(
               w.vars.get(id.clone()).copied(),
               .Some(lv2) => if(!w.foreign, {
-                end2 := if((lv2.to_scope_end || type_contains_rc_cell_or_move_only(&cv.base.ty)) && (lv2.scope_end > lv2.last), lv2.scope_end, lv2.last);
+                end2 := _lv_end(lv2, &cv.base.ty);
                 seg := HashSet(usize).new();
                 seg.insert(usize(lv2.def_end));
                 seg.insert(usize(end2));
@@ -773,12 +1064,40 @@ compute_cross_boundary_variables :: (
       .None => ()
     );
   });
+  // Late frame entry (VERDICTS-109): a crossing local of a generator body
+  // stays a C local until the first statement of its block that suspends,
+  // when nothing between its binding and that statement can leave a borrow
+  // of it behind (no value there holds an address) or move it out.
+  late_entries := ArrayList(LateFrameEntry).new();
+  if(w.precise && !w.foreign, {
+    candidates := replace(&mut w.late_candidates, ArrayList(_LateCandidate).new());
+    (li : usize) = usize(0);
+    while(li < candidates.len(), li = (li + usize(1)), {
+      c := candidates(li).clone();
+      cv_ty := match(_find_captured_by_id(captured_variables, &c.id), .Some(cv) => Option(TypeValue).Some(cv.base.ty.clone()), .None => Option(TypeValue).None);
+      admitted := (
+        all_ids.contains(c.id.clone()) && match(&cv_ty, .Some(t) => !_lv_type_holds_address(t), .None => false) && {
+          (pre_ok : bool) = true;
+          (pj : usize) = usize(0);
+          while(pre_ok && (pj < c.prefix.len()), pj = (pj + usize(1)), {
+            pre_ok = match(c.prefix.get(pj).cloned(), .Some(ps) => _lv_address_free(&ps, false, context), .None => true);
+          });
+          pre_ok
+        } && match(_lv_resolve_keyed(c.name_key, &c.bind, &c.name, &w, context), .Some(v) => !_lv_moved_within(&v, c.bind_end, c.prefix_end, &mut w), .None => false)
+      );
+      if(admitted, {
+        c_name := get_variable_name_for_codegen_at(c.name_key, &c.name, match(context.base.get_expr_info(&c.bind), .Some(bi) => Option(Environment).Some(bi.env()), .None => Option(Environment).None));
+        late_entries.push(LateFrameEntry(id : c.id.clone(), bind_stmt : ast_expr_id(&c.bind), entry_stmt : ast_expr_id(&c.entry), c_name : c_name));
+      });
+    });
+  });
   CrossBoundaryResult(
     cross_boundary_ids : all_ids,
     await_future_temp_var_aliases : HashMap(String, String).new(),
     variable_segments : segments,
     pattern_binding_ids : replace(&mut w.bindings, HashSet(String).new()),
-    crossed_kinds : crossed_kinds
+    crossed_kinds : crossed_kinds,
+    late_entries : late_entries
   )
 });
 _SlotRange :: struct(min : usize, max : usize);
@@ -1834,6 +2153,31 @@ generate_async_block_resume_function_inline :: (
   context.base.emitter.emit_string_line(`  (void)__yo_inline_budget;`);
   context.base.emitter.emit_string_line(`  goto __yo_dispatch;`);
   context.base.emitter.emit_string_line(`__yo_state_0: ;`);
+  emit_frame_step_body(body_expr, async_block_id, struct_name, resume_function_name, analysis, future_type, capture_type, is_unit_result, "__YO_STEP_PENDING", context)
+});
+/// The body of a frame's step, after its prologue and its `__yo_state_0`
+/// label: the body's statements once, each suspension stopping where it
+/// sits, the end-of-body drops and the completion, then the dispatch on the
+/// frame's state. Shared by an `io.async` block's step and a `gen` body's
+/// (plans/backlog/GENERATORS.md §6: the frame code parameterised by the kind
+/// of suspension). `is_unit_result`: the body's value is not stored in
+/// `*__yo_res`. `past_end` is the step's answer in a state the dispatch does
+/// not list (a completed frame): an async frame stays pending, a generator
+/// answers that it has finished. Returns the end-of-body drops' code.
+emit_frame_step_body :: (
+  fn(
+    body_expr : &AstExpr,
+    async_block_id : &String,
+    struct_name : &String,
+    resume_function_name : &String,
+    analysis : &AwaitAnalysisResult,
+    future_type : &TypeValue,
+    capture_type : &Option(TypeValue),
+    is_unit_result : bool,
+    past_end : &(str, static),
+    context : &mut FunctionGenerationContext
+  ) -> ArrayList(String)
+)({
   low := InlineSmLowering(
     async_block_id : async_block_id.clone(),
     resume_function_name : resume_function_name.clone(),
@@ -1882,6 +2226,7 @@ generate_async_block_resume_function_inline :: (
       body_exprs.get(bi).cloned(),
       .Some(bexpr) => {
         is_tail := ((bi == (n_body - usize(1))) && !is_unit_result);
+        late_frame_entry_before(&bexpr, &String.from("  "), context);
         bcode := _call_generate_expr(&bexpr, `  `, context);
         if(is_tail, {
           if(bcode.len() > usize(0), {
@@ -1971,7 +2316,7 @@ generate_async_block_resume_function_inline :: (
       .None => ()
     );
   });
-  context.base.emitter.emit_string_line(`    default: return __YO_STEP_PENDING;`);
+  context.base.emitter.emit_string_line(`    default: return ${past_end};`);
   context.base.emitter.emit_string_line(`  }`);
   context.base.emitter.emit_string_line(`}`);
   context.base.emitter.emit_string_line(String.from(""));
@@ -2104,5 +2449,6 @@ export(
   emit_scoped_child_place,
   emit_io_op_place,
   generate_async_block_resume_function_inline,
+  emit_frame_step_body,
   generate_async_block_cancel_pending_function_inline
 );

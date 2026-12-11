@@ -9830,6 +9830,36 @@ _local_borrow_access_live :: (
   });
   .Ok(())
 });
+/// The local borrows live at `tok`, from the block records and the flow
+/// sets, innermost first: what a `yield` asks, since a suspended generator
+/// moves and every borrow of its own frame live across the `yield` would
+/// dangle (plans/backlog/GENERATORS.md G6).
+local_borrows_live_at :: (fn(tok : &Token) -> ArrayList(LocalBorrowInfo))({
+  out := ArrayList(LocalBorrowInfo).new();
+  (i : usize) = g_local_borrows.with(_c_len_5);
+  while(i > usize(0), {
+    i = (i - usize(1));
+    match(
+      g_local_borrows.with(xs => xs.get(i).cloned()),
+      .Some(info) => if(_lb_live_at(&info, tok), {
+        out.push(info);
+      }),
+      .None => ()
+    );
+  });
+  (j : usize) = g_local_borrow_joins.with(_c_len_5);
+  while(j > usize(0), {
+    j = (j - usize(1));
+    match(
+      g_local_borrow_joins.with(xs => xs.get(j).cloned()),
+      .Some(jinfo) => if(_lb_live_at(&jinfo, tok), {
+        out.push(jinfo);
+      }),
+      .None => ()
+    );
+  });
+  out
+});
 /// An access of the place `e` names (no-op when it is not rooted at a
 /// variable or no local borrow is in scope).
 local_borrow_access_expr :: (fn(e : &AstExpr, kind : &LocalBorrowAccess, tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -17298,6 +17328,7 @@ export(
   local_borrow_scrutinee_source,
   local_borrow_note_pattern_binding,
   local_borrow_access,
+  local_borrows_live_at,
   local_borrow_access_expr,
   local_borrow_access_at,
   call_activation_token,

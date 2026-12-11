@@ -1,6 +1,6 @@
 # Generators: a `gen` block that `yield`s, a movable value that implements `Iterator`
 
-**Status: ADOPTED 2026-12-08 (VERDICTS-100), not built; G-1 (v0.2.87) merges behind two gates on its own build, §9.2's table and §9.3's gate run (§9, "The decision"); `gen` and `coro` ship in 0.3 whatever the gates read, so a miss is another repair round (maintainer, 2026-12-08).** Design ready (VERDICTS-97, 2026-11-28); the question is [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md). Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built. The decision was taken at v0.2.86 on conditions 1, 4 and 5; conditions 2 and 3 are G-1's merge gates. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
+**Status: ADOPTED 2026-12-08 (VERDICTS-100); G-1 built in v0.2.87: G-1a the suspension-kind parameter, G-1b `gen` and `yield` (the body rules, E0941–E0946, the frame on AFA's step code). Both gates passed on G-1's own build: §9.2's table in repair round 1′ (`89cf3ebe2`, VERDICTS-109) and §9.3's gate run in round 0. Open: G7's call-site origin ([the question](../../issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md)), and the rows `scripts/generators-corpus.sh` defers to named docs.** Design ready (VERDICTS-97, 2026-11-28); the question is [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md). Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. The decision was taken at v0.2.86 on conditions 1, 4 and 5; conditions 2 and 3 are G-1's merge gates. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit". The coroutine audit ([#2215](https://github.com/shd101wyy/Yo/issues/2215), 2026-12-01) changed G7 (`Sync`), G9, §6 ("The general body", item 4; the mid-loop `return`), §9.5's counts and §10; its record is COROUTINES.md, "Audit #2215".
 
 **Amended 2026-12-10 ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md), adopted by the maintainer):** `gen` and `coro` stay two heads of one suspendable body, and the user docs and the pack teach them as one concept (§10, §11). Nothing in G-1b changes.
 
@@ -471,7 +471,7 @@ Positive controls (18): a capture by value; a `&` capture used across a `yield`;
 | `sizeof` the frame | W1, W3, W4 ≤ hand + 8 bytes; W6 ≤ hand + 16 (one drop flag) | | +8 each |
 | Boxed recursion, leaf-direct | recorded (with G-2) | | 17–30, 2.5–2.7 |
 
-**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured again, every cell. A gated cell that still misses starts another round the same way, until every gated cell passes in one complete table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. Since 2026-12-08 (maintainer) a miss no longer drops `gen`; a round still running at the v0.2.87 cut moves the freeze and v0.3.0 (§9, "The decision").
+**"One repair round"** (condition 2). Round 0 is the first complete table on the G-1 branch build. If a gated cell misses, the author gets one change set to the emitter, inside the G-1 PR; the benchmark sources, the hand-written twins and these thresholds are frozen from round 0. Then the complete table is measured again, every cell. A gated cell that still misses starts another round the same way, until every gated cell passes in one complete table. A measurement fault shown in both arms (as G-0c's W4 and W6 corrections were) is fixed once and restarts round 0. The test for such a fault is in the sources, not the numbers: the two arms of a row must keep the same values across items, as the model's arms do. A row whose arms differ there is corrected in the `gen` arm, so the hand-written twin stays the yardstick, by the bench lane and not by the emitter's author (VERDICTS-109). Since 2026-12-08 (maintainer) a miss no longer drops `gen`; a round still running at the v0.2.87 cut moves the freeze and v0.3.0 (§9, "The decision").
 
 ### 9.3 The authorship eval
 
@@ -529,7 +529,7 @@ Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidat
 | | Finding | Rows | Reading |
 | --- | --- | --- | --- |
 | a | G2's yielded `&mut` from a `&mut` capture holds only when the capture is moved into the walk. A reborrow through the capture names the capture, and is COROUTINES C2's E0923 row | `gen-yielded-mut-dropped-before-next`, `gen-yielded-mut-held-across-next` | The two plans agree; G2's row needs no change |
-| b | Under the general body `yield(v)` is an expression of type `unit` in a `gen`. `u := yield(v)` is legal; `yield(v) + i32(1)` is E0601 | `gen-yield-bound-to-unit` (new positive), `gen-yield-used-as-value` | G3's "used as a value" means used as a non-`unit` value |
+| b | Under the general body `yield(v)` is an expression of type `unit` in a `gen`. `u := yield(v)` is legal; `yield(v) + i32(1)` is E0610 (no `+` takes a `unit` operand; recorded as E0601 until G-1b) | `gen-yield-bound-to-unit` (new positive), `gen-yield-used-as-value` | G3's "used as a value" means used as a non-`unit` value |
 | c | Q11: the box-source borrow is rejected for the reason Q11 gives. With G6 ablated the same program runs clean | `gen-box-source-borrowed` | Evidence that Q11's relaxation is sound; its price is one origin rule |
 | d | A `&mut` capture can be walked across `yield`s once, by moving it. A second walk reborrows a place outside the frame (as in Q11), and is rejected by G6; ablated, it runs clean | `gen-walk-mut-capture-twice` | The same relaxation would cover it |
 | e | G12 is about the frame: recursion whose result is consumed between two `yield`s embeds no generator in itself | `gen-recursion-not-across-yield` (new positive) | G12's detection follows the frame's fields, not the call graph |
@@ -567,6 +567,105 @@ Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidat
 - **Cost of a run**, H against K: 46 s against 36 s on average, and output tokens 12,961/9,114 (Haiku), 3,151/2,027 (Sonnet) and 4,147/3,060 (Opus). The 60 runs took 41 minutes and cost USD 7.98.
 - **What it cannot show.** These tasks do not separate the arms on first-attempt pass. It does not test G6, the box rule or laziness, since the eager shim runs every generator to the end. Its guides are the pilot's, 183 words for H and 303 for K, not the equal lengths §9.3 asks for. E-b, on a G-1 build, has the four tasks E-a lacks (the tokenizer, owned source, merge, an unbounded sequence) and the repair rounds.
 - **A grader fault, fixed and re-graded.** The first grading failed 21 H tasks. 19 were `flatten` attempts (9 Haiku, 10 Opus; E0610 and E0401): the file's first form opened with a comment, so its definition was never recorded. The 21st was Haiku's `runs` in the sample with the E0901 above: a comment naming the next task pulled `in_order` into its closure. `grade.py` is fixed, and the 60 saved solutions were re-graded with no new generations. The logs keep both gradings.
+
+### 9.6 G-1 gates as measured
+
+The instruments, written before the G-1b build exists and frozen at its round 0:
+
+- **M1** (§9.2): `scripts/bench/generators.yo` holds W1–W7 as hand-written `Iterator`s and as `gen` blocks, the item `i64`, consumed through a generic function ("natural") and through `Box(Dyn(Iterator(Item := i64)))` made by a function that picks the arm at run time ("out of line"). A box holds no reference (E0909), so out of line W3, W4 and W5 own their source; natural they borrow it, as §1's `flatten` does. `scripts/bench-generators.sh` builds it with gcc and clang at `--optimize 2`, counts `instructions:u` at N and at N unconsumed (W3–W5 build their source in the setup), counts allocations with valgrind on a `--allocator system` build, prints `size_of` each iterator and the out-of-line `next` steps (`nm --size-sort`), checks that both arms print the same sum, and judges every gated cell. On a compiler without `gen` it builds the hand-written arms alone.
+- **M2** (§9.3): `scripts/eval/generators/run-e-b.sh`, `grade-e-b.py`, `summarize-e-b.py` and `e-b/` (the six tasks, guides H and K of 288 and 297 words with E-a's worked example, the harnesses, reference solutions, the expected output recorded from `ref-H.yo`). Each sample is one attempt and up to three repair rounds, each a fresh `claude -p` session given its previous file and the failing tasks' diagnostics; every task is graded on its own with the real compiler. The owned-source task is `words(text : String)`; E1 reads its round-0 diagnostics for G6's code.
+
+**Round 0** (2026-12-10, the G-1b stage 1 `70b8bfebc` with its own std, x86_64 WSL2, gcc 14.3 and clang 21.1, `perf stat -e instructions:u`, 10⁶ items; raw results in the coordinator's `research/g1b-gates/m1-r0` and `m2-r0`):
+
+M1 misses. Instructions per item, hand / gen and gen ÷ hand; out of line, every `gen` arm crashes (CRASH) or yields nothing (WRONG):
+
+| Workload | gcc | clang | Out of line, both compilers |
+| --- | --- | --- | --- |
+| W1 count `0..n` | 12 / 59 = 4.92 | 10 / 10 = 1.00 | CRASH |
+| W2 `filter` then `map` | 44 / 251 = 5.70 | 37 / 147 = 3.97 | CRASH (gcc), WRONG (clang) |
+| W3 flatten rows × cols | 25 / 78 = 3.12 | 21 / 57 = 2.72 | CRASH, WRONG |
+| W4 words of a buffer | 51 / 132 = 2.60 | 79 / 132 = 1.66 | CRASH, WRONG |
+| W5 tree, the stack as a local | 99 / 179 = 1.81 | 87 / 135 = 1.55 | CRASH, WRONG |
+| W6 an owned buffer, drop glue | 28 / 115 = 4.11 | 78 / 110 = 1.41 | CRASH |
+| W7 create, take 3, drop | 85 / 209 = 2.46 | 22 / 22 = 1.00 | CRASH |
+
+- **Passes:** W1 and W7 natural under clang; no generator allocates beyond its hand-written twin.
+- **Frames**, hand / gen in bytes: W1 16/32, W2 16/160, W3 40/104, W4 16/88, W5 40/112, W6 48/96; all four gated rows miss.
+- **Causes seen in the emitted C:** the step and `next` functions have external linkage, so gcc does not inline them (clang inlines W1's); every crossing local carries a `__yo_mv_` flag, `Copy` ones included, and the step writes it on every store; the state is an `int32_t`; a borrowed capture also keeps a copy of its referent in the frame (W3's `__yo_lent_` field). Out of line, `Box.new` of a generator allocates `size_of(G)` folded to 1 byte at compile time and copies the whole frame into it, a heap overflow (repro: a boxed `count_gen` stepped through `Box(Dyn(Iterator(Item := i64)))`).
+
+**Round 1** (2026-12-10, `6982e1a03`: `size_of(G)` read from the C layout, `static inline` step, `next` and drop, move flags only on drop-bearing slots, the narrowest state type; the same harness and thresholds; `research/g1b-gates/m1-r1`). M1 still misses, in 8 cells. Natural gen ÷ hand and out-of-line gen − hand, round 0 → round 1:
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 4.92 → 1.00 | 1.00 → 1.00 | CRASH → +5 | CRASH → +7 | 16 / 32 → 24 |
+| W2 | 5.70 → 0.73 | 3.97 → **2.46** | CRASH → +57 | WRONG → +41 | 16 / 160 → 104 |
+| W3 | 3.12 → 1.04 | 2.72 → 1.05 | CRASH → +8 | WRONG → +4 | 40 / 104 → **80** |
+| W4 | 2.60 → 1.09 | 1.66 → 1.14 | CRASH → +24 | WRONG → **+43.5** | 16 / 88 → **64** |
+| W5 | 1.81 → 1.09 | 1.55 → 1.16 | CRASH → +12 | WRONG → +16 | 40 / 112 → 88 |
+| W6 | 4.11 → **3.28** | 1.41 → **1.29** | CRASH → **+50** | CRASH → +23 | 48 / 96 → **72** |
+| W7 | 2.46 → 0.69 | 1.00 → 1.00 | CRASH → +10 | CRASH → +21 | — |
+
+Bold cells miss (W2's gate is clang's 1.5; its gcc and out-of-line cells are recorded). No generator allocates beyond its twin. Causes in the emitted C:
+
+- **Dead values kept in the frame.** A local whose last use is the `yield` operand (W3's and W6's `v`), a `for`'s `Option` temporary and its binding (W2's `var_for_temp`, `x`) and a hoisted temporary (W6) are frame fields, stored on every item. W4's `b` does not cross its `yield` either.
+- **A borrowed capture keeps a copy of its referent** (`__yo_lent_` fields: W3 24 bytes, W4, W5).
+- **W6's step is not inlined by gcc** (818 bytes with its setup loop). It also emits the "save the old value" `memcpy` for an `i64` element assignment, which has nothing to drop, and keeps it in a frame field. The buffer writes may alias the frame's fields, so every crossing local is reloaded after them (the model's W6-spill form keeps them in C locals for one step).
+
+**Round 2** (2026-12-11, `c3e332a09`, rebased on develop `bf1505a0f`: crossing locals by exclusive `yield` sites, conditions and copied scrutinees read in place, result temporaries handed to their consumer, an `Impl(Iterator)` result taking `&T` by pointer so no lent copy, `always_inline` step and `next`; `research/g1b-gates/m1-r2`). M1 misses in 3 cells:
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 12 / 12 = 1.00 | 10 / 10 = 1.00 | +5 | +11 | 16 / 24 |
+| W2 | 44 / 38 = 0.86 | 37 / 32 = 0.86 | +9 | +22 | 16 / 56 |
+| W3 | 24 / 17 = 0.71 | 21 / 18 = 0.86 | +7 | +3 | 40 / 48 |
+| W4 | 51 / 51.5 = 1.01 | 79.5 / 83.5 = 1.05 | +23 | **+42.5** | 16 / **32** |
+| W5 | 99 / 106 = 1.07 | 86 / 98 = 1.14 | +12 | +16 | 40 / 64 |
+| W6 | 17 / 23 = **1.35** | 78 / 54 = 0.69 | +21 | +18 | 48 / 56 |
+| W7 | 85 / 59 = 0.69 | 22 / 22 = 1.00 | +10 | +26 | — |
+
+W6's hand twin fell from 29 instructions per item (round 1) to 17 under gcc, where the C compiler now folds `k = 64` through `HOwn` into a mask. The same twin built by develop stage 1s without G-1b costs 28 (`aa2947f32` and `93f05bf02`, `research/g1b-gates/w6-twin-*`), so the change comes with round 2's compiler, not with develop. The generator's setup passes the frame's `buf` to a `push` that is not inlined, so the frame escapes and `k` is reloaded and divided by.
+
+**Instrument correction** (2026-12-11, VERDICTS-109). W4's `gen` arm bound `n := buf.len()` before its loop, so it kept three words across each `yield` where `HWords` keeps two and reads the length in every `next`; the model's arms both keep two. The arm now reads the length at the head of each iteration, as the twin does. The hoisted form's cost on `c3e332a09` stays on record: a 32-byte frame against 16, and +23.0 (gcc) and +42.5 (clang) instructions per item out of line, because a length loaded from the frame is not known to equal the buffer's and the per-byte bounds check stays. Rounds 0–2 above were measured on the first instrument. Round 0 restarts.
+
+**Round 0′** (2026-12-11, `c3e332a09` again, the corrected instrument `3e659d51c`; `research/g1b-gates/m1-r0p`). M1 misses in one cell, W6 gcc natural. Every other cell is as in round 2 except W4:
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 1.00 | 1.00 | +5 | +11 | 16 / 24 |
+| W2 | 0.86 | 0.86 | +9 | +22 | 16 / 56 |
+| W3 | 0.71 | 0.86 | +7 | +3 | 40 / 48 |
+| W4 | 51 / 51.5 = 1.01 | 79.5 / 79.5 = 1.00 | +6 | +18 | 16 / 24 |
+| W5 | 1.07 | 1.14 | +12 | +16 | 40 / 64 |
+| W6 | 17 / 23 = **1.35** | 0.69 | +21 | +18 | 48 / 56 |
+| W7 | 0.69 | 1.00 | +10 | +27 | — |
+
+No generator allocates beyond its twin.
+
+**Round 1′** (2026-12-11, `89cf3ebe2` on develop `7d20cdb7c`: late frame entry, VERDICTS-109; the instrument of round 0′; `research/g1b-gates/m1-r1p`). **M1 passes: every gated cell, in one complete table.**
+
+| Workload | gcc natural | clang natural | gcc out of line | clang out of line | Frame, hand / gen |
+| --- | --- | --- | --- | --- | --- |
+| W1 | 12 / 12 = 1.00 | 10 / 10 = 1.00 | +5 | +11 | 16 / 24 |
+| W2 | 44 / 38 = 0.86 | 37 / 32 = 0.86 | +9 | +22 | 16 / 56 |
+| W3 | 24 / 18 = 0.75 | 21 / 18 = 0.86 | +7 | +3 | 40 / 48 |
+| W4 | 51 / 51.5 = 1.01 | 79.5 / 79.5 = 1.00 | +6 | +18 | 16 / 24 |
+| W5 | 99 / 106 = 1.07 | 87 / 97 = 1.12 | +12 | +15.5 | 40 / 64 |
+| W6 | 17 / 21 = 1.23 | 78 / 40 = 0.51 | +24 | +18 | 48 / 56 |
+| W7 | 85 / 59 = 0.69 | 22 / 22 = 1.00 | +10 | +27 | — |
+
+No generator allocates beyond its twin. The margins are thin in two cells: W6 under gcc is 1.23 against 1.25, and out of line +24.0 against 24.
+
+M2 passes. 60 sessions of round 0 and 3 repair sessions, USD 9.68:
+
+| | H | K |
+| --- | --- | --- |
+| First attempt (of 180) | 176 (97.8%) | 179 (99.4%) |
+| Within three rounds | 180 | 180 |
+| Mean lines of passing tasks | 31.9 | 21.3 |
+
+- **E1** passes: no first attempt of the owned-source task fails on G6 (E0942, 0 of 30).
+- **E2** passes (99.4% against 97.8% − 5; 100% against 100% − 2). **E3** passes: 0.67 (E-a: 0.63).
+- H's four first-attempt failures are E0926 (Opus's `flatten` ×2, `runs`, `chunks`); K's one is E0623 (Sonnet's `words`). Lines per task, H / K: `flatten` 28.3/14.1, `runs` 28.2/19.0, `chunks` 26.3/15.8, `words` 27.9/23.7, `merge` 60.4/42.3, `ramps` 20.1/13.0.
 
 ### The decision
 
@@ -619,7 +718,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 No file in `std/`, `src/`, `tests/` or `docs/` spells `Impl(Iterator(` or `Dyn(Iterator(` today, which is why the first two went unseen.
 
-**Documentation that changes at G-4** (the user docs describe only the current language): a new `docs/en-US/GENERATORS.md` with its `zh-CN` twin, which says when to push with a handler and when to pull with `gen`; `ASYNC_AWAIT.md` (`yield_now`, at G-0b); `TRAITS.md`'s iterator section; `FORMAL_VERIFICATION.md` (`yields`); `ERROR_HANDLING.md` (`try` in a `gen` body); `pack/context.md`; `.github/instructions/yo-syntax.instructions.md` (the reserved names, the `gen` form). The page is written for both heads: C-4 adds its section to `GENERATORS.md` and no second page is created; the pack has one entry, "Suspendable bodies", which G-4 writes with the `gen` line and C-4 completes.
+**Documentation that changes at G-4** (the user docs describe only the current language): a new `docs/en-US/GENERATORS.md` with its `zh-CN` twin, which says when to push with a handler and when to pull with `gen`; `ASYNC_AWAIT.md` (`yield_now`, at G-0b); `TRAITS.md`'s iterator section; `FORMAL_VERIFICATION.md` (`yields`); `ERROR_HANDLING.md` (`try` in a `gen` body); `pack/context.md`; `.github/instructions/yo-syntax.instructions.md` (the reserved names, the `gen` form). The page is written for both heads: C-4 adds its section to `GENERATORS.md` and no second page is created; the pack has one entry, "Suspendable bodies", which G-4 writes with the `gen` line and C-4 completes. Both say what a frame holds (VERDICTS-109): "A local bound before a loop that yields is a field of the generator; a value read inside the loop and last used before the `yield` is not." G-1 has no user page to carry it; the sentence waits for G-4's.
 
 ## 11. Rejected, and open
 
@@ -654,6 +753,8 @@ Open questions:
 | **Q8** | Yielding a `for(&xs, x => …)` item | Needs the item to be a first-class `&(T, xs)`; today `return(x)` is E0912. Until then the cursor types stay hand-written |
 | **Q9** | Async generators (`Stream`) | Designed 2026-12-08 (VERDICTS-101): [`ASYNC_GENERATORS`](ASYNC_GENERATORS.md). `gen({ caps }(io : Io) => body)` is a `Stream`; `Stream.next` already has the shape; an aborted `next` ends the generator. AG-1 in v0.3.1 |
 | **Q10** | Recursion at O(1) per item | Leaf-direct resume (C++23 `std::generator`): 3.3–6.8 ns per item in the model against 65–86. It needs an erased generator type with a third resume status. G-6, on demand |
+
+**Recomputing a crossing local.** A local bound to a pure read of an unchanged capture (`n := buf.len()` before the loop) could be recomputed after each `yield` and leave the frame. It needs a purity fact and an immutability fact the compiler does not have. Not planned; §9.6's instrument correction has the measured cost.
 
 ### Found by the 2026-11-28 audit
 

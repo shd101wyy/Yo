@@ -164,6 +164,21 @@ BF_TRY :: "try";
 /// written only by `evaluate_try`, after the binding of the operand, and
 /// expands to the `match` once the subject's type is known.
 BF_TRY_MATCH :: "__yo_try_match";
+/// `gen(closure)`: a generator, a value of its own anonymous type that
+/// implements `Iterator` (plans/backlog/GENERATORS.md §1, G1). The closure is
+/// a literal with no parameters; its body is the generator's body, stepped by
+/// `next` (`evaluate_gen`, src/evaluator/builtins/gen.yo).
+BF_GEN :: "gen";
+/// `yield(v)`: in a `gen` body, hand `v` to the consumer and suspend; the next
+/// `next()` resumes after it (GENERATORS G2-G4). Its type is the body's resume
+/// type, `unit` for a `gen` body (§6, "The general body", item 2).
+BF_YIELD :: "yield";
+/// The compiler's members of a generator's `Iterator` and `Drop` impls,
+/// written only by `evaluate_gen`: `__yo_gen_next(self)` steps the frame
+/// `self` to its next `yield` or its end, `__yo_gen_drop(self)` drops what
+/// the frame still owns (GENERATORS §6, G9).
+BF_YO_GEN_NEXT :: "__yo_gen_next";
+BF_YO_GEN_DROP :: "__yo_gen_drop";
 /// Phase A of plans/reference/MEMORY_SAFETY.md — the `unsafe(expr)` builtin
 /// marks an expression whose raw-pointer operations are permitted.
 BF_UNSAFE :: "unsafe";
@@ -609,6 +624,8 @@ builtin_call_head_names :: (fn() -> ArrayList(String))({
   names.push(String.from(BF_GLOBAL_ASM));
   names.push(String.from(BF_CONSUME));
   names.push(String.from(BF_TRY));
+  names.push(String.from(BF_GEN));
+  names.push(String.from(BF_YIELD));
   names.push(String.from(BF_DERIVE));
   names.push(String.from(BF_LINK_BUNDLED));
   names.push(String.from(BK_WHILE));
@@ -1831,7 +1848,7 @@ export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
 export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER);
 export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_YO_CELL, BK_YO_ATOMIC_CELL);
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
-export(BF_TRY, BF_TRY_MATCH);
+export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP);
 export(BF_PANIC, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
 export(BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);

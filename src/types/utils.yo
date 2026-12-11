@@ -4058,6 +4058,17 @@ _variant_storage_field_types :: (fn(fts : &SharedList(TypeValue)) -> ArrayList(T
 /// Return the alignment of `ty` in bytes, or `.None` if not statically known.
 /// Recurses into itself
 /// via `recur` and into the field helpers defined just above.
+/// Struct ids whose layout only codegen knows: a generator type's C struct
+/// is its frame (GENERATORS G-1b), laid out from its body's suspension
+/// analysis. Their size and alignment are the C compiler's (`sizeof`,
+/// `_Alignof`), never a constant the evaluator folds.
+(g_codegen_layout_struct_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+note_codegen_layout_struct :: (fn(id : &String) -> unit)(
+  g_codegen_layout_struct_ids.with_mut({ k : id.clone() }(s) => {
+    s.insert(k);
+  })
+);
+_codegen_layout_struct :: (fn(id : &String) -> bool)(g_codegen_layout_struct_ids.with({ id : &id.* }(s) => s.contains(id.clone())));
 get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
   // Resolve recursive-type SHELLS to their registered finals first — same
   // reasoning as get_size_of_type below (an empty shell walks to alignment 1,
@@ -4106,9 +4117,10 @@ get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     Rc(.DynT(_, _, _, _)) => .Some(usize(get_target_pointer_size_bytes())),
     // Struct: reference-semantics (object) → pointer-aligned; newtype →
     // inner field's alignment; otherwise the max field alignment.
-    Rc(.Struct({ field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
+    Rc(.Struct({ id : sa_id, field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
       cond(
         s_ref.* => Option(usize).Some(usize(get_target_pointer_size_bytes())),
+        _codegen_layout_struct(&sa_id.*) => Option(usize).None,
         (s_nt.* && (sfts.len() > usize(0))) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
         true => _max_field_alignment(&sfts.*.*.items)
       ),
@@ -4334,6 +4346,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     Rc(.Struct({ id : s_sz_id, field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
       cond(
         s_ref.* => Option(usize).Some(usize(get_target_pointer_size_bits())),
+        _codegen_layout_struct(&s_sz_id.*) => Option(usize).None,
         _size_walk_stack_has(s_sz_id.clone()) => Option(usize).None,
         true => {
           s_sz_id_owned := s_sz_id.clone();
@@ -4758,6 +4771,7 @@ type_may_provide_slice_source :: (fn(ty : &TypeValue) -> bool)({
   _type_provides_slice_source(ty, usize(1024))
 });
 export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
+export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_unreturnable_future, future_unreturnable_borrow);
@@ -5332,7 +5346,30 @@ export(mark_generic_independent);
 /// machine holds through the lent arguments' own pointers
 /// (`_lent_param_capture_fields`), so its function's `&T` parameters keep the
 /// by-value ABI (decision 43 step 4, VERDICTS-18 §B: codegen unchanged).
-_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(t_slot_is_borrow(r) || (type_carries_origin(r) && !is_future_value_type(r)));
+/// An opaque value result (`Impl(Iterator(...))`) is one: its elided origin
+/// is every reference parameter (GENERATORS G7, §11 Q4), and a generator
+/// holds its borrowed captures' pointers, never a copy of their referents.
+_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(t_slot_is_borrow(r) || (!is_future_value_type(r) && (type_carries_origin(r) || _is_opaque_iterator_like_result(r))));
+/// An `Impl(...)` result whose bounds name neither a `Fn` trait nor
+/// `Future`, resolved or not: the ABI is read from the signature, so the
+/// definition and every call site decide it alike.
+_is_opaque_iterator_like_result :: (fn(r : &TypeValue) -> bool)(
+  match(
+    r,
+    Rc(.SomeT({ name : oi_nm, bounds : oi_bnd })) => {
+      oi_req := oi_bnd.required();
+      (oi_fn : bool) = false;
+      (oi_i : usize) = usize(0);
+      while(oi_i < oi_req.len(), oi_i = (oi_i + usize(1)), {
+        if(match(oi_req.get(oi_i).cloned(), .Some(q) => is_fn_trait_type(&q), .None => false), {
+          oi_fn = true;
+        });
+      });
+      (oi_nm.* == "Impl") && !oi_fn && !_any_future_trait(&oi_req)
+    },
+    _ => false
+  )
+);
 /// A parameter of the slots `pts` may store a `&T` argument past the call:
 /// its value type (a reference slot's pointee) carries an origin — a `&mut
 /// ArrayList(&U)`, a by-value `Box(&mut ArrayList(&U))`, a

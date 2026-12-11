@@ -1,0 +1,189 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+Run :: struct(value : i32, count : i32);
+
+// ---- your code ----
+Flatten :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(rows : &(ArrayList(ArrayList(i32)), p), r : usize, c : usize)
+);
+impl(
+  generic(p : Origin),
+  Flatten(p),
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))({
+      while(self.r < self.rows.len(), {
+        cond(
+          (self.c < self.rows(self.r).len()) => {
+            v := self.rows(self.r)(self.c);
+            self.c = (self.c + usize(1));
+            return(.Some(v));
+          },
+          true => {
+            self.r = (self.r + usize(1));
+            self.c = usize(0);
+          }
+        );
+      });
+      .None
+    })
+  )
+);
+flatten :: (fn(generic(p : Origin), rows : &(ArrayList(ArrayList(i32)), p)) -> Flatten(p))(
+  Flatten(p)(rows : rows, r : usize(0), c : usize(0))
+);
+
+Runs :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(xs : &(ArrayList(i32), p), i : usize)
+);
+impl(
+  generic(p : Origin),
+  Runs(p),
+  Iterator(
+    Item : Run,
+    next : (fn(self : &mut Self) -> Option(Run))(
+      cond(
+        (self.i >= self.xs.len()) => .None,
+        true => {
+          v := self.xs(self.i);
+          mut(n) := i32(0);
+          while((self.i < self.xs.len()) && (self.xs(self.i) == v), {
+            n = (n + i32(1));
+            self.i = (self.i + usize(1));
+          });
+          .Some(Run(value : v, count : n))
+        }
+      )
+    )
+  )
+);
+runs :: (fn(generic(p : Origin), xs : &(ArrayList(i32), p)) -> Runs(p))(Runs(p)(xs : xs, i : usize(0)));
+
+Chunks :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(xs : &(ArrayList(i32), p), n : usize, i : usize)
+);
+impl(
+  generic(p : Origin),
+  Chunks(p),
+  Iterator(
+    Item : ArrayList(i32),
+    next : (fn(self : &mut Self) -> Option(ArrayList(i32)))(
+      cond(
+        (self.i >= self.xs.len()) => .None,
+        true => {
+          mut(out) := ArrayList(i32).new();
+          while((self.i < self.xs.len()) && (out.len() < self.n), {
+            out.push(self.xs(self.i));
+            self.i = (self.i + usize(1));
+          });
+          .Some(out)
+        }
+      )
+    )
+  )
+);
+chunks :: (fn(generic(p : Origin), xs : &(ArrayList(i32), p), n : usize) -> Chunks(p))(
+  Chunks(p)(xs : xs, n : n, i : usize(0))
+);
+
+Words :: struct(text : String, pos : usize);
+impl(
+  Words,
+  Iterator(
+    Item : String,
+    next : (fn(self : &mut Self) -> Option(String))({
+      n := self.text.len();
+      while((self.pos < n) && (self.text.byte_at(self.pos) == u8(32)), {
+        self.pos = (self.pos + usize(1));
+      });
+      cond(
+        (self.pos >= n) => .None,
+        true => {
+          start := self.pos;
+          while((self.pos < n) && (self.text.byte_at(self.pos) != u8(32)), {
+            self.pos = (self.pos + usize(1));
+          });
+          .Some(self.text.substring(start, self.pos))
+        }
+      )
+    })
+  )
+);
+words :: (fn(text : String) -> Words)(Words(text : text, pos : usize(0)));
+
+Merge :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
+  struct(a : A, b : B, x : Option(i32), y : Option(i32), started : bool)
+);
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Iterator(Item := i32), B <: Iterator(Item := i32)),
+  Merge(A, B),
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))({
+      cond(
+        !self.started => {
+          self.x = self.a.next();
+          self.y = self.b.next();
+          self.started = true;
+        },
+        true => ()
+      );
+      x := self.x;
+      y := self.y;
+      match(
+        x,
+        .None => match(
+          y,
+          .None => .None,
+          .Some(v) => {
+            self.y = self.b.next();
+            .Some(v)
+          }
+        ),
+        .Some(u) => match(
+          y,
+          .Some(v) => cond(
+            (v < u) => {
+              self.y = self.b.next();
+              .Some(v)
+            },
+            true => {
+              self.x = self.a.next();
+              .Some(u)
+            }
+          ),
+          .None => {
+            self.x = self.a.next();
+            .Some(u)
+          }
+        )
+      )
+    })
+  )
+);
+merge :: (
+  fn(generic(A : Type, B : Type), a : A, b : B, where(A <: Iterator(Item := i32), B <: Iterator(Item := i32))) -> Merge(A, B)
+)(Merge(A, B)(a : a, b : b, x : .None, y : .None, started : false));
+
+Ramps :: struct(k : i32, i : i32);
+impl(
+  Ramps,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))({
+      self.i = (self.i + i32(1));
+      cond(
+        (self.i > self.k) => {
+          self.k = (self.k + i32(1));
+          self.i = i32(1);
+        },
+        true => ()
+      );
+      .Some(self.i)
+    })
+  )
+);
+ramps :: (fn() -> Ramps)(Ramps(k : i32(1), i : i32(0)));

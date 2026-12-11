@@ -60,21 +60,22 @@ impl(
 // ---------------------------------------------------------------------------
 // SuspendableBodyFacts
 // ---------------------------------------------------------------------------
-/// What a suspendable body's value holds. Today every body's value is its
-/// captures and its frame is built when it starts (`FutureValueInfo`); a
-/// `gen` body's value is its frame (GENERATORS G-1b adds that case).
-BodyValue :: enum(Captures);
+/// What a suspendable body's value holds. An `io.async` body's value is its
+/// captures, and its frame is built when it starts (`FutureValueInfo`); a
+/// `gen` body's value is its frame (GENERATORS §1: a generator is a value
+/// that moves).
+BodyValue :: enum(Captures, Frame);
 derive(BodyValue, Copy, Clone);
-/// What wraps a body's step function. Today a task: its resume, its
-/// constructor and its cancel-pending hook. A `gen` body's step has no
-/// wrapper (G-1b adds that case).
-StepWrapper :: enum(Task);
+/// What wraps a body's step function. An `io.async` body's step is wrapped
+/// by a task: its resume, its constructor and its cancel-pending hook. A
+/// `gen` body's step has no wrapper: `next` calls it directly.
+StepWrapper :: enum(Task, Bare);
 derive(StepWrapper, Copy, Clone);
 /// How a body completes: the arm after completion and the completion
-/// constructor (GENERATORS §6, "The general body", item 4). Today a future's:
-/// the output stored and the step answers ready. A `gen` body answers `.None`
-/// from then on (G-1b adds that case).
-BodyCompletion :: enum(FutureReady);
+/// constructor (GENERATORS §6, "The general body", item 4). A future's: the
+/// output stored and the step answers ready. A `gen` body's: `next` answers
+/// `.None`, and every later `next` too (G10).
+BodyCompletion :: enum(FutureReady, IteratorNone);
 derive(BodyCompletion, Copy, Clone);
 /// A suspendable body's facts, each an independent field: no path derives
 /// `value`, `wrapper` or `completion` from `kinds` (ASYNC_GENERATORS §5, K2).
@@ -97,6 +98,17 @@ io_async_body_facts :: (fn() -> SuspendableBodyFacts)(
     value : BodyValue.Captures,
     wrapper : StepWrapper.Task,
     completion : BodyCompletion.FutureReady
+  )
+);
+/// The facts of a `gen` body (GENERATORS §6, "The general body"): it
+/// suspends at yields, its value is its frame, nothing wraps its step, and it
+/// completes as an iterator. Its type parameters are `(unit, T, unit)`.
+gen_body_facts :: (fn() -> SuspendableBodyFacts)(
+  SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Frame,
+    wrapper : StepWrapper.Bare,
+    completion : BodyCompletion.IteratorNone
   )
 );
 // ---------------------------------------------------------------------------
@@ -223,6 +235,7 @@ export(
   BodyCompletion,
   SuspendableBodyFacts,
   io_async_body_facts,
+  gen_body_facts,
   SuspensionPoint,
   SuspensionCapturedVariable,
   SuspensionAnalysisResult,
