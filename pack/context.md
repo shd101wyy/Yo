@@ -3,7 +3,7 @@
 pack-version: 4 — shipped with the toolchain; `yo context` prints this file.
 It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 `yo context <module> [name]` (signatures, docs) and
-`yo context --search <query>` (ANDed keywords). Every example is a complete
+`yo context --search <query>`. Every example is a complete
 program that compiles and runs.
 
 ## What Yo is
@@ -12,9 +12,8 @@ A statically typed, expression-oriented language compiled to C11, with no
 garbage collector: every value has one owner, the last use moves it, copies
 are explicit (`.clone()`) except for `Copy` types, and a borrow checker checks
 every reference (`&T`, `&mut T`). `Rc(T)` and `Arc(T)` are the only shared
-handles. Async is single-threaded per thread (an event loop); threads are a
-separate runtime. No operator precedence, no overloading; diagnostics carry
-repairs.
+handles. Async runs one event loop per thread. No operator precedence, no
+overloading; diagnostics carry repairs.
 
 ## The toolchain loop
 
@@ -52,7 +51,7 @@ main :: (fn() -> unit)({
   y := ((a + b) * i32(4)); // no precedence: group mixed operators
   z := (a - b - i32(1)); // one operator chains left: ((a - b) - 1)
   r := .{ x : a, y : b }; // `.{ ... }` is a record value
-  mut(s) := r; // update: move, then assign (no `...`)
+  mut(s) := r; // no `...`: move, then assign
   s.x = a;
   { x, y : ry } := s; // `{ names }` on a binding side picks fields
   v := {
@@ -68,12 +67,9 @@ export(main);
   then the body. `::` binds at compile time, `:=` at run time; module-level
   `::`, `impl` and `derive` are order-independent. Only `export`ed names leave
   a module; `main` returns `unit` and is exported.
-- A parameter default is `(k : T) ?= v`, a compile-time value fixed at the
-  definition. `(loc : SourceLocation) ?= caller_location()` is filled per
-  call: each direct call that omits it passes its own `file:line:column`; a
-  wrapper forwards its `loc`, and a call through a function value passes it
-  (elsewhere `caller_location()` is E1108). `source_location()` is the site
-  where it is written.
+- A parameter default is `(k : T) ?= v`, fixed at the definition; only
+  `(loc : SourceLocation) ?= caller_location()` takes each caller's site
+  (`--doc FUNCTIONS`).
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
@@ -146,9 +142,8 @@ export(main);
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
-  `debug_string()` come with `Display` and `Debug`. One step per field:
-  `Type.fold_fields(self, init, helper)` calls `helper(acc, "f", &self.f)`
-  for each field (`--doc TYPE_REFLECTION`).
+  `debug_string()` come with `Display` and `Debug`. Per-field code:
+  `Type.fold_fields` (`--doc TYPE_REFLECTION`).
 - `impl(...)` statements end with `;`. A generic impl:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
@@ -179,7 +174,7 @@ export(main);
   E0917. A parameter is never reassigned (E0902): copy it into a `mut` local.
 - **Drops** run at scope end, early exit and reassignment; a destructor is
   `impl(T, Drop(drop : (fn(self : &mut Self) -> unit)(...)))`. `drop(x)` ends
-  a value early (`x.drop()` is E0915).
+  a value early.
 
 ```yo
 { assert } :: import("std/assert");
@@ -269,8 +264,7 @@ export(main);
 - `xs.iter()` / `xs.iter_mut()` lend (Rust's), `xs.into_iter()` consumes.
   Map entries are `Tuple(K, V)` (`kv.0`, `kv.1`).
 - `xs(i)` copies a `Copy` element; `xs.get(i)` lends `Option(&T)` (so do
-  `first`/`last`/`front`/`back`/`peek`/map `get`; `get_mut`:
-  `Option(&mut T)`): `.copied()`/`.cloned()` own it.
+  `first`, `last`, map `get`; `get_mut` lends `&mut`): `.cloned()` owns it.
 Full rules: `yo context --doc OWNERSHIP_AND_BORROWING`.
 
 ## Pattern matching
@@ -495,8 +489,7 @@ export(main);
   `Impl(Future(T))` (it runs under the receiver's `Io`); a fallible one is
   `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
   E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
-- `h.await()` waits for a spawned task on the `Io` it was started under and
-  returns `Option(T)` (`.None`: aborted); in a task, `io.await(h.join(io))`.
+- `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
 - `Impl(Future(T))` is one concrete future: different or recursive futures
   are boxed, `BoxFuture.new(f)`, a `BoxFuture(T)` (E0630, E0936).
 - `io.spawn_scoped(f)`: a child that may borrow its frame; await its
@@ -581,16 +574,14 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `expr?` | `try(expr)`: a builtin, not an operator |
 | `io::Result<T>` | `Result(T, IoError)`, `io : Io` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
-| `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` |
-| `serde_json::from_str`/`to_string` | `parse`/`stringify` (`json`, `toml`) |
-| `x.sqrt()` | `import("std/math");` registers the float methods |
+| `x.sqrt()` | `import("std/math")` adds the float methods |
 
 ## Where to look next
 
 - The manuals ship with the toolchain: `yo context --docs` lists them,
   `yo context --doc INDEX` maps them by topic, `yo context --doc STRINGS`
   prints one. Contracts (`requires`, `ensures`) are proved by `yo verify`
-  (`--doc FORMAL_VERIFICATION`); `pragma(Pragma.Verify);` = every function proved.
+  (`--doc FORMAL_VERIFICATION`).
 - A spec-only function is `logic((fn(...) -> T)(body))` (Verus's `spec fn`);
   a proved claim is `lemma(...)`, returning `unit` with an `ensures` (Verus's
   `proof fn`), cited from code as `ghost(name(args));`.
