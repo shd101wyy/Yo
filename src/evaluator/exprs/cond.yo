@@ -799,9 +799,19 @@ evaluate_cond :: (
           (has_runtime_body_val || runtime_cond_tok.is_some()) => Option(EvalValue).None,
           true => Option(EvalValue).Some(create_unknown_val(&vts.ty))
         );
+        // A run-time value has a run-time type: arms that are all literals
+        // join at `comptime_int`/`comptime_float`/`comptime_str`, whose values
+        // are compile-time by construction (a `comptime(x)` parameter and the
+        // `Comptime*` operator traits rely on it), so a cond whose condition
+        // is known only at run time takes the literals' run-time type, as a
+        // binding of it would (`i32`, `f64`, `&(str, static)`). Without it,
+        // `cond(n == 1 => "R", true => "B") == "B"` resolved `==` to the
+        // compile-time string equality, which has no run-time lowering
+        // (issues/fixed/2026-12-11-a-cond-or-match-of-string-literals-compared-with-a-literal-is-an-ice.md).
         result_ty := cond(
           match(&ctx.expected_type, .Some(et) => (!type_contains_some_type_deep(&et.ty) && !type_mentions_impl_fn_or_future(&et.ty)), .None => false) =>
             match(&ctx.expected_type, .Some(et) => Rc.clone(et.ty), .None => Rc.clone(vts.ty)),
+          (result_val.is_none() && !ctx.is_analyzing_ctfe_capability) => convert_comptime_type_to_runtime_type(&vts.ty, &env),
           true => Rc.clone(vts.ty)
         );
         (nb_ai : usize) = usize(0);

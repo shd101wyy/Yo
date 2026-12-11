@@ -1517,6 +1517,9 @@ evaluate_match :: (
   // A compile-time-selectable match becomes undecidable when an arm that
   // would be selected carries a guard whose value is unknown.
   (ct_undecidable : bool) = false;
+  // ... and that guard is known only at run time (no value, or a run-time-only
+  // placeholder), so the arm is picked when the program runs.
+  (undecidable_at_runtime : bool) = false;
   (all_classic : bool) = true;
   // Sibling arms' initializations are invisible to each other (the
   // Impl(...) reassignment rule and the definite-initialization merge read
@@ -1936,6 +1939,7 @@ evaluate_match :: (
     });
     // The guard, with the pattern's bindings in scope.
     (guard_val : Option(bool)) = Option(bool).None;
+    (guard_is_runtime : bool) = false;
     match(
       guard_ast.clone(),
       .Some(g) => {
@@ -1976,8 +1980,12 @@ evaluate_match :: (
               .Some(Rc(.BoolVal(b))) => {
                 guard_val = Option(bool).Some(b);
               },
-              .Some(_) => (),
-              .None => ()
+              .Some(gv) => {
+                guard_is_runtime = is_runtime_only_unknown_val(&gv);
+              },
+              .None => {
+                guard_is_runtime = true;
+              }
             );
           },
           .None => {
@@ -2282,6 +2290,7 @@ evaluate_match :: (
               },
               .None => {
                 ct_undecidable = true;
+                undecidable_at_runtime = (guard_is_runtime && !(ctx.is_analyzing_ctfe_capability));
               }
             )
           );
@@ -2748,24 +2757,39 @@ evaluate_match :: (
     // Judged just past the `match`'s last token, as an arm's end is.
     scr_end_tok := _last_token_of(expr, ast_expr_token(expr));
     match(&scr_temp_place, .Some(tp) => try(local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx)), .None => ());
+    picked_val_em := (matched_body_val.is_some() && !(ct_undecidable));
+    // Is the arm picked only when the program runs? A RUNTIME-ONLY scrutinee,
+    // or a known one whose arm hangs on a guard known only at run time.
+    picked_at_runtime_em := (
+      !(picked_val_em)
+      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || undecidable_at_runtime)
+    );
+    // A run-time value has a run-time type (the cond twin in exprs/cond.yo):
+    // a match decided at run time whose arms are all literals takes their
+    // run-time type (`i32`, `f64`, `&(str, static)`), not the `comptime_*`
+    // type whose values are compile-time by construction.
+    rt_val_em := cond(
+      ((scrutinee_val_opt.is_none() || picked_at_runtime_em) && !(ctx.is_analyzing_ctfe_capability)) =>
+        convert_comptime_type_to_runtime_type(&rt_em, &env),
+      true => Rc.clone(rt_em)
+    );
     // Determine output value
     out_val_em := cond(
       scrutinee_val_opt.is_none() => Option(EvalValue).None,
-      (matched_body_val.is_some() && !(ct_undecidable)) => matched_body_val,
-      // A match over a RUNTIME-ONLY scrutinee is a runtime result — mark it
+      picked_val_em => matched_body_val,
+      // A match picked at run time is a runtime result — mark it
       // runtime-only so a comptime-only parameter cannot be filled with it
       // (TS: a runtime match has NO `$.value` at all; a plain UnknownVal is
       // the CTFE-analysis placeholder and would slip past helper.yo's
       // Step-5 check).
-      match(scrutinee_val_opt, .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) =>
-        Option(EvalValue).Some(Rc.new(EvalValueNode.UnknownVal(rt_em.clone(), true))),
+      picked_at_runtime_em => Option(EvalValue).Some(Rc.new(EvalValueNode.UnknownVal(rt_val_em.clone(), true))),
       true => Option(EvalValue).Some(create_unknown_val(&rt_em))
     );
     result_ty_final_em := cond(
       // GADT match: the result IS the (unrefined) expected type even though
       // it contains SomeT.
-      is_gadt_match_em => match(gadt_exp_em.clone(), .Some(ge_fin) => Rc.clone(ge_fin.ty), .None => rt_em),
-      true => _arm_result_type(ctx, &rt_em)
+      is_gadt_match_em => match(gadt_exp_em.clone(), .Some(ge_fin) => Rc.clone(ge_fin.ty), .None => rt_val_em),
+      true => _arm_result_type(ctx, &rt_val_em)
     );
     (nb_mi : usize) = usize(0);
     while(nb_mi < never_bodies_em.len(), {
