@@ -9800,6 +9800,27 @@ run_fmt :: (
       return(.Ok(()));
     }
   );
+  // A verify-gate fallback is a formatter bug: the file is still formatted
+  // (the kept parens are what `yo fmt` writes, so `--check` stays a check
+  // that `yo fmt` can satisfy), but never silently.
+  (gidx : usize) = usize(0);
+  while(gidx < result.gate_fallbacks.len(), {
+    match(
+      result.gate_fallbacks.get(gidx).cloned(),
+      .Some(g) => {
+        rel := Path.new(g.file.as_str()).relative_to(Path.new(fmt_cwd.as_str())).to_string();
+        at := cond(
+          (g.line > usize(0)) => `${rel}:${g.line}`,
+          true => rel
+        );
+        eprintln(
+          `warning: ${at}: yo fmt kept parentheses it would elide, because the elided text re-parses differently; this is a formatter bug, please report it`
+        );
+      },
+      .None => ()
+    );
+    gidx = (gidx + usize(1));
+  });
   // Report: check mode lists cwd-relative paths on
   // STDERR under a header and exits 1; write mode prints one summary line.
   cn := result.changed.len();

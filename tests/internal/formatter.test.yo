@@ -6,7 +6,16 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
-{ format_yo_source, format_yo_fences, collect_yo_files } :: import("../../src/formatter.yo");
+{
+  format_yo_source,
+  format_yo_fences,
+  collect_yo_files,
+  fmt_verify_reparse,
+  FmtItemSpan,
+  find_redundant_grouping_paren_indices
+} :: import("../../src/formatter.yo");
+{ tokenize } :: import("../../src/lexer.yo");
+{ Token, TokenKind } :: import("../../src/token.yo");
 { YoError } :: import("../../src/error.yo");
 { assert, panic } :: import("std/assert");
 _fmt :: (fn(src : &String) -> String)({
@@ -528,6 +537,118 @@ test("fmt elision: pointer-type paren verdict is context-independent", {
   );
   assert(_fmt(out_plain.clone()) == out_plain, "idempotent");
   assert(_fmt(out_with_macro.clone()) == out_with_macro, "idempotent");
+});
+// issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md:
+// the re-parse verify gate failed for three classes of file and switched
+// paren elision off for the WHOLE file, silently. Each case below pins the
+// per-class verdict and that the rest of the file still elides.
+test("fmt verify gate: a template string does not turn elision off", {
+  // The parser names a template's builder local `__yo_tpl_N` from the
+  // process-wide ExprId counter, so a re-parse of the same text minted a
+  // different name and the gate failed for every file with a `${...}`.
+  src := String.from(
+    "f :: (fn(x : i32) -> String)(`a ${x} b ${x:>4}`);\nz :: (fn(flag : bool) -> bool)(!(flag));\n"
+  );
+  out := _fmt(src.clone());
+  assert(out.contains(String.from("(!flag);")), `!(flag) elides beside a template; got:\n${out}`);
+  assert(out.contains(String.from("`a ${x} b ${x:>4}`")), "the template is untouched");
+  assert(_fmt(out.clone()) == out, "idempotent");
+});
+test("fmt verify gate: a return of an await does not turn elision off", {
+  // `return(x.await(io))` desugars to a `__yo_return_await_N` temporary, the
+  // same counter-minted naming as a template's builder local.
+  src := String.from(
+    "f :: (fn(io : Io) -> i32)({\n  return(g().await(io));\n});\nz :: (fn(flag : bool) -> bool)(!(flag));\n"
+  );
+  out := _fmt(src.clone());
+  assert(out.contains(String.from("(!flag);")), `!(flag) elides beside a return of an await; got:\n${out}`);
+});
+test("fmt elision D3: a prefix operator over a dot-chain or a call chain elides", {
+  // D1/D3: a bare prefix operator binds one postfix expression, a dot-chain
+  // and a call included, so `!(a.b) && c` is `!a.b && c`.
+  src := String.from(
+    "f :: (fn(x : i32) -> String)(`${x}`);\nz :: m(!(a.b) && c);\ny :: m(!(f(x).y) && c);\nw :: m(-(a[0]) + 1);\n"
+  );
+  out := _fmt(src.clone());
+  assert(out.contains(String.from("z :: m(!a.b && c);")), `!(a.b) && c → !a.b && c; got:\n${out}`);
+  assert(out.contains(String.from("y :: m(!f(x).y && c);")), `!(f(x).y) && c → !f(x).y && c; got:\n${out}`);
+  assert(_fmt(out.clone()) == out, "idempotent");
+});
+test("fmt verify gate: the call of a postfix deref keeps its paren", {
+  // `closure.*(1)` CALLS the dereferenced value; the `*` after the `.` is no
+  // prefix operator, so `(1)` is no operand group (`closure.*1` is E0008).
+  src := String.from("a :: m(closure.*(1), list.*(usize(0)), &x.*((y)));\nT :: ?(*(i32));\n");
+  out := _fmt(src.clone());
+  assert(
+    out.contains(String.from("a :: m(closure.*(1), list.*(usize(0)), &x.*(y));")),
+    `the deref's call parens stay, an inner group still elides; got:\n${out}`
+  );
+  assert(out.contains(String.from("T :: ?*i32;")), "elision still runs in the rest of the file");
+  assert(_fmt(out.clone()) == out, "idempotent");
+});
+test("fmt verify gate: a doubled group around an infix chain beside an operator keeps one level", {
+  // Each wrapper alone holds a single group, which is atom-like; eliding
+  // every level spliced the chain into the outer operator (E0003).
+  src := String.from(
+    "a :: m(((20 - 5 - 4 - 3)) == 8);\nb :: m(8 == (((x - y))));\nc :: cond(((p && (q <= r))) => 1, true => 2);\nT :: ?(*(i32));\n"
+  );
+  out := _fmt(src.clone());
+  assert(out.contains(String.from("a :: m((20 - 5 - 4 - 3) == 8);")), `got:\n${out}`);
+  assert(out.contains(String.from("b :: m(8 == (x - y));")), `got:\n${out}`);
+  assert(out.contains(String.from("c :: cond((p && (q <= r)) => 1, true => 2);")), `got:\n${out}`);
+  assert(out.contains(String.from("T :: ?*i32;")), "elision still runs in the rest of the file");
+  assert(_fmt(out.clone()) == out, "idempotent");
+});
+test("fmt verify gate: the verdict names the items that differ", {
+  path := String.from("<formatter-test>");
+  same := String.from("f :: (fn(x : i32) -> String)(`a ${x}`);\nb :: 2;\n");
+  assert(
+    match(fmt_verify_reparse(&same, &same, &path), .Same => true, _ => false),
+    "a text with a template re-parses as itself (minted names are paired, not compared)"
+  );
+  changed := String.from("f :: (fn(x : i32) -> String)(`a ${x}`);\nb :: 3;\n");
+  match(
+    fmt_verify_reparse(&same, &changed, &path),
+    .ItemsDiffer(spans) => {
+      assert(spans.len() == usize(1), "one item differs");
+      match(
+        spans.get(usize(0)).cloned(),
+        .Some(sp) => assert(sp.row == usize(1), "the second item, on row 1 (0-based)"),
+        .None => assert(false, "a span")
+      );
+    },
+    _ => assert(false, "ItemsDiffer")
+  );
+  broken := String.from("b :: (2;\n");
+  assert(
+    match(fmt_verify_reparse(&same, &broken, &path), .Unscoped => true, _ => false),
+    "a text that does not parse cannot be scoped to items"
+  );
+});
+test("fmt verify gate: a kept span keeps its item's parens and only its item's", {
+  // The fallback's scope: `format_yo_source` passes the items the gate
+  // rejected as kept spans, and the elision pass skips exactly those.
+  src := String.from("a :: -(x);\nb :: -(y);\n");
+  path := String.from("<formatter-test>");
+  toks := match(tokenize(&src, &path), .Ok(t) => t, .Err(_e) => ArrayList(Token).new());
+  sig := ArrayList(Token).new();
+  mut(i) := usize(0);
+  while(i < toks.len(), {
+    match(
+      toks.get(i).cloned(),
+      .Some(t) => if(t.*.kind != TokenKind.Whitespace, {
+        sig.push(t);
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  none := ArrayList(FmtItemSpan).new();
+  assert(find_redundant_grouping_paren_indices(&sig, &none).len() == usize(4), "both items elide");
+  keep_a := ArrayList(FmtItemSpan).new();
+  keep_a.push(FmtItemSpan(start : usize(0), end : usize(9), row : usize(0)));
+  skipped := find_redundant_grouping_paren_indices(&sig, &keep_a);
+  assert(skipped.len() == usize(2), "only item b elides");
 });
 test("format_yo_source: idempotent when a trailing nested match is forced multiline", {
   // issues/fixed/fmt-hugs-a-trailing-nested-match-then-expands-it-on-the-next-pass.md:
