@@ -180,6 +180,8 @@ and gate it. The prelude's `sleep`, `park` and `yield` take `op : *IoOp` and ret
 `Park` holds a park token; `JoinHandle.join` and the combinators wait in place. G-1b renames the entry `yield` in
 the same release, so only one of the two PRs edits that field: whichever merges second rebases its spelling.
 Acceptance: channel ping-pong, `Mutex.lock` and a `yield` loop cost 0 cells per operation (`YO_ASYNC_STATS`).
+**Done in v0.2.88 (`v0288/afa8b`)**, together with G-1's Generation B: the field is `yield_now`, and
+`native_io_entry_c_name` no longer reads the label `yield` (GENERATORS G-1).
 
 **Generation C (v0.2.89, once `SEED_VERSION` is v0.2.88):** delete the cell entries `__yo_async_sleep_start`,
 `_park_start` and `_yield_start`, `native_io_entry_c_name`'s cell branch, and the `std/sys/externs` declaration of
