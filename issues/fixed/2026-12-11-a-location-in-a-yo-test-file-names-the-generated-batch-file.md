@@ -9,8 +9,8 @@ line of that generated file, which is deleted after the run. The test still ran,
 
 ## Repro
 
-`tests/cli-cases/test-locations-name-the-test-file/` (`fixture/where.test.yo`, `fixture/bad.test.yo`). The output
-from the develop-built stage 1 at `703847d48`:
+`tests/cli-cases/test-locations-name-the-test-file/fixture/where.test.yo` and
+`tests/cli-cases/test-diagnostic-names-the-test-file/fixture/bad.test.yo`. The output from a develop-built stage 1:
 
 ```text
 $ yo test where.test.yo --parallel 1 --disable-sanitize -v
@@ -22,7 +22,8 @@ $ yo test bad.test.yo --parallel 1 --disable-sanitize
   --> ./.yo_selftest_batch_1113127_1_0.yo:7:41
 ```
 
-The body's panic is line 3, column 3 of `where.test.yo`, and the type error is on line 2 of `bad.test.yo`.
+The body's panic is line 3, column 3 of `where.test.yo`, and the type error is line 2, column 4 of `bad.test.yo`.
+After the fix the same runs print `(at where.test.yo:3:3)`, `(at where.test.yo:1:25)` and `--> bad.test.yo:2:4`.
 
 ## Root cause
 
@@ -53,6 +54,7 @@ reprint and are gone.
 
 ## Test
 
-`tests/cli-cases/test-locations-name-the-test-file/`: a panic in a test body, a panic in a helper the test calls,
-and a type error in a test body each name the test file and their own line and column. Before the fix the
-golden's `(at …)` and `-->` lines name `.yo_selftest_batch_*.yo`.
+`tests/cli-cases/test-locations-name-the-test-file/` (a panic in a test body and in a helper the test calls) and
+`tests/cli-cases/test-diagnostic-names-the-test-file/` (a type error in a test body): each location names the test
+file and its own line and column. Both GOLDEN-DIFF under a develop-built binary, whose `(at …)` and `-->` lines
+name `.yo_selftest_batch_*.yo`.
