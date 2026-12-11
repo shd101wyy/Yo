@@ -565,7 +565,7 @@ main :: (fn() -> unit)({
   the `impl`.
 - A recursive enum with `Box(Self)` children is move-only even with `Clone`. `xs.get(i)` lends it
   (`Option(&T)`): read it in place with `xs(i)`, copy with `xs.get(i).cloned()` / `xs(i).clone()`, write with
-  `xs.with(i, …)`, lend with `f(&xs(i))`, walk with `for(&xs, …)` / `for(&mut xs, …)`, own with
+  `xs.index_mut(i)` (or `xs(i).f = v`), lend with `f(&xs(i))`, walk with `for(&xs, …)` / `for(&mut xs, …)`, own with
   `pop`/`remove`. A local element borrow `e := &xs(i)` is rejected: match in place with
   `match(&xs(i), …)` (bindings borrow, nothing is copied). `match(&mut xs(i), …)` is rejected (a temporary).
 - `YO_FLIP_REPORT=1 yo check <path>` prints each plain-data type that is explicit-copy (`[flip] <type>`)

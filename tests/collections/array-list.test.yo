@@ -1620,33 +1620,28 @@ test("get, first and last lend; cloned() clones the element in place", {
   assert(lent.*.n == i32(4), "the lend reads in place");
   comptime_expect_error(tags.get(usize(0)).copied());
 });
-test("with runs the body on the element in place and returns its result", {
+test("an `index_mut` projection writes the element in place", {
   mut(names) := ArrayList(String).new();
   names.push(`ada`);
   names.push(`bob`);
-  n := names.with(usize(1), s => {
-    s.push_str(" b");
-    s.len()
-  });
-  assert(n == usize(5), "the body's result");
+  s := names.index_mut(usize(1));
+  s.push_str(" b");
+  assert(s.len() == usize(5), "read through the borrow");
   assert(names(usize(1)) == `bob b`, "written in place");
   mut(tags) := ArrayList(_AlTag).new();
   tags.push(_AlTag(n : i32(1)));
-  tags.with(usize(0), t => {
-    t.n = (t.n + i32(41));
-  });
+  t := tags.index_mut(usize(0));
+  t.n = (t.n + i32(41));
   assert(tags(usize(0)).n == i32(42), "an explicit-copy element is written without a copy");
 });
-test("with's body is an FnOnce: it moves a capture into the element", {
+test("a value moves into the element through an `index_mut` projection", {
   mut(lists) := ArrayList(ArrayList(_AlTag)).new();
   lists.push(ArrayList(_AlTag).new());
   t := _AlTag(n : i32(7));
-  n := lists.with(usize(0), { t }(l) => {
-    l.push(t);
-    l.len()
-  });
-  assert(n == usize(1), "the body's result");
-  assert(lists(usize(0))(usize(0)).n == i32(7), "the moved capture landed in the element");
+  l := lists.index_mut(usize(0));
+  l.push(t);
+  assert(l.len() == usize(1), "read through the borrow");
+  assert(lists(usize(0))(usize(0)).n == i32(7), "the moved value landed in the element");
 });
 test("take moves the element out and leaves the default", {
   mut(names) := ArrayList(String).new();

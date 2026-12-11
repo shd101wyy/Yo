@@ -508,7 +508,7 @@ test("get_cloned, front_cloned and back_cloned clone the element in place", {
   assert(d.back().cloned() == .Some(`b`), "back");
   assert(d.get(usize(2)).cloned().is_none(), "out of range: none");
 });
-test("with, take and swap work on the ring in place, wrapped around too", {
+test("`index_mut`, take and swap work on the ring in place, wrapped around too", {
   mut(d) := Deque(String).new();
   mut(i) := i32(0);
   while(i < i32(6), i = (i + i32(1)), {
@@ -519,11 +519,10 @@ test("with, take and swap work on the ring in place, wrapped around too", {
   _ := d.pop_front();
   d.push_back(`x6`);
   d.push_back(`x7`);
-  n := d.with(usize(0), s => {
-    s.push_str("!");
-    s.len()
-  });
-  assert((n == usize(3)) && (d(usize(0)) == `x2!`), "with writes in place");
+  s := d.index_mut(usize(0));
+  s.push_str("!");
+  n := s.len();
+  assert((n == usize(3)) && (d(usize(0)) == `x2!`), "the projection writes in place");
   d.swap(usize(0), usize(5));
   assert((d(usize(0)) == `x7`) && (d(usize(5)) == `x2!`), "swap across the wrap");
   d.swap(usize(3), usize(3));
@@ -531,14 +530,13 @@ test("with, take and swap work on the ring in place, wrapped around too", {
   t := d.take(usize(5));
   assert((t == `x2!`) && (d(usize(5)) == ``) && (d.len() == usize(6)), "take leaves the default");
 });
-test("with's body is an FnOnce: it moves a capture into the element", {
+test("a value moves into the element through an `index_mut` projection", {
   mut(d) := Deque(String).new();
   d.push_back(`a`);
   s := String.from("moved");
-  d.with(usize(0), { s }(v) => {
-    v.* = s;
-  });
-  assert(d(usize(0)) == `moved`, "the moved capture replaced the element");
+  v := d.index_mut(usize(0));
+  v.* = s;
+  assert(d(usize(0)) == `moved`, "the moved value replaced the element");
 });
 // ===== B10: a deque is a value (plans/archive/VALUES_BY_DEFAULT.md) =====
 test("clone is a deep copy: the clone's writes never reach the source (B10)", {

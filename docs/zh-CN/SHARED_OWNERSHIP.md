@@ -137,7 +137,7 @@ export(main);
 
 要把字段从一个仍然存活的持有者中移出，请使用 `std/mem`（即 Rust 的 `std::mem`）：`replace(&mut h.f, v)` 写入 `v` 并返回旧值，`take(&mut h.f)` 写入 `T` 的默认值（`where(T <: Default)`）并返回旧值，`swap(&mut a, &mut b)` 交换两个位置的值。它们都按位移动，因此只能移动的值既不会被复制，也不会被 drop 两次。它们位于独立的模块而不是 prelude 中，所以这些名字仍可用于你自己的定义：`{ replace, take, swap } :: import("std/mem");`。
 
-泛型函数在每次实例化时检查：对 `ArrayList(Fd)` 写 `xs(i)` 会把元素复制出来，所以这个实例化是 E0901，报告在调用处。集合元素改为按位置或按引用访问：`xs.get(i)` 借出元素（`Option(&T)`），`xs(i)` 原地读取元素，`xs.with(i, (v) => …)` 以 `&mut` 借用元素运行一段代码并返回其结果，`xs.take(i)` 把元素移出并留下 `T` 的默认值，`xs.swap(i, j)` 交换两个元素，`std/mem` 的 `replace(&mut xs(i), v)` 移入新值并移出旧值。取值方法像 Rust 一样借出：`ArrayList` 的 `get`、`first`、`last`，`Deque` 的 `get`、`front`、`back`，各种映射的 `get` 和 `PriorityQueue` 的 `peek` 返回 `Option(&T)`，映射的成对取值方法（`get_key_value`、`get_index`、`first_key_value`、`last_key_value`）返回 `Tuple(&K, &V)`；对 `Option` 调用 `.cloned()` 克隆实现了 `Clone` 的元素。`xs.extend(ys)` 会消耗 `ys`；`xs.extend_cloned(&ys)` 追加克隆并保留它。`Option` 和 `Result` 的 `unwrap`、`expect`、`unwrap_or`、`unwrap_or_else`、`unwrap_or_default`、`unwrap_err` 和 `expect_err` 会消耗接收者，因此 `make().unwrap()` 能把只能移动的载荷移出。
+泛型函数在每次实例化时检查：对 `ArrayList(Fd)` 写 `xs(i)` 会把元素复制出来，所以这个实例化是 E0901，报告在调用处。集合元素改为按位置或按引用访问：`xs.get(i)` 借出元素（`Option(&T)`），`xs(i)` 原地读取元素，`xs.index_mut(i)` 以 `&mut` 借出元素，`xs(i).f = v` 原地写入，`xs.take(i)` 把元素移出并留下 `T` 的默认值，`xs.swap(i, j)` 交换两个元素，`std/mem` 的 `replace(&mut xs(i), v)` 移入新值并移出旧值。取值方法像 Rust 一样借出：`ArrayList` 的 `get`、`first`、`last`，`Deque` 的 `get`、`front`、`back`，各种映射的 `get` 和 `PriorityQueue` 的 `peek` 返回 `Option(&T)`，映射的成对取值方法（`get_key_value`、`get_index`、`first_key_value`、`last_key_value`）返回 `Tuple(&K, &V)`；对 `Option` 调用 `.cloned()` 克隆实现了 `Clone` 的元素。`xs.extend(ys)` 会消耗 `ys`；`xs.extend_cloned(&ys)` 追加克隆并保留它。`Option` 和 `Result` 的 `unwrap`、`expect`、`unwrap_or`、`unwrap_or_else`、`unwrap_or_default`、`unwrap_err` 和 `expect_err` 会消耗接收者，因此 `make().unwrap()` 能把只能移动的载荷移出。
 
 ### std 的资源是只能移动的
 
@@ -252,7 +252,7 @@ Yo 提供了 `Rc`（用 `Rc.new` 构造）用于将值类型堆分配并自动�
 > 读取方法也同样检查：通过 `T` 拷贝元素的读取（对 `ArrayList(Rc(T))` 写 `xs(i)`）
 > 在元素是句柄时就是 E0901，报在你的调用处，std 内的位置作为附注。
 > 请用不拷贝的访问器读取句柄元素：原地读取 `xs(i)`、用 `xs.get(i).cloned()` 取得
-> 第二个句柄，或 `xs.with(i, ...)`。
+> 第二个句柄，或 `xs.index_mut(i)`。
 >
 > 实际影响：共享是隐式的；`Rc` 形成的环若不打破就会泄漏（Rust 的 `Box` 根本无法
 > 形成环；`Weak` 回边可以打破它，见 [Weak：不拥有的句柄](#weak不拥有的句柄)）；用
