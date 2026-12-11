@@ -2805,24 +2805,22 @@ _execute_batch :: (
     // suspends `_execute_batch` while the step tasks run, so it no longer
     // nests the event loop the way the blocking `JoinHandle.await` did
     // (issues/fixed/build-scheduler-join-all-nests-the-event-loop.md).
-    outs := e.await(join_all(handles, e));
+    mut(outs) := e.await(join_all(handles, e));
     batch_results := ArrayList(StepResult).new();
     i = usize(0);
     while(i < owned_batch.len(), {
       node := owned_batch(i).clone();
+      // Moved out of the list (an `AnyError` is move-only).
+      (out : Option(Result(StepResult, AnyError))) = cond(
+        (i < outs.len()) => outs.index_mut(i).take(),
+        true => .None
+      );
       result := match(
-        outs.get(i).cloned(),
-        .Some(.Some(.Ok(r))) => r,
+        out,
+        .Some(.Ok(r)) => r,
         // A failing step's error ends the build as its throw did, after the
         // batch's other tasks have finished.
-        .Some(.Some(.Err(err))) => return(.Err(err)),
-        .Some(.None) => StepResult(
-          name : node.name.clone(),
-          kind : node.kind,
-          success : false,
-          duration_ms : i64(0),
-          description : `failed ${node.name}`
-        ),
+        .Some(.Err(err)) => return(.Err(err)),
         .None => StepResult(
           name : node.name.clone(),
           kind : node.kind,
