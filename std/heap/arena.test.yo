@@ -1,0 +1,148 @@
+// ArenaAllocator from a safe file (no pragma). `arena-raw.test.yo` holds the
+// rows that read raw blocks.
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+{ Thread } :: import("../thread");
+{ ArenaAllocator, ResetMode } :: import("./arena");
+{ FixedBufferAllocator } :: import("./fixed-buffer");
+test("counts a Box and an ArrayList buffer placed in it, and asks for no chunk before the first block", {
+  arena := ArenaAllocator.new(Allocator.global());
+  assert((arena.capacity() == usize(0)) && (arena.live_blocks() == usize(0)), "a new arena holds no chunk");
+  {
+    b := Box.new(i64(7), alloc : .Some(arena.allocator()));
+    assert(arena.live_blocks() == usize(1), "the Box is one block");
+    assert(arena.capacity() > usize(0), "the first block made the first chunk");
+    mut(xs) := ArrayList(i32).with_capacity(usize(4), alloc : .Some(arena.allocator()));
+    xs.push(i32(1));
+    xs.push(i32(2));
+    assert(arena.live_blocks() == usize(2), "the list's buffer is the second block");
+    assert((b.* == i64(7)) && (xs.len() == usize(2)), "both blocks hold their values");
+  };
+  assert(arena.live_blocks() == usize(0), "dropping both releases both");
+});
+test("grows by chunks, and a list grows across them", {
+  arena := ArenaAllocator.new(Allocator.global());
+  {
+    mut(xs) := ArrayList(i64).new(alloc : .Some(arena.allocator()));
+    mut(i) := i64(0);
+    while(i < i64(10000), {
+      xs.push(i);
+      i = (i + i64(1));
+    });
+    assert(arena.capacity() > usize(80000), "the arena took more chunks as the list grew");
+    mut(sum) := i64(0);
+    for(&xs, x => {
+      sum = (sum + x.*);
+    });
+    assert(sum == i64(49995000), "every item survived the moves between chunks");
+  };
+  assert(arena.live_blocks() == usize(0), "the list's buffer came back");
+});
+test("chunks come from the backing allocator and go back to it", {
+  mut(buf) := Array(u8, 65536).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  {
+    arena := ArenaAllocator.new(fba.allocator());
+    {
+      mut(xs) := ArrayList(i64).new(alloc : .Some(arena.allocator()));
+      mut(i) := i64(0);
+      while(i < i64(1000), {
+        xs.push(i);
+        i = (i + i64(1));
+      });
+      assert(fba.live_blocks() > usize(1), "each chunk is a block of the backing allocator");
+      assert(arena.live_blocks() == usize(1), "the arena counts the list's buffer, not its chunks");
+    };
+    assert(fba.live_blocks() > usize(0), "the chunks stay with the arena until it is dropped");
+  };
+  assert(fba.live_blocks() == usize(0), "the arena's drop returned every chunk");
+});
+_fill :: (fn(arena : &ArenaAllocator, n : i64) -> unit)({
+  mut(xs) := ArrayList(i64).new(alloc : .Some(arena.allocator()));
+  mut(i) := i64(0);
+  while(i < n, {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+});
+test("reset keeps what its mode says", {
+  mut(arena) := ArenaAllocator.new(Allocator.global());
+  _fill(&arena, i64(4000));
+  total := arena.capacity();
+  assert(arena.reset(ResetMode.RetainCapacity), "the retained chunk was made");
+  assert(arena.capacity() == total, "RetainCapacity keeps one chunk as large as all of them");
+  _fill(&arena, i64(1000));
+  assert(arena.capacity() == total, "a smaller round fits the retained chunk");
+  assert(arena.reset(ResetMode.RetainWithLimit(limit : usize(4096))), "the limited chunk was made");
+  assert(arena.capacity() == usize(4096), "RetainWithLimit keeps at most the limit");
+  assert(arena.reset(ResetMode.RetainWithLimit(limit : usize(1 << 30))), "a limit above the total");
+  assert(arena.capacity() == usize(4096), "a limit above the total keeps the total");
+  assert(arena.reset(ResetMode.FreeAll), "FreeAll always succeeds");
+  assert(arena.capacity() == usize(0), "FreeAll returns every chunk");
+  assert(arena.reset(ResetMode.RetainCapacity), "resetting an empty arena");
+  assert(arena.capacity() == usize(0), "an empty arena stays empty");
+});
+test("the handle moved and moved back keeps its state and its count", {
+  arena := ArenaAllocator.new(Allocator.global());
+  a := arena.allocator();
+  b := Box.new(i32(1), alloc : .Some(a));
+  moved := arena;
+  c := Box.new(i32(2), alloc : .Some(a));
+  assert(moved.live_blocks() == usize(2), "a block made before the move and one after it, counted together");
+  back := moved;
+  assert(back.allocator().same(a), "the Allocator made before the moves names the same arena");
+  consume(c);
+  consume(b);
+  assert(back.live_blocks() == usize(0), "both blocks were released into the moved handle's state");
+});
+test("blocks placed in it are dropped on other threads, and threads allocate through copies", {
+  arena := ArenaAllocator.new(Allocator.global());
+  a := arena.allocator();
+  {
+    shared := Arc.new(i64(40), alloc : .Some(a));
+    mut(xs) := ArrayList(i64).new(alloc : .Some(a));
+    xs.push(i64(2));
+    t := Thread(i64).spawn({ shared, xs }(io : Io) => (shared.* + xs.get(usize(0)).copied().unwrap_or(i64(0))));
+    assert(t.join() == i64(42), "the thread read both");
+  };
+  assert(arena.live_blocks() == usize(0), "the thread dropped both into this arena");
+  mut(workers) := ArrayList(Thread(usize)).new();
+  mut(i) := usize(0);
+  while(i < usize(4), {
+    workers.push(
+      Thread(usize).spawn({ a }(io : Io) => {
+        mut(n) := usize(0);
+        while(n < usize(200), {
+          b := Box.new(n, alloc : .Some(a));
+          n = (b.* + usize(1));
+        });
+        n
+      })
+    );
+    i = (i + usize(1));
+  });
+  mut(total) := usize(0);
+  while(workers.len() > usize(0), {
+    match(
+      workers.pop(),
+      .Some(w) => {
+        total = (total + w.join());
+      },
+      .None => ()
+    );
+  });
+  assert(total == usize(800), "every worker allocated and freed 200 blocks");
+  assert(arena.live_blocks() == usize(0), "every block came back");
+});
+_stop :: (fn() -> Result(unit, i32))(.Err(i32(1)));
+_place_then_stop :: (fn() -> Result(i32, i32))({
+  arena := ArenaAllocator.new(Allocator.global());
+  b := Box.new(i32(5), alloc : .Some(arena.allocator()));
+  assert((b.* == i32(5)) && (arena.live_blocks() == usize(1)), "one block before the early return");
+  try(_stop());
+  .Ok(i32(0))
+});
+test("an early return through the owner's frame drops the block, then the arena", {
+  r := _place_then_stop();
+  assert(match(&r, .Err(e) => (e.* == i32(1)), .Ok(_) => false), "the frame returned early; its arena's drop check passed");
+});

@@ -16,7 +16,9 @@ built* note, and the catalog section of both manuals in both languages.
 Row 13 (VERDICTS-79: the owner's frame left early runs the drop check) moved
 from `unwind` to an early `return` with ERRORS_AS_VALUES E-5a (v0.2.86): the
 `std/heap/fixed-buffer.test.yo` test and the cli-case
-`heap-fixed-buffer-early-return-runs-the-drop-check`; A1 is complete. The other
+`heap-fixed-buffer-early-return-runs-the-drop-check`; A1 is complete. **A3 built
+2026-12-12 (v0.2.88, branch `v0288/a3`):** `std/heap/arena.yo`'s
+`ArenaAllocator` and `ResetMode`, as §3.3's *as built* note reads. The other
 `std/heap` allocators and the rest of the plan are not started.
 
 **C0 Generation A built 2026-12-09 (v0.2.87, branch `v0287/c0-gen-a`):** the root
@@ -396,6 +398,32 @@ per chunk the bookkeeping the deleted `Arena` kept per block (the live
 count, the most-recent-block offset for in-place `realloc`).
 Cross-thread: an `Arc` placed in an arena may be dropped on another
 thread, so the arena is self-locking (D3), as the deleted one was.
+
+*As built (2026-12-12, branch `v0288/a3`):* `std/heap/arena.yo`. The state is a
+registry slot (§3.2) whose record is `{backing, head}`: the backing `Allocator`
+and the newest chunk, which links the older ones. A chunk is a raw block of the
+backing allocator's own table (no owner record of the arena's), 16-aligned, with
+a `{next, cap, top}` header; the first is 4096 bytes, each later one half as
+large again as the newest, or as large as the block needs. The bump rule is
+`FixedBufferAllocator`'s, applied to the newest chunk: a block is the most recent
+one exactly when it ends at that chunk's bump offset, so freeing it gives its
+bytes back and it grows or shrinks in place while the chunk has room; any other
+block that grows moves. The live count is the slot's, one per arena, not one per
+chunk: chunks are only returned at `reset` and the drop, both of which need the
+whole arena empty. `reset(mode : ResetMode) -> bool` with `FreeAll`,
+`RetainCapacity` and `RetainWithLimit(limit : usize)`, Zig's three modes: the
+retained chunk is the newest one, resized through the backing allocator's
+`realloc` to the total (or the limit) after the older chunks are returned, and
+`false` means that `realloc` failed and the newest chunk was kept as it was.
+`new(backing : Allocator)` takes the backing allocator explicitly, like every
+allocator here. The handle owns no borrow, so unlike `FixedBufferAllocator` it may
+be returned, stored or sent to a thread. **The two names (§0 item 3) are settled
+by the suffix:** `ArenaAllocator` is an `Allocator` value whose misuse panics;
+A4's origin arena, whose misuse is a compile error, must not take a name ending
+in `Allocator`. Tests: `std/heap/arena.test.yo`, `arena-raw.test.yo`, and the
+cli-cases `heap-arena-dropped-with-a-live-block-panics`,
+`heap-arena-reset-with-a-live-block-panics` and
+`heap-arena-stale-allocator-panics`.
 
 ### 3.4 `CAllocator`
 

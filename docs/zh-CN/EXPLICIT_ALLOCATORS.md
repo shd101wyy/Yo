@@ -162,7 +162,7 @@ export(main);
 它不是通用的提速手段：全局分配器（mimalloc）的快速路径已经很快，在期待提速之前先
 测量。
 
-std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`FailingAllocator`、`LoggingAllocator`、`CAllocator` 和 `PageAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
+std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`ArenaAllocator`、`FailingAllocator`、`LoggingAllocator`、`CAllocator` 和 `PageAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
 
 ## std 的分配器：`std/heap`
 
@@ -265,6 +265,59 @@ export(main);
 - **过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator` 相同
   （`allocation through a StackFallbackAllocator that was dropped: ...`）。
 - **线程安全。** 后备分配器在分配器的锁内被调用。
+
+### `ArenaAllocator`（`std/heap/arena`）
+
+基于从后备分配器取得的内存块（chunk）的递增（bump）分配器：它向后备分配器要一个块，
+从中切出各个分配块，放不下时再要一个大一半的新块。`reset` 让下一轮工作从上一轮留下
+的块中分配。
+
+```yo
+{ ArenaAllocator, ResetMode } :: import("std/heap/arena");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(arena) := ArenaAllocator.new(Allocator.global()); // chunks come from the global allocator
+  mut(round) := i32(0);
+  while(round < i32(3), {
+    {
+      mut(xs) := ArrayList(i64).new(alloc : .Some(arena.allocator()));
+      mut(i) := i64(0);
+      while(i < i64(1000), {
+        xs.push(i);
+        i = (i + i64(1));
+      });
+      println(`round ${round}: ${xs.len()} items, ${arena.capacity()} bytes of chunks`); // 19456 bytes in every round
+    };
+    _ := arena.reset(ResetMode.RetainCapacity); // keep one chunk as large as all of them
+    round = (round + i32(1));
+  });
+});
+export(main);
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `ArenaAllocator.new(backing : Allocator) -> Self` | 一个空的 arena，从 `backing` 取得内存块。第一次分配之前不会申请任何块。 |
+| `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
+| `capacity`、`live_blocks`（`self : &Self`） | 所有内存块的字节数（含块头）；已放置且尚未释放的分配块数。 |
+| `reset(self : &mut Self, mode : ResetMode) -> bool` | 回到空 arena。`ResetMode.FreeAll` 归还所有块；`RetainCapacity` 保留一个与所有块总和一样大的块；`RetainWithLimit(limit : n)` 最多保留 `n` 字节。后备分配器无法创建保留块时返回 `false`，此时最新的块原样保留。之前创建的 `Allocator` 值仍然有效。 |
+
+- **分配块先于 arena 消亡。** 放在这里的分配块可能属于程序中任何地方的所有者，因此在
+  仍有存活分配块时丢弃 arena 或调用 `reset` 会 panic，而不是归还其下的内存块：
+
+  ```text
+  ArenaAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
+  ```
+
+- **递增分配。** 最近的分配块释放时归还其字节，并在所在块有空间时原地增长或缩小；其他
+  分配块增长时会移动。drop 时所有内存块都归还给后备分配器。
+- **过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator` 相同
+  （`allocation through an ArenaAllocator that was dropped: ...`）。
+- **arena 不借用缓冲区**，因此与 `FixedBufferAllocator` 不同，句柄可以被返回、存储
+  或发送到其他线程。
+- **线程安全。** 后备分配器在 arena 的锁内被调用。
 
 ### `FailingAllocator`（`std/heap/failing`）
 
