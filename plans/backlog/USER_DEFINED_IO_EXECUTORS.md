@@ -7,6 +7,12 @@ date. Everything else starts after v0.3.0, and EX-3 starts after
 [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) AFA-8.** The fact base is
 `origin/develop` `620a59523`. *Judgment* marks an assessment.
 
+**Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md)):**
+`Pragma.AllowUnsafe` is deleted before the 0.3 freeze (UA-A, UA-B). From UA-B a user executor
+builds its `Io` with `Io.from_raw(ctx, vtable)` inside `unsafe(...)`, not with a struct literal:
+`Io`'s fields become `_ctx` and `_vtable`. Every "needs `pragma(Pragma.AllowUnsafe)`" below
+reads, from UA-B, as "needs `unsafe(...)` around the raw operation".
+
 **Amended 2026-12-02 (§15, with
 [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) §8):** at EX-3 a Yo-written
 `Io` is built from an `IoOps` impl by `Io.from`, which requires a static

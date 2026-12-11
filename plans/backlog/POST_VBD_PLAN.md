@@ -314,9 +314,13 @@ features.
 | v0.2.86 | E-5 (errors as values done); AFA-7; the generators decision | P-1 (after the E-4 sweeps); P-4 (after E-3 and AFA-6) | S4 |
 | v0.2.87 | E-6c-2; G-1a; LH-5a; AFA-8; G-1b (merge gates: GENERATORS §9) | P-2 and P-1 end; ZSA C0 Generation A | S4 |
 | v0.2.88 | AFA-9 if adopted; G-2, G-3; G-1's Generation B; the eval's scope run; the `Box(C) <: Coroutine(R)` matcher fix beside G-2 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
-| v0.2.89 | AFA-9 ends; G-4; C-1 (gated on the coroutine benchmarks), C-3 | A4 if N2 landed | — |
-| v0.2.90 | C-2 (forwarding impl, `Dyn`), C-4 (the C-1/C-3 surface); the 0.3 feature freeze | — | DOV S6a (report by default) if G3, G5 and G6 hold |
-| v0.3.0 | a label release: whole-series notes, a docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
+| v0.2.89 | AFA-9 ends; G-4; C-1 (gated on the coroutine benchmarks), C-3 | A4 if N2 landed | DOV SF Generation B; DOV SE Generation A (D14, 2026-12-11) |
+| v0.2.90 | C-2 (forwarding impl, `Dyn`), C-4 (the C-1/C-3 surface) | — | DOV SE Generation B; G3 measured on `check ./src` |
+| v0.2.91 | — | — | DOV S6a (report by default) if G3, G5 and G6 hold (v0.2.90 if they hold by then) |
+| v0.2.92 | — | — | PROVED_BY_DEFAULT UA-A (VERDICTS-112: the wrap and pointer-passing rules; `Pragma.AllowUnsafe` ignored) |
+| v0.2.93 | — | — | UA-B (`Pragma.AllowUnsafe` deleted) |
+| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | DOV S6c behind its eval, the last item before v0.3.0, with the docs and pack spec sweep |
+| v0.3.0 | a label release, cut right after S6c: whole-series notes, the rest of the docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
 
 (DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a
 release-two item on 2026-12-01: verification reaches new projects through its
@@ -325,8 +329,9 @@ S6a. ZSA is [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md), AKC
 S-n [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md)'s PRs, and G-n and C-n the
 PRs of [`GENERATORS`](GENERATORS.md) §10 and [`COROUTINES`](COROUTINES.md) §10.)
 
-**v0.3.0** is the release after the 0.3 feature freeze, at about the v0.2.90
-position (about early January 2027 at about 3.5 days a release). It is a label
+**v0.3.0** is the release after the 0.3 feature freeze, at about the v0.2.94
+position (v0.2.90 until DOV D14 and VERDICTS-112, 2026-12-11; about early January 2027 at about 3.5
+days a release). It is a label
 release with the final 0.3 surface: values and origins, errors as values with
 `try` and no `ctl`/`unwind`, `Io` as a value, a static `Impl(Future)` plus
 `BoxFuture`, `gen`, `coro`, `global_allocator`, and `logic`/`lemma`. Out of

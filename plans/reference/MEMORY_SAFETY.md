@@ -6,6 +6,8 @@ borrowing rules that make safe code safe are [`VALUES_AND_OWNERSHIP.md`](VALUES_
 [`archive/MEMORY_SAFETY.md`](../archive/MEMORY_SAFETY.md). The phase labels A–G below are kept because the compiler's
 comments cite them.
 
+**Planned change, 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); lands with UA-A and UA-B, before the 0.3 freeze):** the per-file privilege gate is deleted. "Two layers" becomes one; Phase C, the privilege gate, is replaced by VERDICTS-112's Job 1 table (holding a pointer is safe in any file; every use of one, and rule P's pointer-passing call, goes inside `unsafe(...)`), and the `unwrap` section by its Job 3 (E0611 goes, and the four methods take a `requires`). This document is rewritten in UA-B; until then the text below describes the tree.
+
 ## The contract
 
 User code cannot express undefined behaviour. Two layers do it:

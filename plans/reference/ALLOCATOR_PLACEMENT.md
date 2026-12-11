@@ -2,6 +2,8 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Decided 2026-10-24. Trued 2026-11-07: A1 (#1572), A2 (#1613), B1 (#1614) and B2 (B2a with allocator v2, B2b #1757) have landed, and the `Box` layout L2/L3 ride decision 49 S2 (v0.2.78/v0.2.79). Step C, the root `global_allocator` declaration, has not started; it moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7 (phase C0) on 2026-11-24, with its §6 C, §7 C tests, §9, §10.1 C1–C3 and C5–C7 and §11.2–§11.3. Examples spelled `rc(...)` predate static-argument inference B3: read them as `Rc.new(...)`.
 
+> **Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); planned, lands with UA-B):** `Pragma.AllowUnsafe` is deleted before the 0.3 freeze. A user allocator is then built with `Allocator.from_raw(ctx, vtable)` inside `unsafe(...)`, not with a struct literal (`Allocator`'s fields become `_ctx` and `_vtable`), and passing an `Allocator` needs no privilege: its pointers are private. Until UA-B lands, the text below describes the tree.
+
 > **Status: Landed (A1, A2, B1, B2); step C moved to `plans/backlog/ZIG_STYLE_ALLOCATORS.md`.** Decided 2026-10-24
 > (maintainer adopted the advisor's verdict). A1 is #1572 (merged; it ships in v0.2.70). A2 and B1 are implemented
 > for v0.2.71 (branches `vbd/alloc-placement-a2` and `vbd/alloc-placement-b1`, stacked; 2026-10-25). B2a is

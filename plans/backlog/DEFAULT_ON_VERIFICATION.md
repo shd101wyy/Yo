@@ -33,6 +33,29 @@ measurements and the lane are [`VERDICTS-105`](../verdicts/VERDICTS-105.md); see
 §2.1, §2.4 items 6 and 9, and the SF, S2b and S6a rows of §3. (This plan has no D12:
 §6 cites FORMAL_VERIFICATION's.)
 
+**Amended 2026-12-11 (D14):** erasure is the build's, and no pragma states a
+verification mode. `yo compile --proved-checks keep|erase` and `proved_checks` on the
+artifact configs decide whether a proved check is removed, by one rule (SAFE_MODE_5B
+§5.1) for `ensures` asserts and guards. 0.3 freezes with no verification pragma:
+`NoContracts` goes in SE (v0.2.89), `Verify` and `VerifyOrAssert` at S6a, and nothing
+replaces them. A proof with no run-time fallback (a `law`, a `lemma`, the `decreases` of
+a recursive `logic` function, an `ensures` clause that cannot run) must succeed in every
+module, and a test file is run, not proved. `--no-guard-elision`, `--verify-mode`,
+`VerifyConfig.mode` and `build.VerifyMode` are deleted. S6b becomes the default value of
+`proved_checks` (D7), a new step SE (Generations A and B) carries it, S6c moves before
+the freeze behind its eval, and the freeze waits for S6a. The question of that day was
+"Can we do S6b before v0.3.0?": not before the freeze, and 0.3.0 does not wait for it.
+The reasons, the probes and the lanes are
+[`VERDICTS-110`](../verdicts/VERDICTS-110-verify-surface-before-0-3.md) as revised the
+same day. The decisions are the maintainer's (maintainer, 2026-12-11): 0.3.0 does not
+wait for erase by default; S6c is before the freeze, and v0.3.0 is cut right after it;
+and no verification pragma ships, neither a strict one nor an opt-out. See D4, D7, D14, the pragma table of §1, the SE, SF,
+S6a, S6c and S6b rows of §3, §3.1, G1a and G1b of §4, and §5 items 1 and 2.
+
+**Amended 2026-12-11 (D15):** after S6b the default becomes proved, at step S7 of
+[`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) ([`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md)).
+This plan ends at S6b; D2 is reversed there.
+
 **SD built 2026-11-26, rebased and CI-built 2026-12-01** (branch `v0283/sd`, for
 v0.2.83): the release builds the pin itself for its six targets and publishes it
 next to the bundles; the installers, `yo version install` and `yo build` fetch it;
@@ -61,35 +84,37 @@ becomes how a module leaves it.
 | # | Verdict (maintainer, 2026-11-13) |
 | --- | --- |
 | D1 | **Staged.** The language default flips later, behind gates. *Amended 2026-12-01 (maintainer):* the first stage, `yo init` scaffolding the pragma, is dropped (S1); new projects get verification through S6a |
-| D2 | **The default mode is `verify+`, never `verify`.** A solver limit must not fail a build |
-| D3 | **`verify` stays opt-in**, for `spec/` directories and modules that claim to be fully proved. *Amended by D13 (2026-12-09):* the opt-in is the strict pragma, in the module. It read "`verify` and `--strict` stay opt-in, for CI gates, …"; `--strict` is deleted |
-| D4 | **The two pragmas collapse to one at the flip.** Until then both stay exactly as they are |
+| D2 | **The default mode is `verify+`, never `verify`.** A solver limit must not fail a build. *Reversed at S7 by D15: a give-up at the deterministic budget then fails the build* |
+| D3 | **`verify` stays opt-in**, for `spec/` directories and modules that claim to be fully proved. *Amended by D13 (2026-12-09):* the opt-in is the strict pragma, in the module. It read "`verify` and `--strict` stay opt-in, for CI gates, …"; `--strict` is deleted. *Amended by D14 (2026-12-11):* the strict pragma is deleted at S6a with no replacement |
+| D4 | **The two pragmas are deleted at S6a.** *Amended by D14 (2026-12-11):* it read "collapse to one at the flip. Until then both stay exactly as they are", meaning S6b. With erasure in the build, `VerifyOrAssert` restates the default from S6a on, and no strict pragma replaces `Verify` |
 | D5 | **This track leads lane E after VBD** ([`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 0) |
 | D6 | **The default keeps the runtime guard of an unannotated partial operation and reports it; the strict pragma rejects it** (§2.1) |
-| D7 | **The flip is two steps** (maintainer, 2026-11-15). *Report by default* (S6a): with no pragma the compiler proves what it can, fails the build on a refuted written contract, and keeps every runtime check. *Erase by default* (S6b): the default also removes the checks it proved, behind G1 and G2. D4's collapse to one pragma happens at S6b |
+| D7 | **The flip is two steps** (maintainer, 2026-11-15). *Report by default* (S6a): with no pragma the compiler proves what it can, fails the build on a refuted written contract, and keeps every runtime check. *Erase by default* (S6b): the default also removes the checks it proved, behind G1 and G2. D4's collapse to one pragma happens at S6b. *Amended by D14 (2026-12-11):* report by default (S6a) is the default module mode under `proved_checks : Keep`; erase by default (S6b) changes that default to `Erase` and deletes nothing, behind G1a, G1b and G2; D4's collapse happens at S6a |
 | D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma. *Amended 2026-12-01 (maintainer):* S1 is dropped, so D8 no longer gates anything; S0 stays done and its both-modes sweep still guards the default |
 | D9 | **The solver must run wherever `yo` runs before the default depends on it** (maintainer, 2026-11-15): step SD, gate G6 (§2.3) |
 | D10 | **Which command proves which module** (maintainer, 2026-11-15; §5 item 11). `yo build` proves every module of the package it builds, once each. `yo check <file>` proves that file. A dependency, std included, is not proved by its consumer: its contracts are the consumer's assumptions |
 | D11 | *Superseded by D11a, 2026-12-09.* **Written specs are graded, not mandatory** (maintainer, 2026-12-08; §2.4, "D11, superseded"). The default requires no written spec: "no runtime error" is every function's spec, through the automatic obligations. `yo verify` marks an exported `ok` function with no non-trivial `ensures` as `unspecified`, and an `ensures` that holds for any body as `trivial`. Both are counted, `trivial` is a warning, and `--strict` denies both. Neither pragma changes, and D6's table stands |
 | D11a | **Written specs are mandatory, for every function with a body** (maintainer, 2026-12-09; §2.4; mechanics: [`VERDICTS-104`](../verdicts/VERDICTS-104.md)). A function that returns a value or takes a `&mut` parameter is specified by a contract (an `ensures` clause that is not trivial and that the solver or a run-time assert checks), by its definition (it is spec-transparent), by its trait, or by being specification (`logic`, `lemma`, `law`). Any other is `unspecified`. `unspecified` and `trivial` are errors by default, in every package, except for a function named in the package's baseline file, which may only shrink. `assumed` stays a count. An `extern` or `c_include` declaration owes nothing and may not carry a contract; the function holding the `unsafe(...)` call owes one. D6's table stands |
-| D13 | **No invocation makes a module strict; the strict pragma means proved** (2026-12-09; [`VERDICTS-105`](../verdicts/VERDICTS-105.md)). `yo verify --strict`, `yo verify --deny` and `build.verify`'s `strict` are deleted, with no alias. In a module with the strict pragma every function is `ok` or the build fails, in `check`, `compile`, `build` and `verify`: `assumed`, a body the walk cannot enter, a solver give-up and `infeasible` all fail there. An unproved `law` fails in every proving mode, `verify+` included, because nothing runs it. The baseline does not reach a strict module. A file with no pragma is never strict. Counts need no flag: every summary and the JSON carry them, and RV-1 ratchets them |
+| D13 | **No invocation makes a module strict; the strict pragma means proved** (2026-12-09; [`VERDICTS-105`](../verdicts/VERDICTS-105.md)). `yo verify --strict`, `yo verify --deny` and `build.verify`'s `strict` are deleted, with no alias. In a module with the strict pragma every function is `ok` or the build fails, in `check`, `compile`, `build` and `verify`: `assumed`, a body the walk cannot enter, a solver give-up and `infeasible` all fail there. An unproved `law` fails in every proving mode, `verify+` included, because nothing runs it. The baseline does not reach a strict module. A file with no pragma is never strict. Counts need no flag: every summary and the JSON carry them, and RV-1 ratchets them. *Amended by D14 (2026-12-11):* the strict pragma is deleted at S6a, so the rules that name it end there; the unproved `law` failing in every mode is widened to every proof with no run-time fallback |
+| D14 | **Erasure is the build's; no pragma states a verification mode** (maintainer, 2026-12-11; [`VERDICTS-110`](../verdicts/VERDICTS-110-verify-surface-before-0-3.md)). `--proved-checks keep\|erase` and `proved_checks` decide whether a proved check is removed, by one rule (SAFE_MODE_5B §5.1) for `ensures` asserts and guards. 0.3 freezes with no verification pragma: `NoContracts` goes in v0.2.89, `Verify` and `VerifyOrAssert` at S6a. A proof with no run-time fallback (a `law`, a `lemma`, a clause that cannot run) must succeed in every module. A test file is run, not proved. `--no-guard-elision`, `--verify-mode`, `VerifyConfig.mode` and `build.VerifyMode` are deleted. The freeze waits for S6a |
+| D15 | **After S6b the default becomes proved** (maintainer, 2026-12-11; [`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md); plan: [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)). At S7 the lenient fallback is deleted: a function with a body is `ok`, or it contains `unsafe(...)` and its contract is asserted at run time, or the build fails. No pragma and no list exempts a function. A test file is run, not proved. S7 waits for `std/` and `src/` to be clean |
 
-Both behaviours survive the flip. Only one spelling goes, because its behaviour becomes
-what a module gets with no pragma:
+The pragma table, as amended by D14 (2026-12-11). 0.3 ships no verification pragma, and
+erasure is the build's `proved_checks`:
 
-| | Today | After S6a (report by default) | After S6b (erase by default) |
-| --- | --- | --- | --- |
-| No pragma | `runtime` (nothing proved) | report mode: prove what the solver can, fail on a refuted written contract, keep every runtime check | `verify+` (the same, and a proved check is erased) |
-| `pragma(Pragma.VerifyOrAssert);` | `verify+` | `verify+`, unchanged: how a module asks for erasure early | deleted: it would restate the default |
-| `pragma(Pragma.Verify);` | `verify` (strict): a solver give-up or a contracted body outside the subset fails; `assumed` and an uncontracted body outside the subset pass | From v0.2.88 (D13): every function of the module is `ok`, or the build fails. Under a clearer name at S6a | the same |
-| `yo verify --strict`, `--deny` | the only way to fail `assumed` and `outside-subset` | deleted in v0.2.88 (D13) | — |
-| Opt-out pragma | none exists | new: puts a module back in `runtime` | the same |
+| | Today | After SE (v0.2.89–90) | After S6a | After S6b |
+| --- | --- | --- | --- | --- |
+| No pragma | `runtime` | `runtime` | proved leniently (D6); a refuted written contract fails; a proof with no run-time fallback must succeed | the same |
+| `Pragma.VerifyOrAssert` | `verify+`, erases in the entry file | proved leniently, erases nothing | deleted: it restates the default | — |
+| `Pragma.Verify` | strict, never splices `ensures` asserts | every function `ok` or the build fails (D13, SF); erases nothing | deleted: no pragma claims strictness | — |
+| `Pragma.NoContracts` | erases every clause, in the entry file only | deleted, in SE Generation A | — | — |
+| `proved_checks` / `--proved-checks` | — (`--no-guard-elision` for guards) | `keep` (default) or `erase` | the same | default `erase` |
 
 **Why two steps (D7).** The reason for the default is the counter-example at compile
 time (the paragraph above the verdict table). Erasing proved checks is a separate
 benefit with a separate risk: a proof may rest on an `assumed()` contract that nothing
-validates (§2, third bullet), and most std bodies are assumed. Report mode is exactly as
-safe as `runtime` mode is today, so it does not have to wait for std to be proved (G1)
+validates (§2, third bullet). Report mode is exactly as
+safe as `runtime` mode is today, so it does not have to wait for std to be proved (G1b)
 or for the assumption probes (G2). It needs only that the default is cheap, stable and
 runnable everywhere (G3, G5, G6).
 
@@ -129,7 +154,9 @@ The two modes differ in one case only:
   validates
   (`issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md`:
   the same program aborts in `runtime` mode and silently returns the wrong value in
-  `verify` mode). Most std bodies are `assumed()`.
+  `verify` mode). *Corrected 2026-12-11 (VERDICTS-110, measured):* this read "Most std
+  bodies are `assumed()`". `assumed()` occurs only in `std/collections/array-list.yo`
+  (nine functions); most std bodies are uncontracted.
 - **Memory at scale.** `yo verify ./src` peaked at 9.33 GB and 195 s (2026-09-18)
   against 1.72 GB for `check src/main.yo` ([`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) §0).
   Incremental verification (SELF_VERIFICATION lever L8) is not built.
@@ -442,14 +469,15 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **S1** | **Dropped 2026-12-01 (maintainer):** S6a is about seven releases away, and a pragma scaffolded now would be an unbound name once S6b deletes it, leaving every user project a line to remove. New projects get verification through S6a. *Evidence kept:* with the pragma hand-added to a scaffolded project and no Z3, `check`, `build`, `build run` and `build test` pass with the `no Z3 solver found` hint; the hint is printed once per verified module rather than once per build, which G6 (§4) words as "exactly one line", an SD item, fixed by SD (`issues/fixed/2026-12-01-a-build-without-a-solver-prints-the-no-z3-hint-once-per-module.md`). Original text: `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
-| **SF** | **Generation A built 2026-12-10** (branch `v0288/sf`, parked for v0.2.88). As built: a law's task and report carry `is_law`, and `verify_report_is_failure` has no deny set; `yo verify`'s "nothing was proved" floor (RV-6) applies to the run's strict-pragma functions, since no flag asks for it any more; the census of every strict-pragma file with the tree binary moved fourteen more files than the nine below to `Pragma.VerifyOrAssert` (nine `tests/spec/fixtures/elision/` fixtures and five `tests/cli-cases/` verify fixtures, each with an uncontracted `main` outside the subset; `verify-dangling-z3-path-is-an-error` keeps the strict pragma, since its compile must need proofs; `arraylist-index-kept.yo` keeps the strict pragma and its `main` moves inside the subset, because in `verify+` its callee has an open frame and the obligation refutes), and `ghost-name-collision.yo` (only vacuous functions) now fails a `yo verify` of that one file. **The strict flag goes** (D13; the lane's file list and the measurements are in [`VERDICTS-105`](../verdicts/VERDICTS-105.md)). *Generation A:* `yo verify --strict` and `--deny` are deleted with their JSON keys, and `build.verify` loses `strict`. In a module with the strict pragma every function is `ok`, or `check`, `compile`, `build` and `verify` fail. A `law` that is not `ok` fails in `verify+` too (`issues/fixed/2026-12-09-an-unproven-law-in-a-verify-plus-module-is-told-its-runtime-assert-stays.md`). `yo verify` runs a file with no pragma in `verify+`, and `build.verify`'s `mode` defaults to it. Nine files that hold `assumed` or unwalked functions move to `Pragma.VerifyOrAssert`: `std/collections/array-list.yo`, `hash-map.yo` and seven valid fixtures (measured: a program that imports `array-list.yo` compiles to the same run-time checks under either pragma). The laws gate of `test.yml` runs with stage 1 and no flag. `yo init`'s recipe, the docs in both languages and the instructions are rewritten in the same PR. *Generation B:* `__yo_build_verify` takes three arguments | S to M | nothing; it lands before S2b. Generation B needs the seed that carries A |
+| **SF** | **Generation A built 2026-12-10** (branch `v0288/sf`, parked for v0.2.88). As built: a law's task and report carry `is_law`, and `verify_report_is_failure` has no deny set; `yo verify`'s "nothing was proved" floor (RV-6) applies to the run's strict-pragma functions, since no flag asks for it any more; the census of every strict-pragma file with the tree binary moved fourteen more files than the nine below to `Pragma.VerifyOrAssert` (nine `tests/spec/fixtures/elision/` fixtures and five `tests/cli-cases/` verify fixtures, each with an uncontracted `main` outside the subset; `verify-dangling-z3-path-is-an-error` keeps the strict pragma, since its compile must need proofs; `arraylist-index-kept.yo` keeps the strict pragma and its `main` moves inside the subset, because in `verify+` its callee has an open frame and the obligation refutes), and `ghost-name-collision.yo` (only vacuous functions) now fails a `yo verify` of that one file. **The strict flag goes** (D13; the lane's file list and the measurements are in [`VERDICTS-105`](../verdicts/VERDICTS-105.md)). *Generation A:* `yo verify --strict` and `--deny` are deleted with their JSON keys, and `build.verify` loses `strict`. In a module with the strict pragma every function is `ok`, or `check`, `compile`, `build` and `verify` fail. A `law` that is not `ok` fails in `verify+` too (`issues/fixed/2026-12-09-an-unproven-law-in-a-verify-plus-module-is-told-its-runtime-assert-stays.md`). `yo verify` runs a file with no pragma in `verify+`, and `build.verify`'s `mode` defaults to it. Nine files that hold `assumed` or unwalked functions move to `Pragma.VerifyOrAssert`: `std/collections/array-list.yo`, `hash-map.yo` and seven valid fixtures (measured: a program that imports `array-list.yo` compiles to the same run-time checks under either pragma). The laws gate of `test.yml` runs with stage 1 and no flag. `yo init`'s recipe, the docs in both languages and the instructions are rewritten in the same PR. *Generation B:* `__yo_build_verify` takes three arguments. *Amended by D14 (v0.2.89):* Generation B also deletes `VerifyConfig.mode` and `build.VerifyMode` (`build.verify` takes `name` and `root`); the v0.2.88 seed wants three arguments, so the wrapper passes the literal `"verify+"` and the builtin accepts two or three, and SE Generation B makes it exactly two | S to M | nothing; it lands before S2b. Generation B needs the seed that carries A |
 | **S2b** | **Built 2026-12-10** (branch `v0288/s2b`, stacked on SF, parked for v0.2.88). As built: `probe_ensures_trivial` (`src/verifier/vc.yo`) and `_scan_trivial_ensures` (`src/verifier/driver.yo`) read every clause of a function that runs (not a `logic` function, a `lemma`, a `law` or an impl's variance task) from its signature; the report carries `trivial` (`ensures#N (<why>)`), `unprobed` and `restated`, the summary line and the JSON count them, and the probes are `ensures-trivial` and `requires-sat` entries of `probes[]`; a contract on an `extern`/`c_include` member is E0947. Cold cost, measured on `tests/spec/fixtures/valid` (225 functions, `--no-cache`, x86_64 Linux): probe queries 49 → 198, solver time 151.8 s → 157.4 s (+3.7%), wall 170.9/168.9 s → 176.2/174.5 s (+3%); the run flags 13 trivial clauses and 11 restated, 0 unprobed. The `ensures-trivial` probe (§2.4): one body-dropped conclusion probe per `ensures` clause, the `trivial` marker and its warning; an unsatisfiable `requires` behind a trivial clause reads `contradictory`. It records its cold cost as S2 did. *Added by D11a:* the probe runs on a function outside the subset too (its key holds no body); a clause that names neither the result nor a `&mut` parameter is `trivial` with no solver; the counts `unprobed` and `restated`; and a contract on an `extern` or `c_include` declaration is a compile error. `trivial` stays a warning until S6c, except in a module with the strict pragma, where it is an error at once. *By D13:* this row's `--deny trivial` and "`--strict` denying it" are gone with the flags | S | S2, SF; no seed gate (no syntax, no builtin) |
+| **SE** | **Erasure is the build's** (D14; the lanes' file lists are [`VERDICTS-110`](../verdicts/VERDICTS-110-verify-surface-before-0-3.md), "The lanes"). *Generation A (v0.2.89):* `yo compile --proved-checks keep\|erase`, default `keep`, replaces `--no-guard-elision`; `yo verify --verify-mode` is deleted. Every proving mode splices its `ensures` asserts (the strict-mode suppression goes), and the strip runs for both proving modes and only under `erase`. Both erasures follow one rule, SAFE_MODE_5B §5.1: a check is removed only when its proof has no unenforced assumption on its path (rule 3), computed for every obligation and not only for one with a guard site. No pragma name is added; `Pragma.NoContracts` is deleted with its `ignore` mode and `tests/spec/pragma-no-contracts.test.yo` (closing `issues/2026-12-11-pragma-no-contracts-removes-asserts-only-in-the-entry-file.md`). The three artifact builtins take the value, and it joins the stamp. Probe A of `issues/2026-12-11-under-verify-plus-an-ensures-proved-from-a-false-assumed-clause-is-stripped.md` becomes a fixture that still stops with `ensures failed` under `erase`; the elision fixtures and `scripts/check-guard-elision.py` compare `erase` with `keep`. G1a holds from here. The lane reports how many `ensures` asserts of `tests/spec/fixtures` `erase` removes before and after rule 3. *Generation B (v0.2.90), no rename and no sweep:* `std/build.yo` gains `ProvedChecks` and `proved_checks` on `Executable`, `StaticLibrary` and `SharedLibrary`; `__yo_build_verify` takes exactly two arguments. D14's "no fallback, no pass" lands here: an unproved `lemma`, `logic` termination or `ensures` clause that cannot run fails in `verify+` as an unproved `law` does since SF, and the false note "the runtime assert stays" goes for all of them. The fixture harness asserts each fixture's expected outcomes from `yo verify --format json`, so that from here the strict pragma gates nothing the harness does not | S to M | SF; Generation B needs the seed that carries A |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
 | **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, S4-2, the pool, and S4-4, the budgets, are built**; S4-3 is measured and not needed yet (§3.2) | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
-| **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma. It also carries D11a's plumbing, for every function with a body and not only for exports: each function's class (§2.4 items 2 and 3) under a position-independent name, the `unspecified` marker and count, the passing outcome `runtime-checked`, the run-time checked callees in `assumes`, the baseline file and `yo verify --write-baseline`, the strict pragma failing `runtime-checked` and refusing baseline lines (D13), the D6 report naming the `requires` to write, and `yo init`'s templates specified. **This tree is gated in the same PR:** std's and `src/`'s baselines are generated, and CI fails on an `unspecified` or `trivial` function outside them. No flag does it: a package that has a baseline file is under D11a's rule from this step on (D13) | M to L, plus the tree sweep below | S0, S2b, S4, SD; gates G3, G5, G6 |
-| **S6c** | **Written specs are the default** (D11a). `unspecified` and `trivial` are errors in every build of every package, with no flag; the baseline file is the only exception. One flip, not one per package. The same PR specifies or baselines what the default reaches outside std and `src/` (measured 2026-12-09: 184 functions in `docs/en-US`, 11 in `pack/`, 296 in `tests/cli-cases`) and states the rule in the pack | S, plus that sweep | S6a; v0.3.0's docs pass; the eval of VERDICTS-104 ("What would change my mind") reported |
-| **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name. By D11a it erases a check only when every clause its proof used is proved or asserted at run time, and it never removes the assert of an unproved clause | S | S6a; gates G1, G2 |
+| **S6a** | **Report by default** (D7). One PR, no seed gate (the seed reads a file with no pragma as `runtime`). *By D14:* it deletes `Pragma.Verify` and `Pragma.VerifyOrAssert` (D4): about 230 files lose the line (198 and 24 test files, the nine of SF, `src/init.yo`'s template), `scripts/verify-both-modes.py` is deleted (one mode is left), no opt-out pragma is added and none is renamed; test files are run, not proved; every module that `check ./src`, `check ./std` and `yo build` reach passes the lenient mode. It also carries D11a's plumbing, for every function with a body and not only for exports: each function's class (§2.4 items 2 and 3) under a position-independent name, the `unspecified` marker and count, the passing outcome `runtime-checked`, the run-time checked callees in `assumes`, the baseline file and `yo verify --write-baseline`, the D6 report naming the `requires` to write, and `yo init`'s templates specified. **This tree is gated in the same PR:** std's and `src/`'s baselines are generated, and CI fails on an `unspecified` or `trivial` function outside them. No flag does it: a package that has a baseline file is under D11a's rule from this step on (D13) | M to L, plus the whole-tree condition below | S0, S2b, S4, SD, SE; gates G3, G5, G6 |
+| **S6c** | **Written specs are the default** (D11a). **Before the freeze** (D14, 2026-12-11; it was v0.3.1), behind its eval. It is the last item before v0.3.0: the freeze is the release that carries it, and v0.3.0 is cut right after it (maintainer, 2026-12-11). `unspecified` and `trivial` are errors in every build of every package, with no flag; the baseline file is the only exception. One flip, not one per package. The same PR specifies or baselines what the default reaches outside std and `src/` (measured 2026-12-09: 184 functions in `docs/en-US`, 11 in `pack/`, 296 in `tests/cli-cases`) and states the rule in the pack | S, plus that sweep | S6a; the spec sweep of the docs, the pack and the CLI cases, before or with it (it was v0.3.0's docs pass); the eval of VERDICTS-104 ("What would change my mind") reported |
+| **S6b** | **Erase by default** (D7, amended by D14): `proved_checks` defaults to `Erase`. It deletes nothing and is tied to no version. By D11a it erases a check only when every clause its proof used is proved or asserted at run time, and it never removes the assert of an unproved clause | S | S6a; gates G1a, G1b, G2 and S6a's |
 
 ### 3.1 Order with SPEC_AND_PROOF (maintainer, 2026-11-27)
 
@@ -461,11 +489,11 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
    - SD and S4 start at once. They touch neither specifications nor proofs, and they are the long poles of S6a.
 3. **S3 after SPEC_AND_PROOF PR 4.** Proving std bodies needs the std lemma library (T1), which is written as `lemma` and `logic` from its first line, so no std proof is written in `ghost_fn` and migrated afterwards. S4 continues meanwhile. S3 takes an `io`-path module after E-3 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) converts it (v0.2.84), so a std contract is written once, against a `Result` signature, and none on an `exn`-taking function.
 4. **S6a** when S4 and SD have landed and G3, G5 and G6 hold.
-5. **S6b** when S3 has landed and G1 holds (G2 holds with S2).
+5. **S6b** when G1a, G1b and G2 hold (G2 holds with S2). *Amended by D14:* it read "when S3 has landed and G1 holds"; S3 no longer gates the flip, it decides how much the flip removes.
 
 S3 and S5 no longer stand between the project and its first flip: S6a does not need
-std to be proved or the subset to be wide. They gate S6b (S3, through G1) and decide
-how much the default proves (S5).
+std to be proved or the subset to be wide. S3 decides how much S6b removes (D14: it no
+longer gates S6b through G1), and S5 decides how much the default proves.
 
 What S6a contains:
 
@@ -474,32 +502,37 @@ What S6a contains:
   today: the strip pass (`strip_proved_ensures_asserts`, one mode test in
   `verify_and_strip_tasks`, `src/verifier/driver.yo`) and guard elision
   (`record_elidable_guard_sites`, which `compile` calls). `requires` entry guards are
-  kept in every mode already. Its `--verify-mode` spelling is the PR's to choose;
+  kept in every mode already. *By D14:* SE makes both erasures the build's
+  (`proved_checks`), so report mode is the one module mode under `Keep`, with no
+  spelling of its own;
 - `yo build` proves every module of the package it builds (D10). Today `yo compile
   <entry>` arms only the entry file, so without this the default would report on
   `main.yo` and stay silent on every other module. It rests on S4's per-function
   cache, which is why S4 is among this step's dependencies;
-- an opt-out pragma back to `runtime` is added (none exists today);
-- by D13, `--verify-mode` and `build.verify`'s `mode` are settled here. VERDICTS-105
-  recommends deleting both: the pragma is then the only thing that picks a module's
-  mode. RV-1's ratchet also counts `unproven` and the number of modules with the strict
-  pragma, which may not fall;
-- the strict pragma is renamed: `Verify` reads as the ordinary choice and is the strict
-  one, which is the wrong way round for an author choosing by name;
+- `Pragma.Verify` and `Pragma.VerifyOrAssert` are deleted, with no alias and no
+  deprecation window (D4, as amended by D14): about 230 files lose the line, and nothing
+  replaces them (no opt-out pragma, no strict one). The deletion of `--verify-mode` and
+  `build.verify`'s `mode` is SE's (D14);
+- a `*.test.yo` file is run, not proved: its `test(...)` bodies and functions are not
+  proved by `check`, `compile` or `build`; its `law`, `lemma` and `logic` definitions are
+  (D14);
+- RV-1's ratchet also counts `unproven` and the functions that are not `ok`, which may
+  not rise;
 - the build's verify summary states the share of functions inside the subset, so the
   default never reads as "verified" while most code is outside it (§4, the note on G4);
-- **the tree sweep:** every module of `src/`, `std/` and `tests/` that does not verify
-  green at that commit gets the opt-out pragma, and the count of opted-out modules
-  becomes a ratchet that may only fall. Without the sweep the flip breaks the
-  repository's own build;
+- **the whole-tree condition** (D14 replaces the sweep that gave failing modules an
+  opt-out pragma): every module that `check ./src`, `check ./std` and `yo build` reach
+  passes the lenient mode; a module that does not is fixed, not marked. *Not measured:*
+  how many do not today;
 - the two standing texts are amended: [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md)
   §Non-goals ("No mandatory verification") and [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)
   §Non-goals ("`runtime` stays the default for everyone else").
 
 What S6b contains:
 
-- the default mode becomes `verify+`: the two erasures are switched on for it;
-- `Pragma.VerifyOrAssert` is deleted, with no alias and no deprecation window (D4).
+- `proved_checks` defaults to `Erase` (D14): the build's two erasures, by SAFE_MODE_5B
+  §5.1, are on unless an artifact says `Keep`. It deletes nothing. (*Amended by D14:* the
+  second bullet, "`Pragma.VerifyOrAssert` is deleted", moved to S6a.)
 
 ### 3.1 S2 as built
 
@@ -732,7 +765,8 @@ Each is a number or a verdict a CI job re-derives. None is asserted in prose.
 
 | Gate | Holds when |
 | --- | --- |
-| **G1** std is proved | the std modules a default-on program reaches report no `assumed` outcome outside the published FFI and raw-pointer list (S3) |
+| **G1a** erasure rests on nothing unchecked | every check `erase` removes has a proof with no unenforced assumption on its path (SAFE_MODE_5B §5.1 rule 3), for guards and `ensures` asserts; the FV job runs a kept twin for each unenforced kind (an `assumed()` clause, a callee's clause, a refinement, a `requires` that cannot run, a generic body) and `scripts/check-guard-elision.py` covers both kinds of check. **Holds from SE.** A step that lifts rule 3 (5B Phase 3; D11a's "proved or asserted at run time") adds its own twins |
+| **G1b** std's contracts and models are checked | std's baseline holds only waivers; and for each std type the encoder models natively and each std clause a lifting admits, S3 proves the body against it or RV-2 runs it under `keep`, with no disagreement and the count of proved clauses exercised stated. It replaces "no `assumed` outcome", which nine functions satisfy on a std that states nine contracts |
 | **G2** assumptions are checked | the issue of S2 is in `issues/fixed/`, with its fixtures. **Holds** (S2) |
 | **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS; both numbers are set from the first S4 measurement, not before |
 | **G4** the subset covers real code | a stated share of the functions in `tests/` and `std/` is inside the subset; the share is set from the first measurement after S5's first lever |
@@ -744,21 +778,26 @@ Which gate holds which step (D7):
 | Step | Gates |
 | --- | --- |
 | S6a, report by default | G3, G5, G6 |
-| S6c, written specs by default (D11a) | those of S6a; it erases nothing, so G1 and G2 do not gate it |
-| S6b, erase by default | G1, G2, and those of S6a |
+| S6c, written specs by default (D11a) | those of S6a; it erases nothing, so G1a, G1b and G2 do not gate it |
+| S6b, erase by default (`proved_checks` defaults to `Erase`, D14) | G1a, G1b, G2, and those of S6a |
 
 **G4's place is not ruled on.** *Judgment:* it is not a gate for S6a, because a default
 that reports and erases nothing is safe at any coverage, provided S6a's summary line
-states the coverage. It is a gate for S6b, and for any sentence in the docs or the
-roadmap that says Yo code is verified by default.
+states the coverage. *Amended by D14 (2026-12-11):* it is not a gate for S6b either,
+because a narrow erasure is safe at any coverage. It gates the sentence "Yo code is
+verified by default", in the docs or the roadmap.
 
 ## 5. Open questions
 
 1. **The names** of the strict pragma and of the opt-out pragma. *Input from D13:* the
    strict pragma now means "every function here is proved", so its name should say
-   proved.
+   proved. **Closed by D14 (2026-12-11):** no name is needed. 0.3 ships no verification
+   pragma; the strict pragma's work goes to "no fallback, no pass", the fixture harness
+   and RV-1's count ([`VERDICTS-110`](../verdicts/VERDICTS-110-verify-surface-before-0-3.md)).
 2. **Do `*.test.yo` files default too?** *Judgment:* yes, with the same rule; a test
-   body that indexes with a literal proves trivially.
+   body that indexes with a literal proves trivially. **Closed the other way by D14
+   (2026-12-11):** a test file is run, not proved; only its `law`, `lemma` and `logic`
+   definitions are.
 3. **G3's and G4's numbers.** Set by measurement, as the table says.
 4. **Decided 2026-11-15: D8, step S0. Done.** `verify+` is tested as the default
    it is about to become. The sweep (`scripts/verify-both-modes.py`, in the
@@ -890,7 +929,7 @@ roadmap that says Yo code is verified by default.
     each, through the per-function cache; `yo check <file>` keeps proving that
     file, which is the editing loop; a dependency, std included, is not proved
     by its consumer, and its contracts are the consumer's assumptions (that is
-    what G1 is for). S6b's erasure inside an imported module needs that
+    what G1b is for). S6b's erasure inside an imported module needs that
     module's proofs in the same build, which is SAFE_MODE 5b Phase 3. What a
     bare `yo compile <entry>` proves beyond its entry file is left to S6a's PR.
 12. **Cache keys must not carry a position.** §2.2: one inserted line re-solves
