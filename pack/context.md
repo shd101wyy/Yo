@@ -495,6 +495,8 @@ export(main);
   `Impl(Future(T))` (it runs under the receiver's `Io`); a fallible one is
   `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
   E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
+- `h.await()` waits for a spawned task on the `Io` it was started under and
+  returns `Option(T)` (`.None`: aborted); in a task, `io.await(h.join(io))`.
 - `Impl(Future(T))` is one concrete future: different or recursive futures
   are boxed, `BoxFuture.new(f)`, a `BoxFuture(T)` (E0630, E0936).
 - `io.spawn_scoped(f)`: a child that may borrow its frame; await its

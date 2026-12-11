@@ -219,6 +219,7 @@ io.state(&future)             // Query the current state of a Future (returns Fu
 io.spawn(future)              // Consume a cold Future and start it without waiting, returns JoinHandle(T)
 io.spawn(future, alloc : .Some(a)) // The same, with the task's block allocated from `a` (an `Allocator`)
 handle.await(io)              // Consume the handle: wait for the task, return Option(T) (.None on abort); a BLOCKING wait for main / plain fns
+handle.await()                // The same wait, driven by the Io the task was started under
 handle.join(io)               // Consume the handle into a Future of the same Option(T) (std/async): the form for inside a task
 handle.state()                // Borrow the handle: the task's FutureState (also is_finished(), abort(), as_ptr())
 yield_now(io)                 // (std/async/waker) Create a pending Future completed by the next loop turn (yields control to the event loop)
@@ -233,7 +234,7 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 2. `io.await(future)` starts a cold future and runs it sequentially to completion
 3. `io.state(&future)` returns the current `FutureState` without blocking or starting the Future
 4. `io.spawn(future)` consumes a cold future and starts it without waiting — returns `JoinHandle(T)` for later awaiting
-5. `handle.await(io)` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
+5. `handle.await(io)` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. `handle.await()` is the same wait on the `Io` the task was started under (the receiver of its `io.spawn`), so a task spawned through a decorator is waited through that decorator's `run_until`; a finished or aborted task is read without calling any entry. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
 6. A Future is **move-only**: `io.await` and `io.spawn` consume it, so an aborted task is reachable only through its `JoinHandle`, which reads `.None`
 7. All async code runs on the **same thread** — no thread spawning
 8. `yield_now()` suspends the current task and yields to other ready tasks in the event loop

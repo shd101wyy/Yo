@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token } :: import("../../token.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
-{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_YIELD, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_YIELD, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_lowering, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
@@ -210,6 +210,46 @@ is_io_task_start_call :: (fn(expr : &AstExpr) -> bool)(is_io_spawn_call(expr) ||
 /// `std/async`). Only the recorded marker names it.
 is_scoped_join_handle_await_call :: (fn(expr : &AstExpr) -> bool)(
   _is_builtin_call(expr, "__yo_scoped_join_handle_await", false)
+);
+/// Whether `marker` names a join handle's wait (`JoinHandle.await`, the end
+/// of a scoped child's join), whose `io` `yo fix --handle-await` drops (JH-A,
+/// plans/backlog/USER_DEFINED_IO_EXECUTORS.md §16.4).
+is_join_handle_await_builtin :: (fn(marker : &String) -> bool)(
+  (marker.* == "__yo_join_handle_await") || (marker.* == "__yo_scoped_join_handle_await")
+);
+/// A join handle's wait written with its `io`, as `yo fix --handle-await`
+/// reads it (`take_handle_await_fixes`): the callee's token (`await` in
+/// `h.await(io)`, the builtin's name in a call spelled as a function) by
+/// file and byte offset, and whether the call is a method call, whose only
+/// argument is the `io`.
+HandleAwaitFix :: struct(path : String, byte : u32, row : u32, col : u32, method : bool);
+derive(HandleAwaitFix, Clone);
+(mut(g_handle_await_fix) : bool) = false;
+(g_handle_await_fixes : RefCell(ArrayList(HandleAwaitFix))) = RefCell(ArrayList(HandleAwaitFix)).new(ArrayList(HandleAwaitFix).new());
+/// Record the sites `yo fix --handle-await` rewrites from now on.
+set_handle_await_fix :: (fn(on : bool) -> unit)({
+  g_handle_await_fix = on;
+});
+/// Record `call`, a join handle's wait that passes its `io`, when the fix
+/// records: `h.await(io)` by its `await` token, a call spelled as a function
+/// by its callee's.
+note_handle_await_io_site :: (fn(call : &AstExpr) -> unit)(
+  if(g_handle_await_fix, {
+    callee := match(call, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), _ => return());
+    method := match(&callee, Rc(.FnCall(_, _, Rc(dargs), true, _)) => (dargs.len() == usize(2)), _ => false);
+    name := cond(
+      method => match(&callee, Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(1)).cloned(), .Some(n) => n, .None => return()), _ => return()),
+      ast_expr_is_atom(&callee) => callee,
+      true => return()
+    );
+    tok := ast_expr_token(&name);
+    fix := HandleAwaitFix(path : tok.*.module_path.*.clone(), byte : tok.*.byte_offset, row : tok.*.row, col : tok.*.column, method : method);
+    g_handle_await_fixes.with_mut({ fix }(xs) => xs.push(fix));
+  })
+);
+/// The recorded sites, emptied.
+take_handle_await_fixes :: (fn() -> ArrayList(HandleAwaitFix))(
+  g_handle_await_fixes.with_mut(xs => xs.split_off(usize(0)))
 );
 /// Checks if an expression is a JoinHandle.await(io, JoinHandle) call.
 /// Structurally: any `x.await(..., x)` where x is NOT "io".
@@ -1707,6 +1747,11 @@ export(
   is_io_task_start_call,
   is_scoped_join_handle_await_call,
   is_join_handle_await_call,
+  is_join_handle_await_builtin,
+  HandleAwaitFix,
+  set_handle_await_fix,
+  note_handle_await_io_site,
+  take_handle_await_fixes,
   IO_BUILTIN_NONE,
   // Named-future resolution (codegen's dispatch-mode cond awaits resolve each
   // BRANCH's future the same way the analysis resolved the representative's)

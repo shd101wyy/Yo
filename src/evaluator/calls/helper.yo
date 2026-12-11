@@ -138,7 +138,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type_for_codegen_param,
   is_escapable_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, note_handle_await_io_site, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -8049,6 +8049,20 @@ try_to_call_function_with_arguments :: (
           ofi = (ofi + usize(1));
         });
         n_required = nr;
+      });
+      // `JoinHandle.await` may leave out its `io` (JH-A,
+      // plans/backlog/USER_DEFINED_IO_EXECUTORS.md §16.4 and §16.8): the
+      // wait then runs on the `Io` the task was started under, which codegen
+      // reads out of the task block. The prelude still declares the `io`
+      // (the seed's codegen needs it); JH-B removes the parameter and this
+      // rule.
+      if(match(&__fm8.*.*.extern_name, .Some(jh_en) => (jh_en.* == "__yo_join_handle_await"), .None => false) && (n_required == n_params), {
+        n_required = (n_params - usize(1));
+      });
+      // A join handle's wait that passes its `io`: the site `yo fix
+      // --handle-await` drops the argument at.
+      if(match(&__fm8.*.*.extern_name, .Some(jh_en2) => is_join_handle_await_builtin(&jh_en2.*), .None => false) && (n_args == n_params), {
+        note_handle_await_io_site(expr);
       });
       // Variadic functions (C-style `...` externs like `snprintf`) accept any
       // number of extra arguments — the count check is skipped entirely for

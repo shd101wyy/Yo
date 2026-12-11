@@ -215,6 +215,7 @@ io.state(&future)             // 查询 Future 的当前状态（返回 FutureSt
 io.spawn(future)          // 消耗冷 Future 并启动但不等待，返回 JoinHandle(T)
 io.spawn(future, alloc : .Some(a)) // 同上，任务块从分配器 `a`（一个 `Allocator`）分配
 handle.await(io)              // 消耗句柄：等待已 spawn 的任务，返回 Option(T)（中止时返回 .None）；阻塞等待，用于 main / 普通 fn
+handle.await()                // 同样的等待，由任务启动时所用的 Io 驱动
 handle.join(io)        // 消耗句柄，得到同样 Option(T) 的 Future（std/async）：任务内部用这个
 handle.state()         // 借用句柄：任务的 FutureState（is_finished()、abort()、as_ptr() 同样借用）
 yield_now()                   // （std/async/waker）创建预完成的 Future（将控制权让给事件循环）
@@ -226,7 +227,7 @@ yield_now()                   // （std/async/waker）创建预完成的 Future�
 2. `io.await(future)` 启动冷 Future 并顺序运行至完成
 3. `io.state(&future)` 返回当前 `FutureState`，不会阻塞或启动 Future
 4. `io.spawn(future)` 消耗冷 Future 并启动但不等待——返回 `JoinHandle(T)` 以便后续 await
-5. `handle.await(io)` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
+5. `handle.await(io)` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。`handle.await()` 是同样的等待，运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
 6. Future 是**只可移动**的值：`io.await` 和 `io.spawn` 消耗它，因此已中止的任务只能通过它的 `JoinHandle` 访问，读出 `.None`
 7. 所有异步代码运行在**同一线程**上——不会创建新线程
 8. `yield_now()` 挂起当前任务，将控制权让给事件循环中其他就绪的任务

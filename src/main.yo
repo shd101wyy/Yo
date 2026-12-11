@@ -205,7 +205,7 @@ json :: import("std/encoding/json");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
 { clear_module_cache, module_cache_keys } :: import("./evaluator/module-loader.yo");
-{ print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
+{ print_await_graph_if_requested, HandleAwaitFix, set_handle_await_fix, take_handle_await_fixes } :: import("./evaluator/async/await-analysis.yo");
 { resolve_module_path_ex, lookup_import_root, module_name_offends, module_name_kebab, renamed_module_candidates } :: import("./evaluator/exprs/import.yo");
 { reset_trait_type_args, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("./expr-info.yo");
 { run_check_watch, run_watch_once, watch_snapshot, wait_for_change, invalidate_changed_files } :: import("./check-watch.yo");
@@ -216,7 +216,7 @@ json :: import("std/encoding/json");
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
-{ run_fix_generic_bounds } :: import("./fix-generic-bounds.yo");
+{ run_fix_generic_bounds, _GB_NONE, _gb_lex, _gb_arg_end, _gb_canon } :: import("./fix-generic-bounds.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -1871,6 +1871,110 @@ _run_module_names :: (
   });
   .Ok(())
 });
+/// `yo fix --handle-await` (JH-A, plans/backlog/USER_DEFINED_IO_EXECUTORS.md
+/// §16.4): drop the `io` of every join handle's wait in `files` that the
+/// evaluator resolved to the builtin, `h.await(io)` → `h.await()`. The
+/// evaluator records each such call by its callee's token
+/// (`take_handle_await_fixes`), so a type's own `await` method is not
+/// touched; the edit removes the text between the call's parentheses (a
+/// method call) or from the second argument's comma (a call spelled as a
+/// function), so comments and layout elsewhere survive.
+_run_fix_handle_await :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Result(unit, AnyError))({
+  prefer_entry_std_root(files);
+  std_path := resolve_std_path();
+  set_handle_await_fix(true);
+  if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
+    return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
+  });
+  (n_failed : usize) = usize(0);
+  (li : usize) = usize(0);
+  while(li < files.len(), li = (li + usize(1)), {
+    outcome := try(mm_load_file(files(li).clone(), std_path.clone(), false, io));
+    if(!outcome.ok, {
+      n_failed = (n_failed + usize(1));
+      println(`fix: handle-await: ${files(li)} does not evaluate; run \`yo check ${files(li)}\` first`);
+      _drop := _take_load_error();
+    });
+  });
+  set_handle_await_fix(false);
+  if(n_failed > usize(0), {
+    return(.Err(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`))));
+  });
+  sites := take_handle_await_fixes();
+  (n_edits : usize) = usize(0);
+  (n_files : usize) = usize(0);
+  (wi : usize) = usize(0);
+  while(wi < files.len(), wi = (wi + usize(1)), {
+    abs := _gb_canon(&files(wi), &std_path);
+    // This file's sites, once each: a body evaluated twice records twice.
+    mine := ArrayList(HandleAwaitFix).new();
+    (si : usize) = usize(0);
+    while(si < sites.len(), si = (si + usize(1)), {
+      if(_gb_canon(&sites(si).path, &std_path) == abs, {
+        (dup : bool) = false;
+        (mi : usize) = usize(0);
+        while(mi < mine.len(), mi = (mi + usize(1)), {
+          if(mine(mi).byte == sites(si).byte, {
+            dup = true;
+          });
+        });
+        if(!dup, {
+          mine.push(sites(si).clone());
+        });
+      });
+    });
+    if(mine.len() > usize(0), {
+      src := String.from_bytes(try(read_file_sync(abs.clone())));
+      toks := match(_gb_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs} does not lex`)))));
+      mine.sort_by(&mut ((x, y) => x.byte.cmp(&y.byte)));
+      out := String.new();
+      (cur : usize) = usize(0);
+      (n_here : usize) = usize(0);
+      (ti : usize) = usize(0);
+      (mj : usize) = usize(0);
+      while(mj < mine.len(), mj = (mj + usize(1)), {
+        site := mine(mj).clone();
+        while((ti < toks.len()) && (toks(ti).start < usize(site.byte)), {
+          ti = (ti + usize(1));
+        });
+        // The callee token, then the call's `(`: the range dropped ends at
+        // its `)`.
+        if(((ti + usize(1)) < toks.len()) && (toks(ti).start == usize(site.byte)) && (toks((ti + usize(1))).kind == TokenKind.LParen) && (toks((ti + usize(1))).close != _GB_NONE), {
+          open := (ti + usize(1));
+          close := toks(open).close;
+          (from : usize) = _GB_NONE;
+          if(site.method, {
+            if(close > (open + usize(1)), {
+              from = (toks(open).start + usize(1));
+            });
+          }, {
+            first_end := _gb_arg_end(&toks, (open + usize(1)));
+            if((first_end < close) && (toks(first_end).kind == TokenKind.Comma), {
+              from = toks(first_end).start;
+            });
+          });
+          if((from != _GB_NONE) && (from >= cur), {
+            out.push_str(src.substring(cur, from).as_str());
+            cur = toks(close).start;
+            n_here = (n_here + usize(1));
+            println(`fix: handle-await: ${files(wi)}:${(site.row + u32(1)).to_string()}:${(site.col + u32(1)).to_string()}: ${toks(ti).text}(...) drops its io argument`);
+          });
+        });
+      });
+      out.push_str(src.substring(cur, src.len()).as_str());
+      if(n_here > usize(0), {
+        n_edits = (n_edits + n_here);
+        n_files = (n_files + usize(1));
+        if(!dry_run, {
+          try(io.await(write_string(Path.new(abs.as_str()), out.as_str(), io)));
+        });
+      });
+    });
+  });
+  verb := if(dry_run, String.from("would make"), String.from("made"));
+  println(`fix: handle-await: ${verb} ${n_edits.to_string()} edit(s) in ${n_files.to_string()} file(s)`);
+  .Ok(())
+});
 /// `yo fix <path> [--dry-run]` — apply the mechanical repairs the compiler
 /// already computed (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §2).
 ///
@@ -1887,12 +1991,13 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--handle-await]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
   (generic_bounds : bool) = false;
+  (handle_await : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1919,6 +2024,10 @@ run_fix :: (
         generic_bounds = true;
         ai = (ai + usize(1));
       },
+      (a == "--handle-await") => {
+        handle_await = true;
+        ai = (ai + usize(1));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -1929,7 +2038,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--handle-await]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -1980,6 +2089,11 @@ run_fix :: (
   });
   if(files.len() == usize(0), {
     return(.Err(dyn(Box.new(`fix: no .yo files found at ${target_path}`))));
+  });
+  // `--handle-await` drops the `io` of each join handle's wait (JH-A).
+  if(handle_await, {
+    try(_run_fix_handle_await(&files, dry_run, io));
+    return(.Ok(()));
   });
   // `--generic-bounds` writes the bounds E0634 asks for
   // (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-2; src/fix-generic-bounds.yo).
@@ -11746,6 +11860,11 @@ Options:
                             duck(U) binder adds duck(T). A use no known
                             bound provides is reported, and the run exits
                             non-zero; run it again until it reports nothing
+  --handle-await            Drop the io argument of every JoinHandle wait:
+                            h.await(io) becomes h.await(), which waits on
+                            the Io the task was started under. Only a call
+                            that resolves to the handle's wait is
+                            rewritten; a type's own await method stays
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -11755,7 +11874,8 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix ./src --generic-bounds`,
+  $ yo fix ./src --generic-bounds
+  $ yo fix ./tests --handle-await`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -11778,6 +11898,10 @@ Examples:
                             把受检的 T 传给 duck(U) 参数时添加 duck(T)。
                             没有已知约束能提供的用法会逐一报告，并以非零
                             状态退出；请重复运行，直到不再报告
+  --handle-await            删去每个 JoinHandle 等待的 io 参数：
+                            h.await(io) 改为 h.await()，它在任务启动时
+                            所用的 Io 上等待。只改写解析到句柄等待的调用；
+                            类型自己的 await 方法保持不变
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -11786,7 +11910,8 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix ./src --generic-bounds`
+  $ yo fix ./src --generic-bounds
+  $ yo fix ./tests --handle-await`
       )
     ),
     "check" => Option(String).Some(

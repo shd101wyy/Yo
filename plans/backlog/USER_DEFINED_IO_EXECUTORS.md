@@ -27,7 +27,9 @@ worker and a test body are handed; it is a per-thread factory, and no `Io`
 becomes reachable by name (with EX-3, target v0.3.3). (3) Under
 `YO_ASYNC_STRICT=1` a task that registers a wait with an executor other than
 its own panics (with EX-3). D10, three statements of §5, one of §10 and one
-of §13 are marked where they stand. Nothing of §16 is built.
+of §13 are marked where they stand. JH-A is built (v0.2.88): `h.await()`
+compiles against the prelude's two-parameter declaration, and `yo fix
+--handle-await` drops the argument. The rest of §16 is not built.
 
 The maintainer asked, on 2026-12-02:
 
@@ -854,7 +856,8 @@ sleeps : Cell(i32))`.
 ## 16. Amendment: a task's wait runs on its own `Io`, the root declares `global_io`, and a task waits only on its own executor
 
 **Status: amendment, designed 2026-12-10 (Fable 5.2) and adopted by the
-maintainer that day. Nothing is built. The fact base is `origin/develop`
+maintainer that day. JH-A is built (v0.2.88, §16.8); JH-B, GI and XE are
+not. The fact base is `origin/develop`
 `3882a2ec3`; "measured" means a program compiled that day with the v0.2.86
 seed against this tree's `std/`.**
 
@@ -1037,6 +1040,16 @@ if (state(fut) != -1 && state(fut) != -2) {     // not terminal (X4)
 
 `__yo_task_io` is emitted beside `__yo_future_set_io`, which writes the slot
 it reads. It is the reader EX-3's `Task.io()` needs (§8), built early.
+
+*As built in JH-A:* `__yo_task_io(fut, &io, sizeof(io))` is emitted only in a
+program that has a wait without `io`, at the end of the declarations, so a
+program with none emits the C it did before. Its text lives beside the
+runtime block that defines `__yo_future_set_io`
+(`emit_task_io_reader`, `src/codegen/types/generation.yo`). The evaluator
+accepts the omitted argument for `__yo_join_handle_await` only; codegen
+lowers either builtin without one (the lowering keys on the argument's
+absence), which is what JH-B's std, with the one-parameter declarations,
+needs from a JH-A seed.
 
 **Representation and size.** `JoinHandle(T)` stays `struct(__future : *T)`:
 8 bytes in a local, in a frame that holds a handle across an `await` and in
