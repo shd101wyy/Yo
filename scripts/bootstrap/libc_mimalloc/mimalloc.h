@@ -17,8 +17,9 @@
 #define mi_realloc realloc
 #define mi_free free
 #define mi_aligned_alloc aligned_alloc
-/* std/heap/mimalloc.yo, the compiler's declared heap on Linux, calls the
- * aligned pair. An alignment of 16 or less is malloc's own; a larger one is C11
+/* std/heap/mimalloc.yo, the compiler's declared heap on Linux, calls
+ * mi_malloc and mi_realloc for an alignment of 16 or less and the aligned pair
+ * above it. An alignment of 16 or less is malloc's own; a larger one is C11
  * aligned_alloc with the size rounded up to it. A block of either is released
  * by free, so mi_free stays free. */
 static inline void* mi_malloc_aligned(size_t size, size_t alignment) {

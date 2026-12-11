@@ -13,7 +13,10 @@
 //!   root that picks its heap per target imports this module only in the arm
 //!   that uses it, so another target never links it.
 //! - **One family.** mimalloc serves every alignment from one heap, so `free`
-//!   ignores the alignment and `realloc` keeps an aligned block aligned.
+//!   ignores the alignment and `realloc` keeps an aligned block aligned. An
+//!   alignment of 16 or less, which every plain block gets, takes `mi_malloc`
+//!   and `mi_realloc`: the aligned calls cost the compiler 6.4% more
+//!   instructions on `check src/main.yo` (measured 2026-12-12).
 //! - **Only Yo's blocks.** It replaces the program's six `__yo_*` entry points,
 //!   not the C library's `malloc`: a buffer that C code allocates or frees
 //!   stays on libc's heap.
@@ -25,6 +28,8 @@ pragma(Pragma.AllowUnsafe);
 link_bundled("mimalloc");
 _mi :: c_include(
   "<mimalloc.h>",
+  mi_malloc : (fn(size : usize) -> ?*void),
+  mi_realloc : (fn(p : ?*void, newsize : usize) -> ?*void),
   mi_malloc_aligned : (fn(size : usize, alignment : usize) -> ?*void),
   mi_realloc_aligned : (fn(p : ?*void, newsize : usize, alignment : usize) -> ?*void),
   mi_free : (fn(p : ?*void) -> unit)
@@ -37,9 +42,17 @@ derive(MimallocAlloc, Clone, Copy);
 impl(
   MimallocAlloc,
   GlobalAlloc(
-    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(unsafe(_mi.mi_malloc_aligned(size, align))),
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
+      cond(
+        (align <= usize(16)) => unsafe(_mi.mi_malloc(size)),
+        true => unsafe(_mi.mi_malloc_aligned(size, align))
+      )
+    ),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
-      unsafe(_mi.mi_realloc_aligned(ptr, new_size, align))
+      cond(
+        (align <= usize(16)) => unsafe(_mi.mi_realloc(ptr, new_size)),
+        true => unsafe(_mi.mi_realloc_aligned(ptr, new_size, align))
+      )
     ),
     free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(_mi.mi_free(ptr)))
   )
