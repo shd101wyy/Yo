@@ -302,9 +302,10 @@ join_handle_future_field_c_type :: (fn(ty : &TypeValue, context : &mut FunctionG
     _ => String.from("void*")
   )
 );
-/// `JoinHandle.await(io)` — poll a spawned task, return Option(T). Casts the
-/// handle's void* future to a common header layout, polls until completed/aborted,
-/// and builds .Some(result)/.None.
+/// `JoinHandle.await(io)` / `JoinHandle.await()` — wait for a spawned task,
+/// return Option(T). Casts the handle's void* future to a common header
+/// layout, drives the given `Io`'s (or, with none, the task's own `Io`'s)
+/// `run_until` until it is completed/aborted, and builds .Some(result)/.None.
 generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   // Method call: expr.func is `.`(handle, "await"); self (JoinHandle) is func.args[0].
   func_expr := match(expr, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), _ => return(codegen_fatal_expr(String.from("JoinHandle.await requires a self argument"))));
@@ -319,8 +320,10 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   handle_code := _call_generate_expr(&handle_arg, indent.clone(), context);
   // `h.await(io)`'s io (`JoinHandle.await(h, io)` spelled as a call: the
   // second argument): the wait goes through its table's `run_until` (§2.1).
+  // A wait written without one (`h.await()`, JH-A) runs on the task's own
+  // `Io` (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §16.4).
   jh_io_expr := if(func_is_call, ast_call_args_unmarked(expr).get(usize(0)).cloned(), ast_call_args_unmarked(expr).get(usize(1)).cloned());
-  jh_io_code := io_vtable_lowering_code(&jh_io_expr, indent, context);
+  jh_io_code := if(jh_io_expr.is_some(), io_vtable_lowering_code(&jh_io_expr, indent, context), String.new());
   // The handle keeps its reference until its Drop: a `ref` handle reads
   // the future through its cell, a value handle holds it in its field.
   handle_is_value := match(context.base.get_expr_info(&handle_arg), .Some(hei) => join_handle_is_value_struct(&hei.ty()), .None => false);
@@ -362,7 +365,22 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   context.base.emitter.emit_string_line(`${indent.clone()}    ${result_type_name.clone()} result;`);
   context.base.emitter.emit_string_line(`${indent.clone()}  };`);
   context.base.emitter.emit_string_line(`${indent.clone()}  struct ${header_struct_name.clone()}* ${header_var.clone()} = (struct ${header_struct_name.clone()}*)${fut_var.clone()};`);
-  context.base.emitter.emit_string_line(`${indent.clone()}  ${io_vtable_entry_statement(&jh_io_expr, &jh_io_code, "run_until", &fut_var, context)}`);
+  if(jh_io_expr.is_some(), {
+    context.base.emitter.emit_string_line(`${indent.clone()}  ${io_vtable_entry_statement(&jh_io_expr, &jh_io_code, "run_until", &fut_var, context)}`);
+  }, {
+    // The task's own `Io`: its root frame's `Io` slot (`__yo_task_io`). A
+    // terminal task needs no loop and calls no entry (X4); an operation cell
+    // has no slot and is driven by the thread's native loop, the only
+    // executor that makes a pending cell (X6).
+    task_io_ty := match(&context.base.io_type, .Some(t) => Rc.clone(t), .None => return(codegen_fatal_expr(String.from("JoinHandle.await without an Io: this program has no prelude Io"))));
+    task_io_c := get_type_string(&task_io_ty, &mut context.base);
+    context.uses_task_io = true;
+    context.base.emitter.emit_string_line(`${indent.clone()}  if (${header_var.clone()}->state != -1 && ${header_var.clone()}->state != -2) {`);
+    context.base.emitter.emit_string_line(`${indent.clone()}    ${task_io_c} __jh_io;`);
+    context.base.emitter.emit_string_line(`${indent.clone()}    if (__yo_task_io(${fut_var.clone()}, &__jh_io, sizeof(__jh_io))) ${io_vtable_future_call(&String.from("__jh_io"), &task_io_ty, "run_until", &fut_var)};`);
+    context.base.emitter.emit_string_line(`${indent.clone()}    else __yo_io_run_until(${fut_var.clone()});`);
+    context.base.emitter.emit_string_line(`${indent.clone()}  }`);
+  });
   context.base.emitter.emit_string_line(`${indent.clone()}  int __jh_state = ${header_var.clone()}->state;`);
   context.base.emitter.emit_string_line(`${indent.clone()}  if (__jh_state == -1) {`);
   if(is_result_unit, {

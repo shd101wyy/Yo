@@ -2437,7 +2437,27 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   // is declared at once (`register_future_value`).
   flush_future_value_structs(context);
 });
+/// Read the `Io` a task was started under into `io` (`size` bytes): its
+/// root frame's `Io` slot, at its type's `io_offset`, which
+/// `__yo_future_set_io` wrote. False for a future with no slot (an
+/// operation cell, a type that takes no `Io`). The wait of `h.await()` reads
+/// it (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §16.4), so it is emitted
+/// only for a program that has one (`uses_task_io`), after the bodies.
+emit_task_io_reader :: (fn(context : &mut CodeGenContext) -> unit)(
+  context.emitter.emit_declaration_string_line(
+    `
+// The Io a task runs under: its root frame's Io slot (vt->io_offset), the
+// one __yo_future_set_io wrote. False when the future has none.
+static inline bool __yo_task_io(const void* fut, void* io, size_t size) {
+  const __yo_future_vtable_t* vt = ((const __yo_future_header_t*)fut)->vt;
+  if (!vt || vt->io_offset == (size_t)-1) return false;
+  memcpy(io, (const char*)fut + vt->io_offset, size);
+  return true;
+}`
+  )
+);
 export(
+  emit_task_io_reader,
   generate_str_type_declaration,
   generate_struct_declaration,
   generate_tuple_declaration,

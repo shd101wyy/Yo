@@ -1,0 +1,63 @@
+$ yo fix main.yo wait.test.yo --handle-await --dry-run
+fix: handle-await: main.yo:14:11: await(...) drops its io argument
+fix: handle-await: main.yo:19:19: await(...) drops its io argument
+fix: handle-await: wait.test.yo:6:12: await(...) drops its io argument
+fix: handle-await: would make 3 edit(s) in 2 file(s)
+rc=0
+$ yo fix main.yo wait.test.yo --handle-await
+fix: handle-await: main.yo:14:11: await(...) drops its io argument
+fix: handle-await: main.yo:19:19: await(...) drops its io argument
+fix: handle-await: wait.test.yo:6:12: await(...) drops its io argument
+fix: handle-await: made 3 edit(s) in 2 file(s)
+rc=0
+$ !cat main.yo wait.test.yo
+// JH-A: `yo fix --handle-await` drops the `io` of each JoinHandle wait.
+{ println } :: import("std/fmt");
+
+/// A type's own `await` method is not the handle's wait: it keeps its `io`.
+Ticket :: struct(v : i32);
+impl(Ticket, await : (fn(self : Self, io : Io) -> i32)(self.v + i32(1)));
+
+work :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => (n * i32(2)))
+);
+/// A plain function that spawns a task and waits for it.
+wait_plain :: (fn(n : i32, io : Io) -> i32)({
+  h := io.spawn(work(n, io));
+  match(h.await(), .Some(v) => v, .None => i32(-1))
+});
+
+main :: (fn(io : Io) -> unit)({
+  h := io.spawn(work(i32(20), io));
+  println(match(h.await(), .Some(v) => v, .None => i32(-1)));
+  println(wait_plain(i32(3), io));
+  t := Ticket(v : i32(41));
+  println(t.await(io));
+});
+export(main);
+// A test body's wait is rewritten too.
+{ assert } :: import("std/assert");
+
+test("a spawned task is waited for", {
+  h := io.spawn(io.async((io : Io) => i32(7)));
+  assert(h.await() == Option(i32).Some(i32(7)), "the task's result");
+});
+rc=0
+$ yo fix main.yo wait.test.yo --handle-await
+fix: handle-await: made 0 edit(s) in 0 file(s)
+rc=0
+$ yo check main.yo wait.test.yo --test-bodies
+check: parsing <REPO>/std/prelude.yo
+check: parsed <PRELUDE_EXPRS> top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs (prelude)
+check: <REPO>/std/prelude.yo — evaluator OK
+check: parsing main.yo
+check: parsed 8 top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs
+check: main.yo — evaluator OK
+check: parsing wait.test.yo
+check: parsed 3 top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs
+check: wait.test.yo — evaluator OK
+check: 2/2 file(s) passed
+rc=0

@@ -469,3 +469,86 @@ _spawn_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
 test("an io.async body that spawns its own function's future starts it", {
   assert(io.await(_spawn_countdown(i32(5), io)) == i32(5), "every level completed");
 });
+// ---------------------------------------------------------------------------
+// `h.await()` waits on the `Io` its task was started under: the task block
+// records it, and the wait reads it there
+// (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §16.4, JH-A).
+// ---------------------------------------------------------------------------
+_externs :: import("std/sys/externs");
+IO_future :: import("std/sys/future");
+/// A decorator over the native `Io` that counts `spawn` and `run_until`
+/// and forwards both.
+_RunCount :: struct(inner : Io, spawns : i32, runs : i32);
+_run_count_of :: (fn(ctx : ?*void) -> *_RunCount)((*_RunCount)(ctx.unwrap()));
+_rc_spawn :: (fn(ctx : ?*void, fut : *void) -> unit)({
+  c := _run_count_of(ctx);
+  unsafe(c.*.spawns = (c.*.spawns + i32(1)));
+  unsafe(c.*.inner.vtable.*.spawn(c.*.inner.ctx, fut));
+});
+_rc_run_until :: (fn(ctx : ?*void, fut : *void) -> unit)({
+  c := _run_count_of(ctx);
+  unsafe(c.*.runs = (c.*.runs + i32(1)));
+  unsafe(c.*.inner.vtable.*.run_until(c.*.inner.ctx, fut));
+});
+_rc_table :: (fn(native : Io) -> IoVTable)({
+  mut(vt) := native.vtable.*;
+  vt.spawn = _rc_spawn;
+  vt.run_until = _rc_run_until;
+  vt
+});
+/// An `Io` over `c` and `vt`, which must outlive every task spawned on it.
+_rc_io :: (fn(c : *_RunCount, vt : *IoVTable) -> Io)(Io(ctx : .Some((*void)(c)), vtable : vt));
+_slow :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ v }(io : Io) => {
+    io.await(sleep(u64(5), io));
+    v
+  })
+);
+/// A plain function that waits for a task it is handed.
+_wait_plain :: (fn(h : JoinHandle(i32)) -> i32)(match(h.await(), .Some(v) => v, .None => i32(-1)));
+/// `join`'s shape: park until the task is terminal, then wait for it.
+_join_tail :: (fn(h : JoinHandle(i32), io : Io) -> Impl(Future(Option(i32))))(
+  io.async({ h }(io : Io) => {
+    w := IO_future.park(io);
+    unsafe(_externs.__yo_join_wait_add(&w, h.as_ptr()));
+    _w := io.await(w);
+    h.await()
+  })
+);
+test("h.await() waits in main, in a plain function and as a join's tail", {
+  h := io.spawn(_slow(i32(4), io));
+  assert(h.await() == Option(i32).Some(i32(4)), "a wait in the test body");
+  assert(_wait_plain(io.spawn(_slow(i32(6), io))) == i32(6), "a wait in a plain function");
+  assert(io.await(_join_tail(io.spawn(_slow(i32(9), io)), io)) == Option(i32).Some(i32(9)), "a join's tail");
+  h_ab := io.spawn(_slow(i32(1), io));
+  h_ab.abort();
+  assert(h_ab.await().is_none(), "an aborted task reads .None");
+});
+test("h.await() of a suspended task drives the run_until of the Io it was spawned on", {
+  mut(c) := _RunCount(inner : io, spawns : i32(0), runs : i32(0));
+  mut(vt) := _rc_table(io);
+  deco := _rc_io(addr_of(c), addr_of(vt));
+  h := deco.spawn(_slow(i32(5), deco));
+  assert(c.spawns == i32(1), `the spawn went through the decorator: ${c.spawns}`);
+  assert(!h.is_finished(), "the task is suspended in its sleep");
+  assert(h.await() == Option(i32).Some(i32(5)), "the task's result");
+  assert(c.runs == i32(1), `the wait drove the decorator's run_until: ${c.runs}`);
+});
+test("h.await() of a finished task calls no entry", {
+  mut(c) := _RunCount(inner : io, spawns : i32(0), runs : i32(0));
+  mut(vt) := _rc_table(io);
+  deco := _rc_io(addr_of(c), addr_of(vt));
+  h := deco.spawn(deco.async((io : Io) => i32(2)));
+  assert(h.is_finished(), "a task with no suspension finishes inside its spawn");
+  assert(h.await() == Option(i32).Some(i32(2)), "the task's result");
+  h_ab := deco.spawn(_slow(i32(1), deco));
+  h_ab.abort();
+  assert(h_ab.await().is_none(), "an aborted task reads .None");
+  assert(io.await(_join_tail(deco.spawn(_slow(i32(7), deco)), io)) == Option(i32).Some(i32(7)), "a join's tail");
+  assert(c.runs == i32(0), `no wait reached run_until: ${c.runs}`);
+});
+test("h.await() of an operation cell's handle waits on the native loop", {
+  h := io.spawn(io.vtable.*.sleep(io.ctx, u64(10)));
+  assert(!h.is_finished(), "the sleep is pending");
+  assert(h.await().is_some(), "the operation completed");
+});

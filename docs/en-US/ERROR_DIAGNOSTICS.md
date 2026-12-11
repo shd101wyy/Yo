@@ -145,6 +145,12 @@ definition-time trial stops at a body's first failure, so a site behind it
 shows once that failure is gone: run the fix again until it reports nothing.
 Rewritten files are formatted; `--dry-run` prints what it would do.
 
+`yo fix <path>... --handle-await` drops the `io` argument of every
+`JoinHandle` wait: `h.await(io)` becomes `h.await()`, which waits on the `Io`
+the task was started under. Only a call the compiler resolves to the handle's
+wait is rewritten (a type's own `await` method keeps its argument), so the
+files must evaluate; `--dry-run` prints the sites without writing.
+
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or

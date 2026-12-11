@@ -1,0 +1,24 @@
+// JH-A: `yo fix --handle-await` drops the `io` of each JoinHandle wait.
+{ println } :: import("std/fmt");
+
+/// A type's own `await` method is not the handle's wait: it keeps its `io`.
+Ticket :: struct(v : i32);
+impl(Ticket, await : (fn(self : Self, io : Io) -> i32)(self.v + i32(1)));
+
+work :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => (n * i32(2)))
+);
+/// A plain function that spawns a task and waits for it.
+wait_plain :: (fn(n : i32, io : Io) -> i32)({
+  h := io.spawn(work(n, io));
+  match(h.await(io), .Some(v) => v, .None => i32(-1))
+});
+
+main :: (fn(io : Io) -> unit)({
+  h := io.spawn(work(i32(20), io));
+  println(match(h.await(io), .Some(v) => v, .None => i32(-1)));
+  println(wait_plain(i32(3), io));
+  t := Ticket(v : i32(41));
+  println(t.await(io));
+});
+export(main);
