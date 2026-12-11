@@ -1907,6 +1907,16 @@ test("&\"text\" at a generic `&T` slot is the literal's `&str`", {
   assert(bs_shown(&"abc").len() == usize(3), "a lent literal");
   assert(bs_shown("abc").len() == usize(3), "the literal as written");
 });
+// `x.*` on a `&&str` parameter is the `&str` it refers to: a `&T` parameter
+// passed by value holds its referent, here the `str` pair itself
+// (issues/fixed/2026-12-11-a-deref-of-a-reference-to-a-str-reference-parameter-emits-a-deref-of-the-pair.md).
+bs_pp_len :: (fn(x : & &(str, static)) -> usize)(x.*.len());
+bs_pp_get :: (fn(x : & &(str, static)) -> &(str, static))(x.*);
+test("x.* on a `&&str` parameter reads the `&str` it refers to", {
+  (s : &(str, static)) = "abcd";
+  assert(bs_pp_len(&s) == usize(4), "a method on the referent");
+  assert(bs_pp_get(&s) == "abcd", "the referent returned");
+});
 test("&mut m.r.* lends the place a `&mut` field refers to", {
   mut(a) := i32(1);
   mut(m) := BsRFM(r : &mut a, n : i32(0));

@@ -31,13 +31,13 @@
   fresh_local_name
 } :: import("../utils/index.yo");
 { deferred_drop_target_variable, _codegen_name_of_variables, thin_deref_code } :: import("../utils/index.yo");
-{ type_contains_rc_cell_or_move_only, type_is_sized } :: import("../../types/utils.yo");
+{ type_contains_rc_cell_or_move_only, type_is_sized, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { sm_local_field_name, sm_storage_id, sm_slot_of, sm_slot_of_variable, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { Environment, get_variables_from_env, Variable, variable_moved_at_cleanup_point, variable_undone_moves, variable_slot_type } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { expr_info_converted_runtime_type, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_reference_self_place } :: import("../../expr-info.yo");
-{ TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_borrow, t_slot_pointee, slot_pointee_at } :: import("../../types/definitions.yo");
 { type_key } :: import("../../types/type-key.yo");
 { t_unit } :: import("../../types/creators.yo");
 { extract_future_trait_from_type } :: import("../../evaluator/trait-checking.yo");
@@ -536,7 +536,7 @@ _reads_own_fat_reference :: (fn(v : &Variable, read_ty : &Option(TypeValue)) -> 
 /// `unsized_place_fat_code` takes a bare pair as the place's fat pointer
 /// too) — is kept for a THIN borrow slot only, whose C storage is a pointer
 /// (issues/fixed/2026-11-17-str-clone-derefs-its-fat-reference-receiver-and-emits-invalid-c.md).
-_var_read_code :: (fn(key : ExprId, tv : &String, env_opt : &Option(Environment), (read_ty : Option(TypeValue)) ?= Option(TypeValue).None) -> String)({
+_var_read_code :: (fn(key : ExprId, tv : &String, env_opt : &Option(Environment), (read_ty : Option(TypeValue)) ?= Option(TypeValue).None, (fn_ty : Option(TypeValue)) ?= Option(TypeValue).None) -> String)({
   vn := get_variable_name_for_codegen_at(key, tv.clone(), env_opt);
   read_unsized := match(&read_ty, .Some(rt) => !type_is_sized(rt), .None => false);
   is_ref := match(
@@ -583,9 +583,60 @@ _var_read_code :: (fn(key : ExprId, tv : &String, env_opt : &Option(Environment)
     ),
     .None => false
   );
+  // A `&T` parameter passed by value holds its referent: at `T := &str`
+  // (`x : &&str`, `self : &Self` at `Self := &str`) its storage is the
+  // `__yo_str` pair, which a read of the referent (`x.*`) is as it stands
+  // (issues/fixed/2026-12-11-a-deref-of-a-reference-to-a-str-reference-parameter-emits-a-deref-of-the-pair.md).
+  reads_by_value_fat_referent := match(
+    &read_ty,
+    .Some(fr_rt) => (t_slot_is_borrow(fr_rt) && !type_is_sized(&t_slot_pointee(fr_rt)) && param_storage_is_fat_reference(key, tv, env_opt, &fn_ty)),
+    .None => false
+  );
   cond(
+    reads_by_value_fat_referent => vn,
     is_ref => match(&read_ty, .Some(vr_rt) => if(slot_points_at_reference, thin_deref_code(&vn, vr_rt), `(*${vn})`), .None => `(*${vn})`),
     true => vn
+  )
+});
+/// The binding `tv` read at `key` is a parameter of the function `fn_ty`
+/// passed BY VALUE in C whose storage is a FAT reference: the prototype
+/// declares a by-value parameter as its slot's pointee
+/// (`generate_function_prototype`), so `x : &&str`, and `self : &Self` at
+/// `Self := &str`, hold the `__yo_str` pair itself, never a pointer to one.
+/// The prototype decides, not the binding: a specialized body's `self` is
+/// bound as a pointer borrow by the generic slot while its specialization
+/// takes the pair by value
+/// (issues/fixed/2026-12-11-a-deref-of-a-reference-to-a-str-reference-parameter-emits-a-deref-of-the-pair.md).
+param_storage_is_fat_reference :: (fn(key : ExprId, tv : &String, env_opt : &Option(Environment), fn_ty : &Option(TypeValue)) -> bool)({
+  is_param := match(
+    env_opt,
+    .Some(pf_e) => match(scope_variables(key, &pf_e.*, tv.clone()).last().cloned(), .Some(pf_v) => pf_v.*.is_parameter(), .None => false),
+    .None => false
+  );
+  if(!is_param, {
+    return(false);
+  });
+  match(
+    fn_ty,
+    .Some(pf_ft) => match(
+      pf_ft,
+      Rc(.Func({ param_types : pf_pts, meta : pf_meta })) => {
+        pf_labels := Rc.clone(pf_meta.*.*.param_labels);
+        pf_ptr := fn_abi_param_is_ptr(pf_ft);
+        (i : usize) = usize(0);
+        while(i < pf_pts.len(), i = (i + usize(1)), {
+          if(match(pf_labels.get_cloned(i), .Some(pf_l) => (pf_l == tv.*), .None => false), {
+            if(match(pf_ptr.get(i).copied(), .Some(b) => b, .None => false), {
+              return(false);
+            });
+            return(match(slot_pointee_at(&pf_pts.*, i), .Some(pf_st) => (t_slot_is_borrow(&pf_st) && !type_is_sized(&t_slot_pointee(&pf_st))), .None => false));
+          });
+        });
+        false
+      },
+      _ => false
+    ),
+    .None => false
   )
 });
 /// Generate C for an atom expression (literal / identifier / control-flow
@@ -881,7 +932,7 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
             // lookup to the current binding's C name, so SSA/shadowing still work
             // (for a normal reference token == variable_name, so this is a no-op).
             // `_var_read_code` also derefs a by-ref (`inout(...)`) binding to `(*name)`.
-            return(_var_read_code(ast_expr_id(expr), tv.clone(), &env_opt, Option(TypeValue).Some(ei.ty())));
+            return(_var_read_code(ast_expr_id(expr), tv.clone(), &env_opt, Option(TypeValue).Some(ei.ty()), context.current_function_type.clone()));
           });
         },
         .None => ()
@@ -920,9 +971,9 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
         match(ei.value(), .Some(v) => !is_unknown_val(&v), .None => false) => match(
           ei.value(),
           .Some(v) => generate_comptime_value(&v, match(expr_info_converted_runtime_type(&ei), .Some(crt) => crt, .None => Rc.clone(ei.ty())), &mut context.base),
-          .None => _var_read_code(ast_expr_id(expr), tv.clone(), &env_opt, Option(TypeValue).Some(ei.ty()))
+          .None => _var_read_code(ast_expr_id(expr), tv.clone(), &env_opt, Option(TypeValue).Some(ei.ty()), context.current_function_type.clone())
         ),
-        true => _var_read_code(ast_expr_id(expr), tv.clone(), &env_opt, Option(TypeValue).Some(ei.ty()))
+        true => _var_read_code(ast_expr_id(expr), tv.clone(), &env_opt, Option(TypeValue).Some(ei.ty()), context.current_function_type.clone())
       )
     },
     .None => get_variable_name_for_codegen(tv.clone(), Option(Environment).None)
@@ -951,6 +1002,29 @@ atom_read_is_referent_place :: (fn(expr : &AstExpr, context : &FunctionGeneratio
         (context.in_async_state_machine.is_none() && _is_captured_here(ast_expr_id(expr), tv.clone(), &env_opt, context)) => (_scope_var_is_ref(ast_expr_id(expr), tv.clone(), &env_opt) && !_scope_var_is_borrow_match_binding(ast_expr_id(expr), tv.clone(), &env_opt)),
         true => _is_ref_binding(expr, tv.clone(), context)
       )
+    },
+    .None => false
+  )
+});
+/// Whether `expr` names a `&T` parameter passed BY VALUE in C (not a
+/// pointer-passed projection borrow, not `&mut`): its C storage is the value
+/// it refers to, so its `.*` is that storage itself. At `T := &str`
+/// (`x : &&str`, or `self : &Self` at `Self := &str`) the storage is the
+/// `__yo_str` pair, never a pointer to one, and `((*x))` is invalid C
+/// (issues/fixed/2026-12-11-a-deref-of-a-reference-to-a-str-reference-parameter-emits-a-deref-of-the-pair.md).
+atom_is_by_value_borrow_parameter :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> bool)({
+  if(!ast_expr_is_atom(expr), {
+    return(false);
+  });
+  tv := ast_expr_token(expr).*.value.*.clone();
+  if(_is_shadowed_name(tv.clone(), context), {
+    return(false);
+  });
+  match(
+    context.base.get_expr_info(expr),
+    .Some(bv_ei) => {
+      bv_env := Option(Environment).Some(bv_ei.env());
+      param_storage_is_fat_reference(ast_expr_id(expr), &tv, &bv_env, &context.current_function_type)
     },
     .None => false
   )
@@ -1046,4 +1120,4 @@ _sm_consuming_read :: (fn(expr : &AstExpr, name : &String, sm_code : &String, co
   sm_lowering_note_moved_read(context, eid, out.clone());
   out
 });
-export(generate_atom, _generate_sm_atom, atom_read_is_referent_place);
+export(generate_atom, _generate_sm_atom, atom_read_is_referent_place, atom_is_by_value_borrow_parameter);
