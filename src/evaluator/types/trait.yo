@@ -39,6 +39,8 @@ import("std/fmt");
   BK_TUPLE,
   BF_REQUIRES,
   BF_ENSURES,
+  BK_IMM,
+  BK_MUT,
   is_maybe_sized_kind_spelling
 }
 :: import("../../expr.yo");
@@ -672,14 +674,26 @@ _note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, ty
         pargs := _obs_call_args(&p);
         match(
           (pargs.get(usize(0)).cloned(), pargs.get(usize(1)).cloned()),
-          (.Some(pname), .Some(pty)) => if(ast_expr_is_atom(&pname), {
-            if(_obs_is_self_type(&pty), {
-              selfs.push(ast_expr_text(&pname).*.clone());
+          (.Some(pname_written), .Some(pty)) => {
+            // The parser moves a borrow onto the name: `self : &Self` is
+            // `__yo_imm(self) : Self`, `self : &mut Self` is
+            // `__yo_mut(self) : Self`.
+            is_imm := ast_expr_is_fn_call_of(&pname_written, BK_IMM, .Some(usize(1)));
+            is_mut := ast_expr_is_fn_call_of(&pname_written, BK_MUT, .Some(usize(1)));
+            pname := cond(
+              (is_imm || is_mut) => match(_obs_call_args(&pname_written).get(usize(0)).cloned(), .Some(inner) => inner, .None => make_err_expr()),
+              true => pname_written
+            );
+            if(ast_expr_is_atom(&pname), {
+              if(_obs_is_self_type(&pty), {
+                selfs.push(ast_expr_text(&pname).*.clone());
+              });
+              receiver_shared := ((is_imm && _obs_is_self_atom(&pty)) || (!is_mut && _obs_is_shared_self(&pty)));
+              if((pi == usize(0)) && (ast_expr_text(&pname).* == "self") && receiver_shared, {
+                first_is_shared_self = true;
+              });
             });
-            if((pi == usize(0)) && (ast_expr_text(&pname).* == "self") && _obs_is_shared_self(&pty), {
-              first_is_shared_self = true;
-            });
-          }),
+          },
           _ => ()
         );
       });
