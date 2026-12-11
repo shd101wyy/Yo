@@ -1,7 +1,7 @@
 // LEXICAL_HANDLERS §7.4 (LH-2): through the bound, the observer means only
 // what `tick`'s contract says about it. A performer that claims three steps
-// for two calls is REFUTED, and one that calls `tick` without `requires`
-// headroom is refuted at the call.
+// for two calls is REFUTED, and one whose own `requires` leaves `count` up to
+// 2000 is refuted at the call of `tick`, which needs it below 1000.
 pragma(Pragma.Verify);
 
 Counter :: trait(
@@ -17,6 +17,13 @@ claims_three :: (
   c.tick();
 });
 
-no_headroom :: (fn(generic(C : Type), c : &mut C, where(C <: Counter)) -> unit)({
+no_headroom :: (fn(generic(C : Type), c : &mut C, where(C <: Counter), requires(c.count() < i64(2000))) -> unit)({
+  c.tick();
+});
+
+// The same claim through a trait object: the receiver is rebound after each
+// call, so the extra step is refuted, not assumed away.
+claims_three_dyn :: (fn(c : &mut Dyn(Counter), requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(3)))) -> unit)({
+  c.tick();
   c.tick();
 });
