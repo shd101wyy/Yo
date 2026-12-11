@@ -266,6 +266,14 @@ _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
   });
   is_some_type(&cur)
 });
+/// A receiver whose type is a trait object (`Dyn(Tr)`), or a reference to one.
+_is_dyn_receiver :: (fn(t : &TypeValue) -> bool)({
+  (cur : TypeValue) = Rc.clone(t);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+  });
+  is_dyn_type(&cur)
+});
 /// Record the traits of `hits` (each trait's id and, for a parameterized
 /// trait, its constructor's, the key of the generic registry) at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
@@ -1910,8 +1918,10 @@ _find_receiver_method_of :: (
   );
   if(recv_is_type_param, {
     _record_bound_method_site(&bound_site, &hits);
-    // GCM-4: one trait member answers the call through a bound, so a body
-    // verified abstractly proves it against the member's contract.
+  });
+  // GCM-4: one trait member answers the call through a bound or a trait
+  // object, so the verifier proves the call against the member's contract.
+  if(recv_is_type_param || (!is_static && _is_dyn_receiver(&receiver_type)), {
     if(hits.len() == usize(1), {
       match(
         hits.get(usize(0)),
