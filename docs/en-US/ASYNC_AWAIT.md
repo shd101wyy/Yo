@@ -976,10 +976,13 @@ while(i < rest.len(), i = (i + usize(1)), {
   });
 });
 ```
- Under the wait is one runtime primitive, a park future the task's
-completion or abort wakes (a park made through the task's `io`, with
-`__yo_join_wait_add` from `std/sys/externs`); `race`, `timeout` and `select`
-add several tasks to one wait.
+
+Under the wait is one runtime primitive, a join wait the task's completion
+or abort completes. A join of one task starts it in the joining frame, so it
+allocates nothing (`std/sys/future`'s `join_wait`); `race`, `any`, `timeout`
+and `select` register several tasks on one wait, which is a runtime cell of
+its own (`__yo_join_wait_new` and `__yo_join_wait_add` from
+`std/sys/externs`).
 
 ### Scoped children: `io.spawn_scoped`
 

@@ -16,9 +16,9 @@
 #      reaches the operations through a module alias (`IO_file ::
 #      import("../sys/file")`), so a destructured import of one is rejected
 #      too: the call could not be told from any other. Since AFA-8 every
-#      `std/sys` operation but `park` and `completed` is cold (its result is
+#      `std/sys` operation but `completed` is cold (its result is
 #      `Impl(Future(i32))`, submitted when it is awaited), so binding one
-#      starts nothing and this rail covers those two.
+#      starts nothing and this rail covers that one.
 #
 # Usage (from anywhere in the repository): bash scripts/check-io-guard-rails.sh
 
