@@ -104,6 +104,12 @@ json :: import("std/encoding/json");
   E_ALLOC_OF_A_BLOCK,
   E_SCOPED_TASK_NOT_JOINED,
   E_SPAWN_SCOPED_OUTSIDE_TASK,
+  E_YIELD_PLACEMENT,
+  E_LIVE_ACROSS_YIELD,
+  E_GEN_BODY_FORM,
+  E_GEN_FRAME_CYCLE,
+  E_AWAIT_IN_GEN_BODY,
+  E_TRY_IN_GEN_BODY,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1063,6 +1069,96 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_YIELD_PLACEMENT,
+      "`yield` outside a `gen` body",
+      "`yield` 不在 `gen` 体内",
+      "A `yield` is written where no `gen` body owns it: outside every `gen` body, or in a closure or `fn` literal nested in one.",
+      "`yield` 写在没有 `gen` 体拥有它的位置：在所有 `gen` 体之外，或在嵌套于 `gen` 体中的闭包或 `fn` 字面量里。",
+      "Only a `gen` body suspends: its frame is the generator's value, and `next()` runs the body to its next `yield`. A function the body calls runs to its end inside one step, so it cannot yield for the body; and a closure or `fn` literal written in the body is a body of its own, which may be called after the generator has moved or finished. Return a generator from the helper and walk it in the `gen` body, `for(helper(...), v => yield(v))`, or write the loop in the body itself.",
+      "只有 `gen` 体会挂起：它的帧就是生成器的值，`next()` 运行函数体直到下一个 `yield`。体内调用的函数在一步之内运行到结束，因此不能替它 yield；写在体内的闭包或 `fn` 字面量是独立的函数体，可能在生成器移动或结束之后才被调用。请让辅助函数返回一个生成器并在 `gen` 体中遍历它，即 `for(helper(...), v => yield(v))`，或者把循环直接写在体内。",
+      "twice :: (fn(x : i32) -> unit)({\n  yield(x);\n  yield(x);\n});\n",
+      "twice :: (fn(x : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ x }() => {\n    yield(x);\n    yield(x);\n  })\n);\n",
+      "The `yield`s are in a `gen` body, which the function returns as an iterator.",
+      "`yield` 位于 `gen` 体中，函数把它作为迭代器返回。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_LIVE_ACROSS_YIELD,
+      "a borrow of the generator's own frame across a `yield`",
+      "跨 `yield` 借用生成器自身的帧",
+      "A borrow of a local or a by-value capture of a `gen` body is used after a `yield`.",
+      "对 `gen` 体的局部变量或按值捕获的借用在 `yield` 之后仍被使用。",
+      "A suspended generator is a value: the consumer may move it between two `next()` calls, and its locals and by-value captures move with it, so a borrow of them held across a `yield` would point at the old place. The borrow may be explicit (`r := &xs`) or the hidden cursor of `for(&xs, ...)`. Consume the collection instead (`for(xs, x => ...)` moves it into the loop), walk positions (`for(xs.indices(), i => ...)` reads `xs(i)` between yields), or capture a reference from outside the generator (`gen({ &xs }() => ...)` or a `&T` parameter), whose place does not move with it.",
+      "挂起的生成器是一个值：使用者可以在两次 `next()` 之间移动它，它的局部变量和按值捕获随之移动，因此跨 `yield` 持有的对它们的借用会指向旧的位置。借用可以是显式的（`r := &xs`），也可以是 `for(&xs, ...)` 的隐藏游标。请改为消耗集合（`for(xs, x => ...)` 把它移入循环）、遍历下标（`for(xs.indices(), i => ...)` 在两次 yield 之间读取 `xs(i)`），或者捕获生成器之外的引用（`gen({ &xs }() => ...)` 或 `&T` 参数），它的位置不随生成器移动。",
+      "{ ArrayList } :: import(\"std/collections/array-list\");\nitems :: (fn() -> Impl(Iterator(Item := i32)))(\n  gen(() => {\n    xs := ArrayList(i32).from([i32(1), i32(2)]);\n    for(&xs, x => {\n      yield(x.*);\n    });\n  })\n);\n",
+      "{ ArrayList } :: import(\"std/collections/array-list\");\nitems :: (fn() -> Impl(Iterator(Item := i32)))(\n  gen(() => {\n    xs := ArrayList(i32).from([i32(1), i32(2)]);\n    for(xs, x => {\n      yield(x);\n    });\n  })\n);\n",
+      "The loop consumes `xs`, so its cursor owns what it walks and moves with the generator.",
+      "循环消耗了 `xs`，因此游标拥有它遍历的内容并随生成器移动。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_GEN_BODY_FORM,
+      "a `gen` expression that is not a generator body",
+      "不是生成器体的 `gen` 表达式",
+      "The argument of `gen` is not a closure literal with no parameter, or its body returns a value.",
+      "`gen` 的参数不是无参数的闭包字面量，或者它的体返回了一个值。",
+      "A `gen` body is written as a closure literal in the `gen` call, `gen(() => { ... })`, with a capture list for what it takes from outside, `gen({ xs }() => { ... })`: the compiler lays its frame out where it is written, so a named closure, a block or a `fn` literal cannot be one. It takes no parameter, because `next()` passes nothing in. And it has no completion value: it hands out its items with `yield(v)` and ends with `return()` or at its end, so `return(v)` and a body that ends in a value are rejected.",
+      "`gen` 体写成 `gen` 调用中的闭包字面量 `gen(() => { ... })`，需要从外部获取的内容用捕获列表 `gen({ xs }() => { ... })`：编译器在书写之处布局它的帧，因此具名闭包、块或 `fn` 字面量都不能作为生成器体。它不接受参数，因为 `next()` 不传入任何东西。它也没有完成值：它用 `yield(v)` 交出各项，以 `return()` 或在末尾结束，因此 `return(v)` 和以一个值结尾的体都会被拒绝。",
+      "ones :: (fn() -> Impl(Iterator(Item := i32)))(\n  gen((x : i32) => {\n    yield(x);\n  })\n);\n",
+      "ones :: (fn(x : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ x }() => {\n    yield(x);\n  })\n);\n",
+      "The value comes in through the capture list, and the body takes no parameter.",
+      "值通过捕获列表进入，体不接受参数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_GEN_FRAME_CYCLE,
+      "a generator whose frame contains itself",
+      "帧包含自身的生成器",
+      "A local a generator's frame keeps across a `yield` holds a generator whose frame holds the first one, directly or through other generators.",
+      "生成器的帧跨 `yield` 保留的局部变量持有另一个生成器，而后者的帧又直接或经由其他生成器持有前者。",
+      "A generator's frame is its value: it holds, by value, every local that lives across a `yield`, and a `for` over a generator keeps that generator as its hidden cursor. A recursive generator, `walk` walking `walk(...)` across its `yield`s, would hold a frame of its own type inside itself, which has no finite size. Walk the recursion with an explicit stack (`mut(stack) := ArrayList(...)` in the body, pushing what remains), or consume the recursive generator between two `yield`s, so that it is not kept across one.",
+      "生成器的帧就是它的值：它按值持有每个跨 `yield` 存活的局部变量，而遍历生成器的 `for` 把该生成器作为隐藏游标保留。递归的生成器（`walk` 跨其 `yield` 遍历 `walk(...)`）会在自身内部持有一个同类型的帧，这样的帧没有有限的大小。请用显式栈遍历递归（在体内 `mut(stack) := ArrayList(...)`，把剩余部分压入其中），或者在两个 `yield` 之间消耗递归的生成器，使它不跨越 `yield` 保留。",
+      "countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ n }() => {\n    if(n > i32(0), {\n      yield(n);\n      for(countdown(n - i32(1)), v => {\n        yield(v);\n      });\n    });\n  })\n);\n",
+      "countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ n }() => {\n    mut(i) := n;\n    while(i > i32(0), {\n      yield(i);\n      i = (i - i32(1));\n    });\n  })\n);\n",
+      "The loop keeps one counter in the frame instead of a frame per level.",
+      "循环在帧中只保留一个计数器，而不是每层一个帧。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_AWAIT_IN_GEN_BODY,
+      "`io.await` in a `gen` body",
+      "`gen` 体中的 `io.await`",
+      "A `gen` body awaits a future.",
+      "`gen` 体 await 了一个 future。",
+      "A generator is stepped by `next()`, an ordinary call that returns at once with the next item or the end: it has no task to suspend and no executor to resume it when the future completes. Await before making the generator and walk what the future produced, or write the sequence as an `io.async` body that awaits between the items it hands out.",
+      "生成器由 `next()` 推进，这是一个普通调用，会立即返回下一项或结束：它没有可以挂起的任务，也没有在 future 完成时恢复它的执行器。请在创建生成器之前 await，再遍历 future 产生的结果；或者把这个序列写成一个 `io.async` 体，在交出各项之间 await。",
+      "{ sleep } :: import(\"std/sys/timer\");\nticks :: (fn(io : Io) -> Impl(Iterator(Item := i32)))(\n  gen({ io }() => {\n    io.await(sleep(u64(1), io));\n    yield(i32(1));\n  })\n);\n",
+      "{ sleep } :: import(\"std/sys/timer\");\nticks :: (fn(io : Io) -> unit)({\n  io.await(sleep(u64(1), io));\n  for(\n    gen(() => {\n      yield(i32(1));\n    }),\n    _v => ()\n  );\n});\n",
+      "The await happens in the function, before the generator is made.",
+      "await 发生在函数中，在生成器创建之前。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRY_IN_GEN_BODY,
+      "`try` in a `gen` body",
+      "`gen` 体中的 `try`",
+      "A `gen` body uses `try`.",
+      "`gen` 体使用了 `try`。",
+      "A generator has no result to return a failure in: it hands out items and ends. Match on the value instead and yield the error as an item of a `Result` item type, then end the generator with `return()` when the failure ends the sequence.",
+      "生成器没有可以返回失败的结果：它只交出各项并结束。请改为对值进行匹配，把错误作为 `Result` 类型的项交出；当失败意味着序列结束时，再用 `return()` 结束生成器。",
+      "ParseError :: enum(Bad);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(.Ok(i32(1)));\nnumbers :: (fn(text : &str) -> Impl(Iterator(Item := Result(i32, ParseError))))(\n  gen({ text }() => {\n    yield(.Ok(try(parse(text))));\n  })\n);\n",
+      "ParseError :: enum(Bad);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(.Ok(i32(1)));\nnumbers :: (fn(text : &str) -> Impl(Iterator(Item := Result(i32, ParseError))))(\n  gen({ text }() => {\n    yield(parse(text));\n  })\n);\n",
+      "The `Result` is the item: the consumer sees the error.",
+      "`Result` 就是项：使用者能看到错误。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
       "`global_allocator` declared outside the root module",
       "`global_allocator` 声明在根模块之外",
@@ -1604,12 +1700,12 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_IMPL_FUTURE_FIELD,
-      "`Impl(Future)` struct field",
-      "`Impl(Future)` 结构体字段",
-      "A struct field is typed `Impl(Future(T))`, a future whose own type cannot be written.",
-      "结构体字段的类型写成了 `Impl(Future(T))`，而这个 future 自身的类型无法写出。",
-      "A field has one type. `Impl(Future(T))` is the future of one function or one `io.async` block, and that type has no name a field could be written with: a field typed `Impl(Future(T))` would hold whichever future is stored in it, of a different type each time. Store the erased future instead, `BoxFuture(T)` (`BoxFuture.new(f)`), which does not start the future; or start it and store its handle, `JoinHandle(T)` (`io.spawn(f)`). A generic struct whose field is a type parameter can hold one future: its instance names the future's type.",
-      "字段只有一种类型。`Impl(Future(T))` 是某一个函数或某一个 `io.async` 块的 future，这个类型没有可以写进字段的名字：类型为 `Impl(Future(T))` 的字段会持有存入的任意 future，每次都是不同的类型。请改为存储被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`），它不会启动 future；或者启动它并存储它的句柄 `JoinHandle(T)`（`io.spawn(f)`）。字段为类型参数的泛型结构体可以持有一个 future：它的实例写出了该 future 的类型。",
+      "`Impl(Future)` or `Impl(Iterator)` struct field",
+      "`Impl(Future)` 或 `Impl(Iterator)` 结构体字段",
+      "A struct field is typed `Impl(Future(T))` or `Impl(Iterator(Item := T))`, a future or an iterator whose own type cannot be written.",
+      "结构体字段的类型写成了 `Impl(Future(T))` 或 `Impl(Iterator(Item := T))`，而这个 future 或迭代器自身的类型无法写出。",
+      "A field has one type. `Impl(Future(T))` is the future of one function or one `io.async` block, and that type has no name a field could be written with: a field typed `Impl(Future(T))` would hold whichever future is stored in it, of a different type each time. Store the erased future instead, `BoxFuture(T)` (`BoxFuture.new(f)`), which does not start the future; or start it and store its handle, `JoinHandle(T)` (`io.spawn(f)`). A generic struct whose field is a type parameter can hold one future: its instance names the future's type. A generator's type is its body's and cannot be written either, so a field typed `Impl(Iterator(Item := T))` is rejected the same way: store `Box(Dyn(Iterator(Item := T)))`, or make the struct generic over the iterator.",
+      "字段只有一种类型。`Impl(Future(T))` 是某一个函数或某一个 `io.async` 块的 future，这个类型没有可以写进字段的名字：类型为 `Impl(Future(T))` 的字段会持有存入的任意 future，每次都是不同的类型。请改为存储被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`），它不会启动 future；或者启动它并存储它的句柄 `JoinHandle(T)`（`io.spawn(f)`）。字段为类型参数的泛型结构体可以持有一个 future：它的实例写出了该 future 的类型。生成器的类型属于它的体，同样无法写出，因此类型为 `Impl(Iterator(Item := T))` 的字段也以同样方式被拒绝：请存储 `Box(Dyn(Iterator(Item := T)))`，或者让结构体对迭代器类型泛型化。",
       "Job :: struct(fut : Impl(Future(i32)));\n",
       "Job :: struct(fut : BoxFuture(i32));\n",
       "A boxed future has one type, `BoxFuture(i32)`, whatever its body is.",
@@ -1619,12 +1715,12 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_ERASED_FUTURE_RESULT,
-      "`Dyn` or function pointer returning `Impl(Future)`",
-      "返回 `Impl(Future)` 的 `Dyn` 或函数指针",
-      "A `Dyn` method, a `Dyn(Fn(...))` call or a function-pointer type returns `Impl(Future(T))`.",
-      "`Dyn` 的方法、`Dyn(Fn(...))` 的调用或函数指针类型返回 `Impl(Future(T))`。",
-      "A `Dyn` slot and a function pointer each stand for many functions: every payload or function behind them returns the future of its own body, a type of its own, and `Impl(Future(T))` is one type. So a `Dyn(Fn(...) -> Impl(Future(T)))`, a `Dyn(Trait)` whose trait has a method returning `Impl(Future(T))`, and a function-pointer type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a type argument (`ArrayList(fn(...) -> Impl(Future(T)))`) are rejected. Return the erased future, `BoxFuture(T)` (`BoxFuture.new(f)`), from such a slot; or take the function as `Impl(Fn(...) -> Impl(Future(T)))`, which is one closure or function, specialized at each call, so its result is one future.",
-      "`Dyn` 槽位和函数指针各自代表许多函数：它们背后的每个载荷或函数都返回自己函数体的 future，各有其类型，而 `Impl(Future(T))` 只是一个类型。因此 `Dyn(Fn(...) -> Impl(Future(T)))`、其 trait 含有返回 `Impl(Future(T))` 的方法的 `Dyn(Trait)`，以及为参数、返回值、绑定、字段或类型实参（`ArrayList(fn(...) -> Impl(Future(T)))`）写出的函数指针类型 `fn(...) -> Impl(Future(T))` 都会被拒绝。请让这样的槽位返回被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`）；或者把函数写成 `Impl(Fn(...) -> Impl(Future(T)))`，它是一个闭包或函数，在每次调用处特化，因此其结果是一个 future。",
+      "`Dyn` or function pointer returning `Impl(Future)` or `Impl(Iterator)`",
+      "返回 `Impl(Future)` 或 `Impl(Iterator)` 的 `Dyn` 或函数指针",
+      "A `Dyn` method, a `Dyn(Fn(...))` call or a function-pointer type returns `Impl(Future(T))` or `Impl(Iterator(Item := T))`.",
+      "`Dyn` 的方法、`Dyn(Fn(...))` 的调用或函数指针类型返回 `Impl(Future(T))` 或 `Impl(Iterator(Item := T))`。",
+      "A `Dyn` slot and a function pointer each stand for many functions: every payload or function behind them returns the future of its own body, a type of its own, and `Impl(Future(T))` is one type. So a `Dyn(Fn(...) -> Impl(Future(T)))`, a `Dyn(Trait)` whose trait has a method returning `Impl(Future(T))`, and a function-pointer type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a type argument (`ArrayList(fn(...) -> Impl(Future(T)))`) are rejected. Return the erased future, `BoxFuture(T)` (`BoxFuture.new(f)`), from such a slot; or take the function as `Impl(Fn(...) -> Impl(Future(T)))`, which is one closure or function, specialized at each call, so its result is one future. An `Impl(Iterator(Item := T))` result is rejected in the same slots, for the same reason (a generator's type is its body's): return `Box(Dyn(Iterator(Item := T)))` there.",
+      "`Dyn` 槽位和函数指针各自代表许多函数：它们背后的每个载荷或函数都返回自己函数体的 future，各有其类型，而 `Impl(Future(T))` 只是一个类型。因此 `Dyn(Fn(...) -> Impl(Future(T)))`、其 trait 含有返回 `Impl(Future(T))` 的方法的 `Dyn(Trait)`，以及为参数、返回值、绑定、字段或类型实参（`ArrayList(fn(...) -> Impl(Future(T)))`）写出的函数指针类型 `fn(...) -> Impl(Future(T))` 都会被拒绝。请让这样的槽位返回被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`）；或者把函数写成 `Impl(Fn(...) -> Impl(Future(T)))`，它是一个闭包或函数，在每次调用处特化，因此其结果是一个 future。`Impl(Iterator(Item := T))` 结果出于同样的原因（生成器的类型属于它的体）在同样的槽位被拒绝：请在那里返回 `Box(Dyn(Iterator(Item := T)))`。",
       "run :: (fn(mk : (fn(io : Io) -> Impl(Future(i32))), io : Io) -> i32)(io.await(mk(io)));\n",
       "run :: (fn(mk : (fn(io : Io) -> BoxFuture(i32)), io : Io) -> i32)(io.await(mk(io)));\n",
       "Every function behind the pointer returns one type, `BoxFuture(i32)`, whatever future it boxed.",

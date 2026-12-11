@@ -154,6 +154,7 @@ pragma(Pragma.AllowUnsafe);
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable
 } :: import("../builtins/contracts.yo");
+{ in_gen_body } :: import("../builtins/gen.yo");
 { get_all_some_types, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, register_capture_borrows, type_is_second_class, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
@@ -868,6 +869,10 @@ Use a closure (=> syntax) instead, or refactor the function to not reference out
 // ---------------------------------------------------------------------------
 // Capture lists (plans/reference/VALUES_AND_OWNERSHIP.md decisions 35 and 38)
 // ---------------------------------------------------------------------------
+/// A `&T` parameter C receives by value (`CaptureBorrow.root_is_value_param`):
+/// one bound as a reference (`fn_param_is_ptr_borrow`) holds the caller's
+/// pointer, which a closure, a future or a generator keeps as it is.
+_root_is_value_param :: (fn(v : &Variable) -> bool)(v.*.*.is_imm_borrow() && !(v.*.*.is_parameter() && v.*.*.is_ref()));
 /// One entry of a closure's capture list, evaluated at the literal: a
 /// by-value field (`x`, `x : e`) or a borrow of a place (`y : &p`,
 /// `z : &mut p`).
@@ -1155,7 +1160,7 @@ _evaluate_capture_list :: (
             root_id : root_var.*.id(),
             root_name : root_tok.*.value.*.clone(),
             path : fields.clone(),
-            root_is_value_param : root_var.*.is_imm_borrow(),
+            root_is_value_param : _root_is_value_param(&root_var),
             through_value : false,
             assumed : false,
             site : `${name_tok.*.module_path.*}:${(name_tok.*.row + u32(1)).to_string()}:${(name_tok.*.column + u32(1)).to_string()}`
@@ -1197,7 +1202,7 @@ _evaluate_capture_list :: (
           root_id : root_var.*.id(),
           root_name : root_tok.*.value.*.clone(),
           path : fields,
-          root_is_value_param : root_var.*.is_imm_borrow(),
+          root_is_value_param : _root_is_value_param(&root_var),
           outer : match(
             local_borrow_place_of(&ev_place, env, ctx),
             .Some(op) => Option(BorrowCaptureOuter).Some(BorrowCaptureOuter(outer : root_var.clone(), text : `${cap_label_text} : ${if(is_mut, String.from("&mut "), String.from("&"))}${op.text}`, place : op, is_mut : is_mut)),
@@ -1241,7 +1246,7 @@ _evaluate_capture_list :: (
           root_id : rv.*.id(),
           root_name : rv.*.name.clone(),
           path : ArrayList(String).new(),
-          root_is_value_param : rv.*.is_imm_borrow(),
+          root_is_value_param : _root_is_value_param(&rv),
           outer : Option(BorrowCaptureOuter).None,
           origin_borrows : ref_borrows,
           uses_origin_borrows : true
@@ -1313,7 +1318,7 @@ _capture_origin_borrows :: (
             root_id : rv.*.id(),
             root_name : r.place.root_name.clone(),
             path : r.place.steps.clone(),
-            root_is_value_param : rv.*.is_imm_borrow(),
+            root_is_value_param : _root_is_value_param(&rv),
             through_value : false,
             assumed : false,
             site : `${tok.*.*.module_path.*}:${(tok.*.*.row + u32(1)).to_string()}:${(tok.*.*.column + u32(1)).to_string()}`
@@ -2669,7 +2674,8 @@ evaluate_anonymous_function_implementation :: (
               });
               try(reject_second_class_return(&cr_body_ty, ast_expr_token(&anon_eb), env, ctx));
             });
-            cr_skip := (has_any_control_flow(cr_info.control_flow()) || is_void_type(&cr_ret_ty) || is_type_hierarchy_type(&cr_ret_ty) || (get_all_some_types(&cr_ret_ty).len() > usize(0)) || (get_all_some_types(&cr_body_ty).len() > usize(0)));
+            // A `gen` body's value is G3's to judge (`evaluate_gen`, E0943).
+            cr_skip := (has_any_control_flow(cr_info.control_flow()) || is_void_type(&cr_ret_ty) || is_type_hierarchy_type(&cr_ret_ty) || (get_all_some_types(&cr_ret_ty).len() > usize(0)) || (get_all_some_types(&cr_body_ty).len() > usize(0)) || in_gen_body());
             if(!cr_skip && !are_types_compatible(&cr_body_ty, &cr_ret_ty), {
               cr_hint := cond(
                 is_unit_type(&cr_body_ty) => String.from(" A `{ ... }` block whose last statement ends with `;` has the value `()` — remove the semicolon after the tail expression, or return the value explicitly."),

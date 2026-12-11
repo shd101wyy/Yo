@@ -48,7 +48,7 @@ emit_wasm :: (fn() -> String)({
 });
 /// Every operation label the native table offers (the field names an
 /// `IoVTable` may declare).
-NATIVE_IO_LABELS :: "spawn run_until now sleep park yield spawn_cwd read write openat close statx mkdirat unlinkat renameat symlinkat linkat fsync fdatasync ftruncate getdents scandir opendir readdir closedir socket bind listen accept connect send stream_write recv sendto recvfrom shutdown setsockopt getsockopt waitpid getaddrinfo getnameinfo poll_init poll_start poll_stop poll_close fs_event_init fs_event_start fs_event_stop fs_event_close";
+NATIVE_IO_LABELS :: "spawn run_until now sleep park yield_now spawn_cwd read write openat close statx mkdirat unlinkat renameat symlinkat linkat fsync fdatasync ftruncate getdents scandir opendir readdir closedir socket bind listen accept connect send stream_write recv sendto recvfrom shutdown setsockopt getsockopt waitpid getaddrinfo getnameinfo poll_init poll_start poll_stop poll_close fs_event_init fs_event_start fs_event_stop fs_event_close";
 /// The labels, split.
 native_labels :: (fn() -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
@@ -109,7 +109,9 @@ test("map: every native label names an entry, an unknown label none", {
   // The in-place shape (AFA-8): only the executor operations have one.
   assert(native_io_entry_c_name(&String.from("sleep"), true) == Option(String).Some(String.from("__yo_async_sleep_op")), "sleep in place");
   assert(native_io_entry_c_name(&String.from("park"), true) == Option(String).Some(String.from("__yo_async_park_op")), "park in place");
-  assert(native_io_entry_c_name(&String.from("yield"), true) == Option(String).Some(String.from("__yo_async_yield_op")), "yield in place");
+  assert(native_io_entry_c_name(&String.from("yield_now"), true) == Option(String).Some(String.from("__yo_async_yield_op")), "yield_now in place");
+  // The prelude's field keeps the label `yield` until its Generation B.
+  assert(native_io_entry_c_name(&String.from("yield"), true) == Option(String).Some(String.from("__yo_async_yield_op")), "the label yield reads as yield_now");
   assert(native_io_entry_c_name(&String.from("openat"), true).is_none(), "a backend operation has no in-place entry yet");
 });
 test("map: every backend defines every native entry", {

@@ -43,8 +43,11 @@
 #           twin or a verdict that changes is progress (re-record it) or a
 #           regression.
 #   target  (the G-1/C-1 gate) every corpus program behaves as its `expect`
-#           column says under `yo check`. A plan-named rule passes on any
-#           rejection until G-1/C-1 number it: add its code to RULE_CODES then.
+#           column says under `yo check`, the plan-named rules by the codes
+#           G-1b numbered them (RULE_CODES; a `|` separates the codes one rule
+#           may take). A row whose verdict a later PR lands is DEFERRED to it
+#           (DEFERRED; every `coro-` row is C-1's): it is reported, not failed,
+#           and a deferred row that already holds is a failure to drop its entry.
 # Both modes first cross-check the manifest against the programs and against the
 # model test's `verdict("<id>", …, "<expect>")` calls, and tests/generators/spec.tsv
 # against §9.4's contract fixtures in tests/generators/spec/ (`today` also requires
@@ -69,11 +72,34 @@ MODEL_TEST=tests/generators/model-corpus.test.yo
 [ -f "$MANIFEST" ] && [ -d std ] || { echo "run from the repository root" >&2; exit 2; }
 case "$MODE" in today | target) ;; *) echo "mode is today or target, got $MODE" >&2; exit 2 ;; esac
 
-# The codes G-1/C-1 assign to the rules the plans name but have not numbered.
-# Empty means "any rejection" (the row cannot be checked more precisely yet).
-declare -A RULE_CODES=([YIELD_PLACEMENT]="" [LIVE_ACROSS_YIELD]="" [BODY_FORM]="" [FRAME_CYCLE]="" [AWAIT_IN_BODY]="" [TRY_ITEM]="" [IMPL_POSITION]="")
+# The codes G-1b assigned to the rules the plans name (GENERATORS.md §2's
+# diagnostics). Empty means "any rejection".
+declare -A RULE_CODES=([YIELD_PLACEMENT]="E0941" [LIVE_ACROSS_YIELD]="E0942" [BODY_FORM]="E0943" [FRAME_CYCLE]="E0944" [AWAIT_IN_BODY]="E0945" [TRY_ITEM]="E0946" [IMPL_POSITION]="E0631|E0632")
+# The rows whose verdict a later PR lands (GENERATORS.md §10), by id; every
+# `coro-` row is C-1's (COROUTINES.md §10).
+declare -A DEFERRED=(
+  [gen-boxed-recursion]="G-2: Box(I) <: Iterator"
+  [gen-box-dyn-at-slot]="G-2: Box(Dyn(Iterator)) as a for source"
+  [gen-try-result-item]="G-3: G14's try in a gen body"
+  [gen-try-on-option]="G-3: G14's try in a gen body"
+  [gen-try-no-from]="G-3: G14's try in a gen body"
+  [gen-direct-recursion-unboxed]="G-2: a recursive call's Impl(Iterator) result (issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md)"
+  [gen-mutual-recursion-unboxed]="G-2: a recursive call's Impl(Iterator) result (issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md)"
+  [gen-recursion-not-across-yield]="G-2: a recursive call's Impl(Iterator) result (issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md)"
+  [gen-returns-borrow-of-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [gen-borrowed-place-written]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [gen-borrowing-at-spawn]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [gen-borrowing-in-rc]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [gen-sub-generator-borrows-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [gen-box-source-borrowed]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
+  [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
+)
+deferral() {
+  case "$1" in coro-*) echo "C-1: the coro surface" ;; *) echo "${DEFERRED[$1]-}" ;; esac
+}
 
 fail=0
+deferred=0
 problem() { echo "  FAIL $1"; fail=$((fail + 1)); }
 
 # --- cross-checks -----------------------------------------------------------
@@ -188,15 +214,30 @@ while IFS=$'\t' read -r id rule kind expect anchor twin today; do
     "$YO" check "$CORPUS/$id.yo" --std-path "$ROOT/std" > "$log" 2>&1
     rc=$?
     first=$(grep -m1 -oE '^error(\[E[0-9]+\])?' "$log" | sed -E 's/^error\[?//; s/\]$//')
+    holds=no
+    why=""
     case "$expect" in
       ACCEPT)
-        [ $rc -eq 0 ] && pass=$((pass + 1)) || problem "$id: expected accepted, check rc=$rc: $(grep -m1 '^error' "$log")" ;;
+        [ $rc -eq 0 ] && holds=yes || why="expected accepted, check rc=$rc: $(grep -m1 '^error' "$log")" ;;
       E[0-9]*)
-        if [ $rc -ne 0 ] && [ "$first" = "$expect" ]; then pass=$((pass + 1)); else problem "$id: expected $expect, got rc=$rc first='${first:-none}'"; fi ;;
+        [ $rc -ne 0 ] && [ "$first" = "$expect" ] && holds=yes || why="expected $expect, got rc=$rc first='${first:-none}'" ;;
       *)
         want=${RULE_CODES[$expect]-}
-        if [ $rc -ne 0 ] && { [ -z "$want" ] || [ "$first" = "$want" ]; }; then pass=$((pass + 1)); else problem "$id: expected $expect${want:+ ($want)}, got rc=$rc first='${first:-none}'"; fi ;;
+        [ $rc -ne 0 ] && { [ -z "$want" ] || grep -qxE "$want" <<<"$first"; } && holds=yes || why="expected $expect${want:+ ($want)}, got rc=$rc first='${first:-none}'" ;;
     esac
+    later=$(deferral "$id")
+    if [ -n "$later" ]; then
+      if [ "$holds" = yes ]; then
+        problem "$id: deferred to $later, but its verdict already holds: drop the deferral"
+      else
+        deferred=$((deferred + 1))
+        echo "  DEFER $id: $later"
+      fi
+    elif [ "$holds" = yes ]; then
+      pass=$((pass + 1))
+    else
+      problem "$id: $why"
+    fi
   fi
 done < <(grep -v '^#' "$MANIFEST")
 
@@ -217,5 +258,6 @@ done
 
 note=""
 [ "$known" -gt 0 ] && note=", $known known (each names its open issue doc)"
+[ "$deferred" -gt 0 ] && note="$note, $deferred deferred (each names the PR that lands it)"
 echo "generators corpus ($MODE): $pass passed, $fail failed$note"
 [ $fail -eq 0 ]

@@ -67,6 +67,14 @@ derive(InAsyncStateMachine, Clone);
 /// and `label` the site's exit; `used` records that a `return` jumped to it.
 FusedSiteExit :: struct(label : String, target : String, output : TypeValue, used : bool);
 derive(FusedSiteExit, Clone);
+/// A generator local that lives across a `yield` but is a C local from its
+/// binding (the statement `bind_stmt`) to the first statement of its block
+/// that suspends (`entry_stmt`), where it moves into its frame field once
+/// (late frame entry, VERDICTS-109): the setup before a generator's first
+/// suspension runs on locals, as a hand-written iterator's constructor does.
+/// `c_name` is the C local the binding declares.
+LateFrameEntry :: struct(id : String, bind_stmt : usize, entry_stmt : usize, c_name : String);
+derive(LateFrameEntry, Clone);
 /// One suspension point the single-pass lowering emitted
 /// (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 5): what the abort hook needs
 /// to cancel the future the task is suspended on in state `state`.
@@ -224,6 +232,11 @@ FunctionGenerationContext :: struct(
   /// Variables captured in the async state machine (variable id → captured
   /// variable). Read by atom emission to access `sm->var_<id>` / `sm->__capture.<name>`.
   state_machine_variables : Option(HashMap(String, CapturedVariable)),
+  /// The late frame entries of the generator step being emitted (empty
+  /// elsewhere), and the `state_machine_variables` entries they hold out
+  /// while their local is a C local.
+  late_frame_entries : ArrayList(LateFrameEntry),
+  late_frame_held : HashMap(String, CapturedVariable),
   /// Phase-1b aliases: temp future variable id → its await_future_N SM field
   /// name (atom emission redirects SM lookups to the existing await field).
   state_machine_field_aliases : Option(HashMap(String, String)),
@@ -302,6 +315,8 @@ impl(
       fusion_field_prefix : String.from(""),
       fused_site_exit : Option(FusedSiteExit).None,
       state_machine_variables : Option(HashMap(String, CapturedVariable)).None,
+      late_frame_entries : ArrayList(LateFrameEntry).new(),
+      late_frame_held : HashMap(String, CapturedVariable).new(),
       state_machine_field_aliases : Option(HashMap(String, String)).None,
       sm_operand_holds : Option(HashSet(usize)).None,
       state_machine_binding_ids : Option(HashSet(String)).None,
@@ -639,6 +654,7 @@ export(
   InlineSmLowering,
   InAsyncStateMachine,
   FusedSiteExit,
+  LateFrameEntry,
   ClosureParamSlot,
   DeferredAsyncBlock,
   DeferredAsyncBlockData

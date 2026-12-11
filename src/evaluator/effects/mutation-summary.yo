@@ -57,7 +57,7 @@
 } :: import("../../expr-info.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, value_contains_unknown, is_module_val, is_type_value } :: import("../../value.yo");
-{ TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots } :: import("../../types/definitions.yo");
+{ TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots, t_slot_pointee } :: import("../../types/definitions.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { nominal_drop_function, d1_drop_accounting_needed, find_methods_from_generic_impls } :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
@@ -70,7 +70,7 @@
 { is_thread_local } :: import("../../expr-info.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { type_identity_slot, type_identity_slot_holds, type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
-{ ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, projection_tail_mode } :: import("../../expr.yo");
+{ ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, projection_tail_mode } :: import("../../expr.yo");
 { eprintln } :: import("std/fmt");
 {
   is_io_async_call,
@@ -84,6 +84,15 @@
 { reference_field_read_type } :: import("../utils.yo");
 { box_inner_type } :: import("../../pattern.yo");
 { RefCell } :: import("std/sync/refcell");
+/// The body a stepped generator runs: its closure's function id and body.
+GenStepBody :: struct(fid : String, body : AstExpr);
+/// The body of the generator type `t` names, when it is one: installed by
+/// src/evaluator/builtins/gen.yo (which imports this module).
+GenStepBodyFn :: (fn(t : &TypeValue) -> Option(GenStepBody));
+(mut(g_gen_step_body_fn) : Option(GenStepBodyFn)) = Option(GenStepBodyFn).None;
+set_gen_step_body_fn :: (fn(f : Option(GenStepBodyFn)) -> unit)({
+  g_gen_step_body_fn = f;
+});
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -4226,6 +4235,18 @@ _gr_arm_test :: (fn(arm : &AstExpr, in_cond : bool) -> Option(AstExpr))(
     _ => Option(AstExpr).None
   )
 );
+/// The body the generator `self` argument `a` of `__yo_gen_next` runs.
+_gr_gen_of :: (fn(a : &AstExpr, ctx : &_GrCtx) -> Option(GenStepBody))(
+  match(
+    expr_info_table_get(&ctx.table, ast_expr_id(a)),
+    .Some(ai) => {
+      self_ty := t_slot_pointee(&ai.ty());
+      pointee := match(&self_ty, Rc(.Reference(p, _, _)) => Rc.clone(p.*), _ => Rc.clone(self_ty));
+      match(g_gen_step_body_fn, .Some(f) => f(&pointee), .None => Option(GenStepBody).None)
+    },
+    .None => Option(GenStepBody).None
+  )
+);
 _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
   // A lowered call: the lowering is what runs.
   match(
@@ -4306,6 +4327,24 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
             .None => ()
           );
         });
+      });
+      // `__yo_gen_next(self)`: stepping a generator runs its body, which is
+      // judged as a closure's body is (GENERATORS G7).
+      if((head == BF_YO_GEN_NEXT) && (args.len() == usize(1)), {
+        match(
+          match(args.get(usize(0)).cloned(), .Some(a) => _gr_gen_of(&a, ctx), .None => Option(GenStepBody).None),
+          .Some(gb) => {
+            _gr_note_callee(ctx, &gb.fid);
+            match(
+              function_reaches_non_send_global(&gb.fid, &gb.body, &ctx.table, &ctx.env),
+              .Some(m) => {
+                return(Option(String).Some(`steps a generator whose body ${m}`));
+              },
+              .None => ()
+            );
+          },
+          .None => ()
+        );
       });
       // Closure literals and match arms: the body (it runs on the thread).
       if(((head == "=>") || (head == "->")) && (args.len() == usize(2)), {
@@ -4589,4 +4628,4 @@ d1_reach_memo :: (fn(fid : &String) -> Option(Option(String)))(
     .None => Option(Option(String)).None
   )
 );
-export(summarize_function_bodies, purge_mutation_summaries, rc_write_audit_enabled, audit_rc_writes, mutation_summary_entry_count, function_param_mutation_mask, ParamMutationMask, param_mutation_mask_hits, param_mutation_mask_lends_mut, param_mutation_mask_is_empty, function_reaches_non_send_global, d1_record_global_write, d1_reach_memo, d1_note_thread_reach, d1_note_closure_captures, d1_type_drop_reach);
+export(summarize_function_bodies, purge_mutation_summaries, rc_write_audit_enabled, audit_rc_writes, mutation_summary_entry_count, function_param_mutation_mask, ParamMutationMask, param_mutation_mask_hits, param_mutation_mask_lends_mut, param_mutation_mask_is_empty, function_reaches_non_send_global, d1_record_global_write, d1_reach_memo, d1_note_thread_reach, d1_note_closure_captures, d1_type_drop_reach, GenStepBody, GenStepBodyFn, set_gen_step_body_fn);

@@ -1,0 +1,448 @@
+//! `gen` blocks and `yield` (plans/backlog/GENERATORS.md, G-1b): a
+//! generator is a value of its own type that implements `Iterator`; its body
+//! runs to each `yield` when `next()` is called, and its frame keeps the
+//! locals that live across a `yield`.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+// --- the shapes of GENERATORS.md §1 ----------------------------------------
+/// The even numbers below `n`: a capture and a local across the `yield`.
+evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, {
+      yield(i);
+      i = (i + i32(2));
+    });
+  })
+);
+/// Every element of every row: two `for` cursors across the `yield`.
+flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item := i32)))(
+  gen({ rows }() => {
+    for(rows, row => {
+      for(row, x => {
+        yield(x.*);
+      });
+    });
+  })
+);
+Run :: struct(value : i32, count : usize);
+derive(Run, Copy, Clone);
+/// Runs of equal values, `[1, 1, 2]` to `(1, 2), (2, 1)`: state kept between
+/// items, and a last item after the loop.
+runs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := Run)))(
+  gen({ xs }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), {
+      v := xs(i);
+      mut(n) := usize(0);
+      while((i < xs.len()) && (xs(i) == v), {
+        n = (n + usize(1));
+        i = (i + usize(1));
+      });
+      yield(Run(value : v, count : n));
+    });
+  })
+);
+/// Chunks of `k` owned lists: an owned local built across iterations and
+/// moved out by the `yield`.
+chunks :: (fn(xs : &ArrayList(i32), k : usize) -> Impl(Iterator(Item := ArrayList(i32))))(
+  gen({ xs, k }() => {
+    mut(cur) := ArrayList(i32).new();
+    for(xs, x => {
+      cur.push(x.*);
+      if(cur.len() == k, {
+        yield(cur);
+        cur = ArrayList(i32).new();
+      });
+    });
+    if(cur.len() > usize(0), {
+      yield(cur);
+    });
+  })
+);
+/// The words the generator owns: its source moved into the frame.
+owned_words :: (fn(sink(words) : ArrayList(String)) -> Impl(Iterator(Item := String)))(
+  gen({ words }() => {
+    for(words, w => {
+      yield(w);
+    });
+  })
+);
+/// Two sorted generators merged: generators held in the frame and stepped
+/// with `next()`.
+merge :: (fn(a : &ArrayList(i32), b : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ a, b }() => {
+    mut(i) := usize(0);
+    mut(j) := usize(0);
+    while((i < a.len()) || (j < b.len()), {
+      take_a := ((j >= b.len()) || ((i < a.len()) && (a(i) <= b(j))));
+      if(take_a, {
+        yield(a(i));
+        i = (i + usize(1));
+      }, {
+        yield(b(j));
+        j = (j + usize(1));
+      });
+    });
+  })
+);
+/// The natural numbers, never finished: the consumer stops.
+naturals :: (fn() -> Impl(Iterator(Item := u64)))(
+  gen(() => {
+    mut(i) := u64(0);
+    while(true, {
+      yield(i);
+      i = (i + u64(1));
+    });
+  })
+);
+/// Ends early with `return()` from inside a loop.
+until_negative :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      if(x.* < i32(0), {
+        return();
+      });
+      yield(x.*);
+    });
+  })
+);
+/// Generic over the iterator's type: an `Impl(Iterator)` parameter given a
+/// function's `Impl(Iterator)` result does not transpile yet
+/// (issues/2026-12-10-an-impl-iterator-parameter-given-a-functions-impl-iterator-result-fails-to-transpile.md).
+_collect_i32 :: (fn(generic(I : Type), sink(it) : I, where(I <: Iterator(Item := i32))) -> ArrayList(i32))({
+  mut(out) := ArrayList(i32).new();
+  for(it, v => {
+    out.push(v);
+  });
+  out
+});
+test("a generator counts with a capture and a local across the yield", {
+  got := _collect_i32(evens(i32(7)));
+  assert(got.len() == usize(4), "0 2 4 6");
+  assert((got(usize(0)) == i32(0)) && (got(usize(3)) == i32(6)), "first and last");
+});
+test("a generator walks nested collections through two for cursors", {
+  mut(rows) := ArrayList(ArrayList(i32)).new();
+  rows.push(ArrayList(i32).from([i32(1), i32(2)]));
+  rows.push(ArrayList(i32).new());
+  mut(last) := ArrayList(i32).new();
+  last.push(i32(3));
+  rows.push(last);
+  mut(sum) := i32(0);
+  mut(n) := usize(0);
+  for(flatten(&rows), v => {
+    sum = (sum + v);
+    n = (n + usize(1));
+  });
+  assert((n == usize(3)) && (sum == i32(6)), "1 2 3");
+});
+test("a generator keeps state between items and yields after its loop", {
+  xs := ArrayList(i32).from([i32(1), i32(1), i32(2), i32(3), i32(3), i32(3)]);
+  mut(it) := runs(&xs);
+  a := it.next().unwrap();
+  b := it.next().unwrap();
+  c := it.next().unwrap();
+  assert((a.value == i32(1)) && (a.count == usize(2)), "run of 1");
+  assert((b.value == i32(2)) && (b.count == usize(1)), "run of 2");
+  assert((c.value == i32(3)) && (c.count == usize(3)), "run of 3");
+  assert(it.next().is_none(), "finished");
+  assert(it.next().is_none(), "finished stays finished");
+});
+test("a generator yields owned items it built", {
+  xs := ArrayList(i32).from([i32(1), i32(2), i32(3), i32(4), i32(5)]);
+  mut(sizes) := ArrayList(usize).new();
+  for(chunks(&xs, usize(2)), c => {
+    sizes.push(c.len());
+  });
+  assert(sizes.len() == usize(3), "three chunks");
+  assert((sizes(usize(0)) == usize(2)) && (sizes(usize(2)) == usize(1)), "2 2 1");
+});
+test("a generator owns its source", {
+  mut(words) := ArrayList(String).new();
+  words.push(String.from("a"));
+  words.push(String.from("bb"));
+  mut(total) := usize(0);
+  for(owned_words(words), w => {
+    total = (total + w.len());
+  });
+  assert(total == usize(3), "a + bb");
+});
+test("a generator merges two sorted lists", {
+  a := ArrayList(i32).from([i32(1), i32(4), i32(5)]);
+  b := ArrayList(i32).from([i32(2), i32(3), i32(6)]);
+  got := _collect_i32(merge(&a, &b));
+  assert(got.len() == usize(6), "six items");
+  mut(k) := usize(0);
+  while(k < got.len(), k = (k + usize(1)), {
+    assert(got(k) == (i32(k) + i32(1)), "in order");
+  });
+});
+test("an unbounded generator is stopped by its consumer", {
+  mut(it) := naturals();
+  mut(sum) := u64(0);
+  mut(k) := 0;
+  while(k < 5, k = (k + 1), {
+    sum = (sum + it.next().unwrap());
+  });
+  assert(sum == u64(10), "0 + 1 + 2 + 3 + 4");
+});
+test("return() ends a generator from inside its loop", {
+  xs := ArrayList(i32).from([i32(1), i32(2), i32(-1), i32(3)]);
+  got := _collect_i32(until_negative(&xs));
+  assert(got.len() == usize(2), "1 2");
+});
+// --- ownership: moves and drops (G8, G9) ------------------------------------
+(mut(g_drops) : i32) = i32(0);
+GenTok :: struct(id : i32);
+impl(
+  GenTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+/// A local live across the `yield` that owns a value with a `Drop`.
+holds_token :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    t := GenTok(id : i32(7));
+    yield(t.id);
+    yield(t.id + i32(1));
+  })
+);
+/// A capture the frame owns.
+owns_token :: (fn(sink(t) : GenTok) -> Impl(Iterator(Item := i32)))(
+  gen({ t }() => {
+    yield(t.id);
+  })
+);
+test("dropping a suspended generator drops the locals it holds", {
+  g_drops = i32(0);
+  {
+    mut(it) := holds_token();
+    assert(it.next() == .Some(i32(7)), "first item");
+  };
+  assert(g_drops == i32(1), "the suspended local is dropped once");
+});
+/// A list built before the first `yield` (late frame entry, VERDICTS-109):
+/// the setup pushes through a C local, an early `return` before the first
+/// `yield` drops that local, and the list enters the frame at the loop that
+/// suspends.
+built_then_walked :: (fn(n : i32, stop_early : bool) -> Impl(Iterator(Item := i32)))(
+  gen({ n, stop_early }() => {
+    mut(toks) := ArrayList(GenTok).new();
+    mut(j) := i32(0);
+    while(j < n, {
+      toks.push(GenTok(id : j));
+      j = (j + i32(1));
+    });
+    cond(
+      stop_early => {
+        return();
+      },
+      true => ()
+    );
+    mut(i) := usize(0);
+    while(i < toks.len(), {
+      yield(toks(i).id);
+      i = (i + usize(1));
+    });
+  })
+);
+test("a list built before the first yield enters the frame there", {
+  g_drops = i32(0);
+  {
+    mut(it) := built_then_walked(i32(3), false);
+    assert(it.next() == .Some(i32(0)), "first item");
+    assert(it.next() == .Some(i32(1)), "second item");
+  };
+  assert(g_drops == i32(3), "the list is dropped once, while suspended");
+  g_drops = i32(0);
+  {
+    mut(it) := built_then_walked(i32(3), true);
+    assert(it.next().is_none(), "an early return before the first yield");
+  };
+  assert(g_drops == i32(3), "the early return drops the list it built");
+});
+/// A `&mut` borrow taken before the first `yield` and used in the statement
+/// that suspends: the list is a frame field from its binding, so the push
+/// through the borrow is the frame's.
+lent_before_yield :: (fn() -> Impl(Iterator(Item := usize)))(
+  gen(() => {
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    r := &mut xs;
+    {
+      r.push(i32(2));
+      yield(xs.len());
+    };
+    xs.push(i32(3));
+    yield(xs.len());
+  })
+);
+test("a borrow taken before the first yield keeps the local in the frame", {
+  mut(it) := lent_before_yield();
+  assert(it.next() == .Some(usize(2)), "the push through the borrow is seen");
+  assert(it.next() == .Some(usize(3)), "and after the resume");
+  assert(it.next().is_none(), "done");
+});
+test("a finished generator dropped its locals when it finished", {
+  g_drops = i32(0);
+  {
+    mut(it) := holds_token();
+    assert(it.next().is_some() && it.next().is_some(), "two items");
+    assert(it.next().is_none(), "finished");
+    assert(g_drops == i32(1), "dropped at the end of the body");
+  };
+  assert(g_drops == i32(1), "not again when the generator is dropped");
+});
+test("an unstarted generator drops only its captures", {
+  g_drops = i32(0);
+  {
+    _it := holds_token();
+  };
+  assert(g_drops == i32(0), "no local was made");
+  {
+    _it2 := owns_token(GenTok(id : i32(1)));
+  };
+  assert(g_drops == i32(1), "the owned capture is dropped");
+});
+test("a generator moves between nexts", {
+  mut(a) := evens(i32(10));
+  assert(a.next() == .Some(i32(0)), "from a");
+  mut(b) := a;
+  assert(b.next() == .Some(i32(2)), "b resumes where a stopped");
+  mut(c) := b;
+  assert(c.next() == .Some(i32(4)), "c resumes where b stopped");
+});
+test("a generator written in a generator body", {
+  outer := gen(() => {
+    for(evens(i32(5)), v => {
+      yield(v * i32(10));
+    });
+  });
+  got := _collect_i32(outer);
+  assert((got.len() == usize(3)) && (got(usize(2)) == i32(40)), "0 20 40");
+});
+// --- a generator behind a box ------------------------------------------------
+/// `0 .. n`: its frame is its type, so `Box.new` sizes the box by the frame.
+count_to :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n }() => {
+    mut(i) := i64(0);
+    while(i < n, {
+      yield(i);
+      i = (i + i64(1));
+    });
+  })
+);
+test("a generator behind Box(Dyn(Iterator)) is stepped through its vtable", {
+  (mut(b) : Box(Dyn(Iterator(Item := i64)))) = dyn(Box.new(count_to(i64(3))));
+  mut(s) := i64(0);
+  while(true, {
+    match(
+      b.*.next(),
+      .Some(v) => {
+        s = (s + v);
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  assert(s == i64(3), "0 + 1 + 2");
+  assert(size_of(type_of(count_to(i64(0)))) > usize(8), "the box holds the whole frame");
+});
+// --- generic functions and borrowed items -----------------------------------
+/// Each element `k` times: a generator in a generic function, one generator
+/// type per specialization.
+repeat_each :: (fn(generic(T : Type), xs : &ArrayList(T), k : usize, where(T <: Clone)) -> Impl(Iterator(Item := T)))(
+  gen({ xs, k }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      mut(j) := usize(0);
+      while(j < k, j = (j + usize(1)), {
+        yield(xs(i).clone());
+      });
+    });
+  })
+);
+test("a generator in a generic function, at two types", {
+  xs := ArrayList(i32).from([i32(1), i32(2)]);
+  mut(n) := usize(0);
+  mut(s) := i32(0);
+  for(repeat_each(&xs, usize(3)), v => {
+    n = (n + usize(1));
+    s = (s + v);
+  });
+  assert((n == usize(6)) && (s == i32(9)), "1 1 1 2 2 2");
+  ws := ArrayList(String).from([String.from("ab"), String.from("c")]);
+  mut(len) := usize(0);
+  for(repeat_each(&ws, usize(2)), w => {
+    len = (len + w.len());
+  });
+  assert(len == usize(6), "ab ab c c");
+});
+/// References into a list the generator borrows from outside it.
+refs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      yield(x);
+    });
+  })
+);
+test("a generator yields references into a borrowed list", {
+  xs := ArrayList(i32).from([i32(4), i32(5)]);
+  mut(s) := i32(0);
+  for(refs(&xs), r => {
+    s = (s + r.*);
+  });
+  assert(s == i32(9), "4 + 5");
+});
+// --- the rules (GENERATORS.md §2) --------------------------------------------
+_run_once :: (fn(f : Impl(Fn() -> unit)) -> unit)(f());
+test("yield belongs to the innermost gen body (G4, E0941)", {
+  comptime_expect_error({
+    yield(i32(1));
+  }, "`yield` outside a `gen` body");
+  comptime_expect_error({
+    _g := gen(() => {
+      _run_once(() => {
+        yield(i32(1));
+      });
+    });
+  }, "is inside a closure, not in the `gen` body");
+});
+test("an item may not borrow the body (G2, G6)", {
+  comptime_expect_error({
+    _g := gen(() => {
+      x := i32(1);
+      yield(&x);
+    });
+  }, "hands out a reference into");
+  comptime_expect_error({
+    _g := gen(() => {
+      mut(xs) := ArrayList(i32).new();
+      xs.push(i32(1));
+      for(&xs, x => {
+        yield(x.*);
+      });
+    });
+  }, "is borrowed across this `yield`");
+});
+test("a gen body has no completion value (G3, E0943)", {
+  comptime_expect_error({
+    _g := gen(() => {
+      yield(i32(1));
+      return(i32(2));
+    });
+  }, "`return(v)` in a `gen` body");
+  comptime_expect_error({
+    _g := gen(() => {
+      yield(i32(1));
+      i32(2)
+    });
+  }, "This `gen` body ends in a value of type");
+});

@@ -2134,35 +2134,43 @@ static uint64_t __yo_io_now_ns(void) {
 /// `in_place`: the field has the in-place shape, an operation the caller owns
 /// after `ctx` and no result (`sleep : (fn(ctx, op : *IoOp, ms : u64) -> unit)`,
 /// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The executor operations
-/// `sleep`, `park` and `yield` have that form, `__yo_async_<label>_op`; the
-/// backend operations get theirs in AFA-9.
-native_io_entry_c_name :: (fn(label : &String, in_place : bool) -> Option(String))(
+/// `sleep`, `park` and `yield_now` have that form, `__yo_async_<label>_op`;
+/// the backend operations get theirs in AFA-9.
+///
+/// The executor's yield is `yield_now`: `yield` is the `gen` body's builtin
+/// (plans/backlog/GENERATORS.md G-1b). The label `yield` is read as
+/// `yield_now` until the prelude's field is renamed (Generation B, once the
+/// seed has this table).
+native_io_entry_c_name :: (fn(label_in : &String, in_place : bool) -> Option(String))({
+  label := if(label_in.* == "yield", String.from("yield_now"), label_in.clone());
   cond(
     in_place => cond(
-      ((label.* == "sleep") || (label.* == "park") || (label.* == "yield")) => Option(String).Some(`__yo_async_${label.*}_op`),
+      ((label == "sleep") || (label == "park")) => Option(String).Some(`__yo_async_${label}_op`),
+      (label == "yield_now") => Option(String).Some(String.from("__yo_async_yield_op")),
       true => Option(String).None
     ),
-    (label.* == "spawn") => Option(String).Some(String.from("__yo_io_spawn_task")),
-    (label.* == "run_until") => Option(String).Some(String.from("__yo_io_run_until")),
-    (label.* == "now") => Option(String).Some(String.from("__yo_io_now_ns")),
-    (label.* == "spawn_cwd") => Option(String).Some(String.from("__yo_async_spawn_start_cwd")),
+    (label == "spawn") => Option(String).Some(String.from("__yo_io_spawn_task")),
+    (label == "run_until") => Option(String).Some(String.from("__yo_io_run_until")),
+    (label == "now") => Option(String).Some(String.from("__yo_io_now_ns")),
+    (label == "spawn_cwd") => Option(String).Some(String.from("__yo_async_spawn_start_cwd")),
+    (label == "yield_now") => Option(String).Some(String.from("__yo_async_yield_start")),
     (
-      (label.* == "sleep") || (label.* == "park") || (label.* == "yield")
-      || (label.* == "read") || (label.* == "write") || (label.* == "openat") || (label.* == "close")
-      || (label.* == "statx") || (label.* == "mkdirat") || (label.* == "unlinkat") || (label.* == "renameat")
-      || (label.* == "symlinkat") || (label.* == "linkat") || (label.* == "fsync") || (label.* == "fdatasync")
-      || (label.* == "ftruncate") || (label.* == "getdents") || (label.* == "scandir") || (label.* == "opendir")
-      || (label.* == "readdir") || (label.* == "closedir") || (label.* == "socket") || (label.* == "bind")
-      || (label.* == "listen") || (label.* == "accept") || (label.* == "connect") || (label.* == "send")
-      || (label.* == "stream_write") || (label.* == "recv") || (label.* == "sendto") || (label.* == "recvfrom")
-      || (label.* == "shutdown") || (label.* == "setsockopt") || (label.* == "getsockopt") || (label.* == "waitpid")
-      || (label.* == "getaddrinfo") || (label.* == "getnameinfo")
-    ) => Option(String).Some(`__yo_async_${label.*}_start`),
+      (label == "sleep") || (label == "park")
+      || (label == "read") || (label == "write") || (label == "openat") || (label == "close")
+      || (label == "statx") || (label == "mkdirat") || (label == "unlinkat") || (label == "renameat")
+      || (label == "symlinkat") || (label == "linkat") || (label == "fsync") || (label == "fdatasync")
+      || (label == "ftruncate") || (label == "getdents") || (label == "scandir") || (label == "opendir")
+      || (label == "readdir") || (label == "closedir") || (label == "socket") || (label == "bind")
+      || (label == "listen") || (label == "accept") || (label == "connect") || (label == "send")
+      || (label == "stream_write") || (label == "recv") || (label == "sendto") || (label == "recvfrom")
+      || (label == "shutdown") || (label == "setsockopt") || (label == "getsockopt") || (label == "waitpid")
+      || (label == "getaddrinfo") || (label == "getnameinfo")
+    ) => Option(String).Some(`__yo_async_${label}_start`),
     (
-      (label.* == "poll_init") || (label.* == "poll_start") || (label.* == "poll_stop") || (label.* == "poll_close")
-      || (label.* == "fs_event_init") || (label.* == "fs_event_start") || (label.* == "fs_event_stop") || (label.* == "fs_event_close")
-    ) => Option(String).Some(`__yo_${label.*}`),
+      (label == "poll_init") || (label == "poll_start") || (label == "poll_stop") || (label == "poll_close")
+      || (label == "fs_event_init") || (label == "fs_event_start") || (label == "fs_event_stop") || (label == "fs_event_close")
+    ) => Option(String).Some(`__yo_${label}`),
     true => Option(String).None
   )
-);
+});
 export(generate_async_runtime_core, generate_async_runtime_io_entries, native_io_entry_c_name);

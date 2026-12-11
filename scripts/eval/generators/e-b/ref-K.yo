@@ -1,0 +1,125 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+Run :: struct(value : i32, count : i32);
+
+// ---- your code ----
+flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item := i32)))(
+  gen({ rows }() => {
+    for(rows, row => {
+      for(row, x => {
+        yield(x.*);
+      });
+    });
+  })
+);
+
+runs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := Run)))(
+  gen({ xs }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), {
+      v := xs(i);
+      mut(n) := i32(0);
+      while((i < xs.len()) && (xs(i) == v), {
+        n = (n + i32(1));
+        i = (i + usize(1));
+      });
+      yield(Run(value : v, count : n));
+    });
+  })
+);
+
+chunks :: (fn(xs : &ArrayList(i32), n : usize) -> Impl(Iterator(Item := ArrayList(i32))))(
+  gen({ xs, n }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), {
+      mut(out) := ArrayList(i32).new();
+      while((i < xs.len()) && (out.len() < n), {
+        out.push(xs(i));
+        i = (i + usize(1));
+      });
+      yield(out);
+    });
+  })
+);
+
+words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
+  gen({ text }() => {
+    n := text.len();
+    mut(pos) := usize(0);
+    while(pos < n, {
+      cond(
+        (text.byte_at(pos) == u8(32)) => {
+          pos = (pos + usize(1));
+        },
+        true => {
+          start := pos;
+          while((pos < n) && (text.byte_at(pos) != u8(32)), {
+            pos = (pos + usize(1));
+          });
+          yield(text.substring(start, pos));
+        }
+      );
+    });
+  })
+);
+
+merge :: (
+  fn(generic(A : Type, B : Type), a : A, b : B, where(A <: Iterator(Item := i32), B <: Iterator(Item := i32))) -> Impl(Iterator(Item := i32))
+)(
+  gen({ a, b }() => {
+    mut(ia) := a;
+    mut(ib) := b;
+    mut(x) := ia.next();
+    mut(y) := ib.next();
+    while(true, {
+      cur_x := x;
+      cur_y := y;
+      match(
+        cur_x,
+        .None => match(
+          cur_y,
+          .None => {
+            break;
+          },
+          .Some(v) => {
+            yield(v);
+            y = ib.next();
+          }
+        ),
+        .Some(u) => match(
+          cur_y,
+          .Some(v) => cond(
+            (v < u) => {
+              yield(v);
+              y = ib.next();
+            },
+            true => {
+              yield(u);
+              x = ia.next();
+            }
+          ),
+          .None => {
+            yield(u);
+            x = ia.next();
+          }
+        )
+      );
+    });
+  })
+);
+
+ramps :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    mut(k) := i32(1);
+    while(true, {
+      mut(i) := i32(1);
+      while(i <= k, {
+        yield(i);
+        i = (i + i32(1));
+      });
+      k = (k + i32(1));
+    });
+  })
+);

@@ -1,0 +1,790 @@
+//! generators — the benchmarks of plans/backlog/GENERATORS.md §9.2 (merge gate M1).
+//! Each workload of §6 twice, as a hand-written `Iterator` and as a `gen` block, both
+//! Yo source compiled by the same compiler. `scripts/bench-generators.sh` builds this
+//! file with gcc and clang at `--optimize 2`, runs each mode at N and with the
+//! consumption switched off, and prints user-space instructions per item (the
+//! difference over N), allocations, `sizeof` each frame and the size of each `next`.
+//!
+//!   W1  count `0..n`
+//!   W2  filter (odd) then map (×3) over a count: a generator over a generator
+//!   W3  flatten rows × cols (two nested loops, one yield)
+//!   W4  words of a byte buffer: each word's length
+//!   W5  in-order walk of a binary tree, the stack as a local
+//!   W6  an owned buffer live across the yield, with drop glue
+//!   W7  create, take 3, drop (the figure is per creation)
+//!
+//! "Natural" (`BENCH_OUT=0`) consumes each iterator through a generic function the C
+//! compiler is free to inline; W3, W4 and W5 borrow their source, as §1's `flatten`
+//! does. "Out of line" (`BENCH_OUT=1`) consumes it through
+//! `Box(Dyn(Iterator(Item := i64)))`, built by a function that picks the arm at run
+//! time so the vtable is not a constant; a box holds no reference (E0909), so out of
+//! line W3, W4 and W5 own their source (moved in, O(1)).
+//!
+//! Environment: `BENCH_W` (1..7), `BENCH_GEN` (0 = hand-written, 1 = `gen`),
+//! `BENCH_OUT` (0, 1), `BENCH_COUNT` (items; W3 rounds to whole rows of 1000),
+//! `BENCH_CONSUME` (0 = the setup only), `BENCH_SIZES=1` (print `size_of` each
+//! iterator and exit).
+//!
+//! The `gen` arms sit between the `gen-arm:begin` and `gen-arm:end` lines. For a
+//! compiler without `gen` the script replaces them with stubs (`HAND_ONLY=1`), so the
+//! hand-written arms run on a released compiler.
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ ArrayList } :: import("std/collections/array-list");
+
+_env_i64 :: (fn(name : &str, deflt : i64) -> i64)(
+  match(
+    env.var(name),
+    .Ok(c) => match(
+      c.parse(i64),
+      .Ok(n) => n,
+      .Err(_) => deflt
+    ),
+    .Err(_) => deflt
+  )
+);
+
+// ---------------------------------------------------------------------------
+// Shared: the sources and the two consumers.
+// ---------------------------------------------------------------------------
+TNode :: struct(value : i64, left : i64, right : i64);
+
+COLS :: usize(1000);
+// W6's buffer length.
+OWN_K :: i64(64);
+
+// A balanced tree of exactly `hi - lo` nodes, in-order values lo..hi-1; the root's index or -1.
+_build_range :: (fn(t : &mut ArrayList(TNode), lo : i64, hi : i64) -> i64)(
+  cond(
+    (lo >= hi) => i64(-1),
+    true => {
+      mid := (lo + ((hi - lo) / i64(2)));
+      l := _build_range(t, lo, mid);
+      r := _build_range(t, mid + i64(1), hi);
+      t.push(TNode(value : mid, left : l, right : r));
+      i64(t.len() - usize(1))
+    }
+  )
+);
+
+_make_data :: (fn(n : usize) -> ArrayList(i64))({
+  mut(data) := ArrayList(i64).with_capacity(n);
+  mut(i) := usize(0);
+  while(i < n, {
+    data.push(i64(i) * i64(7));
+    i = (i + usize(1));
+  });
+  data
+});
+
+// `n` words of 1 to 8 letters, one space after each.
+_make_words :: (fn(n : usize) -> ArrayList(u8))({
+  mut(buf) := ArrayList(u8).with_capacity(n * usize(9));
+  mut(x) := u64(12345);
+  mut(w) := usize(0);
+  while(w < n, {
+    x = (((x * u64(1664525)) + u64(1013904223)) % u64(4294967296));
+    l := (u64(1) + ((x >> u64(24)) % u64(8)));
+    mut(j) := u64(0);
+    while(j < l, {
+      buf.push(u8(97));
+      j = (j + u64(1));
+    });
+    buf.push(u8(32));
+    w = (w + usize(1));
+  });
+  buf
+});
+
+_sum :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item := i64))) -> i64)({
+  mut(s) := i64(0);
+  while(true, {
+    match(
+      it.next(),
+      .Some(v) => {
+        s = (s + (v & i64(1023)));
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  s
+});
+
+_take3 :: (fn(generic(I : Type), it : &mut I, r : i64, where(I <: Iterator(Item := i64))) -> i64)({
+  mut(s) := i64(0);
+  mut(j) := i32(0);
+  while(j < i32(3), {
+    match(
+      it.next(),
+      .Some(v) => {
+        s = (s + ((v + r) & i64(1023)));
+      },
+      .None => ()
+    );
+    j = (j + i32(1));
+  });
+  s
+});
+
+_sum_box :: (fn(it : &mut Box(Dyn(Iterator(Item := i64)))) -> i64)({
+  mut(s) := i64(0);
+  while(true, {
+    match(
+      it.*.*.next(),
+      .Some(v) => {
+        s = (s + (v & i64(1023)));
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  s
+});
+
+_take3_box :: (fn(it : &mut Box(Dyn(Iterator(Item := i64))), r : i64) -> i64)({
+  mut(s) := i64(0);
+  mut(j) := i32(0);
+  while(j < i32(3), {
+    match(
+      it.*.*.next(),
+      .Some(v) => {
+        s = (s + ((v + r) & i64(1023)));
+      },
+      .None => ()
+    );
+    j = (j + i32(1));
+  });
+  s
+});
+
+// ---------------------------------------------------------------------------
+// The hand-written arms.
+// ---------------------------------------------------------------------------
+
+// W1, W7: count 0..n.
+HCount :: struct(i : i64, n : i64);
+impl(
+  HCount,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))(
+      cond(
+        (self.i < self.n) => {
+          v := self.i;
+          self.i = (self.i + i64(1));
+          .Some(v)
+        },
+        true => .None
+      )
+    )
+  )
+);
+count_hand :: (fn(n : i64) -> HCount)(HCount(i : i64(0), n : n));
+
+// W2: filter (odd) then map (×3).
+HOdd :: struct(src : HCount);
+impl(
+  HOdd,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      mut(out) := Option(i64).None;
+      while(true, {
+        match(
+          self.src.next(),
+          .None => {
+            break;
+          },
+          .Some(x) => cond(
+            ((x & i64(1)) == i64(1)) => {
+              out = .Some(x);
+              break;
+            },
+            true => ()
+          )
+        );
+      });
+      out
+    })
+  )
+);
+HMap3 :: struct(src : HOdd);
+impl(
+  HMap3,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))(
+      match(
+        self.src.next(),
+        .Some(x) => .Some(x * i64(3)),
+        .None => .None
+      )
+    )
+  )
+);
+map3_hand :: (fn(n : i64) -> HMap3)(HMap3(src : HOdd(src : count_hand(n))));
+
+// W3: flatten rows × cols, a borrowed source; HFlatOwn owns it (out of line).
+HFlat :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(data : &(ArrayList(i64), p), rows : usize, cols : usize, r : usize, c : usize)
+);
+impl(
+  generic(p : Origin),
+  HFlat(p),
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      mut(out) := Option(i64).None;
+      while(self.r < self.rows, {
+        cond(
+          (self.c < self.cols) => {
+            out = .Some(self.data((self.r * self.cols) + self.c));
+            self.c = (self.c + usize(1));
+            break;
+          },
+          true => {
+            self.r = (self.r + usize(1));
+            self.c = usize(0);
+          }
+        );
+      });
+      out
+    })
+  )
+);
+flat_hand :: (fn(generic(p : Origin), data : &(ArrayList(i64), p), rows : usize, cols : usize) -> HFlat(p))(
+  HFlat(p)(data : data, rows : rows, cols : cols, r : usize(0), c : usize(0))
+);
+HFlatOwn :: struct(data : ArrayList(i64), rows : usize, cols : usize, r : usize, c : usize);
+impl(
+  HFlatOwn,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      mut(out) := Option(i64).None;
+      while(self.r < self.rows, {
+        cond(
+          (self.c < self.cols) => {
+            out = .Some(self.data((self.r * self.cols) + self.c));
+            self.c = (self.c + usize(1));
+            break;
+          },
+          true => {
+            self.r = (self.r + usize(1));
+            self.c = usize(0);
+          }
+        );
+      });
+      out
+    })
+  )
+);
+flat_hand_own :: (fn(data : ArrayList(i64), rows : usize, cols : usize) -> HFlatOwn)(
+  HFlatOwn(data : data, rows : rows, cols : cols, r : usize(0), c : usize(0))
+);
+
+// W4: words of a buffer (each word's length).
+HWords :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &(ArrayList(u8), p), p : usize));
+impl(
+  generic(p : Origin),
+  HWords(p),
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      n := self.buf.len();
+      while((self.p < n) && (self.buf(self.p) == u8(32)), {
+        self.p = (self.p + usize(1));
+      });
+      cond(
+        (self.p >= n) => .None,
+        true => {
+          b := self.p;
+          while((self.p < n) && (self.buf(self.p) != u8(32)), {
+            self.p = (self.p + usize(1));
+          });
+          .Some(i64(self.p - b))
+        }
+      )
+    })
+  )
+);
+words_hand :: (fn(generic(p : Origin), buf : &(ArrayList(u8), p)) -> HWords(p))(HWords(p)(buf : buf, p : usize(0)));
+HWordsOwn :: struct(buf : ArrayList(u8), p : usize);
+impl(
+  HWordsOwn,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      n := self.buf.len();
+      while((self.p < n) && (self.buf(self.p) == u8(32)), {
+        self.p = (self.p + usize(1));
+      });
+      cond(
+        (self.p >= n) => .None,
+        true => {
+          b := self.p;
+          while((self.p < n) && (self.buf(self.p) != u8(32)), {
+            self.p = (self.p + usize(1));
+          });
+          .Some(i64(self.p - b))
+        }
+      )
+    })
+  )
+);
+words_hand_own :: (fn(buf : ArrayList(u8)) -> HWordsOwn)(HWordsOwn(buf : buf, p : usize(0)));
+
+// W5: in-order walk, an explicit stack.
+HTree :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(t : &(ArrayList(TNode), p), stack : ArrayList(i64), cur : i64)
+);
+impl(
+  generic(p : Origin),
+  HTree(p),
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      while(self.cur >= i64(0), {
+        self.stack.push(self.cur);
+        self.cur = self.t(usize(self.cur)).left;
+      });
+      match(
+        self.stack.pop(),
+        .None => .None,
+        .Some(i) => {
+          self.cur = self.t(usize(i)).right;
+          .Some(self.t(usize(i)).value)
+        }
+      )
+    })
+  )
+);
+tree_hand :: (fn(generic(p : Origin), t : &(ArrayList(TNode), p), root : i64) -> HTree(p))(
+  HTree(p)(t : t, stack : ArrayList(i64).new(), cur : root)
+);
+HTreeOwn :: struct(t : ArrayList(TNode), stack : ArrayList(i64), cur : i64);
+impl(
+  HTreeOwn,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))({
+      while(self.cur >= i64(0), {
+        self.stack.push(self.cur);
+        self.cur = self.t(usize(self.cur)).left;
+      });
+      match(
+        self.stack.pop(),
+        .None => .None,
+        .Some(i) => {
+          self.cur = self.t(usize(i)).right;
+          .Some(self.t(usize(i)).value)
+        }
+      )
+    })
+  )
+);
+tree_hand_own :: (fn(t : ArrayList(TNode), root : i64) -> HTreeOwn)(
+  HTreeOwn(t : t, stack : ArrayList(i64).new(), cur : root)
+);
+
+// W6: an owned buffer of `k` slots, written and read per item; dropped with the iterator.
+HOwn :: struct(n : i64, k : i64, i : i64, buf : ArrayList(i64));
+impl(
+  HOwn,
+  Iterator(
+    Item : i64,
+    next : (fn(self : &mut Self) -> Option(i64))(
+      cond(
+        (self.i < self.n) => {
+          self.buf(usize(self.i % self.k)) = self.i;
+          v := self.buf(usize((self.i + i64(1)) % self.k));
+          self.i = (self.i + i64(1));
+          .Some(v)
+        },
+        true => .None
+      )
+    )
+  )
+);
+own_hand :: (fn(n : i64, k : i64) -> HOwn)({
+  mut(buf) := ArrayList(i64).with_capacity(usize(k));
+  mut(j) := i64(0);
+  while(j < k, {
+    buf.push(i64(0));
+    j = (j + i64(1));
+  });
+  HOwn(n : n, k : k, i : i64(0), buf : buf)
+});
+
+_hand_natural :: (fn(w : i64, count : i64, data : &ArrayList(i64), words : &ArrayList(u8), tree : &ArrayList(TNode), root : i64) -> i64)(
+  cond(
+    (w == i64(1)) => {
+      mut(it) := count_hand(count);
+      _sum(&mut it)
+    },
+    (w == i64(2)) => {
+      mut(it) := map3_hand(count * i64(2));
+      _sum(&mut it)
+    },
+    (w == i64(3)) => {
+      mut(it) := flat_hand(data, data.len() / COLS, COLS);
+      _sum(&mut it)
+    },
+    (w == i64(4)) => {
+      mut(it) := words_hand(words);
+      _sum(&mut it)
+    },
+    (w == i64(5)) => {
+      mut(it) := tree_hand(tree, root);
+      _sum(&mut it)
+    },
+    (w == i64(6)) => {
+      mut(it) := own_hand(count, OWN_K);
+      _sum(&mut it)
+    },
+    true => {
+      mut(s) := i64(0);
+      mut(r) := i64(0);
+      while(r < count, {
+        mut(it) := count_hand(i64(1000));
+        s = (s + _take3(&mut it, r));
+        r = (r + i64(1));
+      });
+      s
+    }
+  )
+);
+
+_hand_box :: (fn(w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u8), tree : ArrayList(TNode), root : i64) -> Box(Dyn(Iterator(Item := i64))))(
+  cond(
+    (w == i64(1)) => dyn(Box.new(count_hand(count))),
+    (w == i64(2)) => dyn(Box.new(map3_hand(count * i64(2)))),
+    (w == i64(3)) => {
+      rows := (data.len() / COLS);
+      dyn(Box.new(flat_hand_own(data, rows, COLS)))
+    },
+    (w == i64(4)) => dyn(Box.new(words_hand_own(words))),
+    (w == i64(5)) => dyn(Box.new(tree_hand_own(tree, root))),
+    (w == i64(6)) => dyn(Box.new(own_hand(count, OWN_K))),
+    true => dyn(Box.new(count_hand(i64(1000))))
+  )
+);
+
+_hand_sizes :: (fn() -> unit)({
+  println(`size hand W1 ${size_of(HCount)}`);
+  println(`size hand W2 ${size_of(HMap3)}`);
+  println(`size hand W3 ${size_of(HFlat(static))}`);
+  println(`size hand W4 ${size_of(HWords(static))}`);
+  println(`size hand W5 ${size_of(HTree(static))}`);
+  println(`size hand W6 ${size_of(HOwn)}`);
+});
+
+// gen-arm:begin
+// ---------------------------------------------------------------------------
+// The `gen` arms (G-1's syntax, GENERATORS.md §1).
+// ---------------------------------------------------------------------------
+count_gen :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n }() => {
+    mut(i) := i64(0);
+    while(i < n, {
+      yield(i);
+      i = (i + i64(1));
+    });
+  })
+);
+
+odd_gen :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n }() => {
+    for(count_gen(n), x => {
+      cond(
+        ((x & i64(1)) == i64(1)) => {
+          yield(x);
+        },
+        true => ()
+      );
+    });
+  })
+);
+map3_gen :: (fn(n : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n }() => {
+    for(odd_gen(n), x => {
+      yield(x * i64(3));
+    });
+  })
+);
+
+flat_gen :: (fn(data : &ArrayList(i64), rows : usize, cols : usize) -> Impl(Iterator(Item := i64)))(
+  gen({ data, rows, cols }() => {
+    mut(r) := usize(0);
+    while(r < rows, {
+      mut(c) := usize(0);
+      while(c < cols, {
+        v := data((r * cols) + c);
+        yield(v);
+        c = (c + usize(1));
+      });
+      r = (r + usize(1));
+    });
+  })
+);
+flat_gen_own :: (fn(data : ArrayList(i64), rows : usize, cols : usize) -> Impl(Iterator(Item := i64)))(
+  gen({ data, rows, cols }() => {
+    mut(r) := usize(0);
+    while(r < rows, {
+      mut(c) := usize(0);
+      while(c < cols, {
+        v := data((r * cols) + c);
+        yield(v);
+        c = (c + usize(1));
+      });
+      r = (r + usize(1));
+    });
+  })
+);
+
+words_gen :: (fn(buf : &ArrayList(u8)) -> Impl(Iterator(Item := i64)))(
+  gen({ buf }() => {
+    mut(p) := usize(0);
+    while(true, {
+      n := buf.len();
+      while((p < n) && (buf(p) == u8(32)), {
+        p = (p + usize(1));
+      });
+      cond(
+        (p >= n) => {
+          break;
+        },
+        true => ()
+      );
+      b := p;
+      while((p < n) && (buf(p) != u8(32)), {
+        p = (p + usize(1));
+      });
+      yield(i64(p - b));
+    });
+  })
+);
+words_gen_own :: (fn(buf : ArrayList(u8)) -> Impl(Iterator(Item := i64)))(
+  gen({ buf }() => {
+    mut(p) := usize(0);
+    while(true, {
+      n := buf.len();
+      while((p < n) && (buf(p) == u8(32)), {
+        p = (p + usize(1));
+      });
+      cond(
+        (p >= n) => {
+          break;
+        },
+        true => ()
+      );
+      b := p;
+      while((p < n) && (buf(p) != u8(32)), {
+        p = (p + usize(1));
+      });
+      yield(i64(p - b));
+    });
+  })
+);
+
+tree_gen :: (fn(t : &ArrayList(TNode), root : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ t, root }() => {
+    mut(stack) := ArrayList(i64).new();
+    mut(cur) := root;
+    while(true, {
+      while(cur >= i64(0), {
+        stack.push(cur);
+        cur = t(usize(cur)).left;
+      });
+      match(
+        stack.pop(),
+        .None => {
+          break;
+        },
+        .Some(i) => {
+          yield(t(usize(i)).value);
+          cur = t(usize(i)).right;
+        }
+      );
+    });
+  })
+);
+tree_gen_own :: (fn(t : ArrayList(TNode), root : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ t, root }() => {
+    mut(stack) := ArrayList(i64).new();
+    mut(cur) := root;
+    while(true, {
+      while(cur >= i64(0), {
+        stack.push(cur);
+        cur = t(usize(cur)).left;
+      });
+      match(
+        stack.pop(),
+        .None => {
+          break;
+        },
+        .Some(i) => {
+          yield(t(usize(i)).value);
+          cur = t(usize(i)).right;
+        }
+      );
+    });
+  })
+);
+
+own_gen :: (fn(n : i64, k : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ n, k }() => {
+    mut(buf) := ArrayList(i64).with_capacity(usize(k));
+    mut(j) := i64(0);
+    while(j < k, {
+      buf.push(i64(0));
+      j = (j + i64(1));
+    });
+    mut(i) := i64(0);
+    while(i < n, {
+      buf(usize(i % k)) = i;
+      v := buf(usize((i + i64(1)) % k));
+      yield(v);
+      i = (i + i64(1));
+    });
+  })
+);
+
+_gen_natural :: (fn(w : i64, count : i64, data : &ArrayList(i64), words : &ArrayList(u8), tree : &ArrayList(TNode), root : i64) -> i64)(
+  cond(
+    (w == i64(1)) => {
+      mut(it) := count_gen(count);
+      _sum(&mut it)
+    },
+    (w == i64(2)) => {
+      mut(it) := map3_gen(count * i64(2));
+      _sum(&mut it)
+    },
+    (w == i64(3)) => {
+      mut(it) := flat_gen(data, data.len() / COLS, COLS);
+      _sum(&mut it)
+    },
+    (w == i64(4)) => {
+      mut(it) := words_gen(words);
+      _sum(&mut it)
+    },
+    (w == i64(5)) => {
+      mut(it) := tree_gen(tree, root);
+      _sum(&mut it)
+    },
+    (w == i64(6)) => {
+      mut(it) := own_gen(count, OWN_K);
+      _sum(&mut it)
+    },
+    true => {
+      mut(s) := i64(0);
+      mut(r) := i64(0);
+      while(r < count, {
+        mut(it) := count_gen(i64(1000));
+        s = (s + _take3(&mut it, r));
+        r = (r + i64(1));
+      });
+      s
+    }
+  )
+);
+
+_gen_box :: (fn(w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u8), tree : ArrayList(TNode), root : i64) -> Box(Dyn(Iterator(Item := i64))))(
+  cond(
+    (w == i64(1)) => dyn(Box.new(count_gen(count))),
+    (w == i64(2)) => dyn(Box.new(map3_gen(count * i64(2)))),
+    (w == i64(3)) => {
+      rows := (data.len() / COLS);
+      dyn(Box.new(flat_gen_own(data, rows, COLS)))
+    },
+    (w == i64(4)) => dyn(Box.new(words_gen_own(words))),
+    (w == i64(5)) => dyn(Box.new(tree_gen_own(tree, root))),
+    (w == i64(6)) => dyn(Box.new(own_gen(count, OWN_K))),
+    true => dyn(Box.new(count_gen(i64(1000))))
+  )
+);
+
+_gen_sizes :: (fn() -> unit)({
+  d := ArrayList(i64).new();
+  b := ArrayList(u8).new();
+  t := ArrayList(TNode).new();
+  println(`size gen W1 ${size_of(type_of(count_gen(i64(0))))}`);
+  println(`size gen W2 ${size_of(type_of(map3_gen(i64(0))))}`);
+  println(`size gen W3 ${size_of(type_of(flat_gen(&d, usize(0), usize(0))))}`);
+  println(`size gen W4 ${size_of(type_of(words_gen(&b)))}`);
+  println(`size gen W5 ${size_of(type_of(tree_gen(&t, i64(-1))))}`);
+  println(`size gen W6 ${size_of(type_of(own_gen(i64(0), OWN_K)))}`);
+});
+// gen-arm:end
+
+// ---------------------------------------------------------------------------
+// The driver.
+// ---------------------------------------------------------------------------
+
+// The arm is chosen at run time, so the vtable at the call is not a constant.
+_make_box :: (fn(gen_arm : bool, w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u8), tree : ArrayList(TNode), root : i64) -> Box(Dyn(Iterator(Item := i64))))(
+  cond(
+    gen_arm => _gen_box(w, count, data, words, tree, root),
+    true => _hand_box(w, count, data, words, tree, root)
+  )
+);
+
+_run_out :: (fn(gen_arm : bool, w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u8), tree : ArrayList(TNode), root : i64) -> i64)(
+  cond(
+    (w == i64(7)) => {
+      mut(s) := i64(0);
+      mut(r) := i64(0);
+      while(r < count, {
+        mut(b) := _make_box(gen_arm, w, i64(0), ArrayList(i64).new(), ArrayList(u8).new(), ArrayList(TNode).new(), i64(-1));
+        s = (s + _take3_box(&mut b, r));
+        r = (r + i64(1));
+      });
+      s
+    },
+    true => {
+      mut(b) := _make_box(gen_arm, w, count, data, words, tree, root);
+      _sum_box(&mut b)
+    }
+  )
+);
+
+main :: (fn() -> unit)({
+  cond(
+    (_env_i64("BENCH_SIZES", i64(0)) == i64(1)) => {
+      _hand_sizes();
+      _gen_sizes();
+      return();
+    },
+    true => ()
+  );
+  w := _env_i64("BENCH_W", i64(1));
+  gen_arm := (_env_i64("BENCH_GEN", i64(0)) == i64(1));
+  out := (_env_i64("BENCH_OUT", i64(0)) == i64(1));
+  count := _env_i64("BENCH_COUNT", i64(1000000));
+  consuming := (_env_i64("BENCH_CONSUME", i64(1)) == i64(1));
+  // The setup both arms share.
+  data := cond(
+    (w == i64(3)) => _make_data(usize(count)),
+    true => ArrayList(i64).new()
+  );
+  words := cond(
+    (w == i64(4)) => _make_words(usize(count)),
+    true => ArrayList(u8).new()
+  );
+  mut(tree) := ArrayList(TNode).new();
+  root := cond(
+    (w == i64(5)) => _build_range(&mut tree, i64(0), count),
+    true => i64(-1)
+  );
+  s := cond(
+    !consuming => i64(0),
+    out => _run_out(gen_arm, w, count, data, words, tree, root),
+    gen_arm => _gen_natural(w, count, &data, &words, &tree, root),
+    true => _hand_natural(w, count, &data, &words, &tree, root)
+  );
+  println(`W${w} gen ${gen_arm} out ${out} count ${count} sum ${s}`);
+});
+export(main);

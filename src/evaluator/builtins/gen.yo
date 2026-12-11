@@ -1,0 +1,1237 @@
+//! evaluator/builtins/gen — `gen(closure)` and `yield(v)`
+//! (plans/backlog/GENERATORS.md, G-1b).
+//!
+//! `gen(c)` evaluates the closure literal `c` as a `gen` body and is a value of
+//! the generator's own type `G`: a struct the compiler writes, one per
+//! instance (the `gen` call's position, its captures and its item), that
+//! implements `Iterator(Item := T)`. Its `next` and its `Drop` are written here
+//! as an ordinary `impl` over `G` whose members call the compiler's
+//! `__yo_gen_next` / `__yo_gen_drop`; the codegen lays the frame out and
+//! emits the step those two call (src/codegen/exprs/gen.yo).
+//!
+//! The checker keeps a stack of the bodies a `yield` may belong to: each
+//! anonymous function literal pushes an entry, a `gen` body's closure a `gen`
+//! entry and every other literal a barrier (`enter_anonymous_body`). A `yield`
+//! belongs to the innermost entry, which must be a `gen` body (G4, G5); an
+//! `io.await` whose innermost entry is a `gen` body is G13; a `try` there is
+//! G14. The `gen` body is also an entry of the checker's one stack of
+//! suspendable bodies (ASYNC_GENERATORS §5, K8), with the facts of
+//! `gen_body_facts` and the type parameters `(unit, T, unit)`.
+//!
+//! Rules checked here: G1 and G3 (the body's form, E0943), G2 (the item: one
+//! type, E0601; an item that names a place of the body, E0923), G4 and G5
+//! (E0941), G6 (a borrow of the frame live across a `yield`, E0942; of a
+//! module-level place, E0916), G7's `Send`/`Sync` (the captures, the body's
+//! locals and rule D1 over the body), G12 (a frame that contains itself,
+//! E0944), G13 (E0945) and G14 before G-3 (E0946).
+pragma(Pragma.AllowUnsafe);
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ AnyError } :: import("std/error");
+{ Token, TokenKind } :: import("../../token.yo");
+{
+  AstExpr,
+  AstExprNode,
+  ast_expr_token,
+  ast_expr_first_token,
+  ast_expr_id,
+  ast_expr_is_fn_call_of,
+  ast_expr_is_capture_list_params,
+  ast_call_args_unmarked,
+  make_err_expr,
+  BK_TUPLE,
+  BK_RETURN,
+  BF_GEN,
+  BF_YIELD,
+  BF_ADDRESS_OF,
+  BK_BORROW_MUT,
+  ast_expr_strip_borrow_marker
+} :: import("../../expr.yo");
+{
+  ExprInfo,
+  new_expr_info,
+  expr_info_table_set,
+  expr_info_table_get,
+  expr_info_adopt_env,
+  expr_info_closure_function_value,
+  expr_info_origin,
+  expr_info_set_origin,
+  expr_info_lowered_to,
+  some_resolution,
+  LocalBorrowPlace
+} :: import("../../expr-info.yo");
+{ get_trait_type_from_env } :: import("../../types/env-lookup.yo");
+{ fnv1a64 } :: import("../../utils.yo");
+{ Environment, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type } :: import("../../env.yo");
+{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ EvalValue, EvalValueNode } :: import("../../value.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
+{ t_unit, t_type } :: import("../../types/creators.yo");
+{ is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
+{ type_contains_some_type, type_needs_drop, type_carries_origin, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
+{ stable_type_identity } :: import("../../types/type-key.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ get_closure_capture_info } :: import("../../function-value.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{
+  E_INCOMPATIBLE_TYPES,
+  E_CANNOT_INFER,
+  E_ORIGIN_MISMATCH,
+  E_GLOBAL_LENT_TO_CALL,
+  E_YIELD_PLACEMENT,
+  E_LIVE_ACROSS_YIELD,
+  E_GEN_BODY_FORM,
+  E_GEN_FRAME_CYCLE,
+  E_AWAIT_IN_GEN_BODY,
+  E_TRY_IN_GEN_BODY
+} :: import("../../diagnostics.yo");
+{ generate_expr_from_code } :: import("../../parser.yo");
+{ evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ add_comptime_var } :: import("./derive.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of } :: import("../utils.yo");
+{ register_type_trait } :: import("../trait-checking.yo");
+{ consume_argument_for_parameter } :: import("../calls/helper.yo");
+{ _resolve_some_types_deep } :: import("../types/function.yo");
+{ register_negative_impl, get_trait_key } :: import("../values/impl.yo");
+{ type_implements_trait_bool } :: import("../trait-checking.yo");
+{ function_reaches_non_send_global, GenStepBody, GenStepBodyFn, set_gen_step_body_fn } :: import("../effects/mutation-summary.yo");
+{
+  gen_body_facts,
+  SuspensionKind
+} :: import("../shared/suspension-analysis-types.yo");
+{
+  enter_suspendable_body,
+  leave_suspendable_body,
+  analyze_yield_points_in_table,
+  register_gen_yield_analysis
+} :: import("../async/await-analysis.yo");
+{ CapturedVariableKind } :: import("../async/await-analysis-types.yo");
+// ---------------------------------------------------------------------------
+// The stack of bodies a `yield` may belong to
+// ---------------------------------------------------------------------------
+/// One anonymous function literal being evaluated. A `gen` body's closure is
+/// a `gen` entry; every other literal is a barrier: a `yield` belongs to the
+/// innermost entry, and a nested literal is a body of its own (G4).
+GenBodyFrame :: struct(
+  is_gen : bool,
+  /// The literal is a `fn` literal (`->`), not a closure (`=>`).
+  is_fn_literal : bool,
+  /// The literal's position (`_site_key`).
+  site : String,
+  module_path : String,
+  /// The rune offsets of the literal's first and last tokens: a place
+  /// declared between them is the frame's (a local of the body or a capture).
+  start : u32,
+  end : u32,
+  /// The item: the slot's `Item`, else the first `yield`'s type.
+  item : Option(TypeValue),
+  item_from_slot : bool,
+  first_yield : Option(Token)
+);
+derive(GenBodyFrame, Clone);
+(g_gen_frames : RefCell(ArrayList(GenBodyFrame))) = RefCell(ArrayList(GenBodyFrame)).new(ArrayList(GenBodyFrame).new());
+/// What `evaluate_gen` hands the evaluation of its closure literal, and what
+/// the literal's evaluation hands back, by the literal's position: a literal
+/// evaluated again (a re-evaluated body) is the same `gen` body.
+GenClosureSite :: struct(
+  item : Option(TypeValue),
+  item_from_slot : bool,
+  first_yield : Option(Token)
+);
+derive(GenClosureSite, Clone);
+(g_gen_closure_sites : RefCell(HashMap(String, GenClosureSite))) = RefCell(HashMap(String, GenClosureSite)).new(HashMap(String, GenClosureSite).new());
+_site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}|${tok.*.*.byte_offset.to_string()}`);
+/// The largest rune offset of a token of `e` in `module_path`.
+_max_char_in :: (fn(e : &AstExpr, module_path : &String, best : u32) -> u32)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if((t.*.*.module_path.* == module_path.*) && (t.*.*.character > best), t.*.*.character, best),
+    Rc(.FnCall(_, callee, Rc(args), _, t)) => {
+      (b : u32) = if((t.*.*.module_path.* == module_path.*) && (t.*.*.character > best), t.*.*.character, best);
+      b = recur(&callee.*, module_path, b);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        b = recur(&args(i), module_path, b);
+      });
+      b
+    }
+  )
+);
+/// Push the body of the anonymous function literal `literal` on the stack a
+/// `yield` reads: a `gen` entry when `evaluate_gen` registered the literal,
+/// a barrier otherwise. Returns the depth `leave_anonymous_body` takes.
+enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)({
+  first := ast_expr_first_token(literal);
+  tok := ast_expr_token(literal);
+  key := _site_key(&tok);
+  mp := first.*.module_path.*.clone();
+  site := g_gen_closure_sites.with({ &key }(m) => m.get(key.clone()).cloned());
+  frame := GenBodyFrame(
+    is_gen : site.is_some(),
+    is_fn_literal : is_fn_literal,
+    site : key,
+    module_path : mp.clone(),
+    start : first.*.character,
+    end : _max_char_in(literal, &mp, first.*.character),
+    item : match(&site, .Some(s) => s.item.clone(), .None => Option(TypeValue).None),
+    item_from_slot : match(&site, .Some(s) => s.item_from_slot, .None => false),
+    first_yield : Option(Token).None
+  );
+  g_gen_frames.with_mut({ frame }(fs) => {
+    depth := fs.len();
+    fs.push(frame);
+    depth
+  })
+});
+/// Pop the body entered at `depth`. A `gen` entry's item and first `yield`
+/// go back to its literal's site, where `evaluate_gen` reads them.
+leave_anonymous_body :: (fn(depth : usize) -> unit)({
+  top := g_gen_frames.with({ depth }(fs) => fs.get(depth).cloned());
+  match(
+    top,
+    .Some(f) => if(f.is_gen, {
+      g_gen_closure_sites.with_mut({ f }(m) => {
+        k := f.site.clone();
+        m.insert(k, GenClosureSite(item : f.item.clone(), item_from_slot : f.item_from_slot, first_yield : f.first_yield.clone()));
+      });
+    }),
+    .None => ()
+  );
+  g_gen_frames.with_mut({ depth }(fs) => if(depth < fs.len(), {
+    fs.truncate(depth);
+  }));
+});
+/// The innermost entry, `.None` outside every anonymous function literal.
+_innermost :: (fn() -> Option(GenBodyFrame))(g_gen_frames.with(fs => fs.last().cloned()));
+/// The innermost `gen` entry below the top one.
+_gen_below_top :: (fn() -> Option(GenBodyFrame))(
+  g_gen_frames.with(fs => {
+    (found : Option(GenBodyFrame)) = Option(GenBodyFrame).None;
+    (i : usize) = fs.len();
+    while((i > usize(1)) && found.is_none(), {
+      i = (i - usize(1));
+      match(
+        fs.get(i - usize(1)).cloned(),
+        .Some(f) => if(f.is_gen, {
+          found = Option(GenBodyFrame).Some(f);
+        }),
+        .None => ()
+      );
+    });
+    found
+  })
+);
+/// The innermost entry is a `gen` body: `io.await` there is G13, `try` G14.
+in_gen_body :: (fn() -> bool)(match(_innermost(), .Some(f) => f.is_gen, .None => false));
+_raise :: (fn(tok : &Token, message : String, help : Option(String), code : &(str, static)) -> Result(unit, AnyError))(
+  .Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &message, &help), code))))
+);
+/// G13: `io.await` written in a `gen` body (not in a literal nested in one).
+reject_await_in_gen_body :: (fn(tok : &Token) -> Result(unit, AnyError))({
+  if(in_gen_body(), {
+    return(_raise(tok, String.from("`io.await` in a `gen` body: a generator is stepped by `next`, which cannot wait."), Option(String).Some(String.from("await first and walk the result, or implement `Stream` for a sequence that waits")), E_AWAIT_IN_GEN_BODY));
+  });
+  .Ok(())
+});
+/// G14 before G-3: `try` written in a `gen` body.
+reject_try_in_gen_body :: (fn(tok : &Token) -> Result(unit, AnyError))({
+  if(in_gen_body(), {
+    item := match(_innermost(), .Some(f) => match(&f.item, .Some(t) => `whose item is \`${type_to_string(t)}\``, .None => String.from("whose item is not known yet")), .None => String.new());
+    return(
+      _raise(
+        tok,
+        `\`try\` in a \`gen\` body ${item}: a generator has no result to return the failure in.`,
+        Option(String).Some(String.from("match on the value and yield the error as an item: `match(r, .Ok(v) => yield(.Ok(v)), .Err(e) => { yield(.Err(e)); return(); })`")),
+        E_TRY_IN_GEN_BODY
+      )
+    );
+  });
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The generator types
+// ---------------------------------------------------------------------------
+/// One generator type: the struct `ty` the compiler writes for a `gen`
+/// instance, its item, and what the codegen reads to lay its frame out and
+/// emit its step (src/codegen/exprs/gen.yo).
+GenTypeInfo :: struct(
+  ty : TypeValue,
+  item : TypeValue,
+  /// `Option(item)`: the result of `next`.
+  option_ty : TypeValue,
+  /// The `gen` call's position, `module:row:col`.
+  site : String,
+  /// The closure literal's function id: its capture struct
+  /// (`get_closure_capture_info`) and its yield analysis
+  /// (`get_gen_yield_analysis`).
+  closure_fid : String,
+  /// The evaluated closure literal (its captures' initializers) and its body.
+  closure : AstExpr,
+  body : AstExpr,
+  /// The instance key: the call's position, the capture struct and the item.
+  key : String
+);
+derive(GenTypeInfo, Clone);
+/// The generator types, by struct id.
+(g_gen_types : RefCell(HashMap(String, GenTypeInfo))) = RefCell(HashMap(String, GenTypeInfo)).new(HashMap(String, GenTypeInfo).new());
+/// The struct id of each instance key.
+(g_gen_type_of_key : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The function id of every evaluated `gen` body's closure, whether or not
+/// its generator type was made (a later rule may reject the `gen`): codegen
+/// never emits one as a closure function.
+(g_gen_closure_fids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+all_gen_closure_fids :: (fn() -> ArrayList(String))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(String))));
+/// The generator type `ty` is, when it is one (the struct itself, or an
+/// `Impl(...)` that resolves to it).
+gen_type_info_of :: (fn(ty : &TypeValue) -> Option(GenTypeInfo))({
+  (cur : TypeValue) = Rc.clone(ty);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      &cur,
+      Rc(.Struct({ id : sid })) => {
+        return(g_gen_types.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()));
+      },
+      _ => ()
+    );
+    match(
+      some_resolution(&cur),
+      .Some(n) => {
+        cur = n;
+      },
+      .None => return(Option(GenTypeInfo).None)
+    );
+  });
+  Option(GenTypeInfo).None
+});
+/// The generator type with struct id `struct_id`.
+gen_type_info :: (fn(struct_id : &String) -> Option(GenTypeInfo))(
+  g_gen_types.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned())
+);
+/// Every generator type registered, for the codegen's pre-pass.
+all_gen_type_infos :: (fn() -> ArrayList(GenTypeInfo))(
+  g_gen_types.with(m => {
+    out := ArrayList(GenTypeInfo).new();
+    for(m, (_k, v) => out.push(v.clone()));
+    out
+  })
+);
+// ---------------------------------------------------------------------------
+// The slot's item
+// ---------------------------------------------------------------------------
+/// The `Item` an expected type gives a `gen` expression: an
+/// `Impl(Iterator(Item := T))` slot (a function's result, an annotated
+/// binding) spells `T`.
+_slot_item :: (fn(expected : &Option(ExpectedTypeCtx)) -> Option(TypeValue))(
+  match(
+    expected,
+    .Some(etc) => match(
+      &etc.ty,
+      Rc(.SomeT({ bounds : b })) => {
+        req := b.required();
+        (found : Option(TypeValue)) = Option(TypeValue).None;
+        (i : usize) = usize(0);
+        while((i < req.len()) && found.is_none(), i = (i + usize(1)), {
+          match(
+            req.get(i).cloned(),
+            .Some(Rc(.TraitT({ name : tn, assoc_constraint_labels : ls, assoc_constraint_types : ts }))) => if(tn.* == "Iterator", {
+              (j : usize) = usize(0);
+              while(j < ls.len(), j = (j + usize(1)), {
+                if(match(ls.get(j), .Some(l) => (l == "Item"), .None => false), {
+                  found = ts.get(j);
+                });
+              });
+            }),
+            _ => ()
+          );
+        });
+        found
+      },
+      _ => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
+// ---------------------------------------------------------------------------
+// G1 and G3: the body's form
+// ---------------------------------------------------------------------------
+/// The parameters of the closure literal `c` (`() => …`, `{ caps }() => …`,
+/// `(x : T) => …`, `x => …`).
+_closure_params :: (fn(c : &AstExpr) -> ArrayList(AstExpr))({
+  decl := match(c, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(d) => d, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
+  if(ast_expr_is_capture_list_params(&decl), {
+    return(match(&decl, Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+  });
+  if(ast_expr_is_fn_call_of(&decl, BK_TUPLE, Option(usize).None), {
+    return(match(&decl, Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+  });
+  one := ArrayList(AstExpr).new();
+  one.push(decl);
+  one
+});
+/// The first `return(v)` with a value in `e`, outside every nested literal
+/// (a nested closure or `fn` literal returns from itself).
+_return_with_value :: (fn(e : &AstExpr) -> Option(AstExpr))({
+  if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && (ast_call_args_unmarked(e).len() > usize(0)), {
+    return(Option(AstExpr).Some(Rc.clone(e.*)));
+  });
+  kids := _body_children(e);
+  (found : Option(AstExpr)) = Option(AstExpr).None;
+  (i : usize) = usize(0);
+  while((i < kids.len()) && found.is_none(), i = (i + usize(1)), {
+    found = recur(&kids(i));
+  });
+  found
+});
+/// G1 and G3 at the `gen` call `expr` (`tok`): its one argument is a closure
+/// literal with no parameter, and its body returns no value.
+_check_body_form :: (fn(expr : &AstExpr, tok : &Token) -> Result(AstExpr, AnyError))({
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  form_help := Option(String).Some(String.from("write the body as a closure literal with no parameter: `gen(() => { yield(v); })`, with a capture list for what it takes from outside: `gen({ xs }() => { ... })`"));
+  if(args.len() != usize(1), {
+    try(_raise(tok, `\`gen\` takes one argument, a closure literal with no parameter; this call has ${args.len().to_string()}.`, form_help.clone(), E_GEN_BODY_FORM));
+  });
+  c := Rc.clone(args(usize(0)));
+  if(!ast_expr_is_fn_call_of(&c, "=>", Option(usize).Some(usize(2))), {
+    what := cond(
+      ast_expr_is_fn_call_of(&c, "->", Option(usize).Some(usize(2))) => "a `fn` literal",
+      ast_expr_is_fn_call_of(&c, "begin", Option(usize).None) => "a block",
+      true => "not a closure literal"
+    );
+    try(_raise(ast_expr_token(&c), `The argument of \`gen\` is ${what}: a generator's body is a closure literal written in the \`gen\` call, whose frame the compiler lays out where it is written.`, form_help, E_GEN_BODY_FORM));
+  });
+  params := _closure_params(&c);
+  if(params.len() > usize(0), {
+    try(
+      _raise(
+        ast_expr_token(&params(usize(0))),
+        `A \`gen\` body takes no parameter, and this one has ${params.len().to_string()}: a generator is stepped by \`next()\`, which passes nothing in.`,
+        Option(String).Some(String.from("capture what the body needs, `gen({ x }() => { ... })`")),
+        E_GEN_BODY_FORM
+      )
+    );
+  });
+  body := match(&c, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(1)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
+  match(
+    _return_with_value(&body),
+    .Some(r) => try(
+      _raise(
+        ast_expr_token(&r),
+        String.from("`return(v)` in a `gen` body: a generator has no completion value, only its items."),
+        Option(String).Some(String.from("`yield(v)` the value, then `return()` to end the generator")),
+        E_GEN_BODY_FORM
+      )
+    ),
+    .None => ()
+  );
+  .Ok(c)
+});
+// ---------------------------------------------------------------------------
+// G2 and G6: what a `yield` may hold and keep
+// ---------------------------------------------------------------------------
+/// The place `p` is the frame's: rooted at a binding declared in the `gen`
+/// body's literal (a local of the body or a capture) that holds its value. A
+/// binding that holds a reference (a `&T` capture or local) is not: a place
+/// reached through it is the referent's, outside the frame (a borrow of a
+/// frame place that the reference holds is the reference's own borrow, a
+/// parent of this one).
+_is_frame_place :: (fn(p : &LocalBorrowPlace, f : &GenBodyFrame, env : &Environment) -> bool)({
+  declared_in_body := ((p.root_decl.*.module_path.* == f.module_path) && (p.root_decl.*.character >= f.start) && (p.root_decl.*.character <= f.end));
+  if(!declared_in_body, {
+    return(false);
+  });
+  vars := get_variables_from_env(env, p.root_name.clone());
+  (i : usize) = vars.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    v := Rc.clone(vars(i));
+    if(v.*.token.*.character == p.root_decl.*.character, {
+      return(match(variable_slot_type(&v), Rc(.Reference(_, _, _)) => false, _ => true));
+    });
+  });
+  true
+});
+/// The first frame place `info` freezes, itself or through the borrows it is
+/// rooted at.
+_frame_place_of :: (fn(info : &LocalBorrowInfo, f : &GenBodyFrame, env : &Environment) -> Option(LocalBorrowPlace))({
+  (i : usize) = usize(0);
+  while(i < info.places.len(), i = (i + usize(1)), {
+    p := info.places(i).clone();
+    if(_is_frame_place(&p, f, env) && !p.module_root, {
+      return(Option(LocalBorrowPlace).Some(p));
+    });
+  });
+  (j : usize) = usize(0);
+  while(j < info.parents.len(), j = (j + usize(1)), {
+    match(recur(&info.parents(j), f, env), .Some(p) => return(Option(LocalBorrowPlace).Some(p)), .None => ());
+  });
+  Option(LocalBorrowPlace).None
+});
+/// The first module-level place `info` freezes.
+_module_place_of :: (fn(info : &LocalBorrowInfo) -> Option(LocalBorrowPlace))({
+  (i : usize) = usize(0);
+  while(i < info.places.len(), i = (i + usize(1)), {
+    if(info.places(i).module_root, {
+      return(Option(LocalBorrowPlace).Some(info.places(i).clone()));
+    });
+  });
+  Option(LocalBorrowPlace).None
+});
+/// G6 at the `yield` `tok` of the body `f`: no borrow of the frame, and no
+/// borrow of a module-level place, is live across it.
+_check_live_across :: (fn(tok : &Token, f : &GenBodyFrame, env : &Environment) -> Result(unit, AnyError))({
+  live := local_borrows_live_at(tok);
+  (i : usize) = usize(0);
+  while(i < live.len(), i = (i + usize(1)), {
+    info := live(i).clone();
+    // A borrow declared after the `yield` (a later statement of a loop that
+    // encloses it) is not live across it.
+    if(info.decl.*.character < tok.*.*.character, {
+      match(
+        _frame_place_of(&info, f, env),
+        .Some(p) => {
+          who := if(info.desugar_site.is_some(), String.from("the `for` loop's hidden cursor"), `\`${info.name}\``);
+          return(
+            _raise(
+              tok,
+              `\`${p.text}\` is borrowed across this \`yield\`: ${who} borrows it and is used after the \`yield\`, and a suspended generator is a value that can move, so it cannot hold a borrow of its own ${if(p.root_decl.*.character < f.start, String.from("capture"), String.from("local"))}.`,
+              Option(String).Some(`consume it instead (\`for(${p.text}, x => ...)\` moves it into the loop), walk positions (\`for(${p.text}.indices(), i => ...)\` reads \`${p.text}(i)\` between yields), or capture a reference from outside the generator`),
+              E_LIVE_ACROSS_YIELD
+            )
+          );
+        },
+        .None => ()
+      );
+      match(
+        _module_place_of(&info),
+        .Some(p) => return(
+          _raise(
+            tok,
+            `\`${p.text}\` is a module-level place borrowed across this \`yield\`: ${if(info.desugar_site.is_some(), String.from("the `for` loop's hidden cursor"), `\`${info.name}\``)} borrows it and is used after the \`yield\`, and the consumer can run any code, which may write it, while the generator is suspended.`,
+            Option(String).Some(String.from("read the value into a local before the `yield`, or borrow it again after")),
+            E_GLOBAL_LENT_TO_CALL
+          )
+        ),
+        .None => ()
+      );
+    });
+  });
+  .Ok(())
+});
+/// The reference `e` is when it names a binding that borrows (a `for`
+/// loop's element, `r := &x`): that binding's tracked borrow, live at `tok`.
+_named_borrow :: (fn(e : &AstExpr, tok : &Token) -> Option(LocalBorrowInfo))({
+  name := match(e, Rc(.Atom(_, t)) => if(t.*.*.kind == TokenKind.Identifier, t.*.*.value.*.clone(), return(Option(LocalBorrowInfo).None)), Rc(.FnCall(_, _, _, _, _)) => return(Option(LocalBorrowInfo).None));
+  live := local_borrows_live_at(tok);
+  (i : usize) = usize(0);
+  while(i < live.len(), i = (i + usize(1)), {
+    if(live(i).name == name, {
+      return(Option(LocalBorrowInfo).Some(live(i).clone()));
+    });
+  });
+  Option(LocalBorrowInfo).None
+});
+_raise_item_origin :: (fn(p : &LocalBorrowPlace, tok : &Token) -> Result(unit, AnyError))(
+  _raise(
+    tok,
+    `This \`yield\` hands out a reference into \`${p.text}\`, a place of the \`gen\` body: the item outlives the step that yields it, and the body's places move with the generator.`,
+    Option(String).Some(String.from("yield a value (`x.clone()`, `x.*` for a `Copy` item), or yield a reference into a place outside the generator, which the body captures by reference")),
+    E_ORIGIN_MISMATCH
+  )
+);
+/// G2: an item may not name a place of the body: by the origin the item
+/// carries, or, for a binding that borrows, by the places its borrow
+/// freezes.
+_check_item_origin :: (fn(arg : &AstExpr, arg_info : &ExprInfo, tok : &Token, f : &GenBodyFrame, env : &Environment) -> Result(unit, AnyError))({
+  match(
+    expr_info_origin(arg_info),
+    .Some(roots) => {
+      (i : usize) = usize(0);
+      while(i < roots.len(), i = (i + usize(1)), {
+        p := roots(i).place.clone();
+        if(_is_frame_place(&p, f, env) && !p.module_root, {
+          return(_raise_item_origin(&p, tok));
+        });
+      });
+    },
+    .None => ()
+  );
+  match(
+    _named_borrow(arg, tok),
+    .Some(info) => match(_frame_place_of(&info, f, env), .Some(p) => _raise_item_origin(&p, tok), .None => .Ok(())),
+    .None => .Ok(())
+  )
+});
+// ---------------------------------------------------------------------------
+// yield(v)
+// ---------------------------------------------------------------------------
+evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  tok := ast_expr_token(expr);
+  args := match(expr, Rc(.FnCall(_, _, Rc(ya), _, _)) => ya.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  frame := match(
+    _innermost(),
+    .Some(f) => if(f.is_gen, f, {
+      below := _gen_below_top();
+      inside := match(&below, .Some(g) => ((f.module_path == g.module_path) && (f.start >= g.start) && (f.end <= g.end)), .None => false);
+      cond(
+        inside => {
+          kind := if(f.is_fn_literal, "a `fn` literal", "a closure");
+          try(_raise(&tok, `This \`yield\` is inside ${kind}, not in the \`gen\` body: a nested literal is a body of its own, and only the \`gen\` body suspends.`, Option(String).Some(String.from("walk the values in the `gen` body instead: `for(xs, x => yield(x))`")), E_YIELD_PLACEMENT));
+        },
+        true => {
+          try(_raise(&tok, String.from("`yield` outside a `gen` body: only a `gen` body suspends, and a function it calls cannot yield for it."), Option(String).Some(String.from("return a generator from the function and walk it in the `gen` body: `for(helper(...), v => yield(v))`")), E_YIELD_PLACEMENT));
+        }
+      );
+      return(.Ok(Rc.clone(expr.*)));
+    }),
+    .None => {
+      try(_raise(&tok, String.from("`yield` outside a `gen` body: only a `gen` body suspends, and a function it calls cannot yield for it."), Option(String).Some(String.from("return a generator from the function and walk it in the `gen` body: `for(helper(...), v => yield(v))`")), E_YIELD_PLACEMENT));
+      return(.Ok(Rc.clone(expr.*)));
+    }
+  );
+  if(args.len() != usize(1), {
+    try(_raise(&tok, `\`yield\` takes one argument, the item; this call has ${args.len().to_string()}.`, Option(String).None, E_GEN_BODY_FORM));
+  });
+  // `yield(v)` passes its item as a call passes an argument: `&x` and
+  // `&mut x` lend the place `x` (an item typed `&T`), anything else is a
+  // value the body hands out.
+  written := Rc.clone(args(usize(0)));
+  lends := (ast_expr_is_fn_call_of(&written, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&written, BK_BORROW_MUT, Option(usize).Some(usize(1))));
+  lends_mut := ast_expr_is_fn_call_of(&written, BK_BORROW_MUT, Option(usize).Some(usize(1)));
+  arg := ast_expr_strip_borrow_marker(&written);
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = match(
+    &frame.item,
+    .Some(it) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : if(lends, t_slot_pointee(it), Rc.clone(it)), env : snapshot_env(env))),
+    .None => Option(ExpectedTypeCtx).None
+  );
+  out := ArrayList(AstExpr).new();
+  gerr := evaluate_expression_guarded(&arg, env, ctx, &mut out);
+  ctx.expected_type = saved_expected;
+  match(gerr, .Some(e) => return(.Err(e)), .None => ());
+  evaluated := match(out.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
+  info := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(i) => i,
+    .None => {
+      try(_raise(&tok, String.from("`yield`: its argument has no type"), Option(String).None, E_GEN_BODY_FORM));
+      return(.Ok(Rc.clone(expr.*)));
+    }
+  );
+  cur_env := expr_info_adopt_env(&info);
+  place_ty := convert_comptime_type_to_runtime_type(&info.ty(), &cur_env);
+  ty := if(lends, t_reference(&place_ty, lends_mut), place_ty);
+  match(
+    &frame.item,
+    .Some(it) => if(!are_types_compatible(&ty, it), {
+      why := cond(
+        frame.item_from_slot => String.from("the item the generator's type spells"),
+        true => String.from("the item its first `yield` fixed")
+      );
+      try(_raise(&tok, `This \`yield\` has type \`${type_to_string(&ty)}\`; the generator's item is \`${type_to_string(it)}\`, ${why}.`, Option(String).Some(String.from("every `yield` of one generator hands out one type: convert the value, or yield an enum of the cases")), E_INCOMPATIBLE_TYPES));
+    }),
+    .None => {
+      g_gen_frames.with_mut({ ty : Rc.clone(ty), tok : Rc.clone(tok) }(fs) => match(
+        fs.last_mut(),
+        .Some(top) => {
+          top.item = Option(TypeValue).Some(ty);
+          top.first_yield = Option(Token).Some(tok);
+        },
+        .None => ()
+      ));
+    }
+  );
+  if(lends, {
+    // G2: the place lent is the item's origin.
+    match(
+      local_borrow_place_of(&written, &cur_env, ctx),
+      .Some(p) => if(_is_frame_place(&p, &frame, &cur_env) && !p.module_root, {
+        try(_raise_item_origin(&p, &tok));
+      }),
+      .None => ()
+    );
+  }, if(t_slot_is_borrow(&ty) || type_carries_origin(&ty), {
+    // An item that holds a borrow (a copy such as `x.*` holds none).
+    try(_check_item_origin(&evaluated, &info, &tok, &frame, &cur_env));
+  }));
+  try(_check_live_across(&tok, &frame, &cur_env));
+  // A value item moves out of the body, as a by-value argument does; a lent
+  // place stays where it is.
+  if(!lends, {
+    try(consume_argument_for_parameter(&evaluated, &arg, &info, true, false, &cur_env, ctx));
+  });
+  out_info := new_expr_info(&cur_env, &t_unit());
+  rargs := ArrayList(AstExpr).new();
+  rargs.push(evaluated);
+  out_info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(rargs));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  .Ok(Rc.clone(expr.*))
+});
+// ---------------------------------------------------------------------------
+// G12: a frame that contains itself
+// ---------------------------------------------------------------------------
+/// A local of a `gen` body that its frame keeps: it is declared before a
+/// `yield` of its own block. A generator has drop glue, so a local holding
+/// one lives to its scope's end and is kept across every `yield` there.
+_HeldLocal :: struct(ty : TypeValue, tok : Token);
+derive(_HeldLocal, Clone);
+/// The locals each generator type's frame keeps, by struct id.
+(g_gen_held : RefCell(HashMap(String, ArrayList(_HeldLocal)))) = RefCell(HashMap(String, ArrayList(_HeldLocal))).new(HashMap(String, ArrayList(_HeldLocal)).new());
+/// The generator types a function result slot (`Impl(Iterator(...))`, a
+/// `SomeT` by id) holds: a recursive call's result is typed by its function's
+/// slot before the slot resolves.
+(g_gen_of_slot : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+/// `e`, through its recorded macro expansion (a `for` is its loop).
+_expanded :: (fn(e : &AstExpr, ctx : &EvalContext) -> AstExpr)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(i) => match(expr_info_lowered_to(&i), .Some(x) => x, .None => Rc.clone(e.*)),
+    .None => Rc.clone(e.*)
+  )
+);
+/// `e` is a literal whose body is its own (a closure, a `fn`, a nested `gen`).
+/// A `match` or `cond` arm is not: `_body_children` walks its body.
+_is_own_body :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, "=>", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).None)
+);
+/// The sub-expressions of the call `e` that belong to the same body: its
+/// callee and arguments, each arm's body for a `match` or `cond` (an arm is
+/// `pattern => body`, not a closure literal), and none for a literal whose
+/// body is its own.
+_body_children :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
+  out := ArrayList(AstExpr).new();
+  match(
+    e,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
+      if(!branching && _is_own_body(e), {
+        return(out);
+      });
+      out.push(Rc.clone(callee.*));
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := Rc.clone(args(i));
+        if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+          match(&a, Rc(.FnCall(_, _, Rc(arm), _, _)) => out.push(Rc.clone(arm(usize(1)))), Rc(.Atom(_, _)) => ());
+        }, {
+          out.push(a);
+        });
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+  out
+});
+/// `e` contains a `yield` of this body.
+_contains_yield :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)({
+  x := _expanded(e, ctx);
+  if(ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).None), {
+    return(true);
+  });
+  kids := _body_children(&x);
+  (found : bool) = false;
+  (i : usize) = usize(0);
+  while((i < kids.len()) && !found, i = (i + usize(1)), {
+    found = recur(&kids(i), ctx);
+  });
+  found
+});
+/// The name atom a declaration statement binds and the value it binds it to:
+/// `x := e`, `mut(x) := e`, `(x : T) = e`, `(mut(x) : T) = e`.
+_declaration :: (fn(stmt : &AstExpr) -> Option(Tuple(AstExpr, AstExpr)))({
+  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(Option(Tuple(AstExpr, AstExpr)).None));
+  if(args.len() != usize(2), {
+    return(Option(Tuple(AstExpr, AstExpr)).None);
+  });
+  binder := cond(
+    ast_expr_is_fn_call_of(stmt, ":=", Option(usize).Some(usize(2))) => Rc.clone(args(usize(0))),
+    (ast_expr_is_fn_call_of(stmt, "=", Option(usize).Some(usize(2))) && ast_expr_is_fn_call_of(&args(usize(0)), ":", Option(usize).Some(usize(2)))) => match(&args(usize(0)), Rc(.FnCall(_, _, Rc(ba), _, _)) => Rc.clone(ba(usize(0))), Rc(.Atom(_, _)) => return(Option(Tuple(AstExpr, AstExpr)).None)),
+    true => return(Option(Tuple(AstExpr, AstExpr)).None)
+  );
+  name := if(ast_expr_is_fn_call_of(&binder, "mut", Option(usize).Some(usize(1))), match(&binder, Rc(.FnCall(_, _, Rc(ma), _, _)) => Rc.clone(ma(usize(0))), Rc(.Atom(_, _)) => binder.clone()), binder.clone());
+  match(&name, Rc(.Atom(_, _)) => Option(Tuple(AstExpr, AstExpr)).Some((name.clone(), Rc.clone(args(usize(1))))), Rc(.FnCall(_, _, _, _, _)) => Option(Tuple(AstExpr, AstExpr)).None)
+});
+/// Collect, into `out`, the locals of `e` its frame keeps (`_HeldLocal`).
+_collect_held :: (fn(e : &AstExpr, ctx : &EvalContext, out : &mut ArrayList(_HeldLocal)) -> unit)({
+  x := _expanded(e, ctx);
+  match(
+    &x,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), {
+        (i : usize) = usize(0);
+        while(i < args.len(), i = (i + usize(1)), {
+          match(
+            _declaration(&_expanded(&args(i), ctx)),
+            .Some(d) => {
+              (later : bool) = false;
+              (j : usize) = (i + usize(1));
+              while((j < args.len()) && !later, j = (j + usize(1)), {
+                later = _contains_yield(&args(j), ctx);
+              });
+              if(later, {
+                match(
+                  expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&d.1)),
+                  .Some(vi) => out.push(_HeldLocal(ty : Rc.clone(vi.ty()), tok : ast_expr_token(&d.0))),
+                  .None => ()
+                );
+              });
+            },
+            .None => ()
+          );
+        });
+      });
+      kids := _body_children(&x);
+      (k : usize) = usize(0);
+      while(k < kids.len(), k = (k + usize(1)), {
+        recur(&kids(k), ctx, out);
+      });
+    }
+  )
+});
+/// The generator types `ty` holds by value: itself, its fields and
+/// payloads, and what a function result slot it names holds. A pointer, a
+/// reference or a box holds nothing by value.
+_gens_held_by :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : usize) -> unit)({
+  if(depth > usize(16), {
+    return(());
+  });
+  match(
+    ty,
+    Rc(.Struct({ id : sid, field_types : fts })) => {
+      if(g_gen_types.with({ sid : &sid.* }(m) => m.contains_key(sid.clone())), {
+        out.push(sid.clone());
+      });
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        recur(&fts(i), out, depth + usize(1));
+      });
+    },
+    Rc(.Tuple(_, fts)) => {
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        recur(&fts(i), out, depth + usize(1));
+      });
+    },
+    Rc(.EnumT({ variant_fields : vfs })) => {
+      (v : usize) = usize(0);
+      while(v < vfs.len(), v = (v + usize(1)), {
+        fs := Rc.clone(vfs(v));
+        (i : usize) = usize(0);
+        while(i < fs.len(), i = (i + usize(1)), {
+          recur(&fs(i), out, depth + usize(1));
+        });
+      });
+    },
+    Rc(.SomeT({ id : some_id })) => {
+      match(g_gen_of_slot.with({ some_id : &some_id.* }(m) => m.get(some_id.clone()).cloned()), .Some(ids) => out.extend(ids), .None => ());
+      match(some_resolution(ty), .Some(r) => recur(&r, out, depth + usize(1)), .None => ());
+    },
+    _ => ()
+  );
+});
+/// G12 for the generator type `struct_id`: a frame that, through the locals
+/// frames keep, contains itself. The first kept local on such a path is
+/// reported, with the path's generator sites.
+_check_frame_cycle :: (fn(struct_id : &String) -> Result(unit, AnyError))({
+  held := match(g_gen_held.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned()), .Some(h) => h, .None => return(.Ok(())));
+  (hi : usize) = usize(0);
+  while(hi < held.len(), hi = (hi + usize(1)), {
+    starts := ArrayList(String).new();
+    _gens_held_by(&held(hi).ty, &mut starts, usize(0));
+    // A walk over the frames reachable from this local's generators.
+    seen := HashSet(String).new();
+    stack := starts.clone();
+    while(stack.len() > usize(0), {
+      cur := match(stack.pop(), .Some(c) => c, .None => String.new());
+      if(cur == struct_id.*, {
+        site := match(gen_type_info(struct_id), .Some(gi) => gi.site.clone(), .None => String.new());
+        return(
+          _raise(
+            &held(hi).tok,
+            `The frame of the generator at ${site} contains itself: this local holds a generator whose frame holds this one, across a \`yield\`, so the frame's size would be infinite.`,
+            Option(String).Some(String.from("box the recursive generator, `for(Box.new(walk(...)), v => yield(v))`, so each level's frame is its own allocation")),
+            E_GEN_FRAME_CYCLE
+          )
+        );
+      });
+      if(!seen.contains(cur.clone()), {
+        seen.insert(cur.clone());
+        match(
+          g_gen_held.with({ &cur }(m) => m.get(cur.clone()).cloned()),
+          .Some(next_held) => {
+            (ni : usize) = usize(0);
+            while(ni < next_held.len(), ni = (ni + usize(1)), {
+              _gens_held_by(&next_held(ni).ty, &mut stack, usize(0));
+            });
+          },
+          .None => ()
+        );
+      });
+    });
+  });
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// gen(closure)
+// ---------------------------------------------------------------------------
+/// Evaluate the type expression `code` in a child of `env` that binds each
+/// of `names` to the type of the same index.
+_eval_type_code :: (fn(code : &String, names : &ArrayList(String), types : &ArrayList(TypeValue), env : &Environment, ctx : &mut EvalContext) -> Result(TypeValue, AnyError))({
+  child := snapshot_env(env);
+  _d := push_env_frame(&child, false);
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    add_comptime_var(&child, &names(i), &t_type(), &Rc.new(EvalValueNode.TypeVal(Rc.clone(types(i)))));
+  });
+  e := try(generate_expr_from_code(code));
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = Option(ExpectedTypeCtx).None;
+  ev := evaluate_expression_raw(&e, &child, ctx);
+  ctx.expected_type = saved_expected;
+  evaluated := try(ev);
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(i2) => match(i2.value(), .Some(Rc(.TypeVal(t))) => .Ok(Rc.clone(t)), _ => .Err(dyn(Box.new(format_error_message(&ast_expr_token(&e), `the compiler's type \`${code.*}\` did not evaluate to a type`))))),
+    .None => .Err(dyn(Box.new(format_error_message(&ast_expr_token(&e), `the compiler's type \`${code.*}\` did not evaluate`))))
+  )
+});
+/// Evaluate the compiler's statement `code` (an `impl`) in a child of `env`
+/// that binds each of `names` to the type of the same index.
+_eval_stmt_code :: (fn(code : &String, names : &ArrayList(String), types : &ArrayList(TypeValue), env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+  child := snapshot_env(env);
+  _d := push_env_frame(&child, false);
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    add_comptime_var(&child, &names(i), &t_type(), &Rc.new(EvalValueNode.TypeVal(Rc.clone(types(i)))));
+  });
+  e := try(generate_expr_from_code(code));
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = Option(ExpectedTypeCtx).None;
+  ev := evaluate_expression_raw(&e, &child, ctx);
+  ctx.expected_type = saved_expected;
+  _done := try(ev);
+  .Ok(())
+});
+/// The generator's marker traits (G7): `Send` iff its captures and its
+/// body's locals are `Send` and its body reaches no non-`Send` global (rule
+/// D1, as a closure's); `Sync` the same with the marker swapped. `Runtime`
+/// always: a generator is a run-time value.
+_register_markers :: (fn(struct_id : &String, closure_fid : &String, body : &AstExpr, analysis_types : &ArrayList(TypeValue), env : &Environment, ctx : &EvalContext) -> unit)({
+  reach := function_reaches_non_send_global(closure_fid, body, &ctx.expr_info_table, env);
+  (all_send : bool) = reach.is_none();
+  (all_sync : bool) = reach.is_none();
+  (i : usize) = usize(0);
+  while(i < analysis_types.len(), i = (i + usize(1)), {
+    t := Rc.clone(analysis_types(i));
+    if(all_send && !_implements_marker(&t, "Send", env), {
+      all_send = false;
+    });
+    if(all_sync && !_implements_marker(&t, "Sync", env), {
+      all_sync = false;
+    });
+  });
+  // `G` has no fields to derive a marker from: each verdict is recorded,
+  // the negative one as a negative impl.
+  if(all_send, {
+    register_type_trait(struct_id, "Send", env);
+  }, {
+    _register_not(struct_id, "Send", env);
+  });
+  if(all_sync, {
+    register_type_trait(struct_id, "Sync", env);
+  }, {
+    _register_not(struct_id, "Sync", env);
+  });
+  register_type_trait(struct_id, "Runtime", env);
+});
+/// The D1 walk's view of a generator type (`set_gen_step_body_fn`).
+_gen_step_body :: (fn(t : &TypeValue) -> Option(GenStepBody))(
+  match(gen_type_info_of(t), .Some(gi) => Option(GenStepBody).Some(GenStepBody(fid : gi.closure_fid.clone(), body : Rc.clone(gi.body))), .None => Option(GenStepBody).None)
+);
+_gen_init := (fn() -> bool)({
+  set_gen_step_body_fn(Option(GenStepBodyFn).Some(_gen_step_body));
+  true
+})();
+/// `struct_id` does not implement the marker trait `name`.
+_register_not :: (fn(struct_id : &String, name : &(str, static), env : &Environment) -> unit)(
+  match(_marker_trait(name, env), .Some(tt) => register_negative_impl(struct_id, &get_trait_key(&tt)), .None => ())
+);
+_implements_marker :: (fn(t : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
+  match(
+    _marker_trait(name, env),
+    .Some(tt) => type_implements_trait_bool(t, &tt, env),
+    .None => false
+  )
+);
+_marker_trait :: (fn(name : &(str, static), env : &Environment) -> Option(TypeValue))(get_trait_type_from_env(env, &String.from(name)));
+/// The closure `closure_fid`'s capture struct holds a reference.
+_captures_borrow :: (fn(closure_fid : &String) -> bool)(
+  match(
+    get_closure_capture_info(closure_fid),
+    .Some(cci) => match(
+      &cci.capture_type,
+      Rc(.Struct({ field_types : fts })) => {
+        (i : usize) = usize(0);
+        (found : bool) = false;
+        while((i < fts.len()) && !found, i = (i + usize(1)), {
+          match(
+            fts.get(i),
+            .Some(ft) => {
+              found = (t_slot_is_borrow(&ft) || type_carries_origin(&ft));
+            },
+            .None => ()
+          );
+        });
+        found
+      },
+      _ => false
+    ),
+    .None => false
+  )
+);
+/// The generator type of the instance `key`, made (and its impls
+/// registered) at the instance's first evaluation.
+_gen_type_for :: (
+  fn(
+    key : &String,
+    site : &String,
+    item : &TypeValue,
+    closure_fid : &String,
+    closure : &AstExpr,
+    body : &AstExpr,
+    frame_types : &ArrayList(TypeValue),
+    tok : &Token,
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(TypeValue, AnyError)
+)({
+  match(
+    g_gen_type_of_key.with({ key : &key.* }(m) => m.get(key.clone()).cloned()),
+    .Some(sid) => match(gen_type_info(&sid), .Some(gi) => return(.Ok(Rc.clone(gi.ty))), .None => ()),
+    .None => ()
+  );
+  struct_id := `__yo_gen_${fnv1a64(key).to_string()}`;
+  name := `gen@${site.*}`;
+  // G7: a generator whose captures borrow carries their origin, as a
+  // borrowing future does: an elided origin argument, so a call returning it
+  // names the places its reference arguments lend (R-CALL; GENERATORS §11
+  // Q4, "elided means every reference parameter").
+  targs := ArrayList(TypeValue).new();
+  if(_captures_borrow(closure_fid), {
+    note_origin_types_exist();
+    targs.push(t_origin_elided());
+  });
+  ty := Rc.new(TypeValueNode.Struct(struct_id.clone(), name, no_labels(), no_types(), false, false, false, String.from(""), shared_list(targs), false));
+  // Its C struct is the frame codegen lays out: `size_of(G)` is the C
+  // compiler's, never the evaluator's (a fieldless struct would fold to 1).
+  note_codegen_layout_struct(&struct_id);
+  names := ArrayList(String).new();
+  names.push(String.from("__yo_gen_self"));
+  names.push(String.from("__yo_gen_item"));
+  types := ArrayList(TypeValue).new();
+  types.push(Rc.clone(ty));
+  types.push(Rc.clone(item));
+  option_ty := try(_eval_type_code(&String.from("Option(__yo_gen_item)"), &names, &types, env, ctx));
+  info := GenTypeInfo(ty : Rc.clone(ty), item : Rc.clone(item), option_ty : option_ty, site : site.clone(), closure_fid : closure_fid.clone(), closure : Rc.clone(closure.*), body : Rc.clone(body.*), key : key.clone());
+  // Registered before the impls are evaluated: their members' builtins read
+  // the item from here.
+  g_gen_types.with_mut({ sid : struct_id.clone(), info }(m) => m.insert(sid, info));
+  g_gen_type_of_key.with_mut({ k : key.clone(), sid : struct_id.clone() }(m) => m.insert(k, sid));
+  _register_markers(&struct_id, closure_fid, body, frame_types, env, ctx);
+  try(_eval_stmt_code(&String.from("impl(__yo_gen_self, Iterator(Item : __yo_gen_item, next : (fn(self : &mut Self) -> Option(__yo_gen_item))(__yo_gen_next(self))))"), &names, &types, env, ctx));
+  try(_eval_stmt_code(&String.from("impl(__yo_gen_self, Drop(drop : (fn(self : &mut Self) -> unit)(__yo_gen_drop(self))))"), &names, &types, env, ctx));
+  .Ok(ty)
+});
+/// The type a `yield` analysis' locals and the closure's captures give the
+/// frame: what its marker traits are judged by.
+_frame_types :: (fn(closure_fid : &String, body : &AstExpr, ctx : &EvalContext) -> ArrayList(TypeValue))({
+  out := ArrayList(TypeValue).new();
+  match(get_closure_capture_info(closure_fid), .Some(cci) => out.push(Rc.clone(cci.capture_type)), .None => ());
+  analysis := analyze_yield_points_in_table(body, &ctx.expr_info_table);
+  for(&analysis.captured_variables, cv => match(cv.kind, .Local => out.push(Rc.clone(cv.base.ty)), .Outer => ()));
+  register_gen_yield_analysis(closure_fid, &analysis);
+  out
+});
+evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  tok := ast_expr_token(expr);
+  closure := try(_check_body_form(expr, &tok));
+  site_tok := ast_expr_token(&closure);
+  site_key := _site_key(&site_tok);
+  // In a generic function's specialization the slot still spells its type
+  // parameters (`Impl(Iterator(Item := T))`): the env binds them.
+  // A slot item that stays abstract there gives way to the first `yield`'s
+  // item, which the specialization types concretely.
+  spelled_item := match(_slot_item(&ctx.expected_type), .Some(t) => Option(TypeValue).Some(_resolve_some_types_deep(&t, env)), .None => Option(TypeValue).None);
+  slot_item := match(&spelled_item, .Some(t) => if(type_contains_some_type_deep(t) && !type_somes_all_resolve_concrete(t), Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(t))), .None => Option(TypeValue).None);
+  saved_slot_some_id := match(&ctx.expected_type, .Some(etc) => match(&etc.ty, Rc(.SomeT({ id : sid })) => Option(String).Some(sid.clone()), _ => Option(String).None), .None => Option(String).None);
+  g_gen_closure_sites.with_mut({ k : site_key.clone(), it : slot_item.clone() }(m) => {
+    from_slot := it.is_some();
+    m.insert(k, GenClosureSite(item : it, item_from_slot : from_slot, first_yield : Option(Token).None));
+  });
+  // The closure literal is the `gen` body: evaluated against
+  // `Impl(FnOnce() -> unit)`, on the checker's stack of suspendable bodies.
+  closure_ty := try(_eval_type_code(&String.from("Impl(FnOnce() -> unit)"), &ArrayList(String).new(), &ArrayList(TypeValue).new(), env, ctx));
+  depth := enter_suspendable_body(gen_body_facts(), &t_unit(), &match(&slot_item, .Some(t) => Rc.clone(t), .None => t_unit()), &Option(TypeValue).Some(t_unit()));
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : closure_ty, env : snapshot_env(env)));
+  out := ArrayList(AstExpr).new();
+  gerr := evaluate_expression_guarded(&closure, env, ctx, &mut out);
+  ctx.expected_type = saved_expected;
+  leave_suspendable_body(depth, ast_expr_id(expr));
+  match(gerr, .Some(e) => return(.Err(e)), .None => ());
+  evaluated := match(out.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
+  cinfo := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(i) => i,
+    .None => {
+      try(_raise(&tok, String.from("`gen`: its closure did not evaluate"), Option(String).None, E_GEN_BODY_FORM));
+      return(.Ok(Rc.clone(expr.*)));
+    }
+  );
+  cur_env := expr_info_adopt_env(&cinfo);
+  site := g_gen_closure_sites.with({ &site_key }(m) => m.get(site_key.clone()).cloned());
+  item := match(
+    match(&site, .Some(s) => s.item.clone(), .None => Option(TypeValue).None),
+    .Some(t) => t,
+    .None => match(
+      &spelled_item,
+      .Some(t) => Rc.clone(t),
+      .None => {
+        try(
+          _raise(
+            &tok,
+            String.from("Cannot infer this generator's item: its body has no `yield`, and nothing it is written in spells an `Item`."),
+            Option(String).Some(String.from("write the generator where its type is spelled, `-> Impl(Iterator(Item := T))`, or `yield` a value")),
+            E_CANNOT_INFER
+          )
+        );
+        return(.Ok(Rc.clone(expr.*)));
+      }
+    )
+  );
+  // The closure's function value: its id names its captures and analysis.
+  fv := match(expr_info_closure_function_value(&cinfo), .Some(v) => Option(EvalValue).Some(v), .None => cinfo.value());
+  (closure_fid : String) = String.new();
+  (body : AstExpr) = make_err_expr();
+  match(
+    &fv,
+    .Some(Rc(.FuncVal(fvd, _))) => {
+      closure_fid = fvd.*.*.func_id.clone();
+      body = Rc.clone(fvd.*.*.body);
+    },
+    _ => ()
+  );
+  if(closure_fid.len() > usize(0), {
+    g_gen_closure_fids.with_mut({ f : closure_fid.clone() }(s) => {
+      s.insert(f);
+    });
+  });
+  // G3: the body's value is `unit` (a `never` tail ends it).
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&body)),
+    .Some(bi) => if(!is_unit_type(&bi.ty()) && !is_never_type(&bi.ty()) && !is_some_type(&bi.ty()), {
+      try(
+        _raise(
+          &ast_expr_token(&body),
+          `This \`gen\` body ends in a value of type \`${type_to_string(&bi.ty())}\`: a generator has no completion value, only its items.`,
+          Option(String).Some(String.from("`yield` the value, or end the body with a statement (`;`)")),
+          E_GEN_BODY_FORM
+        )
+      );
+    }),
+    .None => ()
+  );
+  cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
+  pos := `${tok.*.module_path.*}:${(tok.*.row + u32(1)).to_string()}:${(tok.*.column + u32(1)).to_string()}`;
+  key := `${pos}|${cap_key}|${stable_type_identity(&item)}`;
+  frame_types := _frame_types(&closure_fid, &body, ctx);
+  gen_ty := try(_gen_type_for(&key, &pos, &item, &closure_fid, &evaluated, &body, &frame_types, &tok, &cur_env, ctx));
+  // G12: the locals the frame keeps, and the slot the generator fills.
+  gen_sid := match(&gen_ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.new());
+  held := ArrayList(_HeldLocal).new();
+  _collect_held(&body, ctx, &mut held);
+  g_gen_held.with_mut({ k : gen_sid.clone(), held }(m) => m.insert(k, held));
+  match(
+    &saved_slot_some_id,
+    .Some(some_id) => g_gen_of_slot.with_mut({ k : some_id.clone(), v : gen_sid.clone() }(m) => {
+      ids := match(m.get(k.clone()).cloned(), .Some(l) => l, .None => ArrayList(String).new());
+      if(!ids.contains(&v), {
+        ids.push(v);
+      });
+      m.insert(k, ids);
+    }),
+    .None => ()
+  );
+  try(_check_frame_cycle(&gen_sid));
+  out_info := new_expr_info(&cur_env, &gen_ty);
+  rargs := ArrayList(AstExpr).new();
+  rargs.push(evaluated);
+  out_info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(rargs));
+  expr_info_set_origin(&out_info, &expr_info_origin(&cinfo));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  .Ok(Rc.clone(expr.*))
+});
+// ---------------------------------------------------------------------------
+// The compiler's members: __yo_gen_next(self), __yo_gen_drop(self)
+// ---------------------------------------------------------------------------
+/// A member builtin's evaluated `self`: the generator type it names, the
+/// evaluated argument and the env after it.
+_SelfGen :: struct(info : GenTypeInfo, arg : AstExpr, env : Environment);
+/// The generator type a member's `self` (`&mut G`) names.
+_self_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(_SelfGen, AnyError))({
+  tok := ast_expr_token(expr);
+  args := ast_call_args_unmarked(expr);
+  if(args.len() != usize(1), {
+    try(_raise(&tok, String.from("a generator's member builtin takes its `self`"), Option(String).None, E_GEN_BODY_FORM));
+  });
+  ev := try(evaluate_expression_raw(&args(usize(0)), env, ctx));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(i) => i, .None => new_expr_info(env, &t_unit()));
+  self_ty := t_slot_pointee(&info.ty());
+  pointee := match(&self_ty, Rc(.Reference(p, _, _)) => Rc.clone(p.*), _ => Rc.clone(self_ty));
+  match(
+    gen_type_info_of(&pointee),
+    .Some(gi) => .Ok(_SelfGen(info : gi, arg : ev, env : expr_info_adopt_env(&info))),
+    .None => .Err(dyn(Box.new(with_code(format_error_message(&tok, &`a generator's member builtin on \`${type_to_string(&pointee)}\`, which is not a generator`), E_GEN_BODY_FORM))))
+  )
+});
+evaluate_gen_next :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  sg := try(_self_gen(expr, env, ctx));
+  out_info := new_expr_info(&sg.env, &sg.info.option_ty);
+  rargs := ArrayList(AstExpr).new();
+  rargs.push(Rc.clone(sg.arg));
+  out_info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(rargs));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  .Ok(Rc.clone(expr.*))
+});
+evaluate_gen_drop :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  sg := try(_self_gen(expr, env, ctx));
+  out_info := new_expr_info(&sg.env, &t_unit());
+  rargs := ArrayList(AstExpr).new();
+  rargs.push(Rc.clone(sg.arg));
+  out_info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(rargs));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  .Ok(Rc.clone(expr.*))
+});
+export(
+  GenBodyFrame,
+  enter_anonymous_body,
+  leave_anonymous_body,
+  in_gen_body,
+  reject_await_in_gen_body,
+  reject_try_in_gen_body,
+  GenTypeInfo,
+  gen_type_info,
+  gen_type_info_of,
+  all_gen_type_infos,
+  all_gen_closure_fids,
+  evaluate_gen,
+  evaluate_yield,
+  evaluate_gen_next,
+  evaluate_gen_drop
+);
