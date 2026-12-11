@@ -64,7 +64,7 @@ emit_parallelism_runtime :: (fn() -> String)({
 /// loudly instead of slicing from index 0).
 must_find :: (fn(hay : &String, needle : &(str, static), from : usize) -> usize)(
   match(
-    hay.find(&needle, from),
+    hay.find(needle, from),
     .Some(i) => i,
     .None => {
       mut(msg) := String.from("codegen pin marker not found in emitted C: ");
@@ -78,19 +78,19 @@ test("__yo_incr_rc_atomic uses atomic_fetch_add_explicit with relaxed", {
   incr_line := "atomic_fetch_add_explicit((_Atomic uint32_t*)&header->ref_count, 1, memory_order_relaxed)";
   c := emit_rc_runtime();
   assert(c.contains("atomic_fetch_add_explicit"), "incr uses atomic_fetch_add_explicit");
-  assert(c.contains(&incr_line), "incr fetch_add is memory_order_relaxed");
+  assert(c.contains(incr_line), "incr fetch_add is memory_order_relaxed");
 });
 test("__yo_decr_rc_atomic uses atomic_fetch_sub_explicit with acq_rel", {
   decr_line := "atomic_fetch_sub_explicit((_Atomic uint32_t*)&header->ref_count, 1, memory_order_acq_rel)";
   c := emit_rc_runtime();
-  assert(c.contains(&decr_line), "decr fetch_sub is memory_order_acq_rel");
+  assert(c.contains(decr_line), "decr fetch_sub is memory_order_acq_rel");
 });
 test("the RC runtime defines no borrow primitive: a header's 16-bit word is the Weak count", {
   borrow_marks := "__yo_borrow_";
   c := emit_rc_runtime();
-  assert(!c.contains(&borrow_marks), "no __yo_borrow_* primitive is emitted");
+  assert(!c.contains(borrow_marks), "no __yo_borrow_* primitive is emitted");
   weak_retain := "__yo_rc_weak_retain";
-  assert(c.contains(&weak_retain), "the Weak primitives that own the word are still emitted");
+  assert(c.contains(weak_retain), "the Weak primitives that own the word are still emitted");
 });
 test("drop dispatch runs within the decrement function", {
   c := emit_rc_runtime();
@@ -165,7 +165,7 @@ test("a dispose thunk is a void* forwarder, emitted once per dispose function", 
   c := ctx.base.emitter.print();
   thunk := "static inline void __yo_dispose_thunk_yo_id_7(void* ptr) { yo_id_7(ptr); }";
   at := must_find(&c, thunk, usize(0));
-  assert(match(c.find(&thunk, at + usize(1)), .Some(_) => false, .None => true), "the thunk is emitted exactly once");
+  assert(match(c.find(thunk, at + usize(1)), .Some(_) => false, .None => true), "the thunk is emitted exactly once");
   assert(c.contains("static inline void __yo_dispose_thunk_yo_id_8(void* ptr) { yo_id_8(ptr); }"), "the second thunk is emitted");
 });
 /// Pin: a `Drop` impl's drop glue takes `self : &mut Self`, so its thunk
@@ -228,5 +228,5 @@ test("the owner hooks read the tag bit atomically and the owner prefix", {
   assert(c.contains("static inline void* __yo_rc_owner_vtable(void* p) {"), "the vtable hook");
   assert(c.contains("return ((const __yo_alloc_prefix_t*)((char*)p - __YO_ALLOC_PREFIX_SIZE))->ctx;"), "ctx: the 16 bytes before the object");
   assert(c.contains("return (void*)((const __yo_alloc_prefix_t*)((char*)p - __YO_ALLOC_PREFIX_SIZE))->vtable;"), "vtable: the 16 bytes before the object");
-  assert(c.split(&tag_read).len() == usize(3), "each hook reads the tag bit with a relaxed atomic load");
+  assert(c.split(tag_read).len() == usize(3), "each hook reads the tag bit with a relaxed atomic load");
 });
