@@ -184,7 +184,7 @@ Acceptance: channel ping-pong, `Mutex.lock` and a `yield` loop cost 0 cells per 
 `native_io_entry_c_name` no longer reads the label `yield` (GENERATORS G-1).
 
 **Generation C (v0.2.89, once `SEED_VERSION` is v0.2.88):** delete the cell entries `__yo_async_sleep_start`,
-`_park_start` and `_yield_start`, `native_io_entry_c_name`'s cell branch, and the `std/sys/externs` declaration of
+`_park_start` and `_yield_start`, the cell park's waker `__yo_waker_new`, `native_io_entry_c_name`'s cell branch, and the `std/sys/externs` declaration of
 `__yo_async_sleep_start` that Generation B keeps for the raw-timer cases of `tests/async/join-handle.test.yo` and
 `tests/sys/timer.test.yo`.
 
