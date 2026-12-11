@@ -2,7 +2,7 @@
 
 **Severity:** S2 — `yo effects`, the tool an agent or a sandbox reads to learn what a function can reach, says `(none)` for a function whose parameter holds an `Io`; the answer is wrong in the direction that hides authority.
 
-Filed 2026-12-08 from VERDICTS-101 (`plans/verdicts/VERDICTS-101.md`, "`yo effects`"). Probes: the coordinator's `v101-probes/e1.yo`, `e4.yo` and `e5.yo`. Fixed by LH-5a (`plans/backlog/LEXICAL_HANDLERS.md` §8).
+Filed 2026-12-08 from VERDICTS-101 (`plans/verdicts/VERDICTS-101.md`, "`yo effects`"). Probes: the coordinator's `v101-probes/e1.yo`, `e4.yo` and `e5.yo`. Fixed by LH-5a (`plans/backlog/LEXICAL_HANDLERS.md` §8; #2409): `yo effects` walks a parameter's whole type and lists exported types' methods.
 
 ## Reproducer
 
