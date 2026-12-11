@@ -957,6 +957,7 @@ _run_contract_verification :: (
   for(&reports, rp => {
     if(!_verify_report_is_quiet(&rp.*), {
       _print_verify_fn_report(&rp.*, false);
+      _print_verify_trivial_notes(&rp.*);
     });
     // The pass/fail rule lives in the driver so this site, `yo verify`
     // and the self-verification sweep cannot disagree: the module's pragma
@@ -2744,6 +2745,7 @@ run_verify_cmd :: (
     );
     for(&reports, rp => {
       _print_verify_fn_report(&rp.*, explain_fn.is_some());
+      _print_verify_trivial_notes(&rp.*);
     });
     if(reports.len() == usize(0), {
       println(
@@ -2831,7 +2833,7 @@ _verify_summary_line :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> String)({
     i = (i + usize(1));
   });
   sb.write_str(
-    ` (${sum.vacuous.to_string()} of the ok vacuous; ${verify_covered_count(sum).to_string()} of ${sum.total.to_string()} functions covered) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str()
+    ` (${sum.vacuous.to_string()} of the ok vacuous; ${verify_covered_count(sum).to_string()} of ${sum.total.to_string()} functions covered; ${sum.trivial.to_string()} trivial, ${sum.unprobed.to_string()} unprobed, ${sum.restated.to_string()} restated) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str()
   );
   sb.to_string()
 });
@@ -2867,6 +2869,12 @@ _verify_summary_json :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> JsonValue
   vs.push(JsonValue.Int(i64(sum.vacuous)));
   ks.push(String.from("covered"));
   vs.push(JsonValue.Int(i64(verify_covered_count(sum))));
+  ks.push(String.from("trivial"));
+  vs.push(JsonValue.Int(i64(sum.trivial)));
+  ks.push(String.from("unprobed"));
+  vs.push(JsonValue.Int(i64(sum.unprobed)));
+  ks.push(String.from("restated"));
+  vs.push(JsonValue.Int(i64(sum.restated)));
   ks.push(String.from("queries"));
   vs.push(JsonValue.Int(i64(sum.queries)));
   ks.push(String.from("cached"));
@@ -2983,6 +2991,9 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
   ks2.push(String.from("subset_source"));
   ks2.push(String.from("assumes"));
   ks2.push(String.from("probes"));
+  ks2.push(String.from("trivial"));
+  ks2.push(String.from("unprobed"));
+  ks2.push(String.from("restated"));
   vs2 := ArrayList(JsonValue).new();
   vs2.push(JsonValue.Str(rp.fn_id.clone()));
   vs2.push(JsonValue.Str(rp.mode.clone()));
@@ -2997,6 +3008,9 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
   vs2.push(JsonValue.Str(rp.subset_source.clone()));
   vs2.push(_verify_json_strs(&rp.assumes));
   vs2.push(JsonValue.Array(probe_entries));
+  vs2.push(_verify_json_strs(&rp.trivial));
+  vs2.push(JsonValue.Int(i64(rp.unprobed)));
+  vs2.push(JsonValue.Int(i64(rp.restated)));
   JsonValue.Object(keys : ks2, values : vs2)
 });
 /// The self-test results as JSON (the V2 shape, kept verbatim).
@@ -3043,8 +3057,28 @@ _verify_proved_count :: (fn(rp : &VerifyFnReport) -> usize)({
 /// verifier could not prove stays and is reported, D6). `yo verify`, which
 /// asks for the full report, and `--format json` still list every function.
 _verify_report_is_quiet :: (fn(rp : &VerifyFnReport) -> bool)(
-  (rp.outcome == "outside-subset") || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0)))
+  (rp.trivial.len() == usize(0)) && ((rp.outcome == "outside-subset") || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0))))
 );
+/// Whether a probe of `kind` in the report answered `result`.
+_verify_report_has_probe_answer :: (fn(rp : &VerifyFnReport, kind : &String, result : &String) -> bool)({
+  (hit : bool) = false;
+  for(&rp.probes, pr => {
+    if((pr.kind == kind.*) && (pr.result == result.*), {
+      hit = true;
+    });
+  });
+  hit
+});
+/// S2b: one line per `trivial` clause under a function's report. A warning,
+/// and a failure in a module with the strict pragma.
+_print_verify_trivial_notes :: (fn(rp : &VerifyFnReport) -> unit)({
+  for(&rp.trivial, tc => {
+    println(
+      `    warning: ${tc.*}: a trivial ensures claims nothing about the function${if(rp.mode == "verify", String.from(" (an error under the strict pragma)"), String.new())}`
+    );
+  });
+  ()
+});
 /// Text rendering of one function report. `detailed` (from `--explain`)
 /// prints every obligation; the default prints per-function lines plus the
 /// failing obligations' counter-examples.
@@ -3065,7 +3099,11 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
     },
     (rp.outcome == "contradictory") => {
       println(
-        `  contradictory  ${rp.fn_id} [${rp.mode}] — the assumed() contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void`
+        if(
+          _verify_report_has_probe_answer(rp, &String.from("requires-sat"), &String.from("unsat")),
+          `  contradictory  ${rp.fn_id} [${rp.mode}] — no input meets its requires, so its ensures holds for any body and every proof that uses it is void`,
+          `  contradictory  ${rp.fn_id} [${rp.mode}] — the assumed() contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void`
+        )
       );
       ()
     },
@@ -3179,6 +3217,8 @@ _verify_assumes_note :: (fn(rp : &VerifyFnReport) -> String)(
 /// S2: one probe's line in a detailed or failing report.
 _verify_probe_text :: (fn(pr : &VerifyProbeReport) -> String)(
   cond(
+    ((pr.kind == "ensures-trivial") && (pr.result == "unsat")) => String.from("TRIVIAL  the clause holds for any body"),
+    ((pr.kind == "requires-sat") && (pr.result == "unsat")) => String.from("UNSATISFIABLE  no input meets the requires behind a trivial ensures"),
     ((pr.kind == "call-feasible") && (pr.result == "unsat")) => `INFEASIBLE after the call to ${pr.callee}: its assumed() ensures contradict the facts the path held before the call`,
     (pr.result == "unsat") => `UNSATISFIABLE  the assumed() contract of ${pr.callee}`,
     (pr.result == "dead-path") => `the path was already infeasible before the call to ${pr.callee} (dead code, not the call's doing)`,

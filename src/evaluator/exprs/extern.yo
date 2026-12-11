@@ -20,7 +20,11 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_atom,
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
-  BK_EXTERN
+  BK_EXTERN,
+  BF_REQUIRES,
+  BF_ENSURES,
+  BF_DECREASES,
+  BF_ASSUMED
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_set, expr_info_table_get } :: import("../../expr-info.yo");
 { stable_module_id, fnv1a64 } :: import("../../utils.yo");
@@ -31,7 +35,8 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_extern_opaque } :: import("../../types/creators.yo");
 { type_needs_drop, type_carries_origin, no_origin_position_error } :: import("../../types/utils.yo");
 { is_type_hierarchy_type } :: import("../../types/guards.yo");
-{ format_error_message, format_error_message_with_help, format_eval_failure } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
+{ E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 {
   is_implicitly_unsafe_capable_file,
@@ -116,6 +121,55 @@ reject_reserved_ffi_member :: (fn(arg : &AstExpr, ctx : &EvalContext) -> Result(
   });
   .Ok(())
 });
+/// The first contract clause written in `e` (a member of an `extern(...)` or
+/// `c_include(...)`), searched through the whole member.
+_contract_clause_in :: (fn(e : &AstExpr) -> Option(AstExpr))(
+  cond(
+    (
+      ast_expr_is_fn_call_of(e, BF_REQUIRES, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_ENSURES, Option(usize).None) ||
+        ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_ASSUMED, Option(usize).None)
+    ) => Option(AstExpr).Some(Rc.clone(e.*)),
+    true => match(
+      e,
+      Rc(.FnCall(_, head, Rc(args), _, _)) => {
+        (found : Option(AstExpr)) = _contract_clause_in(&head.*);
+        for(&args, a => {
+          if(found.is_none(), {
+            found = _contract_clause_in(a);
+          });
+        });
+        found
+      },
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    )
+  )
+);
+/// D11a item 7 (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4): a function
+/// declared by `extern(...)` or `c_include(...)` has no body, so nothing could
+/// check a contract on it: no assert is spliced, no proof uses it. A clause
+/// there is E0947; the function that holds the `unsafe(...)` call states the
+/// contract, and its clause is asserted at every return. Shared with
+/// `evaluate_c_include`.
+reject_ffi_member_contract :: (fn(arg : &AstExpr) -> Result(unit, AnyError))(
+  match(
+    _contract_clause_in(arg),
+    .Some(clause) => .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_token(&clause),
+              &String.from("a contract on a declared function: an `extern(...)` or `c_include(...)` declaration has no body, so nothing would check the clause"),
+              &Option(String).Some(String.from("state the contract on the Yo function that calls this declaration inside `unsafe(...)`: its `ensures` is asserted at every return"))
+            ),
+            E_CONTRACT_ON_DECLARATION
+          )
+        )
+      )
+    ),
+    .None => .Ok(())
+  )
+);
 evaluate_extern :: (
   fn(
     expr : &AstExpr,
@@ -260,6 +314,7 @@ User code should normally call stdlib wrappers (e.g. functions in
   while(args_idx < all_args.len(), {
     arg := match(all_args.get(args_idx).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
     try(reject_reserved_ffi_member(&arg, ctx));
+    try(reject_ffi_member_contract(&arg));
     result := try(evaluate_module_field(&arg, field_idx, &env, ctx, false));
     // Check for duplicate labels.
     (dup_idx : usize) = usize(0);
@@ -411,4 +466,4 @@ User code should normally call stdlib wrappers (e.g. functions in
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &mod_info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_extern, reject_reserved_ffi_member);
+export(evaluate_extern, reject_reserved_ffi_member, reject_ffi_member_contract);

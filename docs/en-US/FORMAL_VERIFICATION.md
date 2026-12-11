@@ -50,6 +50,12 @@ A caller never opens the callee's body — it reads only the signature. A
 function in a `runtime`-mode file still carries usable contracts at
 verified call sites; only its own body goes unverified.
 
+A function declared by `extern(...)` or `c_include(...)` has no body, so it
+carries no contract: a `requires`, `ensures`, `decreases` or `assumed()` there
+is E0947, because nothing would check it. The Yo function that calls the
+declaration inside `unsafe(...)` states the contract, and its `ensures` is
+asserted at every return.
+
 What a call may change besides its result is its **frame**. An argument
 passed to a `&mut` parameter, and a list argument whose parameter the
 contract relates with `old(...)`, are rebound to the callee's post-call
@@ -840,7 +846,8 @@ no runtime assert to keep.
 obligation at all: no `ensures`, no `assert`, no divisor, shift or index
 guard. Nothing was proved because nothing was asked. The report line reads
 `ok … — no obligations`, the JSON entry carries `"vacuous": true`, and it
-passes in every module. Watch the summary's `(N of the ok vacuous; M of T
+passes in every module.
+ Watch the summary's `(N of the ok vacuous; M of T
 functions covered)` counts instead (`covered` is `ok` and not vacuous).
 
 A run that covered nothing is not a pass. `yo verify` exits 1 when the target
@@ -859,13 +866,14 @@ function, in the text report and in `--format json`.
 
 Every run ends with a summary line — counts for all nine outcomes (zeros
 included, so it is greppable), how many of the `ok` results were
-*vacuous* (they discharged no obligation at all), the number of solver
+*vacuous* (they discharged no obligation at all), the `trivial`, `unprobed`
+and `restated` clauses, the number of solver
 queries with the cache hit rate, how many obligations were discharged by
 constant folding (no solver), the queries the satisfiability probes sent,
 and the wall time:
 
 ```
-verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered; 0 trivial, 0 unprobed, 1 restated) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` carries the same numbers under a `summary` object:
@@ -874,9 +882,9 @@ verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradic
 "summary": { "total": 3, "ok": 2, "assumed": 1, "outside-subset": 0,
              "unproven": 0, "infeasible": 0, "contradictory": 0,
              "refuted": 0, "solver-error": 0, "subset-error": 0,
-             "vacuous": 1, "covered": 1, "queries": 3, "cached": 2,
-             "folded": 1, "probe_queries": 2, "probe_cached": 1,
-             "elapsed_ms": 46 }
+             "vacuous": 1, "covered": 1, "trivial": 0, "unprobed": 0,
+             "restated": 1, "queries": 3, "cached": 2, "folded": 1,
+             "probe_queries": 2, "probe_cached": 1, "elapsed_ms": 46 }
 ```
 
 Each function entry (`functions[]`) carries `fn_id`, `mode`, `outcome`,
@@ -897,10 +905,14 @@ obligations (`div-no-overflow`, `no-overflow`, `neg-no-overflow`), each with
 `"elision_only": true`; they never change a function's `outcome` or `vacuous`.
 Two more fields say what the proofs rest on (§What a proof rests on):
 `assumes`, the sorted ids of the `assumed()` functions whose contracts the
-function's proofs used, and `probes[]`, one object per satisfiability probe
-with `name`, `kind` (`contract-sat` / `call-feasible`), `callee`, `result`
-(`sat` / `unsat` / `dead-path` / `unknown` / `solver-error` /
-`outside-subset`), `detail`, `queries` and `cached`.
+function's proofs used, and `probes[]`, one object per probe with `name`,
+`kind` (`contract-sat` / `call-feasible` / `ensures-trivial` /
+`requires-sat`), `callee`, `result` (`sat` / `unsat` / `dead-path` /
+`unknown` / `solver-error` / `outside-subset`; for `ensures-trivial`, `unsat`
+means the clause holds for any body), `detail`, `queries` and `cached`.
+`trivial` lists the function's trivial clauses (`ensures#N (<why>)`), and
+`unprobed` and `restated` count its clauses of those kinds (§A trivial
+`ensures`).
 
 `--explain <pattern>` narrows the report to functions whose id matches
 (a substring of the id — ids are `fn@<file>:<row>` / `law@<file>:<row>:<col>`,
@@ -915,6 +927,36 @@ inspectable, not just the failures:
     fn@src/my_spec.yo:12/refine#1: PROVED (folded)
       goal: (not (= (_ bv5 32) (_ bv0 32)))
 ```
+
+### A trivial `ensures`
+
+An `ensures` that holds for any body claims nothing about the function, and
+it is `trivial`. Every written clause of a function that runs (a `logic`
+function, a `lemma` and a `law` are specification and are not read this way)
+is checked from the signature alone, so a body outside the subset changes
+nothing:
+
+- **By shape, with no solver:** a clause that names neither the result nor a
+  `&mut` parameter is trivial. `ensures(x > 0)` on an `x : i32` parameter
+  only repeats what the caller passed.
+- **By the probe:** otherwise the `ensures-trivial` probe asks the solver to
+  prove the clause under the `requires`, with the result and every parameter
+  the function may change left free. Proved means it holds for any body:
+  `ensures((r > 0) || (r <= 0))` is trivial. When the `requires` themselves
+  admit no input, the function is `contradictory` instead.
+
+A trivial clause is a warning, printed under the function's line
+(`warning: ensures#0 (holds for any body): a trivial ensures claims nothing
+about the function`), and in a module with the strict pragma it fails the
+function, even an `ok` one. The probes run at the small budget, are never
+escalated, and their cache keys hold no body, so only a contract edit
+re-solves them.
+
+Two more counts are reported and never fail anything: `unprobed`, a clause
+the probe cannot encode (it names a value outside the subset, such as a
+`String`), and `restated`, a clause `r == e` where `e` is, as written, the
+expression the body yields. A restated clause is not trivial, but it says
+nothing a reader of the body does not already have.
 
 ## Automatic obligations (AoRTE)
 

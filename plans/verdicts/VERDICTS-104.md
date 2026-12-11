@@ -227,6 +227,6 @@ What it is not: evidence of intent, or a check on the change that introduced it.
 
 ## Findings
 
-- **Filed:** `issues/2026-12-09-a-contract-on-a-c-include-declaration-is-accepted-and-enforced-nowhere.md` (S3).
+- **Filed:** `issues/fixed/2026-12-09-a-contract-on-a-c-include-declaration-is-accepted-and-enforced-nowhere.md` (S3).
 - **Not a bug, a requirement of D11a:** an `ok` whose proof used the contract of a function the verifier could not walk lists nothing in `assumes` (probe B). The run-time assert keeps it sound, and guard elision already refuses such a path (`VcCtx.unenforced`).
 - **Data:** 5 std functions report `refuted` under `yo verify`: the rotate helpers of `std/hash.yo` and `std/crypto/{sha1,sha256,sha512,md5}.yo`, each a shift by an unconstrained amount. D6 covers them today, and D11a makes each owe a `requires`.
