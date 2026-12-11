@@ -345,7 +345,13 @@ take their bounds"), merged before GCM-4.
   constructor's written name by trait id (`register_trait_ctor_head`, beside `register_trait_type_args`);
   `_gbc_applied_text` spells `Head(args)(assoc := T)`, the caller's half through the call's bindings.
   `yo fix --generic-bounds` writes that spelling.
-- **Cost:** recorded below once measured on the v0.2.87 seed (VERDICTS-107 §6's profile).
+- **Cost:** `check ./src` 6,449,798,069,387 → 6,436,828,829,028 instructions (−0.20%), `check ./std`
+  290,598,729,434 → 291,021,402,336 (+0.15%): a stage 1 of develop `bf7cca380` against one of `33e9a867e`, both built
+  by the v0.2.87 seed. `_param_clause_holds` on every identity match costs nothing measurable. VERDICTS-107 §6's
+  attribution profile was recorded (`perf record -e instructions:u` of `check ./std`), but a stage-1 binary's symbols
+  are hash-mangled (`__yo_fs_<n>`, `yo_id_<n>`) with no map back to Yo names, so the bounds-check, coherence and
+  overload-trial shares could not be read off it; with Generation B's delta inside ±0.2% the action threshold
+  ("one site carries more than half of the delta") has nothing to act on, and the item is closed with these numbers.
 
 ## Risks
 
