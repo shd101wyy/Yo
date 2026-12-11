@@ -33,7 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
-{ debug_knob, is_private_member_name } :: import("../utils.yo");
+{ debug_knob } :: import("../utils.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -73,6 +73,7 @@ pragma(Pragma.AllowUnsafe);
   is_weak_handle_type,
   is_prelude_allocator_struct,
   is_prelude_io_struct,
+  is_prelude_join_handle_struct,
   is_counted_handle_value_type,
   is_fn_trait_type,
   is_box_future_type
@@ -4443,8 +4444,8 @@ derive(_ReprMemoEntry, Clone);
 /// is exact either way.
 (mut(g_repr_cut) : bool) = false;
 /// Set by `parameter_type_contains_raw_ptr` for one walk: the prelude's
-/// `Allocator` and `Io` are opaque handles there, not raw views, and a
-/// `_`-private pointer field exposes no pointer.
+/// `Allocator` and `Io` are opaque handles there, not raw views, and so are
+/// the task handles (`is_prelude_join_handle_struct`).
 (mut(g_repr_allocator_opaque) : bool) = false;
 _repr_path_contains :: (fn(ty : &TypeValue) -> bool)({
   (i : usize) = usize(0);
@@ -4511,6 +4512,22 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
     // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2), and every async
     // signature takes one.
     (g_repr_allocator_opaque && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => false,
+    // A task handle (`JoinHandle(T)`, `ScopedJoinHandle(T)`) holds one
+    // reference to a task block its own methods manage: safe code holds it,
+    // passes it on and awaits it, but cannot reach the pointer. What the task
+    // returns (`T`) is the only thing it can expose.
+    (g_repr_allocator_opaque && is_prelude_join_handle_struct(ty)) => match(
+      ty,
+      Rc(.Struct({ type_arguments : jh_tas })) => {
+        (jh_i : usize) = usize(0);
+        (jh_found : bool) = false;
+        while((jh_i < jh_tas.len()) && !jh_found, jh_i = (jh_i + usize(1)), {
+          jh_found = match(jh_tas.get(jh_i), .Some(ta) => recur(&ta, depth - usize(1)), .None => false);
+        });
+        jh_found
+      },
+      _ => false
+    ),
     // The unique `Box`'s cell pointer is an owned cell, not a raw view: it
     // carries what its payload carries.
     unique_box_payload_type(ty).is_some() => match(unique_box_payload_type(ty), .Some(payload) => recur(&payload, depth - usize(1)), .None => false),
@@ -4538,7 +4555,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
       // str is the builtin view of STATIC string bytes (immortal backing) —
       // it carries a pointer, but never a dangling one.
       Rc(.Str) => false,
-      Rc(.Struct({ id : sid, field_labels : fls, field_types : fts })) => {
+      Rc(.Struct({ id : sid, field_types : fts })) => {
         key := `raw:struct:${sid}`;
         match(
           _repr_memo_lookup(key.clone(), ty),
@@ -4555,19 +4572,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
             (found : bool) = false;
             while((i < fts.len()) && !found, {
               ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-              // The parameter gate's private pointer fields: a `_`-private
-              // field holding a pointer (`JoinHandle`'s `__future : *T`,
-              // `ArrayList`'s `_ptr : ?*T`) is reachable only by its own
-              // module, so the type exposes the pointer to no caller. What
-              // the pointer points at still counts: `JoinHandle(*(u8))`
-              // exposes a `*(u8)` through its result.
-              is_private_ptr := (g_repr_allocator_opaque && match(fls.get(i), .Some(l) => (is_private_member_name(l.clone()) && !l.starts_with(String.from("___"))), .None => false));
-              field_hit := cond(
-                (is_private_ptr && match(&ft, Rc(.Pointer(_)) => true, _ => false)) => match(&ft, Rc(.Pointer(p)) => recur(&p.*, depth - usize(1)), _ => false),
-                (is_private_ptr && can_optimize_as_nullable_pointer(&ft).is_some()) => match(buffer_element_type(&ft), .Some(elem) => recur(&elem, depth - usize(1)), .None => false),
-                true => recur(&ft, depth - usize(1))
-              );
-              if(field_hit, {
+              if(recur(&ft, depth - usize(1)), {
                 found = true;
               });
               i = (i + usize(1));
