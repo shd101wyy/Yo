@@ -1,0 +1,30 @@
+//! REGRESSION: a SAFE file (no `pragma(Pragma.AllowUnsafe)`) can take a
+//! `JoinHandle(T)` as a parameter, and an `ArrayList(JoinHandle(T))`, the shape
+//! the manual keeps spawned tasks in. The parameter gate used to reject both:
+//! `JoinHandle` is `struct(__future : *T)` and the gate exempted opaque handles
+//! by name, `JoinHandle` not among them
+//! (issues/fixed/2026-12-11-a-safe-file-cannot-take-a-joinhandle-as-a-parameter.md).
+//! A pointer held in a `_`-private field is reachable only by its own module, so
+//! the type exposes no pointer to a caller.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+_work :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(io : Io) => (n * i32(2))));
+_wait_for :: (fn(h : JoinHandle(i32), io : Io) -> i32)(match(h.await(io), .Some(v) => v, .None => i32(-1)));
+_count :: (fn(hs : &ArrayList(JoinHandle(i32))) -> usize)(hs.len());
+_wait_all :: (fn(sink(hs) : ArrayList(JoinHandle(i32)), io : Io) -> i32)({
+  (mut(total) : i32) = i32(0);
+  for(hs, h => {
+    total = (total + _wait_for(h, io));
+  });
+  total
+});
+test("a safe file passes a JoinHandle to a function", {
+  assert(_wait_for(io.spawn(_work(i32(3), io)), io) == i32(6), "the handle's task result");
+});
+test("a safe file takes an ArrayList of JoinHandles", {
+  mut(hs) := ArrayList(JoinHandle(i32)).new();
+  hs.push(io.spawn(_work(i32(1), io)));
+  hs.push(io.spawn(_work(i32(2), io)));
+  assert(_count(&hs) == usize(2), "two handles are held");
+  assert(_wait_all(hs, io) == i32(6), "both tasks are awaited");
+});
