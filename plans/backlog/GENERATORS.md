@@ -203,6 +203,7 @@ walk :: (fn(t : &Tree, at : i32) -> Impl(Iterator(Item := i32)))(
 ```
 
 - `Box(G)` is enough for recursion: the box is static, because the recursive call's type is the function's own result type. std gains one forwarding impl, `Box(I) <: Iterator` when `I <: Iterator`.
+- **As built (G-2, v0.2.88).** Inside its own `gen` body a recursive call has the generator's type, made at the first such call and kept once the body is evaluated (`recursive_gen_result`); E0944 carries the box as a `yo fix` repair. The prelude's `Box(I) <: Iterator` takes `I : ?Sized`, so a `Box(Dyn(Iterator(Item := T)))` is a `for` source too. **A generator that borrows cannot be boxed yet:** `walk` above captures `t : &Tree`, so its generator carries an origin (G7), and `Box(T)` takes no `T` that carries one (E0909) until cells carry origins (REFERENCES_AND_ORIGINS O4, N2d; [`issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md`](../../issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md)). Until then a boxed recursion shares its source by `Rc` (`walk(t : Rc(Tree), at : i32)`, each level `Rc.clone(&t)`), and the repair is offered only for a generator that carries no origin.
 - Two different generators at one slot use the erased form, `dyn(Box.new(g))` at a `Box(Dyn(Iterator(Item := T)))` slot.
 - **A recursive generator is slow.** Each level is an allocation and each item passes through every level. In the model it is 35–55 times the explicit stack (§6). The idiom for a deep traversal is one generator with the stack as a local, which is at parity with the hand-written iterator:
 
@@ -261,6 +262,7 @@ total :: (fn(text : &str) -> Result(i64, ParseError))({
 - **A failure that does not end the sequence** is `yield(.Err(e))` by hand.
 - **In the consumer**, `try(r)` in the `for` body returns from the consuming function, because `for` is desugared and its body is not a closure.
 - A sync generator cannot do I/O (G13), so its failures are parse, decode and validation errors.
+- **As built (G-3's G14, v0.2.88, with G-2).** In a `gen` body `try(e)` expands to `match(e, .Ok(v) => v, .Err(x) => { yield(.Err(From.from(x))); return(); })` (`From` only when the two error types differ). The item must be a `Result`: another item, or an item not known yet at the `try` (no slot and no `yield` before it), is E0946; a `try` on an `Option` is E0934, and an error type with no `From` E0935, as in any body.
 
 ## 6. Lowering
 
@@ -696,8 +698,8 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | **The decision** | v0.2.86 | — | Taken 2026-12-08: adopted; §9 | — | — |
 | **G-1a** | v0.2.87 | A | **Built** (branch `v0287/g1a`). The suspension-kind parameter of the shared lowering, no language change. The kind is a field of each suspension point, one walk returns both kinds under one numbering, liveness answers per kind, body facts are independent fields, and the checker keeps one stack of suspendable bodies (ASYNC_GENERATORS §5, K1–K3 and K8; K4–K7 not foreclosed) | M | the empty emit-diff of `src/main.yo`; an internal test with a two-kind detector |
 | **G-1b** | v0.2.87 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo`. Reserving `yield` also renames every place that still spells it after G-0b: the `IoVTable` executor entry (the prelude's `yield :` field, used by `std/sys/future.yo`), the effect operation `yield : Yield` in `tests/algebraic-effects.test.yo` and in `tests/internal/formatter_fixtures/` 13 and 14, and the native I/O entry label `yield` in `tests/internal/io-native-runtime.test.yo` (below) | L | `target` mode; ASan; M1 (§9.2) and M2 (§9.3); written as a draft from the v0.2.86 cut, stacked on E-6c-2 |
-| **G-2** | v0.2.88 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the boxed-recursion row of §9.2 (the benchmarks themselves moved to G-1b). Beside it, the generic-impl matcher fix for `Box(C) <: Coroutine(R)` (COROUTINES §10, audit #2215 finding 5) | M | §9.2's boxed-recursion row |
-| **G-3** | v0.2.88 | A | G14 (`try`); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
+| **G-2** | v0.2.88 | A | **Built** (branch `v0288/gen2`, with G-3's G14; §4 "As built", §9.2's W8). G12's `yo fix` repair; `Box(I) <: Iterator`; the boxed-recursion row of §9.2 (the benchmarks themselves moved to G-1b). Beside it, the generic-impl matcher fix for `Box(C) <: Coroutine(R)` (COROUTINES §10, audit #2215 finding 5) | M | §9.2's boxed-recursion row |
+| **G-3** | v0.2.88 | A | G14 (`try`) **built with G-2** (§5 "As built"); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
 | **G-4** | v0.2.89 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
 | **G-5** | on demand | A, B | Stage 2 contracts: `seq_of`, `yielded`, `produced` | M–L | — |
 | **G-6** | on demand | A, B | Leaf-direct recursion; overlapped frame fields. Async generators left this row on 2026-12-08: ASYNC_GENERATORS AG-0b…AG-3 | L each | — |

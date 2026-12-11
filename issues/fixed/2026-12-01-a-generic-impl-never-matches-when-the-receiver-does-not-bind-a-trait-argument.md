@@ -3,7 +3,7 @@
 **Severity:** S2 — a correct forwarding impl over a parameterized trait never applies, so no wrapper (`Box(C)`, a user struct) can forward a parameterized trait. It blocks COROUTINES.md C-2's `Box(C) <: Coroutine(R)` prelude impl (audit #2215 finding 5); the fix is scheduled for v0.2.88, beside G-2's `Box(I) <: Iterator`.
 
 - Filed: 2026-12-01 by lane `v83-coro-audit` from audit #2215 (finding 5), which found it with a `Coroutine(R)` twin on v0.2.82.
-- Status: open.
+- Status: fixed 2026-12-11 by lane `gen23` (v0.2.88, beside GENERATORS G-2).
 - Reproduces on v0.2.82 with the tree std, with a user-defined trait and no coroutine.
 - No duplicate: no doc under `issues/` names a trait argument left unbound by the receiver.
 
@@ -48,9 +48,34 @@ With `Coroutine(R)` and `Box(C)` (the audit's probe) the same two failures read 
 
 `try_match_generic_impl` (`src/evaluator/values/impl.yo`) binds an impl's `generic` parameters from the receiver pattern (`Wrap(C)` binds `C := Doubler`) and then from the where-constraint pass, which can bind a parameter that occurs only in an associated-type binding (`where(I <: Iterator(Item := A))` binds `A` by checking `CountIter <: Iterator(Item := A)`). A parameter that occurs only as a TRAIT ARGUMENT, `R` in `C <: Feed(R)`, is bound by neither: checking `Doubler <: Feed(R)` with `R` abstract does not unify `Feed(R)` against `Doubler`'s `Feed(i64)` impl, and the matcher never sees the trait the caller asks for (`Feed(i64)` at the bound). The bindings loop finds `R` unbound (`all_bound = false`), and the impl silently never matches. A trait without parameters (`Iterator`) has nothing to leave unbound, which is why `Box(I) <: Iterator` works.
 
-## Fix (not in this PR)
+## Fix
 
-Bind such a parameter from the trait being matched: at a bound (`X <: Feed(i64)`), unify the impl's trait `Feed(R)` with the required one; at a method call with no bound, from the impls of the where-clause's subject (`Doubler`'s `Feed(…)` impls; with more than one, the call is ambiguous until argument-driven dispatch exists). Test: the three repros as a `tests/` case, the first two passing.
+`try_match_generic_impl` (`src/evaluator/values/impl.yo`) gains a fourth
+recovery for a binder the receiver pattern, the type arguments and the
+associated types leave open (`_bind_forall_from_trait_args`), reading it as a
+trait argument:
+
+- At a bound, from the trait asked for: `find_matching_generic_impl` hands
+  the trait (`Feed(i64)`) to the match (`g_tmgi_wanted_trait`), and the
+  impl's own trait `Feed(R)` is walked beside it member by member
+  (`_bind_var_in_traits`), binding `R := i64`.
+- At a method call, from the where clause's subject: the instances of the
+  clause's trait that the bound subject implements (`_trait_instances_of`:
+  its concrete impls, and each matching generic impl's trait with that
+  impl's bindings substituted), each walked beside the clause's trait. One
+  instance binds it; two that bind it differently leave it open (the call
+  cannot choose without argument-driven dispatch).
+
+A binder bound this way is then held to every where clause that names a
+binder (`_trait_arg_clauses_hold`, through `_param_clause_holds`), since such
+a clause is not enforced by the where pass: `Wrap(Flag)` with `Flag <:
+Feed(bool)` only is no `Feed(i64)`.
+
+Test: `tests/impl.test.yo`, "a forwarding impl binds the trait argument the
+receiver does not name" (the bound, the method call, a second wrapped type
+with another trait argument, and the predicate both ways). The three
+reproducers now give: `-bound` and `-method` pass `yo check`, `-control`
+still does.
 
 ## Notes for C-2
 

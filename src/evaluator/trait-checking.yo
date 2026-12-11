@@ -867,23 +867,39 @@ _assoc_synth_env :: (
   );
   Option(Environment).Some(Rc.clone(sr.expected_env))
 });
-/// The associated type `label` of `trait_type` that a type variable or an
-/// opaque `Impl(...)` type is known to have by its own bound: a target typed
+/// The associated type `label` of `trait_type` that a type variable, an
+/// opaque `Impl(...)` type or a `Dyn` is known to have by its own bound: a target typed
 /// `Impl(Iterator(Item := i32))`, or a `T` with `where(T <: Iterator(Item :=
 /// i32))`, has `Item = i32` with no impl to read it from. `.None` when the
-/// target is no `SomeT` or no bound of that trait spells the label. An
+/// target is no `SomeT` or `Dyn`, or no bound of that trait spells the label. An
 /// empty `trait_id` takes the label from any bound.
 _bound_assoc_type :: (fn(target_type : &TypeValue, trait_id : &String, label : &String, env : &Environment) -> Option(TypeValue))({
-  bounds := match(target_type, Rc(.SomeT({ bounds : bat_bnd })) => bat_bnd.required(), _ => return(Option(TypeValue).None));
-  match(
-    get_where_clause_constraints_for_some_type(env, target_type),
-    .Some(wcc) => {
-      (wi : usize) = usize(0);
-      while(wi < wcc.required_traits().len(), wi = (wi + usize(1)), {
-        match(wcc.required_traits().get(wi).cloned(), .Some(t) => bounds.push(t), .None => ());
-      });
+  bounds := match(
+    target_type,
+    Rc(.SomeT({ bounds : bat_bnd })) => {
+      req := bat_bnd.required();
+      match(
+        get_where_clause_constraints_for_some_type(env, target_type),
+        .Some(wcc) => {
+          (wi : usize) = usize(0);
+          while(wi < wcc.required_traits().len(), wi = (wi + usize(1)), {
+            match(wcc.required_traits().get(wi).cloned(), .Some(t) => req.push(t), .None => ());
+          });
+        },
+        .None => ()
+      );
+      req
     },
-    .None => ()
+    // A `Dyn`'s traits spell its associated types, `Dyn(Iterator(Item := i64))`.
+    Rc(.DynT({ required_trait_types : bat_dyn })) => {
+      req := ArrayList(TypeValue).new();
+      (di : usize) = usize(0);
+      while(di < bat_dyn.len(), di = (di + usize(1)), {
+        match(bat_dyn.get(di), .Some(t) => req.push(t), .None => ());
+      });
+      req
+    },
+    _ => return(Option(TypeValue).None)
   );
   (bi : usize) = usize(0);
   while(bi < bounds.len(), bi = (bi + usize(1)), {
@@ -2197,9 +2213,12 @@ type_implements_trait :: (
             continue;
           }
         );
-        // Direct match.
+        // Direct match. The trait's associated-type constraints hold by the
+        // `Dyn`'s own (`Dyn(Iterator(Item := i64)) <: Iterator(Item := A)`
+        // binds `A := i64`), as a type variable's hold by its bound.
         if(_trait_type_id(&req_trait) == _trait_type_id(trait_type), {
-          return(TraitCheckResult(implemented : true, env : Rc.clone(env)));
+          dyn_assoc := _check_associated_type_constraints(&target, trait_type, env);
+          return(TraitCheckResult(implemented : dyn_assoc.satisfied, env : Rc.clone(dyn_assoc.env)));
         });
         // selfConstraints of the required trait.
         match(

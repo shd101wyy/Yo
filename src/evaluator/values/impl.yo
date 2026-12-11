@@ -1588,6 +1588,253 @@ _where_trait_mentions_no_forall :: (fn(ty : &TypeValue, foralls : &ArrayList(Typ
     _ => false
   )
 );
+/// The trait a `type_implements_trait` query asks for, handed by
+/// `find_matching_generic_impl` to the one `try_match_generic_impl` call it
+/// makes for an entry, which takes (and clears) it. An impl binder that only
+/// the impl's trait arguments name (`R` in `impl(generic(C, R), where(C <:
+/// Feed(R)), Wrap(C), Feed(R)(…))`) is bound from it
+/// (issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md).
+(mut(g_tmgi_wanted_trait) : Option(TypeValue)) = Option(TypeValue).None;
+/// How deep the trait-argument recovery (`_bind_forall_from_trait_args`)
+/// runs, through the generic impls of a where-clause's subject.
+(mut(g_trait_arg_bind_depth) : usize) = usize(0);
+/// The type `given` holds where `pattern`, a type over the impl binder
+/// `name`, holds that binder: the two walked side by side through slots,
+/// references, pointers, functions and type arguments. `.None` when
+/// `pattern` does not name it or `given` has no concrete type there.
+_bind_var_beside :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String, depth : u32) -> Option(TypeValue))({
+  if(depth > u32(16), {
+    return(.None);
+  });
+  pairs := ArrayList(Tuple(TypeValue, TypeValue)).new();
+  match(
+    pattern,
+    Rc(.SomeT({ name : pn })) => {
+      return(if((pn.* == name.*) && !is_some_type(given), Option(TypeValue).Some(Rc.clone(given)), Option(TypeValue).None));
+    },
+    Rc(.ValueSlot(pi)) => match(given, Rc(.ValueSlot(gi)) => pairs.push((Rc.clone(pi.*), Rc.clone(gi.*))), _ => pairs.push((Rc.clone(pi.*), Rc.clone(given)))),
+    Rc(.Reference(pp, _, _)) => match(given, Rc(.Reference(gp, _, _)) => pairs.push((Rc.clone(pp.*), Rc.clone(gp.*))), _ => ()),
+    Rc(.Pointer(pp)) => match(given, Rc(.Pointer(gp)) => pairs.push((Rc.clone(pp.*), Rc.clone(gp.*))), _ => ()),
+    Rc(.SliceT(pe)) => match(given, Rc(.SliceT(ge)) => pairs.push((Rc.clone(pe.*), Rc.clone(ge.*))), _ => ()),
+    Rc(.Array({ element : pe })) => match(given, Rc(.Array({ element : ge })) => pairs.push((Rc.clone(pe.*), Rc.clone(ge.*))), _ => ()),
+    Rc(.Func({ param_types : pps, result : pr })) => match(
+      given,
+      Rc(.Func({ param_types : gps, result : gr })) => {
+        if(pps.len() == gps.len(), {
+          (i : usize) = usize(0);
+          while(i < pps.len(), i = (i + usize(1)), {
+            pairs.push((Rc.clone(pps(i)), Rc.clone(gps(i))));
+          });
+        });
+        pairs.push((Rc.clone(pr.*), Rc.clone(gr.*)));
+      },
+      _ => ()
+    ),
+    Rc(.Tuple({ field_types : pfs })) => match(
+      given,
+      Rc(.Tuple({ field_types : gfs })) => if(pfs.len() == gfs.len(), {
+        (i : usize) = usize(0);
+        while(i < pfs.len(), i = (i + usize(1)), {
+          pairs.push((Rc.clone(pfs(i)), Rc.clone(gfs(i))));
+        });
+      }),
+      _ => ()
+    ),
+    Rc(.Struct({ id : pid, type_arguments : pas })) => match(
+      given,
+      Rc(.Struct({ id : gid, type_arguments : gas })) => if((pid.* == gid.*) && (pas.len() == gas.len()), {
+        (i : usize) = usize(0);
+        while(i < pas.len(), i = (i + usize(1)), {
+          pairs.push((Rc.clone(pas(i)), Rc.clone(gas(i))));
+        });
+      }),
+      _ => ()
+    ),
+    Rc(.EnumT({ id : pid, type_arguments : pas })) => match(
+      given,
+      Rc(.EnumT({ id : gid, type_arguments : gas })) => if((pid.* == gid.*) && (pas.len() == gas.len()), {
+        (i : usize) = usize(0);
+        while(i < pas.len(), i = (i + usize(1)), {
+          pairs.push((Rc.clone(pas(i)), Rc.clone(gas(i))));
+        });
+      }),
+      _ => ()
+    ),
+    _ => ()
+  );
+  (k : usize) = usize(0);
+  while(k < pairs.len(), k = (k + usize(1)), {
+    match(recur(&pairs(k).0, &pairs(k).1, name, depth + u32(1)), .Some(b) => return(.Some(b)), .None => ());
+  });
+  .None
+});
+/// The binder `name` bound from two instances of one trait: `pattern`, the
+/// impl's own (over its binders), and `given`, a concrete one, read member
+/// by member.
+_bind_var_in_traits :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String) -> Option(TypeValue))(
+  match(
+    pattern,
+    Rc(.TraitT({ body : p_body })) => {
+      labels := p_body.field_labels();
+      (i : usize) = usize(0);
+      while(i < labels.len(), i = (i + usize(1)), {
+        lbl := labels(i).clone();
+        match(
+          (_trait_field_type_by_label(&Option(TypeValue).Some(Rc.clone(pattern)), &lbl), _trait_field_type_by_label(&Option(TypeValue).Some(Rc.clone(given)), &lbl)),
+          (.Some(pt), .Some(gt)) => match(_bind_var_beside(&pt, &gt, name, u32(0)), .Some(b) => return(.Some(b)), .None => ()),
+          _ => ()
+        );
+      });
+      .None
+    },
+    _ => .None
+  )
+);
+/// The instances of the trait whose base key is `base` that `subject`
+/// implements: its concrete impls' traits, and each matching generic impl's
+/// trait with that impl's bindings substituted.
+_trait_instances_of :: (fn(subject : &TypeValue, base : &String, env : &Environment) -> ArrayList(TypeValue))({
+  out := ArrayList(TypeValue).new();
+  (ci : usize) = usize(0);
+  while(ci < g_concrete_trait_impls.with(_c_len_5), ci = (ci + usize(1)), {
+    match(
+      g_concrete_trait_impls.with({ ci }(xs) => xs.get(ci).cloned()),
+      .Some(cr) => if((cr.base_key == base.*) && are_types_compatible_exact(&cr.receiver_ty, subject), {
+        out.push(Rc.clone(cr.trait_ty));
+      }),
+      .None => ()
+    );
+  });
+  if(g_trait_arg_bind_depth < usize(4), {
+    g_trait_arg_bind_depth = (g_trait_arg_bind_depth + usize(1));
+    bucket := _generic_impl_bucket(base);
+    (bi : usize) = usize(0);
+    while(bi < bucket.len(), bi = (bi + usize(1)), {
+      ge := bucket(bi).clone();
+      match(
+        try_match_generic_impl(subject, &ge, env, true),
+        .Some(ge_b) => {
+          mut(s) := subst_new();
+          (k : usize) = usize(0);
+          while((k < ge.forall_some_types.len()) && (k < ge_b.len()), k = (k + usize(1)), {
+            match(&ge.forall_some_types(k), Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &ge_b(k)), _ => ());
+          });
+          out.push(substitute(&mut s, &ge.trait_type));
+        },
+        .None => ()
+      );
+    });
+    g_trait_arg_bind_depth = (g_trait_arg_bind_depth - usize(1));
+  });
+  out
+});
+/// A binder of `entry` that neither its receiver pattern nor an associated
+/// type binds, bound as a TRAIT ARGUMENT: from the trait the query asks for
+/// (`wanted`, at a bound), else from the one instance of a where-clause's
+/// trait that the clause's subject implements (at a method call:
+/// `where(C <: Feed(R))` with `C := Doubler` and `Doubler <: Feed(i64)` binds
+/// `R := i64`). Two instances that bind it differently leave it open.
+_bind_forall_from_trait_args :: (
+  fn(
+    entry : &GenericImplEntry,
+    name : &String,
+    wanted : &Option(TypeValue),
+    pre_where : &ArrayList(Option(TypeValue)),
+    match_env : &Environment,
+    min_frame : usize,
+    env : &Environment
+  ) -> Option(TypeValue)
+)({
+  match(
+    wanted,
+    .Some(w) => if(get_base_trait_key(w) == get_base_trait_key(&entry.trait_type), {
+      match(_bind_var_in_traits(&entry.trait_type, w, name), .Some(b) => return(.Some(b)), .None => ());
+    }),
+    .None => ()
+  );
+  (found : Option(TypeValue)) = .None;
+  (j : usize) = usize(0);
+  while(j < entry.where_constraint_traits.len(), j = (j + usize(1)), {
+    wt := Rc.clone(entry.where_constraint_traits(j));
+    ws := match(entry.where_constraint_some_types.get(j).cloned(), .Some(s) => s, .None => t_unit());
+    ws_name := match(&ws, Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
+    base := get_base_trait_key(&wt);
+    if((ws_name.len() > usize(0)) && (ws_name != name.*) && !base.is_empty(), {
+      match(
+        _pre_where_or_resolve(&entry.forall_some_types, pre_where, match_env, &ws, &ws_name, min_frame),
+        .Some(sb) => if(!is_some_type(&sb) || is_opaque_value_type(&sb), {
+          insts := _trait_instances_of(&sb, &base, env);
+          (i : usize) = usize(0);
+          while(i < insts.len(), i = (i + usize(1)), {
+            match(
+              _bind_var_in_traits(&wt, &insts(i), name),
+              .Some(b) => match(
+                &found,
+                .Some(f) => if(!are_types_compatible_exact(f, &b), {
+                  // Two instances bind it differently: the call cannot
+                  // choose (argument-driven dispatch does not exist).
+                  return(.None);
+                }),
+                .None => {
+                  found = Option(TypeValue).Some(b);
+                }
+              ),
+              .None => ()
+            );
+          });
+        }),
+        .None => ()
+      );
+    });
+  });
+  found
+});
+/// The where-clauses of `entry` that the where pass could not judge hold
+/// under `bindings` (one per binder), once binders were bound as trait
+/// arguments (`recovered`, by name): a clause whose trait names a recovered
+/// binder (`C <: Feed(R)`: `Doubler <: Feed(i64)` must hold for `R := i64`), and a
+/// clause whose subject is a recovered binder (`E <: Error` with `E` read from
+/// the trait asked for, `From(E)`).
+_trait_arg_clauses_hold :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(TypeValue), recovered : &ArrayList(String), env : &Environment) -> bool)({
+  mut(s) := subst_new();
+  (k : usize) = usize(0);
+  while((k < entry.forall_some_types.len()) && (k < bindings.len()), k = (k + usize(1)), {
+    match(&entry.forall_some_types(k), Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &bindings(k)), _ => ());
+  });
+  rec_somes := ArrayList(TypeValue).new();
+  (r : usize) = usize(0);
+  while(r < entry.forall_some_types.len(), r = (r + usize(1)), {
+    if(match(entry.forall_names.get(r).cloned(), .Some(n) => recovered.contains(&n), .None => false), {
+      rec_somes.push(Rc.clone(entry.forall_some_types(r)));
+    });
+  });
+  (j : usize) = usize(0);
+  while(j < entry.where_constraint_traits.len(), j = (j + usize(1)), {
+    wt := Rc.clone(entry.where_constraint_traits(j));
+    ws := match(entry.where_constraint_some_types.get(j).cloned(), .Some(t) => t, .None => t_unit());
+    ws_name := match(&ws, Rc(.SomeT({ name : n })) => n.clone(), _ => String.new());
+    subject := substitute(&mut s, &ws);
+    if(!is_some_type(&subject) || is_opaque_value_type(&subject), {
+      holds := cond(
+        !_where_trait_mentions_no_forall(&wt, &rec_somes) => _param_clause_holds(&subject, &wt, &s, env),
+        recovered.contains(&ws_name) => match(
+          g_type_implements_trait_full_fn,
+          .Some(f) => {
+            (c_env : Environment) = snapshot_env(env);
+            c_env.push_frame(false);
+            f(&subject, &wt, &c_env)
+          },
+          .None => true
+        ),
+        true => true
+      );
+      if(!holds, {
+        return(false);
+      });
+    });
+  });
+  true
+});
 /// `enforce_all_where` — see the where-constraint pass below. `false` (the
 /// METHOD-DISPATCH callers) enforces a failed where-clause only for BLANKET
 /// impls; `true` (the TRAIT-PREDICATE caller, `find_matching_generic_impl`)
@@ -1602,6 +1849,10 @@ try_match_generic_impl :: (
     enforce_all_where : bool
   ) -> Option(ArrayList(TypeValue))
 )({
+  // The trait the caller asks about, if it handed one (taken here, so a
+  // nested match never reads it).
+  wanted := g_tmgi_wanted_trait.clone();
+  g_tmgi_wanted_trait = Option(TypeValue).None;
   // 1. Resolve SomeT — if still unresolved, cannot match. An opaque value
   // type (`is_opaque_value_type`: an `Impl(...)` result carrying its hidden
   // concrete type) is no type parameter but a type of its own, known by its
@@ -1909,6 +2160,7 @@ try_match_generic_impl :: (
   bindings := ArrayList(TypeValue).new();
   g_last_match_binding_vals.with_mut(xs => xs.clear());
   (all_bound : bool) = true;
+  recovered_as_trait_arg := ArrayList(String).new();
   (vi : usize) = usize(0);
   while((vi < n_forall) && all_bound, {
     fa_name2 := match(entry.forall_names.get(vi).cloned(), .Some(n) => n, .None => String.from(""));
@@ -2046,15 +2298,32 @@ try_match_generic_impl :: (
                 bindings.push(Rc.clone(wcr_t));
                 g_last_match_binding_vals.with_mut(xs => xs.push(Rc.new(EvalValueNode.UnitVal)));
               },
-              .None => {
-                all_bound = false;
-              }
+              // FOURTH recovery — as a TRAIT ARGUMENT: `R` in `where(C <:
+              // Feed(R))` with the impl's trait `Feed(R)`, which neither the
+              // receiver pattern nor an associated type names.
+              .None => match(
+                _bind_forall_from_trait_args(entry, &fa_name2, &wanted, &pre_where_bindings, &match_env, unify_base - usize(1), env),
+                .Some(ta_t) => {
+                  bindings.push(ta_t);
+                  g_last_match_binding_vals.with_mut(xs => xs.push(Rc.new(EvalValueNode.UnitVal)));
+                  recovered_as_trait_arg.push(fa_name2.clone());
+                },
+                .None => {
+                  all_bound = false;
+                }
+              )
             );
           }
         );
       }
     );
     vi = (vi + usize(1));
+  });
+  // A binder read as a trait argument is a claim about the where-clause's
+  // subject: `Doubler <: Feed(i64)` must hold for `R := i64` (the clause is
+  // not enforced above, since its trait names a binder).
+  if(all_bound && (recovered_as_trait_arg.len() > usize(0)) && !_trait_arg_clauses_hold(entry, &bindings, &recovered_as_trait_arg, env), {
+    return(Option(ArrayList(TypeValue)).None);
   });
   // Coherence rule 3 as refined by decision 49: a binder of kind `Type`
   // carries `where(T <: Sized)`, so a blanket over it covers the sized types
@@ -2198,7 +2467,9 @@ find_matching_generic_impl :: (
     );
     // `true`: this is the TRAIT PREDICATE (`type_implements_trait` step 8), so
     // a constructed pattern's MARKER where-clause is enforced — see the pass
-    // in `try_match_generic_impl`.
+    // in `try_match_generic_impl`. The trait asked for binds a binder only
+    // the impl's trait arguments name.
+    g_tmgi_wanted_trait = Option(TypeValue).Some(Rc.clone(trait_type));
     if(try_match_generic_impl(concrete_type, &entry, env, true).is_some(), {
       // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
       // fresh at each call does not satisfy it.

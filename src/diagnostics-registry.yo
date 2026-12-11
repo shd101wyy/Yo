@@ -1138,12 +1138,12 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "帧包含自身的生成器",
       "A local a generator's frame keeps across a `yield` holds a generator whose frame holds the first one, directly or through other generators.",
       "生成器的帧跨 `yield` 保留的局部变量持有另一个生成器，而后者的帧又直接或经由其他生成器持有前者。",
-      "A generator's frame is its value: it holds, by value, every local that lives across a `yield`, and a `for` over a generator keeps that generator as its hidden cursor. A recursive generator, `walk` walking `walk(...)` across its `yield`s, would hold a frame of its own type inside itself, which has no finite size. Walk the recursion with an explicit stack (`mut(stack) := ArrayList(...)` in the body, pushing what remains), or consume the recursive generator between two `yield`s, so that it is not kept across one.",
-      "生成器的帧就是它的值：它按值持有每个跨 `yield` 存活的局部变量，而遍历生成器的 `for` 把该生成器作为隐藏游标保留。递归的生成器（`walk` 跨其 `yield` 遍历 `walk(...)`）会在自身内部持有一个同类型的帧，这样的帧没有有限的大小。请用显式栈遍历递归（在体内 `mut(stack) := ArrayList(...)`，把剩余部分压入其中），或者在两个 `yield` 之间消耗递归的生成器，使它不跨越 `yield` 保留。",
+      "A generator's frame is its value: it holds, by value, every local that lives across a `yield`, and a `for` over a generator keeps that generator as its hidden cursor. A recursive generator, `walk` walking `walk(...)` across its `yield`s, would hold a frame of its own type inside itself, which has no finite size. Box the recursive call, `for(Box.new(walk(...)), v => yield(v))` (`yo fix` writes this): the frame then holds a pointer, and each level's frame is its own allocation. Each item then passes through every level, so a deep traversal is faster with an explicit stack (`mut(stack) := ArrayList(...)` in the body, pushing what remains). A recursive generator consumed between two `yield`s is not kept across one and needs no box.",
+      "生成器的帧就是它的值：它按值持有每个跨 `yield` 存活的局部变量，而遍历生成器的 `for` 把该生成器作为隐藏游标保留。递归的生成器（`walk` 跨其 `yield` 遍历 `walk(...)`）会在自身内部持有一个同类型的帧，这样的帧没有有限的大小。请把递归调用装箱：`for(Box.new(walk(...)), v => yield(v))`（`yo fix` 会写出这一修改）：帧随后只持有一个指针，每一层的帧各自单独分配。这样每一项都要经过每一层，因此深层遍历用显式栈更快（在体内 `mut(stack) := ArrayList(...)`，把剩余部分压入其中）。在两个 `yield` 之间消耗的递归生成器不会跨 `yield` 保留，无需装箱。",
       "countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ n }() => {\n    if(n > i32(0), {\n      yield(n);\n      for(countdown(n - i32(1)), v => {\n        yield(v);\n      });\n    });\n  })\n);\n",
-      "countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ n }() => {\n    mut(i) := n;\n    while(i > i32(0), {\n      yield(i);\n      i = (i - i32(1));\n    });\n  })\n);\n",
-      "The loop keeps one counter in the frame instead of a frame per level.",
-      "循环在帧中只保留一个计数器，而不是每层一个帧。"
+      "countdown :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(\n  gen({ n }() => {\n    if(n > i32(0), {\n      yield(n);\n      for(Box.new(countdown(n - i32(1))), v => {\n        yield(v);\n      });\n    });\n  })\n);\n",
+      "The box holds the next level's frame, so each frame holds a pointer to the next instead of the next frame itself.",
+      "箱子持有下一层的帧，因此每个帧只持有指向下一层的指针，而不是下一层的帧本身。"
     )
   );
   out.push(
@@ -1164,16 +1164,16 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_TRY_IN_GEN_BODY,
-      "`try` in a `gen` body",
-      "`gen` 体中的 `try`",
-      "A `gen` body uses `try`.",
-      "`gen` 体使用了 `try`。",
-      "A generator has no result to return a failure in: it hands out items and ends. Match on the value instead and yield the error as an item of a `Result` item type, then end the generator with `return()` when the failure ends the sequence.",
-      "生成器没有可以返回失败的结果：它只交出各项并结束。请改为对值进行匹配，把错误作为 `Result` 类型的项交出；当失败意味着序列结束时，再用 `return()` 结束生成器。",
+      "`try` in a `gen` body whose item is not a `Result`",
+      "`gen` 体中的 `try`，而其项不是 `Result`",
+      "A `gen` body uses `try`, and the generator's item is not a `Result`, or is not known where the `try` is written.",
+      "`gen` 体使用了 `try`，而生成器的项不是 `Result`，或者在书写 `try` 之处还不知道项的类型。",
+      "A generator's failure channel is its item: `try(e)` in a `gen` body yields the failure, `.Err(From.from(x))`, as the next item and ends the generator, so the item must be a `Result(T, E)` whose `E` the failure converts to. Spell the item where the generator is written, `-> Impl(Iterator(Item := Result(T, E)))`, or `yield` an item before the `try`; for a sequence of plain values, match on the result instead.",
+      "生成器的失败通道就是它的项：`gen` 体中的 `try(e)` 把失败 `.Err(From.from(x))` 作为下一项交出并结束生成器，因此项必须是 `Result(T, E)`，且失败可以转换为其中的 `E`。请在书写生成器之处写明项的类型 `-> Impl(Iterator(Item := Result(T, E)))`，或者在 `try` 之前先 `yield` 一项；如果序列由普通值组成，请改为对结果进行匹配。",
+      "ParseError :: enum(Bad);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(.Ok(i32(1)));\nnumbers :: (fn(text : &str) -> Impl(Iterator(Item := i32)))(\n  gen({ text }() => {\n    yield(try(parse(text)));\n  })\n);\n",
       "ParseError :: enum(Bad);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(.Ok(i32(1)));\nnumbers :: (fn(text : &str) -> Impl(Iterator(Item := Result(i32, ParseError))))(\n  gen({ text }() => {\n    yield(.Ok(try(parse(text))));\n  })\n);\n",
-      "ParseError :: enum(Bad);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(.Ok(i32(1)));\nnumbers :: (fn(text : &str) -> Impl(Iterator(Item := Result(i32, ParseError))))(\n  gen({ text }() => {\n    yield(parse(text));\n  })\n);\n",
-      "The `Result` is the item: the consumer sees the error.",
-      "`Result` 就是项：使用者能看到错误。"
+      "The item is a `Result`: the consumer sees the failure as the last item.",
+      "项是 `Result`：使用者把失败作为最后一项看到。"
     )
   );
   out.push(

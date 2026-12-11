@@ -60,12 +60,12 @@
 { Token, TokenData } :: import("../../token.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { format_error_message, with_code } :: import("../../error.yo");
-{ E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE } :: import("../../diagnostics.yo");
+{ E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_TRY_IN_GEN_BODY } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
-{ reject_try_in_gen_body } :: import("./gen.yo");
+{ gen_body_item } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
 (mut(g_try_counter) : usize) = usize(0);
@@ -98,6 +98,9 @@ _TryHost :: enum(
   ReferenceResult,
   /// A body whose result is not known where the `try` is evaluated.
   Unknown,
+  /// A `gen` body, whose failure channel is its item (`.None` while the
+  /// item is not known).
+  GenBody(item : Option(TypeValue)),
   /// A `test(...)` body.
   TestBody,
   /// No body: module level.
@@ -313,9 +316,6 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     },
     _ => ()
   );
-  // G14 before G-3 (plans/backlog/GENERATORS.md §5): a `gen` body has no
-  // result to return the failure in.
-  try(reject_try_in_gen_body(&tok));
   call_id := ast_expr_id(expr);
   expansion := match(
     g_try_expansions.with(m => m.get(&call_id).cloned()),
@@ -378,7 +378,10 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
     }
   );
   shape := _shape_of(&subject_ty);
-  host := _host_of(ctx);
+  // In a `gen` body the failure channel is the item (G14,
+  // plans/backlog/GENERATORS.md §5): `try` yields the `.Err` and ends the
+  // generator.
+  host := match(gen_body_item(), .Some(item) => _TryHost.GenBody(item : item), .None => _host_of(ctx));
   shown := type_to_string(&subject_ty);
   // The `match` this call expands to, by the subject's shape.
   code := match(
@@ -407,6 +410,15 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
         }),
         .ReferenceResult => {
           try(_throw_try(&tok, String.from("`try` on an `Option` returns `.None` from the enclosing body, whose result is a reference, not an `Option`."), E_TRY_FORM));
+        },
+        .GenBody(_) => {
+          try(
+            _throw_try(
+              &tok,
+              String.from("`try` on an `Option` in a `gen` body: `try` yields the failure as an item and ends the generator, and a `.None` carries no error to yield. Turn the `Option` into a `Result` first, `try(x.ok_or(err))`, or `match` it."),
+              E_TRY_FORM
+            )
+          );
         },
         _ => ()
       );
@@ -446,10 +458,44 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
           try(_throw_try(&tok, String.from("`try` on a `Result` returns its `.Err` from the enclosing body, whose result is a reference, not a `Result`."), E_TRY_FORM));
           String.new()
         },
+        .GenBody(item : gen_item) => match(
+          gen_item,
+          .Some(it) => match(
+            _shape_of(it),
+            .OnResult(error : dst_err) => if(are_types_compatible_exact(src_err, &dst_err), `__yo_try_e_${ks}`, {
+              try(_require_from(&dst_err, src_err, &tok, env, ctx));
+              `__yo_try_from(__yo_try_e_${ks})`
+            }),
+            _ => {
+              try(
+                _throw_try(
+                  &tok,
+                  `\`try\` in a \`gen\` body whose item is \`${type_to_string(it)}\`: \`try\` yields the failure as an item and ends the generator, so the item must be a \`Result\`.`,
+                  E_TRY_IN_GEN_BODY
+                )
+              );
+              String.new()
+            }
+          ),
+          .None => {
+            try(
+              _throw_try(
+                &tok,
+                String.from("`try` in a `gen` body whose item is not known yet: `try` yields the failure as an item, so the item must be a `Result`. Spell it where the generator is written, `-> Impl(Iterator(Item := Result(T, E)))`, or `yield` an item before the `try`."),
+                E_TRY_IN_GEN_BODY
+              )
+            );
+            String.new()
+          }
+        ),
         // The result is not known here: the `.Err` is returned as it is.
         _ => `__yo_try_e_${ks}`
       );
-      `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => return(.Err(${conv})))`
+      match(
+        &host,
+        .GenBody(_) => `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => { yield(.Err(${conv})); return(); })`,
+        _ => `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => return(.Err(${conv})))`
+      )
     }
   );
   key := `${ast_expr_id(expr).to_string()}:${code}`;
