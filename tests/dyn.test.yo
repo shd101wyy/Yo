@@ -1311,9 +1311,11 @@ _DrsObjInner :: struct(n : i32);
 _DrsObj :: Rc(_DrsObjInner);
 impl(_DrsObj, Display(fmt : ((self, f) -> f.write(&String.from("drs")))));
 impl(_DrsObj, Error());
-_drs_n :: (fn(err : &AnyError) -> i32)(match(downcast(err, _DrsObj), .Some(o) => o.*.*.n, .None => i32(0)));
+// `AnyError` is move-only; a clonable error object lists `Clone` itself.
+_DrsAny :: Box(Dyn(Error, Clone));
+_drs_n :: (fn(err : &_DrsAny) -> i32)(match(downcast(err, _DrsObj), .Some(o) => o.*.*.n, .None => i32(0)));
 test("a downcast of a boxed Rc payload reads the object", {
-  (e : AnyError) = dyn(Box.new(Rc.new(_DrsObjInner(n : i32(7)))));
+  (e : _DrsAny) = dyn(Box.new(Rc.new(_DrsObjInner(n : i32(7)))));
   assert(_drs_n(&e) == i32(7), "the Rc handle behind the box");
   assert(e.*.to_string() == String.from("drs"), "and the erased value still dispatches");
   // The `Dyn`'s clone slot reads the handle where the data word points, not
