@@ -228,8 +228,8 @@ Tree :: (fn(comptime(T) : Type) -> comptime(Type))(
   call that omits it (a method call's site is its method name). A wrapper forwards `loc`; a call through a
   function value passes it. `caller_location()` anywhere else, or on a `comptime` parameter, is E1108;
   `source_location()` is the site where it is written. `file` is relative to the package root (`std/...`).
-  In a `*.test.yo` run by `yo test` both name the generated batch file and its reprinted line
-  (`issues/2026-12-11-a-location-in-a-yo-test-file-names-the-generated-batch-file.md`).
+  In a `*.test.yo` run by `yo test` both name the test file and its source line (`yo test` compiles
+  the file itself, `--test-harness`).
 
 ### Return-slot modifiers: `comptime` goes on the label; a borrow result is a projection
 
