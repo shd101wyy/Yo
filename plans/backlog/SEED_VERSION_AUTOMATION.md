@@ -132,7 +132,7 @@ checked body, except one declared in the prelude (the seed bridge,
 `K <: Equivalent(K)`.
 
 **Generation B (v0.2.88, once `SEED_VERSION` is v0.2.87):** the first GCM PR of v0.2.88, merged before GCM-4, and a
-blocker for the v0.2.88 cut. No decision is open:
+blocker for the v0.2.88 cut. Done by lane v88-gcm (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, "Generation B"):
 
 1. the identities take `where(T <: Eq(T))` and `where(T <: Ord(T))` in place of `duck(T)` (`std/prelude.yo`); their
    comments lose the seed note;
@@ -141,7 +141,7 @@ blocker for the v0.2.88 cut. No decision is open:
 3. `git grep -n 'duck(' -- std` prints nothing;
 4. stage-1 `check ./std` and `check ./src` are green, and `instructions:u` is recorded against the PR's base
    (`_param_clause_holds` then runs on every identity match), with the attribution profile VERDICTS-107 §6 owes;
-5. `issues/2026-12-10-e0634-names-a-trait-constructors-bound-by-its-member-set.md` is fixed in or before this PR.
+5. `issues/fixed/2026-12-10-e0634-names-a-trait-constructors-bound-by-its-member-set.md` is fixed in or before this PR.
 
 ## Seed-gated follow-up (2026-12-10): `__yo_build_verify` takes three arguments (DEFAULT_ON_VERIFICATION SF, D13)
 

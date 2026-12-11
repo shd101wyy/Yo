@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 built (v0.2.87): E0634 is an error ("The error" below).** Answers
+> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 landed (v0.2.87): E0634 is an error ("The error" below); its Generation B (v0.2.88): the prelude's identity impls take their bounds and the seed bridge is deleted ("Generation B" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 > (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
@@ -309,16 +309,13 @@ E0634 is an error. Nothing else about the check changed: the same hooks, the sam
 - **A parameterized where clause of a blanket impl's own binder is judged**
   (`_param_clause_holds`): `where(T <: Eq(T))` was stored with the binder-specific trait id and was
   never met (issues/fixed/2026-12-07-a-blanket-impl-whose-where-names-a-parameterized-trait-of-its-binder-is-never-met.md).
-  The prelude's `Equivalent` and `Comparable` identity impls are `duck(T)` until `SEED_VERSION`
-  carries the fix, then take `where(T <: Eq(T))` and `where(T <: Ord(T))`.
+  The prelude's `Equivalent` and `Comparable` identity impls were `duck(T)` until `SEED_VERSION`
+  carried the fix; Generation B gives them `where(T <: Eq(T))` and `where(T <: Ord(T))` (below).
 - **GCM-2's rule stands: a `duck` blanket impl provides nothing to a checked body**
-  ([VERDICTS-107](../verdicts/VERDICTS-107-gcm3-duck-blanket.md)). The prelude's two identities are
-  `duck` behind a seed bridge scoped to `std/prelude.yo` (`g_gbc_duck_bridge`, set by
-  `gbc_note_duck_impl` for an impl `is_prelude_or_generated_file` places there): without it,
-  `HashMap`'s and `BTreeMap`'s own `K`-keyed lookups (`Q := K` into `where(Q <: Equivalent(K))`) lack
-  `K <: Equivalent(K)`, 18 E0634 sites in std. Generation B is decided: the identities take their
-  bounds and the bridge is deleted, before GCM-4 (`plans/backlog/SEED_VERSION_AUTOMATION.md`, "the
-  prelude's identity impls take their bounds").
+  ([VERDICTS-107](../verdicts/VERDICTS-107-gcm3-duck-blanket.md)). In v0.2.87 the prelude's two
+  identities were `duck` behind a seed bridge scoped to `std/prelude.yo`: without it, `HashMap`'s and
+  `BTreeMap`'s own `K`-keyed lookups (`Q := K` into `where(Q <: Equivalent(K))`) lacked
+  `K <: Equivalent(K)`, 18 E0634 sites in std. Generation B deleted the bridge.
 - **Cost:** `check ./src` 6,370,055,250,170 → 6,442,515,356,278 instructions (+1.14%), `check ./std`
   287,378,066,640 → 291,649,072,037 (+1.49%): a stage 1 of develop `231ff12e0` (which already runs the
   check, as a warning) against one of GCM-3 `54d5b5a6c`, both built by the v0.2.86 seed. Accepted
@@ -331,6 +328,24 @@ E0634 is an error. Nothing else about the check changed: the same hooks, the sam
 - **Still open, not GCM-3's:** a bounded use the trial cannot resolve (`bound` with `resolved=0`,
   a member of a blanket impl among them) stops the body's trial there, so a missing site after it in
   the same expression is not reached; the copy class (above).
+
+## Generation B (v0.2.88)
+
+The first GCM piece on the v0.2.87 seed (`plans/backlog/SEED_VERSION_AUTOMATION.md`, "the prelude's identity impls
+take their bounds"), merged before GCM-4.
+
+- **The identities take their bounds:** `impl(generic(T : Type), where(T <: Eq(T)), T, Equivalent(T)(...))` and
+  `where(T <: Ord(T))` for `Comparable`. `std/` has no `duck(` left. A body generic over a map's key type entails
+  `K <: Equivalent(K)` through its own `Eq(K)`; a body that names `Equivalent(K)` and declares no `Eq(K)` is E0634 at
+  its definition, no longer an instantiation-time failure inside the prelude's identity body (VERDICTS-107 F6, F9).
+- **The seed bridge is deleted:** `g_gbc_duck_bridge`, `gbc_note_duck_impl`'s `bridge` parameter and
+  `_impl_in_prelude`. `_gbc_blanket_is_duck` is GCM-2's predicate again.
+- **E0634 spells a parameterized trait as written** (`issues/fixed/2026-12-10-e0634-names-a-trait-constructors-bound-by-its-member-set.md`):
+  `this call needs \`K <: Same(K)\` (the callee's \`Q <: Same(Q)\`)`, not `{same}`. The trait mint records its
+  constructor's written name by trait id (`register_trait_ctor_head`, beside `register_trait_type_args`);
+  `_gbc_applied_text` spells `Head(args)(assoc := T)`, the caller's half through the call's bindings.
+  `yo fix --generic-bounds` writes that spelling.
+- **Cost:** recorded below once measured on the v0.2.87 seed (VERDICTS-107 §6's profile).
 
 ## Risks
 

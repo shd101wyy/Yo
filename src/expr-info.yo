@@ -2895,6 +2895,24 @@ register_trait_type_args :: (fn(trait_id : &String, args : &ArrayList(TypeValue)
 lookup_trait_type_args :: (fn(trait_id : &String) -> Option(ArrayList(TypeValue)))(
   g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
 );
+/// The name a parameterized trait's constructor was called by, by trait id
+/// (`Same` for the trait `Same(Q)` mints): the head of the written call, which
+/// a `TraitT` does not carry (its own name is empty). With
+/// `g_trait_type_args` it spells the application for a diagnostic (E0634's
+/// `K <: Same(K)`). Rendering only. First stamp wins.
+(g_trait_ctor_heads : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// Record the constructor's written name for the trait with `trait_id`.
+register_trait_ctor_head :: (fn(trait_id : &String, head : &String) -> unit)({
+  if(!g_trait_ctor_heads.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)), {
+    trait_id_owned := trait_id.clone();
+    head_owned := head.clone();
+    g_trait_ctor_heads.with_mut({ trait_id_owned, head_owned }(m) => m.insert(trait_id_owned, head_owned));
+  });
+});
+/// The constructor's written name stamped for `trait_id`, if any.
+lookup_trait_ctor_head :: (fn(trait_id : &String) -> Option(String))(
+  g_trait_ctor_heads.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
+);
 /// Forget every recorded instantiation. Called where a COLD compile resets
 /// the id counters (`stable_occurrence_reset`, `run_compile`): trait ids are
 /// occurrence-shaped, so a later compile in the same process (the LSP,
@@ -2904,6 +2922,7 @@ lookup_trait_type_args :: (fn(trait_id : &String) -> Option(ArrayList(TypeValue)
 /// keeps a duplicate bound (`_wcc_same_instantiation` answers false).
 reset_trait_type_args :: (fn() -> unit)({
   g_trait_type_args.with_mut(m => m.clear());
+  g_trait_ctor_heads.with_mut(m => m.clear());
   ()
 });
 /// Effective constructor func_id of a struct type: the carried
@@ -3299,6 +3318,8 @@ export(
   lookup_trait_ctor_fid,
   register_trait_type_args,
   lookup_trait_type_args,
+  register_trait_ctor_head,
+  lookup_trait_ctor_head,
   reset_trait_type_args,
   lookup_struct_ctor_fid,
   struct_effective_ctor_fid,
