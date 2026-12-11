@@ -23,7 +23,7 @@ _set :: (fn() -> unit)({
 });
 _clobber :: (fn() -> i64)({
   a := i64(7);
-  (a + a)
+  a + a
 });
 main :: (fn() -> unit)({
   _set();

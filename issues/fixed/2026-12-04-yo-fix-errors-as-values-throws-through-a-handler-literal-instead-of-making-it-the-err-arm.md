@@ -14,7 +14,7 @@ half :: (fn(x : i32, exn : Exception) -> i32)({
   if((x % i32(2)) != i32(0), {
     exn.throw(dyn(Box.new(`odd: ${x}`)));
   });
-  (x / i32(2))
+  x / i32(2)
 });
 main :: (fn() -> unit)({
   println(half(i32(8), Exception(throw : (e -> panic(`unexpected: ${e.to_string()}`)))));

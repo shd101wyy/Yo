@@ -767,7 +767,7 @@ _own_frame_floor :: (fn(ctx : &EvalContext) -> Option(usize))(
     .Some(sub) => Option(usize).Some(
       match(
         sub.kind,
-        .FunctionBody => if(sub.eval_env.frame_count() > usize(0), (sub.eval_env.frame_count() - usize(1)), usize(0)),
+        .FunctionBody => if(sub.eval_env.frame_count() > usize(0), sub.eval_env.frame_count() - usize(1), usize(0)),
         _ => sub.eval_env.frame_count()
       )
     ),
@@ -838,7 +838,7 @@ _raw_store_binding_options :: (fn(v : &Variable, env : &Environment, ctx : &Eval
     // A reference parameter: the caller's storage.
     (v.*.*.is_ref() && is_body_parameter(v, env)) => _raw_store_caller_storage(v, own),
     // A local reference: the places its borrow and its re-points reach.
-    v.*.*.is_ref() => _raw_store_reference_options(v, env, ctx, (depth + u32(1))),
+    v.*.*.is_ref() => _raw_store_reference_options(v, env, ctx, depth + u32(1)),
     true => _raw_store_at_level(v.*.*.frame_level, own)
   )
 });
@@ -901,7 +901,7 @@ _raw_store_reference_options :: (fn(v : &Variable, env : &Environment, ctx : &Ev
     _mut_capture_of(v),
     .Some(bco) => cond(
       (bco.place.module_root || bco.place.through_cell || (depth > u32(8))) => _raw_store_static(),
-      true => _raw_store_with_parameters(&_raw_store_binding_options(&bco.outer, env, ctx, (depth + u32(1))))
+      true => _raw_store_with_parameters(&_raw_store_binding_options(&bco.outer, env, ctx, depth + u32(1)))
     ),
     .None => _raw_store_targets_options(&variable_holder_roots(v), env, ctx, depth)
   )
@@ -912,7 +912,7 @@ _raw_store_reference_options :: (fn(v : &Variable, env : &Environment, ctx : &Ev
 /// loans reach.
 _raw_store_is_temporary :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
   p := ast_expr_strip_borrow_marker(place);
-  (store_via_mut_reference(&p, env, ctx).is_none() && local_borrow_place_of(&p, env, ctx).is_none())
+  store_via_mut_reference(&p, env, ctx).is_none() && local_borrow_place_of(&p, env, ctx).is_none()
 });
 /// The destination a write of the (evaluated) place `place` lands in.
 _raw_store_place_options :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalContext) -> FlowOptions)({

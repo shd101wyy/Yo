@@ -53,7 +53,7 @@ main :: (fn(io : Io) -> unit)({
   argv := args();
   n := match((argv(usize(1))).clone().parse(i32), .Ok(v) => v, .Err(_) => i32(1));
   mut(i) := i32(0);
-  while((i < n), {
+  while(i < n, {
     one_round(io);
     i = (i + i32(1));
   });

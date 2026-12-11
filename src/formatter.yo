@@ -22,7 +22,7 @@ import("std/fmt");
 { tokenize, _is_two_char_operator } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
 { parse } :: import("./parser.yo");
-{ exprs_are_equal } :: import("./expr.yo");
+{ AstExpr } :: import("./expr.yo");
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -97,10 +97,21 @@ FormatYoFilesOptions :: struct(
 );
 /// Result of `format_yo_files`. `files` is every file visited, `changed` is
 /// the subset that was rewritten (or would be in `check` mode).
+/// `gate_fallbacks` names each file where the re-parse verify gate kept
+/// parens the elision rules would drop — a formatter bug to report.
 FormatYoFilesResult :: struct(
   files : ArrayList(String),
-  changed : ArrayList(String)
+  changed : ArrayList(String),
+  gate_fallbacks : ArrayList(FmtGateFallback)
 );
+/// A file where the re-parse verify gate kept parens: `line` is the 1-based
+/// line of the first item it kept them in, 0 when the whole file (or only a
+/// ```yo block, whose rows count from the block) fell back.
+FmtGateFallback :: struct(
+  file : String,
+  line : usize
+);
+derive(FmtGateFallback, Clone);
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
@@ -935,7 +946,8 @@ is_prefix_capable_operator :: (fn(t : &Token) -> bool)(
 ///     Removing such a group would splice an operator chain into the
 ///     surrounding expression, changing grouping or making it illegal.
 /// A LEADING run of prefix-capable operators (`(-x)`, `(?*(x))`) is not
-/// infix: prefix calls are single operands. Top-level commas/semicolons
+/// infix: prefix calls are single operands, and neither is a postfix deref
+/// (`p.*`, `a.*.b`), a link of the dot chain. Top-level commas/semicolons
 /// (multi-arg calls, multi-statement groups) and a leading infix-only
 /// operator make the content neither.
 GroupContentShape :: struct(
@@ -966,6 +978,12 @@ classify_group_content :: (
           );
           if(at_top_level, {
             cond(
+              // A postfix deref (`def.*.is_impl`) is a link of the dot
+              // chain, not an infix operator: `!(def.*.is_impl)` holds one
+              // postfix expression and elides like `!(a.b)`.
+              is_postfix_deref_operator(tokens, i) => {
+                seen_primary = true;
+              },
               (t.*.kind == TokenKind.Operator) => cond(
                 seen_primary => {
                   has_infix = true;
@@ -1309,6 +1327,38 @@ single_inner_group_not_atom_like :: (
       )
   )
 });
+/// True iff the operator token at `op_index` is a postfix DEREF — a `*` or
+/// `&` written right after a `.` (`p.*`, `p.&`). It is the member of a dot
+/// access, not a prefix operator: it ENDS an rvalue, so a `(` after it is
+/// the CALL of the dereferenced value (`closure.*(1)`, `list.*(usize(0))`),
+/// never the operator's operand group. Reading it as `*(operand)` elided
+/// that call paren (`closure.*1`, E0008), which failed the re-parse verify
+/// gate and switched paren elision off for the whole file
+/// (issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md).
+/// `is_tightly_bound_operator` reads the same shape for its spacing.
+is_postfix_deref_operator :: (fn(tokens : &ArrayList(Token), op_index : usize) -> bool)(
+  match(
+    tokens.get(op_index).cloned(),
+    .None => false,
+    .Some(op) => cond(
+      ((op.*.kind != TokenKind.Operator) || ((op.*.value.* != "*") && (op.*.value.* != "&"))) => false,
+      true => match(
+        previous_meaningful_token(tokens, op_index),
+        .None => false,
+        .Some(d) => (d.*.kind == TokenKind.Dot)
+      )
+    )
+  )
+);
+/// True iff the `(` at `left_index` directly follows a postfix deref
+/// (`p.*(args)`): the paren is that call's delimiter.
+paren_follows_postfix_deref :: (fn(tokens : &ArrayList(Token), left_index : usize) -> bool)(
+  match(
+    previous_meaningful_token_index(tokens, left_index),
+    .None => false,
+    .Some(oi) => is_postfix_deref_operator(tokens, oi)
+  )
+);
 /// The shared shape of a prefix operator's CALL paren `op(operand)`: no
 /// comments inside, a prefix-capable operator byte-adjacent before the `(`,
 /// in prefix position (the token before the operator is not an rvalue-end,
@@ -1334,6 +1384,8 @@ prefix_call_paren_shape :: (
             .None => false,
             .Some(op) => cond(
               !is_prefix_capable_operator(&op) => false,
+              // `p.*(x)` calls the dereferenced value; the `*` is no prefix.
+              is_postfix_deref_operator(tokens, oi) => false,
               true =>
                 match(
                   tokens.get(left_index).cloned(),
@@ -1515,6 +1567,7 @@ is_redundant_grouping_paren :: (
         match(first_inner.clone(), .None => true, .Some(_) => false) => false,
         token_range_has_comment(tokens, left_index + usize(1), right_index) => false,
         paren_is_call_delimiter(&previous) => false,
+        paren_follows_postfix_deref(tokens, left_index) => false,
         true => {
           shape := classify_group_content(tokens, left_index, right_index);
           // Operator predecessor: an atom-like group (`(x)`, `(-x)`,
@@ -1662,9 +1715,75 @@ paren_removal_would_expose_operator_rhs_infix :: (
     )
   )
 });
+/// True iff the group at `(left_index, right_index)` holds an infix chain
+/// and is the SOLE content of one or more enclosing candidate groups whose
+/// elision would leave the chain beside an operator: `((a - b)) == c`,
+/// `((p && q)) => v`. Each wrapper alone holds a single group, which is
+/// atom-like, so `is_redundant_grouping_paren` accepts it; the inner group
+/// sees only the wrapper's own `(` / `)` around it, and
+/// `paren_removal_would_expose_operator_rhs_infix` looks one level up and
+/// only to the left. Eliding both spliced the chain into the operator
+/// (`a - b == c`, E0003), which failed the re-parse verify gate and switched
+/// paren elision off for the whole file
+/// (issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md).
+/// The walk climbs every candidate wrapper and judges the outermost one's
+/// neighbours on both sides; the inner group then keeps its parens and the
+/// wrappers go (`((a - b)) == c` → `(a - b) == c`).
+paren_removal_would_expose_through_wrappers :: (
+  fn(
+    tokens : &ArrayList(Token),
+    left_index : usize,
+    right_index : usize,
+    matching_parens : &HashMap(usize, usize),
+    parent_parens : &HashMap(usize, usize),
+    candidate_left_indices : &HashSet(usize)
+  ) -> bool
+)(
+  cond(
+    !classify_group_content(tokens, left_index, right_index).has_infix => false,
+    true => {
+      (outer_left : usize) = left_index;
+      (outer_right : usize) = right_index;
+      (wrapped : bool) = false;
+      (climbing : bool) = true;
+      while(climbing, {
+        climbing = false;
+        match(
+          parent_parens.get(&outer_left).copied(),
+          .None => (),
+          .Some(pl) => match(
+            matching_parens.get(&pl).copied(),
+            .None => (),
+            .Some(pr) => {
+              sole_content := (
+                candidate_left_indices.contains(&pl) &&
+                  match(previous_meaningful_token_index(tokens, outer_left), .Some(x) => (x == pl), .None => false) &&
+                    match(next_meaningful_token_index(tokens, outer_right, tokens.len()), .Some(x) => (x == pr), .None => false)
+              );
+              if(sole_content, {
+                outer_left = pl;
+                outer_right = pr;
+                wrapped = true;
+                climbing = true;
+              });
+            }
+          )
+        );
+      });
+      before := previous_meaningful_token(tokens, outer_left);
+      after := next_meaningful_token(tokens, outer_right, tokens.len());
+      wrapped && (
+        match(before, .None => false, .Some(b) => (b.*.kind == TokenKind.Operator)) ||
+          match(after, .None => false, .Some(a) => (a.*.kind == TokenKind.Operator))
+      )
+    }
+  )
+);
 /// Compute the set of paren indices that should be elided as redundant
-/// grouping parens.
-find_redundant_grouping_paren_indices :: (fn(tokens : &ArrayList(Token)) -> HashSet(usize))({
+/// grouping parens; none whose `(` lies in one of `kept_spans`.
+find_redundant_grouping_paren_indices :: (
+  fn(tokens : &ArrayList(Token), kept_spans : &ArrayList(FmtItemSpan)) -> HashSet(usize)
+)({
   skipped_indices := HashSet(usize).new();
   matching_parens := find_matching_paren_indices(tokens);
   parent_parens := find_parent_paren_indices(tokens);
@@ -1676,7 +1795,7 @@ find_redundant_grouping_paren_indices :: (fn(tokens : &ArrayList(Token)) -> Hash
     match(
       tokens.get(i).cloned(),
       .None => (),
-      .Some(t) => if((t.*.kind == TokenKind.LParen) && matching_parens.contains_key(&i), {
+      .Some(t) => if((t.*.kind == TokenKind.LParen) && matching_parens.contains_key(&i) && _fmt_offset_outside_spans(usize(t.*.byte_offset), kept_spans), {
         right_idx := match(matching_parens.get(&i).copied(), .Some(x) => x, .None => i);
         if(is_redundant_grouping_paren(tokens, i, right_idx) ||
           is_left_same_operator_flatten_group(tokens, i, right_idx) ||
@@ -1699,12 +1818,22 @@ find_redundant_grouping_paren_indices :: (fn(tokens : &ArrayList(Token)) -> Hash
       // inside a retained R1 group (`y := ((1 + 2) + 3)` → `y := (1 + 2 + 3)`),
       // which the operator-exposure walk cannot see through.
       keep_candidate := (
-        is_left_same_operator_flatten_group(tokens, j, right_idx) || !paren_removal_would_expose_operator_rhs_infix(
-          tokens,
-          j,
-          right_idx,
-          &parent_parens,
-          &candidate_left_indices
+        is_left_same_operator_flatten_group(tokens, j, right_idx) || (
+          !paren_removal_would_expose_operator_rhs_infix(
+            tokens,
+            j,
+            right_idx,
+            &parent_parens,
+            &candidate_left_indices
+          ) &&
+            !paren_removal_would_expose_through_wrappers(
+              tokens,
+              j,
+              right_idx,
+              &matching_parens,
+              &parent_parens,
+              &candidate_left_indices
+            )
         )
       );
       if(keep_candidate, {
@@ -1734,7 +1863,9 @@ find_redundant_grouping_paren_indices :: (fn(tokens : &ArrayList(Token)) -> Hash
 /// decisions, the re-parse verify gate) treats the grouping as an ordinary
 /// paren. The rule is operator-generic — any prefix-capable operator in
 /// callee position, never just `*`.
-canonicalize_callee_prefix_calls :: (fn(tokens : &ArrayList(Token)) -> ArrayList(Token))({
+canonicalize_callee_prefix_calls :: (
+  fn(tokens : &ArrayList(Token), kept_spans : &ArrayList(FmtItemSpan)) -> ArrayList(Token)
+)({
   matching_parens := find_matching_paren_indices(tokens);
   delete_indices := HashSet(usize).new();
   open_before_indices := HashSet(usize).new();
@@ -1747,7 +1878,7 @@ canonicalize_callee_prefix_calls :: (fn(tokens : &ArrayList(Token)) -> ArrayList
       .None => (),
       .Some(t) => if((t.*.kind == TokenKind.LParen) && matching_parens.contains_key(&i), {
         right_idx := match(matching_parens.get(&i).copied(), .Some(x) => x, .None => i);
-        if(is_callee_prefix_call_paren(tokens, i, right_idx), {
+        if(is_callee_prefix_call_paren(tokens, i, right_idx) && _fmt_offset_outside_spans(usize(t.*.byte_offset), kept_spans), {
           op_idx := match(
             previous_meaningful_token_index(tokens, i),
             .Some(oi) => oi,
@@ -2330,15 +2461,18 @@ raw_token_value :: (fn(input : &String, tokens : &ArrayList(Token), index : usiz
 ///      framing decisions for the matching close brackets.
 ///
 /// Layout always runs; the redundant-paren elisions of
-/// plans/archive/FMT_PAREN_ELISION.md run only when `elide_parens` is on — the
-/// public `format_yo_source` wrapper turns them off for a file that fails
-/// the re-parse verify gate. The elision count is reported through
+/// plans/archive/FMT_PAREN_ELISION.md run only when `elide_parens` is on, and
+/// never for a paren inside one of `kept_spans` — the public
+/// `format_yo_source` wrapper passes the items that failed the re-parse
+/// verify gate there, or turns elision off when the failure cannot be
+/// scoped to items. The elision count is reported through
 /// `g_fmt_elided_tokens`.
 _format_yo_source_impl :: (
   fn(
     input : &String,
     module_path : &String,
-    elide_parens : bool
+    elide_parens : bool,
+    kept_spans : &ArrayList(FmtItemSpan)
   ) -> Result(String, AnyError)
 )({
   g_fmt_elided_tokens = usize(0);
@@ -2366,12 +2500,12 @@ _format_yo_source_impl :: (
       // D4 callee canonicalization — runs before every layout/elision pass
       // so the inserted grouping parens are ordinary tokens downstream.
       if(elide_parens, {
-        significant_tokens = canonicalize_callee_prefix_calls(&significant_tokens);
+        significant_tokens = canonicalize_callee_prefix_calls(&significant_tokens, kept_spans);
       });
       // Pre-compute index sets / maps used by the layout decisions.
       inline_curly_indices := find_inline_curly_indices(&significant_tokens);
       skipped_paren_indices := cond(
-        elide_parens => find_redundant_grouping_paren_indices(&significant_tokens),
+        elide_parens => find_redundant_grouping_paren_indices(&significant_tokens, kept_spans),
         true => HashSet(usize).new()
       );
       multiline_paren_indices := find_multiline_paren_indices(&significant_tokens, &skipped_paren_indices);
@@ -3358,43 +3492,228 @@ _format_yo_source_impl :: (
     }
   )
 });
-/// Re-parse verify gate (plans/archive/FMT_PAREN_ELISION.md): parse the original
-/// and the formatted text and compare the top-level expression trees
-/// (`exprs_are_equal` ignores ExprIds/positions; both parses run the same
-/// `if`→`cond` desugar, so that is compared like-for-like too). Any parse
-/// failure returns `false` here — the caller reformats conservatively.
-_formatted_parses_identically :: (
-  fn(original : &String, formatted : &String, module_path : &String) -> bool
-)({
-  before := match(parse(original.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(false));
-  after := match(parse(formatted.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(false));
-  cond(
-    (before.len() != after.len()) => false,
-    true => {
-      (all : bool) = true;
-      (i : usize) = usize(0);
-      while((i < before.len()) && all, {
-        match(
-          before.get(i).cloned(),
-          .None => (),
-          .Some(b) =>
-            match(
-              after.get(i).cloned(),
-              .None => {
-                all = false;
-              },
-              .Some(a) => {
-                if(!exprs_are_equal(&b, &a), {
-                  all = false;
-                });
+/// Structural equality for the re-parse verify gate: `exprs_are_equal`,
+/// except that two parser-MINTED identifiers (a token the lexer did not
+/// read from the source, `written == false`: a template string's
+/// `__yo_tpl_N` / `__yo_spec_M` builder locals, a `return(x.await(...))`
+/// temporary `__yo_return_await_N`) are equal when they correspond
+/// one-to-one across the two trees. The parser numbers those names from
+/// the process-wide ExprId counter, so a second parse of the SAME text
+/// mints different names. Comparing their text failed the gate for every
+/// file holding a `${...}` template, and paren elision was then switched
+/// off for the whole file
+/// (issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md).
+/// `forward` and `backward` hold the pairing in both directions, so the
+/// comparison stays exact: a minted name of the original matches exactly
+/// one minted name of the formatted text.
+_exprs_equal_up_to_minted_names :: (
+  fn(
+    e1 : &AstExpr,
+    e2 : &AstExpr,
+    forward : &mut HashMap(String, String),
+    backward : &mut HashMap(String, String)
+  ) -> bool
+)(
+  match(
+    e1,
+    Rc(.Atom(_, tok1)) => match(
+      e2,
+      Rc(.Atom(_, tok2)) => {
+        minted := (
+          !tok1.*.*.written && !tok2.*.*.written && (tok1.*.*.kind == TokenKind.Identifier) &&
+            (tok2.*.*.kind == TokenKind.Identifier)
+        );
+        n1 := tok1.*.*.value.*.clone();
+        n2 := tok2.*.*.value.*.clone();
+        cond(
+          !minted => (n1 == n2),
+          true => match(
+            forward.get(&n1).cloned(),
+            .Some(m) => (m == n2),
+            .None => cond(
+              backward.contains_key(&n2) => false,
+              true => {
+                forward.insert(n1.clone(), n2.clone());
+                backward.insert(n2, n1);
+                true
               }
             )
+          )
+        )
+      },
+      Rc(.FnCall(_, _, _, _, _)) => false
+    ),
+    Rc(.FnCall(_, func1, Rc(args1), _, _)) => match(
+      e2,
+      Rc(.Atom(_, _)) => false,
+      Rc(.FnCall(_, func2, Rc(args2), _, _)) => {
+        if(!_exprs_equal_up_to_minted_names(&func1.*, &func2.*, forward, backward), {
+          return(false);
+        });
+        if(args1.len() != args2.len(), {
+          return(false);
+        });
+        (i : usize) = usize(0);
+        while(i < args1.len(), {
+          match(
+            args1.get(i).cloned(),
+            .None => (),
+            .Some(a1) => match(
+              args2.get(i).cloned(),
+              .None => return(false),
+              .Some(a2) => if(!_exprs_equal_up_to_minted_names(&a1, &a2, forward, backward), {
+                return(false);
+              })
+            )
+          );
+          i = (i + usize(1));
+        });
+        true
+      }
+    )
+  )
+);
+/// The byte range of the ORIGINAL text a top-level item covers, from its
+/// first to its last positioned token, and the 0-based row it starts on:
+/// the scope of the verify gate's fallback.
+FmtItemSpan :: struct(
+  start : usize,
+  end : usize,
+  row : usize
+);
+derive(FmtItemSpan, Copy, Clone);
+/// A token's one-byte span; `.None` for a token the parser minted without
+/// a position (`byte_offset` 0 — a real token at offset 0 starts the first
+/// item, whose span `fmt_verify_reparse` opens at 0 anyway).
+_fmt_token_span :: (fn(tok : &Token) -> Option(FmtItemSpan))(
+  cond(
+    (tok.*.*.byte_offset == u32(0)) => .None,
+    true =>
+      .Some(
+        FmtItemSpan(
+          start : usize(tok.*.*.byte_offset),
+          end : usize(tok.*.*.byte_offset),
+          row : usize(tok.*.*.row)
+        )
+      )
+  )
+);
+/// The smallest span covering both.
+_fmt_merge_spans :: (fn(a : Option(FmtItemSpan), b : Option(FmtItemSpan)) -> Option(FmtItemSpan))(
+  match(
+    a,
+    .None => b,
+    .Some(x) => match(
+      b,
+      .None => .Some(x),
+      .Some(y) =>
+        .Some(
+          FmtItemSpan(
+            start : cond((y.start < x.start) => y.start, true => x.start),
+            end : cond((y.end > x.end) => y.end, true => x.end),
+            row : cond((y.start < x.start) => y.row, true => x.row)
+          )
+        )
+    )
+  )
+);
+/// The span of every positioned token in `e`.
+_fmt_expr_span :: (fn(e : &AstExpr) -> Option(FmtItemSpan))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => _fmt_token_span(tok),
+    Rc(.FnCall(_, func, Rc(args), _, tok)) => {
+      (acc : Option(FmtItemSpan)) = _fmt_merge_spans(_fmt_token_span(tok), _fmt_expr_span(&func.*));
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        match(
+          args.get(i).cloned(),
+          .None => (),
+          .Some(a) => {
+            acc = _fmt_merge_spans(acc, _fmt_expr_span(&a));
+          }
         );
         i = (i + usize(1));
       });
-      all
+      acc
     }
   )
+);
+/// True iff `offset` lies in none of `spans`.
+_fmt_offset_outside_spans :: (fn(offset : usize, spans : &ArrayList(FmtItemSpan)) -> bool)({
+  (i : usize) = usize(0);
+  while(i < spans.len(), {
+    match(
+      spans.get(i).cloned(),
+      .None => (),
+      .Some(sp) => if((offset >= sp.start) && (offset <= sp.end), {
+        return(false);
+      })
+    );
+    i = (i + usize(1));
+  });
+  true
+});
+/// The re-parse verify gate's verdict on one formatting of a text.
+FmtGateVerdict :: enum(
+  /// Both texts parse to the same trees, up to minted names.
+  Same,
+  /// Both parse to the same number of top-level items, and the items of
+  /// the original at these spans re-parse differently.
+  ItemsDiffer(spans : ArrayList(FmtItemSpan)),
+  /// The formatted text does not parse, or the item counts differ: the
+  /// difference cannot be scoped to items.
+  Unscoped,
+  /// The ORIGINAL does not parse, so there is no tree to compare against;
+  /// that is the source's error, not the formatter's.
+  OriginalDoesNotParse
+);
+/// Re-parse verify gate (plans/archive/FMT_PAREN_ELISION.md): parse the
+/// original and the formatted text and compare the top-level expression
+/// trees item by item (`_exprs_equal_up_to_minted_names` ignores ExprIds,
+/// positions and the parser's own numbering; both parses run the same
+/// `if`→`cond` desugar, so that is compared like-for-like too).
+fmt_verify_reparse :: (
+  fn(original : &String, formatted : &String, module_path : &String) -> FmtGateVerdict
+)({
+  before := match(parse(original.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(.OriginalDoesNotParse));
+  after := match(parse(formatted.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(.Unscoped));
+  if(before.len() != after.len(), {
+    return(.Unscoped);
+  });
+  forward := HashMap(String, String).new();
+  backward := HashMap(String, String).new();
+  spans := ArrayList(FmtItemSpan).new();
+  (i : usize) = usize(0);
+  while(i < before.len(), {
+    match(
+      before.get(i).cloned(),
+      .None => (),
+      .Some(b) => match(
+        after.get(i).cloned(),
+        .None => return(.Unscoped),
+        .Some(a) => if(!_exprs_equal_up_to_minted_names(&b, &a, &mut forward, &mut backward), {
+          match(
+            _fmt_expr_span(&b),
+            // The first item's span opens at 0: a token at offset 0 carries
+            // no position `_fmt_token_span` can tell from a minted one.
+            .Some(sp) => spans.push(
+              cond(
+                (i == usize(0)) => FmtItemSpan(start : usize(0), end : sp.end, row : usize(0)),
+                true => sp
+              )
+            ),
+            .None => return(.Unscoped)
+          );
+        })
+      )
+    );
+    i = (i + usize(1));
+  });
+  if(spans.len() == usize(0), {
+    return(.Same);
+  });
+  .ItemsDiffer(spans)
 });
 /// Parse gate (issues/fixed/fmt-reformats-parse-invalid-files.md): the renderer is
 /// token-level, so it happily produced a CHANGED rendering for source the
@@ -3416,20 +3735,45 @@ _fmt_parse_gate :: (
   });
   .Ok(())
 });
+/// The verify gate's fallbacks since `format_yo_files` last reset them:
+/// how many times a formatting kept the parens of some items (or of the
+/// whole text) because its elisions re-parsed differently, and the 1-based
+/// line of the first such item (0 when the whole text fell back). Each one
+/// is a formatter bug; `yo fmt` reports them as warnings.
+(mut(g_fmt_gate_fallbacks) : usize) = usize(0);
+(mut(g_fmt_gate_first_line) : usize) = usize(0);
+_fmt_note_gate_fallback :: (fn(line : usize) -> unit)({
+  if(g_fmt_gate_fallbacks == usize(0), {
+    g_fmt_gate_first_line = line;
+  });
+  g_fmt_gate_fallbacks = (g_fmt_gate_fallbacks + usize(1));
+});
 /// Format Yo source (the `yo fmt` engine): the token-level renderer, then —
 /// because eliding parentheses and moving callee parens are the formatter's
 /// structure-aware rewrites — a mandatory verify gate: if any paren was
 /// elided or any callee pair was canonicalized, the original and the
-/// formatted text must parse to identical ASTs, else the file is
-/// reformatted with elisions disabled. A meaning-changing format is
-/// structurally impossible, not merely untested
+/// formatted text must parse to identical ASTs. A meaning-changing format
+/// is structurally impossible, not merely untested
 /// (plans/archive/FMT_PAREN_ELISION.md "Implementation sketch" step 2).
+/// When the gate finds differing top-level items, only THOSE items are
+/// reformatted with their elisions off, and every other item keeps its
+/// elisions; when the difference cannot be scoped to items (the formatted
+/// text does not parse, the item counts differ, or the scoped retry still
+/// differs), the whole text is. An original that does not parse is not the
+/// formatter's fault and is not counted: it is formatted without elisions,
+/// and `_fmt_parse_gate` rejects that rendering if it changes the text.
+/// Every other fallback is counted in `g_fmt_gate_fallbacks` and never
+/// silent: the gate firing is a formatter bug, and while it was silent one
+/// (template strings' minted names) switched elision off file-wide in
+/// 1,060 files for six weeks
+/// (issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md).
 /// A CHANGED rendering is only handed back for source the parser accepts:
 /// `_fmt_parse_gate` runs at every exit, so callers that apply the result
 /// (`format_yo_files`, the LSP's `_format_document`) get the parse
 /// diagnostic as the `.Err` instead — never a rewrite.
 format_yo_source :: (fn(input : &String, module_path : &String) -> Result(String, AnyError))({
-  formatted := try(_format_yo_source_impl(input.clone(), module_path.clone(), true));
+  no_spans := ArrayList(FmtItemSpan).new();
+  formatted := try(_format_yo_source_impl(input.clone(), module_path.clone(), true, &no_spans));
   // `return`, not cond-arm value returns: a local returned through a cond
   // arm is duplicated by the dup/drop policy and the original leaks (LSan
   // flagged 40+6 bytes per call in tests/internal/formatter.test.yo — the
@@ -3439,11 +3783,32 @@ format_yo_source :: (fn(input : &String, module_path : &String) -> Result(String
     try(_fmt_parse_gate(input, &formatted, module_path));
     return(.Ok(formatted));
   });
-  if(_formatted_parses_identically(input, &formatted, module_path), {
-    try(_fmt_parse_gate(input, &formatted, module_path));
-    return(.Ok(formatted));
-  });
-  conservative := try(_format_yo_source_impl(input, module_path, false));
+  match(
+    fmt_verify_reparse(input, &formatted, module_path),
+    .Same => {
+      try(_fmt_parse_gate(input, &formatted, module_path));
+      return(.Ok(formatted));
+    },
+    .ItemsDiffer(spans) => {
+      scoped := try(_format_yo_source_impl(input.clone(), module_path.clone(), true, &spans));
+      if(match(fmt_verify_reparse(input, &scoped, module_path), .Same => true, _ => false), {
+        first_line := match(spans.get(usize(0)).cloned(), .Some(sp) => (sp.row + usize(1)), .None => usize(0));
+        _fmt_note_gate_fallback(first_line);
+        try(_fmt_parse_gate(input, &scoped, module_path));
+        return(.Ok(scoped));
+      });
+    },
+    .Unscoped => (),
+    // Not a formatter bug: format without elisions, and `_fmt_parse_gate`
+    // reports the parse error if that rendering still changes the text.
+    .OriginalDoesNotParse => {
+      plain := try(_format_yo_source_impl(input, module_path, false, &no_spans));
+      try(_fmt_parse_gate(input, &plain, module_path));
+      return(.Ok(plain));
+    }
+  );
+  _fmt_note_gate_fallback(usize(0));
+  conservative := try(_format_yo_source_impl(input, module_path, false, &no_spans));
   try(_fmt_parse_gate(input, &conservative, module_path));
   .Ok(conservative)
 });
@@ -3730,6 +4095,7 @@ format_yo_files :: (
 )({
   files := try(find_yo_format_files(input_paths, options.cwd.clone(), io));
   changed := ArrayList(String).new();
+  gate_fallbacks := ArrayList(FmtGateFallback).new();
   fn := files.len();
   (fi : usize) = usize(0);
   while(fi < fn, {
@@ -3739,12 +4105,22 @@ format_yo_files :: (
       .Some(file) => {
         bytes := try(io.await(read(Path.new(file.as_str()), io)));
         original := String.from_bytes(bytes);
+        g_fmt_gate_fallbacks = usize(0);
+        g_fmt_gate_first_line = usize(0);
         // A Markdown file formats only its ```yo blocks; a `.yo` file formats
         // its code, then the ```yo blocks in its doc comments.
-        formatted := cond(
-          file.ends_with(".md") => try(format_yo_fences(&original, &file, false)),
-          true => try(format_yo_fences(try(format_yo_source(&original, &file)), &file, true))
+        is_markdown := file.ends_with(".md");
+        code := cond(
+          is_markdown => original.clone(),
+          true => try(format_yo_source(&original, &file))
         );
+        // The line of a gate fallback is reported for the file's own code
+        // only; a ```yo block's rows count from the block.
+        code_line := g_fmt_gate_first_line;
+        formatted := try(format_yo_fences(&code, &file, !is_markdown));
+        if(g_fmt_gate_fallbacks > usize(0), {
+          gate_fallbacks.push(FmtGateFallback(file : file.clone(), line : code_line));
+        });
         if(formatted != original, {
           changed.push(file.clone());
           if(!options.check, {
@@ -3755,7 +4131,7 @@ format_yo_files :: (
     );
     fi = (fi + usize(1));
   });
-  .Ok(FormatYoFilesResult(files : files, changed : changed))
+  .Ok(FormatYoFilesResult(files : files, changed : changed, gate_fallbacks : gate_fallbacks))
 });
 export(
   INDENT_SIZE,
@@ -3765,6 +4141,10 @@ export(
   is_ignored_format_dir,
   FormatYoFilesOptions,
   FormatYoFilesResult,
+  FmtGateFallback,
+  FmtItemSpan,
+  FmtGateVerdict,
+  fmt_verify_reparse,
   paren_is_call_delimiter,
   is_function_type_keyword,
   needs_space_before_atom,

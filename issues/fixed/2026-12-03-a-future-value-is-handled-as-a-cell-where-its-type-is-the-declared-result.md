@@ -72,7 +72,7 @@ impl(
     step : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32, Io)))(
       io.async({ n }(e : Io) => {
         e.await(yield_now(e), e);
-        (n + i32(3))
+        n + i32(3)
       })
     )
   )

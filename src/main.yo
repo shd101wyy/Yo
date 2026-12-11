@@ -1939,7 +1939,7 @@ _run_fix_handle_await :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
         });
         // The callee token, then the call's `(`: the range dropped ends at
         // its `)`.
-        if(((ti + usize(1)) < toks.len()) && (toks(ti).start == usize(site.byte)) && (toks((ti + usize(1))).kind == TokenKind.LParen) && (toks((ti + usize(1))).close != _GB_NONE), {
+        if(((ti + usize(1)) < toks.len()) && (toks(ti).start == usize(site.byte)) && (toks(ti + usize(1)).kind == TokenKind.LParen) && (toks(ti + usize(1)).close != _GB_NONE), {
           open := (ti + usize(1));
           close := toks(open).close;
           (from : usize) = _GB_NONE;
@@ -1948,7 +1948,7 @@ _run_fix_handle_await :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
               from = (toks(open).start + usize(1));
             });
           }, {
-            first_end := _gb_arg_end(&toks, (open + usize(1)));
+            first_end := _gb_arg_end(&toks, open + usize(1));
             if((first_end < close) && (toks(first_end).kind == TokenKind.Comma), {
               from = toks(first_end).start;
             });
@@ -3273,7 +3273,7 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
           // A cached `unknown` (only an rlimit-exhausted one is stored)
           // was not asked again: say how to ask.
           cached_mark := cond(
-            !(obl.cached) => String.new(),
+            !obl.cached => String.new(),
             match(&obl.verdict, .Unproven(_) => true, _ => false) => String.from(" (cached; --no-cache asks the solver again)"),
             true => String.from(" (cached)")
           );
@@ -9800,6 +9800,27 @@ run_fmt :: (
       return(.Ok(()));
     }
   );
+  // A verify-gate fallback is a formatter bug: the file is still formatted
+  // (the kept parens are what `yo fmt` writes, so `--check` stays a check
+  // that `yo fmt` can satisfy), but never silently.
+  (gidx : usize) = usize(0);
+  while(gidx < result.gate_fallbacks.len(), {
+    match(
+      result.gate_fallbacks.get(gidx).cloned(),
+      .Some(g) => {
+        rel := Path.new(g.file.as_str()).relative_to(Path.new(fmt_cwd.as_str())).to_string();
+        at := cond(
+          (g.line > usize(0)) => `${rel}:${g.line}`,
+          true => rel
+        );
+        eprintln(
+          `warning: ${at}: yo fmt kept parentheses it would elide, because the elided text re-parses differently; this is a formatter bug, please report it`
+        );
+      },
+      .None => ()
+    );
+    gidx = (gidx + usize(1));
+  });
   // Report: check mode lists cwd-relative paths on
   // STDERR under a header and exits 1; write mode prints one summary line.
   cn := result.changed.len();

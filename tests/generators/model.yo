@@ -127,7 +127,7 @@ sx_text :: (fn(x : &Sx) -> String)(match(&x.*.*, .Atom(s) => s.clone(), .List(_)
 /// `x` is the atom `a`.
 sx_is :: (fn(x : &Sx, a : &(str, static)) -> bool)(match(&x.*.*, .Atom(s) => (a == s.*), .List(_) => false));
 /// `x` is a list whose head is the atom `a`.
-sx_head_is :: (fn(x : &Sx, a : &(str, static)) -> bool)((!sx_is_atom(x) && (sx_len(x) > usize(0))) && sx_is(&sx_at(x, usize(0)), a));
+sx_head_is :: (fn(x : &Sx, a : &(str, static)) -> bool)(!sx_is_atom(x) && (sx_len(x) > usize(0)) && sx_is(&sx_at(x, usize(0)), a));
 /// The integer an atom spells (`3`), or 0.
 sx_int :: (fn(x : &Sx) -> i64)({
   s := sx_text(x);
@@ -661,7 +661,7 @@ loop_head :: (fn(ck : &mut Ck, body : &Sx, from : usize, out : u64, kill : u64) 
 live_stmt :: (fn(ck : &mut Ck, s : &Sx, out : u64) -> u64)(
   cond(
     (sx_head_is(s, "let") || sx_head_is(s, "set")) => ((out & ~name_bit(ck, &sx_at(s, usize(1)))) | uses(ck, &sx_at(s, usize(2)))),
-    (sx_head_is(s, "write") || (sx_head_is(s, "read") || (sx_head_is(s, "drop") || sx_head_is(s, "push")))) => ((out | name_bit(ck, &sx_at(s, usize(1)))) | uses(ck, &sx_at(s, usize(2)))),
+    (sx_head_is(s, "write") || (sx_head_is(s, "read") || (sx_head_is(s, "drop") || sx_head_is(s, "push")))) => (out | name_bit(ck, &sx_at(s, usize(1))) | uses(ck, &sx_at(s, usize(2)))),
     (sx_head_is(s, "return") || sx_head_is(s, "tail")) => uses(ck, &sx_at(s, usize(1))),
     sx_head_is(s, "loop") => loop_head(ck, s, usize(2), out, u64(0)),
     sx_head_is(s, "block") => live_from(ck, s, usize(1), out),
@@ -680,7 +680,7 @@ places_of :: (fn(ck : &Ck, names : u64) -> u64)({
   mut(i) := usize(0);
   while(i < ck.scope.len(), {
     b := ck.scope(i);
-    if(((b.body == ck.body) && (b.name < usize(64))) && ((names & bit(b.name)) != u64(0)), {
+    if((b.body == ck.body) && (b.name < usize(64)) && ((names & bit(b.name)) != u64(0)), {
       if(is_defined(ck, b.place), {
         acc = (acc | bit(b.place));
       });
@@ -809,7 +809,7 @@ accepts :: (fn(ck : &Ck, pt : &Ty, at : &Ty) -> bool)(
       (("impl-iter" == n.*) || ("impl-coro" == n.*)) => {
         pv := view(ck, pt);
         av := view(ck, at);
-        (av.ok && (pv.kind == av.kind)) && same_shape(&pv.item, &av.item)
+        av.ok && (pv.kind == av.kind) && same_shape(&pv.item, &av.item)
       },
       true => same_shape(pt, at)
     ),
@@ -1669,7 +1669,7 @@ check_yield :: (fn(ck : &mut Ck, e : &Sx) -> Ty)({
     temps = (temps | bit(new_place(ck, pt)));
     q = (q + usize(1));
   });
-  ck.b_cross(ck.body) = ((ck.b_cross(ck.body) | cross) | temps);
+  ck.b_cross(ck.body) = (ck.b_cross(ck.body) | cross | temps);
   Rc.clone(&ck.g_resume(id))
 });
 /// A `gen` / `coro` expression (`reserved`: the id a function's tail

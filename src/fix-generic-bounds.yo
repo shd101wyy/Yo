@@ -116,8 +116,8 @@ _gb_is_signature :: (fn(toks : &ArrayList(_GbTok), o : usize) -> bool)({
   if((o == usize(0)) || (t.kind != TokenKind.LParen) || (t.close == _GB_NONE), {
     return(false);
   });
-  head := toks((o - usize(1))).text.clone();
-  (toks((o - usize(1))).kind == TokenKind.Identifier) && ((head == "fn") || (head == "impl"))
+  head := toks(o - usize(1)).text.clone();
+  (toks(o - usize(1)).kind == TokenKind.Identifier) && ((head == "fn") || (head == "impl"))
 });
 /// The `(` of the innermost `fn(...)` or `impl(...)` whose argument list holds
 /// byte `at` (the binder's declaration): the signature that declares it.
@@ -139,11 +139,11 @@ _gb_declares :: (fn(toks : &ArrayList(_GbTok), open : usize, name : &String) -> 
   (i : usize) = (open + usize(1));
   while(i < close, {
     head := toks(i).text.clone();
-    if((toks(i).kind == TokenKind.Identifier) && ((head == "generic") || (head == "comptime")) && ((i + usize(1)) < close) && (toks((i + usize(1))).kind == TokenKind.LParen), {
-      g_close := toks((i + usize(1))).close;
+    if((toks(i).kind == TokenKind.Identifier) && ((head == "generic") || (head == "comptime")) && ((i + usize(1)) < close) && (toks(i + usize(1)).kind == TokenKind.LParen), {
+      g_close := toks(i + usize(1)).close;
       (j : usize) = (i + usize(2));
       while(j < g_close, j = (j + usize(1)), {
-        if((toks(j).kind == TokenKind.Identifier) && (toks(j).text == name.*) && ((j == (i + usize(2))) || (toks((j - usize(1))).kind == TokenKind.Comma)), {
+        if((toks(j).kind == TokenKind.Identifier) && (toks(j).text == name.*) && ((j == (i + usize(2))) || (toks(j - usize(1)).kind == TokenKind.Comma)), {
           return(true);
         });
       });
@@ -171,7 +171,7 @@ _gb_clause :: (fn(toks : &ArrayList(_GbTok), open : usize, name : &(str, static)
   close := toks(open).close;
   (i : usize) = (open + usize(1));
   while(i < close, {
-    if((toks(i).kind == TokenKind.Identifier) && (toks(i).text == String.from(name)) && ((i + usize(1)) < close) && (toks((i + usize(1))).kind == TokenKind.LParen), {
+    if((toks(i).kind == TokenKind.Identifier) && (toks(i).text == String.from(name)) && ((i + usize(1)) < close) && (toks(i + usize(1)).kind == TokenKind.LParen), {
       return(i + usize(1));
     });
     i = (_gb_arg_end(toks, i) + usize(1));
@@ -185,18 +185,18 @@ _gb_clause :: (fn(toks : &ArrayList(_GbTok), open : usize, name : &(str, static)
 /// right after its `generic(...)`.
 _gb_clause_slot :: (fn(toks : &ArrayList(_GbTok), open : usize, out_before : &mut bool) -> usize)({
   close := toks(open).close;
-  is_impl := (toks((open - usize(1))).text == "impl");
+  is_impl := (toks(open - usize(1)).text == "impl");
   (i : usize) = (open + usize(1));
   while(i < close, {
     head := toks(i).text.clone();
-    is_call := (((i + usize(1)) < close) && (toks((i + usize(1))).kind == TokenKind.LParen));
+    is_call := (((i + usize(1)) < close) && (toks(i + usize(1)).kind == TokenKind.LParen));
     end := _gb_arg_end(toks, i);
     cond(
       (is_impl && is_call && (head == "generic")) => {
         out_before.* = true;
         return(
           cond(
-            ((end + usize(1)) < close) => toks((end + usize(1))).start,
+            ((end + usize(1)) < close) => toks(end + usize(1)).start,
             true => toks(close).start
           )
         );
@@ -249,7 +249,7 @@ _gb_signature_edits :: (fn(toks : &ArrayList(_GbTok), sig : &_GbSig, edits : &mu
       new_clauses.push(`where(${where_entries.join(", ")})`);
     }, {
       w_close := toks(w_open).close;
-      lead := if(toks((w_close - usize(1))).kind == TokenKind.Comma, String.new(), String.from(", "));
+      lead := if(toks(w_close - usize(1)).kind == TokenKind.Comma, String.new(), String.from(", "));
       edits.push(_GbEdit(at : toks(w_close).start, text : `${lead}${where_entries.join(", ")}`));
     });
   });
@@ -259,7 +259,7 @@ _gb_signature_edits :: (fn(toks : &ArrayList(_GbTok), sig : &_GbSig, edits : &mu
       new_clauses.push(`duck(${sig.duck_names.join(", ")})`);
     }, {
       d_close := toks(d_open).close;
-      lead := if(toks((d_close - usize(1))).kind == TokenKind.Comma, String.new(), String.from(", "));
+      lead := if(toks(d_close - usize(1)).kind == TokenKind.Comma, String.new(), String.from(", "));
       edits.push(_GbEdit(at : toks(d_close).start, text : `${lead}${sig.duck_names.join(", ")}`));
     });
   });
@@ -270,7 +270,7 @@ _gb_signature_edits :: (fn(toks : &ArrayList(_GbTok), sig : &_GbSig, edits : &mu
     close := toks(sig.open).close;
     cond(
       before => edits.push(_GbEdit(at : at, text : `${text}, `)),
-      (toks((close - usize(1))).kind == TokenKind.Comma) => edits.push(_GbEdit(at : at, text : text)),
+      (toks(close - usize(1)).kind == TokenKind.Comma) => edits.push(_GbEdit(at : at, text : text)),
       true => edits.push(_GbEdit(at : at, text : `, ${text}`))
     );
   });
@@ -447,7 +447,7 @@ run_fix_generic_bounds :: (fn(files : &ArrayList(String), dry_run : bool, io : I
           if(s.duck_names.len() > usize(0), {
             what.push(`duck(${s.duck_names.join(", ")})`);
           });
-          head := toks((s.open - usize(1))).clone();
+          head := toks(s.open - usize(1)).clone();
           println(`fix: generic-bounds: ${files(wi)}:${(head.row + u32(1)).to_string()}:${(head.col + u32(1)).to_string()}: ${head.text}(...) gains ${what.join(" and ")}`);
         });
         if(!dry_run, {

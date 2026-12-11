@@ -781,7 +781,7 @@ assert(b.*.norm1() == 9);
     p := Rc.new(Point(x : 3, y : 4));
     println(`p = ${p}`); // p = (3, 4): the Rc renders as its payload
     a := Arc.new(i32(2));
-    assert(((a == Arc.new(i32(2))) && (a < Arc.new(i32(3)))), "by payload");
+    assert((a == Arc.new(i32(2))) && (a < Arc.new(i32(3))), "by payload");
     (err : Box(Dyn(Error, Clone))) = dyn(Box.new(MathError.DivisionByZero));
     println(`Error: ${err}`); // Error: Division by zero
   });
