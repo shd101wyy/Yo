@@ -66,7 +66,7 @@ pragma(Pragma.AllowUnsafe);
   LocalBorrowPlace
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
-{ fnv1a64, debug_knob } :: import("../../utils.yo");
+{ fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take } :: import("../../utils.yo");
 { Environment, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
@@ -274,6 +274,24 @@ derive(GenTypeInfo, Clone);
 (g_gen_types : RefCell(HashMap(String, GenTypeInfo))) = RefCell(HashMap(String, GenTypeInfo)).new(HashMap(String, GenTypeInfo).new());
 /// The struct id of each instance key.
 (g_gen_type_of_key : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The instance keys each module made: `mm_invalidate_document` drops a
+/// module's impls, so its generator types go with them, and its
+/// re-evaluation makes them again with their impls (`yo fix`'s next pass,
+/// an LSP edit).
+(g_gen_keys_owned : OwnedKeys) = owned_keys_new();
+/// Forget the generator types the module `owner` made.
+purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
+  keys := owned_keys_take(&g_gen_keys_owned, owner);
+  for(&keys, k => {
+    match(
+      g_gen_type_of_key.with_mut({ k : k.clone() }(m) => m.remove(&k)),
+      .Some(sid) => {
+        _gi := g_gen_types.with_mut({ sid }(m) => m.remove(&sid));
+      },
+      .None => ()
+    );
+  });
+});
 /// The function id of every evaluated `gen` body's closure, whether or not
 /// its generator type was made (a later rule may reject the `gen`): codegen
 /// never emits one as a closure function.
@@ -1234,6 +1252,7 @@ _gen_type_for :: (
     .None => ()
   ));
   g_gen_type_of_key.with_mut({ k : key.clone(), sid : struct_id.clone() }(m) => m.insert(k, sid));
+  owned_keys_record(&g_gen_keys_owned, key);
   _register_markers(&struct_id, closure_fid, body, frame_types, env, ctx);
   .Ok(ty)
 });
@@ -1446,5 +1465,6 @@ export(
   evaluate_yield,
   evaluate_gen_next,
   evaluate_gen_drop,
-  recursive_gen_result
+  recursive_gen_result,
+  purge_gen_types_owned_by
 );
