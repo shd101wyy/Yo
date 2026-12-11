@@ -184,7 +184,7 @@ It is not a general speedup: the global allocator (mimalloc) is already fast
 on its fast path, so measure before expecting a win.
 
 std provides `FixedBufferAllocator`, `StackFallbackAllocator`,
-`ArenaAllocator`, `FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
+`ArenaAllocator`, `TlsfAllocator`, `FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
 ([The std allocators](#the-std-allocators-stdheap)); for anything else, write
 the allocator you need as in
 [Writing your own allocator](#writing-your-own-allocator). For many values of
@@ -366,6 +366,51 @@ export(main);
 - **The arena owns no buffer**, so unlike `FixedBufferAllocator` the handle may
   be returned, stored or sent to a thread.
 - **Thread-safe.** The backing allocator is called under the arena's lock.
+
+### `TlsfAllocator` (`std/heap/tlsf`)
+
+A general-purpose allocator over a buffer that you lend to it: blocks are
+freed in any order, each freed block merges with the free blocks beside it, and
+`alloc`, `free` and an in-place `realloc` take constant time (the two-level
+segregated fit algorithm). Use it where a long-running workload must live in a
+fixed region.
+
+```yo
+{ TlsfAllocator } :: import("std/heap/tlsf");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(buf) := Array(u8, 65536).fill(u8(0)); // `buf` is lent until `tlsf` is dropped
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  mut(round) := i32(0);
+  while(round < i32(100), {
+    mut(xs) := ArrayList(i64).new(alloc : .Some(tlsf.allocator()));
+    mut(i) := i64(0);
+    while(i < i64(500), {
+      xs.push(i);
+      i = (i + i64(1));
+    });
+    round = (round + i32(1));
+  });
+  println(`${tlsf.live_blocks()} blocks live, peak ${tlsf.peak_bytes()} bytes of ${tlsf.capacity()}`); // 0 blocks live, peak 4128 bytes of 65520
+});
+export(main);
+```
+
+| Member | What it does |
+| --- | --- |
+| `TlsfAllocator.new(buf : &mut [u8]) -> Self` | An allocator over `buf`. About 8.5 KiB of it holds the control block; a smaller buffer serves nothing. |
+| `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
+| `capacity`, `used_bytes`, `peak_bytes`, `live_blocks` (`self : &Self`) | The bytes of the buffer the heap uses; the bytes in live blocks, headers included; the most that has been; the blocks placed and not yet released. |
+
+- **The buffer is lent for the allocator's whole life**, under the same rules
+  as `FixedBufferAllocator`'s (E0911, E0912, E0909), and dropping the
+  allocator while a block is live panics as it does.
+- **Exhaustion is `.None`** from the allocator; a placed `Box.new` then panics
+  with out of memory. A buffer above 4 GiB is used up to 4 GiB.
+- **A stale `Allocator` value panics**, as for `FixedBufferAllocator`.
+- **Thread-safe.** Every operation takes the allocator's lock.
 
 ### `FailingAllocator` (`std/heap/failing`)
 

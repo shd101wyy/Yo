@@ -1,0 +1,139 @@
+// TlsfAllocator and TlsfHeap rows that read raw blocks, which needs the
+// pragma, and the stress harness over a page block. The safe rows are in
+// `tlsf.test.yo`.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+{ TlsfAllocator, TlsfHeap } :: import("./tlsf");
+registry :: import("./registry");
+pages :: import("../sys/pages");
+{ memset } :: import("../libc/string");
+test("an exhausted region gives no block and leaves nothing behind", {
+  mut(buf) := Array(u8, 16384).fill(u8(0));
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  a := tlsf.allocator();
+  assert(a.alloc(usize(100000), usize(16)).is_none(), "a block larger than the region is .None");
+  p := a.alloc(usize(4000), usize(16)).unwrap();
+  assert(a.alloc(usize(6000), usize(16)).is_none(), "a block larger than what is left is .None");
+  Allocator.free(.Some(p), usize(4000), usize(16));
+  assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "nothing is left");
+});
+test("realloc grows in place into a free neighbour, shrinks in place, and moves when it must", {
+  mut(buf) := Array(u8, 65536).fill(u8(0));
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  a := tlsf.allocator();
+  p := a.alloc(usize(64), usize(16)).unwrap();
+  // SAFETY: `p` holds 64 bytes.
+  unsafe((*u8)(p).* = u8(9));
+  grown := Allocator.realloc(p, usize(64), usize(1024), usize(16)).unwrap();
+  assert(grown == p, "the free space after the block takes the growth");
+  q := a.alloc(usize(64), usize(16)).unwrap();
+  moved := Allocator.realloc(grown, usize(1024), usize(4096), usize(16)).unwrap();
+  assert(moved != grown, "a block with a live neighbour moves to grow");
+  assert(unsafe((*u8)(moved).*) == u8(9), "its bytes moved with it");
+  shrunk := Allocator.realloc(moved, usize(4096), usize(32), usize(16)).unwrap();
+  assert(shrunk == moved, "a block shrinks in place");
+  Allocator.free(.Some(q), usize(64), usize(16));
+  Allocator.free(.Some(shrunk), usize(32), usize(16));
+  assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "every byte came back");
+});
+test("a block aligned above 16 is aligned, and its front piece goes back to the pool", {
+  mut(buf) := Array(u8, 65536).fill(u8(0));
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  a := tlsf.allocator();
+  mut(align) := usize(32);
+  while(align <= usize(4096), {
+    p := a.alloc(usize(100), align).unwrap();
+    assert((registry.address_of(p) % align) == usize(0), "the block is aligned as asked");
+    Allocator.free(.Some(p), usize(100), align);
+    align = (align * usize(2));
+  });
+  assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "every aligned block came back whole");
+});
+// A deterministic generator for the harness.
+_next :: (fn(state : *u64) -> u64)({
+  mut(x) := unsafe(state.*);
+  x = (x ^ (x << u64(13)));
+  x = (x ^ (x >> u64(7)));
+  x = (x ^ (x << u64(17)));
+  unsafe(state.* = x);
+  x
+});
+// A live block of the harness: where it is, its size, and the byte it is
+// filled with.
+_Live :: struct(p : *void, size : usize, fill : u8);
+derive(_Live, Clone, Copy);
+_check :: (fn(l : _Live) -> bool)({
+  bytes := (*u8)(l.p);
+  mut(i) := usize(0);
+  mut(ok) := true;
+  while(ok && (i < l.size), {
+    ok = (unsafe(bytes.add(i).*) == l.fill);
+    i = (i + usize(1));
+  });
+  ok
+});
+test("the stress harness: random allocations, frees and reallocs over a page block keep every byte", {
+  len := (usize(1) << usize(22));
+  region := pages.map(len).unwrap();
+  mut(h) := TlsfHeap.over(region, len);
+  hp := addr_of(h);
+  mut(seed) := u64(0x9E3779B97F4A7C15);
+  mut(live) := ArrayList(_Live).new();
+  mut(round) := usize(0);
+  while(round < usize(20000), {
+    r := _next(addr_of(seed));
+    op := (r % u64(3));
+    cond(
+      ((op == u64(0)) || (live.len() == usize(0))) => {
+        size := usize(((r >> u64(8)) % u64(3000)) + u64(1));
+        align := (usize(1) << usize((r >> u64(20)) % u64(8)));
+        match(
+          TlsfHeap.alloc(hp, size, align),
+          .Some(p) => {
+            assert((registry.address_of(p) % align) == usize(0), "aligned as asked");
+            fill := u8(r % u64(251));
+            unsafe(memset(p, int(fill), size));
+            live.push(_Live(p : p, size : size, fill : fill));
+          },
+          .None => ()
+        );
+      },
+      (op == u64(1)) => {
+        i := usize((r >> u64(8)) % u64(live.len()));
+        l := live.swap_remove(i);
+        assert(_check(l), "a block kept its bytes until its free");
+        TlsfHeap.free(hp, .Some(l.p));
+      },
+      true => {
+        i := usize((r >> u64(8)) % u64(live.len()));
+        l := live.get(i).copied().unwrap();
+        size := usize(((r >> u64(16)) % u64(5000)) + u64(1));
+        match(
+          TlsfHeap.realloc(hp, .Some(l.p), l.size, size, usize(16)),
+          .Some(q) => {
+            kept := cond((l.size < size) => l.size, true => size);
+            assert(_check(_Live(p : q, size : kept, fill : l.fill)), "realloc kept the bytes");
+            unsafe(memset(q, int(l.fill), size));
+            _ := live.swap_remove(i);
+            live.push(_Live(p : q, size : size, fill : l.fill));
+          },
+          .None => ()
+        );
+      }
+    );
+    round = (round + usize(1));
+  });
+  while(live.len() > usize(0), {
+    l := live.pop().unwrap();
+    assert(_check(l), "every block kept its bytes to the end");
+    TlsfHeap.free(hp, .Some(l.p));
+  });
+  assert((TlsfHeap.live_blocks(hp) == usize(0)) && (TlsfHeap.live_bytes(hp) == usize(0)), "every block came back");
+  // A good fit is searched from the class above the request's (TLSF's
+  // bound), so ask for 7/8 of the region, which only a merged pool holds.
+  whole := TlsfHeap.alloc(hp, len - (len / usize(8)), usize(16));
+  assert(whole.is_some(), "the free blocks merged back into one");
+  TlsfHeap.free(hp, whole);
+  pages.unmap(region, len);
+});

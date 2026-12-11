@@ -1,0 +1,103 @@
+// TlsfAllocator from a safe file (no pragma). `tlsf-raw.test.yo` holds the
+// rows that read raw blocks, and the stress harness.
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+{ Thread } :: import("../thread");
+{ TlsfAllocator } :: import("./tlsf");
+test("counts a Box and an ArrayList buffer placed in it", {
+  mut(buf) := Array(u8, 65536).fill(u8(0));
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  assert((tlsf.capacity() > usize(60000)) && (tlsf.capacity() <= usize(65536)), "the heap covers the buffer");
+  assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "a new allocator is empty");
+  {
+    b := Box.new(i64(7), alloc : .Some(tlsf.allocator()));
+    mut(xs) := ArrayList(i32).new(alloc : .Some(tlsf.allocator()));
+    mut(i) := i32(0);
+    while(i < i32(1000), {
+      xs.push(i);
+      i = (i + i32(1));
+    });
+    assert(tlsf.live_blocks() == usize(2), "a Box and the list's buffer");
+    assert((b.* == i64(7)) && (xs.len() == usize(1000)), "both blocks hold their values");
+  };
+  assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "dropping both releases every byte");
+  assert(tlsf.peak_bytes() > usize(4000), "the peak saw the list");
+});
+test("freed blocks merge, so the whole region serves one large block again", {
+  mut(buf) := Array(u8, 65536).fill(u8(0));
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  a := tlsf.allocator();
+  {
+    mut(boxes) := ArrayList(Box(Array(u8, 200))).new();
+    mut(i) := usize(0);
+    while(i < usize(100), {
+      boxes.push(Box.new(Array(u8, 200).fill(u8(i % usize(251))), alloc : .Some(a)));
+      i = (i + usize(1));
+    });
+    // Drop every other one, then the rest: the holes merge as they close.
+    mut(kept) := ArrayList(Box(Array(u8, 200))).new();
+    mut(j) := usize(0);
+    while(boxes.len() > usize(0), {
+      match(
+        boxes.pop(),
+        .Some(bx) => cond(
+          ((j % usize(2)) == usize(0)) => consume(bx),
+          true => kept.push(bx)
+        ),
+        .None => ()
+      );
+      j = (j + usize(1));
+    });
+    assert(tlsf.live_blocks() == usize(50), "half are live");
+  };
+  assert(tlsf.live_blocks() == usize(0), "all are freed");
+  big := Box.new(Array(u8, 50000).fill(u8(1)), alloc : .Some(a));
+  assert(big.*(usize(49999)) == u8(1), "one block of most of the region fits after the frees");
+});
+test("blocks placed in it are dropped on other threads, and threads allocate through copies", {
+  mut(buf) := Array(u8, 262144).fill(u8(0));
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  a := tlsf.allocator();
+  {
+    shared := Arc.new(i64(40), alloc : .Some(a));
+    mut(xs) := ArrayList(i64).new(alloc : .Some(a));
+    xs.push(i64(2));
+    t := Thread(i64).spawn({ shared, xs }(io : Io) => (shared.* + xs.get(usize(0)).copied().unwrap_or(i64(0))));
+    assert(t.join() == i64(42), "the thread read both");
+  };
+  assert(tlsf.live_blocks() == usize(0), "the thread dropped both into this allocator");
+  mut(workers) := ArrayList(Thread(usize)).new();
+  mut(i) := usize(0);
+  while(i < usize(4), {
+    workers.push(
+      Thread(usize).spawn({ a }(io : Io) => {
+        mut(n) := usize(0);
+        while(n < usize(500), {
+          b := Box.new(n, alloc : .Some(a));
+          n = (b.* + usize(1));
+        });
+        n
+      })
+    );
+    i = (i + usize(1));
+  });
+  mut(total) := usize(0);
+  while(workers.len() > usize(0), {
+    match(
+      workers.pop(),
+      .Some(w) => {
+        total = (total + w.join());
+      },
+      .None => ()
+    );
+  });
+  assert(total == usize(2000), "every worker allocated and freed 500 blocks");
+  assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "every block came back");
+});
+comptime_expect_error(
+  _returned_past_the_buffer :: (fn() -> TlsfAllocator)({
+    mut(buf) := Array(u8, 16384).fill(u8(0));
+    TlsfAllocator.new(&mut buf.*)
+  }),
+  "Cannot return a value holding"
+);

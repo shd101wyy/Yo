@@ -1,0 +1,637 @@
+//! `TlsfAllocator`: a general-purpose allocator over a buffer the caller
+//! lends, with the two-level segregated fit (TLSF) algorithm.
+//!
+//! ```yo
+//! { TlsfAllocator } :: import("std/heap/tlsf");
+//! { ArrayList } :: import("std/collections/array-list");
+//! main :: (fn() -> unit)({
+//!   mut(buf) := Array(u8, 65536).fill(u8(0));
+//!   tlsf := TlsfAllocator.new(&mut buf.*);
+//!   mut(xs) := ArrayList(i32).new(alloc : .Some(tlsf.allocator()));
+//!   xs.push(i32(1));
+//! });
+//! export(main);
+//! ```
+//!
+//! - **Any order of frees.** Unlike the bump allocators, every freed block
+//!   goes back to the pool at once and merges with the free blocks on either
+//!   side of it, so a long-running workload in a fixed region does not leak
+//!   to fragmentation. `alloc`, `free` and a `realloc` that fits in place take
+//!   constant time: 32 first-level classes (powers of two) of 32 second-level
+//!   classes each, and a bitmap per level.
+//! - **The buffer is borrowed for the allocator's whole life**, under the same
+//!   rules as `FixedBufferAllocator`'s (E0911, E0912, E0909). About 8.5 KiB of
+//!   it holds the control block; each block carries a two-word header.
+//! - **Blocks die before the allocator.** Dropping it while a block is live
+//!   panics, and a stale `Allocator` value panics, as for
+//!   `FixedBufferAllocator`.
+//! - **Exhaustion is `.None`** from the allocator (a placed `Box.new` then
+//!   panics with out of memory). A buffer above 4 GiB is used up to 4 GiB.
+//! - **Thread-safe.** Every operation takes the allocator's lock.
+//!
+//! The algorithm is `TlsfHeap`, whose state is a value with no heap block and
+//! no pointer but the region's, set up by the first call: the global
+//! allocator's face of the same heap builds on it
+//! (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §3.9, §7.1).
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, GlobalAllocator } :: import("../allocator");
+{ panic } :: import("../assert");
+{ memcpy, memset } :: import("../libc/string");
+registry :: import("./registry");
+// The classes: 32 first-level (powers of two) by 2^5 second-level (linear).
+_FL_COUNT :: usize(32);
+_SL_BITS :: usize(5);
+_SL_COUNT :: usize(32);
+// Every block starts on a 16-byte boundary and is a multiple of 16 bytes.
+_GRAN :: usize(16);
+// A block's header: the previous physical block, and the size with two flag
+// bits (bit 0: this block is free, bit 1: the previous block is free). A free
+// block also links the free list of its class in the first two words of its
+// payload.
+_Blk :: struct(prev_phys : ?*Self, size : usize, next_free : ?*Self, prev_free : ?*Self);
+_FREE :: usize(1);
+_PREV_FREE :: usize(2);
+_FLAGS :: usize(3);
+_HDR :: (size_of(usize) * usize(2));
+_round :: (fn(x : usize) -> usize)(((x + (_GRAN - usize(1))) / _GRAN) * _GRAN);
+// The smallest block: room for a free block's four words (32 bytes on a 64-bit
+// target, 16 on a 32-bit one), and at least 2^5 bytes so every size maps to a
+// class.
+_MIN_BLOCK :: usize(32);
+// The largest region the classes cover.
+_MAX_REGION :: (usize(0xFFFFFFFF) - _GRAN);
+// The control block at the start of the region: the counts, then the
+// second-level bitmaps (one word per first-level class), then the free-list
+// heads (one per class).
+_Ctrl :: struct(fl_bitmap : usize, live_bytes : usize, live_blocks : usize, peak_bytes : usize, alloc_count : usize);
+_SL_OFFSET :: size_of(_Ctrl);
+_HEADS_OFFSET :: (_SL_OFFSET + (_FL_COUNT * size_of(usize)));
+_CTRL_BYTES :: (((_HEADS_OFFSET + (_FL_COUNT * _SL_COUNT * size_of(?*_Blk)) + (_GRAN - usize(1))) / _GRAN) * _GRAN);
+/// The TLSF heap over one region, as a value: the region and whether its
+/// control block is set up yet. It holds no block of its own, so it can be a
+/// constant; the first call sets the region up. Not locked: the allocator
+/// that owns it serializes the calls.
+TlsfHeap :: struct(base : ?*u8, len : usize, ready : bool);
+export(TlsfHeap);
+_ctrl :: (fn(h : *TlsfHeap) -> *_Ctrl)((*_Ctrl)(unsafe(h.*.base).unwrap()));
+_sl_word :: (fn(h : *TlsfHeap, fl : usize) -> *usize)(
+  (*usize)(unsafe(unsafe(h.*.base).unwrap().add(_SL_OFFSET + (fl * size_of(usize)))))
+);
+_head :: (fn(h : *TlsfHeap, fl : usize, sl : usize) -> *?*_Blk)(
+  (*?*_Blk)(unsafe(unsafe(h.*.base).unwrap().add(_HEADS_OFFSET + (((fl * _SL_COUNT) + sl) * size_of(?*_Blk)))))
+);
+_bsize :: (fn(b : *_Blk) -> usize)(unsafe(b.*.size) & ~_FLAGS);
+_at :: (fn(b : *_Blk, offset : usize) -> *_Blk)((*_Blk)(unsafe((*u8)(b).add(offset))));
+_next_phys :: (fn(b : *_Blk) -> *_Blk)(_at(b, _bsize(b)));
+_payload :: (fn(b : *_Blk) -> *void)((*void)(unsafe((*u8)(b).add(_HDR))));
+_block_of :: (fn(p : *void) -> *_Blk)((*_Blk)(unsafe((*u8)(p).sub(_HDR))));
+// The index of the highest set bit of `x` (x >= 1).
+_fls :: (fn(x : usize) -> usize)({
+  mut(r) := usize(0);
+  mut(v) := (x >> usize(1));
+  while(v != usize(0), {
+    r = (r + usize(1));
+    v = (v >> usize(1));
+  });
+  r
+});
+// The index of the lowest set bit of `x` (x != 0).
+_ctz :: (fn(x : usize) -> usize)({
+  mut(n) := usize(0);
+  mut(v) := x;
+  while((v & usize(1)) == usize(0), {
+    n = (n + usize(1));
+    v = (v >> usize(1));
+  });
+  n
+});
+// The class of a block of `size` bytes (size >= 2^5).
+_class_of :: (fn(size : usize) -> Tuple(usize, usize))({
+  f := _fls(size);
+  (f, (size >> (f - _SL_BITS)) - (usize(1) << _SL_BITS))
+});
+// The first class whose blocks all hold `size` bytes: rounded up to the next
+// second-level boundary.
+_class_at_least :: (fn(size : usize) -> Tuple(usize, usize))({
+  rounded := ((size + (usize(1) << (_fls(size) - _SL_BITS))) - usize(1));
+  _class_of(cond((rounded > usize(0xFFFFFFFF)) => usize(0xFFFFFFFF), true => rounded))
+});
+_insert :: (fn(h : *TlsfHeap, b : *_Blk) -> unit)({
+  cls := _class_of(_bsize(b));
+  fl := cls.0;
+  sl := cls.1;
+  head := _head(h, fl, sl);
+  first := unsafe(head.*);
+  unsafe(b.*.next_free = first);
+  unsafe(b.*.prev_free = .None);
+  match(
+    first,
+    .Some(f) => {
+      unsafe(f.*.prev_free = .Some(b));
+    },
+    .None => ()
+  );
+  unsafe(head.* = .Some(b));
+  w := _sl_word(h, fl);
+  unsafe(w.* = (w.* | (usize(1) << sl)));
+  c := _ctrl(h);
+  unsafe(c.*.fl_bitmap = (c.*.fl_bitmap | (usize(1) << fl)));
+});
+_remove :: (fn(h : *TlsfHeap, b : *_Blk) -> unit)({
+  cls := _class_of(_bsize(b));
+  fl := cls.0;
+  sl := cls.1;
+  next := unsafe(b.*.next_free);
+  prev := unsafe(b.*.prev_free);
+  match(
+    next,
+    .Some(n) => {
+      unsafe(n.*.prev_free = prev);
+    },
+    .None => ()
+  );
+  match(
+    prev,
+    .Some(p) => {
+      unsafe(p.*.next_free = next);
+    },
+    .None => {
+      unsafe(_head(h, fl, sl).* = next);
+      cond(
+        next.is_none() => {
+          w := _sl_word(h, fl);
+          unsafe(w.* = (w.* &~(usize(1) << sl)));
+          cond(
+            (unsafe(w.*) == usize(0)) => {
+              c := _ctrl(h);
+              unsafe(c.*.fl_bitmap = (c.*.fl_bitmap & ~(usize(1) << fl)));
+            },
+            true => ()
+          );
+        },
+        true => ()
+      );
+    }
+  );
+});
+// A free block of at least `size` bytes, or `.None`.
+_find :: (fn(h : *TlsfHeap, size : usize) -> ?*_Blk)({
+  cls := _class_at_least(size);
+  fl := cls.0;
+  sl := cls.1;
+  cond(
+    (fl >= _FL_COUNT) => .None,
+    true => {
+      sl_map := (unsafe(_sl_word(h, fl).*) & ((usize(0xFFFFFFFF) << sl) & usize(0xFFFFFFFF)));
+      cond(
+        (sl_map != usize(0)) => unsafe(_head(h, fl, _ctz(sl_map)).*),
+        true => {
+          fl_map := cond(
+            ((fl + usize(1)) >= _FL_COUNT) => usize(0),
+            true => (unsafe(_ctrl(h).*.fl_bitmap) & ((usize(0xFFFFFFFF) << (fl + usize(1))) & usize(0xFFFFFFFF)))
+          );
+          cond(
+            (fl_map == usize(0)) => .None,
+            true => {
+              f := _ctz(fl_map);
+              unsafe(_head(h, f, _ctz(unsafe(_sl_word(h, f).*))).*)
+            }
+          )
+        }
+      )
+    }
+  )
+});
+// Set the region up: the control block, one free block over the rest, and a
+// sentinel header at the end that is never free.
+_setup :: (fn(h : *TlsfHeap) -> unit)({
+  base := unsafe(h.*.base).unwrap();
+  len := unsafe(h.*.len);
+  unsafe(memset((*void)(base), int(0), _CTRL_BYTES));
+  first_size := (len - _CTRL_BYTES - _HDR);
+  first := (*_Blk)(unsafe(base.add(_CTRL_BYTES)));
+  sentinel := (*_Blk)(unsafe(base.add(len - _HDR)));
+  unsafe(first.*.prev_phys = .None);
+  unsafe(first.*.size = (first_size | _FREE));
+  unsafe(sentinel.*.prev_phys = .Some(first));
+  unsafe(sentinel.*.size = (_HDR | _PREV_FREE));
+  _insert(h, first);
+});
+impl(
+  TlsfHeap,
+  /// A heap over `len` bytes at `base`, set up by its first call. The region
+  /// is trimmed to 16-byte boundaries and to 4 GiB; a region too small for the
+  /// control block serves nothing.
+  over : (fn(base : *u8, len : usize) -> Self)({
+    addr := registry.address_of((*void)(base));
+    skip := ((_GRAN - (addr % _GRAN)) % _GRAN);
+    usable := cond((len > skip) => (len - skip), true => usize(0));
+    capped := cond((usable > _MAX_REGION) => _MAX_REGION, true => usable);
+    trimmed := ((capped / _GRAN) * _GRAN);
+    cond(
+      (trimmed < (_CTRL_BYTES + _HDR + _MIN_BLOCK)) => TlsfHeap(base : .None, len : usize(0), ready : false),
+      true => TlsfHeap(base : .Some(unsafe(base.add(skip))), len : trimmed, ready : false)
+    )
+  }),
+  /// Set the region up unless it is already. Every other member calls it.
+  ensure_ready : (fn(h : *Self) -> bool)(
+    cond(
+      unsafe(h.*.ready) => true,
+      unsafe(h.*.base).is_none() => false,
+      true => {
+        _setup(h);
+        unsafe(h.*.ready = true);
+        true
+      }
+    )
+  ),
+  /// A block of `size` bytes aligned to `align` (a power of two), or `.None`.
+  alloc : (fn(h : *Self, size : usize, align : usize) -> ?*void)(
+    cond(
+      !TlsfHeap.ensure_ready(h) => .None,
+      ((align <= _GRAN) && ((_HDR % _GRAN) == usize(0))) => _alloc_core(h, size),
+      true => _alloc_aligned(h, size, align)
+    )
+  ),
+  /// Release a block from `alloc` or `realloc`. `.None` does nothing.
+  free : (fn(h : *Self, ptr : ?*void) -> unit)(
+    match(
+      ptr,
+      .Some(p) => _free_block(h, p),
+      .None => ()
+    )
+  ),
+  /// Resize a block to `new_size` bytes, in place when the block or its free
+  /// neighbour has room, else by moving it (`old_size` bytes are kept, and
+  /// the block stays aligned to `align`). `.None` on failure, with the block
+  /// untouched.
+  realloc : (fn(h : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+    match(
+      ptr,
+      .None => TlsfHeap.alloc(h, new_size, align),
+      .Some(p) => cond(
+        _resize_in_place(h, p, new_size) => Option(*void).Some(p),
+        true => match(
+          TlsfHeap.alloc(h, new_size, align),
+          .Some(q) => {
+            n := cond((old_size < new_size) => old_size, true => new_size);
+            // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
+            // distinct blocks.
+            unsafe(memcpy(q, p, n));
+            _free_block(h, p);
+            Option(*void).Some(q)
+          },
+          .None => Option(*void).None
+        )
+      )
+    )
+  ),
+  /// The region's length in bytes, control block included (0 for a region
+  /// too small to serve anything).
+  capacity : (fn(h : *Self) -> usize)(unsafe(h.*.len)),
+  /// Bytes in blocks handed out and not freed, headers included.
+  live_bytes : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.live_bytes), true => usize(0))),
+  /// The most `live_bytes` has been.
+  peak_bytes : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.peak_bytes), true => usize(0))),
+  /// Blocks handed out and not freed.
+  live_blocks : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.live_blocks), true => usize(0)))
+);
+// Split `b` (taken off its list) to `needed` bytes when the rest makes a
+// block, putting the rest back as a free block. Returns `b`'s size after.
+_split :: (fn(h : *TlsfHeap, b : *_Blk, needed : usize) -> usize)({
+  bsize := _bsize(b);
+  rem := (bsize - needed);
+  cond(
+    (rem >= _MIN_BLOCK) => {
+      unsafe(b.*.size = (needed | (b.*.size & _FLAGS)));
+      tail := _at(b, needed);
+      unsafe(tail.*.prev_phys = .Some(b));
+      unsafe(tail.*.size = (rem | _FREE));
+      _insert(h, tail);
+      after := _next_phys(tail);
+      unsafe(after.*.size = (after.*.size | _PREV_FREE));
+      unsafe(after.*.prev_phys = .Some(tail));
+      needed
+    },
+    true => bsize
+  )
+});
+// The block size a request of `size` payload bytes needs.
+_needed :: (fn(size : usize) -> usize)({
+  n := _round(size + _HDR);
+  cond((n < _MIN_BLOCK) => _MIN_BLOCK, true => n)
+});
+_count_alloc :: (fn(h : *TlsfHeap, bytes : usize) -> unit)({
+  c := _ctrl(h);
+  unsafe(c.*.live_bytes = (c.*.live_bytes + bytes));
+  cond(
+    (unsafe(c.*.live_bytes) > unsafe(c.*.peak_bytes)) => {
+      unsafe(c.*.peak_bytes = c.*.live_bytes);
+    },
+    true => ()
+  );
+  unsafe(c.*.live_blocks = (c.*.live_blocks + usize(1)));
+  unsafe(c.*.alloc_count = (c.*.alloc_count + usize(1)));
+});
+_alloc_core :: (fn(h : *TlsfHeap, size : usize) -> ?*void)(
+  cond(
+    (size >= unsafe(h.*.len)) => .None,
+    true => {
+      needed := _needed(cond((size == usize(0)) => usize(1), true => size));
+      match(
+        _find(h, needed),
+        .Some(b) => {
+          _remove(h, b);
+          bsize := _split(h, b, needed);
+          unsafe(b.*.size = (b.*.size & ~_FREE));
+          nb := _next_phys(b);
+          unsafe(nb.*.size = (nb.*.size & ~_PREV_FREE));
+          _count_alloc(h, bsize);
+          Option(*void).Some(_payload(b))
+        },
+        .None => Option(*void).None
+      )
+    }
+  )
+);
+// A block aligned above what a plain block guarantees: a plain block large
+// enough to hold an aligned payload, whose misaligned front is split off as a
+// free block (or added to a free block before it).
+_alloc_aligned :: (fn(h : *TlsfHeap, size : usize, align : usize) -> ?*void)(
+  cond(
+    ((align == usize(0)) || ((align & (align - usize(1))) != usize(0)) || (align >= unsafe(h.*.len))) => .None,
+    (size > (usize(0xFFFFFFFF) - align - _MIN_BLOCK)) => .None,
+    true => match(
+      _alloc_core(h, cond((size == usize(0)) => usize(1), true => size) + align + _MIN_BLOCK),
+      .None => Option(*void).None,
+      .Some(p) => {
+        off := (registry.address_of(p) % align);
+        cond(
+          (off == usize(0)) => Option(*void).Some(p),
+          true => {
+            b := _block_of(p);
+            bsize0 := _bsize(b);
+            mut(front) := (align - off);
+            while(front < _MIN_BLOCK, {
+              front = (front + align);
+            });
+            nb := _at(b, front);
+            cond(
+              ((unsafe(b.*.size) & _PREV_FREE) != usize(0)) => {
+                // The block before `b` is free: it takes the front.
+                prev := unsafe(b.*.prev_phys).unwrap();
+                _remove(h, prev);
+                unsafe(prev.*.size = ((prev.*.size & _FLAGS) | (_bsize(prev) + front)));
+                _insert(h, prev);
+                unsafe(nb.*.prev_phys = .Some(prev));
+              },
+              true => {
+                unsafe(b.*.size = (front | _FREE));
+                _insert(h, b);
+                unsafe(nb.*.prev_phys = .Some(b));
+              }
+            );
+            unsafe(nb.*.size = ((bsize0 - front) | _PREV_FREE));
+            after := _next_phys(nb);
+            unsafe(after.*.size = (after.*.size & ~_PREV_FREE));
+            unsafe(after.*.prev_phys = .Some(nb));
+            c := _ctrl(h);
+            unsafe(c.*.live_bytes = (c.*.live_bytes - front));
+            Option(*void).Some(_payload(nb))
+          }
+        )
+      }
+    )
+  )
+);
+_free_block :: (fn(h : *TlsfHeap, p : *void) -> unit)({
+  base := registry.address_of((*void)(unsafe(h.*.base).unwrap()));
+  at := registry.address_of(p);
+  cond(
+    ((at < base) || (at >= (base + unsafe(h.*.len)))) => panic(&"TlsfHeap.free: the block is not from this heap"),
+    true => ()
+  );
+  mut(b) := _block_of(p);
+  cond(
+    ((unsafe(b.*.size) & _FREE) != usize(0)) => panic(&"TlsfHeap.free: the block was freed twice"),
+    true => ()
+  );
+  freed := _bsize(b);
+  next := _next_phys(b);
+  cond(
+    ((unsafe(next.*.size) & _FREE) != usize(0)) => {
+      _remove(h, next);
+      unsafe(b.*.size = ((b.*.size & _FLAGS) | (freed + _bsize(next))));
+    },
+    true => ()
+  );
+  cond(
+    ((unsafe(b.*.size) & _PREV_FREE) != usize(0)) => {
+      prev := unsafe(b.*.prev_phys).unwrap();
+      _remove(h, prev);
+      unsafe(prev.*.size = ((prev.*.size & _FLAGS) | (_bsize(prev) + _bsize(b))));
+      b = prev;
+    },
+    true => ()
+  );
+  after := _next_phys(b);
+  unsafe(after.*.size = (after.*.size | _PREV_FREE));
+  unsafe(after.*.prev_phys = .Some(b));
+  unsafe(b.*.size = (b.*.size | _FREE));
+  _insert(h, b);
+  c := _ctrl(h);
+  unsafe(c.*.live_bytes = (c.*.live_bytes - freed));
+  unsafe(c.*.live_blocks = (c.*.live_blocks - usize(1)));
+});
+// Resize the block of `p` to hold `size` bytes without moving it: shrink it
+// (the tail goes back, merged with a free block after it), or grow it into a
+// free block after it. `false` when neither fits.
+_resize_in_place :: (fn(h : *TlsfHeap, p : *void, size : usize) -> bool)(
+  cond(
+    (size >= unsafe(h.*.len)) => false,
+    true => {
+      needed := _needed(cond((size == usize(0)) => usize(1), true => size));
+      b := _block_of(p);
+      cur := _bsize(b);
+      c := _ctrl(h);
+      cond(
+        (needed <= cur) => {
+          rem := (cur - needed);
+          cond(
+            (rem >= _MIN_BLOCK) => {
+              unsafe(b.*.size = (needed | (b.*.size & _FLAGS)));
+              tail := _at(b, needed);
+              unsafe(tail.*.prev_phys = .Some(b));
+              unsafe(tail.*.size = (rem | _FREE));
+              mut(after) := _next_phys(tail);
+              // A free block after the tail merges with it: no two free
+              // blocks are ever neighbours.
+              cond(
+                ((unsafe(after.*.size) & _FREE) != usize(0)) => {
+                  _remove(h, after);
+                  unsafe(tail.*.size = ((tail.*.size & _FLAGS) | (rem + _bsize(after))));
+                  after = _next_phys(tail);
+                },
+                true => ()
+              );
+              _insert(h, tail);
+              unsafe(after.*.size = (after.*.size | _PREV_FREE));
+              unsafe(after.*.prev_phys = .Some(tail));
+              unsafe(c.*.live_bytes = (c.*.live_bytes - rem));
+            },
+            true => ()
+          );
+          true
+        },
+        true => {
+          next := _next_phys(b);
+          avail := (cur + _bsize(next));
+          cond(
+            (((unsafe(next.*.size) & _FREE) != usize(0)) && (avail >= needed)) => {
+              _remove(h, next);
+              unsafe(b.*.size = ((b.*.size & _FLAGS) | avail));
+              bsize := _split(h, b, needed);
+              cond(
+                (bsize == avail) => {
+                  nb := _next_phys(b);
+                  unsafe(nb.*.size = (nb.*.size & ~_PREV_FREE));
+                },
+                true => ()
+              );
+              unsafe(c.*.live_bytes = ((c.*.live_bytes + bsize) - cur));
+              cond(
+                (unsafe(c.*.live_bytes) > unsafe(c.*.peak_bytes)) => {
+                  unsafe(c.*.peak_bytes = c.*.live_bytes);
+                },
+                true => ()
+              );
+              true
+            },
+            true => false
+          )
+        }
+      )
+    }
+  )
+);
+// The allocator's record, reached through its registry slot.
+_STALE_ALLOC :: "allocation through a TlsfAllocator that was dropped: this Allocator value outlived the allocator it came from";
+_STALE_REALLOC :: "realloc routed to a TlsfAllocator that was dropped";
+_STALE_FREE :: "free routed to a TlsfAllocator that was dropped";
+_heap :: (fn(s : *registry.Slot) -> *TlsfHeap)((*TlsfHeap)(registry.state_of(s)));
+_tlsf_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
+  s := registry.enter(ticket, _STALE_ALLOC);
+  p := TlsfHeap.alloc(_heap(s), size, align);
+  cond(p.is_some() => registry.count_alloc(s, size), true => ());
+  registry.leave(s);
+  p
+});
+_tlsf_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_FREE);
+      _free_block(_heap(s), p);
+      registry.count_free(s, size);
+      registry.leave(s);
+    },
+    .None => ()
+  )
+);
+_tlsf_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+  s := registry.enter(ticket, _STALE_REALLOC);
+  q := TlsfHeap.realloc(_heap(s), ptr, old_size, new_size, align);
+  cond(
+    q.is_some() => cond(
+      ptr.is_some() => registry.count_resize(s, old_size, new_size),
+      true => registry.count_alloc(s, new_size)
+    ),
+    true => ()
+  );
+  registry.leave(s);
+  q
+});
+// The kind as an `AllocOps` implementor; `state` is the ticket (see
+// `fixed-buffer.yo`).
+_TlsfKind :: struct();
+impl(
+  _TlsfKind,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_tlsf_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _tlsf_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
+      _tlsf_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+    )
+  )
+);
+// SAFETY: the kind has no state of its own; the slot it names is locked on
+// every call.
+impl(_TlsfKind, Sync());
+/// A TLSF allocator over a buffer lent for the allocator's whole life. See
+/// the module notes.
+TlsfAllocator :: struct(buf : &mut [u8], ticket : usize);
+impl(
+  TlsfAllocator,
+  /// An allocator over `buf`. The buffer stays lent until the allocator is
+  /// dropped. A buffer too small for the control block (about 8.5 KiB) serves
+  /// nothing. Panics when too many allocators are alive at once (65535 on a
+  /// 32-bit target).
+  new : (fn(buf : &mut [u8]) -> Self)({
+    r := match(
+      GlobalAllocator.malloc(size_of(TlsfHeap)),
+      .Some(m) => (*TlsfHeap)(m),
+      .None => panic(&"TlsfAllocator.new: out of memory")
+    );
+    // SAFETY: `r` is a fresh block of `size_of(TlsfHeap)` bytes.
+    unsafe(r.* = TlsfHeap.over(__yo_slice_ptr(buf), __yo_slice_len(buf)));
+    t := registry.open((*void)(r));
+    TlsfAllocator(buf : buf, ticket : t)
+  }),
+  /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
+  /// names this allocator until it is dropped, wherever the handle moves.
+  allocator : (fn(self : &Self) -> Allocator)(
+    // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
+    // read it back as a number, never through the pointer.
+    Allocator.from_raw((*_TlsfKind)(registry.ctx_of(self.ticket).unwrap()))
+  ),
+  /// The bytes of the buffer the heap uses, control block included.
+  capacity : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := TlsfHeap.capacity(_heap(s));
+    registry.leave(s);
+    n
+  }),
+  /// Bytes in blocks placed here and not freed, block headers and owner
+  /// prefixes included.
+  used_bytes : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := TlsfHeap.live_bytes(_heap(s));
+    registry.leave(s);
+    n
+  }),
+  /// The most `used_bytes` has been.
+  peak_bytes : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := TlsfHeap.peak_bytes(_heap(s));
+    registry.leave(s);
+    n
+  }),
+  /// Blocks placed here and not yet freed.
+  live_blocks : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := registry.live_of(s);
+    registry.leave(s);
+    n
+  }),
+  /// Panics if a block placed here is live. Afterwards every `Allocator`
+  /// value made from this allocator is stale.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      r := registry.close(self.ticket, "TlsfAllocator dropped");
+      GlobalAllocator.free(.Some(r));
+    })
+  )
+);
+export(TlsfAllocator);

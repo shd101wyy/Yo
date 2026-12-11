@@ -162,7 +162,7 @@ export(main);
 它不是通用的提速手段：全局分配器（mimalloc）的快速路径已经很快，在期待提速之前先
 测量。
 
-std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`ArenaAllocator`、`FailingAllocator`、`LoggingAllocator`、`CAllocator` 和 `PageAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
+std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`ArenaAllocator`、`TlsfAllocator`、`FailingAllocator`、`LoggingAllocator`、`CAllocator` 和 `PageAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
 
 ## std 的分配器：`std/heap`
 
@@ -318,6 +318,48 @@ export(main);
 - **arena 不借用缓冲区**，因此与 `FixedBufferAllocator` 不同，句柄可以被返回、存储
   或发送到其他线程。
 - **线程安全。** 后备分配器在 arena 的锁内被调用。
+
+### `TlsfAllocator`（`std/heap/tlsf`）
+
+基于你借给它的缓冲区的通用分配器：分配块可以按任意顺序释放，每个被释放的块会与相邻的
+空闲块合并，`alloc`、`free` 和原地 `realloc` 都是常数时间（两级分离适配算法 TLSF）。
+适用于必须在固定区域内长期运行的工作负载。
+
+```yo
+{ TlsfAllocator } :: import("std/heap/tlsf");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(buf) := Array(u8, 65536).fill(u8(0)); // `buf` is lent until `tlsf` is dropped
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  mut(round) := i32(0);
+  while(round < i32(100), {
+    mut(xs) := ArrayList(i64).new(alloc : .Some(tlsf.allocator()));
+    mut(i) := i64(0);
+    while(i < i64(500), {
+      xs.push(i);
+      i = (i + i64(1));
+    });
+    round = (round + i32(1));
+  });
+  println(`${tlsf.live_blocks()} blocks live, peak ${tlsf.peak_bytes()} bytes of ${tlsf.capacity()}`); // 0 blocks live, peak 4128 bytes of 65520
+});
+export(main);
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `TlsfAllocator.new(buf : &mut [u8]) -> Self` | 基于 `buf` 的分配器。其中约 8.5 KiB 用于控制块；更小的缓冲区不提供任何分配。 |
+| `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
+| `capacity`、`used_bytes`、`peak_bytes`、`live_blocks`（`self : &Self`） | 堆使用的缓冲区字节数；存活分配块的字节数（含块头）；它曾达到的最大值；已放置且尚未释放的分配块数。 |
+
+- **缓冲区在分配器的整个生命期内被借出**，规则与 `FixedBufferAllocator` 相同（E0911、
+  E0912、E0909）；仍有存活分配块时丢弃分配器同样会 panic。
+- **耗尽时分配器返回 `.None`**；放置的 `Box.new` 随后以内存不足 panic。超过 4 GiB 的
+  缓冲区只使用前 4 GiB。
+- **过期的 `Allocator` 值会 panic**，与 `FixedBufferAllocator` 相同。
+- **线程安全。** 每个操作都持有分配器的锁。
 
 ### `FailingAllocator`（`std/heap/failing`）
 
