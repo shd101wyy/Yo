@@ -322,7 +322,12 @@ E0634 is an error. Nothing else about the check changed: the same hooks, the sam
 - **Cost:** `check ./src` 6,370,055,250,170 → 6,442,515,356,278 instructions (+1.14%), `check ./std`
   287,378,066,640 → 291,649,072,037 (+1.49%): a stage 1 of develop `231ff12e0` (which already runs the
   check, as a warning) against one of GCM-3 `54d5b5a6c`, both built by the v0.2.86 seed. Accepted
-  (VERDICTS-107 §6); an attribution profile is owed by Generation B.
+  (VERDICTS-107 §6); an attribution profile is owed by Generation B. Allocation calls of
+  `check src/main.yo` (the work ratchet) rose 6,107,833,527 → 6,344,182,903 (+3.9%), past the ratchet's
+  ceiling. A sampling allocation profile put about 209M of the +236M in `inherent_blanket_providers`, which
+  copied the whole unit-key generic-impl bucket for every method call with two inherent candidates.
+  `_inherent_blankets_defining` now tests the entries in place, and the count on develop `db07e2db7` went
+  6,348,439,284 → 6,130,701,774. The instruction profile is still owed.
 - **Still open, not GCM-3's:** a bounded use the trial cannot resolve (`bound` with `resolved=0`,
   a member of a blanket impl among them) stops the body's trial there, so a missing site after it in
   the same expression is not reached; the copy class (above).
