@@ -1,6 +1,6 @@
 # Lexical handlers: a handler is a value, an operation is a trait call, resumption is a coroutine
 
-**Status: Adopted 2026-12-05 (maintainer: M1–M8 as recommended in §12), not started.** The maintainer chose the direction on 2026-12-05: lexically passed, capability-passing-style, one-shot handlers, with the constraint that they must not weaken formal verification. This document is the design (Fable 5.2); §12 records the decisions. LH-0b landed in v0.2.85; LH-5a is built (branch `v0287/lh5a`); nothing else is. The inherited-contract defect of §7.5 (M3, LH-0b) is S1; LH-0b fixes it in v0.2.85 (`issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`), ahead of this plan.
+**Status: Adopted 2026-12-05 (maintainer: M1–M8 as recommended in §12), not started.** The maintainer chose the direction on 2026-12-05: lexically passed, capability-passing-style, one-shot handlers, with the constraint that they must not weaken formal verification. This document is the design (Fable 5.2); §12 records the decisions. LH-0b landed in v0.2.85; LH-5a is built (branch `v0287/lh5a`); LH-2 is built (branch `v0288/lh2`: observers on a concrete receiver, OB3; `v0288/lh2b`, stacked on GCM-4's LH-1: OB2); nothing else is. The inherited-contract defect of §7.5 (M3, LH-0b) is S1; LH-0b fixes it in v0.2.85 (`issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`), ahead of this plan.
 
 The fact base is `origin/develop` `8dcba322d` and 26 probe files run on a develop-built v0.2.83 binary (`yo-afa4c-cdbf3f881`) with the tree's `std` and Z3 5.1.0. Each probe named below (`p01`, `v02`, `f2`, …) is a file in the author's scratch directory `lexh-probes/`; the probe sources are not in the tree, and LH-0a's corpus (§8) is where they land. Evidence labels: **measured** (I ran it), **read** (from a plan or the source), **recalled** (another language, from memory, not re-checked today). *Judgment* marks an assessment.
 
@@ -524,6 +524,8 @@ twice :: (
 | **OB3** | In each `impl`, an observer's body must be a legal `logic` body over `self` (one expression, no loop, no assignment, no call outside §4.2's table). This is checked in every mode. On a concrete receiver the observer means that body |
 | **OB4** | An observer is executable, so a clause that calls one can run, and D10 holds |
 
+**As built (LH-2, v0.2.88).** OB1 needs a definition that an `impl` can be checked against, so a member is an observer when it has the signature (a `self : &Self` receiver, no clause) *and* a clause of a member of the same trait calls it on a `Self`-typed parameter. Taken alone, the signature would make every `impl` of `PartialEq.eq`, and of every other contract-free `&Self` member, subject to OB3. A bounded function's clause may read an observer of its bound; a contract-free member that no clause of its trait reads stays outside the subset there, since no `impl` of it was checked to be a function of its receiver. OB3's form error is E0637. On a concrete receiver the observer is A3's spec-transparent call: the verifier now resolves a method callee through the call node, which also fixes the misleading reason of §8's third finding.
+
 This extends SPEC_AND_PROOF §4.2's row "executable, no contract, functional body" from a function to a trait member. A `logic` member (erased, for a ghost model such as "the sequence of everything logged") is the natural next step and is not in v1 (§11, Q3).
 
 **What the installer learns.** After `evens(n, &mut s)` with `s : Sum`, the performer's `ensures` speaks through observers, and on the concrete `Sum` they mean their bodies, so the installer gets a fact about `s.total`. For a handler that *borrows* installer state (§3.2, a literal with `&mut total`), v1 is weaker: when the handler's loan ends, the lent places are unknown. The installer that needs a proved fact owns the state in the handler and reads it back. Tracking a reference field through the record is listed in §8 as on demand.
@@ -632,13 +634,13 @@ Sizes: S up to two days, M up to a week, L one to two weeks. Lanes are POST_VBD_
 
 *Judgment on size:* LH-0b 100–200 lines; LH-1 300–500 and LH-2 300–400 in the verifier; LH-3 600–900 across the evaluator and codegen, most of it shared with closures. Not measured.
 
-**Found while probing (v0.2.83 develop build).** The first two are fixed by LH-0b (v0.2.85): `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md` and `issues/fixed/2026-12-05-a-verified-caller-misses-the-contract-an-impl-in-a-runtime-module-inherits.md`. The third is filed as `issues/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md`.
+**Found while probing (v0.2.83 develop build).** The first two are fixed by LH-0b (v0.2.85): `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md` and `issues/fixed/2026-12-05-a-verified-caller-misses-the-contract-an-impl-in-a-runtime-module-inherits.md`. The third is fixed by LH-2: `issues/fixed/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md`.
 
 | Finding | Probe | Severity | Blocks |
 | --- | --- | --- | --- |
 | A clause-less impl method does not assert the trait contract it inherits; `verify+` reports "the runtime assert stays"; a verified caller in the same module proves a divisor from it and the program stops at the proved division | `v04`, `v04b`, `v04c`, `f2` | **S1** (a false proof, as F8 was) | everything here; LH-0b. **Fixed in v0.2.85** |
 | A verified caller does not see the trait's contract when the clause-less implementation is in a `runtime`-mode module: "call to a callee without contracts" | `f1` | S3 (a lost proof, sound) | LH-0b. **Fixed in v0.2.85** |
-| A clause that calls a contract-free member on a concrete receiver is refused as "recursive logic function without a resolvable body": the text names the wrong cause | `v03` | S3 | LH-2 replaces it |
+| A clause that calls a contract-free member on a concrete receiver is refused as "recursive logic function without a resolvable body": the text names the wrong cause | `v03` | S3 | LH-2 replaces it. **Fixed in v0.2.88** |
 
 ## 9. Deliberately excluded
 
