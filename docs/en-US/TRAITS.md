@@ -763,7 +763,7 @@ assert(b.*.norm1() == 9);
   `T : ?Sized`, the traits whose meaning is the payload's value: `Display`,
   `Debug`, `Eq`, `Ord`, `Hash`. Each is a declared impl bounded on `T`.
   Every other member of the payload is reached through `.*`. So `${err}` and
-  `println(&err)` print an `err : Box(Dyn(Error, Clone))`, two `Arc` handles
+  `println(&err)` print an `err : Box(Dyn(Error))`, two `Arc` handles
   are equal when their payloads are, a handle sorts, keys a map and `cmp`s as
   its payload does, and a second impl of one of these traits for a handle is
   E0612:
@@ -776,13 +776,12 @@ assert(b.*.norm1() == 9);
   impl(Point, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write(&`(${self.x}, ${self.y})`))));
   MathError :: enum(DivisionByZero);
   impl(MathError, Display(fmt : ((self, f) -> f.write(&`Division by zero`))), Error());
-  derive(MathError, Clone);
   main :: (fn() -> unit)({
     p := Rc.new(Point(x : 3, y : 4));
     println(`p = ${p}`); // p = (3, 4): the Rc renders as its payload
     a := Arc.new(i32(2));
     assert((a == Arc.new(i32(2))) && (a < Arc.new(i32(3))), "by payload");
-    (err : Box(Dyn(Error, Clone))) = dyn(Box.new(MathError.DivisionByZero));
+    (err : Box(Dyn(Error))) = dyn(Box.new(MathError.DivisionByZero));
     println(`Error: ${err}`); // Error: Division by zero
   });
   export(main);

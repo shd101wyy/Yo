@@ -968,8 +968,9 @@ io.async(e => { w := i32(5); w }) // CORRECT — name the `Io` parameter
 - An unsized type by value is E0619; `unsize(a)` of a value and `dyn(v)` of a plain value are E0620.
 - `generic(T : ?Sized)` opts a generic in; a trait's associated type opts in the same way
   (`Target : ?Sized`; `Self.Target` then lives only behind a pointer).
-- `AnyError` is `Box(Dyn(Error, Clone))` (`std/error.yo`); `d.clone()` copies a `Dyn(Trait, Clone)`. `throw`
-  takes the error by value, so a handler owns what it catches.
+- `AnyError` is `Box(Dyn(Error))` (`std/error.yo`), move-only; `d.clone()` copies a `Dyn(Trait, Clone)`.
+  `Error.source()` lends the cause (`Option(&Dyn(Error))`); `root_cause(&err.*)` and `error_chain(&err.*)`
+  walk the chain.
 
 ### A callable into a `Dyn(Fn(...))` slot is always spelled (E0618)
 

@@ -110,9 +110,9 @@ entries := match(
 ## The `Error` trait and `AnyError`
 
 `Error` is the trait an error type implements (it requires `Display`).
-`AnyError` is `Box(Dyn(Error, Clone))`: an owned error of any type that
-implements `Error` and `Clone`, for a function whose failures come from more
-than one source, the way Rust programs use `Box<dyn Error>` or `anyhow::Error`.
+`AnyError` is `Box(Dyn(Error))`: an owned, move-only error of any type that
+implements `Error`, for a function whose failures come from more than one
+source, the way Rust programs use `Box<dyn Error>` or `anyhow::Error`.
 
 ```yo
 { Error, AnyError } :: import("std/error");
@@ -137,7 +137,6 @@ impl(
   ),
   Error()
 );
-derive(MathError, Clone);
 // `try` passes a MathError on from a body whose error type is AnyError:
 impl(AnyError, From(MathError)(from : (e -> dyn(Box.new(e)))));
 
@@ -165,9 +164,10 @@ export(main);
 ```
 
 Every error enum the standard library returns has its `From` impl into
-`AnyError`, so `try` passes it on from an `AnyError` body. `root_cause` and
-`error_chain` (`std/error`) walk an error's `source()` chain, and `Context`
-wraps an error with a message.
+`AnyError`, so `try` passes it on from an `AnyError` body. `source()` lends an
+error's cause as an `Option(&Dyn(Error))`; `root_cause(&err.*)` and
+`error_chain(&err.*)` (`std/error`) walk that chain without copying, and
+`Context` wraps an error with a message.
 
 ## One error enum over several
 

@@ -351,7 +351,7 @@ subscript (`xs(i).m()`) or the lend, or move it out (`xs.pop()`).
 
 **Errors move by value.** A `Result(T, AnyError)` owns its error, so the caller that matches
 `.Err(err)` keeps it (stores it, returns it, wraps it in a `Context`) by moving it, and lends it to
-a function that only reads it. `AnyError` is `Box(Dyn(Error, Clone))`.
+a function that only reads it. `AnyError` is `Box(Dyn(Error))`.
 
 ## Summary of Design
 

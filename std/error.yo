@@ -40,28 +40,22 @@ Error :: trait(
   ///
   /// Rust's `Error::source`. Defaulted to `.None`, so an error with nothing
   /// underneath it implements the trait by saying only what it is; a wrapper
-  /// overrides it to hand back what it wrapped. The returned `Dyn` keeps the
-  /// `Error` trait, so a caller can follow it to the root cause.
-  /// The result is an `AnyError` (it lists `Clone`): the wrapper keeps its
-  /// cause and hands back a clone.
-  (source : (fn(self : &Self) -> Option(Box(Dyn(SelfTrait, Clone))))) ?= (self -> .None),
+  /// overrides it to lend what it wrapped (`.Some(&self.cause.*)`). The
+  /// lent `Dyn` keeps the `Error` trait, so a caller can follow it to the
+  /// root cause; nothing is copied.
+  (source : (fn(self : &Self) -> Option(&Dyn(SelfTrait)))) ?= (self -> .None),
   where(Self <: Display)
 );
 export(Error);
-/// Type-erased dynamic error type. Wraps any type implementing `Error` and
-/// `Clone`.
+/// Type-erased dynamic error type. Wraps any type implementing `Error`.
 ///
 /// It is a `Box` of the unsized trait object (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 49): the box owns its payload uniquely, as Rust's
-/// `Box<dyn Error>` does, and `dyn(Box.new(e))` builds one.
-///
-/// The `Clone` bound is an INTERIM, not a decision: only the chain API uses
-/// it (`Error.source` hands back a clone of the cause, `root_cause`,
-/// `error_chain`), because `Option(&T)` is not a type yet. Once it is
-/// (decision 43 step 3), `AnyError` becomes a move-only `Dyn(Error)` and
-/// `Error.source` returns a borrow. Until then a payload must be `Clone`;
-/// `derive(MyError, Clone)` gives it one.
-AnyError :: Box(Dyn(Error, Clone));
+/// `Box<dyn Error>` does, and `dyn(Box.new(e))` builds one. It is move-only:
+/// a caller that keeps an error moves it, and a reader borrows it
+/// (`&err.*` is the `&Dyn(Error)` that `Error.source`, `root_cause` and
+/// `error_chain` walk).
+AnyError :: Box(Dyn(Error));
 export(AnyError);
 /// Allows using `String` directly as an error type.
 impl(String, Error());
@@ -114,7 +108,6 @@ Context :: struct(
   /// The error that caused it.
   cause : AnyError
 );
-derive(Context, Clone);
 export(Context);
 impl(
   Context,
@@ -137,48 +130,31 @@ impl(
 impl(
   Context,
   Error(
-    source : (fn(self : &Self) -> Option(AnyError))(
-      Option(AnyError).Some(self.cause.clone())
-    )
+    source : (fn(self : &Self) -> Option(&Dyn(Error)))(.Some(&self.cause.*))
   )
 );
 /// The innermost error in a chain — Rust's `anyhow::Error::root_cause`.
 ///
-/// Follows `source()` until an error reports none, and returns that one. An
+/// Follows `source()` until an error reports none, and lends that one. An
 /// error with nothing underneath it is its own root cause, so this never
 /// returns `.None` and callers need no unwrapping.
 ///
 /// ```yo
 /// { root_cause } :: import("std/error");
-/// e := dyn(Box.new(Context.new("while loading the config", dyn(Box.new(io_err)))));
-/// println(root_cause(e).to_string()); // the io error, not the context
+/// (e : AnyError) = dyn(Box.new(Context.new("while loading the config", dyn(Box.new(io_err)))));
+/// println(root_cause(&e.*).to_string()); // the io error, not the context
 /// ```
-///
-/// Spelled with `match` rather than `Option` methods deliberately: the result
-/// of `source()` is an `Option(Dyn(Error))`, and an `Option` of a trait object
-/// cannot take an inherent `Option` method — the specialization is called but
-/// never emitted, so the C fails to compile
-/// (issues/fixed/option-of-a-trait-object-never-emits-its-inherent-methods.md). That
-/// is a separate open defect; this walk stays clear of it.
-root_cause :: (fn(err : &AnyError) -> AnyError)({
-  (mut(cur) : AnyError) = err.clone();
-  (mut(walking) : bool) = true;
-  while(walking, {
-    match(
-      cur.*.source(),
-      .Some(next) => {
-        cur = next;
-      },
-      .None => {
-        walking = false;
-      }
-    );
-  });
-  cur
-});
+root_cause :: (fn(err : &Dyn(Error)) -> &Dyn(Error))(
+  match(
+    err.source(),
+    .Some(next) => &root_cause(next),
+    .None => err
+  )
+);
 export(root_cause);
 /// An iterator over an error and everything underneath it — Rust's
-/// `anyhow::Error::chain` / `std::error::Report`'s walk.
+/// `anyhow::Error::chain` / `std::error::Report`'s walk. Each link is lent
+/// from the error the chain starts at.
 ///
 /// The first `next()` yields the error the chain was built from, then each
 /// `source()` in turn, ending when one reports `.None`. So a chain always has
@@ -188,44 +164,33 @@ export(root_cause);
 /// { error_chain } :: import("std/error");
 ///
 /// (e : AnyError) = dyn(Box.new(Context.new("while loading config", io_err)));
-/// (n : usize) = usize(0);
-/// mut(it) := error_chain(e);
-/// (going : bool) = true;
-/// while(going, {
-///   match(
-///     it.next(),
-///     .Some(link) => {
-///       n = (n + usize(1));
-///     },
-///     .None => {
-///       going = false;
-///     }
-///   );
+/// mut(n) := usize(0);
+/// for(error_chain(&e.*), link => {
+///   println(link.to_string());
+///   n = (n + usize(1));
 /// });
 /// ```
-///
-/// The cursor is spelled with `match` rather than `Option`'s inherent methods
-/// throughout: `Option(Dyn(Trait))` cannot take one — the specialization is
-/// called but never emitted, so the C fails to compile
-/// (issues/fixed/option-of-a-trait-object-never-emits-its-inherent-methods.md).
-ErrorChain :: struct(_cur : Option(AnyError));
+ErrorChain :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(_cur : Option(&(Dyn(Error), p)))
+);
+/// `e.source()`, with the result's origin named: the cause lives as long as
+/// the error it is lent from.
+_source_of :: (fn(generic(p : Origin), e : &(Dyn(Error), p)) -> Option(&(Dyn(Error), p)))(e.source());
 /// Start a chain at `err`. The first `next()` returns `err` itself.
-error_chain :: (fn(err : &AnyError) -> ErrorChain)(
-  ErrorChain(_cur : Option(AnyError).Some(err.clone()))
+error_chain :: (fn(err : &Dyn(Error)) -> ErrorChain(err))(
+  ErrorChain(err)(_cur : .Some(err))
 );
 impl(
-  ErrorChain,
+  generic(p : Origin),
+  ErrorChain(p),
   Iterator(
-    Item : AnyError,
-    next : (fn(self : &mut Self) -> Option(AnyError))(
-      match(
-        self._cur.take(),
-        .Some(cur) => {
-          self._cur = match(cur.*.source(), .Some(nx) => Option(AnyError).Some(nx), .None => Option(AnyError).None);
-          Option(AnyError).Some(cur)
-        },
-        .None => Option(AnyError).None
-      )
+    Item : &(Dyn(Error), p),
+    next : (fn(self : &mut Self) -> Option(&(Dyn(Error), p)))(
+      {
+        out := self._cur;
+        self._cur = match(out, .Some(cur) => _source_of(cur), .None => .None);
+        out
+      }
     )
   )
 );
