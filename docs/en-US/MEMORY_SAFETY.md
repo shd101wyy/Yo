@@ -69,6 +69,8 @@ Each of the following is a compile error in a file without `pragma(Pragma.AllowU
 
 The principle: **anything that could let a user write UB is gated.** If the user can't construct a raw pointer, they can't dereference one — full stop.
 
+A type may be named as a parameter type when the pointers it holds sit in `_`-private fields, which no code outside the type's module can reach. `JoinHandle(T)`, `ScopedJoinHandle(T)`, `ArrayList(T)` and the other owning containers are such types, so a safe file writes `fn(h : JoinHandle(i32), io : Io)` and `fn(hs : &ArrayList(JoinHandle(i32)))`. A struct with a public pointer field is not, and what a private pointer points at still counts: a type holding a `*(u8)` behind a pointer is rejected as a parameter.
+
 ## The Optimistic Panic Vocabulary: `unwrap` Is Banned in Safe Code
 
 `.unwrap()`, `.expect(...)`, `.unwrap_err()`, and `.expect_err(...)` on an `Option`/`Result` are **compile errors in safe files**. The receiver's type already says "this might fail"; the call throws that information away and aborts the program on the failure case. Handle the failure instead:

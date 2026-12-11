@@ -44,10 +44,24 @@ it carries `pragma(Pragma.AllowUnsafe)`, and std's own signatures
 (`join_all(handles : ArrayList(JoinHandle(T)), io)`) are in std, which is
 implicitly unsafe-capable.
 
-## Fix direction
+## Fix
 
-Make `JoinHandle(T)` an opaque handle in the parameter gate, as `Io` is
-(`is_prelude_io_struct` beside it). `ScopedJoinHandle(T)` stays out: a value
-holding one cannot be passed by value anyway (E0909). The test is a safe
-`tests/async/` file whose helper takes a `JoinHandle(i32)` and an
-`ArrayList(JoinHandle(i32))`: it fails to compile before the fix.
+**Fixed 2026-12-12** (v0.2.88, lane `jhparam`). The gate's walk
+(`_type_repr_contains_raw_ptr`, `src/types/utils.yo`) now skips a `_`-private
+pointer field when it runs for the parameter gate: a type whose pointer sits in
+a field that is not nameable outside its module (`JoinHandle`'s `__future`,
+`ArrayList`'s `_ptr`, `ScopedJoinHandle`'s `__future`) exposes no pointer to a
+caller. The pointee still counts, so `JoinHandle(*(u8))` stays rejected. This
+is the privacy rule VERDICTS-112 puts in place of the whole gate (UA-A), not a
+third name on the opaque-handle list beside `Io` and `Allocator`; the list
+stays for the two types whose pointer fields are public until UA-B makes them
+private. Private is the compiler's own rule (`is_private_member_name`: a `_`
+prefix, not `___`, not a positional `_0`).
+
+`ScopedJoinHandle(T)` has the same shape and is no longer rejected by the gate
+either; its own second-class rules (E0909 and the others) apply where a value
+of it is used, not at the signature.
+
+Regression test: `tests/async/join-handle-parameter.test.yo` (a safe file, no
+pragma): a helper taking a `JoinHandle(i32)`, one taking an
+`&ArrayList(JoinHandle(i32))`, one consuming an `ArrayList(JoinHandle(i32))`.
