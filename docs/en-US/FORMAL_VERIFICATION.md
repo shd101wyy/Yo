@@ -52,7 +52,7 @@ verified call sites; only its own body goes unverified.
 
 A function declared by `extern(...)` or `c_include(...)` has no body, so it
 carries no contract: a `requires`, `ensures`, `decreases` or `assumed()` there
-is E0946, because nothing would check it. The Yo function that calls the
+is E0947, because nothing would check it. The Yo function that calls the
 declaration inside `unsafe(...)` states the contract, and its `ensures` is
 asserted at every return.
 

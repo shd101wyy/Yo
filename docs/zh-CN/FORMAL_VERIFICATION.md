@@ -46,7 +46,7 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 函数在验证调用点仍然提供可用的契约；只是它自己的函数体不被验证。
 
 由 `extern(...)` 或 `c_include(...)` 声明的函数没有函数体，因此不带契约：写在那里的
-`requires`、`ensures`、`decreases` 或 `assumed()` 是 E0946，因为没有任何东西会检查它。
+`requires`、`ensures`、`decreases` 或 `assumed()` 是 E0947，因为没有任何东西会检查它。
 请在于 `unsafe(...)` 中调用该声明的 Yo 函数上写契约，它的 `ensures` 会在每次返回处被断言。
 
 调用除结果之外可能改变的东西称为它的**框架（frame）**。传给 `&mut`
