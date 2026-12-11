@@ -586,7 +586,8 @@ default).
   `global_allocator` by value is E0963: it would copy the state it was
   declared with.
 - **Only the root declares it** (E0960 in an imported module or a library
-  build), and only a `GlobalAlloc` type can be bound (E0962). A root that
+  build: a library's blocks always come from the C library's heap), and only a
+  `GlobalAlloc` type can be bound (E0962). A root that
   declares it cannot also be compiled with `--allocator fixed`,
   `--allocator mimalloc`, `--heap-size` or `--debug-heap` (E0964).
   `--allocator debug`, and `yo test --allocator debug`, wrap the declared heap

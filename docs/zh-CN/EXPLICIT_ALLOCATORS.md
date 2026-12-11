@@ -517,7 +517,8 @@ export(main);
   调用在分配器自己的一次性协议下完成设置。
 - **`addr_of(global_allocator)` 就是正在运行的静态变量。** 按值读取
   `global_allocator` 是 E0963：那会复制它声明时的状态。
-- **只有根模块能声明它**（在被导入的模块或库构建中是 E0960），且只能绑定
+- **只有根模块能声明它**（在被导入的模块或库构建中是 E0960：库的块总是来自 C 库的
+  堆），且只能绑定
   `GlobalAlloc` 类型（E0962）。声明了它的根模块不能同时用 `--allocator fixed`、
   `--allocator mimalloc`、`--heap-size` 或 `--debug-heap` 编译（E0964）。
   `--allocator debug` 和 `yo test --allocator debug` 会用泄漏与释放后使用检查包裹所

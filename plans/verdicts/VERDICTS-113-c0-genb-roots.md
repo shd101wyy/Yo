@@ -171,7 +171,7 @@ The intermediate state is coherent, because Generation A defined it: flags still
 - "Reading historical documents": add a row, "a function or line 'in `src/main.yo`' in a record before v0.2.88" reads as `src/cli.yo`.
 - Build block: `yo compile src/main.yo --skip-c-compiler --std-path ./std`.
 
-`issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md`: moved to `issues/retired/` with a `## Decision` naming option (b), this verdict and the filed bug.
+`issues/retired/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` (filed under `issues/questions/`): moved to `issues/retired/` with a `## Decision` naming option (b), this verdict and the filed bug.
 
 ## What would change my mind
 
