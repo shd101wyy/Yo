@@ -946,7 +946,8 @@ is_prefix_capable_operator :: (fn(t : &Token) -> bool)(
 ///     Removing such a group would splice an operator chain into the
 ///     surrounding expression, changing grouping or making it illegal.
 /// A LEADING run of prefix-capable operators (`(-x)`, `(?*(x))`) is not
-/// infix: prefix calls are single operands. Top-level commas/semicolons
+/// infix: prefix calls are single operands, and neither is a postfix deref
+/// (`p.*`, `a.*.b`), a link of the dot chain. Top-level commas/semicolons
 /// (multi-arg calls, multi-statement groups) and a leading infix-only
 /// operator make the content neither.
 GroupContentShape :: struct(
@@ -977,6 +978,12 @@ classify_group_content :: (
           );
           if(at_top_level, {
             cond(
+              // A postfix deref (`def.*.is_impl`) is a link of the dot
+              // chain, not an infix operator: `!(def.*.is_impl)` holds one
+              // postfix expression and elides like `!(a.b)`.
+              is_postfix_deref_operator(tokens, i) => {
+                seen_primary = true;
+              },
               (t.*.kind == TokenKind.Operator) => cond(
                 seen_primary => {
                   has_infix = true;
@@ -3577,7 +3584,7 @@ FmtItemSpan :: struct(
 derive(FmtItemSpan, Copy, Clone);
 /// A token's one-byte span; `.None` for a token the parser minted without
 /// a position (`byte_offset` 0 — a real token at offset 0 starts the first
-/// item, whose span the caller then opens at 0 anyway).
+/// item, whose span `fmt_verify_reparse` opens at 0 anyway).
 _fmt_token_span :: (fn(tok : &Token) -> Option(FmtItemSpan))(
   cond(
     (tok.*.*.byte_offset == u32(0)) => .None,
@@ -3654,9 +3661,12 @@ FmtGateVerdict :: enum(
   /// Both parse to the same number of top-level items, and the items of
   /// the original at these spans re-parse differently.
   ItemsDiffer(spans : ArrayList(FmtItemSpan)),
-  /// A text does not parse, or the item counts differ: the difference
-  /// cannot be scoped to items.
-  Unscoped
+  /// The formatted text does not parse, or the item counts differ: the
+  /// difference cannot be scoped to items.
+  Unscoped,
+  /// The ORIGINAL does not parse, so there is no tree to compare against;
+  /// that is the source's error, not the formatter's.
+  OriginalDoesNotParse
 );
 /// Re-parse verify gate (plans/archive/FMT_PAREN_ELISION.md): parse the
 /// original and the formatted text and compare the top-level expression
@@ -3666,7 +3676,7 @@ FmtGateVerdict :: enum(
 fmt_verify_reparse :: (
   fn(original : &String, formatted : &String, module_path : &String) -> FmtGateVerdict
 )({
-  before := match(parse(original.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(.Unscoped));
+  before := match(parse(original.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(.OriginalDoesNotParse));
   after := match(parse(formatted.clone(), module_path.clone()), .Ok(v) => v, .Err(_err) => return(.Unscoped));
   if(before.len() != after.len(), {
     return(.Unscoped);
@@ -3683,7 +3693,18 @@ fmt_verify_reparse :: (
         after.get(i).cloned(),
         .None => return(.Unscoped),
         .Some(a) => if(!_exprs_equal_up_to_minted_names(&b, &a, &mut forward, &mut backward), {
-          match(_fmt_expr_span(&b), .Some(sp) => spans.push(sp), .None => return(.Unscoped));
+          match(
+            _fmt_expr_span(&b),
+            // The first item's span opens at 0: a token at offset 0 carries
+            // no position `_fmt_token_span` can tell from a minted one.
+            .Some(sp) => spans.push(
+              cond(
+                (i == usize(0)) => FmtItemSpan(start : usize(0), end : sp.end, row : usize(0)),
+                true => sp
+              )
+            ),
+            .None => return(.Unscoped)
+          );
         })
       )
     );
@@ -3736,12 +3757,15 @@ _fmt_note_gate_fallback :: (fn(line : usize) -> unit)({
 /// (plans/archive/FMT_PAREN_ELISION.md "Implementation sketch" step 2).
 /// When the gate finds differing top-level items, only THOSE items are
 /// reformatted with their elisions off, and every other item keeps its
-/// elisions; when the difference cannot be scoped to items (a text does
-/// not parse, the item counts differ, or the scoped retry still differs),
-/// the whole text is. Either way the fallback is counted in
-/// `g_fmt_gate_fallbacks`, never silent: the gate firing is a formatter
-/// bug, and before it was reported, one (template strings' minted names)
-/// switched elision off file-wide in 1,062 files for six weeks
+/// elisions; when the difference cannot be scoped to items (the formatted
+/// text does not parse, the item counts differ, or the scoped retry still
+/// differs), the whole text is. An original that does not parse is not the
+/// formatter's fault and is not counted: it is formatted without elisions,
+/// and `_fmt_parse_gate` rejects that rendering if it changes the text.
+/// Every other fallback is counted in `g_fmt_gate_fallbacks` and never
+/// silent: the gate firing is a formatter bug, and while it was silent one
+/// (template strings' minted names) switched elision off file-wide in
+/// 1,060 files for six weeks
 /// (issues/fixed/2026-12-11-the-fmt-verify-gate-switches-paren-elision-off-file-wide.md).
 /// A CHANGED rendering is only handed back for source the parser accepts:
 /// `_fmt_parse_gate` runs at every exit, so callers that apply the result
@@ -3774,7 +3798,14 @@ format_yo_source :: (fn(input : &String, module_path : &String) -> Result(String
         return(.Ok(scoped));
       });
     },
-    .Unscoped => ()
+    .Unscoped => (),
+    // Not a formatter bug: format without elisions, and `_fmt_parse_gate`
+    // reports the parse error if that rendering still changes the text.
+    .OriginalDoesNotParse => {
+      plain := try(_format_yo_source_impl(input, module_path, false, &no_spans));
+      try(_fmt_parse_gate(input, &plain, module_path));
+      return(.Ok(plain));
+    }
   );
   _fmt_note_gate_fallback(usize(0));
   conservative := try(_format_yo_source_impl(input, module_path, false, &no_spans));

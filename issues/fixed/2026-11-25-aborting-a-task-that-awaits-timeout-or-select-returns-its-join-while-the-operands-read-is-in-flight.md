@@ -107,7 +107,7 @@ main :: (fn(io : Io) -> unit)({
     v3 := _victim(usize(4096));
     io.await(yield(io), io);
     io.await(yield(io), io);
-    total = (((total + _count_bad(&v1)) + _count_bad(&v2)) + _count_bad(&v3));
+    total = (total + _count_bad(&v1) + _count_bad(&v2) + _count_bad(&v3));
     server = .Some(back);
   });
   println(`bytes written into reused memory after select returned: ${total}`);

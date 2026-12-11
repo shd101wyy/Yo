@@ -26,7 +26,7 @@ quiet :: (fn() -> i32)({
     }
   );
   r := leaf(h);
-  (r + i32(1))
+  r + i32(1)
 });
 leaf :: (fn(h : Raise) -> i32)(h(`inner`));
 
@@ -47,7 +47,7 @@ mid :: (fn(a : Raise) -> i32)({
   r := a(`outer`);
   println(`mid: after a() r=${r} (must not print)`);
   _ := &g;
-  (r + i32(10))
+  r + i32(10)
 });
 
 outer :: (fn() -> i32)({
@@ -58,7 +58,7 @@ outer :: (fn() -> i32)({
   );
   r := mid(a);
   println(`outer: after mid r=${r} (must not print)`);
-  (r + i32(1000))
+  r + i32(1000)
 });
 
 main :: (fn() -> unit)({

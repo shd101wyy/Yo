@@ -255,7 +255,7 @@ _flowable_binding :: (fn(v : &Variable, env : &Environment, opts : &FlowOptions,
       return(
         match(
           variable_inout_borrow_root_id(v),
-          .Some(rid) => match(_variable_with_id(env, rid), .Some(root) => recur(&root, env, opts, (depth + u32(1))), .None => false),
+          .Some(rid) => match(_variable_with_id(env, rid), .Some(root) => recur(&root, env, opts, depth + u32(1)), .None => false),
           .None => false
         )
       );
@@ -279,7 +279,7 @@ _flowable_binding :: (fn(v : &Variable, env : &Environment, opts : &FlowOptions,
     return(true);
   });
   // R1''' (slice-flowability): a comptime-bound name (static storage).
-  (opts.allow_comptime_source && v.*.*.is_compile_time_only())
+  opts.allow_comptime_source && v.*.*.is_compile_time_only()
 });
 /// The binding with id `id` in any frame of `env`, innermost first.
 _variable_with_id :: (fn(env : &Environment, id : usize) -> Option(Variable))({
@@ -1123,20 +1123,18 @@ take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(Captur
     xi = (xi + usize(1));
   });
   wb := remaining;
-  g_deferred_sibling_rules.with_mut(
-    ({ wb }(xs) => {
-      xs.clear();
-      (ri : usize) = usize(0);
-      while(ri < wb.len(), {
-        match(
-          wb.get(ri).cloned(),
-          .Some(e) => xs.push(e),
-          .None => ()
-        );
-        ri = (ri + usize(1));
-      });
-    })
-  );
+  g_deferred_sibling_rules.with_mut({ wb }(xs) => {
+    xs.clear();
+    (ri : usize) = usize(0);
+    while(ri < wb.len(), {
+      match(
+        wb.get(ri).cloned(),
+        .Some(e) => xs.push(e),
+        .None => ()
+      );
+      ri = (ri + usize(1));
+    });
+  });
   match(
     first_unowned,
     .Some(m) => return(.Err(dyn(Box.new(m)))),

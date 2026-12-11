@@ -1573,9 +1573,9 @@ set_walk_context_retained :: (fn(path : &String, keep : bool) -> unit)({
   canon_keep := canon.clone();
   canon_rm := canon.clone();
   if(keep, {
-    g_retained_walk_paths.with_mut(({ canon_keep }(s) => s.insert(canon_keep)));
+    g_retained_walk_paths.with_mut({ canon_keep }(s) => s.insert(canon_keep));
   }, {
-    _removed := g_retained_walk_paths.with_mut(({ canon_rm }(s) => s.remove(&canon_rm)));
+    _removed := g_retained_walk_paths.with_mut({ canon_rm }(s) => s.remove(&canon_rm));
     // `ModuleWalk` is a ref struct: releasing through the value handle
     // releases the table's walk.
     walk_values := g_finished_walks.with(_finished_walk_values).into_iter();
@@ -1857,10 +1857,10 @@ def_key_index :: (fn(key : &String) -> Option(usize))(
   match(
     key.find(String.from("#")),
     .Some(h1) => match(
-      key.find(String.from("#"), (h1 + usize(1))),
+      key.find(String.from("#"), h1 + usize(1)),
       .Some(h2) => Option(usize).Some(
         match(
-          key.substring((h1 + usize(1)), h2).parse(usize),
+          key.substring(h1 + usize(1), h2).parse(usize),
           .Ok(v) => v,
           .Err(_) => usize(0)
         )
@@ -1895,7 +1895,7 @@ reset_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> unit)({
   while(vi < f.variables_len(), {
     match(
       f.variable_at(vi),
-      .Some(v) => if(!(_def_declares(def, v.*.name.clone())), {
+      .Some(v) => if(!_def_declares(def, v.*.name.clone()), {
         kept.push(v);
       }),
       .None => ()
@@ -2044,7 +2044,7 @@ ordered_readers_of :: (fn(target_module : &String, names : &ArrayList(String)) -
           .Some(fields) => {
             (hit : bool) = false;
             (ni : usize) = usize(0);
-            while(((ni < names.len()) && (!hit)), {
+            while((ni < names.len()) && !hit, {
               match(
                 names.get(ni).cloned(),
                 .Some(n) => if(fields.contains(n.clone()), {
@@ -2252,7 +2252,7 @@ impl_receiver_head_name :: (fn(recv : &AstExpr) -> String)(
       match(
         recv,
         Rc(.FnCall(_, callee, _, _, _)) => cond(
-          (ast_expr_is_atom(&callee.*) && !(ast_expr_is_atom_and_operator(&callee.*))) => ast_expr_token(&callee.*).*.value.*.clone(),
+          (ast_expr_is_atom(&callee.*) && !ast_expr_is_atom_and_operator(&callee.*)) => ast_expr_token(&callee.*).*.value.*.clone(),
           true => String.new()
         ),
         Rc(.Atom(_, _)) => String.new()
@@ -2263,7 +2263,7 @@ impl_receiver_head_name :: (fn(recv : &AstExpr) -> String)(
 /// An `impl` receiver spelled as a reference: `&C`, `&mut C`, `&(C, p)`,
 /// `&mut(C, p)` (decision 43 N1f-2).
 _is_reference_impl_receiver :: (fn(recv : &AstExpr) -> bool)(
-  (ast_expr_is_fn_call_of(recv, BF_ADDRESS_OF, .None) || ast_expr_is_fn_call_of(recv, BK_BORROW_MUT, .None))
+  ast_expr_is_fn_call_of(recv, BF_ADDRESS_OF, .None) || ast_expr_is_fn_call_of(recv, BK_BORROW_MUT, .None)
 );
 /// The head names of the reference impls this compilation has seen, pending
 /// or registered (decision 43 N1f-2): the syntactic one
@@ -2460,7 +2460,7 @@ force_pending_move_only_impls :: (fn(type_name : &String) -> bool)({
           match(
             walk.*.defs.get(di).cloned(),
             .Some(def) => {
-              is_target := (((def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false)) && ((def.*.name == type_name.*) || (def.*.name.len() == usize(0)))) && _impl_expr_declares_move_only(&def.*.expr()));
+              is_target := ((def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false)) && ((def.*.name == type_name.*) || (def.*.name.len() == usize(0))) && _impl_expr_declares_move_only(&def.*.expr()));
               if(is_target, {
                 match(
                   force_pending_def(&walk, &def),
@@ -2666,7 +2666,7 @@ classify_pending_def :: (fn(e : &AstExpr, index : usize) -> Option(PendingDef))(
         rhs := match(cargs.get(usize(1)).cloned(), .Some(r) => r, .None => Rc.clone(e.*));
         lhs_name := ast_expr_token(&lhs).*.value.*.clone();
         cond(
-          !(ast_expr_is_atom(&lhs)) => Option(PendingDef).None,
+          !ast_expr_is_atom(&lhs) => Option(PendingDef).None,
           (lhs_name == "_") => Option(PendingDef).None,
           ast_expr_is_fn_call_of(&rhs, BK_IMPORT, .None) => Option(PendingDef).None,
           true => _make_pending_def(&lhs_name, e, index, false)
@@ -2798,7 +2798,7 @@ register_module_anchors :: (fn(begin_exprs : &ArrayList(AstExpr)) -> unit)({
         // derive's and its successors' ids, and the next `impl_<T>` too.
         named := match(
           classify_pending_def(&e, i),
-          .Some(def) => if((def.*.name.len() > usize(0)) && !(def.*.is_derive()), Option(String).Some(if(def.*.is_impl, `impl_${_anchor_label_chars(&def.*.name)}`, _anchor_label_chars(&def.*.name))), Option(String).None),
+          .Some(def) => if((def.*.name.len() > usize(0)) && !def.*.is_derive(), Option(String).Some(if(def.*.is_impl, `impl_${_anchor_label_chars(&def.*.name)}`, _anchor_label_chars(&def.*.name))), Option(String).None),
           .None => Option(String).None
         );
         raw := match(
@@ -3061,7 +3061,7 @@ cyclic_definition_message :: (fn(def : &PendingDef) -> String)({
     match(
       g_forcing_stack.with(xs => xs.get(i).cloned()),
       .Some(d) => {
-        if(((!(started) && (d.*.name == def.*.*.name)) && (d.*.is_impl == def.*.*.is_impl)), {
+        if(!started && (d.*.name == def.*.*.name) && (d.*.is_impl == def.*.*.is_impl), {
           started = true;
         });
         if(started, {
@@ -3084,7 +3084,7 @@ cyclic_definition_message :: (fn(def : &PendingDef) -> String)({
 publish_pending_phase_a :: (fn(rhs_id : usize, value : &EvalValue, ty : &TypeValue) -> unit)(
   match(
     current_forcing_def(),
-    .Some(def) => if((!(def.*.is_impl) && def.*.phase_a_value().is_none()), {
+    .Some(def) => if(!def.*.is_impl && def.*.phase_a_value().is_none(), {
       // `f :: logic((fn(...) -> R)(body))` and `f :: lemma(...)` define a
       // function too: the wrapper evaluates the SAME literal node and returns
       // its FuncVal, so the literal inside it may publish, and a recursive
@@ -3144,7 +3144,7 @@ _def_lhs_token_is :: (fn(def : &PendingDef, tok : &Token) -> bool)(
       cargs.get(usize(0)).cloned(),
       .Some(lhs) => {
         lt := ast_expr_token(&lhs);
-        ((lt.*.row == tok.*.*.row) && (lt.*.column == tok.*.*.column) && (lt.*.module_path == tok.*.*.module_path))
+        (lt.*.row == tok.*.*.row) && (lt.*.column == tok.*.*.column) && (lt.*.module_path == tok.*.*.module_path)
       },
       .None => false
     ),
@@ -3155,7 +3155,7 @@ pending_prebound_variable :: (fn(name : &String, lhs_tok : &Token) -> Option(Var
   match(
     current_forcing_def(),
     .Some(def) => cond(
-      (((!(def.*.is_impl) && (def.*.name == name.*)) && match(def.*.state(), .Forcing => true, _ => false) && _def_lhs_token_is(&def, lhs_tok))) => def.*.variable(),
+      (!def.*.is_impl && (def.*.name == name.*) && match(def.*.state(), .Forcing => true, _ => false) && _def_lhs_token_is(&def, lhs_tok)) => def.*.variable(),
       true => Option(Variable).None
     ),
     .None => Option(Variable).None
@@ -3166,7 +3166,7 @@ pending_prebound_variable :: (fn(name : &String, lhs_tok : &Token) -> Option(Var
 record_pending_def_variable :: (fn(name : &String, lhs_tok : &Token, var : &Variable) -> unit)(
   match(
     current_forcing_def(),
-    .Some(def) => if(((!(def.*.is_impl) && (def.*.name == name.*)) && def.*.variable().is_none() && _def_lhs_token_is(&def, lhs_tok)), {
+    .Some(def) => if(!def.*.is_impl && (def.*.name == name.*) && def.*.variable().is_none() && _def_lhs_token_is(&def, lhs_tok), {
       def.*.set_variable(Option(Variable).Some(Rc.clone(var)));
     }),
     .None => ()
@@ -3287,7 +3287,7 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
     &result,
     .None => {
       def.*.*.set_state(PendingDefState.Done);
-      if((!(def.*.*.is_impl) && def.*.*.variable().is_none()), {
+      if(!def.*.*.is_impl && def.*.*.variable().is_none(), {
         def.*.*.set_variable(module_frame_variable(walk, def.*.*.name.clone()));
       });
     },
@@ -3367,7 +3367,7 @@ adopt_resolved_definition :: (fn(env : &Environment, var : &Variable, module_fra
       (present : bool) = false;
       existing := get_variables_from_frame(&frame, var.*.*.name.clone());
       (ei : usize) = usize(0);
-      while((ei < existing.len()) && !(present), {
+      while((ei < existing.len()) && !present, {
         match(
           existing.get(ei).cloned(),
           .Some(ev) => if(ev.*.id() == var.*.*.id(), {
@@ -3377,7 +3377,7 @@ adopt_resolved_definition :: (fn(env : &Environment, var : &Variable, module_fra
         );
         ei = (ei + usize(1));
       });
-      if(!(present), {
+      if(!present, {
         frame.push_variable(&var.*);
       });
     },
@@ -3555,7 +3555,7 @@ force_pending_impls_for_type_name :: (fn(type_name : &String, missed : &Option(S
   while(fi < g_forcing_stack.with(_c_len_4), {
     match(
       g_forcing_stack.with(xs => xs.get(fi).cloned()),
-      .Some(fd) => if((fd.*.is_impl && !(fd.*.is_derive())) && (fd.*.name == type_name.*), {
+      .Some(fd) => if((fd.*.is_impl && !fd.*.is_derive()) && (fd.*.name == type_name.*), {
         if(match(missed, .Some(m) => _impl_expr_declares(&fd.*.expr(), &m.*), .None => true), {
           return(PendingImplOutcome.NoneForced);
         });
@@ -3656,7 +3656,7 @@ force_pending_trait_impls_for_type_name :: (fn(type_name : &String, trait_name :
   while(fi < g_forcing_stack.with(_c_len_4), {
     match(
       g_forcing_stack.with(xs => xs.get(fi).cloned()),
-      .Some(fd) => if((fd.*.is_impl && !(fd.*.is_derive())) && (fd.*.name == type_name.*), {
+      .Some(fd) => if((fd.*.is_impl && !fd.*.is_derive()) && (fd.*.name == type_name.*), {
         return(PendingImplOutcome.NoneForced);
       }),
       .None => ()
@@ -3694,7 +3694,7 @@ _force_pending_impls_pass :: (fn(type_name : &String, declaring : &Option(String
           match(
             walk.*.defs.get(di).cloned(),
             .Some(def) => {
-              is_target := (def.*.is_impl && (def.*.is_derive() || !(derives_only)) && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == type_name.*) || (def.*.name.len() == usize(0))) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
+              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == type_name.*) || (def.*.name.len() == usize(0))) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
               if(is_target, {
                 match(
                   force_pending_def(&walk, &def),
@@ -3878,7 +3878,7 @@ ImplInFlightHeader :: struct(
 impl_in_flight_header_at :: (fn(index : usize) -> Option(ImplInFlightHeader))(
   g_impls_in_flight.with(
     xs => match(
-      (index < xs.len()),
+      index < xs.len(),
       true => Option(ImplInFlightHeader).Some(
         ImplInFlightHeader(
           recv_id : xs(index).recv_id.clone(),
@@ -3895,7 +3895,7 @@ impl_in_flight_header_at :: (fn(index : usize) -> Option(ImplInFlightHeader))(
 impl_in_flight_clone_at :: (fn(index : usize) -> Option(ImplInFlight))(
   g_impls_in_flight.with(
     xs => match(
-      (index < xs.len()),
+      index < xs.len(),
       true => Option(ImplInFlight).Some(xs(index).clone()),
       false => Option(ImplInFlight).None
     )
@@ -3905,7 +3905,7 @@ impl_in_flight_clone_at :: (fn(index : usize) -> Option(ImplInFlight))(
 impl_in_flight_field_clone_at :: (fn(index : usize, field_idx : usize) -> Option(ImplPendingField))(
   g_impls_in_flight.with(
     xs => match(
-      ((index < xs.len()) && (field_idx < xs(index).fields.len())),
+      (index < xs.len()) && (field_idx < xs(index).fields.len()),
       true => Option(ImplPendingField).Some(xs(index).fields(field_idx).clone()),
       false => Option(ImplPendingField).None
     )
@@ -3927,7 +3927,7 @@ impl_in_flight_env_at :: (fn(index : usize) -> Environment)(
 impl_in_flight_ctx_copy_at :: (fn(index : usize) -> Option(EvalContext))(
   g_impls_in_flight.with(
     xs => match(
-      (index < xs.len()),
+      index < xs.len(),
       true => Option(EvalContext).Some(copy_eval_context(&xs(index).ctx)),
       false => Option(EvalContext).None
     )
@@ -4031,11 +4031,11 @@ impl_direct_field_at :: (fn(index : usize, top_index : usize) -> Option(ImplPend
   g_impls_in_flight.with({ index, top_index }(xs) => {
     (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
     match(
-      (index < xs.len()),
+      index < xs.len(),
       true => {
         (i : usize) = usize(0);
         while((i < xs(index).fields.len()) && found.is_none(), {
-          if(!(xs(index).fields(i).is_inner) && (xs(index).fields(i).top_index == top_index), {
+          if(!xs(index).fields(i).is_inner && (xs(index).fields(i).top_index == top_index), {
             found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
           });
           i = (i + usize(1));
@@ -4051,7 +4051,7 @@ impl_inner_field_at :: (fn(index : usize, top_index : usize, label : &String) ->
   g_impls_in_flight.with({ index, top_index, label : &label.* }(xs) => {
     (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
     match(
-      (index < xs.len()),
+      index < xs.len(),
       true => {
         (i : usize) = usize(0);
         while((i < xs(index).fields.len()) && found.is_none(), {
@@ -4071,7 +4071,7 @@ impl_inner_field_index_at :: (fn(index : usize, top_index : usize, label : &Stri
   g_impls_in_flight.with({ index, top_index, label : &label.* }(xs) => {
     (found : Option(usize)) = Option(usize).None;
     match(
-      (index < xs.len()),
+      index < xs.len(),
       true => {
         (i : usize) = usize(0);
         while((i < xs(index).fields.len()) && found.is_none(), {
@@ -4092,11 +4092,11 @@ impl_forcible_field_at :: (fn(index : usize, label : &String) -> Option(ImplPend
   g_impls_in_flight.with({ index, label : &label.* }(xs) => {
     (found : Option(ImplPendingField)) = Option(ImplPendingField).None;
     match(
-      (index < xs.len()),
+      index < xs.len(),
       true => {
         (i : usize) = usize(0);
         while((i < xs(index).fields.len()) && found.is_none(), {
-          if((xs(index).fields(i).label == label.*) && (!(xs(index).fields(i).is_inner) || (xs(index).fields(i).top_index == xs(index).current_top_index)), {
+          if((xs(index).fields(i).label == label.*) && (!xs(index).fields(i).is_inner || (xs(index).fields(i).top_index == xs(index).current_top_index)), {
             found = Option(ImplPendingField).Some(xs(index).fields(i).clone());
           });
           i = (i + usize(1));
@@ -4113,11 +4113,11 @@ impl_direct_field_index_at :: (fn(index : usize, top_index : usize) -> Option(us
   g_impls_in_flight.with({ index, top_index }(xs) => {
     (found : Option(usize)) = Option(usize).None;
     match(
-      (index < xs.len()),
+      index < xs.len(),
       true => {
         (i : usize) = usize(0);
         while((i < xs(index).fields.len()) && found.is_none(), {
-          if(!(xs(index).fields(i).is_inner) && (xs(index).fields(i).top_index == top_index), {
+          if(!xs(index).fields(i).is_inner && (xs(index).fields(i).top_index == top_index), {
             found = Option(usize).Some(i);
           });
           i = (i + usize(1));
@@ -4132,11 +4132,11 @@ impl_forcible_field_index_at :: (fn(index : usize, label : &String) -> Option(us
   g_impls_in_flight.with({ index, label : &label.* }(xs) => {
     (found : Option(usize)) = Option(usize).None;
     match(
-      (index < xs.len()),
+      index < xs.len(),
       true => {
         (i : usize) = usize(0);
         while((i < xs(index).fields.len()) && found.is_none(), {
-          if((xs(index).fields(i).label == label.*) && (!(xs(index).fields(i).is_inner) || (xs(index).fields(i).top_index == xs(index).current_top_index)), {
+          if((xs(index).fields(i).label == label.*) && (!xs(index).fields(i).is_inner || (xs(index).fields(i).top_index == xs(index).current_top_index)), {
             found = Option(usize).Some(i);
           });
           i = (i + usize(1));

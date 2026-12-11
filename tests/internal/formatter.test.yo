@@ -567,11 +567,16 @@ test("fmt elision D3: a prefix operator over a dot-chain or a call chain elides"
   // D1/D3: a bare prefix operator binds one postfix expression, a dot-chain
   // and a call included, so `!(a.b) && c` is `!a.b && c`.
   src := String.from(
-    "f :: (fn(x : i32) -> String)(`${x}`);\nz :: m(!(a.b) && c);\ny :: m(!(f(x).y) && c);\nw :: m(-(a[0]) + 1);\n"
+    "f :: (fn(x : i32) -> String)(`${x}`);\nz :: m(!(a.b) && c);\ny :: m(!(f(x).y) && c);\nw :: m(-(xs.len()) + 1);\nv :: m(!(def.*.is_impl) && c);\n"
   );
   out := _fmt(src.clone());
+  assert(
+    out.contains(String.from("v :: m(!def.*.is_impl && c);")),
+    `a postfix deref is a link of the chain: !(def.*.is_impl) → !def.*.is_impl; got:\n${out}`
+  );
   assert(out.contains(String.from("z :: m(!a.b && c);")), `!(a.b) && c → !a.b && c; got:\n${out}`);
   assert(out.contains(String.from("y :: m(!f(x).y && c);")), `!(f(x).y) && c → !f(x).y && c; got:\n${out}`);
+  assert(out.contains(String.from("w :: m(-xs.len() + 1);")), `-(xs.len()) + 1 → -xs.len() + 1; got:\n${out}`);
   assert(_fmt(out.clone()) == out, "idempotent");
 });
 test("fmt verify gate: the call of a postfix deref keeps its paren", {
@@ -622,7 +627,11 @@ test("fmt verify gate: the verdict names the items that differ", {
   broken := String.from("b :: (2;\n");
   assert(
     match(fmt_verify_reparse(&same, &broken, &path), .Unscoped => true, _ => false),
-    "a text that does not parse cannot be scoped to items"
+    "a formatted text that does not parse cannot be scoped to items"
+  );
+  assert(
+    match(fmt_verify_reparse(&broken, &same, &path), .OriginalDoesNotParse => true, _ => false),
+    "an original that does not parse is the source's error, not a formatter fallback"
   );
 });
 test("fmt verify gate: a kept span keeps its item's parens and only its item's", {

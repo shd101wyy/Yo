@@ -1705,7 +1705,7 @@ _r_probe_candidates :: (
   // invariant I), so they are skipped.
   (mi : usize) = usize(0);
   while(probe_refs && (mi < usize(2)), {
-    ref_ty := t_reference(base, (mi == usize(1)));
+    ref_ty := t_reference(base, mi == usize(1));
     ref_hits := get_receiver_methods_of_bounds_from_env(env, method_name.clone(), &ref_ty, false, bound_traits);
     (ri : usize) = usize(0);
     while(ri < ref_hits.len(), {
@@ -6537,7 +6537,7 @@ _value_loan_entries_into :: (fn(value : &AstExpr, env : &Environment, ctx : &Eva
   match(
     _projection_call_under_stars(value, ctx),
     .Some(pc) => {
-      recur(&pc, env, ctx, out, (depth + u32(1)));
+      recur(&pc, env, ctx, out, depth + u32(1));
       return(());
     },
     .None => ()
@@ -6561,7 +6561,7 @@ _value_loan_entries_into :: (fn(value : &AstExpr, env : &Environment, ctx : &Eva
             });
           });
         },
-        projection_call_mode_of(&inner, ctx).is_some() => recur(&inner, env, ctx, out, (depth + u32(1))),
+        projection_call_mode_of(&inner, ctx).is_some() => recur(&inner, env, ctx, out, depth + u32(1)),
         true => {
           match(local_borrow_place_of(&inner, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : root.is_mut)), .None => ());
           if(_operand_value_hands_origin(&inner, ctx), {
@@ -8346,7 +8346,7 @@ _fv_refine_closure_expected :: (
         while((q < info_arg_idx.len()) && f_ty.is_none(), {
           if(match(info_arg_idx.get(q).cloned(), .Some(ix) => (ix == p), .None => false), {
             q_info := match(infos.get(q).cloned(), .Some(i) => i, .None => new_expr_info(env, t_unit()));
-            q_ty := _funcval_infer_forall_ty(&q_info.ty(), t_unit(), match(param_ct.get(p).copied(), .Some(c) => c, .None => false), ((p < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(p))), env);
+            q_ty := _funcval_infer_forall_ty(&q_info.ty(), t_unit(), match(param_ct.get(p).copied(), .Some(c) => c, .None => false), (p < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(p)), env);
             if((get_all_some_types(&q_ty).len() == usize(0)) && !is_some_type(&q_ty), {
               f_ty = Option(TypeValue).Some(q_ty);
             });
@@ -8711,7 +8711,7 @@ _funcval_bind_foralls :: (
               &later_info.ty(),
               match(expected_param_types.get(ptn_i).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit()),
               match(param_ct_flags.get(ptn_i).copied(), .Some(f) => f, .None => false),
-              ((ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false)),
+              (ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false),
               env
             );
             if(_forall_types_conflict(&fa_prev.*, &later_ty), {
@@ -8734,7 +8734,7 @@ _funcval_bind_foralls :: (
           &arg_info.ty(),
           match(expected_param_types.get(ptn_i).cloned(), .Some(t) => t_slot_pointee(&t), .None => t_unit()),
           match(param_ct_flags.get(ptn_i).copied(), .Some(f) => f, .None => false),
-          ((ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false)),
+          (ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false),
           env
         );
         _add_forall := add_variable_to_env(
@@ -11557,12 +11557,12 @@ _type_occurs_in_type_arguments :: (fn(needle : &TypeValue, hay : &TypeValue, dep
     Rc(.Struct({ type_arguments : oc_tas })) => oc_tas.clone(),
     Rc(.EnumT({ type_arguments : oc_tas })) => oc_tas.clone(),
     Rc(.Tuple({ field_types : oc_fts })) => oc_fts.clone(),
-    Rc(.Reference(oc_p, _, _)) => return(recur(needle, &oc_p.*, (depth + u32(1)))),
+    Rc(.Reference(oc_p, _, _)) => return(recur(needle, &oc_p.*, depth + u32(1))),
     _ => return(false)
   );
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
-    if(match(args.get(i), .Some(a) => recur(needle, &a, (depth + u32(1))), .None => false), {
+    if(match(args.get(i), .Some(a) => recur(needle, &a, depth + u32(1)), .None => false), {
       return(true);
     });
   });
@@ -11585,12 +11585,12 @@ _type_occurs_at_static_position :: (fn(needle : &TypeValue, hay : &TypeValue, de
     Rc(.Struct({ type_arguments : os_tas })) => os_tas.clone(),
     Rc(.EnumT({ type_arguments : os_tas })) => os_tas.clone(),
     Rc(.Tuple({ field_types : os_fts })) => os_fts.clone(),
-    Rc(.Reference(os_p, _, _)) => return(recur(needle, &os_p.*, (depth + u32(1)))),
+    Rc(.Reference(os_p, _, _)) => return(recur(needle, &os_p.*, depth + u32(1))),
     _ => return(false)
   );
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
-    if(match(args.get(i), .Some(a) => recur(needle, &a, (depth + u32(1))), .None => false), {
+    if(match(args.get(i), .Some(a) => recur(needle, &a, depth + u32(1)), .None => false), {
       return(true);
     });
   });
@@ -11718,7 +11718,7 @@ _nested_mut_pointees :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), se
 _nested_mut_pointees_list :: (fn(tys : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> unit)({
   (i : usize) = usize(0);
   while(i < tys.len(), i = (i + usize(1)), {
-    match(tys.get(i), .Some(t) => _nested_mut_pointees(&t, out, seen, (depth + u32(1))), .None => ());
+    match(tys.get(i), .Some(t) => _nested_mut_pointees(&t, out, seen, depth + u32(1)), .None => ());
   });
 });
 /// O3-3 at a call (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3
@@ -11999,7 +11999,7 @@ _same_struct_declaration :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
     a,
     Rc(.Struct({ id : sd_aid, constructor_func_id : sd_ac })) => match(
       b,
-      Rc(.Struct({ id : sd_bid, constructor_func_id : sd_bc })) => if((sd_ac.len() > usize(0)) || (sd_bc.len() > usize(0)), (sd_ac.* == sd_bc.*), (sd_aid.* == sd_bid.*)),
+      Rc(.Struct({ id : sd_bid, constructor_func_id : sd_bc })) => if((sd_ac.len() > usize(0)) || (sd_bc.len() > usize(0)), sd_ac.* == sd_bc.*, sd_aid.* == sd_bid.*),
       _ => false
     ),
     _ => false
@@ -12501,7 +12501,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
               w_pointees := ArrayList(TypeValue).new();
               w_pointees.push(t_slot_pointee(&w_slot));
               stored := ArrayList(AstExpr).new();
-              solved := _lend_through_solve(&op_args, &slots, wi, &w_names, &w_tvars, (by_type_argument || w_holder_is_param), &w_pointees, &mut stored, env, ctx);
+              solved := _lend_through_solve(&op_args, &slots, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, &w_pointees, &mut stored, env, ctx);
               // A reference binding's value type is its pointee, which carries no
               // origin: the binding itself is the holder, and its slot type spells
               // (or infers) the origin the solved set widens (`dst : &mut &(T, p)`).
@@ -13313,7 +13313,7 @@ _evaluate_function_call_unanchored :: (
                 Rc(.Func({ param_types : ocpt })) => match(slot_pointee_at(&ocpt.*, usize(1)), .Some(t) => t, .None => t_unit()),
                 _ => t_unit()
               );
-              if((are_types_compatible(&snd_ty, &ocand_p1) || _qb_str_operand_selects_as(&snd_ty, &ocand_p1)), {
+              if(are_types_compatible(&snd_ty, &ocand_p1) || _qb_str_operand_selects_as(&snd_ty, &ocand_p1), {
                 chosen_idx = osi;
                 osel = true;
               });
@@ -15701,7 +15701,7 @@ Fix: wrap the call:
                   _check_reference_argument(
                     _unlabeled_argument(match(fv_written_args.get(ai).cloned(), .Some(w) => w, .None => Rc.clone(arg_expr_eff))),
                     _unlabeled_argument(&arg_expr_eff),
-                    (fv_p_owning || fv_call_is_operator),
+                    fv_p_owning || fv_call_is_operator,
                     false,
                     fv_p_is_ct,
                     ctx

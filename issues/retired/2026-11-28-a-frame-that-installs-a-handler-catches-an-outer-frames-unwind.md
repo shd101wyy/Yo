@@ -36,7 +36,7 @@ inner :: (fn(which : i32, a : Raise) -> i32)({
   );
   r := leaf(which, a, b);
   println(`inner: after leaf r=${r}`);
-  (r + i32(1))
+  r + i32(1)
 });
 
 outer :: (fn(which : i32) -> i32)({
@@ -47,7 +47,7 @@ outer :: (fn(which : i32) -> i32)({
   );
   r := inner(which, a);
   println(`outer: after inner r=${r}`);
-  (r + i32(1000))
+  r + i32(1000)
 });
 
 main :: (fn() -> unit)({

@@ -62,13 +62,13 @@ test("io.await and io.spawn consume a named future", {
   g := marker_answer(io);
   h := io.spawn(g);
   w := h.await(io).unwrap_or(i32(0));
-  assert(((v + w) == i32(82)), "sync awaits of named futures");
+  assert((v + w) == i32(82), "sync awaits of named futures");
   task := io.async((io : Io) => {
     k := marker_answer(io);
     r := io.await(k);
     return(r + i32(1));
   });
-  assert((io.await(task) == i32(42)), "an await of a named future in an async body");
+  assert(io.await(task) == i32(42), "an await of a named future in an async body");
 });
 // A synchronous await from a test body recycles one continuation node through
 // the runtime's thread-local pool. The pool used to outlive the thread, and
@@ -2269,7 +2269,7 @@ impl(
     step : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32)))(
       io.async({ n }(e : Io) => {
         e.await(yield_now(e));
-        (n + i32(3))
+        n + i32(3)
       })
     )
   )
@@ -2297,7 +2297,7 @@ _aw_mid :: (fn(n : i32, d : _AwRes, io : Io) -> Impl(Future(i32)))(
   io.async({ n, d }(io : Io) => {
     a := io.await(_aw_leaf(n, io));
     b := io.await(_aw_leaf(a, io));
-    (a + b) + d.n
+    a + b + d.n
   })
 );
 test("Test an awaited io.async child runs in its parent's frame", {
@@ -2383,7 +2383,7 @@ impl(
   ping : (fn(self : &Self, io : Io) -> Impl(Future(i32)))(
     io.async({ self : &self.* }(e : Io) => {
       e.await(yield_now(e));
-      (self.n + i32(1))
+      self.n + i32(1)
     })
   )
 );
@@ -7051,7 +7051,7 @@ _unit_param_captured :: (fn(u : unit, n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     e.await(yield_now(e));
     _w := _unit_id(u);
-    (n + i32(1))
+    n + i32(1)
   })
 );
 test("a unit parameter captured by an io.async body", {
@@ -7229,7 +7229,7 @@ test("a destructuring of an await result inside a task binds its slots", {
     got := io.await(_ds_pair(io));
     { a, b } := got;
     io.await(yield_now(io));
-    (i32(a) + b)
+    i32(a) + b
   });
   assert(io.await(task) == i32(12), "both destructured names read their values after an await");
 });
@@ -7262,7 +7262,7 @@ _hm_sm_capture :: (fn(io : Io, EOF : i32) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     BUFSIZ := e.await(_hm_leaf(e, EOF));
     FILENAME_MAX := e.await(_hm_leaf(e, BUFSIZ));
-    ((EOF + BUFSIZ) + FILENAME_MAX)
+    EOF + BUFSIZ + FILENAME_MAX
   })
 );
 test("io.async captures and locals named after header macros", {
@@ -7348,7 +7348,7 @@ _a2_tenfold :: (fn(c : &_A2Counter, io : Io) -> Impl(Future(i32)))(
 _a2_tenfold_later :: (fn(c : &_A2Counter, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &c.* }(io : Io) => {
     io.await(yield_now(io));
-    (c.n * i32(10))
+    c.n * i32(10)
   })
 );
 _A2Shared :: struct(items : ArrayList(i32));
@@ -7518,7 +7518,7 @@ impl(
   twice_later : (fn(self : &Self, io : Io) -> Impl(Future(i32)))(
     io.async({ self : &self.* }(io : Io) => {
       io.await(yield_now(io));
-      (self.*.*.n * i32(2))
+      self.*.*.n * i32(2)
     })
   )
 );
@@ -7600,7 +7600,7 @@ impl(
   plus_later : (fn(self : &Self, io : Io, (k : i32) ?= i32(0)) -> Impl(Future(i32)))(
     io.async({ self : &self.*, k }(io : Io) => {
       io.await(yield_now(io));
-      (self.n + k)
+      self.n + k
     })
   )
 );
@@ -7735,7 +7735,7 @@ comptime_expect_error(
 _a2_via_entry :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &c.* }(io : Io) => {
     io.await(yield_now(io));
-    (c.n + c.m)
+    c.n + c.m
   })
 );
 /// A body that captures the `&Impl(Fn)` parameter it was given: the closure's
@@ -7762,7 +7762,7 @@ impl(
     io.async({ self : &mut self.* }(io : Io) => {
       io.await(yield_now(io));
       self.n = (self.n + i32(1));
-      (self.n + self.m)
+      self.n + self.m
     })
   )
 );
@@ -7771,7 +7771,7 @@ _a2_bump_pair_later :: (fn(c : &mut _A2Pair, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &mut c.* }(io : Io) => {
     io.await(yield_now(io));
     c.n = (c.n + i32(1));
-    (c.n + c.m)
+    c.n + c.m
   })
 );
 _a2_temps_in_sm :: (fn(io : Io) -> Impl(Future(i32)))(
@@ -7779,7 +7779,7 @@ _a2_temps_in_sm :: (fn(io : Io) -> Impl(Future(i32)))(
     io.await(yield_now(io));
     a := io.await(_a2_bump_pair_later(&mut _a2_make_pair(i32(19)), io));
     b := io.await(_a2_make_pair(i32(19)).later(io));
-    (a + b)
+    a + b
   })
 );
 // A local borrowed by a capture list lives in the task as long as its
@@ -7798,7 +7798,7 @@ _a2_closure_locals_in_sm :: (fn(io : Io) -> Impl(Future(i32)))(
         g()
       })
     );
-    (f() + inner)
+    f() + inner
   })
 );
 // A by-value capture under a new name, in a body that awaits
@@ -7806,7 +7806,7 @@ _a2_closure_locals_in_sm :: (fn(io : Io) -> Impl(Future(i32)))(
 _a2_renamed_capture :: (fn(k : usize, s : String, io : Io) -> Impl(Future(usize)))(
   io.async({ m : k, t : s }(io : Io) => {
     io.await(yield_now(io));
-    (m + t.len())
+    m + t.len()
   })
 );
 test("borrowed temporaries and closure-borrowed locals of an awaiting io.async body live in the task (§3.13 A2)", {
@@ -8018,7 +8018,7 @@ _alias_clobber_in_task :: (fn(io : Io) -> Impl(Future(usize)))(
     io.await(yield_now(io));
     xs.push(_AliasBox(tag : i32(10)));
     m := io.await(_alias_clobber_then(&mut xs, &ys, io));
-    ((n + m) + xs.len())
+    n + m + xs.len()
   })
 );
 test("a slot local lent &mut beside a separate & list in an io.async body", {
@@ -8067,7 +8067,7 @@ test("a borrowed projection's share is declared at each fused site of one wrappe
       lock := Rc.new(_AliasLockVal(file : xs));
       a := io.await(_alias_release(Rc.clone(&lock), io));
       b := io.await(_alias_release(lock, io));
-      (a + b)
+      a + b
     })
   );
   assert(n == usize(2), `both sites read the borrowed list, got ${n.to_string()}`);
@@ -8096,7 +8096,7 @@ test("an aliased call in a wrapper's prologue compiles at each fused site of one
     io.async((io : Io) => {
       a := io.await(_alias_prologue(io));
       b := io.await(_alias_prologue(io));
-      (a + b)
+      a + b
     })
   );
   assert(n == usize(2), `each prologue's borrowed list survived the writes, got ${n.to_string()}`);

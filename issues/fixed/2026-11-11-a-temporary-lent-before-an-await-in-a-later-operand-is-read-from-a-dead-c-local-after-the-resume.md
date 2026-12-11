@@ -26,7 +26,7 @@ num :: (fn(io : Io) -> Impl(Future(usize, Io)))(
 );
 use2 :: (fn(a : &String, b : usize) -> usize)({
   println(`OUT: ${a.*}`);
-  (a.len() + b)
+  a.len() + b
 });
 main :: (fn(io : Io) -> unit)({
   f := io.async((io : Io) => use2(&make(), io.await(num(io), io)));

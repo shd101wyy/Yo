@@ -19,7 +19,7 @@ E0901):
 take :: (fn(s : String) -> bool)(s.len() > usize(0));
 main :: (fn() -> unit)({
   a := String.from("payload-0123456789abcdefghijklmnop");
-  r := match(i32(3), (n && (take(a))) => i32(1), _ => i32(2));
+  r := match(i32(3), (n && take(a)) => i32(1), _ => i32(2));
   println(`OUT r=${r.to_string()}`);
 });
 export(main);

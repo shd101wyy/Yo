@@ -40,15 +40,15 @@ _ensure_ready :: (fn(state : *Bump) -> unit)({
 _bump :: (fn(state : *Bump, size : usize, align : usize) -> ?*void)({
   _ensure_ready(state);
   a := cond((align > HEADER) => align, true => HEADER);
-  span := (((((size + HEADER) + a) - usize(1)) / a) * a);
+  span := ((((size + HEADER + a) - usize(1)) / a) * a);
   at := atomic_fetch_add_size_t(addr_of(state.*.next), span + a, memory_order_relaxed);
   cond(
-    (((at + span) + a) > REGION) => .None,
+    ((at + span + a) > REGION) => .None,
     true => match(
       state.*.base,
       .Some(base) => {
         raw := _addr(base.add(at));
-        payload := ((((raw + HEADER) + (a - usize(1))) / a) * a);
+        payload := (((raw + HEADER + (a - usize(1))) / a) * a);
         (*usize)(_ptr(payload - HEADER)).* = size;
         .Some((*void)(_ptr(payload)))
       },
