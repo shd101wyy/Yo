@@ -665,11 +665,16 @@ evaluate_address_call :: (
   // expressions (e.g. a match arm's `et.ty` became the pointee, making
   // `.None => __yo_panic(...)` arms fail "Expected u8, Actual *(u8)").
   old_expected := ctx.expected_type.clone();
-  // A projection result written as a call is evaluated under the position's
-  // own expectation, as the bare call it may stay (a raw `*(T)` in an
-  // unsafe body).
+  // A projection result written as a call is evaluated with no expectation:
+  // a projection call takes its binders from its arguments and is lent on,
+  // and any other call keeps its own type for the body check (a raw `*(T)`
+  // in an unsafe body; a value, decision 24's mismatch, never the internal
+  // `*(T)` the result position expects).
+  if(projection_call_tail_mode(expr).is_some(), {
+    ctx.expected_type = Option(ExpectedTypeCtx).None;
+  });
   match(
-    if(projection_call_tail_mode(expr).is_some(), Option(ExpectedTypeCtx).None, ctx.expected_type.clone()),
+    ctx.expected_type.clone(),
     .Some(ectx) => {
       match(
         &ectx.ty,
