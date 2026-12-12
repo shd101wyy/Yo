@@ -1,0 +1,297 @@
+//! `Debug`: a checking wrapper over any global allocator, for finding heap
+//! misuse in a program.
+//!
+//! ```yo ignore
+//! // The root module.
+//! { Debug } :: import("std/heap/debug");
+//! { System } :: import("std/heap/system");
+//! global_allocator :: Debug(System, report_at_exit : true);
+//! ```
+//!
+//! - **Every block is checked.** A block carries a header before its payload
+//!   with its size, its alignment and a check word. A fresh payload is filled
+//!   with `0xAA`, a freed one with `0xDD` before it goes back to the backing
+//!   heap. `free` and `realloc` read the check word first: a block freed twice
+//!   aborts with `heap.Debug: a block was freed twice`, and a pointer whose
+//!   word is neither aborts with `heap.Debug: free of a pointer it never
+//!   handed out`. Both are found from the header, not from a table: a freed
+//!   block whose memory the backing heap has reused, or a wild pointer into
+//!   memory that is not mapped, can fault before the message.
+//! - **It counts, and it judges nothing.** `live_blocks`, `live_bytes`
+//!   (requested bytes), `peak_bytes`, `allocations` and `report` are read
+//!   through `addr_of(global_allocator)`. With `report_at_exit : true` the
+//!   report line goes to stderr when the process exits:
+//!   `heap: peak 1.2 KiB, 15 allocations, live at exit: 2 blocks / 64 bytes`.
+//!   An allocator never calls a block a leak and never changes the exit
+//!   status: module globals are never freed, and only the compiler knows
+//!   which blocks they hold. A program that wants a verdict compares the
+//!   counts around a scope in `main`; `yo test --allocator debug` is the
+//!   compiler's leak check.
+//! - **A `GlobalAlloc` method that allocates through the global allocator**
+//!   (a `String`, a container, an interpolation inside the backing heap's
+//!   own methods) aborts with `heap.Debug: the global allocator allocated
+//!   through itself`, where it would otherwise recurse without end: wrap your
+//!   own heap, `Debug(MyHeap(...), report_at_exit : false)`, to check it.
+//! - **Thread-safe**, when the backing heap is: the counts are under a lock
+//!   of their own, never held across a call into the backing heap.
+//!
+//! The design is `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §3.5 and §7.
+pragma(Pragma.AllowUnsafe);
+{ GlobalAlloc } :: import("./index.yo");
+registry :: import("./registry");
+{ memcpy, memset } :: import("../libc/string");
+{ fprintf, fflush, snprintf, stderr, stdout } :: import("../libc/stdio");
+{ atexit } :: import("../libc/stdlib");
+{ atomic_size_t, memory_order_acquire, memory_order_relaxed, memory_order_release, atomic_load_size_t, atomic_store_size_t, atomic_compare_exchange_size_t } :: import("../libc/stdatomic");
+// The header's four words sit right before the payload: the check word, the
+// requested size, the alignment and the payload's offset in the backing
+// block. The payload starts `max(align, 32)` bytes into the backing block, so
+// it keeps the alignment the backing heap gave the block.
+_WORD :: size_of(usize);
+_HEADER :: (size_of(usize) * usize(4));
+_ALIVE :: usize(0x5A17E11D);
+_FREED :: usize(0xDEADF4EE);
+/// The counts of a `DebugAlloc(B)`, under their own lock (0 free, 1 held).
+_DebugCounts :: struct(
+  lock : atomic_size_t,
+  live_blocks : usize,
+  live_bytes : usize,
+  peak_bytes : usize,
+  allocations : usize,
+  report_at_exit : bool,
+  registered : bool
+);
+/// The program's heap under `global_allocator :: Debug(...)`: `backing`
+/// checked and counted. Built by `Debug`; see the module notes.
+DebugAlloc :: (fn(comptime(B) : Type) -> comptime(Type))(
+  struct(backing : B, counts : _DebugCounts)
+);
+// True on a thread while it is inside the backing heap: a call that comes
+// back in is a `GlobalAlloc` method allocating through the global allocator.
+// A thread-local `bool` costs no block.
+thread_local(mut(_inside_backing)) := false;
+// The counts the exit report reads (see `std/heap/tlsf.yo`'s `_REPORT_SLOT`).
+_REPORT_SLOT :: atomic_size_t(usize(0));
+_enter :: (fn() -> unit)({
+  inside := _inside_backing;
+  cond(
+    inside => __yo_panic("heap.Debug: the global allocator allocated through itself (a GlobalAlloc method created a block)"),
+    true => ()
+  );
+  _inside_backing = true;
+});
+_leave :: (fn() -> unit)({
+  _inside_backing = false;
+});
+_lock :: (fn(c : *_DebugCounts) -> unit)({
+  mut(expected) := usize(0);
+  while(!atomic_compare_exchange_size_t(addr_of(c.*.lock), addr_of(expected), usize(1), memory_order_acquire, memory_order_relaxed), {
+    expected = usize(0);
+  });
+});
+_unlock :: (fn(c : *_DebugCounts) -> unit)(atomic_store_size_t(addr_of(c.*.lock), usize(0), memory_order_release));
+// The alignment a block is asked for, and the offset of its payload.
+_align_of :: (fn(align : usize) -> usize)(cond((align < usize(16)) => usize(16), true => align));
+_offset_of :: (fn(align : usize) -> usize)(cond((align < usize(32)) => usize(32), true => align));
+_word :: (fn(payload : *void, i : usize) -> *usize)((*usize)(unsafe((*u8)(payload).sub(_HEADER - (i * _WORD)))));
+// The header of `payload`, after its check word: aborts on a block freed
+// twice or a pointer this heap never handed out.
+_checked :: (fn(payload : *void) -> unit)({
+  check := unsafe(_word(payload, usize(0)).*);
+  cond(
+    (check == _ALIVE) => (),
+    (check == _FREED) => __yo_panic("heap.Debug: a block was freed twice"),
+    true => __yo_panic("heap.Debug: free of a pointer it never handed out")
+  );
+});
+// Write the header into a fresh backing block and fill its payload; count it.
+_open :: (fn(c : *_DebugCounts, block : *void, size : usize, align : usize) -> *void)({
+  offset := _offset_of(align);
+  payload := (*void)(unsafe((*u8)(block).add(offset)));
+  unsafe(_word(payload, usize(0)).* = _ALIVE);
+  unsafe(_word(payload, usize(1)).* = size);
+  unsafe(_word(payload, usize(2)).* = align);
+  unsafe(_word(payload, usize(3)).* = offset);
+  _ := unsafe(memset(payload, int(0xAA), size));
+  _lock(c);
+  unsafe(c.*.live_blocks = (c.*.live_blocks + usize(1)));
+  unsafe(c.*.live_bytes = (c.*.live_bytes + size));
+  cond(
+    (unsafe(c.*.live_bytes) > unsafe(c.*.peak_bytes)) => {
+      unsafe(c.*.peak_bytes = c.*.live_bytes);
+    },
+    true => ()
+  );
+  unsafe(c.*.allocations = (c.*.allocations + usize(1)));
+  cond(
+    (unsafe(c.*.report_at_exit) && !unsafe(c.*.registered)) => {
+      unsafe(c.*.registered = true);
+      atomic_store_size_t(addr_of(_REPORT_SLOT), registry.address_of((*void)(c)), memory_order_release);
+      _ := unsafe(atexit(_report_at_exit));
+    },
+    true => ()
+  );
+  _unlock(c);
+  payload
+});
+// Check a live payload, poison it and uncount it; the backing block to free.
+_close :: (fn(c : *_DebugCounts, payload : *void) -> *void)({
+  _checked(payload);
+  size := unsafe(_word(payload, usize(1)).*);
+  offset := unsafe(_word(payload, usize(3)).*);
+  unsafe(_word(payload, usize(0)).* = _FREED);
+  _ := unsafe(memset(payload, int(0xDD), size));
+  _lock(c);
+  unsafe(c.*.live_blocks = (c.*.live_blocks - usize(1)));
+  unsafe(c.*.live_bytes = (c.*.live_bytes - size));
+  _unlock(c);
+  (*void)(unsafe((*u8)(payload).sub(offset)))
+});
+_size_of_block :: (fn(payload : *void) -> usize)({
+  _checked(payload);
+  unsafe(_word(payload, usize(1)).*)
+});
+_align_of_block :: (fn(payload : *void) -> usize)(unsafe(_word(payload, usize(2)).*));
+_count :: (fn(c : *_DebugCounts, which : u8) -> usize)({
+  _lock(c);
+  n := cond(
+    (which == u8(0)) => unsafe(c.*.live_blocks),
+    (which == u8(1)) => unsafe(c.*.live_bytes),
+    (which == u8(2)) => unsafe(c.*.peak_bytes),
+    true => unsafe(c.*.allocations)
+  );
+  _unlock(c);
+  n
+});
+// "1.5 MiB" into `buf`, which holds 32 bytes.
+_format_size :: (fn(buf : *char, bytes : usize) -> unit)({
+  v := f64(bytes);
+  _ := cond(
+    (v >= f64(1073741824.0)) => unsafe(snprintf(buf, usize(32), "%.1f GiB", v / f64(1073741824.0))),
+    (v >= f64(1048576.0)) => unsafe(snprintf(buf, usize(32), "%.1f MiB", v / f64(1048576.0))),
+    (v >= f64(1024.0)) => unsafe(snprintf(buf, usize(32), "%.1f KiB", v / f64(1024.0))),
+    true => unsafe(snprintf(buf, usize(32), "%.1f B", v))
+  );
+});
+// The report line, on stderr. Nothing here allocates.
+_print_report :: (fn(c : *_DebugCounts, live_label : *char) -> unit)({
+  mut(peak) := Array(u8, 32).fill(u8(0));
+  _lock(c);
+  _format_size((*char)(addr_of(peak(usize(0)))), unsafe(c.*.peak_bytes));
+  _ := unsafe(fflush(.Some(stdout)));
+  _ := unsafe(
+    fprintf(
+      stderr,
+      "heap: peak %s, %zu allocations, %s: %zu blocks / %zu bytes\n",
+      (*char)(addr_of(peak(usize(0)))),
+      unsafe(c.*.allocations),
+      live_label,
+      unsafe(c.*.live_blocks),
+      unsafe(c.*.live_bytes)
+    )
+  );
+  _unlock(c);
+});
+_report_at_exit :: (fn() -> unit)({
+  at := atomic_load_size_t(addr_of(_REPORT_SLOT), memory_order_acquire);
+  cond(
+    (at != usize(0)) => _print_report((*_DebugCounts)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), "live at exit"),
+    true => ()
+  );
+});
+impl(
+  generic(B : Type),
+  where(B <: GlobalAlloc),
+  DebugAlloc(B),
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      a := _align_of(align);
+      _enter();
+      block := B.alloc(addr_of(unsafe(state.*.backing)), size + _offset_of(a), a);
+      _leave();
+      match(
+        block,
+        .Some(b) => Option(*void).Some(_open(addr_of(unsafe(state.*.counts)), b, size, a)),
+        .None => Option(*void).None
+      )
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
+      a := _align_of(align);
+      c := addr_of(unsafe(state.*.counts));
+      old_size := match(ptr, .Some(p) => _size_of_block(p), .None => usize(0));
+      _enter();
+      block := B.alloc(addr_of(unsafe(state.*.backing)), new_size + _offset_of(a), a);
+      _leave();
+      match(
+        block,
+        .Some(b) => {
+          q := _open(c, b, new_size, a);
+          match(
+            ptr,
+            .Some(p) => {
+              n := cond((old_size < new_size) => old_size, true => new_size);
+              // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they
+              // are distinct blocks.
+              _ := unsafe(memcpy(q, p, n));
+              old_align := _align_of_block(p);
+              old_block := _close(c, p);
+              _enter();
+              B.free(addr_of(unsafe(state.*.backing)), .Some(old_block), old_align);
+              _leave();
+              // `_open` counted the new block as an allocation; a resize is
+              // not one.
+              _lock(c);
+              unsafe(c.*.allocations = (c.*.allocations - usize(1)));
+              _unlock(c);
+            },
+            .None => ()
+          );
+          Option(*void).Some(q)
+        },
+        .None => Option(*void).None
+      )
+    }),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(
+      match(
+        ptr,
+        .Some(p) => {
+          a := _align_of_block(p);
+          block := _close(addr_of(unsafe(state.*.counts)), p);
+          _enter();
+          B.free(addr_of(unsafe(state.*.backing)), .Some(block), a);
+          _leave();
+        },
+        .None => ()
+      )
+    )
+  ),
+  /// Blocks handed out and not freed.
+  live_blocks : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(0))),
+  /// The bytes asked for by the live blocks.
+  live_bytes : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(1))),
+  /// The most `live_bytes` has been.
+  peak_bytes : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(2))),
+  /// Blocks handed out since the first, freed or not (a `realloc` is not one).
+  allocations : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(3))),
+  /// Print the report line on stderr now:
+  /// `heap: peak 1.2 KiB, 15 allocations, live: 2 blocks / 64 bytes`.
+  report : (fn(state : *Self) -> unit)(_print_report(addr_of(unsafe(state.*.counts)), "live"))
+);
+/// `backing` checked and counted, as the value of `global_allocator`:
+/// `global_allocator :: Debug(System, report_at_exit : true);`. The report
+/// line is printed at exit only when `report_at_exit` is true.
+Debug :: (fn(generic(B : Type), comptime(backing) : B, comptime(report_at_exit) : bool, where(B <: GlobalAlloc)) -> comptime(DebugAlloc(B)))(
+  DebugAlloc(B)(
+    backing : backing,
+    counts : _DebugCounts(
+      lock : atomic_size_t(usize(0)),
+      live_blocks : usize(0),
+      live_bytes : usize(0),
+      peak_bytes : usize(0),
+      allocations : usize(0),
+      report_at_exit : report_at_exit,
+      registered : false
+    )
+  )
+);
+export(DebugAlloc, Debug);

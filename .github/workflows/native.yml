@@ -113,8 +113,8 @@ jobs:
           # Windows heap, and v0.2.71's first release run was the first place
           # a system-allocator Windows binary met the allocator assertion
           # (run 40462960329, #1637/#1638). mimalloc on Windows stays
-          # CI-exercised for USER programs: test-native's "--allocator
-          # mimalloc on Windows" step compiles and runs a test file with it
+          # CI-exercised for USER programs: test-native's "A root declaring
+          # Mimalloc on Windows" step compiles and runs a program on it
           # (plain-C11 v3.5.1 under clang, on windows-x64 AND windows-11-arm,
           # whose clang 22 treats the incompatible-pointer-types class that
           # killed v3.5.0 as a hard ERROR; issues/fixed/
@@ -457,17 +457,15 @@ jobs:
 
       # The suite compiler above is a system-allocator build, like the shipped
       # Windows bundles, so the corpus never links mimalloc on Windows. A
-      # user's `--allocator mimalloc` still has to work there: this compiles
-      # and runs one allocation-heavy test file with it (the vendored v3.5.1
-      # static.c, found as `<std>/../vendor/mimalloc`, which is this
-      # checkout's submodule because YO_STD points at ./std). Once per leg
-      # (shard 0, like the std tests above). It replaces the coverage the
-      # mimalloc-flavored suite compilers gave before 2026-10-27
-      # (plans/reference/WINDOWS_ALLOCATOR_DECISION.md). When allocator
-      # placement's step C deletes `--allocator`, this becomes a test root
-      # declaring `global_allocator :: heap.Mimalloc;`
-      # (plans/backlog/ZIG_STYLE_ALLOCATORS.md, phase C0).
-      - name: "--allocator mimalloc on Windows (a user program)"
+      # user's root that declares `global_allocator :: Mimalloc;` still has to
+      # work there: this compiles and runs one (the vendored v3.5.1 static.c,
+      # found as `<std>/../vendor/mimalloc`, which is this checkout's
+      # submodule because YO_STD points at ./std), and checks that a block the
+      # global allocator hands out is mimalloc's. Once per leg (shard 0, like
+      # the std tests above). It replaces the coverage the mimalloc-flavored
+      # suite compilers gave before 2026-10-27
+      # (plans/reference/WINDOWS_ALLOCATOR_DECISION.md).
+      - name: "A root declaring Mimalloc on Windows (a user program)"
         if: ${{ runner.os == 'Windows' && (!matrix.shards || matrix.shard == 0) }}
         shell: bash
         run: |
@@ -475,7 +473,10 @@ jobs:
           # builds and runs on the vendored mimalloc. ASan coverage is "Run
           # tests"' job, and ASan + static mimalloc on windows-x64 has never
           # been exercised (a second malloc interposer under ASan's).
-          ./yo-suite.exe test ./tests/collections/hash-map.test.yo --allocator mimalloc --bail --verbose --c-compiler clang --disable-sanitize
+          ./yo-suite.exe compile ./tests/cli-cases/link-bundled-mimalloc-as-the-global-allocator/fixture/main.yo --cc clang -o mimalloc-root.exe
+          out="$(./mimalloc-root.exe)"
+          echo "$out"
+          echo "$out" | grep -q "a block from the global allocator is mimalloc's: true"
 
   # The Linux arm64 release target. Its seed is the arm64 bundle, so this leg
   # also proves that bundle builds the tree natively (why D7 was deferred).

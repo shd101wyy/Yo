@@ -37,6 +37,10 @@ pragma(Pragma.AllowUnsafe);
 { AllocOps, GlobalAllocator } :: import("../allocator");
 { panic } :: import("../assert");
 { memcpy, memset } :: import("../libc/string");
+{ fprintf, fflush, snprintf, stderr, stdout } :: import("../libc/stdio");
+{ atexit } :: import("../libc/stdlib");
+{ atomic_size_t, memory_order_acquire, memory_order_relaxed, memory_order_release, atomic_load_size_t, atomic_store_size_t, atomic_compare_exchange_size_t } :: import("../libc/stdatomic");
+{ GlobalAlloc } :: import("./index.yo");
 registry :: import("./registry");
 // The classes: 32 first-level (powers of two) by 2^5 second-level (linear).
 _FL_COUNT :: usize(32);
@@ -294,7 +298,12 @@ impl(
   /// The most `live_bytes` has been.
   peak_bytes : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.peak_bytes), true => usize(0))),
   /// Blocks handed out and not freed.
-  live_blocks : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.live_blocks), true => usize(0)))
+  live_blocks : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.live_blocks), true => usize(0))),
+  /// Blocks handed out since the region was set up, freed or not.
+  allocations : (fn(h : *Self) -> usize)(cond(unsafe(h.*.ready) => unsafe(_ctrl(h).*.alloc_count), true => usize(0))),
+  /// The payload bytes of the live block of `ptr` (at least what was asked
+  /// for): what a `realloc` that moves it copies.
+  payload_size : (fn(h : *Self, ptr : *void) -> usize)(_bsize(_block_of(ptr)) - _HDR)
 );
 // Split `b` (taken off its list) to `needed` bytes when the rest makes a
 // block, putting the rest back as a free block. Returns `b`'s size after.
@@ -408,12 +417,14 @@ _free_block :: (fn(h : *TlsfHeap, p : *void) -> unit)({
   base := registry.address_of((*void)(unsafe(h.*.base).unwrap()));
   at := registry.address_of(p);
   cond(
-    ((at < base) || (at >= (base + unsafe(h.*.len)))) => panic(&"TlsfHeap.free: the block is not from this heap"),
+    // A literal, not `panic`: a message `String` would be a block, and the
+    // global face holds its lock here.
+    ((at < base) || (at >= (base + unsafe(h.*.len)))) => __yo_panic("TlsfHeap.free: the block is not from this heap"),
     true => ()
   );
   mut(b) := _block_of(p);
   cond(
-    ((unsafe(b.*.size) & _FREE) != usize(0)) => panic(&"TlsfHeap.free: the block was freed twice"),
+    ((unsafe(b.*.size) & _FREE) != usize(0)) => __yo_panic("TlsfHeap.free: the block was freed twice"),
     true => ()
   );
   freed := _bsize(b);
@@ -635,3 +646,181 @@ impl(
   )
 );
 export(TlsfAllocator);
+// ── The global face: `Tlsf`, the program's heap over a static region ──
+// The smallest region `Tlsf` takes: the control block, and room to work.
+_MIN_GLOBAL_REGION :: usize(65536);
+/// The state of a `TlsfAlloc(N)` besides its region: the heap, its lock (0
+/// free, 1 held) and whether the exit report is registered.
+_TlsfGlobal :: struct(heap : TlsfHeap, lock : atomic_size_t, report_at_exit : bool, registered : bool);
+/// The program's heap under `global_allocator :: Tlsf(...)`, over a region
+/// of `N` bytes. Built by `Tlsf`; see the module notes.
+TlsfAlloc :: (fn(comptime(N) : usize) -> comptime(Type))(
+  struct(region : *Array(u8, N), global : _TlsfGlobal)
+);
+// The heap the exit report reads: the address of the one `_TlsfGlobal`,
+// stored by its first call. `addr_of` of a `::` constant is a writable static
+// that module initialization never assigns, so it holds even when the first
+// block is allocated before `main`.
+_REPORT_SLOT :: atomic_size_t(usize(0));
+_lock :: (fn(g : *_TlsfGlobal) -> unit)({
+  mut(expected) := usize(0);
+  while(!atomic_compare_exchange_size_t(addr_of(g.*.lock), addr_of(expected), usize(1), memory_order_acquire, memory_order_relaxed), {
+    expected = usize(0);
+  });
+});
+_unlock :: (fn(g : *_TlsfGlobal) -> unit)(atomic_store_size_t(addr_of(g.*.lock), usize(0), memory_order_release));
+// Under the lock: point the heap at its region on the first call, and
+// register the exit report when it is asked for.
+_ensure_global :: (fn(g : *_TlsfGlobal, region : *u8, len : usize) -> unit)({
+  cond(
+    unsafe(g.*.heap.base).is_none() => {
+      unsafe(g.*.heap = TlsfHeap.over(region, len));
+    },
+    true => ()
+  );
+  cond(
+    (unsafe(g.*.report_at_exit) && !unsafe(g.*.registered)) => {
+      unsafe(g.*.registered = true);
+      atomic_store_size_t(addr_of(_REPORT_SLOT), registry.address_of((*void)(g)), memory_order_release);
+      _ := unsafe(atexit(_report_at_exit));
+    },
+    true => ()
+  );
+});
+_global_alloc :: (fn(g : *_TlsfGlobal, region : *u8, len : usize, size : usize, align : usize) -> ?*void)({
+  _lock(g);
+  _ensure_global(g, region, len);
+  p := TlsfHeap.alloc(addr_of(unsafe(g.*.heap)), size, align);
+  _unlock(g);
+  p
+});
+_global_realloc :: (fn(g : *_TlsfGlobal, region : *u8, len : usize, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
+  _lock(g);
+  _ensure_global(g, region, len);
+  h := addr_of(unsafe(g.*.heap));
+  old_size := match(ptr, .Some(p) => TlsfHeap.payload_size(h, p), .None => usize(0));
+  q := TlsfHeap.realloc(h, ptr, old_size, new_size, align);
+  _unlock(g);
+  q
+});
+_global_free :: (fn(g : *_TlsfGlobal, ptr : ?*void) -> unit)(
+  match(
+    ptr,
+    .Some(_) => {
+      _lock(g);
+      TlsfHeap.free(addr_of(unsafe(g.*.heap)), ptr);
+      _unlock(g);
+    },
+    .None => ()
+  )
+);
+// A count read under the lock: 0 = live blocks, 1 = live bytes, 2 = peak
+// bytes, 3 = allocations, 4 = capacity.
+_global_count :: (fn(g : *_TlsfGlobal, which : u8) -> usize)({
+  _lock(g);
+  h := addr_of(unsafe(g.*.heap));
+  n := cond(
+    (which == u8(0)) => TlsfHeap.live_blocks(h),
+    (which == u8(1)) => TlsfHeap.live_bytes(h),
+    (which == u8(2)) => TlsfHeap.peak_bytes(h),
+    (which == u8(3)) => TlsfHeap.allocations(h),
+    true => TlsfHeap.capacity(h)
+  );
+  _unlock(g);
+  n
+});
+// "1.5 MiB" into `buf`, which holds 32 bytes.
+_format_size :: (fn(buf : *char, bytes : usize) -> unit)({
+  v := f64(bytes);
+  _ := cond(
+    (v >= f64(1073741824.0)) => unsafe(snprintf(buf, usize(32), "%.1f GiB", v / f64(1073741824.0))),
+    (v >= f64(1048576.0)) => unsafe(snprintf(buf, usize(32), "%.1f MiB", v / f64(1048576.0))),
+    (v >= f64(1024.0)) => unsafe(snprintf(buf, usize(32), "%.1f KiB", v / f64(1024.0))),
+    true => unsafe(snprintf(buf, usize(32), "%.1f B", v))
+  );
+});
+// The report line, on stderr. Nothing here allocates.
+_print_report :: (fn(g : *_TlsfGlobal, live_label : *char) -> unit)({
+  mut(peak) := Array(u8, 32).fill(u8(0));
+  mut(total) := Array(u8, 32).fill(u8(0));
+  _lock(g);
+  h := addr_of(unsafe(g.*.heap));
+  _format_size((*char)(addr_of(peak(usize(0)))), TlsfHeap.peak_bytes(h));
+  _format_size((*char)(addr_of(total(usize(0)))), TlsfHeap.capacity(h));
+  _ := unsafe(fflush(.Some(stdout)));
+  _ := unsafe(
+    fprintf(
+      stderr,
+      "heap: peak %s of %s, %zu allocations, %s: %zu blocks / %zu bytes\n",
+      (*char)(addr_of(peak(usize(0)))),
+      (*char)(addr_of(total(usize(0)))),
+      TlsfHeap.allocations(h),
+      live_label,
+      TlsfHeap.live_blocks(h),
+      TlsfHeap.live_bytes(h)
+    )
+  );
+  _unlock(g);
+});
+_report_at_exit :: (fn() -> unit)({
+  at := atomic_load_size_t(addr_of(_REPORT_SLOT), memory_order_acquire);
+  cond(
+    (at != usize(0)) => _print_report((*_TlsfGlobal)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), "live at exit"),
+    true => ()
+  );
+});
+impl(
+  generic(N : usize),
+  TlsfAlloc(N),
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
+      _global_alloc(addr_of(unsafe(state.*.global)), (*u8)(unsafe(state.*.region)), N, size, align)
+    ),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
+      _global_realloc(addr_of(unsafe(state.*.global)), (*u8)(unsafe(state.*.region)), N, ptr, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_global_free(addr_of(unsafe(state.*.global)), ptr))
+  ),
+  /// Blocks handed out and not freed.
+  live_blocks : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(0))),
+  /// Bytes in live blocks, block headers included.
+  live_bytes : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(1))),
+  /// The most `live_bytes` has been.
+  peak_bytes : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(2))),
+  /// Blocks handed out since the first, freed or not.
+  allocations : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(3))),
+  /// The bytes of the region the heap uses, control block included (0 before
+  /// the first allocation).
+  capacity : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(4))),
+  /// Print the report line on stderr now:
+  /// `heap: peak 1.2 MiB of 4.0 MiB, 812 allocations, live: 3 blocks / 96 bytes`.
+  report : (fn(state : *Self) -> unit)(_print_report(addr_of(unsafe(state.*.global)), "live"))
+);
+/// The TLSF heap over `region`, a static of the root module, as the value of
+/// `global_allocator`:
+///
+/// ```yo ignore
+/// HEAP_BYTES :: (usize(4) * usize(1 << 20));
+/// _HEAP :: Array(u8, HEAP_BYTES).comptime_fill(u8(0));
+/// global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+/// ```
+///
+/// The region must hold 64 KiB to 4 GiB, checked at compile time.
+/// `report_at_exit` prints the report line when the process exits, with
+/// `live at exit:` for its counts.
+Tlsf :: (
+  fn(generic(N : usize), comptime(region) : *Array(u8, N), comptime(report_at_exit) : bool) -> comptime(TlsfAlloc(N))
+)({
+  comptime_assert((N >= _MIN_GLOBAL_REGION), "Tlsf: the region is smaller than 64 KiB");
+  comptime_assert((N <= _MAX_REGION), "Tlsf: the region is larger than 4 GiB");
+  TlsfAlloc(N)(
+    region : region,
+    global : _TlsfGlobal(
+      heap : TlsfHeap(base : .None, len : usize(0), ready : false),
+      lock : atomic_size_t(usize(0)),
+      report_at_exit : report_at_exit,
+      registered : false
+    )
+  )
+});
+export(TlsfAlloc, Tlsf);

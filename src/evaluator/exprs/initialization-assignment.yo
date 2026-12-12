@@ -2198,7 +2198,6 @@ _declare_global_allocator :: (fn(tok : &Token, env : &Environment, ctx : &mut Ev
     .None => ()
   );
   // The three methods, through the trait: a type without the impl fails here.
-  methods := ArrayList(EvalValue).new();
   labels := ArrayList(String).new();
   labels.push(String.from("alloc"));
   labels.push(String.from("realloc"));
@@ -2212,19 +2211,44 @@ _declare_global_allocator :: (fn(tok : &Token, env : &Environment, ctx : &mut Ev
     ctx.self_type = Option(TypeValue).Some(Rc.clone(&ga_ty));
     m_res := evaluate_expression_raw(&m_expr, env, ctx);
     ctx.self_type = saved_self.clone();
-    m_value := match(
+    resolved := match(
       m_res,
-      .Ok(m_done) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&m_done)), .Some(mi) => mi.value(), .None => Option(EvalValue).None),
-      .Err(_) => Option(EvalValue).None
+      .Ok(m_done) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&m_done)), .Some(mi) => mi.value().is_some(), .None => false),
+      .Err(_) => false
     );
+    if(!resolved, {
+      return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`the value of \`global_allocator\` has type \`${ga_ty_text}\`, which does not implement \`GlobalAlloc\` (\`std/heap\`)`, Option(String).Some(String.from("bind a `GlobalAlloc` implementor, such as `System` from `std/heap/system`, or write `impl(T, GlobalAlloc(...))` for your type"))), E_GLOBAL_ALLOCATOR_NO_IMPL)))));
+    });
+    li = (li + usize(1));
+  });
+  // The entry points the C wrappers call: a function per method that calls it
+  // through the trait. The call is what specializes a method of a generic
+  // impl (`impl(generic(B : Type), …, Counting(B), GlobalAlloc(…))`), whose
+  // body is evaluated at its call; the method's own value would name a
+  // function that is never emitted
+  // (issues/fixed/2026-12-12-a-generic-impl-of-globalalloc-as-the-declared-heap-emits-c-that-does-not-compile.md).
+  // An error in a method's body surfaces here, as at any call.
+  methods := ArrayList(EvalValue).new();
+  entry_codes := ArrayList(String).new();
+  entry_codes.push(String.from("{ T :: Self; (fn(state : *T, size : usize, align : usize) -> ?*void)((T <: import(\"std/heap\").GlobalAlloc).alloc(state, size, align)) }"));
+  entry_codes.push(String.from("{ T :: Self; (fn(state : *T, ptr : ?*void, new_size : usize, align : usize) -> ?*void)((T <: import(\"std/heap\").GlobalAlloc).realloc(state, ptr, new_size, align)) }"));
+  entry_codes.push(String.from("{ T :: Self; (fn(state : *T, ptr : ?*void, align : usize) -> unit)((T <: import(\"std/heap\").GlobalAlloc).free(state, ptr, align)) }"));
+  (mut(ei) : usize) = usize(0);
+  while(ei < entry_codes.len(), {
+    code := match(entry_codes.get(ei).cloned(), .Some(c) => c, .None => String.new());
+    e_expr := try(generate_expr_from_code(&code));
+    ctx.self_type = Option(TypeValue).Some(Rc.clone(&ga_ty));
+    e_res := evaluate_expression_raw(&e_expr, env, ctx);
+    ctx.self_type = saved_self.clone();
+    e_done := try(e_res);
     match(
-      m_value,
-      .Some(mv) => methods.push(mv),
+      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&e_done)), .Some(ei_info) => ei_info.value(), .None => Option(EvalValue).None),
+      .Some(ev) => methods.push(ev),
       .None => {
-        return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`the value of \`global_allocator\` has type \`${ga_ty_text}\`, which does not implement \`GlobalAlloc\` (\`std/heap\`)`, Option(String).Some(String.from("bind a `GlobalAlloc` implementor, such as `System` from `std/heap/system`, or write `impl(T, GlobalAlloc(...))` for your type"))), E_GLOBAL_ALLOCATOR_NO_IMPL)))));
+        return(.Err(dyn(Box.new(format_error_message(tok, &String.from("internal: the global allocator's entry point has no value"))))));
       }
     );
-    li = (li + usize(1));
+    ei = (ei + usize(1));
   });
   set_global_allocator_decl(
     &GlobalAllocatorDecl(

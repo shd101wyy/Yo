@@ -12,7 +12,7 @@
 //
 // Children inherit LD_PRELOAD, so every process appends its own line; the
 // script sums them. The program must link malloc DYNAMICALLY: a binary built
-// with `--allocator mimalloc` and the vendored static.c calls mi_malloc
+// on the bundled mimalloc (a root declaring `Mimalloc`) calls mi_malloc
 // directly and this shim sees none of it.
 //
 // Forwards to glibc's exported __libc_* entry points rather than

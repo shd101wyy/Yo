@@ -921,7 +921,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
   // Generate parallelism runtime only when the program uses threads/workers.
   // This avoids ~450 lines of C thread pool code for single-threaded programs.
   if(context.uses_parallelism, {
-    generate_parallelism_runtime(&mut context.base.emitter, context.base.debug_parallelism, &context.base.target_info, context.uses_async, context.base.allocator == "debug");
+    generate_parallelism_runtime(&mut context.base.emitter, context.base.debug_parallelism, &context.base.target_info, context.uses_async, context.base.debug_allocator);
   });
   // The native Io: its table calls into the runtimes above.
   emit_io_native_definitions(&mut context.base);
@@ -1505,11 +1505,11 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   // there is what LeakSanitizer reported for every program that awaited
   // synchronously.
   thread_exit := String.from("  if (__yo_async_thread_exit_hook) __yo_async_thread_exit_hook();\n");
-  // `--allocator debug` (src/codegen/c/allocator-debug.yo): main registers
+  // `yo test --allocator debug` (src/codegen/c/allocator-debug.yo): main registers
   // the exit report before anything else can register an atexit handler, so
   // the report runs after the runtime's own cleanup; the program body marks
   // a normal return, which is what makes a live block at exit a failure.
-  debug_alloc := (context.base.allocator == "debug");
+  debug_alloc := context.base.debug_allocator;
   dbg_init := if(debug_alloc, String.from("  __yo_debug_alloc_init();\n"), String.new());
   // YO_ASYNC_STATS=1 (types/generation.yo): read once, before any task runs.
   stats_init := String.from("  __yo_async_stats_init();\n");
@@ -1714,16 +1714,15 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
 `;
       context.base.emitter.emit_string(&block);
     }, {
-      // --debug-heap leak oracle (plans/reference/FIXED_REGION_ALLOCATOR.md
-      // §2.4): the hosted arms register the reporter with atexit at
-      // allocator init; wasm has no atexit under -sSTANDALONE_WASM, so the
-      // direct-call main reports in person before returning.
-      heap_report_call :=
-        cond(
-          (context.base.debug_heap && (context.base.allocator == "fixed")) => String.from("  __yo_fixed_heap_report();\n"),
-          debug_alloc => String.from("  {\n    int __yo_dbg_rc = __yo_debug_alloc_report();\n    if (__yo_dbg_rc != 0) return __yo_dbg_rc;\n  }\n"),
-          true => String.new()
-        );
+      // The debug allocator's report: the hosted arms register it with
+      // atexit at allocator init; wasm has no atexit under
+      // -sSTANDALONE_WASM, so the direct-call main reports in person before
+      // returning.
+      heap_report_call := if(
+        debug_alloc,
+        String.from("  {\n    int __yo_dbg_rc = __yo_debug_alloc_report();\n    if (__yo_dbg_rc != 0) return __yo_dbg_rc;\n  }\n"),
+        String.new()
+      );
       block :=
         `
 // Main wrapper - calls __yo_user_main directly

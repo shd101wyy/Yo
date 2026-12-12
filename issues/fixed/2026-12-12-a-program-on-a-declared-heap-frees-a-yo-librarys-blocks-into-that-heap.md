@@ -53,3 +53,20 @@ VERDICTS-113 Q3: `yo build` fails, naming the library, when an executable whose 
 whose program declares `LiveCount` and links a static library, and which fails `yo build` with that message; a second
 case with a `System` root receives a `String` from the library and frees it. Due no later than C0 Generation B part 3
 (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §7.1).
+
+## Fixed
+
+Fixed on branch `v0289/c0end` (ZIG_STYLE_ALLOCATORS C0 Generation B part 3). `yo build` passes each Yo library an
+artifact links, transitively, to the child compile as `--linked-yo-library <name>`. A root whose `global_allocator`
+is not std's `SystemAlloc` is then E0966, naming the first library:
+
+```text
+error[E0966]: this root declares `global_allocator` as a `LiveCount` and links the Yo library `blocks`, whose blocks
+come from the C library's heap: a block the library returns would be freed into another heap
+```
+
+With `--allocator` gone from `yo compile` and `yo build`, a declaration is the only way a program leaves the C
+library's heap, so the check covers every program that could mix the two heaps. Tests: the cli-cases
+`build-declared-heap-links-a-yo-library` (a `LiveCount` root that links a static library fails the build) and
+`build-system-root-frees-a-yo-librarys-string` (a `System` root receives a `String` from a static library and frees
+it).

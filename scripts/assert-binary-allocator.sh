@@ -10,10 +10,9 @@
 # prefixes "mimalloc: error: " and "mimalloc: warning: " unconditionally, and
 # they land in .rdata/.rodata in every object format.
 #
-# Match ONLY those prefixes, never a bare "mimalloc: ": the compiler embeds the
-# text of the emitted C's `#error "--allocator mimalloc: mimalloc.h not found
-# ..."` (src/codegen/c/collection.yo), so every yo binary carries one bare
-# "mimalloc: " whatever heap it links. That false positive failed v0.2.71's
+# Match ONLY those prefixes, never a bare "mimalloc: ": a yo binary has carried
+# compiler text that names mimalloc whatever heap it links. A bare match was a
+# false positive that failed v0.2.71's
 # first release run on both system-allocator Windows legs
 # (issues/fixed/2026-10-27-the-windows-release-allocator-assertion-counts-the-compilers-own-mimalloc-diagnostic.md).
 #

@@ -118,7 +118,6 @@ json :: import("std/encoding/json");
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
   E_GLOBAL_ALLOCATOR_BY_VALUE,
-  E_GLOBAL_ALLOCATOR_FLAG_CONFLICT,
   E_LINK_BUNDLED,
   E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
   E_COMPTIME_ARGUMENT,
@@ -1251,21 +1250,6 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "pragma(Pragma.AllowUnsafe);\n{ System, SystemAlloc } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)({\n  p := SystemAlloc.alloc(addr_of(global_allocator), usize(8), usize(16));\n  SystemAlloc.free(addr_of(global_allocator), p, usize(16));\n});\nexport(main);\n",
       "`addr_of(global_allocator)` is the static itself, not a copy.",
       "`addr_of(global_allocator)` 就是静态变量本身，而不是副本。"
-    )
-  );
-  out.push(
-    _mk_explain(
-      E_GLOBAL_ALLOCATOR_FLAG_CONFLICT,
-      "an allocator flag conflicts with the root's `global_allocator`",
-      "分配器选项与根模块的 `global_allocator` 冲突",
-      "The root declares `global_allocator`, and the compile also passes `--allocator fixed`, `--heap-size` or `--debug-heap`.",
-      "根模块声明了 `global_allocator`，而编译同时传入了 `--allocator fixed`、`--heap-size` 或 `--debug-heap`。",
-      "The declaration chooses the process heap, so a flag that chooses another one cannot apply to the same program. Drop the flag, or drop the declaration and keep the flag. `--allocator debug` is the exception: it wraps the declared allocator with the leak and use-after-free checks.",
-      "声明已经选择了进程堆，所以选择另一个堆的选项不能用于同一个程序。请去掉该选项，或者去掉声明而保留选项。`--allocator debug` 是例外：它用泄漏和释放后使用检查包裹所声明的分配器。",
-      "// yo compile main.yo --allocator fixed\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
-      "// yo compile main.yo\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
-      "Without the flag, the declaration alone chooses the heap.",
-      "去掉选项后，由声明单独选择堆。"
     )
   );
   out.push(

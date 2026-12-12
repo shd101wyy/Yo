@@ -9,7 +9,6 @@
 { CodeGenContext } :: import("../utils/index.yo");
 { Emitter } :: import("../../emitter.yo");
 { is_target_windows, is_target_macos } :: import("../../target.yo");
-{ emit_fixed_allocator_defines, emit_fixed_allocator_impl } :: import("./allocator-fixed.yo");
 { emit_debug_allocator_defines, emit_debug_allocator_impl } :: import("./allocator-debug.yo");
 { global_allocator_decl } :: import("../../expr-info.yo");
 /// Collect C include headers from the collected types and extern functions.
@@ -195,13 +194,14 @@ _Noreturn static inline void __yo_abort(void) {
   abort();
 }`
   );
-  // Add allocator compatibility layer based on the allocator option.
+  // The six entry points: the root's declared heap, or the C library's, and
+  // under `yo test --allocator debug` the compiler's leak check over either.
   context.emitter.emit_header_line("");
-  // A library never takes the root's declaration (E0960), so its entry
-  // points stay the flag's.
+  // A library never takes the root's declaration (E0960): its blocks come
+  // from the C library's heap.
   ga_declared := (global_allocator_decl().is_some() && !context.is_library);
   cond(
-    (ga_declared && (context.allocator == "debug")) => {
+    (ga_declared && context.debug_allocator) => {
       // The tracking arm over the declared allocator: its blocks come from
       // the declared `alloc`, and a `GlobalAlloc` method that allocates
       // through the global allocator aborts (§7.3 C5).
@@ -210,14 +210,7 @@ _Noreturn static inline void __yo_abort(void) {
       emit_debug_allocator_impl(context, true);
     },
     ga_declared => _emit_global_allocator_defines(&mut context.emitter),
-    (context.allocator == "fixed") => {
-      // The TLSF fixed-region arm: defines + external prototypes in the
-      // header, the implementation defined once in the code section (see
-      // allocator-fixed.yo for the chunked-emission reasoning).
-      emit_fixed_allocator_defines(&mut context.emitter);
-      emit_fixed_allocator_impl(context);
-    },
-    (context.allocator == "debug") => {
+    context.debug_allocator => {
       // The tracking arm (allocator-debug.yo): the same header/code split.
       emit_debug_allocator_defines(&mut context.emitter, false);
       emit_debug_allocator_impl(context, false);
@@ -241,22 +234,18 @@ _Noreturn static inline void __yo_abort(void) {
   // failure is a PANIC with a diagnostic, never a NULL that reaches a
   // dereference. The RC constructors and runtime helpers allocate through
   // __yo_rc_alloc; programs that must survive OOM use the fallible surface
-  // (GlobalAllocator.malloc and the try_* APIs). The fixed arm defines
-  // __yo_alloc_fail itself (with heap stats) in the code section; the other
-  // arms get the plain definition below.
+  // (GlobalAllocator.malloc and the try_* APIs).
   // In library mode the helper is `static`: a static library is linked into a
   // program that carries its own copy, and two external definitions would be
   // a duplicate-symbol link error (issues/fixed/static-library-exports-no-symbols.md).
   alloc_fail_linkage := if(context.is_library, "static ", "");
-  if(context.allocator != "fixed", {
-    context.emitter.emit_string_line(
-      `
+  context.emitter.emit_string_line(
+    `
 ${alloc_fail_linkage}void __yo_alloc_fail(size_t size) {
   fflush(stdout); fprintf(stderr, "out of memory: requested %zu bytes\\n", size);
   __yo_abort();
 }`
-    );
-  });
+  );
   context.emitter.emit_header_string_line(`${alloc_fail_linkage}void __yo_alloc_fail(size_t size);`);
   // Safe mode Phase 1 (plans/backlog/SAFE_MODE.md §4): EVERY fixed-array and
   // str element subscript emitted by codegen is routed through this guard —

@@ -737,7 +737,7 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
     - **Library builds. DECIDED (VERDICTS-113, option (b)):** a library keeps its own entry points, and its
       blocks come from the C library's heap. A library that declares is E0960. A program whose root declares a type
       other than `SystemAlloc` and links a Yo library is a build error that names the library
-      (`issues/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`, due with
+      (`issues/fixed/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`, due with
       c0b-3).
     - State that needs runtime setup (a region's headers, an `mmap`, a lock word) is stored in its "not yet"
       form (zero, `.None`), and the allocator initializes it **lazily on its first call**, behind a flag it owns.
@@ -880,7 +880,7 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
     clang line only; the stand-in `scripts/bootstrap/libc_mimalloc/mimalloc.h` maps `mi_malloc_aligned` and
     `mi_realloc_aligned`; `fixpoint_only.sh` links the bundled sources when the stage-2 C includes `<mimalloc.h>`.
   - **Tests:** the cli-case `global-allocator-per-target-root-on-wasm` (Q1 condition 3); the heap mix is
-    `issues/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md` (S2, due with
+    `issues/fixed/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md` (S2, due with
     c0b-3).
 - **Seed steps.** The seed carries E0964, so `--allocator mimalloc` leaves every compile of `src/main.yo` in c0b-1,
   seed-run steps included.

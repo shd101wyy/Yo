@@ -1,0 +1,66 @@
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAlloc } :: import("std/heap");
+{ atomic_size_t, memory_order_relaxed, atomic_load_size_t, atomic_fetch_add_size_t } :: import("std/libc/stdatomic");
+{ ArrayList } :: import("std/collections/array-list");
+{ memcpy } :: import("std/libc/string");
+// Q1(b) without compiler work: the region is a `::` constant of the ROOT, and the
+// declared value holds `addr_of` of it (a pointer E0961 allows). A bump heap stands
+// in for TLSF; the point is where the bytes live.
+N :: usize(65536);
+_REGION :: Array(u8, N).comptime_fill(u8(0));
+Bump :: (fn(comptime(M) : usize) -> comptime(Type))(
+  struct(region : *Array(u8, M), top : atomic_size_t)
+);
+impl(
+  generic(M : usize),
+  Bump(M),
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      a := cond((align < usize(16)) => usize(16), true => align);
+      need := ((((size + usize(16)) + (a - usize(1))) / a) * a);
+      (region_len : usize) = M;
+      at := atomic_fetch_add_size_t(addr_of(state.*.top), need + a, memory_order_relaxed);
+      cond(
+        ((at + need + a) > region_len) => .None,
+        true => {
+          base := (*u8)(unsafe(state.*.region));
+          start := ((((at + usize(16)) + (a - usize(1))) / a) * a);
+          p := unsafe(base.add(start));
+          unsafe((*usize)(unsafe(p.sub(usize(8)))).* = size);
+          .Some((*void)(p))
+        }
+      )
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
+      match(
+        ptr,
+        .None => Self.alloc(state, new_size, align),
+        .Some(p) => match(
+          Self.alloc(state, new_size, align),
+          .Some(q) => {
+            prev_size := unsafe((*usize)(unsafe((*u8)(p).sub(usize(8)))).*);
+            unsafe(memcpy(q, p, cond((prev_size < new_size) => prev_size, true => new_size)));
+            .Some(q)
+          },
+          .None => .None
+        )
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(())
+  ),
+  used : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.top), memory_order_relaxed))
+);
+_heap :: Bump(N)(region : addr_of(_REGION), top : atomic_size_t(usize(0)));
+main :: (fn() -> unit)({
+  blk := Bump(N).alloc(addr_of(_heap), usize(64), usize(16));
+  println(`direct: ${blk.is_some()}`);
+  mut(xs) := ArrayList(i32).new();
+  mut(i) := i32(0);
+  while(i < i32(1000), {
+    xs.push(i);
+    i = (i + i32(1));
+  });
+  println(`sum-ish: ${xs.len()} items, ${Bump(N).used(addr_of(_heap)) > usize(0)}`);
+});
+export(main);
