@@ -374,7 +374,7 @@ contracted body is proved against the member's contract once, in its own task.
   member's return label. No implementation is read; each `impl` answers in its own tasks (the variance and
   inheritance tasks). The frame is open, as for any callee whose frame no run checks. A trait object behind a
   reference is an uninterpreted sort, like a boxed one.
-- **A clause that does not evaluate is reported** ([VERDICTS-114](../verdicts/VERDICTS-114-lh2-observer-definition.md)
+- **A clause that does not evaluate is reported** (VERDICTS-114
   F3): a generic function's clause is soft-evaluated at its own types, and one that fails was dropped, so a
   function whose only clause read a supertrait's member through a subtrait bound was `ok — no obligations`. The
   failure now rides the task (`VerifyTask.clause_failure`) and the driver reports `subset-error` with the error;
