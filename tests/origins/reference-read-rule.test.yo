@@ -980,3 +980,84 @@ _rt_holder_outer :: (fn(c : bool) -> usize)({
 test("A12: a block-tail holder over an outer local is accepted", {
   assert(_rt_holder_outer(true) == usize(2), "the holder reads z");
 });
+// An arm's or a block's value that is a reference keeps the reference
+// wherever the chain stands: a `-> &T` function's result (a projection call
+// as a result leaf, P8b), a statement whose value is discarded, and a block
+// whose tail names its own reference binding
+// (issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
+_RrS :: struct(n : i32);
+_rr_bump :: (fn(s : &mut _RrS) -> &mut _RrS)({
+  s.n = (s.n + i32(1));
+  s
+});
+_rr_call_tail :: (fn(h : &mut _RrS) -> &mut _RrS)(_rr_bump(h));
+_rr_match_tail :: (fn(h : &mut _RrS, c : bool) -> &mut _RrS)(match(c, true => h, false => _rr_bump(h)));
+_rr_cond_tail :: (fn(h : &mut _RrS, c : bool) -> &mut _RrS)(cond(c => _rr_bump(h), true => _rr_bump(_rr_bump(h))));
+_rr_block_tail :: (fn(h : &mut _RrS) -> &mut _RrS)({ { _rr_bump(h) } });
+_rr_local_tail :: (fn(h : &mut _RrS) -> &mut _RrS)({
+  s := _rr_bump(h);
+  s
+});
+_rr_statements :: (fn(h : &mut _RrS, c : bool) -> unit)({
+  match(c, true => _rr_bump(h), false => _rr_bump(h));
+  cond(c => h, true => _rr_bump(h));
+  { _rr_bump(h) };
+  h;
+});
+test("A projection call is a reference result leaf, in an arm and in a block", {
+  mut(s) := _RrS(n : i32(0));
+  _rr_call_tail(&mut s).n = i32(10);
+  assert(s.n == i32(10), "a call as the body");
+  a := _rr_match_tail(&mut s, false);
+  a.n = (a.n + i32(1));
+  assert(s.n == i32(12), "a match arm: bumped, then written through");
+  _rr_match_tail(&mut s, true).n = i32(20);
+  assert(s.n == i32(20), "the other arm, a reference binding");
+  b := _rr_cond_tail(&mut s, false);
+  b.n = (b.n + i32(1));
+  assert(s.n == i32(23), "a cond arm with a nested call");
+  d := _rr_block_tail(&mut s);
+  d.n = (d.n + i32(1));
+  assert(s.n == i32(25), "a nested block's tail");
+  e := _rr_local_tail(&mut s);
+  e.n = (e.n + i32(1));
+  assert(s.n == i32(27), "a block-local reference binding as the tail");
+});
+test("A discarded chain of references reads each leaf as the reference", {
+  mut(s) := _RrS(n : i32(0));
+  _rr_statements(&mut s, true);
+  assert(s.n == i32(2), "the match arm and the block ran, the cond arm read `h`");
+  _rr_statements(&mut s, false);
+  assert(s.n == i32(5), "the other arms");
+});
+test("A block whose tail names its own reference binding binds the reference", {
+  mut(s) := _RrS(n : i32(0));
+  h := &mut s;
+  t := {
+    r := _rr_bump(h);
+    r
+  };
+  t.n = i32(7);
+  assert(s.n == i32(7), "written through the block's reference");
+  x := i32(3);
+  u := {
+    q := &x;
+    q
+  };
+  assert(u.* == i32(3), "a shared lend");
+});
+// A projection call of the other mode is no `&mut` result.
+_rr_shared :: (fn(s : &_RrS) -> &_RrS)(s);
+comptime_expect_error(_rr_mode_mismatch :: (fn(h : &mut _RrS) -> &mut _RrS)(_rr_shared(h)), "");
+// A block-local root stays E0911 through a block-local reference binding.
+comptime_expect_error(
+  _rr_local_root :: (fn() -> unit)({
+    t := {
+      w := _RrS(n : i32(1));
+      r := &w;
+      r
+    };
+    _ := t.n;
+  }),
+  ""
+);
