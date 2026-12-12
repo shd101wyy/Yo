@@ -1993,13 +1993,15 @@ splice_yields_checks :: (
     nested := if(whole, _yields_call_in(&ast_call_args_unmarked(&e)(usize(1))), _yields_call_in(&e));
     match(
       nested,
-      .Some(y) => try(
-        _yields_err(
-          &ast_expr_token(&y),
-          String.from("This `yields` clause is part of a larger expression: a `yields` clause is a whole `ensures(...)` argument, checked at each item the result returns, and nothing checks one inside another expression."),
-          String.from("state it as its own clause, `ensures(yields(g, v => P))`, beside the function's other `ensures`")
-        )
-      ),
+      .Some(y) => {
+        try(
+          _yields_err(
+            &ast_expr_token(&y),
+            String.from("This `yields` clause is part of a larger expression: a `yields` clause is a whole `ensures(...)` argument, checked at each item the result returns, and nothing checks one inside another expression."),
+            String.from("make it an `ensures` argument of its own: `ensures(A, yields(g, v => P))`, not `ensures(A && yields(g, v => P))`")
+          )
+        );
+      },
       .None => ()
     );
     if(whole, {
@@ -2061,13 +2063,15 @@ splice_yields_checks :: (
     &gen_call,
     .Some(_) => match(
       _return_with_value(body),
-      .Some(r) => try(
-        _yields_err(
-          &ast_expr_token(&r),
-          String.from("The body returns before its `gen` expression: the `yields` clause is checked at each `yield` of the generator the body ends in, so the result returned here would be checked by nothing."),
-          String.from("make the generator the body's only result, and move the choice into the `gen` body")
-        )
-      ),
+      .Some(r) => {
+        try(
+          _yields_err(
+            &ast_expr_token(&r),
+            String.from("The body returns before its `gen` expression: the `yields` clause is checked at each `yield` of the generator the body ends in, so the result returned here would be checked by nothing."),
+            String.from("make the generator the body's only result, and move the choice into the `gen` body")
+          )
+        );
+      },
       .None => ()
     ),
     .None => ()
