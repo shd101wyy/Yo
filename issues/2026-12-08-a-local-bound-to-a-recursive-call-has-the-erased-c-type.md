@@ -64,3 +64,39 @@ While a function's own body is evaluated, a call of that function has the declar
 ## Recommendation
 
 Declare a local initialized by a direct call with the callee's emitted future type (`awaited_future_c_type_override`), as the await and spawn paths do; or resolve the local's type once the callee's body type is known (`await_graph_note_function`).
+
+## The `Impl(Fn(...))` shape (2026-12-12)
+
+The same holds for a closure result. Since
+[`2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c`](fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md)
+the recursive call's own temp is declared with the callee's emitted return
+(`emitted_return_type_string`, `src/codegen/exprs/other-fn-call.yo`), but a
+local bound to it still takes the binding's type, the unresolved SomeT:
+
+```yo
+{ println } :: import("std/fmt");
+mk :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))(
+  cond(
+    (n == i64(0)) => Impl(Fn(x : i64) -> i64)(x),
+    true => {
+      g := mk(n - i64(1));
+      g
+    }
+  )
+);
+main :: (fn() -> unit)({
+  f := mk(i64(2));
+  println(`${f(i64(10))}`);
+});
+export(main);
+```
+
+```text
+error: initializing 'void *' with an expression of incompatible type '__yo_t_17311196710338338070' (aka 'struct __yo_t_17311196710338338070_struct')
+```
+
+Declaring the local from the call temp's spelling would fix this program
+but not a call of `g` (or of `mk(n - 1)`) in the body, which dispatches on
+the SomeT (`issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md`).
+Both need the evaluator to type the body's uses of the recursive call by the
+hidden type once the body has resolved it.
