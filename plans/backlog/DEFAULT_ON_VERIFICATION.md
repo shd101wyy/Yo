@@ -786,6 +786,11 @@ measurement S4-3's note above asked for, on the compiler's own modules.
   | warm | 204.7 G, 385 MB | 204.7 G, 390 MB |
   | one-function edit | 204.7 G, 387 MB (1.057×, 1.040×) | 204.8 G, 391 MB (1.057×, 1.055×) |
 
+  Rebased onto develop `047cb10d1` (SF and S2b landed: the `ensures-trivial` probes run
+  too), with strings: 195.8 G unverified, 207.9 G after the edit (1.062×), peak RSS
+  367 → 384 MB (1.047×). As CI runs it (no `perf`, the gate on): 0.960× in user+sys, which
+  is the noise of CPU time on a loaded box.
+
 - *What it says.* The cost of the default on these modules is a constant 5.7 % of the
   check, the same cold, warm and after the edit: the walk of 304 functions, most of which
   stop at their parameters, and the `verify+` contract handling, not solving (the front
@@ -807,7 +812,7 @@ Each is a number or a verdict a CI job re-derives. None is asserted in prose.
 | **G1a** erasure rests on nothing unchecked | every check `erase` removes has a proof with no unenforced assumption on its path (SAFE_MODE_5B §5.1 rule 3), for guards and `ensures` asserts; the FV job runs a kept twin for each unenforced kind (an `assumed()` clause, a callee's clause, a refinement, a `requires` that cannot run, a generic body) and `scripts/check-guard-elision.py` covers both kinds of check. **Holds from SE.** A step that lifts rule 3 (5B Phase 3; D11a's "proved or asserted at run time") adds its own twins |
 | **G1b** std's contracts and models are checked | std's baseline holds only waivers; and for each std type the encoder models natively and each std clause a lifting admits, S3 proves the body against it or RV-2 runs it under `keep`, with no disagreement and the count of proved clauses exercised stated. It replaces "no `assumed` outcome", which nine functions satisfy on a std that states nine contracts |
 | **G2** assumptions are checked | the issue of S2 is in `issues/fixed/`, with its fixtures. **Holds** (S2) |
-| **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS. **The bounds, set 2026-12-12 from the first measurement (§3.2, the last part):** at most 1.25 times the unverified run's work (instructions:u where `perf` runs, else user+sys with the solver processes) and at most 1.25 times its peak RSS, over `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` and `formatter.yo` checked in one process. **Holds:** 1.057 times and 1.055 times. `scripts/verify-overhead-g3.sh` re-derives it in the `verify-src` job of every full battery |
+| **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS. **The bounds, set 2026-12-12 from the first measurement (§3.2, the last part):** at most 1.25 times the unverified run's work (instructions:u where `perf` runs, else user+sys with the solver processes) and at most 1.25 times its peak RSS, over `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` and `formatter.yo` checked in one process. **Holds:** 1.062 times and 1.047 times. `scripts/verify-overhead-g3.sh` re-derives it in the `verify-src` job of every full battery |
 | **G4** the subset covers real code | a stated share of the functions in `tests/` and `std/` is inside the subset; the share is set from the first measurement after S5's first lever |
 | **G5** no flaky builds | over the language suite, no obligation's verdict differs between two cold runs on two machines (the pinned Z3 and `rlimit` budgets make this checkable) |
 | **G6** the solver runs wherever `yo` runs (D9) | on every release target, the release's smoke job proves one obligation with the solver the installer fetched; and a build with no solver, or with one that cannot execute, passes in the default mode with exactly one line. **Wired 2026-11-26** (`release.yml` `solver-smoke`, gating `publish-release`; `scripts/solver-smoke.sh`). It holds at the first release whose six `solver-smoke` legs are green; until then it is not met |
