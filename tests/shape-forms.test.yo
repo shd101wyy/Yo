@@ -140,7 +140,7 @@ default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Defa
 /// The written impls of the battery.
 _SPt :: struct(x : i32, y : i32);
 _SNone :: struct();
-_SSh :: enum(Dot, Seg(a : i32, b : i32), Flag(on : bool));
+_SSh :: enum(Dot, Seg(a : i32, b : i32), Flag(k : i32));
 _SOne :: enum(Only(n : i32));
 _SBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, tag : i32));
 _SNest :: struct(p : _SPt, s : _SSh);
@@ -166,11 +166,11 @@ impl(generic(T : Type), where(T <: Default), _SBox(T), Default(default : (fn() -
 
 /// The derived twins.
 _DPt :: struct(x : i32, y : i32);
-derive(_DPt, Eq, Ord, Clone, Default);
-_DSh :: enum(Dot, Seg(a : i32, b : i32), Flag(on : bool));
-derive(_DSh, Eq, Ord, Clone);
+derive(_DPt, Eq(_DPt), Ord(_DPt), Clone, Default);
+_DSh :: enum(Dot, Seg(a : i32, b : i32), Flag(k : i32));
+derive(_DSh, Eq(_DSh), Ord(_DSh), Clone);
 _DOne :: enum(Only(n : i32));
-derive(_DOne, Eq, Clone);
+derive(_DOne, Eq(_DOne), Clone);
 
 test("fold_fields2 is Eq: the same answers as derive", {
   assert(_SPt(x : i32(1), y : i32(2)) == _SPt(x : i32(1), y : i32(2)), "equal structs");
@@ -181,25 +181,25 @@ test("fold_fields2 is Eq: the same answers as derive", {
   assert(_SSh.Seg(a : i32(1), b : i32(2)) == _SSh.Seg(a : i32(1), b : i32(2)), "one variant, equal payloads");
   assert(!(_SSh.Seg(a : i32(1), b : i32(2)) == _SSh.Seg(a : i32(1), b : i32(9))), "one variant, a differing payload");
   assert(_SSh.Dot == _SSh.Dot, "a variant without fields");
-  assert(!(_SSh.Dot == _SSh.Flag(on : true)), "two variants: the mismatch value");
-  assert(!(_DSh.Dot == _DSh.Flag(on : true)) && (_DSh.Dot == _DSh.Dot), "the twin over the enum");
+  assert(!(_SSh.Dot == _SSh.Flag(k : i32(1))), "two variants: the mismatch value");
+  assert(!(_DSh.Dot == _DSh.Flag(k : i32(1))) && (_DSh.Dot == _DSh.Dot), "the twin over the enum");
   assert((_SOne.Only(n : i32(3)) == _SOne.Only(n : i32(3))) && !(_SOne.Only(n : i32(3)) == _SOne.Only(n : i32(4))), "a one-variant enum");
   assert((_DOne.Only(n : i32(3)) == _DOne.Only(n : i32(3))) && !(_DOne.Only(n : i32(3)) == _DOne.Only(n : i32(4))), "the twin");
   assert(_SBox(i32)(value : i32(5), tag : i32(1)) == _SBox(i32)(value : i32(5), tag : i32(1)), "a generic type under its impl's bound");
   assert(!(_SBox(i32)(value : i32(5), tag : i32(1)) == _SBox(i32)(value : i32(6), tag : i32(1))), "a generic type's differing field");
   n1 := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Dot);
-  n2 := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(on : false));
+  n2 := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(k : i32(0)));
   assert((n1 == n1) && !(n1 == n2), "a nested type reaches each field's own impl");
 });
 
 test("fold_fields2 is Ord's cmp: the same answers as derive", {
   x := _SSh.Seg(a : i32(1), b : i32(2));
   y := _SSh.Seg(a : i32(1), b : i32(3));
-  z := _SSh.Flag(on : false);
+  z := _SSh.Flag(k : i32(0));
   d := _SSh.Dot;
   dx := _DSh.Seg(a : i32(1), b : i32(2));
   dy := _DSh.Seg(a : i32(1), b : i32(3));
-  dz := _DSh.Flag(on : false);
+  dz := _DSh.Flag(k : i32(0));
   dd := _DSh.Dot;
   assert((_s_cmp(&x, &y) == Ordering.Less) && (dx.cmp(&dy) == Ordering.Less), "the first differing field decides");
   assert((_s_cmp(&z, &x) == Ordering.Greater) && (dz.cmp(&dx) == Ordering.Greater), "a later variant orders after");
@@ -226,7 +226,7 @@ test("fold_fields2 passes each field's name and evaluates exactly one of init an
   c := _SPt(x : i32(1), y : i32(3));
   assert(Type.fold_fields2(&a, &c, String.new(), _differing_names, String.from("never")) == `y`, "the names of the pairs that differ");
   d := _SSh.Dot;
-  f := _SSh.Flag(on : true);
+  f := _SSh.Flag(k : i32(1));
   assert(Type.fold_fields2(&d, &f, String.from("init"), _differing_names, String.from("mismatch")) == `mismatch`, "two variants: mismatch");
   assert(Type.fold_fields2(&d, &d, String.from("init"), _differing_names, String.from("mismatch")) == `init`, "one variant without fields: init");
 });
@@ -242,7 +242,7 @@ test("map_fields is Clone: the same type, the same variant, each field the helpe
   assert(_SOne.Only(n : i32(8)).clone() == _SOne.Only(n : i32(8)), "a one-variant enum");
   b := _SBox(i32)(value : i32(6), tag : i32(2));
   assert(b.clone() == b, "a generic type");
-  n := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(on : true));
+  n := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(k : i32(1)));
   assert(n.clone() == n, "a nested type");
 });
 

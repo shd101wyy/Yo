@@ -1723,6 +1723,10 @@ _ShapeCode :: struct(
   /// and a `try_build`'s error type by.
   ty_var : String,
   err_var : Option(String),
+  /// The context's lend marker (`&`, `&mut `) when it is written as one: the
+  /// binding `c := &mut place` is then a local borrow, which the parser
+  /// reads off the text.
+  ctx_sigil : String,
   holes : String
 );
 /// One helper call: `__yo_sf_helper_<holes>_<i>(args)`, its subject pushed.
@@ -1762,6 +1766,7 @@ _shape_form_code :: (fn(c : &_ShapeCode, shape : &_DeriveShape, subjects : &mut 
   init := `__yo_sf_init_${holes}`;
   mismatch := `__yo_sf_mismatch_${holes}`;
   cv := `__yo_sf_c_${holes}`;
+  bind := `${cv} := ${c.ctx_sigil}__yo_sf_ctx_${holes};`;
   ty := c.ty_var.clone();
   ty_name := c.ty_name.clone();
   body := match(
@@ -1782,6 +1787,11 @@ _shape_form_code :: (fn(c : &_ShapeCode, shape : &_DeriveShape, subjects : &mut 
             acc = _shape_helper_call(c, `${acc}, "${name}", &${root}.${name}, &${root2}.${name}`, subject, subjects);
           },
           .MapFields => parts.push(_shape_helper_call(c, `${cv}, "${name}", &${root}.${name}`, subject, subjects)),
+          // `build`'s constructor fixes each call's `F` from the field it
+          // fills; through `try_build`'s `match` nothing does, so the field's
+          // type is passed, named by indexing the struct's own field list
+          // (a rendered type is not source for an instantiated generic).
+          .Build => parts.push(_shape_helper_call(c, `${cv}, "${name}"`, subject, subjects)),
           _ => parts.push(_shape_helper_call(c, `generic(Type.get_struct_fields(${ty}).get(${i.to_string()}).field_type), ${cv}, "${name}"`, subject, subjects))
         );
         i = (i + usize(1));
@@ -1855,11 +1865,11 @@ _shape_form_code :: (fn(c : &_ShapeCode, shape : &_DeriveShape, subjects : &mut 
     c.form,
     .TryBuild => match(
       &c.err_var,
-      .Some(ev) => `{ ${cv} := __yo_sf_ctx_${holes}; (__yo_sf_r_${holes} : Result(${ty}, ${ev})) = ${body}; __yo_sf_r_${holes} }`,
-      .None => `{ ${cv} := __yo_sf_ctx_${holes}; ${body} }`
+      .Some(ev) => `{ ${bind} (__yo_sf_r_${holes} : Result(${ty}, ${ev})) = ${body}; __yo_sf_r_${holes} }`,
+      .None => `{ ${bind} ${body} }`
     ),
-    .MapFields => `{ ${cv} := __yo_sf_ctx_${holes}; ${body} }`,
-    .Build => `{ ${cv} := __yo_sf_ctx_${holes}; ${body} }`,
+    .MapFields => `{ ${bind} ${body} }`,
+    .Build => `{ ${bind} ${body} }`,
     _ => body
   )
 });
@@ -2103,14 +2113,30 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
   );
   marked := match(&operand, .Some(op) => op.marked, .None => false);
   marked2 := match(&operand2, .Some(op) => op.marked, .None => false);
+  // A context written as a lend (`&c`, `&mut c`) is bound as a local borrow
+  // of its place; any other context is bound by value.
+  ctx_sigil := match(
+    &context_node,
+    .Some(cn) => cond(
+      ast_expr_is_fn_call_of(cn, BK_BORROW_MUT, Option(usize).Some(usize(1))) => String.from("&mut "),
+      ast_expr_is_fn_call_of(cn, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => String.from("&"),
+      true => String.new()
+    ),
+    .None => String.new()
+  );
+  context_fill := match(
+    &context_node,
+    .Some(cn) => cond(ctx_sigil.is_empty() => Option(AstExpr).Some(Rc.clone(cn.*)), true => Option(AstExpr).Some(ast_expr_strip_borrow_marker(cn))),
+    .None => Option(AstExpr).None
+  );
   k := g_shape_form_counter;
   g_shape_form_counter = (k + usize(1));
   holes := k.to_string();
   mut(subjects) := ArrayList(String).new();
-  code := _shape_form_code(&_ShapeCode(form : form, ty_name : shown.clone(), marked : marked, marked2 : marked2, ty_var : ty_var.clone(), err_var : err_var.clone(), holes : holes.clone()), &shape, &mut subjects);
+  code := _shape_form_code(&_ShapeCode(form : form, ty_name : shown.clone(), marked : marked, marked2 : marked2, ty_var : ty_var.clone(), err_var : err_var.clone(), ctx_sigil : ctx_sigil.clone(), holes : holes.clone()), &shape, &mut subjects);
   // The key is the code with this call's holes named by K = 0, so a later
   // pass over the same call finds the expansion it built.
-  key_code := _shape_form_code(&_ShapeCode(form : form, ty_name : shown.clone(), marked : marked, marked2 : marked2, ty_var : ty_var.clone(), err_var : err_var.clone(), holes : String.from("K")), &shape, &mut ArrayList(String).new());
+  key_code := _shape_form_code(&_ShapeCode(form : form, ty_name : shown.clone(), marked : marked, marked2 : marked2, ty_var : ty_var.clone(), err_var : err_var.clone(), ctx_sigil : ctx_sigil.clone(), holes : String.from("K")), &shape, &mut ArrayList(String).new());
   key := `${ast_expr_id(expr).to_string()}:${key_code}`;
   built := match(
     g_shape_form_expansions.with({ key : &key }(m) => m.get(key).cloned()),
@@ -2123,7 +2149,7 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
         init : init_node.clone(),
         helper : helper_node.clone(),
         mismatch : mismatch_node.clone(),
-        context : context_node.clone()
+        context : context_fill.clone()
       );
       mut(used) := HashSet(String).new();
       mut(ids) := HashMap(ExprId, ExprId).new();
@@ -2138,7 +2164,9 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
   // second helper call's move error.
   match(
     &context_node,
-    .Some(cn) => match(_shape_form_context_error(form, cn, env, ctx), .Some(e) => return(.Err(e)), .None => ()),
+    .Some(cn) => if(ctx_sigil.is_empty(), {
+      match(_shape_form_context_error(form, cn, env, ctx), .Some(e) => return(.Err(e)), .None => ());
+    }),
     .None => ()
   );
   done := try(evaluated);

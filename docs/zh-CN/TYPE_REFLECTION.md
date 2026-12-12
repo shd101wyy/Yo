@@ -485,6 +485,6 @@ export(main);
 - `Type.fold_fields2` 读取同一类型的两个借出值（类型不同报 E0636），以字段名和两个字段调用辅助函数。第五个操作数 `mismatch` 是两个值为枚举的不同变体时折叠的值，并且只在那时求值：`init` 与 `mismatch` 恰好有一个被求值。结构体没有可以不同的变体，它的 `mismatch` 仍会被检查为折叠类型的值，但不为它生成代码。`Ord` 的 `cmp` 把它写成 `cond((Type.variant_index(lhs) < Type.variant_index(rhs)) => Ordering.Less, true => Ordering.Greater)`。
 - `Type.map_fields`、`Type.build` 和 `Type.try_build` 把 `ctx` 传给每次辅助函数调用。它在第一次调用之前求值一次（字段为空的类型也是如此），并且是 `unit`、`Copy` 值或引用（`&c` 或 `&mut c`）：其他值报 E0636。`Clone` 或 `Default` 的 impl 传入 `()`。
 - `Type.map_fields` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, field : &F, where(F <: Tr)) -> F)`。结果的类型与 `x` 相同，对枚举则是 `x` 的变体。
-- `Type.build` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, where(F <: Tr)) -> F)`，形式把每个字段的类型作为 `F` 传入：`helper(generic(<a 的类型>), ctx, "a")`。`T` 是结构体：枚举报 E0636，因为它没有唯一可构造的变体。
+- `Type.build` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, where(F <: Tr)) -> F)`，每次调用的 `F` 就是它所填充字段的类型。`T` 是结构体：枚举报 E0636，因为它没有唯一可构造的变体。
 - `Type.try_build` 的辅助函数返回 `Result(F, E)`，形式的值是 `Result(T, E)`。字段按声明顺序构造，第一个 `.Err` 就是结果：其后的辅助函数不再调用。形式不会从外层函数返回；需要返回时写 `try(Type.try_build(...))`。
 - 形状形式对每种类型都只有一种操作数个数，对每个输入都求出一个值，自身从不 panic 也不返回。无论形状是否用到，每个操作数都会被检查：形状从不调用的辅助函数（例如字段为空的结构体）仍会被解析，若它不是具有该形式所需参数个数的函数，报 E0636。
