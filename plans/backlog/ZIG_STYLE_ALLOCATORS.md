@@ -29,7 +29,11 @@ E0960–E0965, `link_bundled` and both `__yo_build_executable` arities; §7.1's 
 what it covers and what waits. **C0 Generation B part 1 (c0b-1) built 2026-12-12 (v0.2.88, branch `v0288/c0b`;
 `plans/verdicts/VERDICTS-113-c0-genb-roots.md`):** `std/heap/mimalloc.yo`, the aligned free with its alignment, and
 the compiler's two roots (`src/main.yo` per target, `src/main-system.yo`) over `src/cli.yo`; §7.1's second *As built*
-note. Parts 2 and 3 are v0.2.89.
+note. **C0 Generation B parts 2 and 3 (c0b-2, c0b-3) built 2026-12-12 (v0.2.89, branch `v0289/c0end`;
+`plans/verdicts/VERDICTS-115-c0end-heap-tlsf-debug.md`):** `heap.Tlsf` and `heap.Debug`, the generic-impl entry-point
+fix, and the deletions (`--allocator` on compile and build, `--heap-size`, `--debug-heap`, `AllocatorKind`, the
+nine-argument `__yo_build_executable`, the fixed arm, E0964); a declared heap that links a Yo library is E0966; §7.1's
+third *As built* note. C0 is complete.
 
 **Status: BACKLOG — drafted 2026-10-21 at the maintainer's request** ("I
 was expecting we have real arena … I expect Yo to have all the kinds of
@@ -462,7 +466,11 @@ C0 (§7), `yo compile`/`yo build` lose the flag (a
 program that wants the tracker declares `global_allocator ::
 heap.Debug(…)` over a backing heap), and `yo test --allocator debug`
 stays as the one surviving `--allocator` spelling, wrapping whatever the
-root declares.
+root declares. DECIDED (VERDICTS-115): `heap.Debug(B)` is a tracking
+wrapper over any `GlobalAlloc` (fill, poison, double-free and foreign-free
+aborts, live and peak counts, an optional line at exit) and judges
+nothing; the leak verdict (exit 23) is the compiler's check, reached only
+through `yo test --allocator debug`. Built in v0.2.89 (§7.1).
 
 `ZIG_ADOPTION_CANDIDATES.md` Z11, adopted there with a "medium, high
 value" verdict; it is listed here because it is the allocator most users
@@ -653,7 +661,7 @@ The first exists from phase A3; the second from A4.
 
 | Phase | Lands | Needs | Gate |
 | --- | --- | --- | --- |
-| C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7). **Generation A built 2026-12-09** (v0.2.87; §7.1 *As built*). Generation B: c0b-1 in v0.2.88 (the compiler's roots, `std/heap/mimalloc.yo`), c0b-2 and c0b-3 in v0.2.89 | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
+| C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7). **Generation A built 2026-12-09** (v0.2.87; §7.1 *As built*). Generation B: c0b-1 in v0.2.88 (the compiler's roots, `std/heap/mimalloc.yo`); **c0b-2 and c0b-3 built 2026-12-12** (v0.2.89; `heap.Tlsf`, `heap.Debug`, the deletions) | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
 | A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each) (**built 2026-12-06**); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case (**built 2026-12-06**); (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), meant to be the only PR that touches codegen's runtime (**built 2026-12-06** through libc headers: no runtime change). A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal. *Run 2026-12-06 on `heap/a1-catalog`, Linux x86_64 with the stage 1; the other OS legs are CI's. Row 13's test and cli-case landed with E-5a (an early `return`, since `unwind` is deleted)* |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
@@ -762,7 +770,7 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
        that is not null, a function or `addr_of` of a `::` constant); also a by-value use of `global_allocator`.
     3. A value whose type has no `GlobalAlloc` impl.
     4. `heap.Mimalloc` on wasm (`--allocator mimalloc` with a wasm target has been an error since 2026-10-24).
-    5. A `heap.Tlsf` region over 4 GiB on a 32-bit target (moved from `:7136`).
+    5. The `heap.Tlsf` constructor's compile-time check (a region under the minimum or over 4 GiB), on every target.
     6. A `GlobalAlloc` method that allocates through the global allocator: a runtime abort under the debug wrapper
        now, a compile error once §7.6's `noalloc` exists (§7.3 C5).
   - Add a module-level link-source declaration, so that reaching `std/heap/mimalloc` links
@@ -774,8 +782,9 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   - `__yo_build_executable` accepts both arities: slot 4 is the allocator and slot 8 the heap size
     (`src/evaluator/builtins/build.yo:1228-1229`; `std/build.yo:355`).
 - **std.** `std/heap/{system,mimalloc,tlsf,debug}.yo` plus `index.yo`, the catalog's first face
-  (A1). `heap.Tlsf(region : …, report_at_exit : …)` replaces `--allocator fixed`,
-  `--heap-size` and `--debug-heap`. A std use of the link-source builtin waits for a seed that carries it (the
+  (A1). `heap.Tlsf` is a TLSF heap over a static region the root declares: `_HEAP :: Array(u8, N).comptime_fill(u8(0));`
+  and a value that holds `addr_of(_HEAP)` (VERDICTS-115). Its constructor checks the size at compile time.
+  `report_at_exit` replaces `--debug-heap`. A std use of the link-source builtin waits for a seed that carries it (the
   E0401 rule in AGENTS.md). `GlobalAlloc` (§7.4) is declared in `std/heap/index.yo`, and the four modules are
   its first implementors. `heap.Tlsf` is `src/codegen/c/allocator_fixed.yo`'s C ported to Yo, the reference
   example of lazy initialization. `GlobalAllocator`'s static surface (`std/allocator.yo:94-176`) then calls the
@@ -798,13 +807,16 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
     - **c0b-2 (v0.2.89):** `heap.Tlsf` (a `GlobalAlloc` impl over A3's `std/heap/tlsf.yo`) and `heap.Debug`.
     - **c0b-3 (v0.2.89, or v0.2.88 if c0b-2 is done; not seed-gated):** the deletions and the sweep below, and the
       library-link build error.
+    - **Order (VERDICTS-115):** the generic-impl entry-point fix (finding 1) first, then `heap.Tlsf`, then
+      `heap.Debug`, then the rest of c0b-3; the fixed arm leaves in the PR that moves its cases to `Tlsf` roots.
   - **With it:** `test.yml`'s `test-native` step "--allocator mimalloc on Windows (a user program)" was added on
     2026-10-27, when the Windows suite legs moved to the system allocator the bundles ship. Since then it is
     the only CI coverage of mimalloc on Windows. The sweep below converts it rather than deleting it: it becomes
     a test root declaring `global_allocator :: heap.Mimalloc;`, compiled and run on each Windows leg.
   - Deleted: `--allocator` on compile and build, `--heap-size`, `--debug-heap`, `build.AllocatorKind`
     (`std/build.yo:57-78`, default `:146`) and the ten-argument arity.
-  - Kept: `yo test --allocator debug`, the one surviving spelling.
+  - Kept: `yo test --allocator debug`, forwarded to the batch compile as an internal flag valid only with
+    `--test-harness`.
   - The sweep covers 13 `--allocator` uses in `test.yml` (counted before 2026-10-27; add the Windows mimalloc step above), 10 in `release.yml` and 2 in `fixpoint-arm64.yml`, 16
     cli-cases, 6 docs files per language, 2 instruction files and 3 skills. `markdown_yo`'s `build.yo` drops its
     two `AllocatorKind.System` lines (16 and 25) in a companion release.
@@ -882,6 +894,34 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   - **Tests:** the cli-case `global-allocator-per-target-root-on-wasm` (Q1 condition 3); the heap mix is
     `issues/fixed/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md` (S2, due with
     c0b-3).
+- *As built (Generation B parts 2 and 3, c0b-2 and c0b-3, 2026-12-12, lane v89-c0end; VERDICTS-115).*
+  - **Finding 1, the generic impl as the declared heap.** The declaration records three synthesized entry functions,
+    each calling `(T <: GlobalAlloc).alloc` (`realloc`, `free`) on the declared type, so the call specializes a
+    generic impl's method; the wrappers no longer name unspecialized methods
+    (`issues/fixed/2026-12-12-a-generic-impl-of-globalalloc-as-the-declared-heap-emits-c-that-does-not-compile.md`;
+    cli-case `global-allocator-generic-impl`).
+  - **`heap.Tlsf` (`std/heap/tlsf.yo`).** `TlsfAlloc(N)` holds `region : *Array(u8, N)` and a `TlsfHeap` behind a
+    compare-and-swap spin lock; the heap is laid over the region on the first call, which also registers the atexit
+    report through a `::` atomic slot. `Tlsf(region : addr_of(_HEAP), report_at_exit : …)` checks 64 KiB ≤ N ≤
+    4 GiB at compile time. `TlsfHeap`'s two aborts are `__yo_panic` with literal messages (finding 3). Counts:
+    `live_blocks`, `live_bytes`, `peak_bytes`, `allocations`, `capacity`; `report` prints the exit line on demand.
+    A root that declares it needs `Pragma.AllowUnsafe` (`addr_of` is a raw pointer). The methods share code through
+    free functions (finding 2, `issues/2026-12-12-a-sibling-call-in-a-value-generic-impl-checks-the-value-parameter-as-a-type.md`).
+    The region's compile cost is finding 4
+    (`issues/2026-12-12-a-zero-filled-comptime-array-costs-34-bytes-an-element-to-compile.md`).
+  - **`heap.Debug` (`std/heap/debug.yo`).** `DebugAlloc(B)` over any `GlobalAlloc`: a four-word header before each
+    payload (check word, size, alignment, offset), 0xAA fills and 0xDD poison, double-free and foreign-free aborts read
+    from the check word, a thread-local re-entry guard, counts as API and an optional line at exit. It judges nothing.
+  - **The deletions.** `--allocator`, `--heap-size` and `--debug-heap` left `compile` and `build`; `AllocatorKind`
+    and the nine-argument `__yo_build_executable`; `src/codegen/c/allocator-fixed.yo` and the mimalloc define arm;
+    E0964 (retired). `CodeGenContext` carries `debug_allocator : bool`; `yo test --allocator debug` passes it to the
+    batch compile as `--test-debug-allocator`, rejected without `--test-harness`.
+  - **E0966.** `yo build` passes every Yo library an executable links (transitively) as `--linked-yo-library`; a
+    root declaring a heap other than `std/heap/system`'s `SystemAlloc` then fails naming the library
+    (`issues/fixed/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`).
+  - **Cases.** The fixed-arm cases are `Tlsf` roots (`global-allocator-tlsf-root`, `-oom`, `-oom-shapes`,
+    `heap-c-allocator-places-outside-the-tlsf-region`); the three count cases declare `Tlsf` with
+    `report_at_exit : true` in the test file; the Windows mimalloc step compiles a root that declares `Mimalloc`.
 - **Seed steps.** The seed carries E0964, so `--allocator mimalloc` leaves every compile of `src/main.yo` in c0b-1,
   seed-run steps included.
 
@@ -906,6 +946,9 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   - **The debug wrapper over a user allocator.** `yo test --allocator debug` over that root reports a leak, and its
     report counts blocks that came through `LiveCount`'s `alloc`. A `GlobalAlloc` whose `alloc` builds a `String`
     aborts with "the global allocator allocated through itself" (error 6).
+  - **`heap.Tlsf` and `heap.Debug` (VERDICTS-115).** A double free under a `Tlsf` root aborts, and under a `Debug`
+    root; a threaded workload on a `Tlsf` root; a generic impl as the declared heap compiles and runs; a region
+    under 64 KiB fails to compile.
   - **The hot path.** Under `--optimize 2`, the emitted C of a `heap.System` root calls `malloc` from
     `__yo_malloc` with no indirect call. `check src/main.yo` allocation counts and RSS stay within the
     ratchets. The before and after of `check ./src` on a stage-2 binary (wall, peak RSS, without `--emit-c`) are recorded
@@ -979,7 +1022,8 @@ adopted on 2026-10-25.
 ```yo ignore
 // The root module.
 heap :: import("std/heap");
-global_allocator :: heap.Tlsf(region : (usize(64) * usize(1 << 20)), report_at_exit : true);
+_HEAP :: Array(u8, usize(64) * usize(1 << 20)).comptime_fill(u8(0));
+global_allocator :: heap.Tlsf(region : addr_of(_HEAP), report_at_exit : true);
 ```
 
 **The trait: the libc family, three functions, an unsized `free`, one family.** The receiver is `state : *Self`,
@@ -1116,7 +1160,10 @@ methods that call `mi_*`. Its module's link-source declaration pulls `vendor/mim
 
 **`yo test --allocator debug` does not replace the declaration.** `heap.Debug` is Z11's tracker. Under the flag,
 the compiler emits the debug arm with its backing calls bound to the declared `GlobalAlloc` instead of libc. A leak
-report is then still about the user's heap, and the re-entry guard runs on it.
+report is then still about the user's heap, and the re-entry guard runs on it. DECIDED (VERDICTS-115):
+`heap.Debug(B)` is a tracking wrapper over any `GlobalAlloc`: fill, poison, double-free and foreign-free aborts, live
+and peak counts, an optional line at exit. It judges nothing. The leak verdict (exit 23) is the compiler's check,
+reached only through `yo test --allocator debug`; a program asserts on `heap.Debug`'s counts.
 
 **Errors.** These are §7.1's list, items 1–6.
 

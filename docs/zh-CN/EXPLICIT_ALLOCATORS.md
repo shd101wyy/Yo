@@ -454,9 +454,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- **无论 `--allocator` 是什么，都是 libc。** 在 `--allocator fixed` 下全局分配器是一块
-  大小在构建时固定的区域，`CAllocator` 把块放置在区域之外。在 `--allocator mimalloc`
-  下它把块放进 libc 的堆，而不是 mimalloc 的堆。
+- **无论全局分配器是什么，都是 libc。** 在声明了 `Tlsf` 的根模块下，全局分配器是一块
+  大小在构建时固定的区域，`CAllocator` 把块放置在区域之外。在 `Mimalloc` 下它把块放进
+  libc 的堆，而不是 mimalloc 的堆。
 - **块带所有者前缀**，与所有 `Allocator` 块一样：交出的指针不是 libc 分配的那个。C 库
   自己会 `free` 的缓冲区，或它 `malloc` 出来的缓冲区，直接用 `std/libc` 的 `malloc` 和
   `free` 交换。
@@ -508,7 +508,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-没有声明时，堆是 `--allocator` 选择的那个（默认 `system`）。
+没有声明时，堆是 C 库的堆，即 `System` 所指的那个。
 
 - **这个值就是分配器的状态。** 编译器在任何代码运行之前把它作为 C 静态变量
   `__yo_global_allocator` 输出一次：运行时和模块级初始化器都通过它分配。因此它必须
@@ -518,11 +518,11 @@ export(main);
 - **`addr_of(global_allocator)` 就是正在运行的静态变量。** 按值读取
   `global_allocator` 是 E0963：那会复制它声明时的状态。
 - **只有根模块能声明它**（在被导入的模块或库构建中是 E0960：库的块总是来自 C 库的
-  堆），且只能绑定
-  `GlobalAlloc` 类型（E0962）。声明了它的根模块不能同时用 `--allocator fixed`、
-  `--allocator mimalloc`、`--heap-size` 或 `--debug-heap` 编译（E0964）。
-  `--allocator debug` 和 `yo test --allocator debug` 会用泄漏与释放后使用检查包裹所
-  声明的堆。
+  堆），且只能绑定 `GlobalAlloc` 类型（E0962）。测试文件是其测试二进制的根，所以也可以
+  声明；`yo test --allocator debug` 会用泄漏与释放后使用检查包裹所声明的堆。
+- **链接 Yo 库的程序使用 `System`。** 库返回的块来自 C 库的堆，所以声明了其他堆、又
+  链接了 Yo 库（`build.yo` 中的 `exe.link(lib)`）的根模块会构建失败，并指出该库
+  （E0966）。以源码形式导入的代码在程序自己的堆上分配，没有这个限制。
 - **调用是直接的。** 生成代码使用的六个 C 入口点直接在静态变量上调用该类型的三个
   方法，中间没有表。
 
@@ -542,9 +542,9 @@ GlobalAlloc :: trait(
 - **`alloc` 和 `realloc` 失败时返回 `.None`**，从不 panic；调用方报告失败并中止。
   结果按 `max(align, 16)` 对齐；`realloc` 保留两个大小中较小者的内容，失败时不改动
   原块；`free(.None)` 什么也不做。
-- **方法从不通过全局分配器分配**：不用容器、`String`、插值或 `Rc`。在
-  `--allocator debug` 下这样的调用会以 "the global allocator allocated through
-  itself" 中止。
+- **方法从不通过全局分配器分配**：不用容器、`String`、插值或 `Rc`。在 `Debug`
+  （[下文](#debugstdheapdebug)）和 `yo test --allocator debug` 下这样的调用会以
+  "the global allocator allocated through itself" 中止；否则它会无限递归。
 
 一个在 C 库堆之上统计存活块数的堆：
 
@@ -604,9 +604,13 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-std 提供两个全局分配器：`System`（`std/heap/system`，C 库的堆）和 `Mimalloc`
-（`std/heap/mimalloc`，随编译器分发的 mimalloc）。导入 `std/heap/mimalloc` 会把
-mimalloc 链接进程序；它在 wasm 目标上不可用。根模块可以用 `std/process` 的
+在 `yo test --allocator debug` 下，这样的堆会看到跟踪器自己的块，而且块被释放后计数
+不会回落：跟踪器把释放的块留在隔离区里，以便发现释放后写入。
+
+std 提供四个全局分配器：`System`（`std/heap/system`，C 库的堆）、`Mimalloc`
+（`std/heap/mimalloc`，随编译器分发的 mimalloc）、`Tlsf`（`std/heap/tlsf`，一块静态
+区域）和 `Debug`（`std/heap/debug`，在另一个堆之上做检查）。导入 `std/heap/mimalloc`
+会把 mimalloc 链接进程序；它在 wasm 目标上不可用。根模块可以用 `std/process` 的
 `platform` 上的编译期 `cond` 按目标选择堆，并只在使用某个模块的分支里导入它，这样
 其他目标就不会链接它：
 
@@ -635,6 +639,80 @@ export(main);
 在模块顶层写 `link_bundled("mimalloc")`（`std/heap/mimalloc` 就是这样做的），会把
 随编译器分发的 mimalloc（源文件、包含目录和宏定义）链接进每个导入该模块的程序。
 其他名字，或在 wasm 目标上使用 mimalloc，是 E0965。
+
+### `Tlsf`（`std/heap/tlsf`）
+
+[`TlsfAllocator`](#tlsfallocatorstdheaptlsf) 的 TLSF 堆作为进程堆，建立在根模块拥有的
+一块区域上：
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ Tlsf, TlsfAlloc } :: import("std/heap/tlsf");
+
+HEAP_BYTES :: (usize(256) * usize(1024));
+_HEAP :: Array(u8, HEAP_BYTES).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+  println(`live: ${TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator))} blocks`);
+});
+export(main);
+```
+
+- **区域是静态变量。** `_HEAP` 是一个用零填充的 `::` 数组，所以它落在程序的零初始化
+  数据中，不需要 `malloc`、映射或启动时的调用；堆在第一次分配时设置控制块。取它的地址
+  需要 `pragma(Pragma.AllowUnsafe)`。
+- **大小在编译期检查**：64 KiB 到 4 GiB，对所有目标都一样。
+- **耗尽是普通的、可复现的事件。** 区域无法满足的分配以
+  `out of memory: requested N bytes` 失败，所以小区域可以检验程序在极限处的行为。
+- **计数：** `TlsfAlloc(N)` 上的 `live_blocks`、`live_bytes`、`peak_bytes`、
+  `allocations`、`capacity` 和 `report`，通过 `addr_of(global_allocator)` 读取。
+  `report_at_exit : true` 时，进程退出时报告行写到 stderr：
+  `heap: peak 12.3 KiB of 256.0 KiB, 41 allocations, live at exit: 2 blocks / 96 bytes`。
+- **线程安全**：每次调用都持有堆的锁。重复释放，或释放区域之外的指针，会带着消息中止。
+- **大区域会增加编译时间。** 编译器把数组作为常量构建并写入 C：每 MiB 让编译多花约
+  0.2 秒和 34 MB，让未优化的 C 编译多花 1.7 秒和 92 MB。几 MiB 的区域代价很小；需要大堆
+  时请使用 `System` 或 `Mimalloc`。
+
+### `Debug`（`std/heap/debug`）
+
+在任意全局分配器之上做检查和计数：
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ Debug, DebugAlloc } :: import("std/heap/debug");
+{ System, SystemAlloc } :: import("std/heap/system");
+
+global_allocator :: Debug(System, report_at_exit : true);
+
+main :: (fn() -> unit)({
+  before := DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator));
+  {
+    s := `${i32(6) * i32(7)}`;
+    println(&s);
+  };
+  after := DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator));
+  println(`balanced: ${before == after}`);
+});
+export(main);
+```
+
+- **每个块都被检查。** 负载之前的头记录它的大小、对齐和一个校验字。新块填充 `0xAA`，
+  释放的块填充 `0xDD`。重复释放的块以 `heap.Debug: a block was freed twice` 中止，堆从未
+  交出的指针以 `heap.Debug: free of a pointer it never handed out` 中止。检查读取的是头，
+  所以指向未映射内存的指针，或后备堆已经复用了其内存的块，可能在打印消息之前就出错。
+- **它只计数，从不判定。** `live_blocks`、`live_bytes`（请求的字节数）、`peak_bytes`、
+  `allocations` 和 `report` 读取计数；`report_at_exit : true` 时，退出时报告行写到
+  stderr：`heap: peak 1.2 KiB, 15 allocations, live at exit: 2 blocks / 64 bytes`。它从不
+  把块称为泄漏，也从不改变退出状态：模块全局变量从不释放，只有编译器知道它们持有哪些块。
+  程序像上例那样比较一个作用域前后的计数；`yo test --allocator debug` 才是泄漏检查。
+- **它可以检查你自己的堆。** 当 `MyHeap` 的某个方法通过全局分配器分配时，
+  `Debug(MyHeap(...), report_at_exit : false)` 会以 "the global allocator allocated
+  through itself" 中止。
 
 ## 线程与异步任务
 
@@ -821,15 +899,11 @@ export(main);
 
 ## 调试：泄漏报告
 
-用 `--allocator fixed --debug-heap` 编译，退出报告会统计退出时仍然存活的堆块
-（`live at exit: N blocks / M bytes`），包括用户分配器从全局分配器取得的块：
-
-```bash
-yo compile main.yo --allocator fixed --debug-heap -o app && ./app
-```
-
-`yo test` 接受同样的参数。在全局分配器前面放一个计数分配器，可以看出泄漏的块来自
-哪个子系统。
+`yo test --allocator debug` 是泄漏检查：每个测试二进制的块都被跟踪，测试体返回时若仍有
+没有任何模块全局变量到达的块，该测试失败（`live at exit: N blocks / M bytes`）。在程序
+中，声明带 `report_at_exit : true` 的 `Debug` 或 `Tlsf`，退出报告会统计退出时仍然存活
+的块，包括用户分配器从全局分配器取得的块。测试文件也可以声明它们。在全局分配器前面放一个
+计数分配器，可以看出块来自哪个子系统。
 
 ## 开销
 

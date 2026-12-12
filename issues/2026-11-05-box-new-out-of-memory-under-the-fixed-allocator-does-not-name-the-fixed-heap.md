@@ -2,6 +2,11 @@
 
 **Severity:** S3 — a missing diagnostic detail: a program that runs out of a fixed region through `Box.new` panics with `Box.new: out of memory`, without the request size and the fixed heap's size and occupancy that the runtime's allocation-failure message gives for an `Rc.new`.
 
+**Update 2026-12-12:** `--allocator fixed` is gone; the fixed region is now a root's `Tlsf` heap
+(`std/heap/tlsf.yo`), and the case is `tests/cli-cases/global-allocator-tlsf-oom`. `__yo_alloc_fail`
+now prints `out of memory: requested N bytes` with no heap figures, and `Box.new` still panics with its
+own message instead of reaching it: the gap below stands, minus the region's figures.
+
 Found while migrating `tests/cli-cases/compile-allocator-fixed-oom` off `ref(struct)` (V5 part B,
 branch `vbd/v5-part-b-tests`), on develop 68b45b81d. The case chains nodes until a 64 KiB fixed
 region is exhausted and pins the panic line. It was written for `ref` constructors, which

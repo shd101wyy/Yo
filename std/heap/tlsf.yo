@@ -30,9 +30,27 @@
 //! - **Thread-safe.** Every operation takes the allocator's lock.
 //!
 //! The algorithm is `TlsfHeap`, whose state is a value with no heap block and
-//! no pointer but the region's, set up by the first call: the global
-//! allocator's face of the same heap builds on it
-//! (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §3.9, §7.1).
+//! no pointer but the region's, set up by the first call.
+//!
+//! `Tlsf` is the same heap as the process's global allocator, over a static
+//! region the root module declares:
+//!
+//! ```yo
+//! pragma(Pragma.AllowUnsafe);
+//! { Tlsf } :: import("std/heap/tlsf");
+//! _HEAP :: Array(u8, usize(1048576)).comptime_fill(u8(0));
+//! global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+//! main :: (fn() -> unit)({});
+//! export(main);
+//! ```
+//!
+//! - **The size is checked at compile time**: 64 KiB to 4 GiB.
+//! - **Thread-safe**: every call takes a spin lock; the heap is laid over the
+//!   region by the first call.
+//! - **Counts** (`live_blocks`, `live_bytes`, `peak_bytes`, `allocations`,
+//!   `capacity`) are read through `addr_of(global_allocator)`; `report` prints
+//!   the line `report_at_exit : true` prints at exit
+//!   (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §3.9, §7.1).
 pragma(Pragma.AllowUnsafe);
 { AllocOps, GlobalAllocator } :: import("../allocator");
 { panic } :: import("../assert");
@@ -690,14 +708,14 @@ _ensure_global :: (fn(g : *_TlsfGlobal, region : *u8, len : usize) -> unit)({
 _global_alloc :: (fn(g : *_TlsfGlobal, region : *u8, len : usize, size : usize, align : usize) -> ?*void)({
   _lock(g);
   _ensure_global(g, region, len);
-  p := TlsfHeap.alloc(addr_of(unsafe(g.*.heap)), size, align);
+  p := TlsfHeap.alloc(unsafe(addr_of(g.*.heap)), size, align);
   _unlock(g);
   p
 });
 _global_realloc :: (fn(g : *_TlsfGlobal, region : *u8, len : usize, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
   _lock(g);
   _ensure_global(g, region, len);
-  h := addr_of(unsafe(g.*.heap));
+  h := unsafe(addr_of(g.*.heap));
   old_size := match(ptr, .Some(p) => TlsfHeap.payload_size(h, p), .None => usize(0));
   q := TlsfHeap.realloc(h, ptr, old_size, new_size, align);
   _unlock(g);
@@ -708,7 +726,7 @@ _global_free :: (fn(g : *_TlsfGlobal, ptr : ?*void) -> unit)(
     ptr,
     .Some(_) => {
       _lock(g);
-      TlsfHeap.free(addr_of(unsafe(g.*.heap)), ptr);
+      TlsfHeap.free(unsafe(addr_of(g.*.heap)), ptr);
       _unlock(g);
     },
     .None => ()
@@ -718,7 +736,7 @@ _global_free :: (fn(g : *_TlsfGlobal, ptr : ?*void) -> unit)(
 // bytes, 3 = allocations, 4 = capacity.
 _global_count :: (fn(g : *_TlsfGlobal, which : u8) -> usize)({
   _lock(g);
-  h := addr_of(unsafe(g.*.heap));
+  h := unsafe(addr_of(g.*.heap));
   n := cond(
     (which == u8(0)) => TlsfHeap.live_blocks(h),
     (which == u8(1)) => TlsfHeap.live_bytes(h),
@@ -739,12 +757,19 @@ _format_size :: (fn(buf : *char, bytes : usize) -> unit)({
     true => unsafe(snprintf(buf, usize(32), "%.1f B", v))
   );
 });
-// The report line, on stderr. Nothing here allocates.
-_print_report :: (fn(g : *_TlsfGlobal, live_label : *char) -> unit)({
+// The report line, on stderr. Nothing here allocates. The label is written
+// into a local buffer: a literal is not a `*char` value outside an extern
+// call's own argument (issues/2026-12-12-a-string-literal-passed-to-a-char-pointer-parameter-emits-c-that-does-not-compile.md).
+_print_report :: (fn(g : *_TlsfGlobal, at_exit : bool) -> unit)({
   mut(peak) := Array(u8, 32).fill(u8(0));
+  mut(label) := Array(u8, 16).fill(u8(0));
+  _ := cond(
+    at_exit => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live at exit")),
+    true => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live"))
+  );
   mut(total) := Array(u8, 32).fill(u8(0));
   _lock(g);
-  h := addr_of(unsafe(g.*.heap));
+  h := unsafe(addr_of(g.*.heap));
   _format_size((*char)(addr_of(peak(usize(0)))), TlsfHeap.peak_bytes(h));
   _format_size((*char)(addr_of(total(usize(0)))), TlsfHeap.capacity(h));
   _ := unsafe(fflush(.Some(stdout)));
@@ -755,7 +780,7 @@ _print_report :: (fn(g : *_TlsfGlobal, live_label : *char) -> unit)({
       (*char)(addr_of(peak(usize(0)))),
       (*char)(addr_of(total(usize(0)))),
       TlsfHeap.allocations(h),
-      live_label,
+      (*char)(addr_of(label(usize(0)))),
       TlsfHeap.live_blocks(h),
       TlsfHeap.live_bytes(h)
     )
@@ -765,7 +790,7 @@ _print_report :: (fn(g : *_TlsfGlobal, live_label : *char) -> unit)({
 _report_at_exit :: (fn() -> unit)({
   at := atomic_load_size_t(addr_of(_REPORT_SLOT), memory_order_acquire);
   cond(
-    (at != usize(0)) => _print_report((*_TlsfGlobal)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), "live at exit"),
+    (at != usize(0)) => _print_report((*_TlsfGlobal)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), true),
     true => ()
   );
 });
@@ -774,27 +799,27 @@ impl(
   TlsfAlloc(N),
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
-      _global_alloc(addr_of(unsafe(state.*.global)), (*u8)(unsafe(state.*.region)), N, size, align)
+      _global_alloc(unsafe(addr_of(state.*.global)), (*u8)(unsafe(state.*.region)), N, size, align)
     ),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
-      _global_realloc(addr_of(unsafe(state.*.global)), (*u8)(unsafe(state.*.region)), N, ptr, new_size, align)
+      _global_realloc(unsafe(addr_of(state.*.global)), (*u8)(unsafe(state.*.region)), N, ptr, new_size, align)
     ),
-    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_global_free(addr_of(unsafe(state.*.global)), ptr))
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_global_free(unsafe(addr_of(state.*.global)), ptr))
   ),
   /// Blocks handed out and not freed.
-  live_blocks : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(0))),
+  live_blocks : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(0))),
   /// Bytes in live blocks, block headers included.
-  live_bytes : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(1))),
+  live_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(1))),
   /// The most `live_bytes` has been.
-  peak_bytes : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(2))),
+  peak_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(2))),
   /// Blocks handed out since the first, freed or not.
-  allocations : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(3))),
+  allocations : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(3))),
   /// The bytes of the region the heap uses, control block included (0 before
   /// the first allocation).
-  capacity : (fn(state : *Self) -> usize)(_global_count(addr_of(unsafe(state.*.global)), u8(4))),
+  capacity : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(4))),
   /// Print the report line on stderr now:
   /// `heap: peak 1.2 MiB of 4.0 MiB, 812 allocations, live: 3 blocks / 96 bytes`.
-  report : (fn(state : *Self) -> unit)(_print_report(addr_of(unsafe(state.*.global)), "live"))
+  report : (fn(state : *Self) -> unit)(_print_report(unsafe(addr_of(state.*.global)), false))
 );
 /// The TLSF heap over `region`, a static of the root module, as the value of
 /// `global_allocator`:

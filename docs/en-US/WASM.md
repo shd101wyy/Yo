@@ -230,8 +230,7 @@ wasm_api :: build.executable(.{
   name : "my_lib_wasm_api",
   root : "./src/wasm_api.yo",
   target : build.CompilationTarget.Wasm32_Unknown_Emscripten,
-  optimize : build.Optimize.ReleaseSmall,
-  allocator : build.AllocatorKind.System
+  optimize : build.Optimize.ReleaseSmall
 });
 wasm_api.add_c_flags("-sMODULARIZE=1 -sEXPORT_NAME=createModule -sENVIRONMENT=web,node -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_FUNCTIONS=_wasm_alloc,_wasm_free,_transform -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32");
 
@@ -420,7 +419,7 @@ export(main);
 
 ```bash
 # native, with AddressSanitizer
-yo compile src/smoke.yo --optimize 2 --sanitize address --allocator system -o smoke && ./smoke
+yo compile src/smoke.yo --optimize 2 --sanitize address -o smoke && ./smoke
 
 # the same program as a standalone WASI module
 yo compile src/smoke.yo --target wasm32-wasip1 --optimize 2 -o smoke.wasm && wasmtime smoke.wasm

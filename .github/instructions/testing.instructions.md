@@ -276,17 +276,17 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 - **macOS `leaks`**:
 
   ```bash
-  yo compile tmp/repro.yo --std-path ./std --optimize 2 --allocator system -o /tmp/repro.out
+  yo compile tmp/repro.yo --std-path ./std --optimize 2 -o /tmp/repro.out
   leaks -atExit -- /tmp/repro.out        # "N leaks for M total leaked bytes"
   MallocStackLogging=1 leaks -atExit -- /tmp/repro.out   # + allocation stacks
   ```
 
-- **`--allocator debug`** (no LSan and no `leaks`, e.g. Windows): the exit report lists every leaked
-  block by allocation number, a run whose `main` returns with one exits 23, `yo test --allocator debug`
+- **`yo test --allocator debug`** (no LSan and no `leaks`, e.g. Windows): the exit report lists every
+  leaked block by allocation number, a test binary whose `main` returns with one exits 23, and the run
   fails a leaking test (unless `YO_TEST_LEAK_VERDICT=0`, passed on as `YO_DEBUG_ALLOC_VERDICT=0`), and
   `YO_DEBUG_ALLOC_TRAP=<n>` aborts at allocation `n`. A thread still running 1 s after `main` leaves the
   report unjudged.
-- **`--allocator fixed --heap-size 1g --debug-heap`** prints
+- **A root declaring `Tlsf` or `Debug` with `report_at_exit : true`** (`std/heap`) prints
   `heap: peak …, N allocations, live at exit: B blocks / T bytes`.
 - Put the leaking operation in a LOOP of N = 1/2/4/8 iterations (read from argv, same binary): a
   per-iteration leak grows linearly, a one-off stays flat. Run the payload-free variant as an over-drop
@@ -304,7 +304,7 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   PATH=/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:$PATH \
     yo test tests/rc.test.yo --parallel 1
   PATH=/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:$PATH MallocScribble=1 \
-    ./repro   # built with --sanitize address --allocator system
+    ./repro   # built with --sanitize address
   ```
 
   That `PATH` also puts bash 3.2 and BSD `sed` first: run `scripts/*.sh` with the nix `bash` by full path

@@ -1,5 +1,10 @@
 # Fixed-Region Allocator — `--allocator fixed`
 
+> **Status 2026-12-12 (v0.2.89, VERDICTS-115):** the allocator is `std/heap/tlsf.yo` (`heap.Tlsf`); the region is
+> a static the root declares (`_HEAP :: Array(u8, N).comptime_fill(u8(0));`, `global_allocator :: Tlsf(region :
+> addr_of(_HEAP), report_at_exit : …);`). Read `--allocator fixed`, `--heap-size` and `--debug-heap` below as that
+> declaration, its `N` and `report_at_exit`; the C arm `src/codegen/c/allocator-fixed.yo` is deleted.
+>
 > **Status: LANDED 2026-09-10 (P0–P3, as one PR)** — the OOM hardening, the
 > TLSF allocator arm, the build API, and the `--debug-heap` leak oracle are
 > implemented and gated; the leak baseline is §7. **P4 (library mode:

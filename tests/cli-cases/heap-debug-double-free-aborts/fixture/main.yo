@@ -1,0 +1,24 @@
+//! `Debug(System)` as the heap: its counts read through the static, its
+//! exit report, and a double free that aborts with its message.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAllocator } :: import("std/allocator");
+{ ArrayList } :: import("std/collections/array-list");
+{ Debug, DebugAlloc } :: import("std/heap/debug");
+{ System, SystemAlloc } :: import("std/heap/system");
+global_allocator :: Debug(System, report_at_exit : true);
+_live :: (fn() -> usize)(DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator)));
+main :: (fn() -> unit)({
+  before := _live();
+  {
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    println(`inside: ${_live() > before}`);
+  };
+  println(`after: ${_live() == before}`);
+  p := unsafe(GlobalAllocator.malloc(usize(64)));
+  unsafe(GlobalAllocator.free(p));
+  unsafe(GlobalAllocator.free(p));
+  println("freed twice");
+});
+export(main);

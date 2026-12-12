@@ -968,7 +968,7 @@ and dropping the owner frees it.
   is the same call); `r.*.clone()` clones the payload. `Box` works the same
   way: `b.clone()` is a new cell holding a clone of the payload.
 - A cycle of `Rc` handles leaks, as in Rust: put a `Weak` on the back edge
-  ([WEAK.md](./WEAK.md)). `--allocator debug` reports the leak.
+  ([WEAK.md](./WEAK.md)). `yo test --allocator debug` reports the leak.
 
 ### Writing through `Rc`: `RefCell`, `Rc.get_mut`, `Rc.make_mut`
 

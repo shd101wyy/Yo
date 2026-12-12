@@ -201,7 +201,8 @@ object-like macro over a one-argument function, and it reads `__yo_build_executa
 (`plans/verdicts/VERDICTS-113-c0-genb-roots.md` Q4; `ZIG_STYLE_ALLOCATORS.md` §7.1). c0b-1 (v0.2.88) carries the first
 two items below and the last clause of the third (`src/main.yo` declares its heap, `build.yo` drops
 `host_allocator`); c0b-2 and c0b-3 (v0.2.89) the rest. None of it waits for a newer
-seed: v0.2.87 accepts the seven-argument `__yo_build_executable`.**
+seed: v0.2.87 accepts the seven-argument `__yo_build_executable`. All of it built by 2026-12-12 (c0b-2 and c0b-3:
+branch `v0289/c0end`, `plans/verdicts/VERDICTS-115-c0end-heap-tlsf-debug.md`).**
 - `std/heap/mimalloc.yo` (`MimallocAlloc`, `Mimalloc`) with `link_bundled("mimalloc");` at its top.
 - The prelude's `__yo_aligned_free` takes `align`; `std/allocator.yo` and the prelude's `Box` pass it; the declared
   arm drops `__YO_GA_ALIGNED` and the one-argument form goes (§7.3 C3).

@@ -136,8 +136,8 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
 
-An install built this way has no `vendor/` directory, so `--allocator mimalloc`
-is unavailable there ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#allocators)).
+An install built this way has no `vendor/` directory, so a root that declares
+`Mimalloc` does not build there ([BUILD_SYSTEM.md](./BUILD_SYSTEM.md#the-heap)).
 
 ## Upgrading and pinning
 

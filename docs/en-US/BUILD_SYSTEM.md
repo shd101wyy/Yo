@@ -118,8 +118,6 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`      | `comptime_str` | _(required)_       | Path to main source file                   |
 | `target`    | `comptime_str` | `target_host`      | Target triple (e.g. `"wasm32-unknown-emscripten"`) |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
-| `allocator` | `AllocatorKind` | `AllocatorKind.System` | Memory allocator                           |
-| `heap_size` | `usize`        | `16777216` (16 MiB) | Fixed-region heap size (`AllocatorKind.Fixed` only) |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
 
 ### `StaticLibrary`
@@ -163,46 +161,29 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `Optimize.ReleaseFast`  | `-O3`          | Maximum performance            |
 | `Optimize.ReleaseSmall` | `-Os`          | Optimize for binary size       |
 
-### Allocators
+### The heap
 
-| Value                | Description                               |
-| -------------------- | ----------------------------------------- |
-| `AllocatorKind.Mimalloc` | High-performance allocator (mimalloc)     |
-| `AllocatorKind.System`   | The platform's system allocator (default) |
-| `AllocatorKind.Fixed`    | General-purpose TLSF allocator over ONE statically-sized region (see below) |
-| `AllocatorKind.Debug`    | Tracking allocator over the system one: aborts on a double free, fails a run that leaks (see below) |
+The heap is not a build setting. An executable's root module declares it with
+`global_allocator` ([Explicit Allocators](EXPLICIT_ALLOCATORS.md#the-process-heap-global_allocator)),
+and without a declaration the program uses the C library's heap. std's four
+are `System`, `Mimalloc`, `Tlsf` (one static region) and `Debug` (checks and
+counts over another heap). `yo test --allocator debug` is the leak check for
+tests ([Memory Safety](MEMORY_SAFETY.md#yo-test---allocator-debug-leaks-and-heap-misuse-at-run-time)).
 
-`AllocatorKind.Mimalloc` is `yo compile --allocator mimalloc`. It links the
-bundled mimalloc from `vendor/mimalloc` beside `std/`: every release bundle
-ships it, and a source checkout carries it as a git submodule. When it is
-missing, the compile fails and names the path it looked for; it never falls back
-to the system allocator. In a checkout, run
-`git -c protocol.file.allow=always submodule update --init`. An install that
-`scripts/install.sh` built from the published single-file `yo.c` (platforms
-without a release bundle, `--from-source`, `--c-compiler` or `--c-flags`) has no `vendor/`, so
-mimalloc is unavailable there. mimalloc is not available on wasm targets either,
-so asking for it there is an error as well.
+`Mimalloc` (`std/heap/mimalloc`) links the bundled mimalloc from
+`vendor/mimalloc` beside `std/`: every release bundle ships it, and a source
+checkout carries it as a git submodule. When it is missing, the compile fails
+and names the path it looked for; it never falls back to the system allocator.
+In a checkout, run `git -c protocol.file.allow=always submodule update --init`.
+An install that `scripts/install.sh` built from the published single-file
+`yo.c` (platforms without a release bundle, `--from-source`, `--c-compiler` or
+`--c-flags`) has no `vendor/`, so mimalloc is unavailable there. mimalloc is
+not available on wasm targets either, so importing it there is an error as
+well.
 
-`AllocatorKind.Fixed` serves every allocation out of a single statically-sized
-region in `.bss` — no libc heap (the first building block of the
-embedded/freestanding story). Set its size with the executable's `heap_size`
-field (bytes; 64 KiB to 4 GiB, rounded down to a 16-byte granule; default
-16 MiB). With a bounded region, running out of memory is a **panic with a
-diagnostic** (`out of memory: requested N bytes (fixed heap ...)`), which
-makes OOM a reproducible test input instead of unreachable overcommit. The
-allocator is thread-safe (the parallelism runtime allocates from worker
-threads), and `yo compile --debug-heap` turns it into a portable leak oracle
-by reporting live blocks at process exit.
-
-`AllocatorKind.Debug` is `yo compile --allocator debug`, the allocator for
-finding memory bugs: a double free or a free of a pointer it never handed out
-aborts, freed blocks are poisoned and quarantined so a write after free is
-reported, and the exit report lists every leaked block. A run whose
-`main` returns with a leaked block (one no module global still reaches)
-exits with status 23, so `yo build run` and
-`yo test --allocator debug` fail on a leak. See
-[Memory Safety](MEMORY_SAFETY.md#--allocator-debug-leaks-and-heap-misuse-at-run-time).
-
+A program that links a Yo library (`exe.link(lib)`) is on `System`: the
+library's blocks come from the C library's heap, so a root that declares another
+heap fails the build and names the library (E0966).
 
 ### Sanitizers
 
@@ -877,8 +858,7 @@ wasm :: build.executable(.{
   name : "my-app-wasm",
   root : "./src/main.yo",
   target : build.CompilationTarget.Wasm32_Unknown_Emscripten,
-  optimize : build.Optimize.ReleaseSmall,
-  allocator : build.AllocatorKind.System
+  optimize : build.Optimize.ReleaseSmall
 });
 
 // Per-artifact C flags — useful for Emscripten-specific linker settings

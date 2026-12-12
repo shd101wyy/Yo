@@ -80,7 +80,7 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | `src/expr-info.yo`                                                                                                    | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads                                            |
 | `src/evaluator/`                                                                                                      | Type checking, CTFE, trait resolution; `exprs/` per node, `calls/` specialization and dispatch, `effects/`, `builtins/`    |
 | `src/verifier/`                                                                                                       | Formal verifier: `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` (`plans/backlog/FORMAL_VERIFICATION.md`) |
-| `src/codegen/`                                                                                                        | C11 emission; `exprs/`, `async/` (state machines, per-platform I/O runtimes), `functions/`, `parallelism/`, `c/allocator-fixed.yo` (TLSF) |
+| `src/codegen/`                                                                                                        | C11 emission; `exprs/`, `async/` (state machines, per-platform I/O runtimes), `functions/`, `parallelism/`, `c/allocator-debug.yo` (`yo test --allocator debug`) |
 | `src/emitter.yo`                                                                                                      | The header / declaration / code buffers                                                                                    |
 | `src/types/`                                                                                                          | Type values and compatibility helpers                                                                                      |
 | `src/module-manager.yo`                                                                                               | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution                                     |
@@ -108,7 +108,7 @@ The linked doc is authoritative.
 - **No macros** (`plans/backlog/REMOVE_MACROS.md`): no value becomes code. A signature that takes unevaluated code (`quote(x) : Expr`) or returns code (`-> unquote(Expr)`) is E0011; `quote`, `Expr`, `gensym`, `comptime_eval` and `derive_rule` are unbound names (RM-3). `if(...)` desugars to `cond(...)` at parse time; `if`, `for` and `try` are builtin forms. `derive(T, …)` is a compiler builtin over seven std traits (`Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug`); any other trait is a written `impl` (E0635). Registry: `REMOVE_MACROS.D1`–`D15`.
 - **`::` definitions and `impl` registration are order-independent within a module** (`plans/reference/LAZY_TOPLEVEL_BINDINGS.md`).
 - **`--target` is the canonical Rust triple**, no aliases (`plans/reference/TARGET_TRIPLES.md`).
-- **`--allocator fixed`** is a TLSF allocator over one static region sized by `--heap-size` (`plans/reference/FIXED_REGION_ALLOCATOR.md`).
+- **The root module's `global_allocator :: <value>;` chooses the heap**, no compile flag does: `std/heap`'s `System`, `Mimalloc`, `Tlsf` (TLSF over a root `::` static region) or `Debug` (`plans/backlog/ZIG_STYLE_ALLOCATORS.md`).
 - **Dependencies live in `yo.toml`, not `build.yo`**; `import("dep")` resolves through the nearest manifest; only `yo build` fetches, so other commands need `yo install` first on a fresh clone (`plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md`).
 - **No runtime dependent types**; runtime properties go through the verifier (`plans/reference/DEPENDENT_TYPES_POSITION.md`).
 - **`match` is real pattern matching** (`plans/reference/MATCH_PATTERN_MATCHING.md`): exhaustiveness is usefulness (integer constants and ranges are intervals); an arm covered only collectively by earlier arms is a warning, single-arm subsumption an error; every infix pattern is parenthesized (`(p && (g))`, `(x := p)`); a bare identifier binds unless it names a literal/enum `::` constant.
@@ -138,7 +138,7 @@ yo verify ./std/collections --format json              # verifier; verify tests/
 
 yo check ./tmp/fixme.yo                                # tmp/ is the gitignored scratch area
 yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2
-yo compile tmp/fixme.yo --optimize 2 --sanitize address --allocator system -o test && ./test
+yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ```
 
 - A missing Z3 is a skip-with-hint for `check` and a hard failure for `compile` (verify-mode binaries carry no runtime asserts). The FV CI job owns the proofs; `yo verify <file>` installs the pinned Z3.

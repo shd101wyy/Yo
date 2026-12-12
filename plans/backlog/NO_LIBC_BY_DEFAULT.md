@@ -1,6 +1,10 @@
 # No libc by default: a Yo program links nothing it did not bring
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG design (2026-10-22), not started; sequenced after VBD as IO-1a → TP-1 → IO-1b → P0 (VERDICTS-32, 2026-11-07). P3 and P7 are std-only and may start any time. Updated 2026-11-07: the collector and `--cycle-collector` are gone (W6a/W6b), std/arena is deleted, so §7's collector caveats and P4b's `arena` row are void.
+>
+> **Read 2026-12-12 (v0.2.89, VERDICTS-115):** `--allocator fixed`, `--heap-size` and `--debug-heap` are gone; read
+> `--allocator fixed --debug-heap` below (D2, D3, P0b, P1) as a root that declares `heap.Tlsf` with
+> `report_at_exit : true` (`std/heap/tlsf.yo`, still libc-free over its static region). The sentences stay true.
 
 **Status: BACKLOG — audit + design, written 2026-10-22 at the maintainer's
 request.** The goal is Zig's default, not Zig's escape hatch: a program

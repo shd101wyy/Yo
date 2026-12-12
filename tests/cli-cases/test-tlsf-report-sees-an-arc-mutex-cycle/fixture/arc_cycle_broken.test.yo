@@ -1,0 +1,22 @@
+pragma(Pragma.AllowUnsafe);
+{ Tlsf } :: import("std/heap/tlsf");
+// The heap is a `Tlsf` over a static region, whose exit report counts the
+// live blocks.
+_HEAP :: Array(u8, usize(1048576)).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+{ assert } :: import("std/assert");
+{ Mutex } :: import("std/sync/mutex");
+// The control for arc_cycle.test.yo: the same cycle, broken by clearing the
+// back edge before the last handle is dropped, leaves nothing live.
+Node :: struct(id : i32, peer : Option(Arc(Mutex(Self))));
+test("an Arc(Mutex(Node)) cycle broken before the last handle goes", {
+  a := Arc.new(Mutex(Node).new(Node(id : i32(1), peer : .None)));
+  b := Arc.clone(a);
+  a.*.with_lock(v => {
+    v.* = Node(id : i32(1), peer : .Some(Arc.clone(b)));
+  });
+  a.*.with_lock(v => {
+    v.* = Node(id : i32(1), peer : .None);
+  });
+  assert(a.*.with_lock(v => v.peer.is_none()), "the back edge is cleared");
+});

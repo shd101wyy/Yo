@@ -116,8 +116,6 @@ test_step.depend_on(tests);
 | `root`      | `comptime_str` | _（必填）_         | 主源文件路径                           |
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
-| `allocator` | `AllocatorKind` | `AllocatorKind.System` | 内存分配器                             |
-| `heap_size` | `usize`        | `16777216`（16 MiB） | 固定区域堆大小（仅 `AllocatorKind.Fixed`） |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
 
 ### `StaticLibrary`
@@ -161,39 +159,24 @@ test_step.depend_on(tests);
 | `Optimize.ReleaseFast`  | `-O3`      | 最大性能             |
 | `Optimize.ReleaseSmall` | `-Os`      | 优化二进制体积       |
 
-### 分配器
+### 堆
 
-| 值                   | 描述                          |
-| -------------------- | ----------------------------- |
-| `AllocatorKind.Mimalloc` | 高性能分配器（mimalloc）      |
-| `AllocatorKind.System`   | 平台系统分配器（默认）        |
-| `AllocatorKind.Fixed`    | 作用于单个静态区域的通用 TLSF 分配器（见下文） |
-| `AllocatorKind.Debug`    | 建立在系统分配器之上的跟踪分配器：重复释放时中止，泄漏的运行失败（见下文） |
+堆不是构建设置。可执行文件的根模块用 `global_allocator` 声明它
+（[显式分配器](EXPLICIT_ALLOCATORS.md#进程堆global_allocator)），没有声明时程序使用 C 库的
+堆。std 提供四个：`System`、`Mimalloc`、`Tlsf`（一块静态区域）和 `Debug`（在另一个堆
+之上做检查和计数）。`yo test --allocator debug` 是测试的泄漏检查
+（[内存安全](MEMORY_SAFETY.md#yo-test---allocator-debug运行时的泄漏与堆误用)）。
 
-`AllocatorKind.Mimalloc` 即 `yo compile --allocator mimalloc`。它链接与 `std/`
-同级的 `vendor/mimalloc` 中捆绑的 mimalloc：每个发布包都附带它，源码检出中它是一个
-git 子模块。缺少它时编译失败，并给出查找的路径；不会退回到系统分配器。在源码检出中运行
+`Mimalloc`（`std/heap/mimalloc`）链接与 `std/` 同级的 `vendor/mimalloc` 中捆绑的
+mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模块。缺少它时编译失败，并给出
+查找的路径；不会退回到系统分配器。在源码检出中运行
 `git -c protocol.file.allow=always submodule update --init`。`scripts/install.sh`
 由发布的单文件 `yo.c` 构建的安装（没有发布包的平台，或使用 `--from-source`、`--c-compiler`、`--c-flags`
-时）不含 `vendor/`，因此那里无法使用 mimalloc。wasm 目标上同样没有
-mimalloc，在那里请求它同样是错误。
+时）不含 `vendor/`，因此那里无法使用 mimalloc。wasm 目标上同样没有 mimalloc，在那里导入
+它同样是错误。
 
-`AllocatorKind.Fixed` 让所有分配都来自 `.bss` 中一个静态定长的区域 —— 不依赖
-libc 堆（嵌入式/裸机方向的第一块基石）。区域大小由可执行产物的 `heap_size`
-字段设置（字节数；64 KiB 到 4 GiB，向下取整到 16 字节粒度；默认 16 MiB）。
-有了有界的区域，内存耗尽是一次**带诊断信息的 panic**
-（`out of memory: requested N bytes (fixed heap ...)`），OOM 因此成为可复现的
-测试输入，而不是永远触发不了的 overcommit。该分配器是线程安全的（并行运行
-时会从工作线程分配），`yo compile --debug-heap` 会在进程退出时报告存活块数，
-构成一个可移植的泄漏检查工具。
-
-`AllocatorKind.Debug` 即 `yo compile --allocator debug`，用于查找内存 bug 的
-分配器：重复释放或释放一个它从未分配出去的指针会中止程序，被释放的块会被投毒并
-隔离，因此释放后写入会被报告，退出报告会列出每个泄漏的块。`main` 返回时仍有
-泄漏块（没有任何模块全局变量还能到达的块）的运行以状态码 23 退出，因此 `yo build run` 和 `yo test --allocator debug`
-会在泄漏时失败。参见
-[内存安全](MEMORY_SAFETY.md#--allocator-debug运行时的泄漏与堆误用)。
-
+链接 Yo 库（`exe.link(lib)`）的程序使用 `System`：库的块来自 C 库的堆，所以声明了其他堆
+的根模块会构建失败，并指出该库（E0966）。
 
 ### 检测器
 
@@ -842,8 +825,7 @@ wasm :: build.executable(.{
   name : "my-app-wasm",
   root : "./src/main.yo",
   target : build.CompilationTarget.Wasm32_Unknown_Emscripten,
-  optimize : build.Optimize.ReleaseSmall,
-  allocator : build.AllocatorKind.System
+  optimize : build.Optimize.ReleaseSmall
 });
 
 // 每个产物的 C 标志——适用于 Emscripten 特定的链接器设置

@@ -185,13 +185,12 @@ test("a cycle of strong handles is never freed", {
 
 有两个工具可以找出你无意中构造的环：
 
-- **运行时**：泄漏检测。`--allocator debug`（[下文](#--allocator-debug运行时的泄漏与堆误用)）在退出时列出泄漏的块并让运行失败，
-  `yo test --allocator debug` 让泄漏的测试失败。`--allocator fixed --debug-heap` 打印计数：
+- **运行时**：泄漏检测。`yo test --allocator debug`（[下文](#yo-test---allocator-debug运行时的泄漏与堆误用)）列出测试泄漏的块并让该测试失败。
+  根模块声明了带 `report_at_exit : true` 的 `Debug` 或 `Tlsf` 的程序
+  （[显式分配器](EXPLICIT_ALLOCATORS.md#进程堆global_allocator)）在退出时打印计数：
 
-  ```bash
-  yo compile main.yo --allocator fixed --debug-heap -o app
-  ./app
-  # heap: peak 448.0 B of 16.0 MiB, 16 allocations, live at exit: 2 blocks / 96 bytes
+  ```text
+  heap: peak 448.0 B of 1.0 MiB, 16 allocations, live at exit: 2 blocks / 96 bytes
   ```
 
 - **编译时**：`Acyclic` 标记。当从 `T` 的值出发不可达任何强边组成的环时，`T <: Acyclic` 成立，`Weak` 边不计入。
@@ -328,9 +327,9 @@ Findings (file:line:col):
 
 - `yo public-safe-report [path]` —— 标记签名中泄漏 `*(T)` 的公共标准库 API。在标准库演化时用来保持安全表面的清洁。
 
-### `--allocator debug`：运行时的泄漏与堆误用
+### `yo test --allocator debug`：运行时的泄漏与堆误用
 
-unsafe 表面仍可能把一个块释放两次、释放一个从未分配过的指针、通过悬垂指针写入，或者忘记释放一个块。`--allocator debug`（`yo compile`、`yo test`，或 `build.yo` 中的 `allocator : AllocatorKind.Debug`）让程序运行在一个建立于系统堆之上的跟踪分配器上，在所有平台上都能发现这些问题，包括 AddressSanitizer 不可用的平台：
+unsafe 表面仍可能把一个块释放两次、释放一个从未分配过的指针、通过悬垂指针写入，或者忘记释放一个块。`yo test --allocator debug` 让每个测试二进制运行在一个建立于其堆（C 库的堆，或测试文件声明的堆）之上的跟踪分配器上，在所有平台上都能发现这些问题，包括 AddressSanitizer 不可用的平台。程序用 `Debug`（`std/heap/debug`）检查自己的堆，它在重复释放时中止并计数，但不判定泄漏：
 
 - **重复释放，或释放一个它从未分配出去的指针，会中止程序**，报告 `debug allocator: double free: free of block #N (S bytes), already freed`，或者指出那个指针。分配器先在自己的表中查找指针，再读取它周围的任何内存，因此错误的指针不会让检查本身崩溃。
 - **被释放的块会被投毒并隔离**，而不是被重用（最多保留 64 MiB 已释放的负载；最近释放的那个块无论多大都会保留）。通过悬垂指针的写入会在该块离开隔离区时或在退出时被报告：`block #N (S bytes) was written after it was freed (first changed byte at offset K)`。块一旦离开隔离区，其内存就已归还系统，因此再次释放它会被报告为分配器 `did not hand out (or whose block already left the quarantine)` 的指针，而不是重复释放。
@@ -419,7 +418,7 @@ d := state.wrapping_sub(inc);
 - **它作用于你的代码。** 标准库的 bug 仍然可能导致 UB，因为标准库内部使用原始指针。缓解措施是审计、模糊测试和 `yo unsafe-report` 清单 —— 与 Swift、Go、Java 处理它们 unsafe 内部的方法相同。
 - **FFI 是调用方的问题。** 用错误的参数类型调用 C 函数或违反它的前置契约是 C 层面的 UB。包在 extern 调用外的 `unsafe(...)` 是逐站点的审查标记；它并不验证契约。
 - **跨线程的数据竞争**由 `Send` / `Sync` / `Arc(T)` 处理，不在这个模型中。它们是正交的。
-- **它不防止泄漏。** 引用环会泄漏（[上文](#引用环会泄漏)）；`--allocator debug` 的检测能找到它。
+- **它不防止泄漏。** 引用环会泄漏（[上文](#引用环会泄漏)）；`yo test --allocator debug` 的检测能找到它。
 - **借用检查器存在已知漏洞。** 本页的规则是设计。2026-11-11 对已实现检查器的审计发现了一些被接受的安全程序，它们会读取已释放的内存、重复释放或产生数据竞争；每一个都是最高严重级别的未关闭 issue。这样的程序是编译器的 bug，而不是模型的附带说明：不要依赖它被接受，在改动依赖借用规则时请用 `--sanitize address` 运行测试。
 - **在 `pragma(Pragma.AllowUnsafe);` 文件内部**，所有保证都失效 —— 这正是 opt-in 的意义。你接受文件内所有内容的审计责任。
 

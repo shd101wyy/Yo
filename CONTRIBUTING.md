@@ -26,8 +26,9 @@ The only vendored dependency is `vendor/mimalloc`, a git submodule:
 $ git submodule update --init --recursive
 ```
 
-Without it, `--allocator mimalloc` is an error that names the missing path, and
-so is `yo build` on Linux, whose `build.yo` picks mimalloc there.
+Without it, a root that declares `Mimalloc` is an error that names the missing
+path, and so is `yo build` on Linux, where the compiler's root (`src/main.yo`)
+declares mimalloc.
 
 The compiler's one Yo dependency, `markdown-yo` (the Markdown renderer behind
 `yo doc --format html`), is declared in the repo-root `yo.toml` and fetched by

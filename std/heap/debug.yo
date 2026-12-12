@@ -173,9 +173,16 @@ _format_size :: (fn(buf : *char, bytes : usize) -> unit)({
     true => unsafe(snprintf(buf, usize(32), "%.1f B", v))
   );
 });
-// The report line, on stderr. Nothing here allocates.
-_print_report :: (fn(c : *_DebugCounts, live_label : *char) -> unit)({
+// The report line, on stderr. Nothing here allocates. The label is written
+// into a local buffer: a literal is not a `*char` value outside an extern
+// call's own argument (issues/2026-12-12-a-string-literal-passed-to-a-char-pointer-parameter-emits-c-that-does-not-compile.md).
+_print_report :: (fn(c : *_DebugCounts, at_exit : bool) -> unit)({
   mut(peak) := Array(u8, 32).fill(u8(0));
+  mut(label) := Array(u8, 16).fill(u8(0));
+  _ := cond(
+    at_exit => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live at exit")),
+    true => unsafe(snprintf((*char)(addr_of(label(usize(0)))), usize(16), "live"))
+  );
   _lock(c);
   _format_size((*char)(addr_of(peak(usize(0)))), unsafe(c.*.peak_bytes));
   _ := unsafe(fflush(.Some(stdout)));
@@ -185,7 +192,7 @@ _print_report :: (fn(c : *_DebugCounts, live_label : *char) -> unit)({
       "heap: peak %s, %zu allocations, %s: %zu blocks / %zu bytes\n",
       (*char)(addr_of(peak(usize(0)))),
       unsafe(c.*.allocations),
-      live_label,
+      (*char)(addr_of(label(usize(0)))),
       unsafe(c.*.live_blocks),
       unsafe(c.*.live_bytes)
     )
@@ -195,7 +202,7 @@ _print_report :: (fn(c : *_DebugCounts, live_label : *char) -> unit)({
 _report_at_exit :: (fn() -> unit)({
   at := atomic_load_size_t(addr_of(_REPORT_SLOT), memory_order_acquire);
   cond(
-    (at != usize(0)) => _print_report((*_DebugCounts)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), "live at exit"),
+    (at != usize(0)) => _print_report((*_DebugCounts)(unsafe((*u8)(registry.ctx_of(at).unwrap()))), true),
     true => ()
   );
 });
@@ -207,20 +214,20 @@ impl(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
       a := _align_of(align);
       _enter();
-      block := B.alloc(addr_of(unsafe(state.*.backing)), size + _offset_of(a), a);
+      block := B.alloc(unsafe(addr_of(state.*.backing)), size + _offset_of(a), a);
       _leave();
       match(
         block,
-        .Some(b) => Option(*void).Some(_open(addr_of(unsafe(state.*.counts)), b, size, a)),
+        .Some(b) => Option(*void).Some(_open(unsafe(addr_of(state.*.counts)), b, size, a)),
         .None => Option(*void).None
       )
     }),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
       a := _align_of(align);
-      c := addr_of(unsafe(state.*.counts));
+      c := unsafe(addr_of(state.*.counts));
       old_size := match(ptr, .Some(p) => _size_of_block(p), .None => usize(0));
       _enter();
-      block := B.alloc(addr_of(unsafe(state.*.backing)), new_size + _offset_of(a), a);
+      block := B.alloc(unsafe(addr_of(state.*.backing)), new_size + _offset_of(a), a);
       _leave();
       match(
         block,
@@ -236,7 +243,7 @@ impl(
               old_align := _align_of_block(p);
               old_block := _close(c, p);
               _enter();
-              B.free(addr_of(unsafe(state.*.backing)), .Some(old_block), old_align);
+              B.free(unsafe(addr_of(state.*.backing)), .Some(old_block), old_align);
               _leave();
               // `_open` counted the new block as an allocation; a resize is
               // not one.
@@ -256,9 +263,9 @@ impl(
         ptr,
         .Some(p) => {
           a := _align_of_block(p);
-          block := _close(addr_of(unsafe(state.*.counts)), p);
+          block := _close(unsafe(addr_of(state.*.counts)), p);
           _enter();
-          B.free(addr_of(unsafe(state.*.backing)), .Some(block), a);
+          B.free(unsafe(addr_of(state.*.backing)), .Some(block), a);
           _leave();
         },
         .None => ()
@@ -266,16 +273,16 @@ impl(
     )
   ),
   /// Blocks handed out and not freed.
-  live_blocks : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(0))),
+  live_blocks : (fn(state : *Self) -> usize)(_count(unsafe(addr_of(state.*.counts)), u8(0))),
   /// The bytes asked for by the live blocks.
-  live_bytes : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(1))),
+  live_bytes : (fn(state : *Self) -> usize)(_count(unsafe(addr_of(state.*.counts)), u8(1))),
   /// The most `live_bytes` has been.
-  peak_bytes : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(2))),
+  peak_bytes : (fn(state : *Self) -> usize)(_count(unsafe(addr_of(state.*.counts)), u8(2))),
   /// Blocks handed out since the first, freed or not (a `realloc` is not one).
-  allocations : (fn(state : *Self) -> usize)(_count(addr_of(unsafe(state.*.counts)), u8(3))),
+  allocations : (fn(state : *Self) -> usize)(_count(unsafe(addr_of(state.*.counts)), u8(3))),
   /// Print the report line on stderr now:
   /// `heap: peak 1.2 KiB, 15 allocations, live: 2 blocks / 64 bytes`.
-  report : (fn(state : *Self) -> unit)(_print_report(addr_of(unsafe(state.*.counts)), "live"))
+  report : (fn(state : *Self) -> unit)(_print_report(unsafe(addr_of(state.*.counts)), false))
 );
 /// `backing` checked and counted, as the value of `global_allocator`:
 /// `global_allocator :: Debug(System, report_at_exit : true);`. The report

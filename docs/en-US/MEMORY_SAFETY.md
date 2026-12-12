@@ -189,14 +189,14 @@ Dropping the root then frees the whole structure.
 
 Two tools find a cycle you did not mean to build:
 
-- **At run time**, the leak oracles. `--allocator debug` ([below](#--allocator-debug-leaks-and-heap-misuse-at-run-time))
-  lists the leaked blocks at exit and fails the run, and `yo test --allocator debug`
-  fails the leaking test. `--allocator fixed --debug-heap` prints the count:
+- **At run time**, the leak oracles. `yo test --allocator debug` ([below](#yo-test---allocator-debug-leaks-and-heap-misuse-at-run-time))
+  lists a test's leaked blocks and fails the test. A program whose root declares
+  `Debug` or `Tlsf` with `report_at_exit : true`
+  ([Explicit Allocators](EXPLICIT_ALLOCATORS.md#the-process-heap-global_allocator))
+  prints the count at exit:
 
-  ```bash
-  yo compile main.yo --allocator fixed --debug-heap -o app
-  ./app
-  # heap: peak 448.0 B of 16.0 MiB, 16 allocations, live at exit: 2 blocks / 96 bytes
+  ```text
+  heap: peak 448.0 B of 1.0 MiB, 16 allocations, live at exit: 2 blocks / 96 bytes
   ```
 
 - **At compile time**, the `Acyclic` marker. `T <: Acyclic` holds when no cycle
@@ -336,9 +336,9 @@ Useful flags:
 
 - `yo public-safe-report [path]` — flags public stdlib APIs that leak `*(T)` in their signatures. Used to keep the safe surface clean as the stdlib evolves.
 
-### `--allocator debug`: leaks and heap misuse at run time
+### `yo test --allocator debug`: leaks and heap misuse at run time
 
-The unsafe surface can still free a block twice, free a pointer it never allocated, write through a dangling pointer or forget a block. `--allocator debug` (`yo compile`, `yo test`, or `allocator : AllocatorKind.Debug` in `build.yo`) runs the program on a tracking allocator over the system heap that catches these on every platform, including the ones where AddressSanitizer is unavailable:
+The unsafe surface can still free a block twice, free a pointer it never allocated, write through a dangling pointer or forget a block. `yo test --allocator debug` runs each test binary on a tracking allocator over its heap (the C library's, or the one the test file declares) that catches these on every platform, including the ones where AddressSanitizer is unavailable. A program checks its own heap with `Debug` (`std/heap/debug`), which aborts on a double free and counts, but judges no leak:
 
 - **A double free, or a free of a pointer it never handed out, aborts** with `debug allocator: double free: free of block #N (S bytes), already freed`, or with the pointer named. The allocator looks a pointer up in its own table before it reads anything around it, so a bad pointer never crashes the check itself.
 - **A freed block is poisoned and quarantined** instead of reused (up to 64 MiB of freed payload; the most recently freed block always stays, whatever its size). A write through a dangling pointer is reported when the block leaves the quarantine or at exit: `block #N (S bytes) was written after it was freed (first changed byte at offset K)`. Once a block has left the quarantine its memory is back with the system, so a second free of it is reported as a pointer the allocator `did not hand out (or whose block already left the quarantine)` rather than as a double free.
@@ -427,7 +427,7 @@ The safety model is honest about its scope:
 - **It applies to your code.** Stdlib bugs can still cause UB, since the stdlib uses raw pointers internally. The mitigation is audit, fuzz testing, and the `yo unsafe-report` inventory — the same approach Swift, Go, and Java take for their unsafe internals.
 - **FFI is the caller's problem.** Calling a C function with the wrong argument types or violating its precondition contract is UB at the C level. The `unsafe(...)` wrap around extern calls is the per-site review marker; it doesn't validate the contract.
 - **Data races across threads** are handled by `Send` / `Sync` / `Arc(T)`, not by this model. They're orthogonal.
-- **Leaks are not prevented.** A reference cycle leaks ([above](#reference-cycles-leak)); the `--allocator debug` oracle finds it.
+- **Leaks are not prevented.** A reference cycle leaks ([above](#reference-cycles-leak)); the `yo test --allocator debug` oracle finds it.
 - **The borrow checker has known holes.** The rules on this page are the design. The 2026-11-11 audit of the built checker found safe programs that it accepts and that read freed memory, free twice or race; each is an open issue of the highest severity. Such a program is a compiler bug, not a caveat of the model: do not rely on its being accepted, and run tests under `--sanitize address` when a change leans on the borrow rules.
 - **Inside `pragma(Pragma.AllowUnsafe);` files**, all bets are off — that's the point of the opt-in. You accept audit responsibility for what's in the file.
 

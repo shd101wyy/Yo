@@ -510,9 +510,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- **libc, whatever `--allocator` says.** Under `--allocator fixed` the global
-  allocator is one region with a size fixed at build time, and `CAllocator`
-  places a block outside it. Under `--allocator mimalloc` it places a block in
+- **libc, whatever the global allocator is.** On a root that declares `Tlsf`
+  the global allocator is one region with a size fixed at build time, and
+  `CAllocator` places a block outside it. On `Mimalloc` it places a block in
   libc's heap rather than mimalloc's.
 - **A block carries the owner prefix**, as every `Allocator` block does: the
   pointer handed out is not the one libc allocated. A buffer that a C library
@@ -572,8 +572,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-Without a declaration the heap is the one `--allocator` selects (`system` by
-default).
+Without a declaration the heap is the C library's, the one `System` names.
 
 - **The value is the allocator's state.** The compiler emits it once, as the C
   static `__yo_global_allocator`, before anything runs: the runtime and the
@@ -587,11 +586,14 @@ default).
   declared with.
 - **Only the root declares it** (E0960 in an imported module or a library
   build: a library's blocks always come from the C library's heap), and only a
-  `GlobalAlloc` type can be bound (E0962). A root that
-  declares it cannot also be compiled with `--allocator fixed`,
-  `--allocator mimalloc`, `--heap-size` or `--debug-heap` (E0964).
-  `--allocator debug`, and `yo test --allocator debug`, wrap the declared heap
-  with the leak and use-after-free checks.
+  `GlobalAlloc` type can be bound (E0962). A test file is the root of its test
+  binary, so it may declare one too; `yo test --allocator debug` wraps the
+  declared heap with the leak and use-after-free checks.
+- **A program that links a Yo library is on `System`.** A block the library
+  returns comes from the C library's heap, so a root that declares any other
+  heap and links a Yo library (`exe.link(lib)` in `build.yo`) fails the build,
+  naming the library (E0966). Code imported as source allocates on the
+  program's own heap and has no such limit.
 - **The calls are direct.** The six C entry points the generated code uses call
   the type's three methods on the static, with no table in between.
 
@@ -614,8 +616,9 @@ GlobalAlloc :: trait(
   `max(align, 16)`; `realloc` keeps the smaller of the two sizes and leaves the
   block untouched when it fails; `free(.None)` does nothing.
 - **A method never allocates through the global allocator**: no container, no
-  `String`, no interpolation, no `Rc`. Under `--allocator debug` such a call
-  aborts with "the global allocator allocated through itself".
+  `String`, no interpolation, no `Rc`. Under `Debug` ([below](#debug-stdheapdebug))
+  and `yo test --allocator debug` such a call aborts with "the global allocator
+  allocated through itself"; without them it recurses without end.
 
 A heap that counts its live blocks over the C library's:
 
@@ -675,10 +678,15 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-std ships two global allocators: `System` (`std/heap/system`, the C library's
-heap) and `Mimalloc` (`std/heap/mimalloc`, the mimalloc that ships with the
-compiler). Importing `std/heap/mimalloc` links mimalloc into the program; it is
-not available on wasm targets. A root picks its heap per target with a
+Under `yo test --allocator debug` a heap like this one sees the tracker's own
+blocks, and its count does not come back down when a block is freed: the
+tracker keeps freed blocks in a quarantine to catch a write after free.
+
+std ships four global allocators: `System` (`std/heap/system`, the C library's
+heap), `Mimalloc` (`std/heap/mimalloc`, the mimalloc that ships with the
+compiler), `Tlsf` (`std/heap/tlsf`, one static region) and `Debug`
+(`std/heap/debug`, checks over another heap). Importing `std/heap/mimalloc`
+links mimalloc into the program; it is not available on wasm targets. A root picks its heap per target with a
 compile-time `cond` over `std/process`'s `platform`, importing each module in
 the arm that uses it, so another target never links it:
 
@@ -708,6 +716,91 @@ export(main);
 uses, links the mimalloc that ships with the compiler into every program that
 imports the module (its source, include directory and defines). Another name,
 or mimalloc on a wasm target, is E0965.
+
+### `Tlsf` (`std/heap/tlsf`)
+
+The TLSF heap of [`TlsfAllocator`](#tlsfallocator-stdheaptlsf) as the process
+heap, over one region the root module owns:
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ Tlsf, TlsfAlloc } :: import("std/heap/tlsf");
+
+HEAP_BYTES :: (usize(256) * usize(1024));
+_HEAP :: Array(u8, HEAP_BYTES).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+  println(`live: ${TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator))} blocks`);
+});
+export(main);
+```
+
+- **The region is a static.** `_HEAP` is a zero-filled `::` array, so it lands
+  in the program's zeroed data and needs no `malloc`, no mapping and no call at
+  startup; the heap sets up its control block on the first allocation. Taking
+  its address needs `pragma(Pragma.AllowUnsafe)`.
+- **The size is checked at compile time**: 64 KiB to 4 GiB, on every target.
+- **Running out is an ordinary, reproducible event.** An allocation the region
+  cannot serve fails with `out of memory: requested N bytes`, so a small region
+  is a test of a program's behaviour at its limit.
+- **Counts:** `live_blocks`, `live_bytes`, `peak_bytes`, `allocations`,
+  `capacity` and `report` on `TlsfAlloc(N)`, read through
+  `addr_of(global_allocator)`. With `report_at_exit : true` the report line goes
+  to stderr when the process exits:
+  `heap: peak 12.3 KiB of 256.0 KiB, 41 allocations, live at exit: 2 blocks / 96 bytes`.
+- **Thread-safe**: every call takes the heap's lock. A double free, or a free of
+  a pointer outside the region, aborts with its message.
+- **A large region costs compile time.** The compiler builds the array as a
+  constant and writes it into the C: each MiB adds about 0.2 s and 34 MB to the
+  compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB
+  are cheap; for a large heap prefer `System` or `Mimalloc`.
+
+### `Debug` (`std/heap/debug`)
+
+Checks and counts over any global allocator:
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ Debug, DebugAlloc } :: import("std/heap/debug");
+{ System, SystemAlloc } :: import("std/heap/system");
+
+global_allocator :: Debug(System, report_at_exit : true);
+
+main :: (fn() -> unit)({
+  before := DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator));
+  {
+    s := `${i32(6) * i32(7)}`;
+    println(&s);
+  };
+  after := DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator));
+  println(`balanced: ${before == after}`);
+});
+export(main);
+```
+
+- **Every block is checked.** A header before the payload holds its size,
+  alignment and a check word. A fresh block is filled with `0xAA` and a freed
+  one with `0xDD`. A block freed twice aborts with
+  `heap.Debug: a block was freed twice`, and a pointer the heap never handed
+  out with `heap.Debug: free of a pointer it never handed out`. The check reads
+  the header, so a pointer into unmapped memory, or a block whose memory the
+  backing heap has already reused, can fault before the message.
+- **It counts and never judges.** `live_blocks`, `live_bytes` (the bytes asked
+  for), `peak_bytes`, `allocations` and `report` read the counts; with
+  `report_at_exit : true` the report line goes to stderr at exit:
+  `heap: peak 1.2 KiB, 15 allocations, live at exit: 2 blocks / 64 bytes`. It
+  never calls a block a leak and never changes the exit status: module globals
+  are never freed, and only the compiler knows which blocks they hold. A
+  program compares the counts around a scope, as above; `yo test --allocator
+  debug` is the leak check.
+- **It checks your own heap.** `Debug(MyHeap(...), report_at_exit : false)`
+  aborts with "the global allocator allocated through itself" when one of
+  `MyHeap`'s methods allocates through the global allocator.
 
 ## Threads and async tasks
 
@@ -921,16 +1014,13 @@ export(main);
 
 ## Debugging: the leak report
 
-Compile with `--allocator fixed --debug-heap` and the exit report counts the
-heap blocks still live at exit (`live at exit: N blocks / M bytes`), including
-the ones a user allocator obtained from the global allocator:
-
-```bash
-yo compile main.yo --allocator fixed --debug-heap -o app && ./app
-```
-
-`yo test` takes the same flags. A counting allocator in front of the global
-one tells which subsystem a leaked block came from.
+`yo test --allocator debug` is the leak check: each test binary's blocks are
+tracked, and a test whose body returns with a block that no module global
+reaches fails (`live at exit: N blocks / M bytes`). In a program, declare
+`Debug` or `Tlsf` with `report_at_exit : true` and the exit report counts the
+blocks still live at exit, the ones a user allocator obtained from the global
+allocator included. A test file can declare either too. A counting allocator in
+front of the global one tells which subsystem a block came from.
 
 ## Cost
 
