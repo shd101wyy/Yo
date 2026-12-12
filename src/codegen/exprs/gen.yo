@@ -239,11 +239,15 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   slot := if(info.is_coro, _coro_param_slot(info, context), Option(ClosureParamSlot).None);
   param_local := match(&slot, .Some(ps) => _param_local(&kinded.captured_variables, &ps.decl_site), .None => Option(CapturedVariable).None);
   param := if(param_local.is_some(), Option(ClosureParamSlot).None, slot);
-  param_slots := match(&param, .Some(ps) => {
-    l := ArrayList(ClosureParamSlot).new();
-    l.push(ps.clone());
-    Option(ArrayList(ClosureParamSlot)).Some(l)
-  }, .None => Option(ArrayList(ClosureParamSlot)).None);
+  param_slots := match(
+    &param,
+    .Some(ps) => {
+      l := ArrayList(ClosureParamSlot).new();
+      l.push(ps.clone());
+      Option(ArrayList(ClosureParamSlot)).Some(l)
+    },
+    .None => Option(ArrayList(ClosureParamSlot)).None
+  );
   cbr := frame_cross_boundary(&info.body, &kinded, &param_slots, &struct_id, context);
   // The parameter's local is a frame field when it crosses a `yield`, as any
   // local is; otherwise the step's own C local.
@@ -729,11 +733,15 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     context.base.emitter.emit_string_line(`// Step of the coroutine ${site.clone()}: runs its body with the resume's argument to the next \`yield\` (pending, the value in *__yo_item) or to its end (ready, the result in *__yo_res)`);
     context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c.clone()}* __yo_item, ${arg_c} __yo_arg) {`);
     context.base.emitter.emit_string_line(String.from("  (void)__yo_res; (void)__yo_item; (void)__yo_arg;"));
-    match(&frame.param_c_local, .Some(pn) => {
-      declare_c_var_name(&context.base, pn.clone());
-      local_c := if(frame.param_by_value_ref, get_type_string(&t_slot_pointee(&frame.info.resume), &mut context.base), arg_c.clone());
-      context.base.emitter.emit_string_line(`  ${local_c} ${pn};`);
-    }, .None => ());
+    match(
+      &frame.param_c_local,
+      .Some(pn) => {
+        declare_c_var_name(&context.base, pn.clone());
+        local_c := if(frame.param_by_value_ref, get_type_string(&t_slot_pointee(&frame.info.resume), &mut context.base), arg_c.clone());
+        context.base.emitter.emit_string_line(`  ${local_c} ${pn};`);
+      },
+      .None => ()
+    );
   }, {
     context.base.emitter.emit_string_line(`// Step of the generator ${site.clone()}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
     context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res) {`);

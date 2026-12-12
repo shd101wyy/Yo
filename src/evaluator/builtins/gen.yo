@@ -1752,7 +1752,7 @@ _mentions_rho :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> bool)
 /// reads a ρ-value. A closure (or a nested body) that reads one carries it
 /// through its captures, whatever its type says.
 _carries_rho :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> bool)(
-  c.resume_borrows && if(_is_own_body(e), _mentions_rho(e, c, ctx), (_expr_holds_borrow(e, ctx) && _mentions_rho(e, c, ctx)))
+  c.resume_borrows && if(_is_own_body(e), _mentions_rho(e, c, ctx), _expr_holds_borrow(e, ctx) && _mentions_rho(e, c, ctx))
 );
 /// The binding a place expression is rooted at (`x`, `x.f.g`, `x.*`,
 /// `x(i)`), and whether the path reaches its place through a reference: the
@@ -2099,12 +2099,16 @@ _live_before :: (fn(e : &AstExpr, after : HashSet(String), c : &_BodyCheck, lv :
         drops_here := ArrayList(String).new();
         (di : usize) = usize(0);
         while(di < args.len(), di = (di + usize(1)), {
-          match(_declaration(&_expanded(&args(di), ctx)), .Some(d) => {
-            k := _decl_key(&ast_expr_token(&d.0));
-            if(c.rho_drops.contains(k.clone()), {
-              drops_here.push(k);
-            });
-          }, .None => ());
+          match(
+            _declaration(&_expanded(&args(di), ctx)),
+            .Some(d) => {
+              k := _decl_key(&ast_expr_token(&d.0));
+              if(c.rho_drops.contains(k.clone()), {
+                drops_here.push(k);
+              });
+            },
+            .None => ()
+          );
         });
         for(&drops_here, k => {
           live.insert(k.clone());
@@ -2229,13 +2233,17 @@ _note_mentioned :: (fn(e : &AstExpr, c : &_BodyCheck, out : &mut HashSet(String)
 _note_mentioned_in :: (fn(e : &AstExpr, start : u32, end : u32, c : &_BodyCheck, out : &mut HashSet(String), ctx : &EvalContext) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => match(_var_of(e, ctx), .Some(v) => {
-      k := _decl_key(&v.*.token);
-      inside := ((v.*.token.*.character >= start) && (v.*.token.*.character <= end));
-      if(!inside && c.rho.contains(k.clone()), {
-        out.insert(k);
-      });
-    }, .None => ()),
+    Rc(.Atom(_, _)) => match(
+      _var_of(e, ctx),
+      .Some(v) => {
+        k := _decl_key(&v.*.token);
+        inside := ((v.*.token.*.character >= start) && (v.*.token.*.character <= end));
+        if(!inside && c.rho.contains(k.clone()), {
+          out.insert(k);
+        });
+      },
+      .None => ()
+    ),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       recur(&callee.*, start, end, c, out, ctx);
       (i : usize) = usize(0);
@@ -2386,9 +2394,17 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     rho_drops : HashSet(String).new(),
     changed : false
   );
-  match(&param, .Some(t) => match(_param_key_in_body(body, &t.*.*.value.*, &c, ctx), .Some(k) => {
-    c.param_key = Option(String).Some(k);
-  }, .None => ()), .None => ());
+  match(
+    &param,
+    .Some(t) => match(
+      _param_key_in_body(body, &t.*.*.value.*, &c, ctx),
+      .Some(k) => {
+        c.param_key = Option(String).Some(k);
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
   if(g_debug_coro, {
     eprintln(`[coro-check] param=${match(&c.param_key, .Some(k) => k.clone(), .None => String.from("-"))} resume_borrows=${c.resume_borrows.to_string()} resume=${type_to_string(resume)}`);
   });
@@ -2524,9 +2540,13 @@ _resolved_type :: (fn(t : &TypeValue) -> TypeValue)({
   (cur : TypeValue) = Rc.clone(t);
   (hops : usize) = usize(0);
   while(hops < usize(64), hops = (hops + usize(1)), {
-    match(some_resolution(&cur), .Some(n) => {
-      cur = n;
-    }, .None => return(cur));
+    match(
+      some_resolution(&cur),
+      .Some(n) => {
+        cur = n;
+      },
+      .None => return(cur)
+    );
   });
   cur
 });
@@ -2757,9 +2777,13 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     .None => ()
   );
   // C9: a `yield` written as a statement drops its argument where it resumes.
-  match(&closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => if(ca.len() == usize(2), {
-    _note_discarded_yields(&ca(usize(1)));
-  }), Rc(.Atom(_, _)) => ());
+  match(
+    &closure,
+    Rc(.FnCall(_, _, Rc(ca), _, _)) => if(ca.len() == usize(2), {
+      _note_discarded_yields(&ca(usize(1)));
+    }),
+    Rc(.Atom(_, _)) => ()
+  );
   depth := enter_suspendable_body(coro_body_facts(), &resume, &match(&slot_item, .Some(t) => Rc.clone(t), .None => t_unit()), &slot_ret);
   saved_expected := ctx.expected_type.clone();
   ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : closure_ty, env : snapshot_env(env)));
