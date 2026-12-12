@@ -1283,7 +1283,7 @@ _task_input :: (fn(t : &VerifyTask, cfg : &VerifyRunConfig) -> VerifyFnInput)(
 /// specification function without a task, not `assumed()`, and with no
 /// recorded definition-time failure.
 _task_needs_walk :: (fn(t : &VerifyTask) -> bool)(
-  !_is_spec_fn_without_task(t) && !t.body_assumed && verify_task_def_eval_failure(t.fn_id.clone()).is_none() && t.clause_failure.is_empty()
+  !_is_spec_fn_without_task(t) && !t.body_assumed && verify_task_def_eval_failure(t.fn_id.clone()).is_none() && t.clause_failure.is_none()
 );
 /// The obligations of a walk that go to the solver: not folded, not a probe.
 _is_solver_obligation :: (fn(obl : &VcObligation) -> bool)(obl.pre.is_none() && obl.probe.is_none());
@@ -1482,14 +1482,14 @@ verify_and_strip_tasks :: (
         // at its own types is not proved, so the function is not `ok` on the
         // clauses that are left, nor contract-less: it is outside the subset
         // with the reason.
-        if(!t.clause_failure.is_empty(), {
+        if(t.clause_failure.is_some(), {
           reports.push(
             VerifyFnReport(
               fn_id : t.fn_id.clone(),
               mode : t.mode.clone(),
               outcome : String.from("subset-error"),
               obligations : ArrayList(VerifyFnObligation).new(),
-              subset_construct : `a contract clause does not evaluate at the function's own types, so it cannot be proved: ${t.clause_failure}`,
+              subset_construct : `a contract clause does not evaluate at the function's own types, so it cannot be proved: ${t.clause_failure.clone().unwrap_or(String.new())}`,
               subset_source : String.new(),
               func_id : t.func_id.clone(),
               is_law : t.is_law,
