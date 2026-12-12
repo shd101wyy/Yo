@@ -390,6 +390,24 @@ new `ok`-with-obligations count in its PR description.
   `seq.len` / `seq.nth` / `=` / `seq.++`; string literals as byte
   sequences. `str_bytes` (V5) becomes the identity view. UTF-8 validity
   stays axiomatized (FV Open Question 3). Unlocks 43% of signatures.
+  **Landed in v0.2.88, with one change of encoding:** a string is the list
+  model's byte pair `ByteStr_mk (contents : Array BV64 BV8) (len : BV64)`
+  (`src/verifier/vc.yo`), not `Seq (_ BitVec 8)`. With the length read as
+  `int2bv` of `seq.len` (or as a `bv2nat`-tied constant),
+  `(a + b).len() == a.len() + b.len()` is `unknown` at 5,000,000; the pair
+  proves it, as R2 task 2 found for lists. Modeled: literals (decoded bytes),
+  `len`, `is_empty`, `byte_at(i)`, `s(i)` and `s.as_bytes()(i)` under
+  `index-in-bounds`, `==`/`!=` (extensional), `+`, and `as_str`, `clone`,
+  `String.from(s)`, `&s.*`; any other method is a callee, and the ordering
+  operators are outside the subset. `str_bytes` stays the literal-only ghost
+  `Seq`. Measured on the front end (`scripts/verify-src-sweep.sh` over the
+  five modules, the stage-1 binaries before and after, 2026-12-12): of 304
+  functions, the parameter gate blocks 251 (was 291), 13 are `ok` (was 3, all
+  without obligations: comparisons against literals), and none yet discharges
+  an obligation. The next blockers there are calls to uncontracted callees
+  (a template string's formatting, `push_str`, the other `String` methods:
+  30 functions) and `while` loops without an invariant (4); contracts on the
+  std string methods are what L1 leaves to L4.
 - **L2 Exceptions as exit paths — WITHDRAWN 2026-11-28** (VERDICTS-96): `ctl`
   and `unwind` are deleted and errors become values ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)); E-4
   removes the `Exception` parameter from `src/`, and E-1v makes an early

@@ -900,3 +900,26 @@ test("a fact a nested branch learned holds only where the enclosing branch ran",
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/branch-fact-leak.yo"), io, true);
   assert(_count_outcome(&reports, String.from("refuted")) == usize(2), `lc and lm must refute, got: [${_reports_dump(&reports)}]`);
 });
+
+// ---------------------------------------------------------------------------
+// L1 of plans/backlog/SELF_VERIFICATION.md — strings: `str` and `String` are
+// the byte pair, with `len`, byte reads, `==`, `+` and literals modeled.
+// ---------------------------------------------------------------------------
+test("strings: lengths, byte reads, literals, equality and concatenation prove", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/verify-strings.yo"), io, true);
+  assert(reports.len() == usize(10), `all ten functions report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(10), `every string function must verify, got: [${_reports_dump(&reports)}]`);
+});
+
+test("strings: an unchecked byte read, equal lengths taken for equal bytes and a wrong literal length REFUTE; `<` is a subset error", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/verify-strings-false.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("refuted")) == usize(3), `three must refute, got: [${_reports_dump(&reports)}]`);
+  assert(_refuted_names_with(&reports, &String.from("index-in-bounds")) == usize(1), `unchecked_byte refutes its index-in-bounds, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("subset-error")) == usize(1), `ordered compares with <, outside the subset, got: [${_reports_dump(&reports)}]`);
+});

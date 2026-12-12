@@ -499,7 +499,8 @@ the current subset produces a precise error:
 | Recursion (with `decreases(...)` for termination) | V4 |
 | `ghost(...)`, `ghost_fn(...)`, quantifiers, `old(...)`/`inout` two-state, `Seq`/`Multiset`/`Set` | V5 |
 | Trait-method calls under trait contracts; generic functions; `Refine` | V6 |
-| `object` types (heap references), `str`/`String` content, floats | **out of subset** initially — `object` and strings are planned (V6+); floats open-ended non-goal |
+| `str`/`String` values: length, byte reads, `==`, `+`, literals (the byte pair of the list model) | SELF_VERIFICATION L1, **landed v0.2.88** |
+| `object` types (heap references), string mutation, floats | **out of subset** initially — `object` is planned (V6+); floats open-ended non-goal |
 | Effects (`ctl` handlers, `io.await`), `unsafe(...)`, raw pointers, `asm(...)`, FFI `extern`, parallelism | **outside the subset** — a verified function body may not contain them (effects double as the frame rule, below) |
 
 ### Purity and the effect frame rule
