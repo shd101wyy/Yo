@@ -92,6 +92,7 @@ pragma(Pragma.AllowUnsafe);
   note_discarded_yield,
   is_discarded_yield,
   note_yield_entry_block,
+  CORO_ARG_SNAPSHOT_PREFIX,
   yield_reference_mode
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -1544,7 +1545,12 @@ _frame_types :: (fn(closure_fid : &String, body : &AstExpr, ctx : &EvalContext) 
   out := ArrayList(TypeValue).new();
   match(get_closure_capture_info(closure_fid), .Some(cci) => out.push(Rc.clone(cci.capture_type)), .None => ());
   analysis := analyze_yield_points_in_table(body, &ctx.expr_info_table);
-  for(&analysis.captured_variables, cv => match(cv.kind, .Local => out.push(Rc.clone(cv.base.ty)), .Outer => ()));
+  // The argument's `old(...)` snapshots (CV-1a) are set where each resume
+  // enters and are no part of the frame: they do not decide its markers
+  // (VERDICTS-118's hand-over 5).
+  for(&analysis.captured_variables, cv => match(cv.kind, .Local => if(!cv.base.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), {
+    out.push(Rc.clone(cv.base.ty));
+  }), .Outer => ()));
   register_gen_yield_analysis(closure_fid, &analysis);
   out
 });
@@ -3760,7 +3766,7 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, names : &mut ArrayList(
         _reads_by_old(&args(usize(0)), false, false, &mut reads);
         if(_read_of(&reads, a_name).is_some(), {
           g_coro_snapshot_counter = (g_coro_snapshot_counter + usize(1));
-          n := `__yo_cv_o${g_coro_snapshot_counter.to_string()}`;
+          n := `${CORO_ARG_SNAPSHOT_PREFIX}${g_coro_snapshot_counter.to_string()}`;
           names.push(n.clone());
           values.push(_subst_coro_arg(&args(usize(0)), a_name));
           return(contract_synth_atom(&n, &tok.*));
