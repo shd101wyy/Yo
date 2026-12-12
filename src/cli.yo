@@ -84,7 +84,7 @@ pragma(Pragma.AllowUnsafe);
 { ExprInfoTable, expr_info_table_new, print_spec_report_if_requested, ExprInfo, global_allocator_decl, is_bundle_linked } :: import("./expr-info.yo");
 { Token, TokenKind } :: import("./token.yo");
 { parse, Parser, generate_expr_from_code } :: import("./parser.yo");
-{ set_test_harness_module } :: import("./evaluator/memory-safety.yo");
+{ set_test_harness_module, is_std_module_path } :: import("./evaluator/memory-safety.yo");
 { tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
@@ -179,7 +179,7 @@ json :: import("std/encoding/json");
 } :: import("./module-manager.yo");
 { record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
 { YoError, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
-{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_FLAG_CONFLICT } :: import("./diagnostics.yo");
+{ E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_FLAG_CONFLICT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
 { set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
 {
@@ -220,7 +220,7 @@ json :: import("std/encoding/json");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
-{ is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_box_future_type, box_future_output, unique_box_payload_type } :: import("./types/guards.yo");
+{ is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
@@ -4274,15 +4274,11 @@ _compile_fail :: (fn(watch_mode : bool, code : int) -> unit)({
 /// `vendor/mimalloc` beside `std/`, and a source checkout carries it as a git
 /// submodule at the same place.
 _bundled_mimalloc_dir :: (fn(std_root : &String) -> String)(`${std_root}/../vendor/mimalloc`);
-/// `--allocator mimalloc` is honoured or the command fails. There is no
-/// fallback to the system allocator: mimalloc is never the implicit choice, so
-/// a fallback always overrides an explicit request, and one measured "mimalloc"
-/// A/B turned out to be glibc against glibc (maintainer decision 2026-10-24,
+/// A module's `link_bundled("mimalloc")` is honoured or the command fails.
+/// There is no fallback to the system allocator: a fallback would override an
+/// explicit request, and one measured "mimalloc" A/B turned out to be glibc
+/// against glibc (maintainer decision 2026-10-24,
 /// issues/retired/explicit-allocator-mimalloc-falls-back-to-malloc-when-vendor-is-missing.md).
-///
-/// The message names both spellings of the system allocator because it also
-/// reaches `yo build` users through the child compile, and `yo build` has no
-/// `--allocator` flag: there the choice lives in `build.yo`.
 _require_bundled_mimalloc :: (fn(command : String, std_root : &String) -> Result(unit, AnyError))({
   mim_static := `${_bundled_mimalloc_dir(std_root)}/src/static.c`;
   if(!file_exists_sync(mim_static.clone()), {
@@ -4291,16 +4287,26 @@ _require_bundled_mimalloc :: (fn(command : String, std_root : &String) -> Result
     return(
       .Err(
         dyn(
-          Box.new(`${command}: --allocator mimalloc needs the bundled mimalloc, and ${shown} does not exist. In a source checkout, run \`git -c protocol.file.allow=always submodule update --init\`; a source install built from the published yo.c ships no mimalloc. Otherwise use the system allocator: ${_system_allocator_remedy}.`)
+          Box.new(`${command}: \`link_bundled("mimalloc")\` (std/heap/mimalloc) needs the bundled mimalloc, and ${shown} does not exist. In a source checkout, run \`git -c protocol.file.allow=always submodule update --init\`; a source install built from the published yo.c ships no mimalloc. Otherwise declare the C library's heap in the root module: \`global_allocator :: System;\` (std/heap/system).`)
         )
       )
     );
   });
   .Ok(())
 });
-/// How to ask for the system allocator, from `yo compile`/`yo test` and from a
-/// `build.yo` artifact (whose child compile reports the error).
-_system_allocator_remedy :: "pass `--allocator system`, or set `allocator : build.AllocatorKind.System` in build.yo";
+/// Whether `ty`, the type of the root's `global_allocator`, is std's
+/// `SystemAlloc` (`std/heap/system`): the C library's heap, the one a Yo
+/// library's blocks come from.
+_is_the_c_library_heap :: (fn(ty : &TypeValue, std_path : &String) -> bool)(
+  match(
+    ty,
+    Rc(.Struct({ id : sid, name : sname })) => (
+      (sname.* == "SystemAlloc")
+      && match(type_decl_module(sid.clone()), .Some(m) => (m.ends_with("heap/system.yo") && is_std_module_path(&m, std_path)), .None => false)
+    ),
+    _ => false
+  )
+);
 run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   input := match(
     argv.get(usize(2)).cloned(),
@@ -5060,6 +5066,10 @@ run_compile :: (
   // "" = unset, the plain `yo compile` path, which adds `-sNODERAWFS=1`;
   // build_runner passes `web` for wasm targets, which suppresses it.
   (emcc_environment : String) = String.new();
+  // `--linked-yo-library <name>` (repeatable): a Yo library this program
+  // links. `yo build` passes one per linked library artifact; the root's
+  // heap is checked against them below.
+  linked_yo_libraries := ArrayList(String).new();
   // Cooperative evaluator deadline in milliseconds; empty = disarmed. Set by
   // the test runner on its batch-compile children (see `set_evaluator_deadline`
   // in evaluator/exprs/dispatch.yo for why this travels as a flag).
@@ -5167,6 +5177,10 @@ run_compile :: (
         emcc_environment = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
+      (a_name == "--linked-yo-library") => {
+        linked_yo_libraries.push(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
+        ai = (ai + _opt_step(&a_val));
+      },
       (a_name == "--no-verify") => {
         no_verify = true;
         ai = (ai + usize(1));
@@ -5204,6 +5218,11 @@ run_compile :: (
       },
       (a_name == "--allocator") => {
         allocator = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        // No flag value means the C library's heap (`system` here); a
+        // program that wants another heap declares `global_allocator`.
+        if((allocator != "fixed") && (allocator != "debug"), {
+          return(.Err(dyn(Box.new(`compile: invalid --allocator "${allocator}". Choices: fixed, debug`))));
+        });
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--heap-size") => {
@@ -5461,9 +5480,6 @@ run_compile :: (
   if((cc != "") && (cc != "cc") && (cc != "gcc") && (cc != "clang") && (cc != "zig") && (cc != "emcc"), {
     return(.Err(dyn(Box.new(`compile: invalid --c-compiler "${cc}". Choices: cc, gcc, clang, zig, emcc`))));
   });
-  if((allocator != "mimalloc") && (allocator != "system") && (allocator != "fixed") && (allocator != "debug"), {
-    return(.Err(dyn(Box.new(`compile: invalid --allocator "${allocator}". Choices: mimalloc, system, fixed, debug`))));
-  });
   // --heap-size / --debug-heap belong to the fixed-region allocator only
   // (plans/reference/FIXED_REGION_ALLOCATOR.md §2.2/§2.4): a silent ignore would
   // let a build believe it has a bounded heap while it runs on libc malloc.
@@ -5639,11 +5655,6 @@ run_compile :: (
     );
     output = if(output.ends_with(so_ext), output.clone(), `${output}${so_ext}`);
   });
-  // mimalloc does not build for wasm. An explicit request for it is an error,
-  // not a silent switch to the system allocator (see `_require_bundled_mimalloc`).
-  if((allocator == "mimalloc") && is_target_wasm(&target), {
-    return(.Err(dyn(Box.new(`compile: --allocator mimalloc is not available on wasm targets (${target.triple}). Use the system allocator: ${_system_allocator_remedy}.`))));
-  });
   // Same rule as `check`: compiling a module that lives inside a std tree
   // must resolve std to THAT tree, not the bundle an installed binary finds
   // beside itself (issues/fixed/check-std-in-a-checkout-evaluates-two-copies-of-std.md).
@@ -5653,12 +5664,6 @@ run_compile :: (
   compile_entries.push(input_path.clone());
   prefer_entry_std_root(&compile_entries);
   std_path := resolve_std_path();
-  // Before any evaluation: a compile that will link mimalloc fails here, not
-  // after minutes of codegen. `--skip-c-compiler` links nothing; the C it
-  // writes stops at an `#error` when compiled without mimalloc's headers.
-  if((allocator == "mimalloc") && !skip_cc, {
-    try(_require_bundled_mimalloc(String.from("compile"), &std_path));
-  });
   // Create the shared ExprInfoTable BEFORE loading the prelude, and publish it
   // via g_shared_expr_info_table now (not after the prelude load). The prelude
   // is def-eval'd inside check_single_file; routing its per-expression metadata
@@ -5881,15 +5886,26 @@ run_compile :: (
         if(static_library || shared_library, {
           return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&ga_decl.token, &String.from("`global_allocator` is declared in a library build: a library's blocks come from the C library's heap, the one any program or C host that links it shares, so a library does not choose a heap"), Option(String).Some(String.from("delete the declaration from the library; a program chooses its heap in its own root module"))), E_GLOBAL_ALLOCATOR_NOT_IN_ROOT)))));
         });
-        if((allocator == "fixed") || (allocator == "mimalloc"), {
-          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&ga_decl.token, &`this root declares \`global_allocator\`, and \`--allocator ${allocator}\` chooses another heap`, Option(String).Some(`drop \`--allocator ${allocator}\` (in build.yo, the executable's \`allocator\` and \`heap_size\` fields), or drop the declaration`)), E_GLOBAL_ALLOCATOR_FLAG_CONFLICT)))));
+        // A Yo library's blocks come from the C library's heap, so a program
+        // on any other heap would free them into a heap that never made
+        // them (VERDICTS-113 Q3).
+        match(
+          linked_yo_libraries.get(usize(0)).cloned(),
+          .Some(lib_name) => {
+            if(!_is_the_c_library_heap(&ga_decl.ty, &std_path), {
+              return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&ga_decl.token, &`this root declares \`global_allocator\` as a \`${type_to_string(&ga_decl.ty)}\` and links the Yo library \`${lib_name}\`, whose blocks come from the C library's heap: a block the library returns would be freed into another heap`, Option(String).Some(String.from("declare `global_allocator :: System;` (std/heap/system), the heap a Yo library shares, or import the library's modules as source instead of linking it")), E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY)))));
+            });
+          },
+          .None => ()
+        );
+        if(allocator == "fixed", {
+          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(&ga_decl.token, &`this root declares \`global_allocator\`, and \`--allocator ${allocator}\` chooses another heap`, Option(String).Some(`drop \`--allocator ${allocator}\`, or drop the declaration`)), E_GLOBAL_ALLOCATOR_FLAG_CONFLICT)))));
         });
       },
       .None => ()
     );
-    // `link_bundled("mimalloc")` in a module this program imports: the same
-    // bundled sources `--allocator mimalloc` links, required here, before
-    // codegen.
+    // `link_bundled("mimalloc")` in a module this program imports: the
+    // bundled sources are required here, before codegen.
     if(is_bundle_linked(&String.from("mimalloc")) && !skip_cc, {
       try(_require_bundled_mimalloc(String.from("compile"), &std_path));
     });
@@ -6331,10 +6347,9 @@ run_compile :: (
       ci = (ci + usize(1));
     });
   });
-  // Bundled mimalloc allocator: add static.c + its include path. Its presence
-  // was required before evaluation (`_require_bundled_mimalloc`), or after it
-  // for a module's `link_bundled("mimalloc")`.
-  if((allocator == "mimalloc") || is_bundle_linked(&String.from("mimalloc")), {
+  // A module's `link_bundled("mimalloc")`: add static.c + its include path.
+  // Its presence was required after evaluation (`_require_bundled_mimalloc`).
+  if(is_bundle_linked(&String.from("mimalloc")), {
     mim_dir := _bundled_mimalloc_dir(&std_root);
     mim_static := `${mim_dir}/src/static.c`;
     cmd.arg(`-I${mim_dir}/include`.as_str());
@@ -6350,7 +6365,6 @@ run_compile :: (
     link_only_sources.push(mim_static.clone());
     println(
       cond(
-        (allocator == "mimalloc") => String.from("Using bundled mimalloc"),
         global_allocator_decl().is_some() => String.from("Using the root module's global_allocator (bundled mimalloc linked)"),
         true => String.from("Linking bundled mimalloc")
       )
@@ -7655,8 +7669,8 @@ run_test :: (
   // a bad value fails BEFORE any batch compiles.
   (test_heap_size : usize) = usize(16777216);
   if(test_allocator.len() > usize(0), {
-    if((test_allocator != "mimalloc") && (test_allocator != "system") && (test_allocator != "fixed") && (test_allocator != "debug"), {
-      return(.Err(dyn(Box.new(`test: invalid --allocator "${test_allocator}". Choices: mimalloc, system, fixed, debug`))));
+    if((test_allocator != "fixed") && (test_allocator != "debug"), {
+      return(.Err(dyn(Box.new(`test: invalid --allocator "${test_allocator}". Choices: fixed, debug`))));
     });
   });
   if(test_heap_size_raw.len() > usize(0), {
@@ -7993,14 +8007,6 @@ run_test :: (
   // child below as an explicit `--std-path`, so the runner and its children
   // cannot disagree.
   prefer_entry_std_root(&files);
-  // The batch compiles would each fail on these; fail once, before any runs.
-  if(test_allocator == "mimalloc", {
-    if(wasm_target_kind != "", {
-      return(.Err(dyn(Box.new(`test: --allocator mimalloc is not available on wasm targets (${wasm_target_kind}). Pass \`--allocator system\`.`))));
-    });
-    test_std_root := resolve_std_path();
-    try(_require_bundled_mimalloc(String.from("test"), &test_std_root));
-  });
   // §7 items 3+4: the counts START from the restart's forwarded totals when
   // the RSS valve resumed this process (see --resume-from).
   (passed : usize) = accum_passed;
@@ -11586,7 +11592,7 @@ Options:
   --shared-library          Build a shared library (lib<name>.dylib/.so/.dll)
   --sanitize <kind>         Sanitizer (address|thread|undefined)
   --disable-sanitize        Drop sanitizer flags added by defaults
-  --allocator <name>        Allocator (system|mimalloc|fixed|debug); debug fails
+  --allocator <name>        Allocator (fixed|debug); debug fails
                             a run that ends with live blocks
   --heap-size <size>        Fixed-region heap, e.g. 16M (only with --allocator fixed; 64K..4G)
   --debug-heap              Print heap stats + live-at-exit leak oracle at exit (fixed only)
@@ -11615,6 +11621,8 @@ Options:
                             as it is about to run — the line a sanitizer flag
                             must appear in for the run to prove it was instrumented
   --emcc-environment <env>  Emscripten environment (node|web)
+  --linked-yo-library <name>
+                            A Yo library this program links (yo build passes one per library)
   --debug-async-await / --debug-parallelism
                             Runtime debug logging in the emitted binary
   --std-path <dir>          Override the std library directory
@@ -11647,7 +11655,7 @@ Examples:
   --shared-library          构建动态库（lib<name>.dylib/.so/.dll）
   --sanitize <kind>         清理器（address|thread|undefined）
   --disable-sanitize        去掉默认追加的清理器标志
-  --allocator <name>        分配器（system|mimalloc|fixed|debug）；debug 时
+  --allocator <name>        分配器（fixed|debug）；debug 时
                             退出仍有存活块的运行失败
   --heap-size <size>        固定区域堆大小，如 16M（仅 --allocator fixed；64K..4G）
   --debug-heap              退出时打印堆统计与存活块泄漏检查（仅 fixed）
@@ -11674,6 +11682,8 @@ Examples:
   -v, --verbose             运行前打印每次 C 编译器调用（"Compiling with: …"），
                             清理器标志必须出现在该行，运行才算证明已被插桩
   --emcc-environment <env>  Emscripten 环境（node|web）
+  --linked-yo-library <name>
+                            本程序链接的 Yo 库（yo build 为每个库传入一次）
   --debug-async-await / --debug-parallelism
                             产出二进制内的运行时调试日志
   --std-path <dir>          覆盖标准库目录
@@ -11777,7 +11787,7 @@ Options:
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
-  --allocator <name>        Allocator for test binaries (system|mimalloc|fixed|debug);
+  --allocator <name>        Allocator for test binaries (fixed|debug);
                             debug fails a test that ends with live blocks
   --heap-size <size>        Fixed-region heap, e.g. 16M (only with --allocator fixed)
   --debug-heap              Heap stats + live-at-exit oracle per test (fixed only)
@@ -11824,7 +11834,7 @@ Examples:
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
-  --allocator <name>        测试二进制的分配器（system|mimalloc|fixed|debug）；
+  --allocator <name>        测试二进制的分配器（fixed|debug）；
                             debug 时结束仍有存活块的测试失败
   --heap-size <size>        固定区域堆大小，如 16M（仅 --allocator fixed）
   --debug-heap              每个测试退出时打印堆统计与存活块检查（仅 fixed）

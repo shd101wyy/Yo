@@ -30,8 +30,6 @@ _mk_artifact :: (fn(kind : ArtifactKind, name : &String, root : &String) -> Buil
     root : root.clone(),
     target : String.from(""),
     optimize : String.from(""),
-    allocator : String.from(""),
-    heap_size : usize(0),
     sanitize : String.from(""),
     emit_c_to : String.from(""),
     emit_chunks : usize(0),
@@ -91,21 +89,6 @@ test("build_dag: empty step produces a single-node DAG", {
   node := dag(usize(0)).clone();
   assert(node.name == `install`, "root name");
   assert(node.depends_on.len() == usize(0), "no deps");
-});
-test("register_executable carries the fixed-allocator heap size", {
-  // plans/reference/FIXED_REGION_ALLOCATOR.md P2: heap_size rides the artifact
-  // next to the allocator string; a missed copy in a register_* site would
-  // silently build `fixed` with the default region. The end-to-end path
-  // (build.yo -> --heap-size argv -> compile) is pinned by the
-  // compile-allocator-fixed cli-case.
-  mut(reg) := BuildRegistry.new();
-  mut(a) := _mk_artifact(ArtifactKind.Executable, String.from("app"), String.from("./src/main.yo"));
-  a.allocator = String.from("fixed");
-  a.heap_size = usize(65536);
-  assert(reg.register_executable(&a).is_none(), "unexpected registry error");
-  got := reg.artifacts(usize(0)).clone();
-  assert(got.heap_size == usize(65536), "heap_size is copied on registration");
-  assert(got.allocator == `fixed`, "allocator is copied on registration");
 });
 test("child compile flags: the four levels map to four distinct --optimize values", {
   /// issues/fixed/build-release-small-is-identical-to-release-safe.md: release-small

@@ -73,9 +73,6 @@ BuildArtifact :: struct(
   root : String,
   target : String,
   optimize : String,
-  allocator : String,
-  /// Fixed-region heap bytes for allocator == "fixed" (default 16 MiB).
-  heap_size : usize,
   sanitize : String,
   /// Redirect the single generated C file here ("" = default sidecar).
   /// REQUIRED, not defaulted: `?=` needs a compile-time-known value and
@@ -242,8 +239,6 @@ impl(
         root : artifact.root.clone(),
         target : artifact.target.clone(),
         optimize : artifact.optimize.clone(),
-        allocator : artifact.allocator.clone(),
-        heap_size : artifact.heap_size,
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
@@ -273,8 +268,6 @@ impl(
         root : artifact.root.clone(),
         target : artifact.target.clone(),
         optimize : artifact.optimize.clone(),
-        allocator : artifact.allocator.clone(),
-        heap_size : artifact.heap_size,
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
@@ -304,8 +297,6 @@ impl(
         root : artifact.root.clone(),
         target : artifact.target.clone(),
         optimize : artifact.optimize.clone(),
-        allocator : artifact.allocator.clone(),
-        heap_size : artifact.heap_size,
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
@@ -955,8 +946,6 @@ _build_new_artifact :: (
     root : &String,
     target : &String,
     optimize : &String,
-    allocator : &String,
-    heap_size : usize,
     sanitize : &String,
     emit_c_to : &String,
     emit_chunks : usize
@@ -968,8 +957,6 @@ _build_new_artifact :: (
     root : root.clone(),
     target : target.clone(),
     optimize : optimize.clone(),
-    allocator : allocator.clone(),
-    heap_size : heap_size,
     sanitize : sanitize.clone(),
     emit_c_to : emit_c_to.clone(),
     emit_chunks : emit_chunks,
@@ -1184,26 +1171,20 @@ evaluate_yo_build_functions :: (
   host_triple := host_target().triple.clone();
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_EXECUTABLE, Option(usize).None), {
     try(_build_require_args(&args, usize(2), String.from("__yo_build_executable expects at least 2 arguments (name, root)"), expr));
-    // Two arities (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1): today's nine
-    // arguments carry the allocator in slot 4 and the heap size in slot 8;
-    // the seven-argument form has neither, because the root module's
-    // `global_allocator` chooses the heap (std/build.yo moves to it once the
-    // seed carries this). The shorter form shifts `sanitize`, `emit_c_to` and
-    // `emit_chunks` down by one.
-    legacy_alloc := (args.len() != usize(7));
-    shift := if(legacy_alloc, usize(0), usize(1));
+    // The heap is the root module's `global_allocator`, not a build setting
+    // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1), so there is no allocator
+    // argument.
+    if(args.len() > usize(7), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 7 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks), got ${args.len()}`)))));
+    });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
       try(_build_extract_string_or(&args, usize(2), "target", host_triple.clone(), expr, ctx)),
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
-      // `system`, as `build.Executable`'s own default: mimalloc is never
-      // the implicit choice, since a missing vendor/mimalloc fails the compile.
-      if(legacy_alloc, try(_build_extract_string_or(&args, usize(4), "allocator", String.from("system"), expr, ctx)), String.from("system")),
-      if(legacy_alloc, _build_extract_usize_or(&args, usize(8), usize(16777216), ctx), usize(16777216)),
-      try(_build_extract_string_or(&args, usize(5) - shift, "sanitize", String.from("none"), expr, ctx)),
-      try(_build_extract_string_or(&args, usize(6) - shift, "emit_c_to", String.new(), expr, ctx)),
-      _build_extract_usize_or(&args, usize(7) - shift, usize(0), ctx)
+      try(_build_extract_string_or(&args, usize(4), "sanitize", String.from("none"), expr, ctx)),
+      try(_build_extract_string_or(&args, usize(5), "emit_c_to", String.new(), expr, ctx)),
+      _build_extract_usize_or(&args, usize(6), usize(0), ctx)
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1216,8 +1197,6 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
       try(_build_extract_string_or(&args, usize(2), "target", host_triple.clone(), expr, ctx)),
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
-      String.from("system"),
-      usize(16777216),
       String.from("none"),
       String.new(),
       usize(0)
@@ -1233,8 +1212,6 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
       try(_build_extract_string_or(&args, usize(2), "target", host_triple.clone(), expr, ctx)),
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
-      String.from("system"),
-      usize(16777216),
       String.from("none"),
       String.new(),
       usize(0)

@@ -120,6 +120,7 @@ json :: import("std/encoding/json");
   E_GLOBAL_ALLOCATOR_BY_VALUE,
   E_GLOBAL_ALLOCATOR_FLAG_CONFLICT,
   E_LINK_BUNDLED,
+  E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -1257,10 +1258,10 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_GLOBAL_ALLOCATOR_FLAG_CONFLICT,
       "an allocator flag conflicts with the root's `global_allocator`",
       "分配器选项与根模块的 `global_allocator` 冲突",
-      "The root declares `global_allocator`, and the compile also passes `--allocator fixed`, `--allocator mimalloc`, `--heap-size` or `--debug-heap`.",
-      "根模块声明了 `global_allocator`，而编译同时传入了 `--allocator fixed`、`--allocator mimalloc`、`--heap-size` 或 `--debug-heap`。",
-      "The declaration chooses the process heap, so a flag that chooses another one cannot apply to the same program. Drop the flag (in `build.yo`, the `allocator` and `heap_size` fields), or drop the declaration and keep the flag. `--allocator debug` is the exception: it wraps the declared allocator with the leak and use-after-free checks, and `--allocator system` is the default and means no choice.",
-      "声明已经选择了进程堆，所以选择另一个堆的选项不能用于同一个程序。请去掉该选项（在 `build.yo` 中是 `allocator` 和 `heap_size` 字段），或者去掉声明而保留选项。`--allocator debug` 是例外：它用泄漏和释放后使用检查包裹所声明的分配器；`--allocator system` 是默认值，表示不做选择。",
+      "The root declares `global_allocator`, and the compile also passes `--allocator fixed`, `--heap-size` or `--debug-heap`.",
+      "根模块声明了 `global_allocator`，而编译同时传入了 `--allocator fixed`、`--heap-size` 或 `--debug-heap`。",
+      "The declaration chooses the process heap, so a flag that chooses another one cannot apply to the same program. Drop the flag, or drop the declaration and keep the flag. `--allocator debug` is the exception: it wraps the declared allocator with the leak and use-after-free checks.",
+      "声明已经选择了进程堆，所以选择另一个堆的选项不能用于同一个程序。请去掉该选项，或者去掉声明而保留选项。`--allocator debug` 是例外：它用泄漏和释放后使用检查包裹所声明的分配器。",
       "// yo compile main.yo --allocator fixed\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "// yo compile main.yo\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "Without the flag, the declaration alone chooses the heap.",
@@ -1280,6 +1281,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "link_bundled(\"mimalloc\");\n",
       "`mimalloc` is the bundled component; `jemalloc` is not shipped.",
       "`mimalloc` 是内置组件；`jemalloc` 并未随编译器分发。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
+      "a program on a declared heap links a Yo library",
+      "使用所声明堆的程序链接了 Yo 库",
+      "The root declares a `global_allocator` other than `System`, and the executable links a Yo library (`exe.link(lib)` in `build.yo`).",
+      "根模块声明了 `System` 以外的 `global_allocator`，而该可执行文件链接了一个 Yo 库（`build.yo` 中的 `exe.link(lib)`）。",
+      "A Yo library does not choose a heap: its blocks come from the C library's heap, the one any program or C host that links it shares. A program on another heap would free a block the library returns (a `String`, a buffer) into a heap that never made it, which corrupts both. Declare `global_allocator :: System;` in a program that links a Yo library, or import the library's modules as source: imported code allocates on the program's own heap.",
+      "Yo 库不选择堆：它的块来自 C 库的堆，即链接它的任何程序或 C 宿主共享的那个堆。使用其他堆的程序会把库返回的块（`String`、缓冲区）释放到一个并未分配它的堆中，从而破坏两个堆。链接 Yo 库的程序请声明 `global_allocator :: System;`，或者以源码形式导入库的模块：被导入的代码在程序自己的堆上分配。",
+      "// main.yo, an executable that build.yo links to a Yo library\n{ Mimalloc } :: import(\"std/heap/mimalloc\");\nglobal_allocator :: Mimalloc;\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "// main.yo, an executable that build.yo links to a Yo library\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "On `System`, the program and the library share the C library's heap.",
+      "使用 `System` 时，程序和库共享 C 库的堆。"
     )
   );
   out.push(

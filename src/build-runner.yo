@@ -703,8 +703,6 @@ _evaluate_dependency_builds :: (
             root : art.root.clone(),
             target : art.target.clone(),
             optimize : art.optimize.clone(),
-            allocator : art.allocator.clone(),
-            heap_size : art.heap_size,
             sanitize : art.sanitize.clone(),
             emit_c_to : art.emit_c_to.clone(),
             emit_chunks : art.emit_chunks,
@@ -833,6 +831,37 @@ _collect_linked_static_libs :: (
             },
             _ => ()
           );
+        },
+        .None => ()
+      );
+    });
+  });
+  out
+});
+/// The names of the Yo libraries (static and shared) an artifact links,
+/// transitively. The child compile is told them with `--linked-yo-library`:
+/// a library's blocks come from the C library's heap, so a program whose root
+/// declares another heap must not link one
+/// (plans/verdicts/VERDICTS-113-c0-genb-roots.md Q3).
+_collect_linked_yo_library_names :: (fn(registry : &BuildRegistry, artifact : &BuildArtifact) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  pending := ArrayList(String).new();
+  for(&artifact.linked_artifacts, a => {
+    pending.push(a.clone());
+  });
+  while(pending.len() > usize(0), {
+    name := pending.pop().unwrap();
+    if(!out.contains(&name), {
+      match(
+        registry.find_artifact(name.clone()),
+        .Some(lib) => {
+          is_lib := match(lib.kind, .StaticLibrary => true, .SharedLibrary => true, _ => false);
+          if(is_lib, {
+            out.push(name.clone());
+            for(&lib.linked_artifacts, a => {
+              pending.push(a.clone());
+            });
+          });
         },
         .None => ()
       );
@@ -1991,6 +2020,11 @@ compile_artifact :: (
       &mut shared_names,
       &mut shared_files
     );
+    yo_lib_names := _collect_linked_yo_library_names(&ctx.*.registry, &artifact);
+    for(&yo_lib_names, lib_name => {
+      cmd = cmd.arg("--linked-yo-library");
+      cmd = cmd.arg(lib_name.as_str());
+    });
     rpath_flags := ArrayList(String).new();
     i = usize(0);
     while(i < shared_dirs.len(), {
@@ -2021,8 +2055,8 @@ compile_artifact :: (
     // Forward the artifact's compile options — the §9 debt in
     // plans/archive/P1_CLI_PARITY.md. The option mapping: optimize sends
     // release-safe to -O2, release-fast to -O3 and release-small to -Os
-    // (optimize_level_for above — three DISTINCT levels), allocator is
-    // passed unconditionally, sanitize only when not "none".
+    // (optimize_level_for above — three DISTINCT levels), sanitize only when
+    // not "none".
     // Only `--optimize <level>` is emitted: `yo compile` has no `--release`
     // flag any more (it was a pure alias of `--optimize 2`, removed 2026-08-28).
     optimize_val := optimize_level_for(artifact.optimize.clone());
@@ -2037,15 +2071,6 @@ compile_artifact :: (
     // the symbols gone again.
     if(level_wants_debug_symbols(artifact.optimize.clone()), {
       cmd = cmd.arg("--debug-symbols");
-    });
-    cmd = cmd.arg("--allocator");
-    cmd = cmd.arg(artifact.allocator.as_str());
-    // Fixed-region heap: only under `fixed` (the child compile rejects the
-    // pairing otherwise), mirroring plans/reference/FIXED_REGION_ALLOCATOR.md
-    // §2.6. Non-fixed builds add nothing, so their child argv is unchanged.
-    if(artifact.allocator == "fixed", {
-      cmd = cmd.arg("--heap-size");
-      cmd = cmd.arg(artifact.heap_size.to_string().as_str());
     });
     // `emit_c_to` redirects the generated C file. "" means unset (comptime_str
     // has no None). Resolved against the project dir, matching how `root` is
