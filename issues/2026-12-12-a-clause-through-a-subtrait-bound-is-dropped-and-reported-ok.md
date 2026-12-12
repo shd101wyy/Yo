@@ -64,5 +64,5 @@ The `ensures` of `claims_three` reads `size`, a member of `Sized2`, through `C <
 
 ## Plan
 
-- F3 of VERDICTS-114, the report fix: a generic function's clause that does not evaluate is `subset` with the reason. It belongs to the GCM-4 lane (v0.2.88).
+- F3 of VERDICTS-114, the report fix: a generic function's clause that does not evaluate is `subset` with the reason. It belongs to the GCM-4 lane (v0.2.88), and is built on `v0288/gcm4` (`VerifyTask.clause_failure`; the fixture `tests/spec/fixtures/negative/generic-subtrait-clause-unevaluated.yo`).
 - The supertrait read: a supertrait's observer is readable through a subtrait bound (`p3d-subtrait-reads-observer.yo`: `good` proved, `bad` refuted). It ships in v0.2.89 with LH-3.

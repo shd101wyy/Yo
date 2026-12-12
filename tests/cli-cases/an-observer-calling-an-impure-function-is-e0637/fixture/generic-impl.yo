@@ -1,0 +1,27 @@
+// A generic `impl`'s observer: its body is evaluated at its specializations,
+// so E0637 resolves its names in the `impl`'s environment. `widen` has no
+// contract and is one expression, so the implementation loads.
+widen :: (fn(x : i64) -> i64)(x + i64(0));
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+Holder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i64, v : T));
+impl(
+  generic(T : Type),
+  Holder(T),
+  Counter(
+    count : (fn(self : &Self) -> i64)(widen(self.n)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(h) : Holder(bool)) = Holder(bool)(n : i64(1), v : true);
+  h.tick();
+});
+export(main);

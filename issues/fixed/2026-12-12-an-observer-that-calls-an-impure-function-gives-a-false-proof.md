@@ -73,13 +73,15 @@ E0637 (`reject_observer_member_form`, `src/evaluator/builtins/contracts.yo`) che
   - a function without a contract whose body passes the same check, transitively.
 
   A function with a contract, a function value, an `extern` function and an unresolved callee are rejected.
+- A callee of another module is judged under `check` by a memo that `summarize_function_bodies` (`src/evaluator/effects/mutation-summary.yo`) takes with the other body summaries while the module's ExprInfo table is alive. A generic `impl`'s member is evaluated only at its specializations, so its names resolve in the `impl`'s environment.
 - `yo explain E0637` lists what an observer may call and no longer says "calls without a contract".
 
 ## Tests
 
-- `tests/cli-cases/an-observer-calling-an-impure-function-is-e0637`: the reproducer fails `yo check` with E0637 at the call of `next`. Before the fix it loaded.
+- `tests/cli-cases/an-observer-calling-an-impure-function-is-e0637`: the reproducer fails `yo check` with E0637 at the call of `next`. Before the fix it loaded. The same case checks two observers that load: one calls a helper of another module, and one is a generic `impl`'s member that calls a contract-free helper.
 - `tests/internal/verifier-trait-variance.test.yo`:
   - E0637 for a read of a module-level `mut` (`tests/spec/fixtures/invalid/observer-reads-module-mut.yo`);
   - E0637 for `unsafe(...)` (`observer-unsafe.yo`);
   - E0637 for a contracted callee behind a contract-free one (`observer-contracted-callee.yo`);
+  - E0637 for a generic `impl`'s observer that calls an impure function (`observer-generic-impl-impure.yo`);
   - `tests/spec/fixtures/valid/observer-calls.yo` (a contract-free helper and a list read) loads and proves.

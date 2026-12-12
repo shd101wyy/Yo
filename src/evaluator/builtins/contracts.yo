@@ -68,7 +68,7 @@
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
-{ snapshot_env, Environment, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
+{ snapshot_env, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
@@ -2793,12 +2793,16 @@ _obs_is_array_list :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// A walk's state: the functions whose bodies it is inside, and how often it
-/// met one of them again (a call cycle), which keeps an `ok` it reached from
-/// being memoized before the cycle closes.
+/// A walk's state: the functions whose bodies it is inside, how often it met
+/// one of them again (a call cycle, which keeps an `ok` it reached from being
+/// memoized before the cycle closes), and the environment that names resolve
+/// in where the body was not evaluated (a generic `impl`'s member, whose
+/// body is evaluated at its specializations; Yo has no shadowing, so a name
+/// there is the binding the environment holds).
 _ObsWalk :: struct(
   in_progress : HashSet(String),
-  cycle_hits : usize
+  cycle_hits : usize,
+  env : Option(Environment)
 );
 /// The memo of `_observer_function_verdict`, by function id: the body it was
 /// taken on (a re-evaluated module's function has a new body) and why the
@@ -2843,6 +2847,10 @@ _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : 
     return(Option(Option(String)).None);
   });
   before := st.cycle_hits;
+  // A callee's body was evaluated where it is defined: its names are not
+  // the walk's environment's.
+  outer_env := st.env.clone();
+  st.env = Option(Environment).None;
   st.in_progress.insert(fid.clone());
   why := match(
     _observer_body_violation(table, body, st),
@@ -2850,6 +2858,7 @@ _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : 
     .None => Option(String).None
   );
   st.in_progress.remove(fid);
+  st.env = outer_env;
   if(why.is_some() || (st.cycle_hits == before), {
     _observer_verdict_note(fid, body_id, &why);
   });
@@ -2858,7 +2867,7 @@ _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : 
 /// The verdict of `_observer_function_verdict` for a function value, taken
 /// while its module's ExprInfo table is alive (`summarize_function_bodies`).
 note_observer_function_verdict :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> unit)({
-  st := _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0));
+  st := _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0), env : Option(Environment).None);
   _v := _observer_function_verdict(table, fid, body, &mut st);
   ()
 });
@@ -2900,11 +2909,25 @@ _observer_callee_violation :: (
 _observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee : &AstExpr) -> Option(_ObserverViolation))(
   match(
     expr_info_table_get(table, ast_expr_id(callee)),
-    .Some(cinfo) => cond(
-      is_function_type(&cinfo.ty()) => _observer_violation(call, `calls '${_callee_text(call)}', whose body is not known here (a function value or an \`extern\` function)`),
-      true => Option(_ObserverViolation).None
-    ),
+    .Some(cinfo) => _observer_opaque_by_type(call, &cinfo.ty()),
     .None => _observer_violation(call, `calls '${_callee_text(call)}', which is not resolved here`)
+  )
+);
+_observer_opaque_by_type :: (fn(call : &AstExpr, ty : &TypeValue) -> Option(_ObserverViolation))(
+  cond(
+    is_function_type(ty) => _observer_violation(call, `calls '${_callee_text(call)}', whose body is not known here (a function value or an \`extern\` function)`),
+    true => Option(_ObserverViolation).None
+  )
+);
+/// The binding a name means in a body that was not evaluated (`_ObsWalk.env`).
+_observer_named :: (fn(st : &_ObsWalk, e : &AstExpr) -> Option(Variable))(
+  match(
+    &st.env,
+    .Some(env) => cond(
+      ast_expr_is_atom(e) => find_variable_in_env(env, &ast_expr_text(e).*),
+      true => Option(Variable).None
+    ),
+    .None => Option(Variable).None
   )
 );
 /// OB3 of plans/backlog/LEXICAL_HANDLERS.md §7.4 over an evaluated body `e`:
@@ -2917,15 +2940,16 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut 
   match(
     e,
     Rc(.Atom(_, _)) => {
-      match(
+      source := match(
         expr_info_table_get(table, ast_expr_id(e)),
-        .Some(ainfo) => match(
-          ainfo.source_variable(),
-          .Some(v) => if(v.*.is_module_level() && v.*.is_reassignable(), {
-            return(_observer_violation(e, `reads the module-level mutable '${ast_expr_text(e).*}'`));
-          }),
-          .None => ()
-        ),
+        .Some(ainfo) => ainfo.source_variable(),
+        .None => _observer_named(st, e)
+      );
+      match(
+        source,
+        .Some(v) => if(v.*.is_module_level() && v.*.is_reassignable(), {
+          return(_observer_violation(e, `reads the module-level mutable '${ast_expr_text(e).*}'`));
+        }),
         .None => ()
       );
       return(Option(_ObserverViolation).None);
@@ -2996,9 +3020,22 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut 
     );
     if(!is_structural, {
       hit = match(
-        expr_info_table_get(table, ast_expr_id(&callee)).and_then(ci => ci.value()),
-        .Some(Rc(.FuncVal(cfvd, _))) => _observer_callee_violation(table, e, &cfvd, &String.new(), &Option(AstExpr).None, st),
-        _ => _observer_opaque_callee(table, e, &callee)
+        expr_info_table_get(table, ast_expr_id(&callee)),
+        .Some(cinfo) => match(
+          cinfo.value(),
+          .Some(Rc(.FuncVal(cfvd, _))) => _observer_callee_violation(table, e, &cfvd, &String.new(), &Option(AstExpr).None, st),
+          _ => _observer_opaque_by_type(e, &cinfo.ty())
+        ),
+        .None => match(
+          _observer_named(st, &callee),
+          .Some(nv) => match(
+            nv.*.value().get(usize(0)),
+            .Some(Rc(.FuncVal(nfvd, _))) => _observer_callee_violation(table, e, &nfvd, &String.new(), &Option(AstExpr).None, st),
+            .Some(Rc(.TypeVal(_))) => Option(_ObserverViolation).None,
+            _ => _observer_opaque_by_type(e, &variable_value_type(&nv))
+          ),
+          .None => _observer_violation(e, `calls '${head}', which is not resolved here`)
+        )
       );
     });
   }, {
@@ -3055,16 +3092,21 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut 
 /// specification may call, transitively (`_observer_body_violation`).
 /// Checked in every mode (E0637).
 reject_observer_member_form :: (
-  fn(trait_id : &String, label : &String, member_val : &EvalValue, receiver_name : &String, trait_name : &String, table : &ExprInfoTable) -> Result(unit, AnyError)
+  fn(trait_id : &String, label : &String, member_val : &EvalValue, receiver_name : &String, trait_name : &String, table : &ExprInfoTable, env : &Environment) -> Result(unit, AnyError)
 )({
   if(!trait_member_is_observer(trait_id, label), {
     return(.Ok(()));
   });
-  st := _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0));
+  st := _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0), env : Option(Environment).None);
   body := match(
     member_val,
     Rc(.FuncVal(__ob_fvd, _)) => {
       st.in_progress.insert(__ob_fvd.*.*.func_id.clone());
+      // A generic `impl`'s member is evaluated at its specializations: its
+      // names resolve in the `impl`'s environment.
+      if(expr_info_table_get(table, ast_expr_id(&__ob_fvd.*.*.body)).is_none(), {
+        st.env = Option(Environment).Some(Rc.clone(env));
+      });
       Rc.clone(__ob_fvd.*.*.body)
     },
     _ => {
