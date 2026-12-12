@@ -69,7 +69,7 @@
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
-{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def } :: import("../context.yo");
+{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { get_func_type } :: import("../../function-value.yo");
@@ -2818,9 +2818,10 @@ _obs_walk_new :: (fn() -> _ObsWalk)({
 /// The memo of `_observer_function_verdict`, by function id: the body it was
 /// taken on (a re-evaluated module's function has a new body), whether the
 /// body is what OB3 allows, and if not, this body's own step of the reason
-/// and the callee whose verdict continues it (`_observer_why_text`). It is
-/// taken for every function `check` summarizes, so it holds one step, never
-/// the whole chain (issues/fixed/2026-12-13-the-observer-callee-memo-raised-check-rss-past-the-ratchet.md).
+/// and the callee whose verdict continues it (`_observer_why_text`). Only the
+/// functions an observer's implementation reaches are judged, when E0637
+/// checks it; nothing is computed for the rest
+/// (issues/fixed/2026-12-13-the-observer-callee-memo-raised-check-rss-past-the-ratchet.md).
 _ObsVerdict :: struct(
   body : ExprId,
   ok : bool,
@@ -2864,12 +2865,16 @@ _observer_why_text :: (fn(v : &_ObserverViolation) -> String)({
   out
 });
 /// Whether the body of the function `fid` is what OB3 allows of an
-/// observer's callee: `.None` when it cannot be judged here (no memo, and the
-/// body was not evaluated into `table`), else `.Some(true)` or `.Some(false)`
-/// (the memo holds why). A verdict is memoized unless it rests on a call cycle
-/// still open in this walk; `summarize_function_bodies` takes it for each
-/// function while its module's table is alive, so a later module's walk under
-/// `check` reads it.
+/// observer's callee: `.None` when it cannot be judged here, else
+/// `.Some(true)` or `.Some(false)` (the memo holds why). A verdict is
+/// memoized unless it rests on a call cycle still open in this walk.
+///
+/// A body evaluated into `table` is walked through its ExprInfo. `check`
+/// drops a module's table when the module is done, so the body of a function
+/// of another module is walked through its names instead: they resolve in
+/// that module's environment, which its finished walk keeps
+/// (`finished_walk_for`), as a generic `impl`'s member resolves in the
+/// `impl`'s.
 _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : &AstExpr, st : &mut _ObsWalk) -> Option(bool))({
   body_id := ast_expr_id(body);
   match(
@@ -2883,7 +2888,16 @@ _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : 
     st.cycle_hits = (st.cycle_hits + usize(1));
     return(Option(bool).Some(true));
   });
-  if(expr_info_table_get(table, body_id).is_none(), {
+  evaluated_here := expr_info_table_get(table, body_id).is_some();
+  body_env := cond(
+    evaluated_here => Option(Environment).None,
+    true => match(
+      finished_walk_for(&ast_expr_token(body).*.module_path.*),
+      .Some(walk) => Option(Environment).Some(module_walk_force_env(&walk)),
+      .None => Option(Environment).None
+    )
+  );
+  if(!evaluated_here && body_env.is_none(), {
     return(Option(bool).None);
   });
   // The form first: most bodies a summary offers hold a loop or an
@@ -2897,10 +2911,9 @@ _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : 
     .None => ()
   );
   before := st.cycle_hits;
-  // A callee's body was evaluated where it is defined: its names are not
-  // the walk's environment's.
+  // A callee's names are its own module's, not the walk's environment's.
   outer_env := st.env.clone();
-  st.env = Option(Environment).None;
+  st.env = body_env;
   st.in_progress.insert(fid.clone());
   verdict := match(
     _observer_body_violation(table, body, st),
@@ -2922,13 +2935,6 @@ _observer_form_step :: (fn(head : &String) -> String)(
     true => `holds '${head.*}(...)', and a specification is one expression with a value on every path`
   )
 );
-/// The verdict of `_observer_function_verdict` for a function value, taken
-/// while its module's ExprInfo table is alive (`summarize_function_bodies`).
-note_observer_function_verdict :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> unit)({
-  st := _obs_walk_new();
-  _v := _observer_function_verdict(table, fid, body, &mut st);
-  ()
-});
 /// The callee `fvd` of `call`, by SPEC_AND_PROOF.md §4.2: a `logic` function
 /// and one of the list model's reads (`len`, `is_empty`, `get` on an
 /// `ArrayList`, named `method` on `receiver`) are allowed; a contracted
@@ -5341,7 +5347,6 @@ export(
   take_verify_tasks,
   reject_clauseless_member_function,
   reject_observer_member_form,
-  note_observer_function_verdict,
   prepare_callsite_contracts,
   callsite_contracts_for,
   CallsiteContracts,
