@@ -169,9 +169,9 @@ impl(generic(T : Type), where(T <: Default), _SBox(T), Default(default : (fn() -
 _DPt :: struct(x : i32, y : i32);
 derive(_DPt, Eq(_DPt), Ord(_DPt), Clone, Default, Hash, Debug);
 _DSh :: enum(Dot, Seg(a : i32, b : i32), Flag(k : i32));
-derive(_DSh, Eq(_DSh), Ord(_DSh), Clone, Debug);
+derive(_DSh, Eq(_DSh), Ord(_DSh), Clone, Hash, Debug);
 _DOne :: enum(Only(n : i32));
-derive(_DOne, Eq(_DOne), Clone, Debug);
+derive(_DOne, Eq(_DOne), Clone, Hash, Debug);
 
 test("fold_fields2 is Eq: the same answers as derive", {
   assert(_SPt(x : i32(1), y : i32(2)) == _SPt(x : i32(1), y : i32(2)), "equal structs");
@@ -306,10 +306,9 @@ test("try_build is a Result: every field built, or the first failure, and no lat
 });
 
 /// `Hash`'s helper: the hasher is the accumulator, threaded through as `&mut H`.
-/// Only over a struct with fields: a fold whose value is `init` itself (a
-/// struct without fields, a variant without a payload) or a `match` arm
-/// cannot yield a reference yet
-/// (issues/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
+/// Over an enum each `match` arm yields the reference, and over a struct
+/// without fields the fold is `init` itself
+/// (issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
 hash_field :: (fn(generic(H : Type, F : Type), acc : &mut H, name : &str, f : &F, where(H <: Hasher, F <: Hash)) -> &mut H)({
   f.hash(acc);
   acc
@@ -341,6 +340,40 @@ _debug_fields :: (fn(generic(T : Type), v : &T, f : &mut Formatter, unit_parens 
 });
 impl(
   _SPt,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  _SNone,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  _SSh,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      hasher.write_u64(u64(Type.variant_index(self)));
+      Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  _SOne,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      hasher.write_u64(u64(Type.variant_index(self)));
+      Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  _SNest,
   Hash(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
       Type.fold_fields(self, hasher, hash_field);
@@ -417,12 +450,12 @@ impl(
 );
 /// The derived twins of the rest of the battery.
 _DNone :: struct();
-derive(_DNone, Debug);
+derive(_DNone, Hash, Debug);
 _DBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, tag : i32));
 derive(generic(T : Type), where(T <: Hash), _DBox(T), Hash);
 derive(generic(T : Type), where(T <: Debug), _DBox(T), Debug);
 _DNest :: struct(p : _DPt, s : _DSh);
-derive(_DNest, Debug);
+derive(_DNest, Hash, Debug);
 _s_hash :: (fn(generic(T : Type), v : &T, where(T <: Hash)) -> u64)({
   mut(h) := DefaultHasher.new();
   v.hash(&mut h);
@@ -432,7 +465,15 @@ _s_hash :: (fn(generic(T : Type), v : &T, where(T <: Hash)) -> u64)({
 test("a fold with a &mut H accumulator is Hash: the same hashes as derive", {
   assert(_s_hash(&_SPt(x : i32(1), y : i32(2))) == _s_hash(&_DPt(x : i32(1), y : i32(2))), "a struct");
   assert(_s_hash(&_SPt(x : i32(1), y : i32(2))) != _s_hash(&_SPt(x : i32(2), y : i32(1))), "the fields in order");
+  assert(_s_hash(&_SNone()) == _s_hash(&_DNone()), "a struct without fields");
+  assert(_s_hash(&_SSh.Dot) == _s_hash(&_DSh.Dot), "a variant without fields");
+  assert(_s_hash(&_SSh.Seg(a : i32(1), b : i32(2))) == _s_hash(&_DSh.Seg(a : i32(1), b : i32(2))), "a variant with fields");
+  assert(_s_hash(&_SSh.Flag(k : i32(1))) != _s_hash(&_SSh.Seg(a : i32(1), b : i32(0))), "the variant is hashed");
+  assert(_s_hash(&_SOne.Only(n : i32(3))) == _s_hash(&_DOne.Only(n : i32(3))), "a one-variant enum");
   assert(_s_hash(&_SBox(i32)(value : i32(6), tag : i32(2))) == _s_hash(&_DBox(i32)(value : i32(6), tag : i32(2))), "a generic type");
+  sn := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(k : i32(1)));
+  dn := _DNest(p : _DPt(x : i32(1), y : i32(2)), s : _DSh.Flag(k : i32(1)));
+  assert(_s_hash(&sn) == _s_hash(&dn), "a nested type");
 });
 
 test("a fold into a formatter is Debug: the same text as derive", {
