@@ -8684,7 +8684,23 @@ _ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList
     },
     ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
       e,
-      Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(b_args.last().cloned(), .Some(tail) => _ref_chain_collect(&tail, env, out, depth + u32(1), atoms_ok), .None => false),
+      Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(
+        b_args.last().cloned(),
+        .Some(tail) => match(
+          _block_local_initializer(&b_args, &tail, atoms_ok),
+          // `{ s := pick(..); s }`: the tail names a binding of this block,
+          // a reference when its own initializer is a reference chain.
+          .Some(init) => {
+            scratch := ArrayList(AstExpr).new();
+            if(_ref_chain_collect(&init, env, &mut scratch, depth + u32(1), atoms_ok) && (scratch.len() > usize(0)), {
+              out.push(tail.clone());
+              true
+            }, false)
+          },
+          .None => _ref_chain_collect(&tail, env, out, depth + u32(1), atoms_ok)
+        ),
+        .None => false
+      ),
       Rc(.Atom(_, _)) => false
     ),
     (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)) => match(
@@ -8743,6 +8759,34 @@ _ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList
     ),
     true => false
   )
+});
+/// The initializer of the binding a block's tail `tail` names, when it is
+/// one of the block's own statements (`name := init`, the last such before
+/// the tail); `.None` when the tail is no bare name or names no local.
+_block_local_initializer :: (fn(stmts : &ArrayList(AstExpr), tail : &AstExpr, atoms_ok : bool) -> Option(AstExpr))({
+  if(!atoms_ok || !ast_expr_is_atom(tail) || is_reference_deref_site(ast_expr_token(tail)) || (stmts.len() < usize(2)), {
+    return(Option(AstExpr).None);
+  });
+  name := ast_expr_token(tail).*.value.*.clone();
+  (k : usize) = (stmts.len() - usize(1));
+  while(k > usize(0), {
+    k = (k - usize(1));
+    st := stmts(k).clone();
+    if(ast_expr_is_fn_call_of(&st, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
+      match(
+        st,
+        Rc(.FnCall(_, _, Rc(sa), _, _)) => match(
+          sa.get(usize(0)).cloned(),
+          .Some(lhs) => if(ast_expr_is_atom(&lhs) && (ast_expr_token(&lhs).*.value.* == name), {
+            return(sa.get(usize(1)).cloned());
+          }),
+          .None => ()
+        ),
+        Rc(.Atom(_, _)) => ()
+      );
+    });
+  });
+  Option(AstExpr).None
 });
 /// An arm value that leaves the chain instead of yielding to it.
 _ref_chain_leaves_the_chain :: (fn(e : &AstExpr) -> bool)(

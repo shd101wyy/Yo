@@ -67,7 +67,8 @@ pragma(Pragma.AllowUnsafe);
   record_branch_consume,
   lookup_method_callee_type,
   expr_info_set_origin,
-  OriginRootPlace
+  OriginRootPlace,
+  note_chain_ref_leaves
 } :: import("../../expr-info.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
@@ -130,7 +131,11 @@ pragma(Pragma.AllowUnsafe);
   audit_copies_enabled,
   audit_print_implicit_copy,
   reject_unjoined_scoped_handle,
-  scoped_handle_exit_phrase
+  scoped_handle_exit_phrase,
+  ref_chain_leaves_of,
+  chain_ref_leaf_register,
+  chain_ref_leaf_forget,
+  deref_rule_applies
 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
@@ -1557,6 +1562,26 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
 _result_reads_second_class :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ri) => type_is_second_class(&ri.ty()), .None => false)
 );
+/// Register (`on`) or forget the R-TAIL leaves of a statement's result chain.
+_register_chain_leaves :: (fn(leaves : &Option(ArrayList(AstExpr)), on : bool) -> unit)(
+  match(
+    leaves,
+    .Some(ls) => {
+      (i : usize) = usize(0);
+      while(i < ls.len(), i = (i + usize(1)), {
+        cond(
+          on => chain_ref_leaf_register(ast_expr_token(&ls(i))),
+          true => chain_ref_leaf_forget(ast_expr_token(&ls(i)))
+        );
+      });
+      // Codegen emits each leaf as the pointer it is.
+      if(on, {
+        note_chain_ref_leaves(ls);
+      });
+    },
+    .None => ()
+  )
+);
 /// The enclosing function returns a reference (a projection, `-> &T`):
 /// a bare reference binding returned from it passes what it borrows, not a
 /// whole-value read (E0926, decision 43 step 2 N1e-1).
@@ -2394,7 +2419,16 @@ _evaluate_begin_expression_impl :: (
         if(is_result_chain_block && is_last_in_loop && _enclosing_fn_returns_reference(ctx), {
           deref_exempt_mark(&expr_to_eval);
         });
-        evaluated := try(evaluate_expression_raw(&expr_to_eval, &env, ctx));
+        // A statement whose value is discarded (every statement but the
+        // block's last) and whose every result-chain leaf is certainly a
+        // reference reads each leaf as the reference, as a `:=` initializer
+        // does (R-TAIL): nothing is copied out of what the leaves lend
+        // (issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
+        stmt_leaves := if(!is_last_in_loop && ctx.is_evaluating_function_body_or_async_block.is_some(), ref_chain_leaves_of(&expr_to_eval, &env, deref_rule_applies(ast_expr_token(&expr_to_eval), ctx)), Option(ArrayList(AstExpr)).None);
+        _register_chain_leaves(&stmt_leaves, true);
+        evaluated_res := evaluate_expression_raw(&expr_to_eval, &env, ctx);
+        _register_chain_leaves(&stmt_leaves, false);
+        evaluated := try(evaluated_res);
         deref_exempt_clear();
         // N2b's return rule over composite results (decision 43, O3), the
         // body-tail form: judged AFTER the tail is evaluated (the check

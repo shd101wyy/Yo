@@ -56,7 +56,8 @@ pragma(Pragma.AllowUnsafe);
   expr_info_table_get,
   expr_info_table_set,
   expr_info_adopt_env,
-  record_bound_call_subject
+  record_bound_call_subject,
+  note_chain_ref_leaves
 } :: import("../../expr-info.yo");
 {
   format_error_message,
@@ -68,7 +69,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../error.yo");
 { rust_std_name_hint, E_VARIABLE_NOT_FOUND, E_ARGUMENT_COUNT_MISMATCH, E_PRIVATE_MEMBER, E_NOT_DERIVABLE, E_SHAPE_FORM } :: import("../../diagnostics.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_where_clause_form, trait_constructor_params_of, trait_constructor_spelling, variable_is_reference_binding, gbc_unprovided_site, gbc_recording } :: import("../utils.yo");
+{ check_where_clause_form, trait_constructor_params_of, trait_constructor_spelling, variable_is_reference_binding, gbc_unprovided_site, gbc_recording, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, deref_rule_applies } :: import("../utils.yo");
 { _expand_to, _retoken, _placed_id, result_shape_error } :: import("./try.yo");
 { AnyError } :: import("std/error");
 { type_to_string } :: import("../../types/string.yo");
@@ -2156,7 +2157,22 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
       b
     }
   );
+  // A fold whose every result is certainly a reference (a `&mut H`
+  // accumulator threaded through a helper that returns it, `Hash`'s shape)
+  // yields the reference from each `match` arm and as `init` itself, as a
+  // `:=` initializer's chain does (R-TAIL)
+  // (issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
+  sf_leaves := match(form, .FoldFields => ref_chain_leaves_of(&built, env, deref_rule_applies(&tok, ctx)), .FoldFields2 => ref_chain_leaves_of(&built, env, deref_rule_applies(&tok, ctx)), _ => Option(ArrayList(AstExpr)).None);
+  (sfl : usize) = usize(0);
+  while(sfl < match(&sf_leaves, .Some(ls) => ls.len(), .None => usize(0)), sfl = (sfl + usize(1)), {
+    match(&sf_leaves, .Some(ls) => chain_ref_leaf_register(ast_expr_token(&ls(sfl))), .None => ());
+  });
+  match(&sf_leaves, .Some(ls) => note_chain_ref_leaves(ls), .None => ());
   evaluated := evaluate_expression_raw(&built, env, ctx);
+  (sfg : usize) = usize(0);
+  while(sfg < match(&sf_leaves, .Some(ls) => ls.len(), .None => usize(0)), sfg = (sfg + usize(1)), {
+    match(&sf_leaves, .Some(ls) => chain_ref_leaf_forget(ast_expr_token(&ls(sfg))), .None => ());
+  });
   // The context is checked once the expansion has evaluated it: a value
   // that is not `Copy` is E0636 whatever the field count, before the
   // second helper call's move error.
