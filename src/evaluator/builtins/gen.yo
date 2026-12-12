@@ -129,7 +129,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on, contract_runtime_requires_on, ensures_is_runtime_checkable } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -3675,10 +3675,6 @@ _assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
     }
   )
 );
-/// A per-step clause written as a whole `ensures(...)` argument.
-_is_step_clause :: (fn(e : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(e, BF_YIELDS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_ACCEPTS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_COMPLETES, Option(usize).Some(usize(2)))
-);
 /// A per-step clause inside `e`, below its root.
 _nested_step_clause :: (fn(e : &AstExpr) -> Option(AstExpr))(
   match(
@@ -3695,18 +3691,6 @@ _nested_step_clause :: (fn(e : &AstExpr) -> Option(AstExpr))(
       });
       Option(AstExpr).None
     }
-  )
-);
-/// Whether the per-step clause `clause` of a function in `module_path` is
-/// checked at its sites (VERDICTS-118's hand-over 1): `yields` and
-/// `completes` wherever an `ensures` is asserted, `accepts` wherever a
-/// `requires` entry guard is. The splice, the verifier's report and the
-/// proof's erasure read this one predicate.
-step_clause_checked_at_sites :: (fn(clause : &AstExpr, module_path : &String) -> bool)(
-  cond(
-    ast_expr_is_fn_call_of(clause, BF_ACCEPTS, Option(usize).Some(usize(2))) => contract_runtime_requires_on(module_path),
-    _is_step_clause(clause) => contract_runtime_ensures_on(module_path),
-    true => false
   )
 );
 /// A token at `at`'s position with the text `value`.
@@ -3919,7 +3903,7 @@ splice_yields_checks :: (
   (ei : usize) = usize(0);
   while(ei < ensures_exprs.len(), ei = (ei + usize(1)), {
     e := Rc.clone(ensures_exprs(ei));
-    if(_is_step_clause(&e), {
+    if(contract_is_step_clause(&e), {
       clauses.push(e);
       indices.push(ei);
     }, {
@@ -3999,12 +3983,14 @@ splice_yields_checks :: (
       try(_yields_err(&ast_expr_token(&pred), `This \`${nm}\` clause cannot run as a check (it quantifies, or calls a \`logic\` function), and nothing proves it yet: it would hold in no build.`, String.from("state it with operations that run: no `forall`, `exists` or `logic` call")));
     });
   });
-  module_path := ast_expr_token(body).*.module_path.*.clone();
+  // Every mode asserts the clauses, as it asserts an `ensures`: only a
+  // proof under `--proved-checks erase` removes a check, and nothing
+  // proves a per-step clause yet (G15b, CV-1b).
   checked := ArrayList(AstExpr).new();
   checked_idx := ArrayList(usize).new();
   (ck : usize) = usize(0);
   while(ck < clauses.len(), ck = (ck + usize(1)), {
-    if(step_clause_checked_at_sites(&clauses(ck), &module_path), {
+    if(step_clause_checked_at_sites(&clauses(ck), in_erased_fn), {
       checked.push(Rc.clone(clauses(ck)));
       checked_idx.push(indices(ck));
     });
@@ -4343,7 +4329,6 @@ export(
   coro_body_completes_checks,
   coro_body_return_type,
   is_coro_entry_yield,
-  step_clause_checked_at_sites,
   step_check_sites_of,
   StepCheckSite
 );

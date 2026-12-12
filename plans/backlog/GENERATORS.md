@@ -382,7 +382,7 @@ sum_below :: (fn(n : i32, requires(n >= i32(0)), ensures(r >= i64(0))) -> (r : i
 - **`P` reads** `v` and the function's parameters as they were at the call. A `&` parameter's referent is frozen while `g` lives only where `G` borrows it (G7), so `P` reads a `&` parameter only through a place `G`'s type names; any other read through a reference is `old(...)`, and so is a `&mut` parameter's referent. A `&` parameter the body never borrows is not frozen: a consumer that changes its referent between two `next` calls would be assumed a fact about a state that no longer holds, the F8 shape. **A run-time `old(e)` is evaluated once, when the generator is created,** and its value is a capture of `G`: the one thing creation may run.
 - **The producer** owes `P[e/v]` at each `yield(e)`. A `try` that yields an `.Err` (G14) is a yield site.
 - **The consumer** assumes `P[x/v]` at the head of each iteration of `for(f(args), x => …)` and in the `.Some(x)` arm of a `next`.
-- **Without a verify pragma** the clause lowers to an `assert` at each `yield` site.
+- **In every mode** the clause lowers to an `assert` at each `yield` site; only `yo compile --proved-checks erase` removes one, and only one the verifier proved.
 
 **There is no `yield requires`.** Dafny needs it, with `reads` and `modifies`, because its caller and its iterator share a heap. In Yo the places a generator borrows are frozen while it lives (G7) and nothing else reaches its locals, so the verifier's state for the body is unchanged across a `yield`, except for what an opaque call would also change (module-level `mut` places and shared cells, outside the subset today).
 

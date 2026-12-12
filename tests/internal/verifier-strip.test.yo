@@ -36,7 +36,8 @@
   verify_and_strip_tasks,
   VerifyFnObligation,
   VerifyVerdict,
-  _proved_ensures
+  _proved_ensures,
+  _in_splice_order
 } :: import("../../src/verifier/driver.yo");
 { EvalValue, EvalValueNode } :: import("../../src/value.yo");
 { emitted_block_statements, is_stripped_statement } :: import("../../src/expr-info.yo");
@@ -178,14 +179,15 @@ test("strip drops proved ensures asserts and keeps the requires guard (mechanism
   assert(strip_proved_ensures_asserts(&fv, &proved) == usize(0), "a second strip finds nothing new to strip");
 });
 
-test("verify+ end-to-end: proved obligations strip the assert (real solver)", {
+test("verify+ end-to-end: under erase proved obligations strip the assert (real solver)", {
   if(!_have_z3(), {
     return(());
   });
   tasks := _load_strip_tasks(io);
   fv := _task_func_val(&tasks);
   assert(_count_contract_asserts(&fv, String.from("ensures failed")) == usize(1), "pre-strip: one ensures assert");
-  cfg := default_verify_run_config();
+  mut(cfg) := default_verify_run_config();
+  cfg.erase_proved_checks = true;
   binary := match(
     resolve_solver_sync(&cfg),
     .Resolved(p) => p,
@@ -206,6 +208,35 @@ test("verify+ end-to-end: proved obligations strip the assert (real solver)", {
   );
   assert(_count_contract_asserts(&fv, String.from("ensures failed")) == usize(0), "post-verify: the proved ensures assert is gone");
   assert(_count_contract_asserts(&fv, String.from("requires failed")) == usize(1), "post-verify: the requires guard stays");
+});
+
+test("verify+ end-to-end: under keep a proof strips nothing (real solver)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  tasks := _load_strip_tasks(io);
+  fv := _task_func_val(&tasks);
+  cfg := default_verify_run_config();
+  binary := match(
+    resolve_solver_sync(&cfg),
+    .Resolved(p) => p,
+    _ => {
+      assert(false, "expected a resolved solver under YO_TEST_Z3=1");
+      String.new()
+    }
+  );
+  reports := verify_and_strip_tasks(&cfg, &binary, &tasks);
+  match(
+    reports.get(usize(0)).cloned(),
+    .Some(rp) => {
+      assert(rp.outcome == "ok", `the verify+ fixture proves, got ${rp.outcome}`);
+      assert(rp.ensures_erased == usize(0), "keep: the report erased nothing");
+    },
+    .None => {
+      assert(false, "one report expected");
+    }
+  );
+  assert(_count_contract_asserts(&fv, String.from("ensures failed")) == usize(1), "keep: the proved ensures assert stays");
 });
 
 /// Every spliced `ensures` assert in the body, the ones at each checked
@@ -229,11 +260,16 @@ _count_live_ensures_asserts :: (fn(e : &AstExpr) -> usize)(
   )
 );
 _obligation :: (fn(name : String, proved : bool) -> VerifyFnObligation)(
+  _obligation_on(name, proved, true)
+);
+/// An obligation whose path holds an unenforced assumption when `!elidable`.
+_obligation_on :: (fn(name : String, proved : bool, elidable : bool) -> VerifyFnObligation)(
   VerifyFnObligation(
     name : name,
     verdict : if(proved, VerifyVerdict.Proved(ArrayList(String).new()), VerifyVerdict.Unproven(String.from("unknown"))),
     cached : false,
     goal : String.new(),
+    elidable : elidable,
     uses : ArrayList(String).new()
   )
 );
@@ -246,11 +282,38 @@ test("an ensures is proved for the strip only when every exit proved it (E-1v, n
   obls.push(_obligation(String.from("fn@m.yo:3/ensures#1@7:5"), true));
   obls.push(_obligation(String.from("fn@m.yo:3/ensures#2@7:5~2"), true));
   obls.push(_obligation(String.from("fn@m.yo:3/requires#0"), false));
-  table := _proved_ensures(&obls);
+  table := _proved_ensures(&obls, false);
   assert(table.len() == usize(3), `three ensures indices, got ${table.len().to_string()}`);
   assert(!table(usize(0)), "ensures#0 failed at a return: its asserts stay");
   assert(table(usize(1)), "ensures#1 proved at every exit");
   assert(table(usize(2)), "ensures#2 proved at its only exit");
+});
+
+test("erase takes a clause only when every exit's proof has no unenforced assumption (D14, no solver)", {
+  mut(obls) := ArrayList(VerifyFnObligation).new();
+  obls.push(_obligation_on(String.from("fn@m.yo:3/ensures#0"), true, true));
+  obls.push(_obligation_on(String.from("fn@m.yo:3/ensures#0@7:5"), true, false));
+  obls.push(_obligation_on(String.from("fn@m.yo:3/ensures#1"), true, true));
+  proved := _proved_ensures(&obls, false);
+  erasable := _proved_ensures(&obls, true);
+  assert(proved(usize(0)) && proved(usize(1)), "both clauses proved at every exit");
+  assert(!erasable(usize(0)), "ensures#0 rests on an unenforced assumption at a return: its asserts stay");
+  assert(erasable(usize(1)), "ensures#1 is erasable");
+});
+
+test("the strip table follows the splice order: a proof-only clause has no assert (no solver)", {
+  mut(by_clause) := ArrayList(bool).new();
+  by_clause.push(true);
+  by_clause.push(false);
+  by_clause.push(true);
+  mut(spliced) := ArrayList(bool).new();
+  spliced.push(false);
+  spliced.push(true);
+  spliced.push(true);
+  order := _in_splice_order(&by_clause, &spliced);
+  assert(order.len() == usize(2), `two spliced clauses, got ${order.len().to_string()}`);
+  assert(!order(usize(0)), "the first assert is clause 1's, which does not qualify");
+  assert(order(usize(1)), "the second assert is clause 2's");
 });
 
 test("verify+ end-to-end: an early return's assert is stripped with the tail's (real solver)", {
@@ -261,7 +324,8 @@ test("verify+ end-to-end: an early return's assert is stripped with the tail's (
   fv := _task_func_val(&tasks);
   body := match(&fv, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => make_err_expr());
   assert(_count_live_ensures_asserts(&body) == usize(2), `pre-strip: the tail's and the return's ensures asserts, got ${_count_live_ensures_asserts(&body).to_string()}`);
-  cfg := default_verify_run_config();
+  mut(cfg) := default_verify_run_config();
+  cfg.erase_proved_checks = true;
   binary := match(
     resolve_solver_sync(&cfg),
     .Resolved(p) => p,
@@ -283,15 +347,17 @@ test("verify+ end-to-end: an early return's assert is stripped with the tail's (
   assert(_count_live_ensures_asserts(&body) == usize(0), `post-verify: both ensures asserts are gone, got ${_count_live_ensures_asserts(&body).to_string()}`);
 });
 
-test("verify mode splices the requires guard and not the ensures assert (no solver)", {
+test("verify mode splices the requires guard and the ensures assert (no solver)", {
   // The splice happens at evaluation, before any proof, so no solver is
-  // needed. Before the fix `verify` mode spliced NOTHING, and a caller outside
-  // the subset left the requires unchecked
+  // needed. A requires is proved at call sites, and a caller outside the
+  // subset proves nothing
   // (issues/fixed/verify-mode-requires-is-unchecked-when-the-caller-is-outside-the-subset.md).
+  // The ensures assert is spliced as in every mode: only `--proved-checks
+  // erase` removes it, after its proof (DEFAULT_ON_VERIFICATION D14).
   tasks := _load_fixture_tasks(String.from("./tests/spec/fixtures/valid/verify-requires-kept.yo"), io);
   fv := _task_func_val(&tasks);
   nr := _count_contract_asserts(&fv, String.from("requires failed"));
   ne := _count_contract_asserts(&fv, String.from("ensures failed"));
   assert(nr == usize(1), `verify mode keeps the requires entry guard (got ${nr.to_string()})`);
-  assert(ne == usize(0), `verify mode splices no ensures assert: the proof replaces it (got ${ne.to_string()})`);
+  assert(ne == usize(1), `verify mode splices the ensures assert (got ${ne.to_string()})`);
 });

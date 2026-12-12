@@ -884,16 +884,18 @@ _verify_cache_root_of_entry :: (fn(entry : &String) -> String)(
 /// that service, not its owner.
 /// V3 (plan task 6, the check/compile integration): drain the VerifyTask
 /// registry after an evaluation whose entry file was armed as a
-/// verification target, discharge the obligations, and apply the
-/// `verify+` strip pass. Prints one line per function report; the
+/// verification target, discharge the obligations, and, under
+/// `erase_proved_checks` (`yo compile --proved-checks erase`), strip the
+/// proved `ensures` asserts and record the elidable guards, both by
+/// SAFE_MODE_5B §5.1. Prints one line per function report; the
 /// failure policy per the plan's verdict table: REFUTED is always a
 /// failure; unproven/solver-error/subset fail in `verify` mode and
 /// degrade to warnings in `verify+` (the runtime asserts stay).
 ///
 /// `strict_missing_solver` splits the two callers: `compile` ships
-/// binaries and verify-mode codegen carries no `ensures` asserts (the
-/// proof replaces them), so compiling a `verify`-mode task without the
-/// proofs would be unsound — a missing solver FAILS the build. A `verify+`
+/// binaries, and a `verify`-mode module claims that every function is
+/// proved, so compiling one without the proofs would ship an unchecked
+/// claim — a missing solver FAILS the build. A `verify+`
 /// task keeps every runtime assert, so it falls back to them and the build
 /// passes with the hint (plans/backlog/FORMAL_VERIFICATION.md
 /// §"Acquisition"; issues/fixed/compile-missing-solver-handling-ignores-verify-plus-and-trusts-a-dangling-z3-path.md). `check` ships nothing
@@ -905,7 +907,7 @@ _verify_cache_root_of_entry :: (fn(entry : &String) -> String)(
 /// annotated std/collections made every tier-1 `check ./std` red in
 /// solver-less environments).
 _run_contract_verification :: (
-  fn(io : Io, strict_missing_solver : bool, record_guard_sites : bool, jobs : usize, entry : &String) -> bool
+  fn(io : Io, strict_missing_solver : bool, erase_proved_checks : bool, jobs : usize, entry : &String) -> bool
 )({
   // 5b: every compile starts with an empty proved-site table (watch rounds).
   clear_proved_guard_sites();
@@ -917,7 +919,8 @@ _run_contract_verification :: (
   cfg.cache_root = Option(String).Some(_verify_cache_root_of_entry(entry));
   // 5b Phase 2: the elision-only obligations are generated only where a
   // proof can remove a guard.
-  cfg.elision_obligations = record_guard_sites;
+  cfg.elision_obligations = erase_proved_checks;
+  cfg.erase_proved_checks = erase_proved_checks;
   // S4-2: the solver pool is as wide as the command's `--jobs`.
   cfg.jobs = jobs;
   // Only a `verify`-mode task depends on its proofs for soundness.
@@ -950,8 +953,20 @@ _run_contract_verification :: (
   reports := verify_and_strip_tasks(&cfg, &binary, &tasks);
   // 5b: license codegen to drop the guards these proofs discharge
   // (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
-  if(record_guard_sites, {
+  if(erase_proved_checks, {
     _ := record_elidable_guard_sites(&reports);
+    // The `ensures` asserts the strip pass left out, and those it kept
+    // although their clause proved, so a test can assert both.
+    (n_erased : usize) = usize(0);
+    (n_kept : usize) = usize(0);
+    for(&reports, rp => {
+      n_erased = (n_erased + rp.ensures_erased);
+      n_kept = (n_kept + rp.ensures_kept);
+    });
+    if((n_erased > usize(0)) || (n_kept > usize(0)), {
+      kept_note := if(n_kept > usize(0), `; ${n_kept.to_string()} proved but kept (its function is not ok, or the proof rests on an assumption nothing checks at run time)`, String.new());
+      eprintln(`verify: ${n_erased.to_string()} ensures assert(s) erased (proved)${kept_note}`);
+    });
   });
   (all_ok : bool) = true;
   for(&reports, rp => {
@@ -5085,9 +5100,10 @@ run_compile :: (
   // own --verbose here (issues/fixed/yoself-missing-compiling-with-print.md).
   (verbose : bool) = false;
   (skip_cc : bool) = false;
-  // 5b: keep every runtime guard even where a proof licenses its removal
-  // (the C-diff oracle's reference build).
-  (no_guard_elision : bool) = false;
+  // `--proved-checks keep|erase` (default keep): whether a check a proof
+  // discharged leaves the binary, one rule for guards and `ensures` asserts
+  // (plans/backlog/DEFAULT_ON_VERIFICATION.md D14).
+  (erase_proved_checks : bool) = false;
   // Phase 4 (§7 step 1) gate plumbing: set by `--warm-reuse` (the second
   // pass of `--warm-selfcheck`). The self-containment clears further below
   // are skipped, so the pass compiles against the FIRST pass's warm module
@@ -5330,9 +5346,20 @@ run_compile :: (
         skip_cc = true;
         ai = (ai + usize(1));
       },
-      (a_name == "--no-guard-elision") => {
-        no_guard_elision = true;
-        ai = (ai + usize(1));
+      (a_name == "--proved-checks") => {
+        pcv := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        cond(
+          (pcv == "keep") => {
+            erase_proved_checks = false;
+          },
+          (pcv == "erase") => {
+            erase_proved_checks = true;
+          },
+          true => {
+            return(.Err(dyn(Box.new(`compile: --proved-checks expects 'keep' or 'erase', got '${pcv}'`))));
+          }
+        );
+        ai = (ai + _opt_step(&a_val));
       },
       // `--require-solver`: a verification with no usable solver fails the
       // compile instead of reporting one line (also YO_REQUIRE_SOLVER=1).
@@ -5908,12 +5935,12 @@ run_compile :: (
     if(emit_deps_to.len() > usize(0), {
       try(io.await(_write_depfile(emit_deps_to.clone(), input_file_entries(), io)));
     });
-    // V3: contract verification runs BEFORE codegen (the verify+ strip
-    // rewrites function bodies in place); a failure exits 1 — the
-    // per-function lines are already printed by the helper.
+    // V3: contract verification runs BEFORE codegen (under `erase` the strip
+    // pass marks the proved `ensures` asserts codegen leaves out); a failure
+    // exits 1 — the per-function lines are already printed by the helper.
     prof_verify_t0 := Instant.now();
     set_solver_notice_file(solver_notice_to.clone());
-    if(!_run_contract_verification(io, true, !no_guard_elision, jobs, &input_path), {
+    if(!_run_contract_verification(io, true, erase_proved_checks, jobs, &input_path), {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
     });
@@ -11596,7 +11623,10 @@ Options:
   --emit-deps <path>        Write the files this compile read, one per line
   --solver-notice <path>    Write the missing-solver line to <path>, not stderr (yo build prints it once)
   --skip-c-compiler         Generate C but skip the C compile
-  --no-guard-elision        Keep every safe-mode runtime guard, even ones a proof removed
+  --proved-checks <keep|erase>
+                            keep (default): every runtime check stays. erase: a
+                            guard or ensures assert the verifier proved leaves the
+                            binary, unless its proof rests on something unchecked
   --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --skip-codegen            Evaluate only (no C generation)
   --emit-chunks <n|auto>    Split emitted C into n translation units (implies -flto=thin);
@@ -11657,7 +11687,9 @@ Examples:
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
   --solver-notice <path>    把缺少求解器的那一行写入该文件而非 stderr（yo build 只打印一次）
   --skip-c-compiler         只生成 C，跳过 C 编译
-  --no-guard-elision        保留所有安全模式运行期守卫，即使证明可以移除它们
+  --proved-checks <keep|erase>
+                            keep（默认）：保留所有运行期检查。erase：验证器已证明的
+                            守卫或 ensures 断言从二进制中移除，除非其证明依赖未检查的前提
   --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --skip-codegen            只做求值（不生成 C）
   --emit-chunks <n|auto>    把生成的 C 拆成 n 个翻译单元（隐含 -flto=thin）；
