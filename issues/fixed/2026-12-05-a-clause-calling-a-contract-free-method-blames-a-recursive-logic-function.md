@@ -54,3 +54,14 @@ A call to an uncontracted callee goes through the A3 definitional encoding (`_tr
 ## Fix direction
 
 Resolve a method callee's FuncVal the way the call itself was resolved (the evaluator records the selected method for the call node), and give a member call that still cannot be resolved its own reason (for example "a method call's body is not resolved here"). LH-2's observers (§7.4: a contract-free `&Self` member is an uninterpreted function of its receiver, and its body on a concrete receiver) supersede this path for trait members.
+
+## Fix
+
+LH-2 (`plans/backlog/LEXICAL_HANDLERS.md` §7.4). `_logic_fn_app_term` (`src/verifier/vc.yo`) resolves an instance method call's callee through the method-callee table, keyed by the call node, as `_callee_call_term` already did, and binds the receiver to the callee's `self` (`_method_effective_args`). `count` is then spec-transparent on `i64`, and its call means `self.*`. A method call whose callee is still not resolved is reported as "a method call whose callee is not resolved here", not as a recursive `logic` function.
+
+`count` is also an observer of `Counter`: a `&Self` member with no contract that `tick`'s clauses read. Each `impl` of an observer is checked to have a `logic` function's form (E0637).
+
+## Tests
+
+- `tests/spec/fixtures/valid/observer-concrete.yo`: the reproducer (the `impl` repeating `tick`'s clauses), an `impl` that inherits them and `twice`; every task proves (`tests/internal/verifier-trait-variance.test.yo`). Before the fix each task that read `count` was `subset`.
+- `tests/spec/fixtures/negative/observer-tick-adds-two.yo`: a `tick` that adds two is refuted.

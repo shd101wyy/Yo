@@ -1,0 +1,33 @@
+// `total` has a `&Self` receiver and no contract, but no clause of the trait
+// reads it: it is not an observer, and its body may loop.
+{ println } :: import("std/fmt");
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  total : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+Steps :: struct(n : i64);
+impl(
+  Steps,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.n),
+    total : (fn(self : &Self) -> i64)({
+      (mut(c) : i64) = i64(0);
+      (mut(i) : i64) = i64(0);
+      while(i <= self.n, {
+        c = (c + i);
+        i = (i + i64(1));
+      });
+      c
+    }),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);
+main :: (fn() -> unit)({
+  (mut(s) : Steps) = Steps(n : i64(3));
+  s.tick();
+  println(`total: ${s.total()}`);
+});
+export(main);

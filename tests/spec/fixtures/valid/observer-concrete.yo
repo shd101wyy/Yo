@@ -1,0 +1,39 @@
+// LEXICAL_HANDLERS §7.4 (LH-2): an observer is a trait member with a `&Self`
+// receiver and no contract that a clause of the trait reads. On a concrete
+// receiver it means its body there, so `count` is `self.*` for `i64`. The
+// `i64` implementation repeats the trait's clauses (its variance task reads
+// the observer on both sides); the `i32` one inherits them. `twice`, a caller
+// on the concrete receiver, proves its own `ensures` from `tick`'s contract
+// twice: the `&mut` receiver is a fresh term after each call.
+// issues/fixed/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md
+pragma(Pragma.Verify);
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+impl(
+  i64,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.*),
+    tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+impl(
+  i32,
+  Counter(
+    count : (fn(self : &Self) -> i64)(i64(self.*)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i32(1));
+    })
+  )
+);
+
+twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(2)))) -> unit)({
+  c.tick();
+  c.tick();
+});

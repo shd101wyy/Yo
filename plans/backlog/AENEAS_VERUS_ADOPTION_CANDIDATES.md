@@ -213,7 +213,7 @@ export(Point, set_x);
 P10, P11 and P12 are refused under the name of another construct. That is filed, with a reproducer:
 `issues/2026-12-09-a-struct-construction-and-a-local-mut-borrow-are-refused-under-another-constructs-name.md`
 (S3). P7's first draft called `o.is_none()` and met the reason already filed as
-`issues/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md`.
+`issues/fixed/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md`.
 
 ## 5. Candidates
 

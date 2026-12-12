@@ -37,6 +37,10 @@ import("std/fmt");
   BK_INIT_ASSIGN,
   BK_CONST,
   BK_TUPLE,
+  BF_REQUIRES,
+  BF_ENSURES,
+  BK_IMM,
+  BK_MUT,
   is_maybe_sized_kind_spelling
 }
 :: import("../../expr.yo");
@@ -61,7 +65,7 @@ import("std/fmt");
 { _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
 { ArrayList } :: import("std/collections/array-list");
 { stable_type_id } :: import("../../utils.yo");
-{ register_trait_default, register_trait_method_contracts } :: import("../values/type-trait-methods.yo");
+{ register_trait_default, register_trait_method_contracts, note_trait_observer_shaped, note_trait_clause_read } :: import("../values/type-trait-methods.yo");
 // ---------------------------------------------------------------------------
 // Local data structures
 // ---------------------------------------------------------------------------
@@ -593,6 +597,119 @@ _drop_where_constraint_failures :: (
   );
 });
 // ---------------------------------------------------------------------------
+// Observers (plans/backlog/LEXICAL_HANDLERS.md §7.4)
+// ---------------------------------------------------------------------------
+/// The arguments of a call node; empty for an atom.
+_obs_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  )
+);
+/// Whether `e` is the atom `Self`.
+_obs_is_self_atom :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_atom(e) && (ast_expr_text(e).* == "Self")
+);
+/// Whether the type expression `t` is `&Self`.
+_obs_is_shared_self :: (fn(t : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(t, "&", .Some(usize(1))) && match(_obs_call_args(t).get(usize(0)).cloned(), .Some(inner) => _obs_is_self_atom(&inner), .None => false)
+);
+/// Whether the type expression `t` is `Self`, `&Self` or `&mut Self`.
+_obs_is_self_type :: (fn(t : &AstExpr) -> bool)(
+  cond(
+    _obs_is_self_atom(t) => true,
+    _obs_is_shared_self(t) => true,
+    ast_expr_is_fn_call_of(t, "&mut", .Some(usize(1))) => match(_obs_call_args(t).get(usize(0)).cloned(), .Some(inner) => _obs_is_self_atom(&inner), .None => false),
+    true => false
+  )
+);
+/// Note each member of `trait_id` that the clause `e` calls on one of the
+/// `Self`-typed parameters `selfs` (`self.count()`, `old(self.count())`).
+_note_clause_reads :: (fn(e : &AstExpr, selfs : &ArrayList(String), trait_id : &String) -> unit)({
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(&f.*, ".", .Some(usize(2))), {
+        dargs := _obs_call_args(&f.*);
+        match(
+          (dargs.get(usize(0)).cloned(), dargs.get(usize(1)).cloned()),
+          (.Some(recv), .Some(member)) => if(ast_expr_is_atom(&recv) && ast_expr_is_atom(&member) && selfs.contains(ast_expr_text(&recv).*.clone()), {
+            member_label := ast_expr_text(&member).*.clone();
+            note_trait_clause_read(trait_id, &member_label);
+          }),
+          _ => ()
+        );
+      });
+      _note_clause_reads(&f.*, selfs, trait_id);
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        match(args.get(i).cloned(), .Some(a) => _note_clause_reads(&a, selfs, trait_id), .None => ());
+        i = (i + usize(1));
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+});
+/// Record the observer facts of the trait member `label` from its written
+/// function type `type_expr`: whether its own signature is an observer's
+/// (`self : &Self` first, no `requires` or `ensures`), and which members of
+/// the trait its clauses read on a `Self`-typed parameter (OB1).
+_note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, type_expr : &AstExpr) -> unit)({
+  if(!ast_expr_is_fn_call_of(type_expr, "->", .Some(usize(2))), {
+    return(());
+  });
+  head := match(_obs_call_args(type_expr).get(usize(0)).cloned(), .Some(h) => h, .None => make_err_expr());
+  params := _obs_call_args(&head);
+  selfs := ArrayList(String).new();
+  clauses := ArrayList(AstExpr).new();
+  (first_is_shared_self : bool) = false;
+  (pi : usize) = usize(0);
+  while(pi < params.len(), {
+    p := match(params.get(pi).cloned(), .Some(x_) => x_, .None => make_err_expr());
+    if(ast_expr_is_fn_call_of(&p, BF_REQUIRES, .None) || ast_expr_is_fn_call_of(&p, BF_ENSURES, .None), {
+      clauses.push(p);
+    }, {
+      if(ast_expr_is_fn_call_of(&p, BK_COLON, .Some(usize(2))), {
+        pargs := _obs_call_args(&p);
+        match(
+          (pargs.get(usize(0)).cloned(), pargs.get(usize(1)).cloned()),
+          (.Some(pname_written), .Some(pty)) => {
+            // The parser moves a borrow onto the name: `self : &Self` is
+            // `__yo_imm(self) : Self`, `self : &mut Self` is
+            // `__yo_mut(self) : Self`.
+            is_imm := ast_expr_is_fn_call_of(&pname_written, BK_IMM, .Some(usize(1)));
+            is_mut := ast_expr_is_fn_call_of(&pname_written, BK_MUT, .Some(usize(1)));
+            pname := cond(
+              (is_imm || is_mut) => match(_obs_call_args(&pname_written).get(usize(0)).cloned(), .Some(inner) => inner, .None => make_err_expr()),
+              true => pname_written
+            );
+            if(ast_expr_is_atom(&pname), {
+              if(_obs_is_self_type(&pty), {
+                selfs.push(ast_expr_text(&pname).*.clone());
+              });
+              receiver_shared := ((is_imm && _obs_is_self_atom(&pty)) || (!is_mut && _obs_is_shared_self(&pty)));
+              if((pi == usize(0)) && (ast_expr_text(&pname).* == "self") && receiver_shared, {
+                first_is_shared_self = true;
+              });
+            });
+          },
+          _ => ()
+        );
+      });
+    });
+    pi = (pi + usize(1));
+  });
+  if(first_is_shared_self && (clauses.len() == usize(0)), {
+    note_trait_observer_shaped(trait_id, label);
+  });
+  (ci : usize) = usize(0);
+  while(ci < clauses.len(), {
+    match(clauses.get(ci).cloned(), .Some(c) => _note_clause_reads(&c, &selfs, trait_id), .None => ());
+    ci = (ci + usize(1));
+  });
+});
+// ---------------------------------------------------------------------------
 // _evaluate_trait_field
 // ---------------------------------------------------------------------------
 /// Evaluate a single field expression inside a `trait(...)` definition.
@@ -856,6 +973,9 @@ _evaluate_trait_field :: (
           &__enss,
           get_func_return_label(ast_expr_id(&type_expr).to_string())
         );
+      });
+      if(__trait_id.len() > usize(0), {
+        _note_trait_member_observer_facts(&__trait_id, &label_str, &type_expr);
       });
     }),
     .None => ()

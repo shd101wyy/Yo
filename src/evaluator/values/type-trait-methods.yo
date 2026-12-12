@@ -988,6 +988,31 @@ register_trait_method_contracts :: (
     .None => ()
   );
 });
+/// Observers (LEXICAL_HANDLERS §7.4, OB1): a trait member whose receiver is
+/// `self : &Self`, that declares no `requires` or `ensures`, and that a clause
+/// of a member of the same trait calls on a `Self`-typed parameter (`count`
+/// in `tick`'s `ensures(self.count() == (old(self.count()) + i64(1)))`). A
+/// clause means its body in each `impl` (OB3), so every `impl` checks that
+/// body's form (E0637). Both facts are keyed `${trait_id}::${label}` and
+/// written at trait-field evaluation (types/trait.yo), in either member order.
+(_trait_observer_shaped : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+(_trait_clause_read : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Record that the member `label` of `trait_id` has an observer's signature.
+note_trait_observer_shaped :: (fn(trait_id : &String, label : &String) -> unit)({
+  key := (trait_id.clone() + String.from("::") + label.clone());
+  _trait_observer_shaped.with_mut({ key }(s) => s.insert(key.clone()));
+});
+/// Record that a clause of a member of `trait_id` reads the member `label`.
+note_trait_clause_read :: (fn(trait_id : &String, label : &String) -> unit)({
+  key := (trait_id.clone() + String.from("::") + label.clone());
+  _trait_clause_read.with_mut({ key }(s) => s.insert(key.clone()));
+});
+/// Whether the member `label` of `trait_id` is an observer (OB1).
+trait_member_is_observer :: (fn(trait_id : &String, label : &String) -> bool)({
+  key := (trait_id.clone() + String.from("::") + label.clone());
+  key2 := key.clone();
+  _trait_observer_shaped.with({ key }(s) => s.contains(&key)) && _trait_clause_read.with({ key2 }(s) => s.contains(&key2))
+});
 trait_method_requires :: (fn(trait_id : &String, label : &String) -> ArrayList(AstExpr))(
   match(
     _trait_method_requires.with({ trait_id : &trait_id.*, label : &label.* }(m) => m.get(trait_id.clone() + String.from("::") + label.clone()).cloned()),
@@ -1198,6 +1223,9 @@ export(
   register_trait_default,
   get_trait_default,
   register_trait_method_contracts,
+  note_trait_observer_shaped,
+  note_trait_clause_read,
+  trait_member_is_observer,
   trait_method_requires,
   trait_method_ensures,
   trait_method_return_label,

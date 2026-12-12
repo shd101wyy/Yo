@@ -7252,11 +7252,35 @@ _logic_fn_app_term :: (
     ),
     .None => ()
   );
+  // An instance method call (`self.count()`, an observer read on a concrete
+  // receiver, LEXICAL_HANDLERS §7.4) records its callee by the CALL node and
+  // binds its receiver to the callee's `self`.
+  (is_method_call : bool) = false;
   if(!found, {
-    _fail_subset(ctx, String.from("recursive logic function without a resolvable body"), at);
+    match(
+      lookup_method_callee_value(ast_expr_id(at)),
+      .Some(Rc(.FuncVal(mfvd, _))) => {
+        params = mfvd.*.params.clone();
+        body = Rc.clone(mfvd.*.body);
+        found = true;
+        is_method_call = true;
+      },
+      _ => ()
+    );
+  });
+  if(!found, {
+    _fail_subset(
+      ctx,
+      cond(
+        ast_expr_is_fn_call_of(&callee_atom, ".", .Some(usize(2))) => String.from("a method call whose callee is not resolved here"),
+        true => String.from("recursive logic function without a resolvable body")
+      ),
+      at
+    );
     return(Option(VcTerm).None);
   });
-  bargs := _call_bound_args(at, args, params.len());
+  eff_args := cond(is_method_call => _method_effective_args(ctx, at, args, &params), true => args.clone());
+  bargs := _call_bound_args(at, &eff_args, params.len());
   if(bargs.len() != params.len(), {
     _fail_subset(ctx, `logic function call arity mismatch (${bargs.len().to_string()} args, ${params.len().to_string()} params)`, at);
     return(Option(VcTerm).None);
