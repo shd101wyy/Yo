@@ -162,6 +162,7 @@ _evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &m
 // arm has only the error in scope, so its text rides a module global; reset
 // before each clause).
 (mut(g_pred_eval_failed) : bool) = false;
+(g_pred_eval_message : RefCell(String)) = RefCell(String).new(String.new());
 /// Definition sites whose diagnostics-only deferred trial ran clean (see the
 /// deferred-definition trial in `try_to_implement_function_by_function_type`).
 /// A compile-time function's body is cloned and re-evaluated on every call, so
@@ -178,13 +179,18 @@ _reset_pred_eval_failed :: (fn() -> unit)({
   ()
 });
 
-_flag_pred_eval_failed :: (fn(_msg : &String) -> unit)({
+_flag_pred_eval_failed :: (fn(msg : &String) -> unit)({
   g_pred_eval_failed = true;
-
+  msg_owned := msg.clone();
+  g_pred_eval_message.with_mut({ msg_owned }(m) => {
+    m.* = msg_owned;
+  });
   ()
 });
 
 _pred_eval_failed :: (fn() -> bool)(g_pred_eval_failed);
+/// The error of the last clause that failed to evaluate.
+_pred_eval_message :: (fn() -> String)(g_pred_eval_message.with(m => m.clone()));
 /// Evaluate one contract predicate for the verifier, SOFTLY: an error flags
 /// `g_pred_eval_failed` and yields `.None` instead of propagating.
 ///
@@ -1798,7 +1804,11 @@ try_to_implement_function_by_function_type :: (
           );
           evd_reqs := ArrayList(AstExpr).new();
           raw_reqs := get_func_requires_exprs(fn_val_id.clone());
-          _pred_soft_fail := false;
+          // A deferred (generic) fn's clause that does not evaluate at its
+          // own types is not dropped silently: the task reports it as outside
+          // the subset with this reason (VERDICTS-114 F3), never `ok` on the
+          // clauses that are left.
+          (pred_clause_failure : String) = String.new();
           (vr : usize) = usize(0);
           while(vr < raw_reqs.len(), {
             match(
@@ -1812,8 +1822,8 @@ try_to_implement_function_by_function_type :: (
                     },
                     .None => ()
                   );
-                  if(_pred_eval_failed(), {
-                    _pred_soft_fail = true;
+                  if(_pred_eval_failed() && pred_clause_failure.is_empty(), {
+                    pred_clause_failure = _pred_eval_message();
                   });
                 }, {
                   evd_reqs.push(try(evaluated_for_verify(rp.clone(), &pred_env, ctx)));
@@ -1838,8 +1848,8 @@ try_to_implement_function_by_function_type :: (
                     },
                     .None => ()
                   );
-                  if(_pred_eval_failed(), {
-                    _pred_soft_fail = true;
+                  if(_pred_eval_failed() && pred_clause_failure.is_empty(), {
+                    pred_clause_failure = _pred_eval_message();
                   });
                 }, {
                   evd_enss.push(try(evaluated_for_verify(ep.clone(), &pred_env, ctx)));
@@ -1903,6 +1913,7 @@ try_to_implement_function_by_function_type :: (
               body_assumed : is_assumed,
               body_abstract : should_defer_ft,
               body_duck : (should_defer_ft && _signature_has_duck(expr)),
+              clause_failure : pred_clause_failure,
               requires_enforced : requires_enforced_flags(get_func_requires_exprs(fn_val_id.clone()), in_ghost_context(ctx), &ctx.expr_info_table)
             )
           );
