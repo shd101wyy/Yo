@@ -8687,16 +8687,22 @@ _ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList
       Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(
         b_args.last().cloned(),
         .Some(tail) => match(
-          _block_local_initializer(b_args, &tail, atoms_ok),
-          // `{ s := pick(..); s }`: the tail names a binding of this block,
-          // a reference when its own initializer is a reference chain.
-          .Some(init) => {
-            scratch := ArrayList(AstExpr).new();
-            if(_ref_chain_collect(&init, env, &mut scratch, depth + u32(1), atoms_ok) && (scratch.len() > usize(0)), {
-              out.push(tail.clone());
-              true
-            }, false)
-          },
+          block_local_tail_binding(b_args, &tail, atoms_ok),
+          // `{ s := pick(..); s }`: the tail names a binding of this block, a
+          // reference when it is a local borrow (`s := &x`, `s := &mut x`)
+          // or its initializer is a reference chain.
+          .Some(def) => match(
+            def,
+            Rc(.FnCall(_, _, Rc(def_args), _, _)) => {
+              def_lhs := match(def_args.get(usize(0)).cloned(), .Some(l) => l, .None => tail.clone());
+              scratch := ArrayList(AstExpr).new();
+              if(ast_expr_is_local_borrow_mode_call(&def_lhs, Option(usize).Some(usize(1))) || match(def_args.get(usize(1)).cloned(), .Some(init) => (_ref_chain_collect(&init, env, &mut scratch, depth + u32(1), atoms_ok) && (scratch.len() > usize(0))), .None => false), {
+                out.push(tail.clone());
+                true
+              }, false)
+            },
+            Rc(.Atom(_, _)) => false
+          ),
           .None => _ref_chain_collect(&tail, env, out, depth + u32(1), atoms_ok)
         ),
         .None => false
@@ -8760,10 +8766,12 @@ _ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList
     true => false
   )
 });
-/// The initializer of the binding a block's tail `tail` names, when it is
-/// one of the block's own statements (`name := init`, the last such before
-/// the tail); `.None` when the tail is no bare name or names no local.
-_block_local_initializer :: (fn(stmts : &ArrayList(AstExpr), tail : &AstExpr, atoms_ok : bool) -> Option(AstExpr))({
+/// The statement that binds the name a block's tail `tail` names, when it is
+/// one of the block's own statements: `name := init`, or a local borrow
+/// `name := &x` / `name := &mut x` (parsed as `__yo_imm(name) := x`); the
+/// last such before the tail. `.None` when the tail is no bare name or names
+/// no binding of the block.
+block_local_tail_binding :: (fn(stmts : &ArrayList(AstExpr), tail : &AstExpr, atoms_ok : bool) -> Option(AstExpr))({
   if(!atoms_ok || !ast_expr_is_atom(tail) || is_reference_deref_site(ast_expr_token(tail)) || (stmts.len() < usize(2)), {
     return(Option(AstExpr).None);
   });
@@ -8774,12 +8782,15 @@ _block_local_initializer :: (fn(stmts : &ArrayList(AstExpr), tail : &AstExpr, at
     st := stmts(k).clone();
     if(ast_expr_is_fn_call_of(&st, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
       match(
-        st,
+        &st,
         Rc(.FnCall(_, _, Rc(sa), _, _)) => match(
           sa.get(usize(0)).cloned(),
-          .Some(lhs) => if(ast_expr_is_atom(&lhs) && (ast_expr_token(&lhs).*.value.* == name), {
-            return(sa.get(usize(1)).cloned());
-          }),
+          .Some(lhs) => {
+            bound := if(ast_expr_is_local_borrow_mode_call(&lhs, Option(usize).Some(usize(1))), match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => la.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None), Option(AstExpr).Some(lhs.clone()));
+            if(match(bound, .Some(b) => (ast_expr_is_atom(&b) && (ast_expr_token(&b).*.value.* == name)), .None => false), {
+              return(Option(AstExpr).Some(st.clone()));
+            });
+          },
           .None => ()
         ),
         Rc(.Atom(_, _)) => ()
@@ -17250,7 +17261,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_is, is_result_chain_node, ref_chain_leaves_of);
+export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_is, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside. The projection root rule
