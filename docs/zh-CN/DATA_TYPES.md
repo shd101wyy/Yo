@@ -100,7 +100,21 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`==` 与哈希；`[T]` 没有下标，也没有迭代器。
+标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`==` 与哈希；`[T]` 没有下标，也没有迭代器。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都独占地借用 `s` 的所有者（此时对列表 `push` 是 E0911）；`mid > s.len()` 会 panic：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+main :: (fn() -> unit)({
+  mut(v) := ArrayList(i32).new();
+  v.push(i32(1));
+  v.push(i32(2));
+  v.push(i32(3));
+  (lo, hi) := v.*.split_at_mut(usize(1));
+  assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "一个元素，然后两个");
+});
+export(main);
+```
 
 #### 值类型与共享单元
 

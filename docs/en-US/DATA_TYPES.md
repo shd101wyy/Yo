@@ -102,7 +102,21 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `==` and hashing; a `[T]` has no subscript and no iterator.
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `==` and hashing; a `[T]` has no subscript and no iterator. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner exclusively for as long as either lives (a `push` on the list meanwhile is E0911), and `mid > s.len()` panics:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+main :: (fn() -> unit)({
+  mut(v) := ArrayList(i32).new();
+  v.push(i32(1));
+  v.push(i32(2));
+  v.push(i32(3));
+  (lo, hi) := v.*.split_at_mut(usize(1));
+  assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "one element, then two");
+});
+export(main);
+```
 
 #### Value Types and Shared Cells
 

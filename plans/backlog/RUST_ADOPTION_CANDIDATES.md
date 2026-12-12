@@ -199,7 +199,7 @@ exist only on integers. `BinaryHeap` is `PriorityQueue`; `VecDeque` is `Deque`. 
 
 | Order | Row | Ruling | Release |
 | --- | --- | --- | --- |
-| 1 | `[T].split_at_mut`, `[T].split_at` | **Add first.** The only row with no safe spelling. It does not wait for P6 (scoped threads): it is useful alone (in-place algorithms), and P6's `scope-borrow-mut-disjoint` row then names a function that exists. Unblocked in v0.2.88 ([a slice reborrow inside a tuple literal emitting `&(*slice)`](../../issues/fixed/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md), fixed): a user-level `split_at_mut` over two raw halves passes the borrow check (both halves live together; a `push` on the owner while a half is live is E0911) and runs (`tests/unsized-places.test.yo`). Tests: both halves written, the owner frozen while a half lives, `mid > len` panics | v0.2.89 |
+| 1 | `[T].split_at_mut`, `[T].split_at` | **Landed in v0.2.89** (`std/prelude.yo`'s `[T]` impl; tests in `tests/sized.test.yo` and the cli-case `slice-split-at-mid-past-len-panics`). **Add first.** The only row with no safe spelling. It does not wait for P6 (scoped threads): it is useful alone (in-place algorithms), and P6's `scope-borrow-mut-disjoint` row then names a function that exists. Unblocked in v0.2.88 ([a slice reborrow inside a tuple literal emitting `&(*slice)`](../../issues/fixed/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md), fixed): a user-level `split_at_mut` over two raw halves passes the borrow check (both halves live together; a `push` on the owner while a half is live is E0911) and runs (`tests/unsized-places.test.yo`). Tests: both halves written, the owner frozen while a half lives, `mid > len` panics | v0.2.89 |
 | 2 | `ArrayList.dedup_by_key`, `dedup_by` | Add beside the existing `dedup` | v0.2.89 to v0.2.90 |
 | 3 | `ArrayList.is_sorted`, `is_sorted_by` | Add: also a readable `requires`/`ensures` predicate | same |
 | 4 | `HashMap.drain` | Add: parity with `ArrayList.drain` | same |
@@ -318,7 +318,7 @@ change.
 | S5 `yo bench` (the harness landed) | medium | CP0 opens | with CP0 |
 | T3 inlay hints (code actions landed) | small | nothing | any quiet week |
 | L3 labeled break | medium | V3b Generation B | after the flip |
-| S2 container parity: `split_at_mut` first, then `dedup_by*`, `is_sorted*`, `HashMap.drain`, `BTreeSet` | small each | the slice-reborrow S2 for `split_at_mut` | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
+| S2 container parity: `dedup_by*`, `is_sorted*`, `HashMap.drain`, `BTreeSet` (`split_at_mut`/`split_at` landed in v0.2.89) | small each | nothing | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
 | T4 fuzzing | medium | S5's declaration machinery | after S5 |
 | L8, L9 remainders (docs; `extern` enums) | small | — | the v0.3.0 docs pass |
 
