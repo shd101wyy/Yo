@@ -1372,13 +1372,22 @@ _try_structural_copy_clone :: (
   // (decision 49: there is no sized `str`). Its clone is the copy, as Rust's
   // `<&str as Clone>::clone` is: `s.clone()` is `s`.
   str_view := _is_str_view_receiver_type(&recv_ty);
-  if(!str_view && (is_pointer_type(&recv_ty) || copy_structural_parts(&sc_target).is_none()), {
+  // A receiver that is itself a shared reference `&U` (a `&&U` binding read
+  // through once, or a generic `f : &F` at `F = &U`) is `Copy` as every `&T`
+  // is (`type_implements_trait`), and no impl declares a `clone` for it: the
+  // lookup reached here having missed. Its clone is the copy, as Rust's
+  // `<&T as Clone>::clone` is
+  // (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
+  ref_view := match(t_refine_inner(&sc_target), Rc(.Reference(_, false, _)) => true, _ => false);
+  if(!(str_view || ref_view) && (is_pointer_type(&recv_ty) || copy_structural_parts(&sc_target).is_none()), {
     return(.Ok(Option(AstExpr).None));
   });
-  is_copy := match(
-    get_trait_type_from_env(env, String.from("Copy")),
-    .Some(copy_tt) => type_implements_trait(&sc_target, &copy_tt, env).implemented,
-    .None => false
+  is_copy := (
+    ref_view || match(
+      get_trait_type_from_env(env, String.from("Copy")),
+      .Some(copy_tt) => type_implements_trait(&sc_target, &copy_tt, env).implemented,
+      .None => false
+    )
   );
   if(!is_copy && !str_view, {
     return(.Ok(try(structural_clone_expansion(expr, &recv, &recv_ty, &sc_target, env, ctx))));

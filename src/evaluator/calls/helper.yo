@@ -86,7 +86,7 @@ pragma(Pragma.AllowUnsafe);
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place } :: import("../utils.yo");
-{ some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -6120,13 +6120,25 @@ create_specialized_function_inline :: (
                   ),
                   .None => ()
                 );
+                // A reference VALUE passed to a borrow slot whose declared
+                // pointee names no binder (`name : &str` given a `&str` or a
+                // string literal) is the reference itself, not a place lent
+                // to the slot: the parameter's type is the declared pointee,
+                // or the slot would be one reference deeper than the
+                // prototype it fills
+                // (issues/fixed/2026-12-12-a-str-argument-of-a-generic-call-that-returns-a-reference-is-cast-to-a-pointer.md).
+                ref_value_arg := (match(sp_pt.get(spi), .Some(rv_slot) => t_slot_is_borrow(&rv_slot), .None => false) && (is_comptime_string_type(&rpt) || match(t_refine_inner(&rpt), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(&declared_pt));
                 use_ty := match(
                   closure_cap_ty,
                   .Some(cc_t) => Rc.clone(cc_t),
-                  .None => if(is_unit_type(&rpt) && !is_unit_type(&declared_pt), {
-                    resolved_decl := evaluate_function_parameter_type_again(&declared_pt, callee_env, ctx);
-                    if(type_contains_some_type(&resolved_decl) || is_unit_type(&resolved_decl), rpt, resolved_decl)
-                  }, rpt)
+                  .None => cond(
+                    ref_value_arg => Rc.clone(declared_pt),
+                    (is_unit_type(&rpt) && !is_unit_type(&declared_pt)) => {
+                      resolved_decl := evaluate_function_parameter_type_again(&declared_pt, callee_env, ctx);
+                      if(type_contains_some_type(&resolved_decl) || is_unit_type(&resolved_decl), rpt, resolved_decl)
+                    },
+                    true => rpt
+                  )
                 );
                 spec_param_types.push(
                   convert_comptime_type_to_runtime_type_with_expected(_bake_record_slots(&use_ty), Option(TypeValue).None, callee_env)

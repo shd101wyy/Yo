@@ -38,11 +38,28 @@ note: in `dup` with F = &i32, instantiated here
 
 ## Root cause
 
-Not located. The bound check and the method probe disagree about `&i32`. `type_implements_trait`
-answers `Clone` for it through `Copy`, but no impl provides a `clone` member at the receiver slots the
-probe tries.
+`&T` is `Clone` (and `Copy`). `type_implements_trait` answers so structurally
+(`src/evaluator/trait-checking.yo`), and no impl declares a `clone` member for a reference type. A reference
+binding's receiver read goes through one reference (the read rule), so `rr.clone()` on a `&&i32`, and `f.clone()`
+on `f : &F` at `F = &i32`, have the receiver type `&i32`. R-PROBE finds no slot for it, because `i32`'s `clone` has
+the slot `&i32` and the receiver IS a `&i32`. So the lookup misses. On a miss,
+`_try_structural_copy_clone` (`src/evaluator/calls/function.yo`) lowers `.clone()` on a structurally `Copy`
+receiver to the receiver itself, and on a `&str` view as well. It returned early for a reference receiver:
+`copy_structural_parts` has no case for `Reference`.
+
+## Fix
+
+`_try_structural_copy_clone` also takes a receiver whose type is a shared reference `&U`. Like every `&T` it is
+`Copy`, and its clone is the copy, as Rust's `<&T as Clone>::clone` is: the call lowers to the receiver, typed
+`&U`. It runs only after the lookup missed, so `r.clone()` on an `&i32` still calls `i32`'s `clone`. A `&mut T` is
+not `Copy` and is not affected.
 
 ## Test
 
-When it is fixed: a case in `tests/shape-forms.test.yo`, a `map_fields` `Clone` over a struct with a
-`&i32` field, plus the reproducer as a run test. Both fail before the fix.
+`tests/shape-forms.test.yo`, "a Clone bound that admits a reference type clones it as the copy":
+- `Type.map_fields(self, (), clone_field)` over `_SRef :: struct(at : &i32, lo : usize)`, compared with
+  `derive(_DRef, Clone)`;
+- the reproducer's `dup(&r)`;
+- `rr.clone()` on a `&&i32`.
+
+The batch fails to compile before the fix (E0610) and passes after it.

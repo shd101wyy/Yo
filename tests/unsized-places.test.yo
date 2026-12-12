@@ -433,3 +433,22 @@ comptime_expect_error(
   }),
   "`lo` borrows `((v.deref_mut))()` with `&mut` and is still live"
 );
+// A `&str` argument of a generic call whose result is a reference is the
+// view itself, not a place lent to the `&str` slot: the instance's parameter
+// is the `str` view as a non-generic function's is
+// (issues/fixed/2026-12-12-a-str-argument-of-a-generic-call-that-returns-a-reference-is-cast-to-a-pointer.md).
+_up_pick :: (fn(generic(H : Type), h : &mut H, name : &str, n : &mut usize) -> &mut H)({
+  n.* = name.len();
+  h
+});
+test("a generic call returning a reference takes a &str argument as the view", {
+  mut(x) := i32(1);
+  (mut(n) : usize) = usize(0);
+  r := _up_pick(&mut x, "abc", &mut n);
+  r.* = i32(5);
+  assert((x == i32(5)) && (n == usize(3)), "a literal");
+  (s : &(str, static)) = "de";
+  r2 := _up_pick(&mut x, s, &mut n);
+  r2.* = i32(6);
+  assert((x == i32(6)) && (n == usize(2)), "a bound view");
+});

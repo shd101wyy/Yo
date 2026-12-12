@@ -3,6 +3,8 @@
 //! `impl` whose body folds a bounded generic helper over every field.
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ Formatter, Debug } :: import("std/fmt");
+{ DefaultHasher } :: import("std/hash");
 
 Total :: trait(
   total : (fn(self : &Self) -> i32)
@@ -165,11 +167,11 @@ impl(generic(T : Type), where(T <: Default), _SBox(T), Default(default : (fn() -
 
 /// The derived twins.
 _DPt :: struct(x : i32, y : i32);
-derive(_DPt, Eq(_DPt), Ord(_DPt), Clone, Default);
+derive(_DPt, Eq(_DPt), Ord(_DPt), Clone, Default, Hash, Debug);
 _DSh :: enum(Dot, Seg(a : i32, b : i32), Flag(k : i32));
-derive(_DSh, Eq(_DSh), Ord(_DSh), Clone);
+derive(_DSh, Eq(_DSh), Ord(_DSh), Clone, Debug);
 _DOne :: enum(Only(n : i32));
-derive(_DOne, Eq(_DOne), Clone);
+derive(_DOne, Eq(_DOne), Clone, Debug);
 
 test("fold_fields2 is Eq: the same answers as derive", {
   assert(_SPt(x : i32(1), y : i32(2)) == _SPt(x : i32(1), y : i32(2)), "equal structs");
@@ -301,6 +303,198 @@ test("try_build is a Result: every field built, or the first failure, and no lat
   r3 := Type.try_build(_Rec, &mut c, take_field);
   assert(match(r3, .Ok(_) => false, .Err(e) => (e == `a`)), "the first failure stops the build");
   assert(c.at == usize(3), "no call after the failure");
+});
+
+/// `Hash`'s helper: the hasher is the accumulator, threaded through as `&mut H`.
+/// Only over a struct with fields: a fold whose value is `init` itself (a
+/// struct without fields, a variant without a payload) or a `match` arm
+/// cannot yield a reference yet
+/// (issues/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md).
+hash_field :: (fn(generic(H : Type, F : Type), acc : &mut H, name : &str, f : &F, where(H <: Hasher, F <: Hash)) -> &mut H)({
+  f.hash(acc);
+  acc
+});
+/// `Debug`'s helper: the accumulator owns the fields' text so far and counts them.
+_DbgState :: struct(out : Formatter, n : usize);
+debug_field :: (fn(generic(F : Type), acc : _DbgState, name : &str, x : &F, where(F <: Debug)) -> _DbgState)({
+  mut(st) := acc;
+  st.out.write_str(cond((st.n == usize(0)) => "(", true => ", "));
+  x.debug_fmt(&mut st.out);
+  st.n = (st.n + usize(1));
+  st
+});
+/// `(a, b)` after the type or variant name; a struct without fields writes
+/// `()`, a variant without fields nothing.
+_debug_fields :: (fn(generic(T : Type), v : &T, f : &mut Formatter, unit_parens : bool, duck(T)) -> unit)({
+  st := Type.fold_fields(v, _DbgState(out : Formatter.new(), n : usize(0)), debug_field);
+  match(
+    st,
+    _DbgState(out : o, n : k) => {
+      f.write_str(o.finish().as_str());
+      cond(
+        (k > usize(0)) => f.write_str(")"),
+        unit_parens => f.write_str("()"),
+        true => ()
+      );
+    }
+  );
+});
+impl(
+  _SPt,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  where(T <: Hash),
+  _SBox(T),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  _SPt,
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("_SPt");
+      _debug_fields(self, f, true);
+    })
+  )
+);
+impl(
+  _SNone,
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("_SNone");
+      _debug_fields(self, f, true);
+    })
+  )
+);
+impl(
+  _SSh,
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("_SSh.");
+      f.write_str(Type.variant_name(self));
+      _debug_fields(self, f, false);
+    })
+  )
+);
+impl(
+  _SOne,
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("_SOne.");
+      f.write_str(Type.variant_name(self));
+      _debug_fields(self, f, false);
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  _SBox(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("_SBox");
+      _debug_fields(self, f, true);
+    })
+  )
+);
+impl(
+  _SNest,
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("_SNest");
+      _debug_fields(self, f, true);
+    })
+  )
+);
+/// The derived twins of the rest of the battery.
+_DNone :: struct();
+derive(_DNone, Debug);
+_DBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, tag : i32));
+derive(generic(T : Type), where(T <: Hash), _DBox(T), Hash);
+derive(generic(T : Type), where(T <: Debug), _DBox(T), Debug);
+_DNest :: struct(p : _DPt, s : _DSh);
+derive(_DNest, Debug);
+_s_hash :: (fn(generic(T : Type), v : &T, where(T <: Hash)) -> u64)({
+  mut(h) := DefaultHasher.new();
+  v.hash(&mut h);
+  h.finish()
+});
+
+test("a fold with a &mut H accumulator is Hash: the same hashes as derive", {
+  assert(_s_hash(&_SPt(x : i32(1), y : i32(2))) == _s_hash(&_DPt(x : i32(1), y : i32(2))), "a struct");
+  assert(_s_hash(&_SPt(x : i32(1), y : i32(2))) != _s_hash(&_SPt(x : i32(2), y : i32(1))), "the fields in order");
+  assert(_s_hash(&_SBox(i32)(value : i32(6), tag : i32(2))) == _s_hash(&_DBox(i32)(value : i32(6), tag : i32(2))), "a generic type");
+});
+
+test("a fold into a formatter is Debug: the same text as derive", {
+  assert(_SPt(x : i32(1), y : i32(2)).debug_string() == `_SPt(1, 2)`, "a struct");
+  assert(_DPt(x : i32(1), y : i32(2)).debug_string() == `_DPt(1, 2)`, "a struct, derived");
+  assert(_SNone().debug_string() == `_SNone()`, "a struct without fields");
+  assert(_DNone().debug_string() == `_DNone()`, "a struct without fields, derived");
+  assert(_SSh.Dot.debug_string() == `_SSh.Dot`, "a variant without fields");
+  assert(_DSh.Dot.debug_string() == `_DSh.Dot`, "a variant without fields, derived");
+  assert(_SSh.Seg(a : i32(1), b : i32(2)).debug_string() == `_SSh.Seg(1, 2)`, "a variant with fields");
+  assert(_DSh.Seg(a : i32(1), b : i32(2)).debug_string() == `_DSh.Seg(1, 2)`, "a variant with fields, derived");
+  assert(_SOne.Only(n : i32(3)).debug_string() == `_SOne.Only(3)`, "a one-variant enum");
+  assert(_DOne.Only(n : i32(3)).debug_string() == `_DOne.Only(3)`, "a one-variant enum, derived");
+  assert(_SBox(i32)(value : i32(6), tag : i32(2)).debug_string() == `_SBox(6, 2)`, "a generic type");
+  // The derived name is the impl head's, `_DBox(T)`
+  // (issues/2026-12-12-a-derived-debug-of-a-generic-type-names-the-binder-not-the-instance.md).
+  assert(_DBox(i32)(value : i32(6), tag : i32(2)).debug_string().ends_with("(6, 2)"), "a generic type, derived");
+  sn := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(k : i32(1)));
+  dn := _DNest(p : _DPt(x : i32(1), y : i32(2)), s : _DSh.Flag(k : i32(1)));
+  assert(sn.debug_string() == `_SNest(_SPt(1, 2), _SSh.Flag(1))`, "a nested type");
+  assert(dn.debug_string() == `_DNest(_DPt(1, 2), _DSh.Flag(1))`, "a nested type, derived");
+});
+
+/// `Clone` over a struct with a reference field: `F = &i32` is `Clone` as
+/// every `&T` is, and its clone is the copy
+/// (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
+_SRef :: struct(at : &i32, lo : usize);
+impl(_SRef, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+_DRef :: struct(at : &i32, lo : usize);
+derive(_DRef, Clone);
+_s_dup :: (fn(generic(F : Type), f : &F, where(F <: Clone)) -> F)(f.clone());
+
+test("a Clone bound that admits a reference type clones it as the copy", {
+  n := i32(5);
+  v := _SRef(at : &n, lo : usize(1));
+  w := v.clone();
+  dv := _DRef(at : &n, lo : usize(1));
+  dw := dv.clone();
+  assert((w.at.* == dw.at.*) && (w.lo == dw.lo), "a reference field, as derive");
+  r := &n;
+  x := _s_dup(&r);
+  assert(x.* == i32(5), "a bound's clone at F = &i32");
+  rr := &r;
+  y := rr.clone();
+  assert(y.* == i32(5), "a &&i32 receiver");
+});
+
+/// `try_build` over a generic type in its own impl: each field's type is the
+/// impl's binder, passed to the helper explicitly
+/// (issues/fixed/2026-12-12-an-explicit-generic-argument-naming-an-impl-binder-emits-an-instance-at-the-unresolved-binder.md).
+impl(
+  generic(T : Type),
+  where(T <: Take),
+  _SBox(T),
+  Take(take : (fn(c : &mut _Cursor) -> Option(Self))(match(Type.try_build(Self, c, take_field), .Ok(v) => .Some(v), .Err(_) => .None)))
+);
+
+test("try_build over a generic type in its own impl", {
+  mut(c) := _Cursor(items : Array(i32, 3)(7, 8, 9), at : usize(0));
+  b := _SBox(i32).take(&mut c);
+  assert(match(b, .Some(v) => ((v.value == i32(7)) && (v.tag == i32(8))), .None => false), "both fields, in order");
+  assert(match(_SBox(i32).take(&mut c), .Some(_) => false, .None => true), "the second field fails");
 });
 
 /// A helper of the wrong shape, for the F2 checks.
