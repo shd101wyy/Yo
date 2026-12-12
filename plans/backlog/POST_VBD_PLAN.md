@@ -313,7 +313,7 @@ features.
 | v0.2.85 | E-4c/d; AFA-5, AFA-6 | P-2 starts; ZSA A1 and A6 | SD; S4 starts; G-0d |
 | v0.2.86 | E-5 (errors as values done); AFA-7; the generators decision | P-1 (after the E-4 sweeps); P-4 (after E-3 and AFA-6) | S4 |
 | v0.2.87 | E-6c-2; G-1a; LH-5a; AFA-8; G-1b (merge gates: GENERATORS §9) | P-2 and P-1 end; ZSA C0 Generation A | S4 |
-| v0.2.88 | AFA-9 if adopted; G-2, G-3; G-1's Generation B; the eval's scope run; the `Box(C) <: Coroutine(R)` matcher fix beside G-2 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3; G-1's Generation B; the eval's scope run; the `Box(C) <: Coroutine(R)` matcher fix beside G-2 | C0 Generation B; A3; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
 | v0.2.89 | AFA-9 ends; G-4; C-1 (gated on the coroutine benchmarks), C-3 | A4 if N2 landed | DOV SF Generation B; DOV SE Generation A (D14, 2026-12-11) |
 | v0.2.90 | C-2 (forwarding impl, `Dyn`), C-4 (the C-1/C-3 surface) | — | DOV SE Generation B; G3 measured on `check ./src` |
 | v0.2.91 | — | — | DOV S6a (report by default) if G3, G5 and G6 hold (v0.2.90 if they hold by then) |
