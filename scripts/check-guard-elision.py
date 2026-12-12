@@ -181,6 +181,30 @@ def ok_function_of(report, f, row):
     return best[1] if best else None
 
 
+def split_diff(c_keep, c_erase):
+    """Diff the `keep` C against the `erase` C. Returns the removed `ensures`
+    asserts (pure deletions holding an `ensures failed` message), the guards
+    that were inside them (they leave with their assert, not by elision), and
+    every other changed hunk as (keep lines, erase line count)."""
+    lines_b = c_keep.split("\n")
+    lines_a = c_erase.split("\n")
+    erased = []
+    inside = set()
+    other = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines_b, lines_a, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        gone = lines_b[i1:i2]
+        msgs = ensures_asserts(gone)
+        if tag == "delete" and msgs:
+            erased += msgs
+            for line in gone:
+                inside |= guards(line)
+            continue
+        other.append((gone, j2 - j1))
+    return erased, inside, other
+
+
 def check(binary, src, work):
     """Returns a list of failure strings (empty = pass) and a status note."""
     base_a = os.path.join(work, "erase")
@@ -205,27 +229,16 @@ def check(binary, src, work):
     n_erased_reported, n_kept_reported = erased_counts(log_a)
     if ELIDED_LINE.search(log_b) or ERASED_LINE.search(log_b):
         fails.append("--proved-checks keep reported a removal")
-    removed = guards(c_b) - guards(c_a)
+    erased, inside, other = split_diff(c_b, c_a)
+    removed = guards(c_b) - guards(c_a) - inside
     added = guards(c_a) - guards(c_b)
     if added:
         fails.append(f"erase ADDED guards: {sorted(added)}")
-    lines_a = c_a.split("\n")
-    lines_b = c_b.split("\n")
-    # Pure deletions that hold an `ensures failed` message are removed
-    # asserts; every other differing line must carry a removed guard.
-    erased = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines_b, lines_a, autojunk=False).get_opcodes():
-        if tag == "equal":
-            continue
-        gone = lines_b[i1:i2]
-        msgs = ensures_asserts(gone)
-        if tag == "delete" and msgs:
-            if any(guards(line) for line in gone):
-                fails.append(f"a removed ensures assert hunk also holds a guard: {gone[0].strip()[:160]}")
-            erased += msgs
-            continue
-        if (i2 - i1) != (j2 - j1):
-            fails.append(f"a hunk that removes no ensures assert changed the line count ({i2 - i1} -> {j2 - j1})")
+    # Every changed hunk that removes no `ensures` assert must only swap
+    # guarded lines for bare ones, line for line.
+    for gone, n_new in other:
+        if len(gone) != n_new:
+            fails.append(f"a hunk that removes no ensures assert changed the line count ({len(gone)} -> {n_new})")
         for line in gone:
             if not (guards(line) & removed):
                 fails.append(f"a line without a removed guard changed: {line.strip()[:160]}")
@@ -287,9 +300,10 @@ def twins(binary, src, work, n_erased):
             if c_a != c_b:
                 fails.append(f"{name}: the C differs from --proved-checks keep")
             continue
-        if guards(c_a) != guards(c_b):
-            fails.append(f"{name}: erase removed a guard")
-        lost = len(ensures_asserts(c_b.split("\n"))) - len(ensures_asserts(c_a.split("\n")))
+        twin_erased, _inside, twin_other = split_diff(c_b, c_a)
+        if twin_other:
+            fails.append(f"{name}: erase changed more than the removed ensures asserts")
+        lost = len(twin_erased)
         if lost != n_erased:
             fails.append(f"{name}: erase removed {lost} ensures assert(s), the host build {n_erased}")
     return fails
