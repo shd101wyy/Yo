@@ -1,0 +1,32 @@
+{ println } :: import("std/fmt");
+ParseError :: enum(Bad(b : u8));
+derive(ParseError, Clone);
+digit :: (fn(b : u8) -> Result(i32, ParseError))(
+  cond(
+    ((b >= u8(48)) && (b <= u8(57))) => .Ok(i32(b - u8(48))),
+    true => .Err(.Bad(b : b))
+  )
+);
+// The clause allows no failure, so the `.Err` that `try` yields fails it.
+digits :: (
+  fn(text : String, ensures(yields(g, r => match(r, .Ok(_) => true, .Err(_) => false)))) -> (g : Impl(Iterator(Item := Result(i32, ParseError))))
+)(
+  gen({ text }() => {
+    mut(i) := usize(0);
+    while(i < text.len(), {
+      d := try(digit(text.byte_at(i)));
+      yield(.Ok(d));
+      i = (i + usize(1));
+    });
+  })
+);
+main :: (fn() -> unit)({
+  for(digits(String.from("12x")), r => {
+    match(
+      r,
+      .Ok(d) => println(`${d}`),
+      .Err(_) => println("failure")
+    );
+  });
+});
+export(main);

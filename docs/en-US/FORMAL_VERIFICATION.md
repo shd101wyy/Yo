@@ -480,6 +480,33 @@ a compile error before the verifier runs (`append_all(&xs, &mut xs)` is
 E0910). `distinct` is legal only in a `requires`, and it is never checked
 at runtime.
 
+### A generator's items: `yields`
+
+`yields(g, v => P)` in an `ensures` states that every item the function's
+labelled result `g` returns satisfies `P`. `v` names one item; `P` reads it and
+the parameters the generator captures, and anything else through `old(...)`,
+which is taken once when the generator is made:
+
+```yo
+below :: (
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+)(
+  gen({ limit }() => {
+    mut(i) := i32(0);
+    while(i < limit.*, {
+      yield(i);
+      i = (i + i32(1));
+    });
+  })
+);
+```
+
+Without a verify pragma the clause is an assert at each `yield`, and at the
+`.Err` item a `try` yields. A clause that reads a `&mut` parameter without
+`old(...)`, or a parameter the generator does not capture, is E0948. The
+verifier does not prove a `yields` clause yet: its function is a
+`subset-error`, never a silent `ok`.
+
 ### Pure functions in specs
 
 A function with no contracts whose body the verifier can express, which
@@ -1074,6 +1101,7 @@ runtime assert).
 | `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
 | `for` over an `ArrayList` variable, with `produced(xs)` in a leading `invariant(...)` (§Verified `for` loops); `for` over other collections | ✅ verified (R2); others later phases |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
+| `yields(g, v => P)` on a generator (§A generator's items) | 🚧 checked at run time; a `subset-error` in `verify` |
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |

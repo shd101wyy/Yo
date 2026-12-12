@@ -618,3 +618,55 @@ test("try in a gen body yields the failure and ends the generator (G14)", {
     });
   }, "whose item is `i32`");
 });
+/// G15a: every item is below the bound the call began with, `old(limit.*)`,
+/// taken once when the generator is made.
+_below :: (
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+)(
+  gen({ limit }() => {
+    mut(i) := i32(0);
+    while(i < limit.*, {
+      yield(i);
+      i = (i + i32(1));
+    });
+  })
+);
+/// G15a: a digit item is in `0..=9`; the clause is checked at the `yield`
+/// and at the `try`'s failure item.
+_checked_digits :: (
+  fn(
+    text : String,
+    ensures(yields(g, r => match(r, .Ok(d) => ((d >= i32(0)) && (d <= i32(9))), .Err(_) => true)))
+  ) -> (g : Impl(Iterator(Item := Result(i32, NumError))))
+)(
+  gen({ text }() => {
+    mut(i) := usize(0);
+    while(i < text.len(), {
+      d := try(_digit(text.byte_at(i)));
+      yield(.Ok(d));
+      i = (i + usize(1));
+    });
+  })
+);
+test("a yields clause is checked at each item, a try's failure included (G15a)", {
+  mut(n) := i32(4);
+  mut(sum) := i32(0);
+  for(_below(&mut n), v => {
+    sum = (sum + v);
+  });
+  assert(sum == i32(6), "0 + 1 + 2 + 3");
+  mut(oks) := usize(0);
+  mut(errs) := usize(0);
+  for(_checked_digits(String.from("19x")), r => {
+    match(
+      r,
+      .Ok(_) => {
+        oks = (oks + usize(1));
+      },
+      .Err(_) => {
+        errs = (errs + usize(1));
+      }
+    );
+  });
+  assert((oks == usize(2)) && (errs == usize(1)), "two digits, then the failure");
+});
