@@ -74,6 +74,7 @@ pragma(Pragma.AllowUnsafe);
   resolve_verify_mode,
   erased_fn_report_head
 } :: import("../builtins/contracts.yo");
+{ splice_yields_checks } :: import("../builtins/gen.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, is_unknown_val, no_values, shared_values } :: import("../../value.yo");
 { type_contains_some_type_for_codegen_param, impl_param_unmet_trait, judge_function_argument_markers } :: import("../trait-checking.yo");
 {
@@ -1390,8 +1391,22 @@ try_to_implement_function_by_function_type :: (
         ck_ensures_checkable.push(ensures_is_runtime_checkable(&ck_ensures(cke_i), &ctx.expr_info_table));
         cke_i = (cke_i + usize(1));
       });
+      // GENERATORS G15a: a `yields` clause is checked at each `yield` of a
+      // `gen` body, not after the body (its form rules hold in every mode).
+      body_expr_yields := try(
+        splice_yields_checks(
+          &body_expr_raw,
+          &ck_ensures,
+          &get_func_return_label(contract_key.clone()),
+          &get_func_return_type_expr(contract_key.clone()),
+          &param_labels.*.items,
+          &param_types.*.*.items,
+          in_ghost_context(ctx),
+          caller_env
+        )
+      );
       body_expr := wrap_function_body_with_contracts(
-        &body_expr_raw,
+        &body_expr_yields,
         &ck_requires,
         &ck_ensures,
         get_func_return_label(contract_key.clone()),

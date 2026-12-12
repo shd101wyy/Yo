@@ -39,6 +39,7 @@ json :: import("std/encoding/json");
 { available_parallelism } :: import("std/thread");
 { take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
+{ AstExpr, ast_expr_is_fn_call_of, ast_call_args_unmarked, BF_YIELDS, BF_GEN, BK_BEGIN } :: import("../expr.yo");
 {
   probe_solver,
   run_z3_script,
@@ -1458,6 +1459,32 @@ verify_and_strip_tasks :: (
           ti = (ti + usize(1));
           continue;
         });
+        // GENERATORS G15a: a `yields` clause is not proved yet (G15b,
+        // v0.2.89), so its function is outside the subset, never a silent
+        // `ok`; a hand-written iterator's result stays outside it after G15b.
+        match(
+          _yields_clause_construct(&t),
+          .Some(construct) => {
+            reports.push(
+              VerifyFnReport(
+                fn_id : t.fn_id.clone(),
+                mode : t.mode.clone(),
+                outcome : String.from("subset-error"),
+                obligations : ArrayList(VerifyFnObligation).new(),
+                subset_construct : construct,
+                subset_source : String.new(),
+                func_id : t.func_id.clone(),
+                is_law : t.is_law,
+                trivial : ArrayList(String).new(),
+                assumes : ArrayList(String).new(),
+                probes : ArrayList(VerifyProbeReport).new()
+              )
+            );
+            ti = (ti + usize(1));
+            continue;
+          },
+          .None => ()
+        );
         // V5 honest diagnostics: a body whose definition-time trial
         // SWALLOWED (E0902/E0401 class) reaches here hollow — report the
         // recorded CAUSE instead of walking into "untyped expression".
@@ -2298,6 +2325,36 @@ _unmangle_pairs :: (fn(fn_id : &String, ce : &ArrayList(String)) -> ArrayList(St
   });
   out
 });
+/// The construct a task's `yields` clause puts outside the verifier's
+/// subset (GENERATORS §7), `.None` without one.
+_yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
+  (has : bool) = false;
+  (i : usize) = usize(0);
+  while(i < t.ensures_exprs.len(), i = (i + usize(1)), {
+    if(ast_expr_is_fn_call_of(&t.ensures_exprs(i), BF_YIELDS, Option(usize).None), {
+      has = true;
+    });
+  });
+  if(!has, {
+    return(Option(String).None);
+  });
+  Option(String).Some(
+    if(
+      _tail_is_gen(&t.body),
+      String.from("a `yields` clause: proving it is GENERATORS G15b (v0.2.89); without `Pragma.Verify` it is an assert at each `yield`"),
+      String.from("a `yields` clause on a function whose body is not one `gen` expression (a hand-written iterator's result)")
+    )
+  )
+});
+/// `e` ends in a `gen` call: the call itself, or a block whose last
+/// statement does.
+_tail_is_gen :: (fn(e : &AstExpr) -> bool)(
+  cond(
+    ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).None) => true,
+    ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(ast_call_args_unmarked(e).last().cloned(), .Some(l) => recur(&l), .None => false),
+    true => false
+  )
+);
 export(
   VerifyMode,
   verify_mode_of_string,

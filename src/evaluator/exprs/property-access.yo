@@ -3143,6 +3143,26 @@ Raw pointer operations may dereference invalid memory.`
       );
     });
   });
+  // A member is named by an atom: a field or method name, a tuple index, `*`
+  // or a parenthesized operator (`x.(==)`). Anything else after the dot
+  // (`x.()`, `x.(a + b)`) names no member. Returned below without an
+  // ExprInfo, it passed `check` in statement position and reached codegen
+  // as an untranspiled body (issues/fixed/2026-12-11-a-zero-argument-dyn-fn-unit-call-does-not-transpile.md).
+  if(!ast_expr_is_atom(&property_expr), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(&property_expr),
+              `\`${ast_expr_to_string(&property_expr)}\` after \`.\` names no member: a member is a field or method name, a tuple index, \`*\` or a parenthesized operator such as \`.(==)\`.`,
+              Option(String).Some(String.from("to call a callable value write `f()`; through a reference or an `Rc`, dereference to the callable first: `f.*()`, or `f.*.*()` for an `&Rc(Dyn(Fn(...)))`"))
+            )
+          )
+        )
+      )
+    )
+  });
   // -------------------------------------------------------------------------
   // Fallback: property access could not be resolved at compile time.
   // Return expr without setting ExprInfo — codegen / function.yo will handle.
