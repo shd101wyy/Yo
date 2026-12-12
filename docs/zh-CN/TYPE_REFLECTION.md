@@ -459,7 +459,7 @@ take_field :: (fn(generic(F : Type), ctx : &mut Cursor, name : &str, where(F <: 
     (ctx.at < usize(2)) => {
       v := ctx.items(ctx.at);
       ctx.at = (ctx.at + usize(1));
-      .Ok(F.from(v))
+      .Ok((F <: From(i32)).from(v))
     },
     true => .Err(String.from(name))
   )
