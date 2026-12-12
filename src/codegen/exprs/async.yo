@@ -3249,14 +3249,15 @@ _copy_string_map :: (fn(src : &HashMap(String, String)) -> HashMap(String, Strin
 /// stored twice, plans/archive/ASYNC_STATE_MACHINE_GENERATION.md §3.4). The struct
 /// definition and the resume function both read this one result.
 _block_cross_boundary :: (fn(block : &DeferredAsyncBlock, context : &FunctionGenerationContext) -> CrossBoundaryResult)(
-  frame_cross_boundary(&block.*.*.body_expr, &block.*.*.analysis, &block.*.*.closure_param_slots, &block.*.*.async_block_id, context)
+  frame_cross_boundary(&block.*.*.body_expr, &block.*.*.analysis, &block.*.*.closure_param_slots, &ArrayList(CapturedVariable).new(), &block.*.*.async_block_id, context)
 );
 /// The locals of the body `body_expr` (analysed as `analysis`) that live
 /// across a suspension and so take a field of its frame: an `io.async`
 /// block's (`block_id`, whose closure parameters `closure_param_slots` have
-/// slots of their own) or a `gen` body's.
-frame_cross_boundary :: (fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResult, closure_param_slots : &Option(ArrayList(ClosureParamSlot)), block_id : &String, context : &FunctionGenerationContext) -> CrossBoundaryResult)({
-  cbr := compute_cross_boundary_variables(body_expr, analysis, context);
+/// slots of their own) or a `gen`/`coro` body's (a coroutine's parameter is
+/// one of `entry_locals`, in scope from the body's entry).
+frame_cross_boundary :: (fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResult, closure_param_slots : &Option(ArrayList(ClosureParamSlot)), entry_locals : &ArrayList(CapturedVariable), block_id : &String, context : &FunctionGenerationContext) -> CrossBoundaryResult)({
+  cbr := compute_cross_boundary_variables(body_expr, analysis, entry_locals, context);
   param_sites := HashSet(String).new();
   match(
     closure_param_slots,

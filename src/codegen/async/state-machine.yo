@@ -879,9 +879,11 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
 /// loop it was defined before is live through the loop, and a local that is
 /// dropped at scope end, or whose address is taken, lives to the end of its
 /// scope. A node from another module (a lowering or a derived impl) makes positions
-/// incomparable, and then every local crosses, as before.
+/// incomparable, and then every local crosses, as before. `entry_locals` are
+/// bound as the body is entered (a coroutine's parameter): their scope is the
+/// whole body.
 compute_cross_boundary_variables :: (
-  fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResult, context : &FunctionGenerationContext) -> CrossBoundaryResult
+  fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResult, entry_locals : &ArrayList(CapturedVariable), context : &FunctionGenerationContext) -> CrossBoundaryResult
 )({
   captured_variables := &analysis.captured_variables;
   body_tok := ast_expr_token(body_expr.clone());
@@ -912,6 +914,11 @@ compute_cross_boundary_variables :: (
     late_candidates : ArrayList(_LateCandidate).new()
   );
   body_end := _lv_span_end(body_expr.clone(), &mut w);
+  body_start := _lv_pos(&body_tok, &mut w);
+  (ei : usize) = usize(0);
+  while(ei < entry_locals.len(), ei = (ei + usize(1)), {
+    _lv_declare(&entry_locals(ei).base.id.to_string(), &entry_locals(ei).base.name, body_start, body_end, &mut w);
+  });
   _lv_walk(body_expr.clone(), body_end, body_end, &mut w, context);
   { sites : sus_at, foreign : sus_foreign } := suspension_sites_of(&points, &w.module_path);
   // A `yield(v)` suspends once its item is evaluated: its site is the end of
