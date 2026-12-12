@@ -46,21 +46,27 @@ implicitly unsafe-capable.
 
 ## Fix
 
-**Fixed 2026-12-12** (v0.2.88, lane `jhparam`). The gate's walk
-(`_type_repr_contains_raw_ptr`, `src/types/utils.yo`) now skips a `_`-private
-pointer field when it runs for the parameter gate: a type whose pointer sits in
-a field that is not nameable outside its module (`JoinHandle`'s `__future`,
-`ArrayList`'s `_ptr`, `ScopedJoinHandle`'s `__future`) exposes no pointer to a
-caller. The pointee still counts, so `JoinHandle(*(u8))` stays rejected. This
-is the privacy rule VERDICTS-112 puts in place of the whole gate (UA-A), not a
-third name on the opaque-handle list beside `Io` and `Allocator`; the list
-stays for the two types whose pointer fields are public until UA-B makes them
-private. Private is the compiler's own rule (`is_private_member_name`: a `_`
-prefix, not `___`, not a positional `_0`).
+**Fixed 2026-12-12** (v0.2.88, lane `jhparam`; corrected by `fix/raw-view-private-ptr`).
+`JoinHandle(T)` and `ScopedJoinHandle(T)` are opaque handles in the parameter
+gate, as `Io` and `Allocator` are: `is_prelude_join_handle_struct`
+(`src/types/guards.yo`, a prelude-declared struct whose one field is
+`__future`) is exempt in `_type_repr_contains_raw_ptr` (`src/types/utils.yo`),
+and the type arguments are still walked, so a handle whose task returns a raw
+pointer stays rejected.
 
-`ScopedJoinHandle(T)` has the same shape and is no longer rejected by the gate
-either; its own second-class rules (E0909 and the others) apply where a value
-of it is used, not at the signature.
+The first fix (#2433) skipped every `_`-private pointer field, the rule
+VERDICTS-112 puts in place of the whole gate (UA-A). It also accepted a view
+over someone else's buffer (`View(T)` with `_ptr : ?*T` and no `Drop`),
+which `tests/raw-view-generic-owner.test.yo` pins as a raw view, and it
+turned develop red. A `JoinHandle` declares no `Drop` (its release is
+synthesized), so the existing owner rule (a `?*E` field plus the type's own
+`Drop`) cannot cover it either; under today's gate the two types differ only
+in who declared them, so the exemption is by declaration, like `Io`'s. UA-A
+replaces the gate and the test together.
+
+`ScopedJoinHandle(T)` has the same shape and is no longer rejected by the
+gate; its own second-class rules (E0909 and the others) apply where a value of
+it is used, not at the signature.
 
 Regression test: `tests/async/join-handle-parameter.test.yo` (a safe file, no
 pragma): a helper taking a `JoinHandle(i32)`, one taking an

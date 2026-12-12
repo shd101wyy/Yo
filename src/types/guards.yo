@@ -143,6 +143,25 @@ is_prelude_allocator_struct :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The field of the prelude's `JoinHandle(T)` and `ScopedJoinHandle(T)`: the
+/// pointer to the task block.
+JOIN_HANDLE_FIELD :: "__future";
+/// Whether `t` is the prelude's `JoinHandle(T)` or `ScopedJoinHandle(T)`: a
+/// struct whose one field is `__future`, declared in the prelude. A
+/// type-function instance has no name of its own to match, so the field
+/// identifies it, as for `BoxFuture`. Safe code holds and passes on such a
+/// handle as an opaque value, as it does an `Io` or an `Allocator`.
+is_prelude_join_handle_struct :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.Struct({ id : sid, field_labels : fls })) => (
+      (fls.len() == usize(1))
+      && match(fls.get(usize(0)), .Some(l0) => (l0 == JOIN_HANDLE_FIELD), .None => false)
+      && match(type_decl_module(sid.clone()), .Some(m) => m.ends_with("prelude.yo"), .None => false)
+    ),
+    _ => false
+  )
+);
 // ---------------------------------------------------------------------------
 // c_include TYPE ADOPTION — "this Yo type IS the C type `Name` in <header>".
 //
@@ -1384,6 +1403,7 @@ export(
   enum_decls_differ,
   type_decl_module,
   is_prelude_io_struct,
+  is_prelude_join_handle_struct,
   BOX_FUTURE_FIELD,
   is_box_future_type,
   box_future_output,

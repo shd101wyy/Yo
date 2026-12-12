@@ -69,7 +69,7 @@ main :: (fn() -> unit)({
 
 原则：**任何可能让用户写出 UB 的构造都被门控。** 用户既然无法构造原始指针，就无法解引用 —— 就这样。
 
-当类型持有的指针都在 `_` 私有字段里（类型所在模块之外的代码够不到这些字段）时，它可以作为参数类型。`JoinHandle(T)`、`ScopedJoinHandle(T)`、`ArrayList(T)` 和其他拥有型容器都是这样的类型，所以安全文件可以写 `fn(h : JoinHandle(i32), io : Io)` 和 `fn(hs : &ArrayList(JoinHandle(i32)))`。带公开指针字段的结构体不是；私有指针所指向的内容仍然计入：持有指向 `*(u8)` 的指针的类型不能作为参数类型。
+prelude 的 `Io`、`Allocator`、`JoinHandle(T)` 和 `ScopedJoinHandle(T)` 是不透明句柄：安全文件可以把它们写成参数类型，所以 `fn(h : JoinHandle(i32), io : Io)` 和 `fn(hs : &ArrayList(JoinHandle(i32)))` 无需该 pragma 即可编译。持有其他原始指针的类型不能作为参数类型，任务返回原始指针的句柄也不行。
 
 ## 乐观恐慌词汇：安全代码禁用 `unwrap`
 
