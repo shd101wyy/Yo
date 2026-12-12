@@ -94,6 +94,12 @@ VerifyRunConfig :: struct(
   /// when it records guard sites, `yo verify --elision`). Not part of the
   /// cache key: each obligation is its own query.
   (elision_obligations : bool) ?= false,
+  /// `yo compile --proved-checks erase` (plans/backlog/DEFAULT_ON_VERIFICATION.md
+  /// D14): the strip pass leaves a proved `ensures` assert out of the emitted
+  /// code when SAFE_MODE_5B §5.1 holds for it, as guard elision does for a
+  /// guard. Off, no proof removes anything. Not part of the cache key: it
+  /// decides what a verdict does, not what it is.
+  (erase_proved_checks : bool) ?= false,
   /// How many solver processes run at once (`--jobs`; §5 item 5 of
   /// plans/backlog/DEFAULT_ON_VERIFICATION.md). Not part of the cache key:
   /// each query is its own process, so its answer does not depend on how
@@ -914,7 +920,13 @@ VerifyFnReport :: struct(
   /// S2b: the clauses the probe could not encode (`unprobed`), and the
   /// clauses that are `r == <the body's own tail expression>` (`restated`).
   (unprobed : usize) ?= usize(0),
-  (restated : usize) ?= usize(0)
+  (restated : usize) ?= usize(0),
+  /// Under `erase_proved_checks`: the spliced `ensures` asserts the strip
+  /// pass left out of the body (one per clause per exit), and those whose
+  /// clause proved at every exit but that stay, because the function is not
+  /// `ok` or a proof rests on an assumption nothing checks at run time.
+  (ensures_erased : usize) ?= usize(0),
+  (ensures_kept : usize) ?= usize(0)
 );
 derive(VerifyFnReport, Clone);
 /// True when a report passed WITHOUT proving anything: outcome `ok` and an
@@ -1156,13 +1168,16 @@ verify_coverage_gap :: (fn(sum : &VerifySummary) -> Option(VerifyCoverageGap))(
 verify_registered_functions :: (fn(cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyFnReport))(
   verify_and_strip_tasks(cfg, binary, take_verify_tasks())
 );
-/// The per-ensures-index PROVED table for the strip pass, parsed from the
+/// The per-ensures-index table of the strip pass, parsed from the
 /// obligation names: `<fn_id>/ensures#N` for the body's value and
 /// `<fn_id>/ensures#N@row:col` for each `return` (E-1v). The `ensures#N`
-/// asserts are stripped together, at the tail and at every `return`, so N is
-/// proved only when every exit's obligation for it proved. Indices beyond the
-/// parsed max default to NOT proved (conservative: keep the assert).
-_proved_ensures :: (fn(obligations : &ArrayList(VerifyFnObligation)) -> ArrayList(bool))({
+/// asserts are stripped together, at the tail and at every `return`, so N
+/// qualifies only when every exit's obligation for it is `Proved` and, with
+/// `elidable`, also has no unenforced assumption on its path
+/// (`VerifyFnObligation.elidable`; SAFE_MODE_5B §5.1 rules 1, 3 and 5).
+/// Indices beyond the parsed max default to false (conservative: keep the
+/// assert).
+_proved_ensures :: (fn(obligations : &ArrayList(VerifyFnObligation), elidable : bool) -> ArrayList(bool))({
   marks := ArrayList(bool).new();
   failed := ArrayList(usize).new();
   for(&obligations, obl => {
@@ -1177,6 +1192,9 @@ _proved_ensures :: (fn(obligations : &ArrayList(VerifyFnObligation)) -> ArrayLis
           // ArrayList has no set(): write through the raw pointer
           // (the bounds were just established above).
           unsafe(((marks.ptr().unwrap()).add(n)).* = true);
+          if(elidable && !obl.elidable, {
+            failed.push(n);
+          });
         },
         _ => {
           failed.push(n);
@@ -1191,6 +1209,35 @@ _proved_ensures :: (fn(obligations : &ArrayList(VerifyFnObligation)) -> ArrayLis
     });
   });
   marks
+});
+/// A per-clause table (indexed by `ensures#N`) in the order of the body's
+/// asserts: a proof-only clause has no assert (`VerifyTask.ensures_spliced`),
+/// so the strip's k-th assert is the k-th spliced clause, not clause k.
+_in_splice_order :: (fn(by_clause : &ArrayList(bool), spliced : &ArrayList(bool)) -> ArrayList(bool))({
+  out := ArrayList(bool).new();
+  (i : usize) = usize(0);
+  while(i < spliced.len(), {
+    if(spliced(i), {
+      out.push(match(by_clause.get(i).copied(), .Some(b) => b, .None => false));
+    });
+    i = (i + usize(1));
+  });
+  out
+});
+/// The exit obligations (`ensures#N` and every `ensures#N@row:col`) of the
+/// spliced clauses `pick` selects: one per assert the wrapper spliced.
+_ensures_asserts_of :: (fn(obligations : &ArrayList(VerifyFnObligation), spliced : &ArrayList(bool), pick : &ArrayList(bool)) -> usize)({
+  (n : usize) = usize(0);
+  for(&obligations, obl => {
+    match(
+      _ens_obligation_index(obl.name.clone()),
+      .Some(k) => if(match(spliced.get(k).copied(), .Some(b) => b, .None => false) && match(pick.get(k).copied(), .Some(b) => b, .None => false), {
+        n = (n + usize(1));
+      }),
+      .None => ()
+    );
+  });
+  n
 });
 /// Parse the `N` of an obligation name `/ensures#N`, `/ensures#N@row:col`
 /// or either with a repeat suffix `~K` (`.None` for every other obligation
@@ -1218,10 +1265,11 @@ _ens_obligation_index :: (fn(name : &String) -> Option(usize))({
   )
 });
 /// Verify an explicit task list (the check/compile integration drains
-/// first to decide whether a solver is needed at all). `verify+` tasks
-/// additionally get their PROVED `ensures` asserts stripped from the
-/// function body (plan task 6): the report's verdicts index-map onto the
-/// wrapper's splice order.
+/// first to decide whether a solver is needed at all). Under
+/// `cfg.erase_proved_checks` a task's `ensures` asserts whose clause
+/// qualifies (`_proved_ensures`) are stripped from the function body: the
+/// report's verdicts map onto the wrapper's splice order through
+/// `VerifyTask.ensures_spliced`.
 /// Record every guard these reports license codegen to remove
 /// (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.1): the
 /// function's outcome is `ok` (all-or-nothing, rule 2); the obligation is
@@ -1351,8 +1399,8 @@ verify_and_strip_tasks :: (
   register_recursion_cliques(tasks);
   // The call-site frame classifies a verify-mode callee by its task's body.
   register_frame_tasks(tasks);
-  // The `verify+` reports whose proved `ensures` asserts the strip pass
-  // removes, as (report index, task index): it runs after
+  // The reports whose proved `ensures` asserts the strip pass may remove,
+  // as (report index, task index): it runs after
   // `_cap_on_unproven_lemmas`, which can take a proof away.
   strip_reports := ArrayList(usize).new();
   strip_tasks := ArrayList(usize).new();
@@ -1518,12 +1566,10 @@ verify_and_strip_tasks :: (
               (worst == usize(1)) => String.from("unproven"),
               true => String.from("ok")
             );
-            // verify+ strip pass, below: `ensures#N` obligations that PROVED
-            // have their spliced asserts removed from the function body. A
-            // REFUTED function never reaches here (it is a compile error at
-            // the caller); unproven and infeasible ones keep their asserts
-            // (the fallback).
-            if(t.mode == "verify+", {
+            // The strip pass, below, under `--proved-checks erase` and in
+            // either proving mode: a clause's spliced asserts leave the body
+            // when SAFE_MODE_5B §5.1 holds for it.
+            if(cfg.erase_proved_checks, {
               strip_reports.push(reports.len());
               strip_tasks.push(ti);
             });
@@ -1557,8 +1603,18 @@ verify_and_strip_tasks :: (
     match(
       tasks.get(strip_tasks(si)).cloned(),
       .Some(st) => {
-        strip_proved_ensures_asserts(&st.func_val, _proved_ensures(&reports(strip_reports(si)).obligations));
-        ()
+        ri := strip_reports(si);
+        proved := _proved_ensures(&reports(ri).obligations, false);
+        // Rule 2: a function that is not `ok` erases nothing.
+        erasable := if(reports(ri).outcome == "ok", _proved_ensures(&reports(ri).obligations, true), ArrayList(bool).new());
+        kept := ArrayList(bool).new();
+        (ki : usize) = usize(0);
+        while(ki < proved.len(), {
+          kept.push(proved(ki) && !match(erasable.get(ki).copied(), .Some(b) => b, .None => false));
+          ki = (ki + usize(1));
+        });
+        reports(ri).ensures_erased = strip_proved_ensures_asserts(&st.func_val, &_in_splice_order(&erasable, &st.ensures_spliced));
+        reports(ri).ensures_kept = _ensures_asserts_of(&reports(ri).obligations, &st.ensures_spliced, &kept);
       },
       .None => ()
     );
@@ -2001,7 +2057,7 @@ _probe_assumed_contract :: (
 /// (`unsat`), and every proved obligation whose path carries that call's
 /// facts is re-asked as "is my own path satisfiable?" — an `unsat` there
 /// turns its `Proved` into `Infeasible`, so neither the outcome nor the
-/// `verify+` strip pass counts it.
+/// strip pass counts it.
 _run_call_probes :: (
   fn(
     all : &ArrayList(VcObligation),

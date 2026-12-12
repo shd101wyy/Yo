@@ -2097,7 +2097,7 @@ VerifyTask :: struct(
   table : ExprInfoTable,
   /// `"verify"` | `"verify+"` — only those modes register.
   mode : String,
-  /// The FuncVal itself — the `verify+` strip pass rewrites its boxed
+  /// The FuncVal itself — the strip pass (`--proved-checks erase`) marks its
   /// body data in place (dropping asserts whose predicates proved).
   func_val : EvalValue,
   /// V6 task 5: the signature carried `assumed()` — the verifier reports
@@ -2119,7 +2119,12 @@ VerifyTask :: struct(
   /// caller the verifier never walks can break, so no guard may be elided
   /// on it (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.1 rule 3).
   /// Empty = none enforced.
-  requires_enforced : ArrayList(bool)
+  requires_enforced : ArrayList(bool),
+  /// Per `ensures_exprs` entry: whether the wrapper spliced a runtime assert
+  /// for it (`ensures_spliced_flags`). The strip pass maps the proof of
+  /// `ensures#N` onto the body's asserts through it, since a proof-only
+  /// clause has none. Empty = none spliced.
+  ensures_spliced : ArrayList(bool)
 );
 derive(VerifyTask, Clone);
 (g_verify_tasks : RefCell(ArrayList(VerifyTask))) = RefCell(ArrayList(VerifyTask)).new(ArrayList(VerifyTask).new());
@@ -2256,12 +2261,11 @@ set_verify_mode_override :: (fn(m : &Option(String)) -> unit)({
 });
 /// Declare the verification target file set (and reset any previous one).
 /// The verification mode for a module: `"runtime"` | `"verify"` |
-/// `"verify+"` | `"ignore"`. The FILE's pragma is the source of truth when
-/// present (plans/backlog/FORMAL_VERIFICATION.md §"Verification modes");
-/// otherwise the CLI override decides; the default is today's `runtime`.
+/// `"verify+"`. The FILE's pragma is the source of truth when present
+/// (plans/backlog/FORMAL_VERIFICATION.md §"Verification modes"); otherwise
+/// the CLI override decides; the default is today's `runtime`.
 resolve_verify_mode :: (fn(module_path : &String) -> String)(
   cond(
-    file_has_pragma(Option(String).Some(module_path.clone()), Pragma.NoContracts) => String.from("ignore"),
     file_has_pragma(Option(String).Some(module_path.clone()), Pragma.Verify) => String.from("verify"),
     file_has_pragma(Option(String).Some(module_path.clone()), Pragma.VerifyOrAssert) => String.from("verify+"),
     true => match(
@@ -2506,7 +2510,8 @@ register_inherited_literal_verify_task :: (
       table : ctx.expr_info_table.clone(),
       mode : vmode,
       func_val : Rc.clone(func_val.*),
-      requires_enforced : enforced
+      requires_enforced : enforced,
+      ensures_spliced : ensures_spliced_flags(&inh.ensures, in_ghost_context(ctx), &ctx.expr_info_table)
     )
   );
   .Ok(())
@@ -3480,7 +3485,8 @@ register_impl_variance_task :: (
       table : ctx.expr_info_table.clone(),
       mode : __mode.clone(),
       func_val : Rc.new(EvalValueNode.UnitVal),
-      requires_enforced : ArrayList(bool).new()
+      requires_enforced : ArrayList(bool).new(),
+      ensures_spliced : ArrayList(bool).new()
     )
   );
   .Ok(())
@@ -3511,9 +3517,9 @@ _implies_assert :: (fn(a : &AstExpr, b : &AstExpr, tok : &Token) -> AstExpr)({
     )
   )
 });
-/// The `verify+` strip pass over the `ensures` asserts a checked
+/// The strip pass over the `ensures` asserts a checked
 /// `return({ (v : T) = e; assert(E1); ...; v })` carries (E-0b): `proved[i]`
-/// is the verdict of the block's i-th assert. Does not cross a nested
+/// decides the block's i-th assert. Does not cross a nested
 /// function or closure literal. Returns the number stripped.
 _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> usize)(
   match(
@@ -3567,13 +3573,13 @@ _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> us
     }
   )
 );
-/// The `verify+` strip pass (plan task 6): leave out of the emitted code
-/// the spliced `ensures failed` asserts of a wrapped function body whose
-/// corresponding obligation PROVED (the runtime check is dead weight —
-/// the proof replaces it). The asserts are recorded
-/// (`note_stripped_statement`), not removed from the AST. `proved[i]` is the verdict of `ensures#i`
-/// (index-aligned with the task's ensures order = the wrapper's splice
-/// order). The `requires failed` entry guards are KEPT: their proof
+/// The strip pass (`yo compile --proved-checks erase`): leave out of the
+/// emitted code the spliced `ensures failed` asserts of a wrapped function
+/// body whose clause the driver found erasable (`_proved_ensures` in
+/// src/verifier/driver.yo: proved at every exit, by SAFE_MODE_5B §5.1). The
+/// asserts are recorded (`note_stripped_statement`), not removed from the
+/// AST. `proved[k]` decides the k-th spliced clause, in the wrapper's splice
+/// order (a proof-only clause has no assert). The `requires failed` entry guards are KEPT: their proof
 /// obligation lives at CALL SITES (one per caller), and stripping a
 /// callee's guard because one caller proved it would be unsound.
 /// Returns the number of asserts stripped.
@@ -3871,6 +3877,24 @@ requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_erased_fn : bool, 
       cond(
         in_erased_fn => false,
         true => match(reqs.get(i).cloned(), .Some(p) => requires_is_runtime_checkable(&p, table), .None => false)
+      )
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+/// `VerifyTask.ensures_spliced` for a task's ensures, mirroring what
+/// `wrap_function_body_with_contracts` splices: in every mode a
+/// runtime-checkable ensures is asserted after the body, and nothing in
+/// erased code (a `logic` function or a `lemma`).
+ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, table : &ExprInfoTable) -> ArrayList(bool))({
+  out := ArrayList(bool).new();
+  (i : usize) = usize(0);
+  while(i < enss.len(), {
+    out.push(
+      cond(
+        in_erased_fn => false,
+        true => match(enss.get(i).cloned(), .Some(p) => ensures_is_runtime_checkable(&p, table), .None => false)
       )
     );
     i = (i + usize(1));
@@ -4239,11 +4263,7 @@ wrap_function_body_with_contracts :: (
     /// (`ensures_is_runtime_checkable`). Only those are ever spliced: a
     /// quantified clause or one that calls a `logic` function is proof-only in
     /// every mode.
-    ensures_checkable : &ArrayList(bool),
-    /// A verify task proves the `ensures` against this body in `verify` mode
-    /// (a `fn(...)` literal's own task). A closure literal has none, so its
-    /// `ensures` asserts stay in every mode.
-    ensures_proved_by_task : bool
+    ensures_checkable : &ArrayList(bool)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -4289,27 +4309,16 @@ wrap_function_body_with_contracts :: (
   // prelude, an imported dependency — keeps today's runtime behavior even
   // under a CLI override, so its un-verified contracts never lose their
   // asserts.
+  //
+  // Every mode splices the same asserts. Whether a proved `ensures` assert
+  // is left out of the emitted code is the build's decision
+  // (`yo compile --proved-checks erase`), made after the proofs by the strip
+  // pass (`verify_and_strip_tasks`) under one rule for every proving mode
+  // (plans/backlog/DEFAULT_ON_VERIFICATION.md D14).
   if(_is_verify_target(&body_tok.*.module_path.*), {
     mode := resolve_verify_mode(&body_tok.*.module_path.*);
-    // `ignore` (the `pragma(Pragma.NoContracts);` mode, or the CLI
-    // override) — erase contract clauses entirely.
-    if(mode == "ignore", {
-      return(Rc.clone(body.*));
-    });
     if((mode == "verify") || (mode == "verify+"), {
       flatten_body = false;
-    });
-    // `verify` — suppress the ENSURES asserts: the verifier proves each one
-    // against this body, so the proof replaces the check. The REQUIRES entry
-    // asserts stay, exactly as in `verify+`. A requires is proved at call
-    // sites, and a caller the verifier never walks (one outside the subset,
-    // an exported symbol's foreign caller, an indirect call through a function
-    // value) proves nothing, so without the assert nothing would establish it
-    // (issues/fixed/verify-mode-requires-is-unchecked-when-the-caller-is-outside-the-subset.md).
-    // The predicates were still type-checked at signature evaluation, so
-    // malformed ones error either way.
-    if((mode == "verify") && ensures_proved_by_task, {
-      splice_ensures = ArrayList(AstExpr).new();
     });
   });
   if((splice_requires.len() == usize(0)) && (splice_ensures.len() == usize(0)), {
@@ -4784,7 +4793,8 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       mode : law_mode.clone(),
       func_val : Rc.new(EvalValueNode.UnitVal),
       is_law : true,
-      requires_enforced : ArrayList(bool).new()
+      requires_enforced : ArrayList(bool).new(),
+      ensures_spliced : ArrayList(bool).new()
     )
   );
   .Ok(Rc.clone(expr.*))
@@ -4823,6 +4833,7 @@ export(
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable,
   requires_enforced_flags,
+  ensures_spliced_flags,
   ProvedGuardSite,
   record_proved_guard_site,
   clear_proved_guard_sites,

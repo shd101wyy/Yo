@@ -847,8 +847,9 @@ VcObligation :: struct(
   /// The runtime guard this obligation discharges; `.None` for contract,
   /// loop and assert obligations.
   (site : Option(GuardSite)) ?= Option(GuardSite).None,
-  /// Proved here, may this obligation remove its guard? False when an
-  /// unenforced assumption (`VcCtx.unenforced`) was on the path.
+  /// Proved here, may this obligation remove its check (its guard, or its
+  /// `ensures` clause's assert)? False when an unenforced assumption
+  /// (`VcCtx.unenforced`) was on the path or the body was verified abstractly.
   (elidable : bool) ?= false,
   /// 5b Phase 2 (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §6):
   /// an ELISION-ONLY obligation decides its guard and nothing else. Not
@@ -1724,8 +1725,11 @@ _emit :: (
       _ => Option(VcPreVerdict).None
     )
   );
-  // Elidable: a guard obligation with no unenforced assumption on the path.
-  (elidable : bool) = (site.is_some() && !ctx.body_abstract);
+  // Elidable: no unenforced assumption on the path, in a body verified
+  // concretely (SAFE_MODE_5B §5.1 rules 3 and 5). Computed for every
+  // obligation: a guard's decides its elision, an `ensures` clause's the
+  // strip of its assert (plans/backlog/DEFAULT_ON_VERIFICATION.md D14).
+  (elidable : bool) = !ctx.body_abstract;
   // The path's terms, encoded: the elidable test and the S2 callee facts
   // both look terms up in it.
   on_path := HashMap(String, bool).new();

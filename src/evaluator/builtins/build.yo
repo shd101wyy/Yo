@@ -104,7 +104,11 @@ BuildArtifact :: struct(
   /// cannot set these — the runner stamps them when it merges a
   /// dependency's `build.yo` artifacts into this registry.
   package_dir : String,
-  package_name : String
+  package_name : String,
+  /// `--proved-checks erase` for this artifact's compile: a check the
+  /// verifier proved leaves the binary (plans/backlog/DEFAULT_ON_VERIFICATION.md
+  /// D14). Off (`keep`), every runtime check stays.
+  (erase_proved_checks : bool) ?= false
 );
 derive(BuildArtifact, Clone);
 BuildTestSuite :: struct(
@@ -258,7 +262,8 @@ impl(
         linked_artifacts : artifact.linked_artifacts.clone(),
         linked_system_libs : artifact.linked_system_libs.clone(),
         package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone()
+        package_name : artifact.package_name.clone(),
+        erase_proved_checks : artifact.erase_proved_checks
       )
     );
     Option(String).None
@@ -289,7 +294,8 @@ impl(
         linked_artifacts : artifact.linked_artifacts.clone(),
         linked_system_libs : artifact.linked_system_libs.clone(),
         package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone()
+        package_name : artifact.package_name.clone(),
+        erase_proved_checks : artifact.erase_proved_checks
       )
     );
     Option(String).None
@@ -320,7 +326,8 @@ impl(
         linked_artifacts : artifact.linked_artifacts.clone(),
         linked_system_libs : artifact.linked_system_libs.clone(),
         package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone()
+        package_name : artifact.package_name.clone(),
+        erase_proved_checks : artifact.erase_proved_checks
       )
     );
     Option(String).None
@@ -959,7 +966,8 @@ _build_new_artifact :: (
     heap_size : usize,
     sanitize : &String,
     emit_c_to : &String,
-    emit_chunks : usize
+    emit_chunks : usize,
+    erase_proved_checks : bool
   ) -> BuildArtifact
 )(
   BuildArtifact(
@@ -984,9 +992,20 @@ _build_new_artifact :: (
     linked_artifacts : ArrayList(String).new(),
     linked_system_libs : ArrayList(String).new(),
     package_dir : String.new(),
-    package_name : String.new()
+    package_name : String.new(),
+    erase_proved_checks : erase_proved_checks
   )
 );
+/// The `proved_checks` argument of an artifact builtin at `idx`: `"keep"`
+/// (the default when absent) or `"erase"`; true for `erase`.
+_build_extract_proved_checks :: (fn(args : &ArrayList(AstExpr), idx : usize, expr : &AstExpr, ctx : &EvalContext) -> Result(bool, AnyError))({
+  v := try(_build_extract_string_or(args, idx, "proved_checks", String.from("keep"), expr, ctx));
+  cond(
+    (v == "keep") => .Ok(false),
+    (v == "erase") => .Ok(true),
+    true => .Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Build function: "proved_checks" expects "keep" or "erase", got "${v}"`))))
+  )
+});
 /// Attach `library_name` to `artifact_name`'s system-library list, if the
 /// artifact exists and does not already link it. Shared by `__yo_build_link`
 /// (system-library branch) and `__yo_build_link_system_library`.
@@ -1189,9 +1208,12 @@ evaluate_yo_build_functions :: (
     // the seven-argument form has neither, because the root module's
     // `global_allocator` chooses the heap (std/build.yo moves to it once the
     // seed carries this). The shorter form shifts `sanitize`, `emit_c_to` and
-    // `emit_chunks` down by one.
-    legacy_alloc := (args.len() != usize(7));
+    // `emit_chunks` down by one. Either takes `proved_checks` as one more,
+    // last argument (ten or eight; DEFAULT_ON_VERIFICATION D14).
+    short_form := ((args.len() == usize(7)) || (args.len() == usize(8)));
+    legacy_alloc := !short_form;
     shift := if(legacy_alloc, usize(0), usize(1));
+    proved_checks_at := if(legacy_alloc, usize(9), usize(7));
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
@@ -1203,7 +1225,8 @@ evaluate_yo_build_functions :: (
       if(legacy_alloc, _build_extract_usize_or(&args, usize(8), usize(16777216), ctx), usize(16777216)),
       try(_build_extract_string_or(&args, usize(5) - shift, "sanitize", String.from("none"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(6) - shift, "emit_c_to", String.new(), expr, ctx)),
-      _build_extract_usize_or(&args, usize(7) - shift, usize(0), ctx)
+      _build_extract_usize_or(&args, usize(7) - shift, usize(0), ctx),
+      try(_build_extract_proved_checks(&args, proved_checks_at, expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1220,7 +1243,8 @@ evaluate_yo_build_functions :: (
       usize(16777216),
       String.from("none"),
       String.new(),
-      usize(0)
+      usize(0),
+      try(_build_extract_proved_checks(&args, usize(4), expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_static_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1237,7 +1261,8 @@ evaluate_yo_build_functions :: (
       usize(16777216),
       String.from("none"),
       String.new(),
-      usize(0)
+      usize(0),
+      try(_build_extract_proved_checks(&args, usize(4), expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_shared_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
