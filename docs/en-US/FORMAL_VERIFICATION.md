@@ -229,6 +229,11 @@ outside its `requires`, is refuted in its own task, whatever the
 implementation. A member whose trait declares no contract is outside the
 subset at such a call.
 
+A generic function's clause is evaluated at the function's own types. One
+that does not evaluate there (it reads a member no bound of the type
+variable provides) is not dropped: the function is reported outside the
+subset with the error, whatever its other clauses prove.
+
 ### Loop invariants
 
 A `while` loop is verified through an invariant. `invariant(...)` is the
