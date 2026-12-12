@@ -14,7 +14,10 @@ Found 2026-12-13 by the v0.2.89 lane `rf1b` (`armref`), while writing run tests 
 ```yo
 { assert } :: import("std/assert");
 _S :: struct(n : i32);
-bump :: (fn(s : &mut _S) -> &mut _S)({ s.n = (s.n + i32(1)); s });
+bump :: (fn(s : &mut _S) -> &mut _S)({
+  s.n = (s.n + i32(1));
+  s
+});
 main :: (fn() -> unit)({
   mut(s) := _S(n : i32(0));
   c := (s.n == i32(0));

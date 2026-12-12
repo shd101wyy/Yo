@@ -14,7 +14,10 @@ reproduces on the `rf1bfix` build (`5e41b5ecb`) and on `armref`.
 ```yo
 { assert } :: import("std/assert");
 _S :: struct(n : i32);
-bump :: (fn(s : &mut _S) -> &mut _S)({ s.n = (s.n + i32(1)); s });
+bump :: (fn(s : &mut _S) -> &mut _S)({
+  s.n = (s.n + i32(1));
+  s
+});
 f :: (fn(h : &mut _S) -> unit)({
   (t : &mut _S) = bump(h);
   t.n = i32(9);
