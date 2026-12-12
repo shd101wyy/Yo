@@ -69,6 +69,7 @@ pragma(Pragma.AllowUnsafe);
   record_verify_task_def_eval_failure,
   evaluated_for_verify,
   prepare_callsite_contracts,
+  prepare_bound_member_contracts,
   _is_verify_target,
   resolve_verify_mode,
   erased_fn_report_head
@@ -90,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ ast_expr_to_string, ast_expr_is_fn_call_of, BF_DECREASES } :: import("../../expr.yo");
+{ ast_expr_to_string, ast_expr_is_fn_call_of, BF_DECREASES, BK_DUCK } :: import("../../expr.yo");
 {
   EvalContext,
   set_rerun_pending_def_evals_fn,
@@ -161,6 +162,7 @@ _evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &m
 // arm has only the error in scope, so its text rides a module global; reset
 // before each clause).
 (mut(g_pred_eval_failed) : bool) = false;
+(g_pred_eval_message : RefCell(String)) = RefCell(String).new(String.new());
 /// Definition sites whose diagnostics-only deferred trial ran clean (see the
 /// deferred-definition trial in `try_to_implement_function_by_function_type`).
 /// A compile-time function's body is cloned and re-evaluated on every call, so
@@ -177,13 +179,18 @@ _reset_pred_eval_failed :: (fn() -> unit)({
   ()
 });
 
-_flag_pred_eval_failed :: (fn(_msg : &String) -> unit)({
+_flag_pred_eval_failed :: (fn(msg : &String) -> unit)({
   g_pred_eval_failed = true;
-
+  msg_owned := msg.clone();
+  g_pred_eval_message.with_mut({ msg_owned }(m) => {
+    m.* = msg_owned;
+  });
   ()
 });
 
 _pred_eval_failed :: (fn() -> bool)(g_pred_eval_failed);
+/// The error of the last clause that failed to evaluate.
+_pred_eval_message :: (fn() -> String)(g_pred_eval_message.with(m => m.clone()));
 /// Evaluate one contract predicate for the verifier, SOFTLY: an error flags
 /// `g_pred_eval_failed` and yields `.None` instead of propagating.
 ///
@@ -1264,6 +1271,39 @@ _evaluate_as_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut Eval
 /// - Stores `ExprInfo` in the table and returns the annotated expression.
 ///
 ///
+/// Whether the signature of the function literal `expr` (`(fn(...) -> R)(body)`)
+/// lists a `duck(...)` clause.
+_signature_has_duck :: (fn(expr : &AstExpr) -> bool)({
+  callee := match(expr, Rc(.FnCall(_, sd_f, _, _, _)) => Rc.clone(sd_f.*), Rc(.Atom(_, _)) => return(false));
+  // `fn(...) -> R` is the `->` call whose left side is the `fn(...)` call.
+  sig := match(
+    &callee,
+    Rc(.FnCall(_, _, Rc(sd_arrow), _, _)) => cond(
+      ast_expr_is_fn_call_of(&callee, "->", Option(usize).Some(usize(2))) => match(sd_arrow.get(usize(0)).cloned(), .Some(l) => l, .None => return(false)),
+      true => Rc.clone(callee)
+    ),
+    Rc(.Atom(_, _)) => return(false)
+  );
+  match(
+    &sig,
+    Rc(.FnCall(_, _, Rc(sd_args), _, _)) => {
+      (sd_hit : bool) = false;
+      (sd_i : usize) = usize(0);
+      while((sd_i < sd_args.len()) && !sd_hit, {
+        match(
+          sd_args.get(sd_i),
+          .Some(sd_a) => {
+            sd_hit = ast_expr_is_fn_call_of(sd_a, BK_DUCK, Option(usize).None);
+          },
+          .None => ()
+        );
+        sd_i = (sd_i + usize(1));
+      });
+      sd_hit
+    },
+    Rc(.Atom(_, _)) => false
+  )
+});
 try_to_implement_function_by_function_type :: (
   fn(
     expr : &AstExpr,
@@ -1764,7 +1804,11 @@ try_to_implement_function_by_function_type :: (
           );
           evd_reqs := ArrayList(AstExpr).new();
           raw_reqs := get_func_requires_exprs(fn_val_id.clone());
-          _pred_soft_fail := false;
+          // A deferred (generic) fn's clause that does not evaluate at its
+          // own types is not dropped silently: the task reports it as outside
+          // the subset with this reason (VERDICTS-114 F3), never `ok` on the
+          // clauses that are left.
+          (pred_clause_failure : String) = String.new();
           (vr : usize) = usize(0);
           while(vr < raw_reqs.len(), {
             match(
@@ -1778,8 +1822,8 @@ try_to_implement_function_by_function_type :: (
                     },
                     .None => ()
                   );
-                  if(_pred_eval_failed(), {
-                    _pred_soft_fail = true;
+                  if(_pred_eval_failed() && pred_clause_failure.is_empty(), {
+                    pred_clause_failure = _pred_eval_message();
                   });
                 }, {
                   evd_reqs.push(try(evaluated_for_verify(rp.clone(), &pred_env, ctx)));
@@ -1804,8 +1848,8 @@ try_to_implement_function_by_function_type :: (
                     },
                     .None => ()
                   );
-                  if(_pred_eval_failed(), {
-                    _pred_soft_fail = true;
+                  if(_pred_eval_failed() && pred_clause_failure.is_empty(), {
+                    pred_clause_failure = _pred_eval_message();
                   });
                 }, {
                   evd_enss.push(try(evaluated_for_verify(ep.clone(), &pred_env, ctx)));
@@ -1837,7 +1881,10 @@ try_to_implement_function_by_function_type :: (
           if(should_defer_ft && !is_assumed, {
             dg_out := ArrayList(AstExpr).new();
             _trial_eval_fn_body(body_expr_raw.clone(), &pred_env, ctx, &mut dg_out);
-            ();
+            // GCM-4: a call of a bound's contracted member is proved
+            // against the trait's clauses, typed at the body's own type
+            // variables.
+            try(prepare_bound_member_contracts(body_expr_raw.clone(), &pred_env, ctx));
           });
           register_verify_task(
             VerifyTask(
@@ -1865,6 +1912,8 @@ try_to_implement_function_by_function_type :: (
               // assumed spec, `r.len()`, was untyped before — R1 slice 2).
               body_assumed : is_assumed,
               body_abstract : should_defer_ft,
+              body_duck : (should_defer_ft && _signature_has_duck(expr)),
+              clause_failure : if(pred_clause_failure.is_empty(), Option(String).None, Option(String).Some(pred_clause_failure)),
               requires_enforced : requires_enforced_flags(get_func_requires_exprs(fn_val_id.clone()), in_ghost_context(ctx), &ctx.expr_info_table)
             )
           );

@@ -62,6 +62,9 @@ pragma(Pragma.AllowUnsafe);
   erased_fn_def_of,
   refine_pred_chain_of,
   callsite_contracts_for,
+  CallsiteContracts,
+  BoundMemberCall,
+  lookup_bound_member_call,
   call_default_arg,
   specialized_base_of,
   VerifyTask,
@@ -655,6 +658,14 @@ _type_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
     // opaque value: an uninterpreted sort per type, which a body passes on
     // and never reads (`dyn(Box.new(e))` builds one, `_dyn_box_term`).
     _is_boxed_dyn_type(t) => {
+      dyn_nm := `__yo_dyn_${_smt_sanitize(type_key(t))}`;
+      _register_uninterpreted_sort(&dyn_nm);
+      Option(VcSort).Some(Rc.new(VcSortNode.Uninterpreted(name : dyn_nm)))
+    },
+    // A trait object behind a reference (`&Dyn(Tr)`, a handler): opaque
+    // too, one sort per trait set; a call on it is its trait's contract
+    // (`_bound_member_call_term`).
+    match(t_refine_inner(t), Rc(.DynT(_, _, _, _)) => true, _ => false) => {
       dyn_nm := `__yo_dyn_${_smt_sanitize(type_key(t))}`;
       _register_uninterpreted_sort(&dyn_nm);
       Option(VcSort).Some(Rc.new(VcSortNode.Uninterpreted(name : dyn_nm)))
@@ -7625,6 +7636,19 @@ _callee_call_term :: (
       },
       .None => ()
     );
+    // GCM-4: a bound's contracted member, called on a type variable of an
+    // abstractly verified body.
+    match(
+      (lookup_bound_member_call(&ast_expr_id(&callee_atom).to_string()), callsite_contracts_for(ast_expr_id(e).to_string())),
+      (.Some(bm), .Some(cs)) => {
+        return(_bound_member_call_term(ctx, e, args, info, &bm, &cs));
+      },
+      (.Some(bm2), .None) => {
+        _fail_subset(ctx, `call to the bound member \`${bm2.label}\` whose clauses do not evaluate at this call's types`, e);
+        return(Option(VcTerm).None);
+      },
+      _ => ()
+    );
     _fail_subset(ctx, String.from("call to an uncontracted, untyped callee"), e);
     return(Option(VcTerm).None);
   });
@@ -8131,6 +8155,167 @@ _callee_call_term :: (
   });
   Option(VcTerm).Some(ret_var)
 });
+/// GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS §7.2, LH-1): the call `e`
+/// of the trait member `bm` on a type variable of an abstractly verified
+/// body. The member is the same for every instantiation, so the call is the
+/// trait's contract `cs` (its clauses evaluated at this call's types): prove
+/// each `requires` with the member's parameters bound to the arguments,
+/// rebind every argument the member may write (a `&mut` parameter, the
+/// receiver included) to a fresh term, and assume each `ensures` over a fresh
+/// result bound to the member's return label. No implementation is read. The
+/// frame is open: an implementation is checked by its own `impl` tasks, and
+/// its frame by none (`_callee_frame_open`).
+_bound_member_call_term :: (
+  fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo, bm : &BoundMemberCall, cs : &CallsiteContracts)
+  -> Option(VcTerm)
+)({
+  callee_params := bm.params.clone();
+  eff_args := _call_bound_args(e, &_method_effective_args(ctx, e, args, &callee_params), callee_params.len());
+  if(eff_args.len() != callee_params.len(), {
+    _fail_subset(ctx, `a call of the bound member \`${bm.label}\` whose arguments do not match its parameters`, e);
+    return(Option(VcTerm).None);
+  });
+  if(ctx.label_depth > usize(0), {
+    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is not checked (a runtime-mode, verify+ or unverified function may change any list)"), e);
+    return(Option(VcTerm).None);
+  });
+  ctx.frame_effects = (ctx.frame_effects + usize(1));
+  arg_terms := ArrayList(VcTerm).new();
+  (i : usize) = usize(0);
+  while(i < eff_args.len(), {
+    match(
+      _expr_term(ctx, eff_args.get(i).cloned().unwrap()),
+      .Some(vt) => arg_terms.push(vt),
+      .None => {
+        return(Option(VcTerm).None);
+      }
+    );
+    i = (i + usize(1));
+  });
+  saved_names := ArrayList(String).new();
+  saved_vals := ArrayList(Option(VcTerm)).new();
+  (pbi : usize) = usize(0);
+  while(pbi < arg_terms.len(), {
+    cp := callee_params.get(pbi).cloned().unwrap();
+    saved_names.push(cp.clone());
+    saved_vals.push(ctx.vars.get(cp.clone()).cloned());
+    ctx.vars.insert(cp.clone(), arg_terms.get(pbi).cloned().unwrap());
+    pbi = (pbi + usize(1));
+  });
+  saved_label_depth := ctx.label_depth;
+  ctx.label_depth = (saved_label_depth + usize(1));
+  saved_phase := ctx.requires_phase;
+  (ri : usize) = usize(0);
+  while(ri < cs.reqs.len(), {
+    req := cs.reqs.get(ri).cloned().unwrap();
+    ctx.requires_phase = usize(2);
+    rt := _expr_term(ctx, &req);
+    ctx.requires_phase = saved_phase;
+    match(rt, .Some(rtt) => _emit(ctx, `requires#${ri.to_string()}`, ArrayList(VcTerm).new(), &rtt), .None => ());
+    ri = (ri + usize(1));
+  });
+  // The arguments the member may write: a `&mut` parameter (the receiver of
+  // an operation that changes its handler) and every list, the frame being
+  // open. Each written name stands for a fresh term after the call; the
+  // clauses read the term before it through `old(...)`.
+  havoc_names := ArrayList(String).new();
+  havoc_terms := ArrayList(VcTerm).new();
+  pre_map := HashMap(String, VcTerm).new();
+  member_slots := match(&bm.member_ty, Rc(.Func({ param_types : bm_pts })) => bm_pts.*.*.items.clone(), _ => ArrayList(TypeValue).new());
+  (hvi : usize) = usize(0);
+  while(hvi < eff_args.len(), {
+    hcp := callee_params.get(hvi).cloned().unwrap();
+    ha_arg := eff_args.get(hvi).cloned().unwrap();
+    hpre := arg_terms.get(hvi).cloned().unwrap();
+    place := _arg_place_atom(&ha_arg);
+    hnm := match(place.clone(), .Some(ha) => ast_expr_text(&ha).*.clone(), .None => String.new());
+    slot_mut := match(member_slots.get(hvi), .Some(ms) => t_slot_is_mut_ref(ms), .None => false);
+    writes_through := (slot_mut || ast_expr_is_fn_call_of(&ha_arg, "&mut", .Some(usize(1))));
+    if(writes_through && (hnm.len() == usize(0)), {
+      _fail_subset(ctx, String.from("a `&mut` argument that is not a plain name (the call may write it)"), &ha_arg);
+    });
+    sort_src := match(place, .Some(pa) => Rc.clone(pa), .None => ha_arg.clone());
+    typed_sort := match(
+      expr_info_table_get(&ctx.table, ast_expr_id(&sort_src)),
+      .Some(hinf) => _type_sort(&hinf.ty()),
+      .None => Option(VcSort).None
+    );
+    hsort := match(
+      ctx.array_sorts.get(hnm.clone()).cloned(),
+      .Some(asrt) => asrt,
+      .None => match(typed_sort, .Some(ts) => ts, .None => _havoc_binding_sort(&hpre))
+    );
+    if((writes_through && (hnm.len() > usize(0))) || _sort_holds_list(ctx, &hsort), {
+      fresh_h := _next_fresh(ctx);
+      hlabel := if(hnm.len() > usize(0), hnm.clone(), hcp.clone());
+      hnew := Rc.new(VcTermNode.Var(name : `__yo_mut${fresh_h.to_string()}_${hlabel}`, sort : hsort));
+      pre_map.insert(hcp.clone(), hpre);
+      ctx.vars.insert(hcp.clone(), Rc.clone(hnew));
+      if(hnm.len() > usize(0), {
+        havoc_names.push(hnm.clone());
+        havoc_terms.push(hnew);
+      });
+    });
+    hvi = (hvi + usize(1));
+  });
+  if(pre_map.len() > usize(0), {
+    ctx.call_pre = Option(HashMap(String, VcTerm)).Some(pre_map);
+  });
+  ret_sort := match(_type_sort(&info.ty()), .Some(rs) => rs, .None => Rc.new(VcSortNode.BoolS));
+  ret_name := `__ret_${_next_fresh(ctx).to_string()}`;
+  ret_var := Rc.new(VcTermNode.Var(name : ret_name.clone(), sort : ret_sort));
+  ctx.vars.insert(ret_name.clone(), Rc.clone(ret_var));
+  match(
+    &bm.ret_label,
+    .Some(cl) => {
+      saved_names.push(cl.clone());
+      saved_vals.push(ctx.vars.get(cl.clone()).cloned());
+      ctx.vars.insert(cl.clone(), Rc.clone(ret_var));
+    },
+    .None => ()
+  );
+  (ei : usize) = usize(0);
+  while(ei < cs.enss.len(), {
+    ens := cs.enss.get(ei).cloned().unwrap();
+    match(
+      _expr_term(ctx, &ens),
+      .Some(ett) => {
+        // Unenforced: an implementation outside `verify` mode answers it
+        // with a run-time check at most.
+        ctx.path.push(Rc.clone(ett));
+        ctx.unenforced.push(Rc.clone(ett));
+      },
+      .None => {
+        _fail_subset(ctx, String.from("callee ensures outside the subset (dropped assumption)"), &ens);
+      }
+    );
+    ei = (ei + usize(1));
+  });
+  ctx.call_pre = Option(HashMap(String, VcTerm)).None;
+  ctx.label_depth = saved_label_depth;
+  (si : usize) = saved_names.len();
+  while(si > usize(0), {
+    si = (si - usize(1));
+    sn := saved_names.get(si).cloned().unwrap();
+    match(
+      saved_vals.get(si).cloned().unwrap(),
+      .Some(old_) => {
+        ctx.vars.insert(sn.clone(), old_);
+      },
+      .None => {
+        ctx.vars.remove(sn.clone());
+        ()
+      }
+    );
+  });
+  (hri : usize) = usize(0);
+  while(hri < havoc_names.len(), {
+    ctx.vars.insert(havoc_names.get(hri).cloned().unwrap(), havoc_terms.get(hri).cloned().unwrap());
+    hri = (hri + usize(1));
+  });
+  _frame_havoc_lists(ctx, &havoc_names);
+  Option(VcTerm).Some(ret_var)
+});
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: record the facts a call
 /// spliced onto the path (`ctx.path` from `path_mark` on: the callee's
 /// `ensures`, and whatever walking them added). After a call to an
@@ -8497,7 +8682,9 @@ VerifyFnInput :: struct(
   (elision_obligations : bool) ?= false,
   /// The task's body is generic and verified abstractly: no obligation is
   /// elidable (§5.1 rule 5 of SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
-  (body_abstract : bool) ?= false
+  (body_abstract : bool) ?= false,
+  /// The body lists a binder in `duck(...)` (`VerifyTask.body_duck`).
+  (body_duck : bool) ?= false
 );
 /// The function-entry state every walk of a function starts from: the
 /// parameters bound as declared variables (a refined one assumes its
@@ -8929,7 +9116,13 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
     .Some(_) => true,
     .None => false
   );
-  if(!root_typed, {
+  // A `duck(...)` body is checked at each instantiation: its uses of the
+  // binder resolve through no bound, so no member of it has a contract the
+  // definition could be proved against (GCM-4).
+  if(input.body_duck, {
+    _fail_subset(&mut ctx, String.from("a `duck(...)` body is checked at each instantiation, not proved at its definition"), &input.body);
+  });
+  if(!root_typed && !input.body_duck, {
     _fail_subset(
       &mut ctx,
       String.from("the body carries no type information: its definition-time evaluation did not reach the body node and recorded no error (a compiler defect)"),
