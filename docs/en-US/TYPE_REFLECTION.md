@@ -382,13 +382,17 @@ comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into 
 
 ## Shape Forms
 
-Three builtin forms walk the fields and variants of a run-time value whose type is known where the form is written. They give a trait you write one body for every type: the type's `impl` names a helper function, and the form calls it once per field.
+Seven builtin forms walk the fields and variants of a value whose type is known where the form is written. They give a trait you write one body for every type: the type's `impl` names a helper function, and the form calls it once per field.
 
 | Form | Value |
 | --- | --- |
 | `Type.fold_fields(x, init, helper)` | `helper(helper(init, "a", &x.a), "b", &x.b)` over the fields of a struct, in declaration order; for an enum, over the fields of the active variant |
 | `Type.variant_index(x)` | the active variant's position in the enum's declaration, a `usize` from 0 |
 | `Type.variant_name(x)` | the active variant's name, a `&(str, static)` |
+| `Type.fold_fields2(a, b, init, helper, mismatch)` | `helper(helper(init, "a", &a.a, &b.a), "b", &a.b, &b.b)` over two values of one type; for an enum, over the payloads when both are the same variant, and `mismatch` when they are not |
+| `Type.map_fields(x, ctx, helper)` | a value of `x`'s type, the same variant for an enum, whose field `a` is `helper(ctx, "a", &x.a)` |
+| `Type.build(T, ctx, helper)` | the struct `T` whose field `a` is `helper(ctx, "a")`, the helper's `F` the field's type |
+| `Type.try_build(T, ctx, helper)` | `.Ok` of the struct `T` built from the helper's `.Ok` values, or the first `.Err` a helper call returns |
 
 ```yo
 { assert } :: import("std/assert");
@@ -427,3 +431,60 @@ export(main);
 
 - On a bare type variable `T` the form is E0634: no bound provides a type's fields. A binder listed in `duck(T)` is folded at each instantiation instead.
 - A struct with a `_`-private field is folded only in the module that declares it and its same-directory siblings (E0405). A malformed form (an operand that is not lent, a helper that is not a named function, a struct given to `Type.variant_index`) is E0636.
+
+### Pairs, copies and builds
+
+The other four forms are the shapes of `Eq` and `Ord` (two values read together), `Clone` (a value made from a value) and `Default` (a value made from nothing but its type):
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+same_field :: (fn(generic(F : Type), acc : bool, name : &str, x : &F, y : &F, where(F <: Eq(F))) -> bool)(acc && (x.* == y.*));
+clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, field : &F, where(F <: Clone)) -> F)(field.clone());
+default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());
+
+Point :: struct(x : i32, label : String);
+impl(Point, Eq(Point)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, same_field, false))));
+impl(Point, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(Point, Default(default : (fn() -> Self)(Type.build(Self, (), default_field))));
+
+Shape :: enum(Dot, Seg(a : i32, b : i32));
+impl(Shape, Eq(Shape)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, same_field, false))));
+
+/// A source a fallible build reads each field from, in order.
+Cursor :: struct(items : Array(i32, 2), at : usize);
+take_field :: (fn(generic(F : Type), ctx : &mut Cursor, name : &str, where(F <: From(i32))) -> Result(F, String))(
+  cond(
+    (ctx.at < usize(2)) => {
+      v := ctx.items(ctx.at);
+      ctx.at = (ctx.at + usize(1));
+      .Ok(F.from(v))
+    },
+    true => .Err(String.from(name))
+  )
+);
+Pair :: struct(a : i64, b : i64);
+
+main :: (fn() -> unit)({
+  p := Point(x : i32(1), label : String.from("p"));
+  assert(p.clone() == p, "a clone is equal");
+  d := Point.default();
+  assert((d.x == i32(0)) && (d.label == ``), "each field's own default");
+  assert(Shape.Seg(a : i32(1), b : i32(2)) == Shape.Seg(a : i32(1), b : i32(2)), "one variant: the payloads");
+  assert(!(Shape.Dot == Shape.Seg(a : i32(1), b : i32(2))), "two variants: the mismatch value");
+  mut(c) := Cursor(items : Array(i32, 2)(7, 8), at : usize(0));
+  r := Type.try_build(Pair, &mut c, take_field);
+  assert(match(r, .Ok(v) => ((v.a == i64(7)) && (v.b == i64(8))), .Err(_) => false), "both fields read");
+  r2 := Type.try_build(Pair, &mut c, take_field);
+  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `a`)), "the first failure");
+});
+export(main);
+```
+
+- `Type.fold_fields2` reads two lent values of one type (two types are E0636) and calls its helper with the field's name and the two fields. Its fifth operand, `mismatch`, is the fold's value when the two values are different variants of an enum, and it is evaluated only then: exactly one of `init` and `mismatch` is evaluated. A struct has no variants to differ, and its `mismatch` is still checked to be a value of the fold's type, with no code emitted for it. `Ord`'s `cmp` writes it as `cond((Type.variant_index(lhs) < Type.variant_index(rhs)) => Ordering.Less, true => Ordering.Greater)`.
+- `Type.map_fields`, `Type.build` and `Type.try_build` pass `ctx` to every helper call. It is evaluated once, before the first call (also for a type without fields), and it is `unit`, a `Copy` value or a reference, `&c` or `&mut c`: any other value is E0636. A `Clone` or `Default` impl passes `()`.
+- The helper of `Type.map_fields` is `(fn(generic(F : Type), ctx : C, name : &str, field : &F, where(F <: Tr)) -> F)`. The result has `x`'s type, and for an enum the variant of `x`.
+- The helper of `Type.build` is `(fn(generic(F : Type), ctx : C, name : &str, where(F <: Tr)) -> F)`, and the form passes each field's type as `F`, `helper(generic(<the type of a>), ctx, "a")`. `T` is a struct: an enum is E0636, since it has no one variant to build.
+- The helper of `Type.try_build` returns `Result(F, E)`, and the form's value is `Result(T, E)`. The fields are built in declaration order, and the first `.Err` is the value: no later helper is called. The form does not return from the enclosing function. Write `try(Type.try_build(...))` for that.
+- A shape form has one number of operands for every type, evaluates to a value for every input, and never panics or returns on its own. Every operand is checked whether or not the shape uses it: a helper the shape never calls (a struct without fields) is still resolved, and one that is not a function with the form's number of parameters is E0636.

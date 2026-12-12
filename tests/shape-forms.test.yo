@@ -118,3 +118,232 @@ test("a shape form rejects an operand that is not lent, a non-shape type and a n
     Type.fold_fields(&l, i32(0), (acc, name, f) => acc)
   }, "named function");
 });
+
+
+// RF-1b (VERDICTS-116): `Type.fold_fields2`, `Type.map_fields`, `Type.build`
+// and `Type.try_build`. Each builtin derivation with a body, written as a
+// shape-form impl, gives the same results as `derive` over one battery of
+// types: a struct, a struct without fields, an enum with payload-free and
+// payload variants, a one-variant enum, a generic type and a nested type.
+
+/// `Eq`'s helper: one field pair.
+eq_field :: (fn(generic(F : Type), acc : bool, name : &str, x : &F, y : &F, where(F <: Eq(F))) -> bool)(acc && (x.* == y.*));
+/// `Ord`'s helper: the first field pair that differs decides.
+cmp_field :: (fn(generic(F : Type), acc : Ordering, name : &str, x : &F, y : &F, where(F <: Ord(F))) -> Ordering)(
+  match(acc, .Equal => x.cmp(y), o => o)
+);
+/// `Clone`'s helper: one field cloned; the context is unit.
+clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, field : &F, where(F <: Clone)) -> F)(field.clone());
+/// `Default`'s helper: one field's default; the context is unit.
+default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());
+
+/// The written impls of the battery.
+_SPt :: struct(x : i32, y : i32);
+_SNone :: struct();
+_SSh :: enum(Dot, Seg(a : i32, b : i32), Flag(on : bool));
+_SOne :: enum(Only(n : i32));
+_SBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T, tag : i32));
+_SNest :: struct(p : _SPt, s : _SSh);
+impl(_SPt, Eq(_SPt)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, eq_field, false))));
+impl(_SNone, Eq(_SNone)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, eq_field, false))));
+impl(_SSh, Eq(_SSh)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, eq_field, false))));
+impl(_SOne, Eq(_SOne)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, eq_field, false))));
+impl(generic(T : Type), where(T <: Eq(T)), _SBox(T), Eq(_SBox(T))((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, eq_field, false))));
+impl(_SNest, Eq(_SNest)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, eq_field, false))));
+/// `Ord`'s `cmp`: two different variants order by their declaration.
+_s_cmp :: (fn(a : &_SSh, b : &_SSh) -> Ordering)(
+  Type.fold_fields2(a, b, Ordering.Equal, cmp_field, cond((Type.variant_index(a) < Type.variant_index(b)) => Ordering.Less, true => Ordering.Greater))
+);
+_s_pt_cmp :: (fn(a : &_SPt, b : &_SPt) -> Ordering)(Type.fold_fields2(a, b, Ordering.Equal, cmp_field, Ordering.Equal));
+impl(_SPt, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(_SSh, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(_SOne, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(generic(T : Type), where(T <: Clone), _SBox(T), Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(_SNest, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(_SPt, Default(default : (fn() -> Self)(Type.build(Self, (), default_field))));
+impl(_SNone, Default(default : (fn() -> Self)(Type.build(Self, (), default_field))));
+impl(generic(T : Type), where(T <: Default), _SBox(T), Default(default : (fn() -> Self)(Type.build(Self, (), default_field))));
+
+/// The derived twins.
+_DPt :: struct(x : i32, y : i32);
+derive(_DPt, Eq, Ord, Clone, Default);
+_DSh :: enum(Dot, Seg(a : i32, b : i32), Flag(on : bool));
+derive(_DSh, Eq, Ord, Clone);
+_DOne :: enum(Only(n : i32));
+derive(_DOne, Eq, Clone);
+
+test("fold_fields2 is Eq: the same answers as derive", {
+  assert(_SPt(x : i32(1), y : i32(2)) == _SPt(x : i32(1), y : i32(2)), "equal structs");
+  assert(!(_SPt(x : i32(1), y : i32(2)) == _SPt(x : i32(1), y : i32(3))), "a differing field");
+  assert(_DPt(x : i32(1), y : i32(2)) == _DPt(x : i32(1), y : i32(2)), "the twin: equal");
+  assert(!(_DPt(x : i32(1), y : i32(2)) == _DPt(x : i32(1), y : i32(3))), "the twin: a differing field");
+  assert(_SNone() == _SNone(), "a struct without fields is the initial value");
+  assert(_SSh.Seg(a : i32(1), b : i32(2)) == _SSh.Seg(a : i32(1), b : i32(2)), "one variant, equal payloads");
+  assert(!(_SSh.Seg(a : i32(1), b : i32(2)) == _SSh.Seg(a : i32(1), b : i32(9))), "one variant, a differing payload");
+  assert(_SSh.Dot == _SSh.Dot, "a variant without fields");
+  assert(!(_SSh.Dot == _SSh.Flag(on : true)), "two variants: the mismatch value");
+  assert(!(_DSh.Dot == _DSh.Flag(on : true)) && (_DSh.Dot == _DSh.Dot), "the twin over the enum");
+  assert((_SOne.Only(n : i32(3)) == _SOne.Only(n : i32(3))) && !(_SOne.Only(n : i32(3)) == _SOne.Only(n : i32(4))), "a one-variant enum");
+  assert((_DOne.Only(n : i32(3)) == _DOne.Only(n : i32(3))) && !(_DOne.Only(n : i32(3)) == _DOne.Only(n : i32(4))), "the twin");
+  assert(_SBox(i32)(value : i32(5), tag : i32(1)) == _SBox(i32)(value : i32(5), tag : i32(1)), "a generic type under its impl's bound");
+  assert(!(_SBox(i32)(value : i32(5), tag : i32(1)) == _SBox(i32)(value : i32(6), tag : i32(1))), "a generic type's differing field");
+  n1 := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Dot);
+  n2 := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(on : false));
+  assert((n1 == n1) && !(n1 == n2), "a nested type reaches each field's own impl");
+});
+
+test("fold_fields2 is Ord's cmp: the same answers as derive", {
+  x := _SSh.Seg(a : i32(1), b : i32(2));
+  y := _SSh.Seg(a : i32(1), b : i32(3));
+  z := _SSh.Flag(on : false);
+  d := _SSh.Dot;
+  dx := _DSh.Seg(a : i32(1), b : i32(2));
+  dy := _DSh.Seg(a : i32(1), b : i32(3));
+  dz := _DSh.Flag(on : false);
+  dd := _DSh.Dot;
+  assert((_s_cmp(&x, &y) == Ordering.Less) && (dx.cmp(&dy) == Ordering.Less), "the first differing field decides");
+  assert((_s_cmp(&z, &x) == Ordering.Greater) && (dz.cmp(&dx) == Ordering.Greater), "a later variant orders after");
+  assert((_s_cmp(&d, &z) == Ordering.Less) && (dd.cmp(&dz) == Ordering.Less), "an earlier variant orders before");
+  assert((_s_cmp(&d, &d) == Ordering.Equal) && (dd.cmp(&dd) == Ordering.Equal), "equal");
+  p := _SPt(x : i32(2), y : i32(1));
+  q := _SPt(x : i32(1), y : i32(9));
+  dp := _DPt(x : i32(2), y : i32(1));
+  dq := _DPt(x : i32(1), y : i32(9));
+  assert((_s_pt_cmp(&p, &q) == Ordering.Greater) && (dp.cmp(&dq) == Ordering.Greater), "a struct: the first field decides");
+});
+
+/// A helper that collects the names of the field pairs that differ.
+_differing_names :: (fn(generic(F : Type), acc : String, name : &str, x : &F, y : &F, where(F <: Eq(F))) -> String)({
+  mut(out) := acc;
+  if(!(x.* == y.*), {
+    out.push_str(name);
+  });
+  out
+});
+
+test("fold_fields2 passes each field's name and evaluates exactly one of init and mismatch", {
+  a := _SPt(x : i32(1), y : i32(2));
+  c := _SPt(x : i32(1), y : i32(3));
+  assert(Type.fold_fields2(&a, &c, String.new(), _differing_names, String.from("never")) == `y`, "the names of the pairs that differ");
+  d := _SSh.Dot;
+  f := _SSh.Flag(on : true);
+  assert(Type.fold_fields2(&d, &f, String.from("init"), _differing_names, String.from("mismatch")) == `mismatch`, "two variants: mismatch");
+  assert(Type.fold_fields2(&d, &d, String.from("init"), _differing_names, String.from("mismatch")) == `init`, "one variant without fields: init");
+});
+
+test("map_fields is Clone: the same type, the same variant, each field the helper's", {
+  p := _SPt(x : i32(4), y : i32(5));
+  q := p.clone();
+  dq := _DPt(x : i32(4), y : i32(5)).clone();
+  assert((q.x == dq.x) && (q.y == dq.y), "a struct, as derive");
+  s := _SSh.Seg(a : i32(1), b : i32(2));
+  assert(s.clone() == s, "the same variant, its payload cloned");
+  assert(match(_SSh.Dot.clone(), .Dot => true, _ => false), "a variant without fields");
+  assert(_SOne.Only(n : i32(8)).clone() == _SOne.Only(n : i32(8)), "a one-variant enum");
+  b := _SBox(i32)(value : i32(6), tag : i32(2));
+  assert(b.clone() == b, "a generic type");
+  n := _SNest(p : _SPt(x : i32(1), y : i32(2)), s : _SSh.Flag(on : true));
+  assert(n.clone() == n, "a nested type");
+});
+
+/// A context map: every field shifted by the table's offset.
+_Table :: struct(offset : i32);
+Shift :: trait(shift : (fn(self : &Self, t : &_Table) -> Self));
+impl(i32, Shift(shift : (fn(self : &Self, t : &_Table) -> Self)(self.* + t.offset)));
+shift_field :: (fn(generic(F : Type), ctx : &_Table, name : &str, field : &F, where(F <: Shift)) -> F)(field.shift(ctx));
+impl(_SPt, Shift(shift : (fn(self : &Self, t : &_Table) -> Self)(Type.map_fields(self, t, shift_field))));
+
+test("map_fields passes its context to every helper call", {
+  t := _Table(offset : i32(10));
+  p := _SPt(x : i32(1), y : i32(2)).shift(&t);
+  assert((p.x == i32(11)) && (p.y == i32(12)), "each field shifted");
+});
+
+test("build is Default: each field the helper's, as derive", {
+  p := _SPt.default();
+  dp := _DPt.default();
+  assert((p.x == dp.x) && (p.y == dp.y), "a struct, as derive");
+  _e := _SNone.default();
+  b := _SBox(i32).default();
+  assert((b.value == i32(0)) && (b.tag == i32(0)), "a generic type");
+});
+
+/// A cursor every field of a fallible build reads from, in order.
+_Cursor :: struct(items : Array(i32, 3), at : usize);
+Take :: trait(take : (fn(c : &mut _Cursor) -> Option(Self)));
+impl(
+  i32,
+  Take(
+    take : (fn(c : &mut _Cursor) -> Option(Self))(
+      cond(
+        (c.at < usize(3)) => {
+          v := c.items(c.at);
+          c.at = (c.at + usize(1));
+          Option(i32).Some(v)
+        },
+        true => Option(i32).None
+      )
+    )
+  )
+);
+take_field :: (fn(generic(F : Type), ctx : &mut _Cursor, name : &str, where(F <: Take)) -> Result(F, String))(
+  match(F.take(ctx), .Some(v) => .Ok(v), .None => .Err(String.from(name)))
+);
+_Rec :: struct(a : i32, bb : i32);
+
+test("try_build is a Result: every field built, or the first failure, and no later helper call", {
+  mut(c) := _Cursor(items : Array(i32, 3)(7, 8, 9), at : usize(0));
+  r := Type.try_build(_Rec, &mut c, take_field);
+  assert(match(r, .Ok(v) => ((v.a == i32(7)) && (v.bb == i32(8))), .Err(_) => false), "both fields, in order");
+  assert(c.at == usize(2), "one helper call per field");
+  r2 := Type.try_build(_Rec, &mut c, take_field);
+  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `bb`)), "the second field fails");
+  assert(c.at == usize(3), "the first field read the last item");
+  r3 := Type.try_build(_Rec, &mut c, take_field);
+  assert(match(r3, .Ok(_) => false, .Err(e) => (e == `a`)), "the first failure stops the build");
+  assert(c.at == usize(3), "no call after the failure");
+});
+
+/// A helper of the wrong shape, for the F2 checks.
+_not_a_helper :: (fn(x : i32) -> i32)(x);
+
+test("a shape form checks every operand, whether or not the shape uses it", {
+  comptime_expect_error({
+    a := _SPt(x : i32(1), y : i32(2));
+    b := Line(a : i32(1), b : i32(2));
+    Type.fold_fields2(&a, &b, true, eq_field, false)
+  }, "two values of one type");
+  comptime_expect_error({
+    a := _SSh.Dot;
+    Type.fold_fields2(&a, &a, true, eq_field)
+  }, "five arguments");
+  comptime_expect_error({
+    a := _SPt(x : i32(1), y : i32(2));
+    Type.fold_fields2(&a, &a, true, eq_field, i32(0))
+  }, "the fold's type");
+  comptime_expect_error({
+    n := i32(3);
+    Type.build(n, (), default_field)
+  }, "is not a type");
+  comptime_expect_error(Type.build(_SSh, (), default_field), "an enum");
+  comptime_expect_error(Type.build(_SPt, default_field), "three arguments");
+  comptime_expect_error({
+    a := _SPt(x : i32(1), y : i32(2));
+    Type.map_fields(&a, (), (c, name, f) => f.clone())
+  }, "named function");
+  comptime_expect_error({
+    s := String.from("x");
+    a := _SPt(x : i32(1), y : i32(2));
+    Type.map_fields(&a, s, clone_field)
+  }, "not `Copy`");
+  comptime_expect_error(Type.try_build(_Rec, (), default_field), "returns a `Result`");
+  // A helper the shape never calls is still checked (F2).
+  comptime_expect_error({
+    e := _SNone();
+    Type.fold_fields(&e, i32(7), _not_a_helper)
+  }, "takes 3 parameters");
+  comptime_expect_error({
+    e := _SNone();
+    Type.fold_fields(&e, i32(7), _no_such_helper)
+  }, "_no_such_helper");
+});

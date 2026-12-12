@@ -382,13 +382,17 @@ comptime_assert(Type.is_compatible_with(struct(x : i32), A), "but it flows into 
 
 ## 形状形式（Shape Forms）
 
-三个内建形式遍历一个运行时值的字段和变体，前提是在写下形式的地方该值的类型已知。它们让你自己编写的 trait 对每个类型都只用一个函数体：类型的 `impl` 指定一个辅助函数，形式对每个字段调用它一次。
+七个内建形式遍历一个值的字段和变体，前提是在写下形式的地方该值的类型已知。它们让你自己编写的 trait 对每个类型都只用一个函数体：类型的 `impl` 指定一个辅助函数，形式对每个字段调用它一次。
 
 | 形式 | 值 |
 | --- | --- |
 | `Type.fold_fields(x, init, helper)` | 按声明顺序对结构体的字段计算 `helper(helper(init, "a", &x.a), "b", &x.b)`；对枚举则作用于当前变体的字段 |
 | `Type.variant_index(x)` | 当前变体在枚举声明中的位置，从 0 开始的 `usize` |
 | `Type.variant_name(x)` | 当前变体的名字，类型为 `&(str, static)` |
+| `Type.fold_fields2(a, b, init, helper, mismatch)` | 对同一类型的两个值计算 `helper(helper(init, "a", &a.a, &b.a), "b", &a.b, &b.b)`；对枚举，两者是同一变体时作用于其载荷，不是时得到 `mismatch` |
+| `Type.map_fields(x, ctx, helper)` | 一个与 `x` 同类型的值（对枚举是同一变体），其字段 `a` 为 `helper(ctx, "a", &x.a)` |
+| `Type.build(T, ctx, helper)` | 结构体 `T`，其字段 `a` 为 `helper(ctx, "a")`，辅助函数的 `F` 即该字段的类型 |
+| `Type.try_build(T, ctx, helper)` | 用辅助函数的 `.Ok` 值构造的结构体 `T` 的 `.Ok`，或某次辅助函数调用返回的第一个 `.Err` |
 
 ```yo
 { assert } :: import("std/assert");
@@ -427,3 +431,60 @@ export(main);
 
 - 对裸类型变量 `T` 使用形式报 E0634：没有任何约束提供类型的字段。列在 `duck(T)` 中的参数改为在每次实例化时折叠。
 - 带有 `_` 私有字段的结构体只能在声明它的模块及同目录的兄弟模块中折叠（E0405）。形式写法不对（操作数没有借出、辅助函数不是具名函数、把结构体交给 `Type.variant_index`）报 E0636。
+
+### 成对读取、复制与构造
+
+另外四个形式分别是 `Eq` 与 `Ord`（同时读取两个值）、`Clone`（由一个值得到一个值）和 `Default`（只凭类型得到一个值）的形状：
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+same_field :: (fn(generic(F : Type), acc : bool, name : &str, x : &F, y : &F, where(F <: Eq(F))) -> bool)(acc && (x.* == y.*));
+clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, field : &F, where(F <: Clone)) -> F)(field.clone());
+default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());
+
+Point :: struct(x : i32, label : String);
+impl(Point, Eq(Point)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, same_field, false))));
+impl(Point, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+impl(Point, Default(default : (fn() -> Self)(Type.build(Self, (), default_field))));
+
+Shape :: enum(Dot, Seg(a : i32, b : i32));
+impl(Shape, Eq(Shape)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(Type.fold_fields2(lhs, rhs, true, same_field, false))));
+
+/// 可失败构造按顺序从中读取每个字段的来源。
+Cursor :: struct(items : Array(i32, 2), at : usize);
+take_field :: (fn(generic(F : Type), ctx : &mut Cursor, name : &str, where(F <: From(i32))) -> Result(F, String))(
+  cond(
+    (ctx.at < usize(2)) => {
+      v := ctx.items(ctx.at);
+      ctx.at = (ctx.at + usize(1));
+      .Ok(F.from(v))
+    },
+    true => .Err(String.from(name))
+  )
+);
+Pair :: struct(a : i64, b : i64);
+
+main :: (fn() -> unit)({
+  p := Point(x : i32(1), label : String.from("p"));
+  assert(p.clone() == p, "克隆与原值相等");
+  d := Point.default();
+  assert((d.x == i32(0)) && (d.label == ``), "每个字段取其自身的默认值");
+  assert(Shape.Seg(a : i32(1), b : i32(2)) == Shape.Seg(a : i32(1), b : i32(2)), "同一变体：比较载荷");
+  assert(!(Shape.Dot == Shape.Seg(a : i32(1), b : i32(2))), "两个变体：mismatch 的值");
+  mut(c) := Cursor(items : Array(i32, 2)(7, 8), at : usize(0));
+  r := Type.try_build(Pair, &mut c, take_field);
+  assert(match(r, .Ok(v) => ((v.a == i64(7)) && (v.b == i64(8))), .Err(_) => false), "两个字段都已读取");
+  r2 := Type.try_build(Pair, &mut c, take_field);
+  assert(match(r2, .Ok(_) => false, .Err(e) => (e == `a`)), "第一个失败");
+});
+export(main);
+```
+
+- `Type.fold_fields2` 读取同一类型的两个借出值（类型不同报 E0636），以字段名和两个字段调用辅助函数。第五个操作数 `mismatch` 是两个值为枚举的不同变体时折叠的值，并且只在那时求值：`init` 与 `mismatch` 恰好有一个被求值。结构体没有可以不同的变体，它的 `mismatch` 仍会被检查为折叠类型的值，但不为它生成代码。`Ord` 的 `cmp` 把它写成 `cond((Type.variant_index(lhs) < Type.variant_index(rhs)) => Ordering.Less, true => Ordering.Greater)`。
+- `Type.map_fields`、`Type.build` 和 `Type.try_build` 把 `ctx` 传给每次辅助函数调用。它在第一次调用之前求值一次（字段为空的类型也是如此），并且是 `unit`、`Copy` 值或引用（`&c` 或 `&mut c`）：其他值报 E0636。`Clone` 或 `Default` 的 impl 传入 `()`。
+- `Type.map_fields` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, field : &F, where(F <: Tr)) -> F)`。结果的类型与 `x` 相同，对枚举则是 `x` 的变体。
+- `Type.build` 的辅助函数形如 `(fn(generic(F : Type), ctx : C, name : &str, where(F <: Tr)) -> F)`，形式把每个字段的类型作为 `F` 传入：`helper(generic(<a 的类型>), ctx, "a")`。`T` 是结构体：枚举报 E0636，因为它没有唯一可构造的变体。
+- `Type.try_build` 的辅助函数返回 `Result(F, E)`，形式的值是 `Result(T, E)`。字段按声明顺序构造，第一个 `.Err` 就是结果：其后的辅助函数不再调用。形式不会从外层函数返回；需要返回时写 `try(Type.try_build(...))`。
+- 形状形式对每种类型都只有一种操作数个数，对每个输入都求出一个值，自身从不 panic 也不返回。无论形状是否用到，每个操作数都会被检查：形状从不调用的辅助函数（例如字段为空的结构体）仍会被解析，若它不是具有该形式所需参数个数的函数，报 E0636。
