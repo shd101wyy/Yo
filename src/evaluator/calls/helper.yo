@@ -6121,13 +6121,17 @@ create_specialized_function_inline :: (
                   .None => ()
                 );
                 // A reference VALUE passed to a borrow slot whose declared
-                // pointee names no binder (`name : &str` given a `&str` or a
-                // string literal) is the reference itself, not a place lent
-                // to the slot: the parameter's type is the declared pointee,
-                // or the slot would be one reference deeper than the
-                // prototype it fills
+                // pointee names no binder and is not itself a reference
+                // (`name : &str` given a `&str` or a string literal) is the
+                // reference itself, not a place lent to the slot: the
+                // parameter's type is the declared pointee, or the slot would
+                // be one reference deeper than the prototype it fills
                 // (issues/fixed/2026-12-12-a-str-argument-of-a-generic-call-that-returns-a-reference-is-cast-to-a-pointer.md).
-                ref_value_arg := (match(sp_pt.get(spi), .Some(rv_slot) => t_slot_is_borrow(&rv_slot), .None => false) && (is_comptime_string_type(&rpt) || match(t_refine_inner(&rpt), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(&declared_pt));
+                // Under a pointee that is a reference (`self : &Self` at
+                // `Self = &str`) the argument is a place of that type, lent.
+                ref_value_arg := (
+                  match(sp_pt.get(spi), .Some(rv_slot) => t_slot_is_borrow(&rv_slot), .None => false) && (is_comptime_string_type(&rpt) || match(t_refine_inner(&rpt), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(&declared_pt) && !match(t_refine_inner(&declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)
+                );
                 use_ty := match(
                   closure_cap_ty,
                   .Some(cc_t) => Rc.clone(cc_t),
