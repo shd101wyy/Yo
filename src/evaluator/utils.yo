@@ -10993,58 +10993,14 @@ projection_call_mode_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(bool)
     Rc(.Atom(_, _)) => Option(bool).None
   )
 );
-/// The lending spelling the decision-24 mismatch suggests: a direct
-/// projection call as the user writes it — `self.items.walk_elem(cur)`, not
-/// the evaluator's callee-parenthesised `((self.items).walk_elem)(cur)` —
-/// with each argument's call-site borrow marker read through.
-_bare_projection_tail_text :: (fn(e : &AstExpr) -> String)({
-  s := ast_expr_strip_borrow_marker(e);
-  match(
-    Rc.clone(s),
-    Rc(.FnCall(_, pf, Rc(pargs), _, _)) => {
-      callee_txt := cond(
-        ast_expr_is_fn_call_of(&pf, BF_DOT, Option(usize).Some(usize(2))) => match(
-          pf,
-          Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(
-            dargs.get(usize(0)).cloned(),
-            .Some(recv) => `${local_borrow_place_text(&recv)}.${match(dargs.get(usize(1)).cloned(), .Some(m) => ast_expr_to_string(&m), .None => String.new())}`,
-            .None => ast_expr_to_string(&pf)
-          ),
-          Rc(.Atom(_, _)) => ast_expr_to_string(&pf)
-        ),
-        true => ast_expr_to_string(&pf)
-      );
-      (arg_txts : String) = String.new();
-      (i : usize) = usize(0);
-      while(i < pargs.len(), {
-        if(i > usize(0), {
-          arg_txts.push_str(", ");
-        });
-        match(pargs.get(i).cloned(), .Some(a) => arg_txts.push_str(ast_expr_to_string(&ast_expr_strip_borrow_marker(&a)).as_str()), .None => ());
-        i = (i + usize(1));
-      });
-      `${callee_txt}(${arg_txts})`
-    },
-    Rc(.Atom(_, _)) => ast_expr_to_string(&s)
-  )
-});
 /// The decision-24 mismatch of a projection body (`-> &T` / `-> &mut T`)
-/// whose value is not the place's address: one text for a concrete body
+/// whose value is not a reference to a place: one text for a concrete body
 /// (calls/function-type.yo) and a specialized generic one (calls/helper.yo).
-/// A body that forwards ANOTHER projection — its tail is a direct projection
-/// call — is the common user shape (a collection's `walk_elem` forwarding
-/// its inner list's), and the missing marker is the whole error: name the
-/// lending spelling, E0914's style for arguments, instead of only the
-/// abstract "write `&mut place`"
-/// (issues/fixed/2026-10-18-a-bare-projection-call-as-a-projection-body-is-a-misleading-e0601.md).
-projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, body_ty : &TypeValue, body : &AstExpr, ctx : &EvalContext) -> String)({
+/// A tail that calls another projection is a reference already (P8b,
+/// VERDICTS-45) and never reaches here.
+projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, body_ty : &TypeValue) -> String)({
   sigil := if(is_mut, "&mut ", "&");
-  fwd := if(
-    projection_call_mode_of(body, ctx).is_some(),
-    ` The body forwards another projection: a \`${sigil}${type_to_string(result_ty)}\` result lends it at the call site — write \`${sigil}${_bare_projection_tail_text(body)}\`.`,
-    String.new()
-  );
-  `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection: its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.${fwd}`
+  `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection: its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.`
 });
 /// The function type of the call `e`'s callee: its callee node's type, or,
 /// for a method resolved by the receiver-method dispatch (a generic impl's
