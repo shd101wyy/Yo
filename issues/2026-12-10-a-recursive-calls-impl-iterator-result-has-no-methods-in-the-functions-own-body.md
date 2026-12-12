@@ -1,6 +1,6 @@
 # A recursive call's `Impl(Iterator)` result has no methods in the function's own body
 
-**Severity:** S2 — a function returning `Impl(Iterator(Item := T))` cannot call a method on its own recursive call's result (E0610); it blocks every recursive generator, so GENERATORS G12's frame-cycle check (E0944) cannot be reached.
+**Severity:** S3 — a function returning `Impl(Iterator(Item := T))` whose body is not a `gen` cannot call a method on its own recursive call's result (E0610). Until 2026-12-11 (G-2) it also blocked every recursive generator; a `gen` body's recursive call is typed now (below), so what remains is a recursion through a hand-written or std iterator, which has the explicit-stack and box-of-`Dyn` workarounds.
 
 ## Symptom
 
@@ -35,17 +35,32 @@ nothing: the lookup that reads a `SomeT`'s trait bounds serves a generic
 parameter (`where(I <: Iterator(...))`), and a written `Impl` with no
 resolution falls through. The printed type has also lost its `Item := i32`.
 
-## Blocks
+## Blocked (until G-2)
 
 `tests/generators/corpus/` rows `gen-direct-recursion-unboxed`,
 `gen-mutual-recursion-unboxed` (G12, E0944) and `gen-recursion-not-across-yield`
-(G12's positive control), deferred in `scripts/generators-corpus.sh` to G-2,
-whose boxed-recursion row needs the same fix. G12's detection
-(`src/evaluator/builtins/gen.yo`, `_check_frame_cycle`) is in the tree and
-unexercised until then. The E0944 registry entry's bad example stops at E0610 too:
-`tests/internal/diagnostics-registry-examples.test.yo` exempts its bad half
-(`_blocked_by_open_issue`), and the fix removes that exemption.
+(G12's positive control), the E0944 registry example's bad half and §9.2's
+boxed-recursion row. G-2 unblocked all of them (below).
+
+## Narrowed by G-2 (2026-12-11)
+
+A function whose result is a `gen` expression types a recursive call inside
+that body as the generator the body is building: the generator's type is made
+at the first such call (`recursive_gen_result`, `src/evaluator/builtins/gen.yo`,
+reached from `_evaluate_funcval_runtime_call` when the callee's body has no
+type yet) and keeps its identity once the body is evaluated. G12's detection
+(E0944) and its box repair, the corpus rows above and the E0944 registry
+example run on it; `tests/generators.test.yo` has the boxed, the mutual and the
+consumed-between-yields recursions.
+
+A body that is not a `gen` has no type to give the call before the body is
+evaluated: its hidden type is whatever the body's tail turns out to be. Typing
+the call by its bound (`Impl(Iterator(Item := i32))` used through `Iterator`
+alone, as Rust types a defining scope's opaque type) needs codegen to lower the
+call's unresolved `Impl` to the function's emitted result type, as AFA does for
+a boxed recursive `io.async` call (`_start_operand_c_type`).
 
 ## Fix
 
-Open. The regression test is the reproducer, which type-checks once fixed.
+Open for non-`gen` bodies. The regression test is the reproducer, which
+type-checks once fixed.

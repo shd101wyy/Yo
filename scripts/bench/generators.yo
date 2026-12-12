@@ -12,6 +12,8 @@
 //!   W5  in-order walk of a binary tree, the stack as a local
 //!   W6  an owned buffer live across the yield, with drop glue
 //!   W7  create, take 3, drop (the figure is per creation)
+//!   W8  W5's walk by recursion, each level's generator boxed (§4; recorded, not
+//!       gated; its hand-written arm is W5's, the stack as a local; natural only)
 //!
 //! "Natural" (`BENCH_OUT=0`) consumes each iterator through a generic function the C
 //! compiler is free to inline; W3, W4 and W5 borrow their source, as §1's `flatten`
@@ -20,7 +22,7 @@
 //! time so the vtable is not a constant; a box holds no reference (E0909), so out of
 //! line W3, W4 and W5 own their source (moved in, O(1)).
 //!
-//! Environment: `BENCH_W` (1..7), `BENCH_GEN` (0 = hand-written, 1 = `gen`),
+//! Environment: `BENCH_W` (1..8), `BENCH_GEN` (0 = hand-written, 1 = `gen`),
 //! `BENCH_OUT` (0, 1), `BENCH_COUNT` (items; W3 rounds to whole rows of 1000),
 //! `BENCH_CONSUME` (0 = the setup only), `BENCH_SIZES=1` (print `size_of` each
 //! iterator and exit).
@@ -473,6 +475,12 @@ _hand_box :: (fn(w : i64, count : i64, data : ArrayList(i64), words : ArrayList(
   )
 );
 
+// W8's hand-written arm: W5's walker over the shared tree.
+_hand_rec :: (fn(t : Rc(ArrayList(TNode)), root : i64) -> i64)({
+  mut(it) := tree_hand(&t.*, root);
+  _sum(&mut it)
+});
+
 _hand_sizes :: (fn() -> unit)({
   println(`size hand W1 ${size_of(HCount)}`);
   println(`size hand W2 ${size_of(HMap3)}`);
@@ -635,6 +643,27 @@ tree_gen_own :: (fn(t : ArrayList(TNode), root : i64) -> Impl(Iterator(Item := i
   })
 );
 
+// W8: W5's walk by recursion; each level walks its children through a box (§4).
+// The tree is shared by count: a box holds no generator that borrows (E0909,
+// issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
+tree_gen_rec :: (fn(t : Rc(ArrayList(TNode)), at : i64) -> Impl(Iterator(Item := i64)))(
+  gen({ t, at }() => {
+    cond(
+      (at < i64(0)) => {
+        return();
+      },
+      true => ()
+    );
+    for(Box.new(tree_gen_rec(Rc.clone(&t), t.*(usize(at)).left)), v => yield(v));
+    yield(t.*(usize(at)).value);
+    for(Box.new(tree_gen_rec(Rc.clone(&t), t.*(usize(at)).right)), v => yield(v));
+  })
+);
+_gen_rec :: (fn(t : Rc(ArrayList(TNode)), root : i64) -> i64)({
+  mut(it) := tree_gen_rec(t, root);
+  _sum(&mut it)
+});
+
 own_gen :: (fn(n : i64, k : i64) -> Impl(Iterator(Item := i64)))(
   gen({ n, k }() => {
     mut(buf) := ArrayList(i64).with_capacity(usize(k));
@@ -779,8 +808,16 @@ main :: (fn() -> unit)({
     (w == i64(5)) => _build_range(&mut tree, i64(0), count),
     true => i64(-1)
   );
+  mut(rec_tree) := ArrayList(TNode).new();
+  rec_root := cond(
+    (w == i64(8)) => _build_range(&mut rec_tree, i64(0), count),
+    true => i64(-1)
+  );
+  shared := Rc.new(rec_tree);
   s := cond(
     !consuming => i64(0),
+    ((w == i64(8)) && gen_arm) => _gen_rec(shared, rec_root),
+    (w == i64(8)) => _hand_rec(shared, rec_root),
     out => _run_out(gen_arm, w, count, data, words, tree, root),
     gen_arm => _gen_natural(w, count, &data, &words, &tree, root),
     true => _hand_natural(w, count, &data, &words, &tree, root)

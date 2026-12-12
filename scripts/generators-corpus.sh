@@ -78,14 +78,7 @@ declare -A RULE_CODES=([YIELD_PLACEMENT]="E0941" [LIVE_ACROSS_YIELD]="E0942" [BO
 # The rows whose verdict a later PR lands (GENERATORS.md §10), by id; every
 # `coro-` row is C-1's (COROUTINES.md §10).
 declare -A DEFERRED=(
-  [gen-boxed-recursion]="G-2: Box(I) <: Iterator"
-  [gen-box-dyn-at-slot]="G-2: Box(Dyn(Iterator)) as a for source"
-  [gen-try-result-item]="G-3: G14's try in a gen body"
-  [gen-try-on-option]="G-3: G14's try in a gen body"
-  [gen-try-no-from]="G-3: G14's try in a gen body"
-  [gen-direct-recursion-unboxed]="G-2: a recursive call's Impl(Iterator) result (issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md)"
-  [gen-mutual-recursion-unboxed]="G-2: a recursive call's Impl(Iterator) result (issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md)"
-  [gen-recursion-not-across-yield]="G-2: a recursive call's Impl(Iterator) result (issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md)"
+  [gen-boxed-recursion]="cells that carry origins (N2d): issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md"
   [gen-returns-borrow-of-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [gen-borrowed-place-written]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [gen-borrowing-at-spawn]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"

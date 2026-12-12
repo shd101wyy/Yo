@@ -13,7 +13,9 @@
 #
 # "natural" consumes through a generic function the C compiler may inline; "out of
 # line" consumes through `Box(Dyn(Iterator(Item := i64)))`. W7 is per creation (create,
-# take 3, drop), as in the model.
+# take 3, drop), as in the model. W8 is W5's walk by boxed recursion (GENERATORS.md §4),
+# against W5's hand-written walker: natural only, recorded and not gated (§9.2's
+# boxed-recursion row).
 #
 # Tables: instructions per item and gen ÷ hand (natural) or gen − hand (out of line);
 # allocations per item (valgrind memcheck on a `--allocator system` build, N =
@@ -26,7 +28,7 @@
 # by stubs: only the hand-written columns are filled and no gate is judged.
 #
 # Usage: YO=<yo-binary> [YO_STD=<std-dir>] [COUNT=1000000] [ALLOC_COUNT=100000]
-#          [CCS="gcc clang"] [WORKLOADS="1 2 3 4 5 6 7"] [RESULTS=<dir>] [HAND_ONLY=1]
+#          [CCS="gcc clang"] [WORKLOADS="1 2 3 4 5 6 7 8"] [RESULTS=<dir>] [HAND_ONLY=1]
 #          [YO_COMMIT=<the compiler's commit, recorded on the first line>] [BUILD_ONLY=1 | REUSE=1]
 #          scripts/bench-generators.sh
 # RESULTS keeps the binaries, the emitted C and raw.tsv (one line per measurement).
@@ -36,7 +38,7 @@ YO="${YO:-yo}"
 COUNT="${COUNT:-1000000}"
 ALLOC_COUNT="${ALLOC_COUNT:-100000}"
 CCS="${CCS:-gcc clang}"
-WORKLOADS="${WORKLOADS:-1 2 3 4 5 6 7}"
+WORKLOADS="${WORKLOADS:-1 2 3 4 5 6 7 8}"
 if [ -n "${RESULTS:-}" ]; then
   OUT="${RESULTS}"
   mkdir -p "${OUT}"
@@ -76,6 +78,7 @@ _gen_box :: (fn(w : i64, count : i64, data : ArrayList(i64), words : ArrayList(u
   panic("this build has no gen arms")
 );
 _gen_sizes :: (fn() -> unit)(println(`size gen none`));
+_gen_rec :: (fn(t : Rc(ArrayList(TNode)), root : i64) -> i64)(panic("this build has no gen arms"));
 EOF
   sed -e '/^\/\/ gen-arm:begin/,/^\/\/ gen-arm:end/{/^\/\/ gen-arm:end/r '"${OUT}/stubs.yo"'
 d}' "${HERE}/bench/generators.yo" > "${src}"
@@ -159,7 +162,11 @@ label() {
     5) echo "W5 tree, stack as a local" ;;
     6) echo "W6 owned buffer, drop glue" ;;
     7) echo "W7 create, take 3, drop" ;;
+    8) echo "W8 tree, boxed recursion" ;;
   esac
+}
+outs() { # <w>: the consumption modes measured (W8 has no out-of-line arm)
+  if [ "$1" = 8 ]; then echo 0; else echo 0 1; fi
 }
 
 declare -A IPI
@@ -175,6 +182,10 @@ for w in ${WORKLOADS}; do
     bin="${OUT}/bench-${cc}"
     [ -x "${bin}" ] || continue
     for o in 0 1; do
+      if [ "$(outs "${w}")" = 0 ] && [ "${o}" = 1 ]; then
+        printf ' %26s' "-"
+        continue
+      fi
       hand_sum=""
       for g in ${ARMS}; do
         v=$(per_item "${bin}" "${w}" "${g}" "${o}")
@@ -213,7 +224,7 @@ if command -v valgrind >/dev/null 2>&1; then
   printf '%-28s %18s %18s\n' workload natural "out of line"
   for w in ${WORKLOADS}; do
     printf '%-28s' "$(label "${w}")"
-    for o in 0 1; do
+    for o in $(outs "${w}"); do
       cell=""
       for g in ${ARMS}; do
         base=$(heap_allocs BENCH_W="${w}" BENCH_GEN="${g}" BENCH_OUT="${o}" BENCH_COUNT="${ALLOC_COUNT}" BENCH_CONSUME=0)
@@ -295,8 +306,8 @@ for cc in ${CCS}; do
     g=${IPI["${cc},${w},1,0"]}
     r=${g}
     num "${h}" && num "${g}" && r=$(awk "BEGIN { printf \"%.2f\", ${g} / ${h} }")
-    ho=${IPI["${cc},${w},0,1"]}
-    go=${IPI["${cc},${w},1,1"]}
+    ho=${IPI["${cc},${w},0,1"]:--}
+    go=${IPI["${cc},${w},1,1"]:--}
     d=${go}
     num "${ho}" && num "${go}" && d=$(awk "BEGIN { printf \"%.1f\", ${go} - ${ho} }")
     case "${w}" in
@@ -313,11 +324,18 @@ for cc in ${CCS}; do
         echo "rec.  W${w} ${cc} out of line gen−hand ${d} (recorded)"
         [ "${w}" = 2 ] && [ "$(le "${r}" 2.0)" = 0 ] && echo "NOTE  W2 ${cc} natural ${r} > 2.0: investigate (§9.2)"
         ;;
+      8)
+        echo "rec.  W8 ${cc} natural gen÷hand ${r} (boxed recursion, recorded)"
+        ;;
     esac
   done
 done
 if command -v valgrind >/dev/null 2>&1; then
   for w in ${WORKLOADS}; do
+    if [ "${w}" = 8 ]; then
+      echo "rec.  W8 allocations per item, hand / gen ${ALLOC["8,0,0"]:-} / ${ALLOC["8,1,0"]:-} (boxed recursion allocates, recorded)"
+      continue
+    fi
     d=CRASH
     num "${ALLOC["${w},1,0"]}" && num "${ALLOC["${w},0,0"]}" && d=$(awk "BEGIN { printf \"%.4f\", ${ALLOC["${w},1,0"]} - ${ALLOC["${w},0,0"]} }")
     verdict "$(le "${d}" 0)" "W${w} allocations per item, gen beyond hand ${d} <= 0 (natural)"

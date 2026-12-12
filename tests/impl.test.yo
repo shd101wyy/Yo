@@ -686,3 +686,47 @@ test("E.from(x) on an enum with two From impls picks the impl by the argument", 
   // The struct twin, which always worked.
   assert(_EfStruct.from(i32(3)).n == i32(3), "a struct with two From impls");
 });
+// A generic impl whose trait argument only the where clause names
+// (issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md):
+// `R` is bound from the trait a bound asks for, or at a method call from the
+// one instance of `Feed` the wrapped type implements.
+_Feed :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Out : Type,
+    feed : (fn(self : &mut Self, arg : R) -> Self.Out)
+  )
+);
+_Doubler :: struct(n : i64);
+impl(
+  _Doubler,
+  _Feed(i64)(
+    Out : i64,
+    feed : (fn(self : &mut Self, arg : i64) -> i64)({
+      self.n = (self.n + arg);
+      self.n * i64(2)
+    })
+  )
+);
+_Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(C : Type, R : Type),
+  where(C <: _Feed(R)),
+  _Wrap(C),
+  _Feed(R)(
+    Out : C.Out,
+    feed : (fn(self : &mut Self, arg : R) -> C.Out)(self.inner.feed(arg))
+  )
+);
+_drive :: (fn(generic(C : Type), c : &mut C, where(C <: _Feed(i64)(Out := i64))) -> i64)(c.feed(i64(3)));
+/// Implements `_Feed(bool)` only: `_Wrap(_Flag)` is no `_Feed(i64)`.
+_Flag :: struct(on : bool);
+impl(_Flag, _Feed(bool)(Out : bool, feed : (fn(self : &mut Self, arg : bool) -> bool)(self.on && arg)));
+test("a forwarding impl binds the trait argument the receiver does not name", {
+  mut(w) := _Wrap(_Doubler)(inner : _Doubler(n : i64(0)));
+  assert(_drive(&mut w) == i64(6), "through the bound: (0 + 3) * 2");
+  assert(w.feed(i64(4)) == i64(14), "a method call: (3 + 4) * 2");
+  mut(f) := _Wrap(_Flag)(inner : _Flag(on : true));
+  assert(f.feed(true), "R := bool from _Flag's one instance");
+  assert(Type.impls(_Wrap(_Doubler), _Feed(i64)), "the predicate holds at i64");
+  assert(!Type.impls(_Wrap(_Flag), _Feed(i64)), "_Flag implements no _Feed(i64)");
+});

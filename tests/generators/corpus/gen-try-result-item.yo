@@ -1,15 +1,22 @@
 // G positive (G14, §5): `try` yields the `.Err` and ends the generator.
 ParseError :: enum(Bad);
-parse :: (fn(s : &str) -> Result(i64, ParseError))(.Ok(i64(1)));
+digit :: (fn(b : u8) -> Result(i64, ParseError))(
+  cond(
+    ((b >= u8(48)) && (b <= u8(57))) => .Ok(i64(b - u8(48))),
+    true => .Err(.Bad)
+  )
+);
 numbers :: (fn(text : &str) -> Impl(Iterator(Item := Result(i64, ParseError))))(
   gen({ text }() => {
-    for(text.split(","), field => {
-      n := try(parse(field));
+    mut(i) := usize(0);
+    while(i < text.len(), {
+      n := try(digit(text.as_bytes()(i)));
       yield(.Ok(n));
+      i = (i + usize(1));
     });
   })
 );
 main :: (fn() -> unit)({
-  for(numbers("1,2"), r => ());
+  for(numbers("12"), r => ());
 });
 export(main);

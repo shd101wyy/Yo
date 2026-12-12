@@ -483,7 +483,7 @@ body per listed type.
   Clone)), AnyError, From(E)(…))`, would replace E-3's per-enum impls. *Probe*
   `p6b`: the declaration is accepted and `try` does not find it. That is the
   shape of the open
-  `issues/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`
+  `issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`
   (the matcher fix planned beside G-2, v0.2.88). Until then E-3's per-enum
   impls are right. E0935 also prints `AnyError` as `Box(Dyn(Display, ,
   Clone))`, the printer defect of

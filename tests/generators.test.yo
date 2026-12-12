@@ -446,3 +446,175 @@ test("a gen body has no completion value (G3, E0943)", {
     });
   }, "This `gen` body ends in a value of type");
 });
+// --- recursion through a box (GENERATORS.md §4, G12; G-2) --------------------
+TreeNode :: struct(value : i32, left : i32, right : i32);
+derive(TreeNode, Copy, Clone);
+/// A tree of five nodes, in-order 1 2 3 4 5, rooted at index 0.
+_tree5 :: (fn() -> ArrayList(TreeNode))({
+  mut(t) := ArrayList(TreeNode).new();
+  t.push(TreeNode(value : i32(3), left : i32(1), right : i32(2)));
+  t.push(TreeNode(value : i32(2), left : i32(3), right : i32(-1)));
+  t.push(TreeNode(value : i32(5), left : i32(4), right : i32(-1)));
+  t.push(TreeNode(value : i32(1), left : i32(-1), right : i32(-1)));
+  t.push(TreeNode(value : i32(4), left : i32(-1), right : i32(-1)));
+  t
+});
+/// In-order by recursion: each level walks its children through a box, so
+/// a frame holds a pointer to the next level's frame, not the frame itself.
+/// The tree is shared by count: a box of a generator that borrows is E0909
+/// until cells carry origins
+/// (issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
+in_order :: (fn(t : Rc(ArrayList(TreeNode)), at : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ t, at }() => {
+    if(at < i32(0), {
+      return();
+    });
+    n := t.*(usize(at));
+    for(Box.new(in_order(Rc.clone(&t), n.left)), v => yield(v));
+    yield(n.value);
+    for(Box.new(in_order(Rc.clone(&t), n.right)), v => yield(v));
+  })
+);
+/// Two generator functions that walk each other, each through a box.
+evens_down :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    if(n >= i32(0), {
+      yield(n);
+      for(Box.new(odds_down(n - i32(1))), v => yield(v));
+    });
+  })
+);
+odds_down :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    if(n >= i32(0), {
+      for(Box.new(evens_down(n - i32(1))), v => yield(v));
+    });
+  })
+);
+/// The size of the subtree at `at`: each recursive generator is consumed by
+/// a loop that ends before the `yield`, so it is no field of the frame and
+/// needs no box.
+subtree_size :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item := usize)))(
+  gen({ t, at }() => {
+    if(at < i32(0), {
+      return();
+    });
+    mut(below) := usize(0);
+    for(subtree_size(t, t(usize(at)).left), k => {
+      below = (below + k);
+    });
+    for(subtree_size(t, t(usize(at)).right), k => {
+      below = (below + k);
+    });
+    yield(below + usize(1));
+  })
+);
+test("a recursive generator walks its recursive call through a box", {
+  t := Rc.new(_tree5());
+  got := _collect_i32(in_order(Rc.clone(&t), i32(0)));
+  assert(got.len() == usize(5), "five nodes");
+  mut(k) := usize(0);
+  while(k < got.len(), k = (k + usize(1)), {
+    assert(got(k) == i32(k + usize(1)), "in order");
+  });
+  // Stopped early, the boxes it holds are dropped with it (ASan checks).
+  mut(it) := in_order(t, i32(0));
+  assert(match(it.next(), .Some(v) => (v == i32(1)), .None => false), "the leftmost first");
+});
+test("two generators walk each other through boxes", {
+  got := _collect_i32(evens_down(i32(4)));
+  assert((got.len() == usize(3)) && (got(usize(0)) == i32(4)) && (got(usize(2)) == i32(0)), "4 2 0: odds_down yields only what it walks");
+});
+test("a recursive call consumed between two yields is no field of the frame", {
+  t := _tree5();
+  mut(n) := usize(0);
+  for(subtree_size(&t, i32(0)), s => {
+    n = (n + s);
+  });
+  assert(n == usize(5), "the root's subtree has five nodes");
+  assert(subtree_size(&t, i32(1)).count() == usize(1), "one item per subtree");
+});
+test("a box of an iterator is an iterator", {
+  mut(s) := i32(0);
+  for(Box.new(evens(i32(6))), v => {
+    s = (s + v);
+  });
+  assert(s == i32(6), "0 + 2 + 4");
+  (b : Box(Dyn(Iterator(Item := i32)))) = dyn(Box.new(evens(i32(8))));
+  for(b, v => {
+    s = (s + v);
+  });
+  assert(s == i32(18), "6 + 0 + 2 + 4 + 6");
+  assert(Box.new(evens(i32(10))).map(x => (x * i32(2))).count() == usize(5), "an adapter takes a box");
+});
+// --- try in a gen body (GENERATORS.md §5, G14; G-3) --------------------------
+NumError :: enum(Empty, NotADigit(b : u8));
+derive(NumError, Clone);
+WrapError :: enum(Num(e : NumError));
+derive(WrapError, Clone);
+impl(WrapError, From(NumError)(from : (e -> .Num(e))));
+/// One digit of `b`, or the byte that is none.
+_digit :: (fn(b : u8) -> Result(i32, NumError))(
+  cond(
+    ((b >= u8(48)) && (b <= u8(57))) => .Ok(i32(b - u8(48))),
+    true => .Err(.NotADigit(b : b))
+  )
+);
+/// Each byte of `text` as a digit: `try` yields the first failure as an item
+/// and ends the generator.
+digits :: (fn(text : String) -> Impl(Iterator(Item := Result(i32, NumError))))(
+  gen({ text }() => {
+    if(text.len() == usize(0), {
+      yield(.Err(.Empty));
+      return();
+    });
+    mut(i) := usize(0);
+    while(i < text.len(), {
+      d := try(_digit(text.byte_at(i)));
+      yield(.Ok(d));
+      i = (i + usize(1));
+    });
+  })
+);
+/// The same through a `From`: the failure is converted before it is yielded.
+wrapped_digits :: (fn(text : String) -> Impl(Iterator(Item := Result(i32, WrapError))))(
+  gen({ text }() => {
+    mut(i) := usize(0);
+    while(i < text.len(), {
+      yield(.Ok(try(_digit(text.byte_at(i)))));
+      i = (i + usize(1));
+    });
+  })
+);
+test("try in a gen body yields the failure and ends the generator (G14)", {
+  mut(oks) := i32(0);
+  mut(errs) := usize(0);
+  for(digits(String.from("12x45")), r => {
+    match(
+      r,
+      .Ok(d) => {
+        oks = (oks + d);
+      },
+      .Err(e) => {
+        errs = (errs + usize(1));
+        assert(match(e, .NotADigit(b : b) => (b == u8(120)), _ => false), "the byte x");
+      }
+    );
+  });
+  assert((oks == i32(3)) && (errs == usize(1)), "1 + 2, then the failure, then nothing");
+  assert(digits(String.from("")).count() == usize(1), "one Empty item");
+  mut(seen) := usize(0);
+  for(wrapped_digits(String.from("7?")), r => {
+    seen = (seen + usize(1));
+    if(seen == usize(2), {
+      assert(match(r, .Err(.Num(e : .NotADigit(b : b))) => (b == u8(63)), _ => false), "converted through From");
+    });
+  });
+  assert(seen == usize(2), "7, then the converted failure");
+  comptime_expect_error({
+    _g := gen(() => {
+      yield(i32(1));
+      _v := try(_digit(u8(49)));
+    });
+  }, "whose item is `i32`");
+});
