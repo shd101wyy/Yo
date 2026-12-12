@@ -76,7 +76,12 @@ every proving mode splices its `ensures` asserts, and under `erase` the strip an
 elision follow SAFE_MODE_5B §5.1, computed for every obligation; `Pragma.NoContracts` is
 deleted; the three artifact builtins take `proved_checks` as one more argument and the
 build passes it to every compile. `yo verify --verify-mode` stays for SF Generation B,
-which deletes it with `VerifyConfig.mode` (§3, the SE row).
+which deletes it with `VerifyConfig.mode` (§3, the SE row). The number the SE row asks
+for, measured 2026-12-13 over `tests/spec/fixtures/valid` and `elision` (the fixtures
+that existed before SE; compiler counts, one per clause per exit): `erase` removes 82
+`ensures` asserts under §5.1, of the 136 whose clause proved at every exit, the set the
+strip took before it (60%; VERDICTS-110's "under a third" condition for a lifting in SE
+does not hold).
 
 Filed the same day as a design question and promoted to a plan when the verdict was
 given. (The file is not called `VERIFICATION_BY_DEFAULT`: that abbreviates to "VBD",
