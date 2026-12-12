@@ -3,7 +3,7 @@
 **Severity:** S2 — in a module with `pragma(Pragma.VerifyOrAssert);`, a caller's `ensures` that the solver proves from a callee's `assumed()` clause loses its run-time assert even when that clause is false; the binary returns the wrong value (`f(1) = 1`, exit 0) where the same program without the pragma stops with `ensures failed` (rc 134). It needs an `assumed()` clause that is satisfiable, false and cannot run; the workaround is no pragma (runtime mode) or `Pragma.Verify`, which never strips an `ensures` assert.
 
 - Filed: 2026-12-11, from probe A of [`VERDICTS-110`](../../plans/verdicts/VERDICTS-110-verify-surface-before-0-3.md) ("What was measured").
-- Status: open. Reproduces with `yo 0.2.86` and Z3 5.1.0 on `origin/develop` `10b987a4d`.
+- Status: fixed 2026-12-12 by DEFAULT_ON_VERIFICATION step SE Generation A (branch `v0289/se`, v0.2.89). Reproduced with `yo 0.2.86` and Z3 5.1.0 on `origin/develop` `10b987a4d`.
 - It is the residue of `issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md`: S2's satisfiability probe catches a contradictory `assumed()` contract, and this one is satisfiable, so the probe passes it.
 
 ## Reproducer
@@ -61,6 +61,10 @@ The two erasures of a proving mode use different rules.
 
 ## Fix
 
-Fixed by: DEFAULT_ON_VERIFICATION step SE Generation A (D14, v0.2.89). The path test of `vc.yo:1613–1645` is computed for every obligation, `_proved_ensures` takes a clause only under §5.1, and the strip runs only under `--proved-checks erase`. Under the default `keep` nothing is stripped.
+DEFAULT_ON_VERIFICATION step SE Generation A (D14, v0.2.89):
 
-Regression test: SE-A adds this reproducer as a fixture under `tests/spec/` (with the elision fixtures that `scripts/check-guard-elision.py` drives), compiled with `--proved-checks erase`; it passes when the binary still stops with `ensures failed`. It fails on today's tree, where the `verify+` strip removes the assert.
+- The strip runs only under `yo compile --proved-checks erase`; under the default `keep` no proof removes an assert, in any mode.
+- Under `erase` the strip follows SAFE_MODE_5B §5.1, as guard elision does. `VcObligation.elidable` is computed for every obligation, not only for one with a guard site (`_emit`, `src/verifier/vc.yo`); `_proved_ensures` (`src/verifier/driver.yo`) takes a clause only when every exit's obligation for it is `Proved` and `elidable`, and only in an `ok` function. `f`'s clause rests on `g`'s `ensures`, a callee clause, which is always unenforced, so its assert stays.
+- The table is mapped onto the body's asserts in splice order (`VerifyTask.ensures_spliced`, `_in_splice_order`): a proof-only clause has no assert, so clause N's proof never decides the assert of the clause after it.
+
+Regression test: `tests/spec/fixtures/elision/ensures-assumed-kept.yo` is this reproducer with `// expect-run-fails: ensures failed: r == i32(7)`; `scripts/check-guard-elision.py` (the `guard-elision` CI job) builds it with `--proved-checks erase`, runs it, and passes only when it stops with that message. Before the fix the `verify+` strip removed the assert and the binary printed `f(1) = 1`.

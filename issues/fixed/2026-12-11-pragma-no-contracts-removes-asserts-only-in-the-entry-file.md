@@ -3,7 +3,7 @@
 **Severity:** S3 — `pragma(Pragma.NoContracts);` is documented to erase a module's contract clauses, but it does so only in the file passed to `yo compile`: in an imported module, and in every file under `--no-verify` (which `yo test` uses), the asserts stay and fire (`ensures failed`, rc 134). The program is never less safe than written; the pragma just does not do what it says outside the entry file.
 
 - Filed: 2026-12-11, from probe B of [`VERDICTS-110`](../../plans/verdicts/VERDICTS-110-verify-surface-before-0-3.md) ("What was measured").
-- Status: open. Reproduces with `yo 0.2.86` on `origin/develop` `10b987a4d`.
+- Status: fixed 2026-12-12 by deletion, DEFAULT_ON_VERIFICATION step SE Generation A (branch `v0289/se`, v0.2.89). Reproduced with `yo 0.2.86` on `origin/develop` `10b987a4d`.
 
 ## Reproducer
 
@@ -49,6 +49,6 @@ The mode dispatch that reads the pragma runs only for a verify target. `resolve_
 
 ## Fix
 
-Closed by SE-A's deletion: DEFAULT_ON_VERIFICATION step SE Generation A (D14, v0.2.89; no seed gate, one test file uses it) removes `Pragma.NoContracts` from the prelude and the compiler, with its `ignore` mode (`resolve_verify_mode`, `contracts.yo:2259`; the splice arm, `contracts.yo:4246`) and with no replacement, and deletes `tests/spec/pragma-no-contracts.test.yo`. Erasure becomes the build's (`--proved-checks keep|erase`), and nothing in the language removes the assert of an unproved clause.
+Closed by deletion in DEFAULT_ON_VERIFICATION step SE Generation A (D14, v0.2.89): `Pragma.NoContracts` is gone from `std/prelude.yo` and `src/evaluator/builtins/pragma.yo`, with its `ignore` mode in `resolve_verify_mode` and the splice arm of `wrap_function_body_with_contracts` (`src/evaluator/builtins/contracts.yo`), and `tests/spec/pragma-no-contracts.test.yo` is deleted. Nothing replaces it: erasure is the build's (`yo compile --proved-checks keep|erase`), and no setting removes the assert of an unproved clause.
 
-Regression test: SE-A adds a CLI case under `tests/cli-cases/` in which a file with `pragma(Pragma.NoContracts);` fails `yo check` because the pragma no longer exists. It fails on today's tree, where the pragma is accepted.
+Regression test: the CLI case `tests/cli-cases/check-pragma-no-contracts-is-not-a-pragma` runs `yo check` on a file that starts with `pragma(Pragma.NoContracts);` and expects rc 1. Before the deletion the pragma was accepted and the check passed.

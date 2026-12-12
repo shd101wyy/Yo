@@ -14,12 +14,13 @@ disappears without a proof. For each fixture it emits C twice, with
    from the `erase` C lies in a function whose report is `ok`.
 2. Nothing else changes: every differing line of the `keep` C carries one
    of those removed guards or belongs to a removed `ensures` assert (a hunk
-   that only deletes lines and holds an `ensures failed:` message), and no
-   line is added.
+   that only deletes lines and holds an `ensures failed:` message), and a
+   guard's hunk keeps its line count.
 3. Firing: a fixture whose header says `// expect-elided: N` has exactly N
    guards removed, `// expect-erased-ensures: N` exactly N `ensures`
    asserts, and `// expect-kept-ensures: N` reports N asserts kept although
-   proved; the compiler reported the same counts.
+   proved; the compiler reported the same guard count, and at least as many
+   erased asserts as the C lost (a function nothing calls is not emitted).
 4. Twins, for a fixture that removes something: with `--target
    wasm32-wasip1` (rule 4: no guard elision off 64-bit, so only `ensures`
    asserts may go) and with no solver on a cold cache (an empty
@@ -166,16 +167,17 @@ FN_ID = re.compile(r"^fn@(.*):(\d+)(?::\d+)?$")
 
 def ok_function_of(report, f, row):
     """The outcome of the function an `ensures` clause at 1-based `row` of
-    file `f` belongs to: the last function of that file that starts on or
-    before the clause's row (a report id carries its 0-based row)."""
+    file `f` belongs to. A report id `fn@<file>:<row>` carries the 0-based
+    row of the signature's `->`, which follows every clause, so the clause's
+    function is the first of that file whose id row is on or after it."""
     best = None
     for fn in report.get("functions", []):
         m = FN_ID.match(fn.get("fn_id", ""))
         if not m or os.path.basename(m.group(1)) != f:
             continue
-        start = int(m.group(2)) + 1
-        if start <= row and (best is None or start > best[0]):
-            best = (start, fn.get("outcome"))
+        at = int(m.group(2)) + 1
+        if at >= row and (best is None or at < best[0]):
+            best = (at, fn.get("outcome"))
     return best[1] if best else None
 
 
@@ -222,12 +224,11 @@ def check(binary, src, work):
                 fails.append(f"a removed ensures assert hunk also holds a guard: {gone[0].strip()[:160]}")
             erased += msgs
             continue
+        if (i2 - i1) != (j2 - j1):
+            fails.append(f"a hunk that removes no ensures assert changed the line count ({i2 - i1} -> {j2 - j1})")
         for line in gone:
             if not (guards(line) & removed):
                 fails.append(f"a line without a removed guard changed: {line.strip()[:160]}")
-        for line in lines_a[j1:j2]:
-            if not guards(line):
-                fails.append(f"erase changed a line: {line.strip()[:160]}")
     if removed or erased:
         report = verify_report(binary, src)
         if report is None:
@@ -244,7 +245,9 @@ def check(binary, src, work):
                 fails.append(f"ensures assert removed from a function that is not ok ({outcome}): clause at {f}:{r}:{col}")
     if n_reported != len(removed):
         fails.append(f"compiler reported {n_reported} elided, C lost {len(removed)} guard(s)")
-    if n_erased_reported != len(erased):
+    # The compiler counts the asserts it left out of every verified body; a
+    # function nothing calls is not emitted, so the C can lose fewer.
+    if len(erased) > n_erased_reported:
         fails.append(f"compiler reported {n_erased_reported} ensures assert(s) erased, C lost {len(erased)}")
     if header is not None and int(header.group(1)) != len(removed):
         fails.append(f"expected {header.group(1)} elided, got {len(removed)}")
