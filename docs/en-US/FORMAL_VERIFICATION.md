@@ -558,8 +558,8 @@ below :: (
 );
 ```
 
-Without a verify pragma the clause is an assert at each `yield`, and at the
-`.Err` item a `try` yields. The assert runs before the item is yielded, so a
+In every mode the clause is an assert at each `yield`, and at the `.Err`
+item a `try` yields; no proof removes it yet. The assert runs before the item is yielded, so a
 clause over an item that is not `Copy` reads it through a borrow:
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. A
 clause that reads a `&mut` parameter without `old(...)`, or a parameter the

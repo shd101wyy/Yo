@@ -1293,7 +1293,7 @@ or `spare` is exempt (a safe-mode privilege token). Check with `yo public-safe-r
 
 ## Design-by-contract: `requires` / `ensures` / `invariant` / `ghost`
 
-Backed by the Z3 verifier (`plans/backlog/FORMAL_VERIFICATION.md`). Without a verify pragma contracts lower
+Backed by the Z3 verifier (`plans/backlog/FORMAL_VERIFICATION.md`). In every mode contracts lower
 to run-time `assert(...)` (`comptime_assert(...)` in comptime fns); `yo verify <path>` discharges them
 (`docs/en-US/FORMAL_VERIFICATION.md`).
 
