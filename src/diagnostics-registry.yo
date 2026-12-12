@@ -114,6 +114,7 @@ json :: import("std/encoding/json");
   E_AWAIT_IN_GEN_BODY,
   E_TRY_IN_GEN_BODY,
   E_CONTRACT_ON_DECLARATION,
+  E_YIELDS_FORM,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1190,6 +1191,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "pragma(Pragma.AllowUnsafe);\nc_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmagnitude :: (fn(x : int, requires(x > int(-1000)), ensures(r >= int(0))) -> (r : int))(unsafe(abs(x)));\nmain :: (fn() -> unit)({\n  _a := magnitude(int(-2));\n});\nexport(main);\n",
       "`magnitude` has a body, so its `ensures` is asserted at every return and its callers prove against it.",
       "`magnitude` 有函数体，所以它的 `ensures` 会在每次返回处被断言，它的调用方也针对它求证。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_YIELDS_FORM,
+      "a malformed `yields` clause",
+      "格式错误的 `yields` 子句",
+      "An `ensures(yields(g, v => P))` clause is not two arguments, does not name the function's labelled iterator result, or its `P` reads a `&mut` parameter, or a parameter the generator does not capture, outside `old(...)`.",
+      "`ensures(yields(g, v => P))` 子句不是两个参数，没有指明函数带标签的迭代器结果，或者它的 `P` 在 `old(...)` 之外读取了 `&mut` 参数，或读取了生成器没有捕获的参数。",
+      "`yields(g, v => P)` says that every item the function's result `g` returns satisfies `P`. `v` names one item, and `P` reads the item and the function's parameters as they were at the call. A consumer may change what a `&mut` parameter refers to between two items, so `P` reads it through `old(...)`, the value taken once when the generator is made. A generator checks the clause at each `yield`, where only its captures are in scope, so `P` reads a parameter the generator captures, or reads it through `old(...)`. Without a verify pragma the clause is an assert at each `yield` and at a `try`'s `.Err` item.",
+      "`yields(g, v => P)` 表示函数结果 `g` 返回的每一项都满足 `P`。`v` 指代其中一项，`P` 读取该项以及调用时的函数参数。在两项之间，使用者可能改变 `&mut` 参数所指的值，所以 `P` 要通过 `old(...)` 读取它，即在创建生成器时取一次的值。生成器在每个 `yield` 处检查该子句，那里只有它的捕获可见，所以 `P` 读取生成器捕获的参数，或者通过 `old(...)` 读取。没有验证 pragma 时，该子句是每个 `yield` 处以及 `try` 的 `.Err` 项处的断言。",
+      "below :: (fn(limit : &mut i32, ensures(yields(g, v => (v < limit.*)))) -> (g : Impl(Iterator(Item := i32))))(\n  gen({ limit }() => {\n    mut(i) := i32(0);\n    while(i < limit.*, {\n      yield(i);\n      i = (i + i32(1));\n    });\n  })\n);\n",
+      "below :: (fn(limit : &mut i32, ensures(yields(g, v => (v < old(limit.*))))) -> (g : Impl(Iterator(Item := i32))))(\n  gen({ limit }() => {\n    mut(i) := i32(0);\n    while(i < limit.*, {\n      yield(i);\n      i = (i + i32(1));\n    });\n  })\n);\n",
+      "`old(limit.*)` is the bound the call began with, taken once when the generator is made.",
+      "`old(limit.*)` 是调用开始时的上界，在创建生成器时取一次。"
     )
   );
   out.push(

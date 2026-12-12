@@ -37,6 +37,7 @@
   BF_FORALL,
   BF_EXISTS,
   BF_IMPLIES,
+  BF_YIELDS,
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
@@ -3815,7 +3816,7 @@ ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> 
 /// The ghost-only builtins (FORMAL_VERIFICATION.md §6): each one's evaluator
 /// rejects a use outside ghost context (`_reject_not_ghost_context`).
 _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
-  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
+  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
   match(
@@ -4849,3 +4850,20 @@ export(
   evaluate_set_contains,
   strip_proved_ensures_asserts
 );
+/// The contract helpers a `yields` clause's run-time check is built with
+/// (GENERATORS G15, `src/evaluator/builtins/gen.yo`): the splice's own
+/// assert, `old(...)` hoisting, binding and renaming.
+contract_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(_reject_not_ghost_context(expr, ctx));
+contract_assert_call :: (fn(pred : &AstExpr, label_pred : &AstExpr, label : &String) -> AstExpr)(_build_assert_call(pred, label_pred, label, false));
+contract_hoist_old :: (fn(e : &AstExpr, snapshots : &mut ArrayList(AstExpr)) -> AstExpr)(_hoist_old_in(e, snapshots, &String.from(":=")));
+contract_synth_atom :: (fn(value : &String, src_tok : &Token) -> AstExpr)(_synth_atom(value, TokenKind.Identifier, src_tok));
+contract_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(_rename_names_fresh(e, from, to));
+contract_typed_binding :: (fn(name : &String, ty : &Option(AstExpr), value : &AstExpr, src_tok : &Token) -> AstExpr)(_build_result_binding(name, ty, value, src_tok, &String.from(":=")));
+contract_runtime_ensures_on :: (fn(module_path : &String) -> bool)({
+  if(!_is_verify_target(module_path), {
+    return(true);
+  });
+  mode := resolve_verify_mode(module_path);
+  (mode != "ignore") && (mode != "verify")
+});
+export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on);

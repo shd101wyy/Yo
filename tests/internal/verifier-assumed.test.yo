@@ -512,3 +512,33 @@ test("a contract on a c_include declaration is E0947 (no solver needed)", {
   assert(rendered.contains(String.from("E0947")), `the diagnostic carries E0947, got: ${rendered}`);
   assert(rendered.contains(String.from("a contract on a declared function")), `the diagnostic names the rule, got: ${rendered}`);
 });
+// GENERATORS G15a (§7, §9.4): a `yields` clause is never a silent `ok`. On a
+// `gen` body it waits for G15b's proof; on a hand-written iterator's result it
+// is outside the subset.
+/// The report whose subset construct names a `yields` clause.
+_yields_report :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyFnReport)({
+  (mut(found) : Option(VerifyFnReport)) = Option(VerifyFnReport).None;
+  for(reports, rp => {
+    if(rp.subset_construct.contains(String.from("`yields`")) && found.is_none(), {
+      found = Option(VerifyFnReport).Some(rp.*.clone());
+    });
+  });
+  match(
+    found,
+    .Some(r) => r,
+    .None => {
+      assert(false, `no report names a yields clause: [${_reports_dump(reports)}]`);
+      reports(usize(0)).clone()
+    }
+  )
+});
+test("a yields clause is a subset-error until G15b, and outside the subset on a hand-written iterator (no solver needed)", {
+  evens := _load_reports(String.from("./tests/generators/spec/yields-evens.yo"), io, true);
+  on_gen := _yields_report(&evens);
+  assert(on_gen.outcome == "subset-error", `evens is a subset-error, got ${on_gen.outcome}`);
+  assert(on_gen.subset_construct.contains(String.from("G15b")), `the construct names G15b: ${on_gen.subset_construct}`);
+  counts := _load_reports(String.from("./tests/generators/spec/yields-hand-written.yo"), io, true);
+  hand := _yields_report(&counts);
+  assert(hand.outcome == "subset-error", `count is a subset-error, got ${hand.outcome}`);
+  assert(hand.subset_construct.contains(String.from("hand-written")), `the construct names the hand-written iterator: ${hand.subset_construct}`);
+});

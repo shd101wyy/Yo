@@ -385,6 +385,26 @@ append_all :: (
 
 调用处根据两个实参的来源证明它：两者必须是不同的名字，且都不能从已有列表绑定而来；其中一个必须是新建的 `ArrayList(T).new()` 局部变量，或者调用方自身的 requires 为这对名字写明了 `distinct`。把同一个列表同时传给两者在验证器运行之前就是编译错误（`append_all(&xs, &mut xs)` 是 E0910）。`distinct` 只能出现在 `requires` 中，运行时从不检查。
 
+### 生成器的项：`yields`
+
+`ensures` 中的 `yields(g, v => P)` 表示函数带标签的结果 `g` 返回的每一项都满足 `P`。`v` 指代其中一项；`P` 读取该项以及生成器捕获的参数，其他值要通过 `old(...)` 读取，它在创建生成器时取一次：
+
+```yo
+below :: (
+  fn(limit : &mut i32, ensures(yields(g, v => ((v >= i32(0)) && (v < old(limit.*)))))) -> (g : Impl(Iterator(Item := i32)))
+)(
+  gen({ limit }() => {
+    mut(i) := i32(0);
+    while(i < limit.*, {
+      yield(i);
+      i = (i + i32(1));
+    });
+  })
+);
+```
+
+没有验证 pragma 时，该子句是每个 `yield` 处的断言，`try` 交出的 `.Err` 项处也是。断言在交出该项之前运行，所以针对非 `Copy` 项的子句要通过借用读取它：`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`。子句在 `old(...)` 之外读取 `&mut` 参数，或读取生成器没有捕获的参数，是 E0948。验证器目前还不证明 `yields` 子句：它所在的函数是 `subset-error`，绝不会悄悄地成为 `ok`。
+
 ### 规约中的纯函数
 
 没有契约、函数体可被验证器表达、不改变任何实参、且不调用带契约函数的函数是透明的：规约可以调用它，调用的含义就是其函数体。因此对 `sq :: (fn(x : i32) -> i32)(x * x)`，`r = x * x` 时 `ensures(r == sq(x))` 能证出，无需把 `sq` 重写成 `logic` 函数。递归函数只有带 `decreases(...)` 时才透明：其自身任务证明度量递减，因此其定义会终止。其他函数保持不透明，子集错误会指出缺少的性质（"not spec-transparent: it changes an argument"、"... its body is outside the verifier subset (...)"、"... it calls itself without decreases(...)"、"... it calls 'f', which has a contract"、"... its body can panic"、"... its body has a loop"）。
@@ -837,6 +857,7 @@ refuted  fn@src/math.yo:8 [verify]
 | `Box(Dyn(...))` 值（`AnyError`）：不透明，可以传递、被 `match` 绕过，但从不被读取或比较；`dyn(Box.new(e))` 在检查 `e` 之后构造一个 | ✅ 已支持 |
 | 对 `ArrayList` 变量的 `for`，开头的 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对其他集合的 `for` | ✅ 已支持（R2）；其他为后续阶段 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
+| 生成器上的 `yields(g, v => P)`（§生成器的项） | 🚧 在运行时检查；在 `verify` 中是 `subset-error` |
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |
