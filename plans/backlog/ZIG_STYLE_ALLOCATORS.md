@@ -16,7 +16,10 @@ built* note, and the catalog section of both manuals in both languages.
 Row 13 (VERDICTS-79: the owner's frame left early runs the drop check) moved
 from `unwind` to an early `return` with ERRORS_AS_VALUES E-5a (v0.2.86): the
 `std/heap/fixed-buffer.test.yo` test and the cli-case
-`heap-fixed-buffer-early-return-runs-the-drop-check`; A1 is complete. The other
+`heap-fixed-buffer-early-return-runs-the-drop-check`; A1 is complete. **A3 built
+2026-12-12 (v0.2.88, branch `v0288/a3`):** `std/heap/arena.yo`'s
+`ArenaAllocator` and `ResetMode`, and `std/heap/tlsf.yo`'s `TlsfHeap` and
+`TlsfAllocator`, as §3.3's and §3.9's *as built* notes read. The other
 `std/heap` allocators and the rest of the plan are not started.
 
 **C0 Generation A built 2026-12-09 (v0.2.87, branch `v0287/c0-gen-a`):** the root
@@ -397,6 +400,32 @@ count, the most-recent-block offset for in-place `realloc`).
 Cross-thread: an `Arc` placed in an arena may be dropped on another
 thread, so the arena is self-locking (D3), as the deleted one was.
 
+*As built (2026-12-12, branch `v0288/a3`):* `std/heap/arena.yo`. The state is a
+registry slot (§3.2) whose record is `{backing, head}`: the backing `Allocator`
+and the newest chunk, which links the older ones. A chunk is a raw block of the
+backing allocator's own table (no owner record of the arena's), 16-aligned, with
+a `{next, cap, top}` header; the first is 4096 bytes, each later one half as
+large again as the newest, or as large as the block needs. The bump rule is
+`FixedBufferAllocator`'s, applied to the newest chunk: a block is the most recent
+one exactly when it ends at that chunk's bump offset, so freeing it gives its
+bytes back and it grows or shrinks in place while the chunk has room; any other
+block that grows moves. The live count is the slot's, one per arena, not one per
+chunk: chunks are only returned at `reset` and the drop, both of which need the
+whole arena empty. `reset(mode : ResetMode) -> bool` with `FreeAll`,
+`RetainCapacity` and `RetainWithLimit(limit : usize)`, Zig's three modes: the
+retained chunk is the newest one, resized through the backing allocator's
+`realloc` to the total (or the limit) after the older chunks are returned, and
+`false` means that `realloc` failed and the newest chunk was kept as it was.
+`new(backing : Allocator)` takes the backing allocator explicitly, like every
+allocator here. The handle owns no borrow, so unlike `FixedBufferAllocator` it may
+be returned, stored or sent to a thread. **The two names (§0 item 3) are settled
+by the suffix:** `ArenaAllocator` is an `Allocator` value whose misuse panics;
+A4's origin arena, whose misuse is a compile error, must not take a name ending
+in `Allocator`. Tests: `std/heap/arena.test.yo`, `arena-raw.test.yo`, and the
+cli-cases `heap-arena-dropped-with-a-live-block-panics`,
+`heap-arena-reset-with-a-live-block-panics` and
+`heap-arena-stale-allocator-panics`.
+
 ### 3.4 `CAllocator`
 
 libc `malloc`/`free`/`aligned_alloc`, whatever `--allocator` the program
@@ -506,6 +535,20 @@ be used (a freestanding target, where `fixed` is today's answer) or if it
 beats mimalloc on the compiler's own allocation profile (CP0's counters).
 It is phase A5 with a go/no-go, not a commitment.
 
+*As built (2026-12-12, branch `v0288/a3`; VERDICTS-113 Q4: TLSF is ported once, here):* `std/heap/tlsf.yo`.
+`TlsfHeap` is `src/codegen/c/allocator-fixed.yo`'s algorithm in Yo: the 32 by 32 classes, the two bitmaps, the
+two-word block header with the free and previous-free bits, the control block at the region's start and a sentinel
+header at its end, immediate merging on both sides, in-place `realloc` into a free neighbour, and an aligned block cut
+from a larger one whose misaligned front goes back to the pool (or to the free block before it). Its state is
+`struct(base : ?*u8, len : usize, ready : bool)`: no heap block and no pointer but the region's, set up by the first
+call (`ensure_ready`), so c0b-2's `heap.Tlsf` adds a `GlobalAlloc` impl and a lock over it without rewriting the
+algorithm. It takes no lock; the owner serializes. `TlsfAllocator` is the value face over a borrowed buffer, as
+`FixedBufferAllocator` is (a registry slot, the slot's lock, the drop check, the ticket). The region is trimmed to
+16-byte boundaries and to 4 GiB (the classes' range). "Over any backing allocator" above is a borrowed buffer, which
+any allocator's block can be lent as. Tests: `std/heap/tlsf.test.yo`, `tlsf-raw.test.yo` (whose stress harness runs
+20,000 random allocations, frees and reallocs over a 4 MiB page block, checks every byte of every live block, and
+ends with one block of 7/8 of the region), and the cli-case `heap-tlsf-dropped-with-a-live-block-panics`.
+
 ### 3.10 `MemoryPool(T)`
 
 A size-class pool for one type: a free list threaded through free slots,
@@ -611,7 +654,7 @@ The first exists from phase A3; the second from A4.
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
 | A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each) (**built 2026-12-06**); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case (**built 2026-12-06**); (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), meant to be the only PR that touches codegen's runtime (**built 2026-12-06** through libc headers: no runtime change). A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal. *Run 2026-12-06 on `heap/a1-catalog`, Linux x86_64 with the stage 1; the other OS legs are CI's. Row 13's test and cli-case landed with E-5a (an early `return`, since `unwind` is deleted)* |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
-| A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
+| A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region. TLSF is written once here, in `std/heap/tlsf.yo`, constant-emittable and lazily initialized; c0b-2 adds its `GlobalAlloc` impl (VERDICTS-113). **Built 2026-12-12** (v0.2.88) | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
 | A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
 | A5 | `SmpAllocator`, go/no-go | A3, CP0's counters | ≥ mimalloc on the compiler's allocation profile, or a freestanding target that needs it; otherwise archived with its numbers |
 | A6 | `MemoryPool(T)` (**built 2026-12-04**, `std/heap/pool.yo`) | A0 | header-free create/destroy; pool exhaustion returns `AllocError` (`std/heap/pool.test.yo`); a pool dropped with a live item panics (cli-case `heap-memory-pool-dropped-with-a-live-item-panics`) |

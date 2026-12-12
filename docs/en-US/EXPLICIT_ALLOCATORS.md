@@ -184,7 +184,7 @@ It is not a general speedup: the global allocator (mimalloc) is already fast
 on its fast path, so measure before expecting a win.
 
 std provides `FixedBufferAllocator`, `StackFallbackAllocator`,
-`FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
+`ArenaAllocator`, `TlsfAllocator`, `FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
 ([The std allocators](#the-std-allocators-stdheap)); for anything else, write
 the allocator you need as in
 [Writing your own allocator](#writing-your-own-allocator). For many values of
@@ -310,6 +310,107 @@ export(main);
 - **A stale `Allocator` value panics**, as for `FixedBufferAllocator`
   (`allocation through a StackFallbackAllocator that was dropped: ...`).
 - **Thread-safe.** The fallback allocator is called under the allocator's lock.
+
+### `ArenaAllocator` (`std/heap/arena`)
+
+A bump allocator over chunks it takes from a backing allocator: it asks for a
+chunk, carves blocks from it, and asks for a larger one, half as large again,
+when a block does not fit. `reset` makes the next round of work allocate from
+the chunks the last round left.
+
+```yo
+{ ArenaAllocator, ResetMode } :: import("std/heap/arena");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(arena) := ArenaAllocator.new(Allocator.global()); // chunks come from the global allocator
+  mut(round) := i32(0);
+  while(round < i32(3), {
+    {
+      mut(xs) := ArrayList(i64).new(alloc : .Some(arena.allocator()));
+      mut(i) := i64(0);
+      while(i < i64(1000), {
+        xs.push(i);
+        i = (i + i64(1));
+      });
+      println(`round ${round}: ${xs.len()} items, ${arena.capacity()} bytes of chunks`); // 19456 bytes in every round
+    };
+    _ := arena.reset(ResetMode.RetainCapacity); // keep one chunk as large as all of them
+    round = (round + i32(1));
+  });
+});
+export(main);
+```
+
+| Member | What it does |
+| --- | --- |
+| `ArenaAllocator.new(backing : Allocator) -> Self` | An empty arena that takes its chunks from `backing`. It asks for no chunk before the first block. |
+| `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
+| `capacity`, `live_blocks` (`self : &Self`) | The bytes of every chunk, headers included; the blocks placed and not yet released. |
+| `reset(self : &mut Self, mode : ResetMode) -> bool` | Rewinds to an empty arena. `ResetMode.FreeAll` returns every chunk; `RetainCapacity` keeps one chunk as large as all of them together; `RetainWithLimit(limit : n)` keeps at most `n` bytes. `false` when the backing allocator could not make the retained chunk, in which case the newest chunk is kept as it is. `Allocator` values made before it stay valid. |
+
+- **Blocks die before the arena.** A block placed here may belong to an owner
+  anywhere in the program, so dropping the arena, or calling `reset`, while one
+  is live panics instead of returning the chunk under it:
+
+  ```text
+  ArenaAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
+  ```
+
+- **Bump allocation.** The most recent block gives its bytes back and grows or
+  shrinks in place while its chunk has room; any other block that grows moves.
+  The drop returns every chunk to the backing allocator.
+- **A stale `Allocator` value panics**, as for `FixedBufferAllocator`
+  (`allocation through an ArenaAllocator that was dropped: ...`).
+- **The arena owns no buffer**, so unlike `FixedBufferAllocator` the handle may
+  be returned, stored or sent to a thread.
+- **Thread-safe.** The backing allocator is called under the arena's lock.
+
+### `TlsfAllocator` (`std/heap/tlsf`)
+
+A general-purpose allocator over a buffer that you lend to it: blocks are
+freed in any order, each freed block merges with the free blocks beside it, and
+`alloc`, `free` and an in-place `realloc` take constant time (the two-level
+segregated fit algorithm). Use it where a long-running workload must live in a
+fixed region.
+
+```yo
+{ TlsfAllocator } :: import("std/heap/tlsf");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(buf) := Array(u8, 65536).fill(u8(0)); // `buf` is lent until `tlsf` is dropped
+  tlsf := TlsfAllocator.new(&mut buf.*);
+  mut(round) := i32(0);
+  while(round < i32(100), {
+    mut(xs) := ArrayList(i64).new(alloc : .Some(tlsf.allocator()));
+    mut(i) := i64(0);
+    while(i < i64(500), {
+      xs.push(i);
+      i = (i + i64(1));
+    });
+    round = (round + i32(1));
+  });
+  println(`${tlsf.live_blocks()} blocks live, peak ${tlsf.peak_bytes()} bytes of ${tlsf.capacity()}`); // 0 blocks live, peak 4128 bytes of 65520
+});
+export(main);
+```
+
+| Member | What it does |
+| --- | --- |
+| `TlsfAllocator.new(buf : &mut [u8]) -> Self` | An allocator over `buf`. About 8.5 KiB of it holds the control block; a smaller buffer serves nothing. |
+| `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
+| `capacity`, `used_bytes`, `peak_bytes`, `live_blocks` (`self : &Self`) | The bytes of the buffer the heap uses; the bytes in live blocks, headers included; the most that has been; the blocks placed and not yet released. |
+
+- **The buffer is lent for the allocator's whole life**, under the same rules
+  as `FixedBufferAllocator`'s (E0911, E0912, E0909), and dropping the
+  allocator while a block is live panics as it does.
+- **Exhaustion is `.None`** from the allocator; a placed `Box.new` then panics
+  with out of memory. A buffer above 4 GiB is used up to 4 GiB.
+- **A stale `Allocator` value panics**, as for `FixedBufferAllocator`.
+- **Thread-safe.** Every operation takes the allocator's lock.
 
 ### `FailingAllocator` (`std/heap/failing`)
 

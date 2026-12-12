@@ -1,0 +1,384 @@
+//! `ArenaAllocator`: a bump allocator over chunks it takes from a backing
+//! allocator, growing as it fills.
+//!
+//! ```yo
+//! { ArenaAllocator, ResetMode } :: import("std/heap/arena");
+//! { ArrayList } :: import("std/collections/array-list");
+//! main :: (fn() -> unit)({
+//!   mut(arena) := ArenaAllocator.new(Allocator.global());
+//!   {
+//!     mut(xs) := ArrayList(i32).new(alloc : .Some(arena.allocator()));
+//!     xs.push(i32(1));
+//!   };
+//!   arena.reset(ResetMode.RetainCapacity);
+//! });
+//! export(main);
+//! ```
+//!
+//! - **Chunks from a backing allocator.** The arena asks its backing
+//!   allocator (any `Allocator`, given to `new`) for a chunk, carves blocks
+//!   from it, and asks for a larger one, half as large again, when a block
+//!   does not fit. The drop returns every chunk to the backing allocator.
+//! - **Blocks die before the arena.** The arena counts the blocks it handed
+//!   out. Dropping it, or calling `reset`, while one is live panics: a block
+//!   placed here may belong to an owner anywhere in the program (a list's
+//!   buffer, an `Rc` cell), so freeing the chunks under it would leave that
+//!   owner a dangling pointer.
+//! - **A stale `Allocator` value panics.** An `Allocator` from `allocator()`
+//!   names this arena by a ticket, not by its address. After the drop,
+//!   allocating, reallocating or freeing through it panics. Moving the handle
+//!   does not invalidate it.
+//! - **Bump allocation.** Freeing the most recent block gives its bytes back,
+//!   and `realloc` grows or shrinks it in place while the chunk has room;
+//!   freeing any other block gives nothing back until `reset`. A block is the
+//!   most recent one exactly when it ends at the newest chunk's bump offset.
+//!   A failed request to the backing allocator is `.None` from the arena (a
+//!   placed `Box.new` then panics with out of memory).
+//! - **`reset` keeps what the mode says.** `ResetMode.FreeAll` returns every
+//!   chunk; `RetainCapacity` keeps one chunk as large as all of them
+//!   together, so the next round of the same size asks the backing allocator
+//!   for nothing; `RetainWithLimit(limit)` keeps at most `limit` bytes. Making
+//!   the retained chunk can fail; `reset` then keeps the newest chunk as it
+//!   is and returns `false`.
+//! - **Thread-safe.** Every operation takes the arena's lock, so a block
+//!   placed here may be freed on another thread, and several threads may
+//!   allocate through copies of one `Allocator`. The backing allocator is
+//!   called under that lock.
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, GlobalAllocator } :: import("../allocator");
+{ panic } :: import("../assert");
+{ memcpy } :: import("../libc/string");
+{ SIZE_MAX } :: import("../libc/stdint");
+registry :: import("./registry");
+/// What `ArenaAllocator.reset` keeps of the chunks.
+ResetMode :: enum(
+  /// Return every chunk to the backing allocator.
+  FreeAll,
+  /// Keep one chunk as large as all the chunks together.
+  RetainCapacity,
+  /// Keep one chunk as large as all the chunks together, or `limit` bytes if
+  /// that is less (none when `limit` cannot hold a block).
+  RetainWithLimit(limit : usize)
+);
+export(ResetMode);
+// A chunk's header, at its start: the next older chunk, the chunk's size in
+// bytes (header included) and the bump offset from its start.
+_Chunk :: struct(next : ?*Self, cap : usize, top : usize);
+// The header's size rounded up to 16, where the first block may start.
+_HDR :: (((size_of(_Chunk) + usize(15)) / usize(16)) * usize(16));
+// The alignment chunks are asked for, and the first chunk's size.
+_CHUNK_ALIGN :: usize(16);
+_FIRST_CHUNK :: usize(4096);
+// The arena's record, reached through its registry slot: the backing
+// allocator and the newest chunk, which links the older ones.
+_Record :: struct(backing : Allocator, head : ?*_Chunk);
+_STALE_ALLOC :: "allocation through an ArenaAllocator that was dropped: this Allocator value outlived the arena it came from";
+_STALE_REALLOC :: "realloc routed to an ArenaAllocator that was dropped";
+_STALE_FREE :: "free routed to an ArenaAllocator that was dropped";
+_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)));
+_addr :: (fn(c : *_Chunk) -> usize)(registry.address_of((*void)(c)));
+// Carve `size` bytes aligned to `align` from chunk `c`, or `.None` when they
+// do not fit.
+_carve :: (fn(c : *_Chunk, size : usize, align : usize) -> ?*void)({
+  base := _addr(c);
+  cap := unsafe(c.*.cap);
+  top := unsafe(c.*.top);
+  start := (base + top);
+  pad := ((align - (start & (align - usize(1)))) & (align - usize(1)));
+  cond(
+    ((pad > (cap - top)) || (size > (cap - top - pad))) => .None,
+    true => {
+      at := (top + pad);
+      unsafe(c.*.top = (at + size));
+      .Some((*void)(unsafe((*u8)(c).add(at))))
+    }
+  )
+});
+// A raw block from the backing allocator's own table: chunks carry no owner
+// record of the arena's.
+_backing_alloc :: (fn(r : *_Record, size : usize) -> ?*void)({
+  b := unsafe(r.*.backing);
+  b.vtable.*.alloc(b.ctx, size, _CHUNK_ALIGN)
+});
+_backing_free :: (fn(r : *_Record, c : *_Chunk) -> unit)({
+  b := unsafe(r.*.backing);
+  b.vtable.*.free(b.ctx, .Some((*void)(c)), unsafe(c.*.cap), _CHUNK_ALIGN);
+});
+// A new newest chunk with room for `size` bytes aligned to `align`, half as
+// large again as the previous newest one. Caller holds the slot.
+_grow :: (fn(r : *_Record, size : usize, align : usize) -> ?*_Chunk)({
+  // `_HDR + size + align` bytes fit any padding, since chunks are aligned
+  // to 16 and `align` is at least 16.
+  limit := (SIZE_MAX - _HDR - align);
+  cond(
+    (size > limit) => .None,
+    true => {
+      need := (_HDR + size + align);
+      prev := match(unsafe(r.*.head), .Some(h) => unsafe(h.*.cap), .None => usize(0));
+      grown := (prev + (prev / usize(2)));
+      want := cond((grown > _FIRST_CHUNK) => grown, true => _FIRST_CHUNK);
+      cap := cond((need > want) => need, true => want);
+      match(
+        _backing_alloc(r, cap),
+        .Some(m) => {
+          c := (*_Chunk)(m);
+          unsafe(c.* = _Chunk(next : unsafe(r.*.head), cap : cap, top : _HDR));
+          unsafe(r.*.head = .Some(c));
+          Option(*_Chunk).Some(c)
+        },
+        .None => Option(*_Chunk).None
+      )
+    }
+  )
+});
+// A block from the newest chunk, or from a new one. Caller holds the slot.
+_take :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)({
+  fits := match(unsafe(r.*.head), .Some(h) => _carve(h, size, align), .None => Option(*void).None);
+  match(
+    fits,
+    .Some(p) => Option(*void).Some(p),
+    .None => match(
+      _grow(r, size, align),
+      .Some(c) => _carve(c, size, align),
+      .None => Option(*void).None
+    )
+  )
+});
+// The newest chunk when `p` is its most recent block of `size` bytes.
+_top_chunk :: (fn(r : *_Record, p : *void, size : usize) -> ?*_Chunk)(
+  match(
+    unsafe(r.*.head),
+    .Some(h) => {
+      base := _addr(h);
+      at := registry.address_of(p);
+      cond(
+        ((at >= base) && (at < (base + unsafe(h.*.cap))) && (((at - base) + size) == unsafe(h.*.top))) => Option(*_Chunk).Some(h),
+        true => Option(*_Chunk).None
+      )
+    },
+    .None => Option(*_Chunk).None
+  )
+);
+// Release a block: the most recent one gives its bytes back. Caller holds the
+// slot.
+_release :: (fn(s : *registry.Slot, p : *void, size : usize) -> unit)({
+  match(
+    _top_chunk(_record(s), p, size),
+    .Some(h) => {
+      unsafe(h.*.top = (registry.address_of(p) - _addr(h)));
+    },
+    .None => ()
+  );
+  registry.count_free(s, size);
+});
+_arena_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
+  s := registry.enter(ticket, _STALE_ALLOC);
+  p := _take(_record(s), size, align);
+  cond(p.is_some() => registry.count_alloc(s, size), true => ());
+  registry.leave(s);
+  p
+});
+_arena_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_FREE);
+      _release(s, p, size);
+      registry.leave(s);
+    },
+    .None => ()
+  )
+);
+// Move a block that cannot keep its place: a new block, the old bytes, and
+// the old block released. Caller holds the slot.
+_move :: (fn(s : *registry.Slot, p : *void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    _take(_record(s), new_size, align),
+    .Some(q) => {
+      // SAFETY: `p` holds `old_size` bytes and `q` `new_size`, more than
+      // `old_size`; they are distinct ranges of the arena's chunks.
+      unsafe(memcpy(q, p, old_size));
+      registry.count_alloc(s, new_size);
+      _release(s, p, old_size);
+      Option(*void).Some(q)
+    },
+    .None => Option(*void).None
+  )
+);
+_arena_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    ptr,
+    .None => _arena_alloc(ticket, new_size, align),
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_REALLOC);
+      result := match(
+        _top_chunk(_record(s), p, old_size),
+        // The most recent block grows or shrinks in place while its chunk
+        // has room.
+        .Some(h) => {
+          off := (registry.address_of(p) - _addr(h));
+          cond(
+            (new_size <= (unsafe(h.*.cap) - off)) => {
+              unsafe(h.*.top = (off + new_size));
+              registry.count_resize(s, old_size, new_size);
+              Option(*void).Some(p)
+            },
+            true => _move(s, p, old_size, new_size, align)
+          )
+        },
+        .None => cond(
+          // Any other block that shrinks keeps its place; its tail is not
+          // given back.
+          (new_size <= old_size) => {
+            registry.count_resize(s, old_size, new_size);
+            Option(*void).Some(p)
+          },
+          true => _move(s, p, old_size, new_size, align)
+        )
+      );
+      registry.leave(s);
+      result
+    }
+  )
+);
+// The kind as an `AllocOps` implementor. It has no fields: an `Allocator`
+// built by `allocator()` carries the ticket as its `ctx` word, so `state` is
+// the ticket and is never dereferenced (VERDICTS-79 Q1 with the doors of
+// plans/backlog/ZIG_STYLE_ALLOCATORS.md §8).
+_ArenaKind :: struct();
+impl(
+  _ArenaKind,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_arena_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _arena_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
+      _arena_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+    )
+  )
+);
+// SAFETY: the kind has no state of its own; the slot it names is locked on
+// every call.
+impl(_ArenaKind, Sync());
+// Return `from` and every chunk older than it to the backing allocator.
+_free_chunks :: (fn(r : *_Record, from : ?*_Chunk) -> unit)({
+  mut(at) := from;
+  while(at.is_some(), {
+    c := at.unwrap();
+    at = unsafe(c.*.next);
+    _backing_free(r, c);
+  });
+});
+// The bytes of every chunk, headers included.
+_capacity :: (fn(r : *_Record) -> usize)({
+  mut(n) := usize(0);
+  mut(at) := unsafe(r.*.head);
+  while(at.is_some(), {
+    c := at.unwrap();
+    n = (n + unsafe(c.*.cap));
+    at = unsafe(c.*.next);
+  });
+  n
+});
+/// A bump allocator over chunks from a backing allocator. See the module
+/// notes.
+ArenaAllocator :: struct(ticket : usize);
+impl(
+  ArenaAllocator,
+  /// An empty arena that takes its chunks from `backing`. It asks for no
+  /// chunk until the first block. Panics when too many allocators are alive
+  /// at once (65535 on a 32-bit target).
+  new : (fn(backing : Allocator) -> Self)({
+    r := match(
+      GlobalAllocator.malloc(size_of(_Record)),
+      .Some(m) => (*_Record)(m),
+      .None => panic(&"ArenaAllocator.new: out of memory")
+    );
+    // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
+    unsafe(r.* = _Record(backing : backing, head : .None));
+    ArenaAllocator(ticket : registry.open((*void)(r)))
+  }),
+  /// This arena as an `Allocator` value, for `alloc : .Some(a)`. Every copy
+  /// names this arena until it is dropped, wherever the handle moves.
+  allocator : (fn(self : &Self) -> Allocator)(
+    // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
+    // read it back as a number, never through the pointer.
+    Allocator.from_raw((*_ArenaKind)(registry.ctx_of(self.ticket).unwrap()))
+  ),
+  /// The bytes of every chunk the arena holds, headers included.
+  capacity : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := _capacity(_record(s));
+    registry.leave(s);
+    n
+  }),
+  /// Blocks placed here and not yet freed.
+  live_blocks : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := registry.live_of(s);
+    registry.leave(s);
+    n
+  }),
+  /// Rewind to an empty arena, keeping the chunks `mode` says. Panics if a
+  /// block placed here is live. `false` when the retained chunk could not be
+  /// made, in which case the newest chunk is kept as it is. `Allocator`
+  /// values made before the reset stay valid.
+  reset : (fn(self : &mut Self, mode : ResetMode) -> bool)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    registry.require_empty(s, "ArenaAllocator.reset", "the reset");
+    r := _record(s);
+    total := _capacity(r);
+    keep := match(
+      mode,
+      .FreeAll => usize(0),
+      .RetainCapacity => total,
+      .RetainWithLimit(limit) => cond((limit < total) => limit, true => total)
+    );
+    ok := match(
+      unsafe(r.*.head),
+      .None => true,
+      .Some(h) => cond(
+        (keep <= _HDR) => {
+          _free_chunks(r, .Some(h));
+          unsafe(r.*.head = .None);
+          true
+        },
+        true => {
+          _free_chunks(r, unsafe(h.*.next));
+          unsafe(h.*.next = .None);
+          unsafe(h.*.top = _HDR);
+          cond(
+            (unsafe(h.*.cap) == keep) => true,
+            true => {
+              b := unsafe(r.*.backing);
+              match(
+                b.vtable.*.realloc(b.ctx, .Some((*void)(h)), unsafe(h.*.cap), keep, _CHUNK_ALIGN),
+                .Some(m) => {
+                  c := (*_Chunk)(m);
+                  unsafe(c.*.cap = keep);
+                  unsafe(r.*.head = .Some(c));
+                  true
+                },
+                .None => false
+              )
+            }
+          )
+        }
+      )
+    );
+    registry.leave(s);
+    ok
+  }),
+  /// Panics if a block placed here is live. Afterwards every chunk is back
+  /// with the backing allocator and every `Allocator` value made from this
+  /// arena is stale.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      r := (*_Record)(registry.close(self.ticket, "ArenaAllocator dropped"));
+      _free_chunks(r, unsafe(r.*.head));
+      GlobalAllocator.free(.Some((*void)(r)));
+    })
+  )
+);
+export(ArenaAllocator);

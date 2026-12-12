@@ -1,0 +1,48 @@
+// ArenaAllocator rows that read raw blocks, which needs the pragma. The safe
+// rows are in `arena.test.yo`.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("../assert");
+{ ArenaAllocator } :: import("./arena");
+registry :: import("./registry");
+test("freeing the most recent block gives its bytes back, freeing another does not", {
+  arena := ArenaAllocator.new(Allocator.global());
+  a := arena.allocator();
+  p := a.alloc(usize(32), usize(16)).unwrap();
+  q := a.alloc(usize(32), usize(16)).unwrap();
+  Allocator.free(.Some(q), usize(32), usize(16));
+  r := a.alloc(usize(32), usize(16)).unwrap();
+  assert(r == q, "the most recent block's bytes came back");
+  Allocator.free(.Some(p), usize(32), usize(16));
+  s := a.alloc(usize(32), usize(16)).unwrap();
+  assert((s != p) && (s != r), "an older block's bytes stay taken");
+  assert(arena.live_blocks() == usize(2), "two blocks left");
+  Allocator.free(.Some(s), usize(32), usize(16));
+  Allocator.free(.Some(r), usize(32), usize(16));
+  assert(arena.live_blocks() == usize(0), "none left");
+});
+test("realloc grows the most recent block in place and moves any other", {
+  arena := ArenaAllocator.new(Allocator.global());
+  a := arena.allocator();
+  p := a.alloc(usize(32), usize(16)).unwrap();
+  grown := Allocator.realloc(p, usize(32), usize(256), usize(16)).unwrap();
+  assert(grown == p, "the most recent block grows in place");
+  q := a.alloc(usize(16), usize(16)).unwrap();
+  // SAFETY: `grown` holds 256 bytes.
+  unsafe((*u8)(grown).* = u8(42));
+  moved := Allocator.realloc(grown, usize(256), usize(512), usize(16)).unwrap();
+  assert(moved != grown, "a block that is not the most recent one moves to grow");
+  assert(unsafe((*u8)(moved).*) == u8(42), "its bytes moved with it");
+  same := Allocator.realloc(moved, usize(512), usize(8), usize(16)).unwrap();
+  assert(same == moved, "a block shrinks in place");
+  Allocator.free(.Some(q), usize(16), usize(16));
+  Allocator.free(.Some(same), usize(8), usize(16));
+  assert(arena.live_blocks() == usize(0), "every block came back");
+});
+test("a block larger than any chunk so far gets a chunk of its own, aligned as asked", {
+  arena := ArenaAllocator.new(Allocator.global());
+  a := arena.allocator();
+  p := a.alloc(usize(100000), usize(4096)).unwrap();
+  assert((registry.address_of(p) % usize(4096)) == usize(0), "the block is aligned to 4096");
+  assert(arena.capacity() >= usize(100000), "its chunk holds it");
+  Allocator.free(.Some(p), usize(100000), usize(4096));
+});
