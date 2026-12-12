@@ -88,9 +88,8 @@ declare -A DEFERRED=(
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [coro-arg-rebound-by-yield]="P1b-1a: R-ASSIGN for a call leaf (VERDICTS-117)"
   [coro-arg-per-resume-places]="P1b-1a: R-ASSIGN for a call leaf (VERDICTS-117)"
-  [coro-boxed-dyn]="C-2: the Box(C) <: Coroutine(R) prelude impl"
-  [coro-try-result-return]="C-3: C14"
-  [coro-try-non-result-return]="C-3: C14"
+  [coro-item-place-written-while-live]="C7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
 )
 deferral() { echo "${DEFERRED[$1]-}"; }
 

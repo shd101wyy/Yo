@@ -514,7 +514,10 @@ _is_frame_place :: (fn(p : &LocalBorrowPlace, f : &GenBodyFrame, env : &Environm
     i = (i - usize(1));
     v := Rc.clone(vars(i));
     if(v.*.token.*.character == p.root_decl.*.character, {
-      return(match(variable_slot_type(&v), Rc(.Reference(_, _, _)) => false, _ => true));
+      // A `&mut` binding of the body (a capture, a local, the parameter) is
+      // a place of the frame too: a reborrow through it borrows the binding
+      // (G6, C6). A shared reference is copied, and its referent is outside.
+      return(match(variable_slot_type(&v), Rc(.Reference(_, m, _)) => m.*, _ => true));
     });
   });
   true
@@ -890,15 +893,25 @@ _ref_declaration :: (fn(stmt : &AstExpr) -> Option(Tuple(AstExpr, AstExpr)))({
     Rc(.Atom(_, _)) => Option(Tuple(AstExpr, AstExpr)).None
   )
 });
-/// The binding the assignment `x` writes as a whole: `b = v`, or `b = r`
-/// re-pointing the reference binding `b` (read `__yo_imm(b) = r`).
-_assigned_binding :: (fn(x : &AstExpr) -> Option(AstExpr))({
+/// The binding the assignment `x` writes as a whole: `b = v` for a binding
+/// that is not a reference, or `b = r` re-pointing the reference binding `b`
+/// (read `__yo_imm(b) = r`). A bare reference binding on the left is a
+/// write through it (`b.* = v` reads `b = v`), a store into its place.
+_assigned_binding :: (fn(x : &AstExpr, ctx : &EvalContext) -> Option(Variable))({
   if(!ast_expr_is_fn_call_of(x, "=", Option(usize).Some(usize(2))), {
-    return(Option(AstExpr).None);
+    return(Option(Variable).None);
   });
-  lhs := match(x, Rc(.FnCall(_, _, Rc(a), _, _)) => Rc.clone(a(usize(0))), Rc(.Atom(_, _)) => return(Option(AstExpr).None));
-  inner := if(ast_expr_is_fn_call_of(&lhs, BK_IMM, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))), match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => Rc.clone(la(usize(0))), Rc(.Atom(_, _)) => Rc.clone(lhs)), Rc.clone(lhs));
-  if(ast_expr_is_atom(&inner), Option(AstExpr).Some(inner), Option(AstExpr).None)
+  lhs := match(x, Rc(.FnCall(_, _, Rc(a), _, _)) => Rc.clone(a(usize(0))), Rc(.Atom(_, _)) => return(Option(Variable).None));
+  repoint := (ast_expr_is_fn_call_of(&lhs, BK_IMM, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))));
+  inner := if(repoint, match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => Rc.clone(la(usize(0))), Rc(.Atom(_, _)) => Rc.clone(lhs)), Rc.clone(lhs));
+  if(!ast_expr_is_atom(&inner), {
+    return(Option(Variable).None);
+  });
+  match(
+    _var_of(&inner, ctx),
+    .Some(v) => if(repoint || !t_slot_is_borrow(&variable_slot_type(&v)), Option(Variable).Some(v), Option(Variable).None),
+    .None => Option(Variable).None
+  )
 });
 /// Collect, into `out`, the locals of `e` its frame keeps (`_HeldLocal`).
 _collect_held :: (fn(e : &AstExpr, ctx : &EvalContext, out : &mut ArrayList(_HeldLocal)) -> unit)({
@@ -1635,29 +1648,27 @@ _var_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
     Rc(.FnCall(_, _, _, _, _)) => Option(Variable).None
   )
 );
-/// The key of the parameter `name` as the body reads it: a closure literal's
-/// parameter binds with the token its function type gives it, which need not
-/// be the literal's own, so the key is taken off a read of it.
-_param_read_key :: (fn(e : &AstExpr, name : &String, c : &_BodyCheck, ctx : &EvalContext) -> Option(String))({
-  x := _expanded(e, ctx);
+/// The key of the parameter `name` as the body binds it: the binding of
+/// that name in the body's environment that the body does not declare. A
+/// closure literal's parameter binds with the token its function type
+/// gives it, which need not be the literal's own name token.
+_param_key_in_body :: (fn(body : &AstExpr, name : &String, c : &_BodyCheck, ctx : &EvalContext) -> Option(String))(
   match(
-    &x,
-    Rc(.Atom(_, t)) => if((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*), {
-      match(_var_of(&x, ctx), .Some(v) => if(!_is_body_local(&v, c), Option(String).Some(_decl_key(&v.*.token)), Option(String).None), .None => Option(String).None)
-    }, Option(String).None),
-    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      if(_is_own_body(&x), {
-        return(Option(String).None);
-      });
-      match(recur(&callee.*, name, c, ctx), .Some(k) => return(Option(String).Some(k)), .None => ());
-      (i : usize) = usize(0);
-      while(i < args.len(), i = (i + usize(1)), {
-        match(recur(&args(i), name, c, ctx), .Some(k) => return(Option(String).Some(k)), .None => ());
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)),
+    .Some(bi) => {
+      vs := get_variables_from_env(&expr_info_adopt_env(&bi), name);
+      (i : usize) = vs.len();
+      while(i > usize(0), {
+        i = (i - usize(1));
+        if(!_is_body_local(&vs(i), c), {
+          return(Option(String).Some(_decl_key(&vs(i).*.token)));
+        });
       });
       Option(String).None
-    }
+    },
+    .None => Option(String).None
   )
-});
+);
 /// The binding `v` is declared in the body (after the capture list), not
 /// the parameter.
 _is_body_local :: (fn(v : &Variable, c : &_BodyCheck) -> bool)(
@@ -1764,10 +1775,10 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
   match(
     x,
     Rc(.FnCall(_, callee, Rc(args), _, ctok)) => {
-      // `p.f = v`, `p.* = v`: the place receives the value (`x = v` with a
-      // bare binding is a rebinding, not a store through it).
+      // `p.f = v`, `p.* = v`: the place receives the value (a binding
+      // written as a whole, `_assigned_binding`, is no store through it).
       if(ast_expr_is_fn_call_of(x, "=", Option(usize).Some(usize(2))), {
-        if(!ast_expr_is_atom(&args(usize(0))), {
+        if(_assigned_binding(x, ctx).is_none(), {
           out.push(_Store(target : Rc.clone(args(usize(0))), value : Rc.clone(args(usize(1))), tok : Rc.clone(ctok)));
         });
         return(out);
@@ -1863,9 +1874,9 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
       );
       // `x = v`: the binding takes the value.
       match(
-        _assigned_binding(&x),
-        .Some(b) => if(_carries_rho(&args(usize(1)), c, ctx), {
-          match(_var_of(&b, ctx), .Some(v) => _note_rho(c, _decl_key(&v.*.token), v.*.name.clone(), _drop_reads(&variable_slot_type(&v))), .None => ());
+        _assigned_binding(&x, ctx),
+        .Some(v) => if(_carries_rho(&args(usize(1)), c, ctx), {
+          _note_rho(c, _decl_key(&v.*.token), v.*.name.clone(), _drop_reads(&variable_slot_type(&v)));
         }),
         .None => ()
       );
@@ -2079,10 +2090,9 @@ _live_before :: (fn(e : &AstExpr, after : HashSet(String), c : &_BodyCheck, lv :
         .None => ()
       );
       match(
-        _assigned_binding(&x),
-        .Some(b) => {
-          killed := match(_var_of(&b, ctx), .Some(v) => _set_without(&after, &_decl_key(&v.*.token)), .None => after.clone());
-          return(recur(&args(usize(1)), killed, c, lv, ctx));
+        _assigned_binding(&x, ctx),
+        .Some(v) => {
+          return(recur(&args(usize(1)), _set_without(&after, &_decl_key(&v.*.token)), c, lv, ctx));
         },
         .None => ()
       );
@@ -2343,7 +2353,7 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     rho_drops : HashSet(String).new(),
     changed : false
   );
-  match(&param, .Some(t) => match(_param_read_key(body, &t.*.*.value.*, &c, ctx), .Some(k) => {
+  match(&param, .Some(t) => match(_param_key_in_body(body, &t.*.*.value.*, &c, ctx), .Some(k) => {
     c.param_key = Option(String).Some(k);
   }, .None => ()), .None => ());
   if(g_debug_coro, {
