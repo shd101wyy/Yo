@@ -1,0 +1,23 @@
+// expect: E0901
+// R-ASSIGN: a `cond` whose leaves are `&mut` reference bindings moves the chosen one
+// into `r` (VERDICTS-76); a later use of `a` is a use of a moved value.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+World :: struct(name : String, load : i64);
+mk :: (fn(load : i64) -> World)(World(name : String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"), load : load));
+pick :: (fn(a : &World, b : &World) -> &World)(cond((a.load > b.load) => a, true => b));
+pickm :: (fn(a : &mut World, b : &mut World) -> &mut World)(cond((a.load > b.load) => a, true => b));
+main :: (fn() -> unit)({
+  mut(x) := mk(i64(1));
+  mut(y) := mk(i64(2));
+  mut(z) := mk(i64(3));
+  c := (z.load > i64(0));
+  mut(r) := &mut z;
+  a := &mut x;
+  b := &mut y;
+  r = cond(c => a, true => b);
+  r.load = i64(9);
+  a.load = i64(5);
+  println(`OUT: ${x.load} ${y.load}`);
+});
+export(main);

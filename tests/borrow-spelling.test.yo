@@ -269,6 +269,91 @@ test("the cursor walk re-points with `cur = &mut n.next` (decision 25)", {
   append(&mut l, i32(3));
   assert(sum_list(&l) == i32(6), "three nodes, in order, walked with `cur = &n.next`");
 });
+// R-ASSIGN (VERDICTS-117): in `r = e` the left side's type is the
+// expectation. With `r` a reference binding, a call returning a reference and
+// a `cond`/`match`/block whose every result is a reference re-point `r`; a
+// value is E0926, whose write through is `r.* = v`.
+bs_pick :: (fn(a : &Point, b : &Point) -> &Point)(cond((a.x > b.x) => a, true => b));
+bs_pick_mut :: (fn(a : &mut Point, b : &mut Point) -> &mut Point)(cond((a.x > b.x) => a, true => b));
+bs_ident :: (fn(generic(T : Type), v : T) -> T)(v);
+test("`r = f(..)` re-points a reference binding to the call's result (R-ASSIGN)", {
+  mut(p) := Point(x : i32(1), y : i32(10));
+  mut(q) := Point(x : i32(2), y : i32(20));
+  mut(r) := &p;
+  r = bs_pick(&p, &q);
+  assert(r.y == i32(20), "r points at q");
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    r = bs_pick(&q, &p);
+    i = (i + i32(1));
+  });
+  assert(r.y == i32(20), "re-pointed in a loop");
+  mut(z) := Point(x : i32(0), y : i32(30));
+  mut(m) := &mut z;
+  m = bs_pick_mut(&mut p, &mut q);
+  m.y = i32(21);
+  assert(q.y == i32(21), "the write through m landed in q");
+  assert(z.y == i32(30), "z was not written");
+  p.x = i32(5);
+});
+test("`r = cond(..)`, `r = match(..)` and `r = { .. }` of references re-point (R-ASSIGN)", {
+  p := Point(x : i32(1), y : i32(10));
+  q := Point(x : i32(2), y : i32(20));
+  mut(r) := &p;
+  r = cond((p.x > i32(0)) => &q, true => &p);
+  assert(r.y == i32(20), "the cond's arm");
+  r = { s := bs_pick(&p, &p); s };
+  assert(r.y == i32(10), "the block's tail");
+  r = match(q.x, i32(2) => bs_pick(&q, &p), _ => &p);
+  assert(r.y == i32(20), "the match's arm");
+});
+comptime_expect_error(
+  bs_repoint_value_rhs :: (fn() -> unit)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    mut(r) := &mut p;
+    r = Point(x : i32(2), y : i32(20));
+  }),
+  "writing the value it refers to is spelled `r.* = …`"
+);
+comptime_expect_error(
+  bs_repoint_generic_result :: (fn() -> unit)({
+    p := Point(x : i32(1), y : i32(10));
+    q := Point(x : i32(2), y : i32(20));
+    mut(r) := &p;
+    r = bs_ident(&q);
+    _n := r.y;
+  }),
+  "a reference-typed value a re-point does not take"
+);
+comptime_expect_error(
+  bs_repoint_mode_mismatch :: (fn() -> unit)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    mut(q) := Point(x : i32(2), y : i32(20));
+    mut(z) := Point(x : i32(0), y : i32(30));
+    mut(m) := &mut z;
+    m = bs_pick(&p, &q);
+    m.y = i32(1);
+  }),
+  "a re-point keeps `m`'s mode"
+);
+comptime_expect_error(
+  bs_repoint_root_written :: (fn() -> unit)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    mut(q) := Point(x : i32(2), y : i32(20));
+    mut(r) := &p;
+    r = bs_pick(&p, &q);
+    q.y = i32(9);
+    _n := r.y;
+  }),
+  "`r` borrows `q` with `&` and is still live"
+);
+comptime_expect_error(
+  bs_repoint_param :: (fn(a : &Point, b : &Point) -> i32)({
+    a = bs_pick(b, b);
+    a.y
+  }),
+  "Cannot re-point `a`: it is a reference parameter"
+);
 
 // --- Capture lists ------------------------------------------------------------
 test("capture list `{ y : &y, z : &mut z }` and the puns `{ &y, &mut z }`", {

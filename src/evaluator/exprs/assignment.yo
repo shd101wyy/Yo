@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id,
   ast_rewritten_node
 } :: import("../../expr.yo");
-{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand } :: import("../../expr-info.yo");
+{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -195,6 +195,8 @@ pragma(Pragma.AllowUnsafe);
   OriginRootPlace,
   deref_rule_applies,
   reject_reference_without_deref,
+  reject_reference_assign_not_taken,
+  is_reference_deref_site,
   ref_payload_source,
   is_reference_read,
   reference_field_store_mark,
@@ -2104,6 +2106,20 @@ _reference_deref_write_target :: (fn(lhs : &AstExpr, env : &Environment, ctx : &
 ///   - property/index LHS: `x.a = rhs`, `arr(0) = rhs`
 ///
 ///
+/// The right side of `r = e` is a reference: `e` already evaluated by
+/// R-ASSIGN (`evaluate_reference_assign`) to a reference type, or a name
+/// bound to a reference (a reference binding, a value of type `&T`).
+_assigned_value_is_reference :: (fn(rhs : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)(
+  cond(
+    node_is_preevaluated(ast_expr_id(rhs)) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(rhs)), .Some(avr_info) => (t_slot_is_borrow(&avr_info.ty()) || projection_call_mode_of(rhs, ctx).is_some()), .None => false),
+    (ast_expr_is_atom(rhs) && !is_reference_deref_site(ast_expr_token(rhs))) => match(
+      get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last().cloned(),
+      .Some(avr_var) => (variable_is_reference_binding(&avr_var) || t_slot_is_borrow(&variable_value_type(&avr_var))),
+      .None => false
+    ),
+    true => false
+  )
+);
 evaluate_assignment :: (
   fn(
     expr : &AstExpr,
@@ -3050,8 +3066,10 @@ evaluate_assignment :: (
   // `r.* = v` (E0926, decision 43 step 2 N1e-1); `r = &place` re-points it
   // and never reaches here, and `r.* = v` arrives exempt.
   is_deref_write := deref_exempt_take(&lhs_resolved);
+  // A reference on the right is a re-point R-ASSIGN did not take (VERDICTS-117):
+  // its E0926 names no `r.* = …`, which would write the referent instead.
   if(!is_deref_write && variable_is_reference_binding(&variable) && deref_rule_applies(ast_expr_token(&lhs_resolved), ctx), {
-    try(reject_reference_without_deref(&variable, ast_expr_token(&lhs_resolved), u8(1), ctx));
+    if(_assigned_value_is_reference(&rhs, &env, ctx), try(reject_reference_assign_not_taken(&variable, ast_expr_token(&lhs_resolved), ctx)), try(reject_reference_without_deref(&variable, ast_expr_token(&lhs_resolved), u8(1), ctx)));
   });
   // `r.* = v` writes through `r`, a use of the reference: after `r` moved
   // (`a := r`, VERDICTS-76 Q1) it is E0901, never a store that revives it.

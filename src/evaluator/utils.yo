@@ -281,6 +281,13 @@ derive(BorrowMatchSourceDecl, Clone);
 /// The leaves of a `:=` initializer's result chain that read as references
 /// (R-TAIL, VERDICTS-41 Q1), by source position (`chain_ref_leaf_register`).
 (g_chain_ref_leaves : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// R-ASSIGN (VERDICTS-117): the re-point `r = e` of a reference binding to a
+/// reference expression is evaluated as `{ t := e; r = t }` with a hidden
+/// `t`. While it is, `t`'s name, the re-pointed binding `r` and `e`'s text,
+/// so a message about `t` names what the program wrote
+/// (`repoint_hidden_of`).
+RepointHidden :: struct(name : String, target : String, source : String);
+(mut(g_repoint_hidden) : Option(RepointHidden)) = Option(RepointHidden).None;
 /// Field reads of a reference field (N1e-2), with the field's reference
 /// type as the instance declares it (`note_reference_field_read`).
 (g_reference_field_reads : RefCell(HashMap(usize, TypeValue))) = RefCell(HashMap(usize, TypeValue)).new(HashMap(usize, TypeValue).new());
@@ -8623,6 +8630,14 @@ chain_ref_leaf_forget :: (fn(tok : &Token) -> unit)({
 chain_ref_leaf_is :: (fn(tok : &Token) -> bool)(
   (g_chain_ref_leaves.with({ tok : &tok.* }(s) => s.len()) > usize(0)) && g_chain_ref_leaves.with({ tok : &tok.* }(s) => s.contains(&_reference_deref_site_key(tok)))
 );
+/// Enter or leave R-ASSIGN's hidden binding (`RepointHidden`).
+note_repoint_hidden :: (fn(h : &Option(RepointHidden)) -> unit)({
+  g_repoint_hidden = h.clone();
+});
+/// R-ASSIGN's hidden binding when `name` is it, else `.None`.
+repoint_hidden_of :: (fn(name : &String) -> Option(RepointHidden))(
+  match(g_repoint_hidden.clone(), .Some(h) => if(h.name == name.*, Option(RepointHidden).Some(h), Option(RepointHidden).None), .None => Option(RepointHidden).None)
+);
 /// `e` is a `begin`, `cond` or `match`: a node a result chain passes through.
 is_result_chain_node :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)
@@ -9067,6 +9082,28 @@ reject_reference_without_deref :: (fn(v : &Variable, tok : &Token, kind : u8, ct
       `write \`${name}.*\` where the value is only read in place (an operand such as \`${name}.* == other\`). Where it would be copied — a by-value parameter, a \`:=\` binding, a return — \`${ty_text}\` ${_explicit_copy_kind(&variable_value_type(v))}, so ${repairs}.`
     },
     true => `write \`${name}.*\`; \`${name}.field\`, \`${name}.method()\` and \`${name}(i)\` read through it, and \`f(${name})\` passes it to a reference parameter`
+  );
+  try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
+  .Ok(())
+});
+/// E0926 at `r = e` whose `e` is a reference that no re-point takes: `r` is
+/// a reference parameter, which is not reassigned, or `e` is a reference-typed
+/// value that is neither a lend, a reference binding, a call returning a
+/// reference nor a result chain of those (R-ASSIGN, VERDICTS-117). Its help
+/// never offers `r.* = …`: that writes the referent, another program.
+reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
+  if(ctx.is_in_function_call_checking_phase, {
+    return(.Ok(()));
+  });
+  name := v.*.*.name.clone();
+  ref_ty := `${cond(variable_is_mut_borrow(v) => "&mut ", true => "&")}${type_to_string_for_message(&variable_value_type(v))}`;
+  msg := cond(
+    v.*.*.is_parameter() => `Cannot re-point \`${name}\`: it is a reference parameter (\`${ref_ty}\`), and a parameter is not reassigned.`,
+    true => `\`${name}\` is a reference (\`${ref_ty}\`), so \`${name} = …\` re-points it, and this right side is a reference-typed value a re-point does not take: it takes a lend (\`&place\`), a reference binding, a call that returns a reference, or a \`cond\`, \`match\` or block whose every result is one of those.`
+  );
+  help := cond(
+    v.*.*.is_parameter() => `bind a mutable local to it and re-point that: \`mut(${name}_m) := ${name};\` then \`${name}_m = …\``,
+    true => `re-point \`${name}\` to the place itself: \`${name} = &place\``
   );
   try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
@@ -10793,6 +10830,25 @@ local_borrow_require_no_live_derived :: (fn(info : &LocalBorrowInfo, tok : &Toke
     match(
       g_local_borrows.with(xs => xs.get(i).cloned()),
       .Some(d) => if(match(d.parents.get(usize(0)).cloned(), .Some(p) => _lb_same_decl(p.name.clone(), &p.decl, info.name.clone(), &info.decl), .None => false) && _lb_live_at(&d, tok) && !_lb_repoint_goes_through(&d, &chain, rhs_end), {
+        // R-ASSIGN's hidden binding is the right side's result
+        // (`r = f(r)`, a re-point to a result derived from `r`'s target).
+        match(
+          repoint_hidden_of(&d.name),
+          .Some(rh) => try(
+            raise_flow_violation(
+              with_code(
+                format_error_message_with_help(
+                  tok,
+                  `Cannot re-point \`${info.name}\` to \`${rh.source}\`: the result borrows from \`${info.name}\`'s current target, and re-pointing would leave it borrowing a place \`${info.name}\` no longer holds.`,
+                  Option(String).None
+                ),
+                E_LOCAL_BORROW_CONFLICT
+              ),
+              ctx
+            )
+          ),
+          .None => ()
+        );
         entries := ArrayList(TokenAndError).new();
         entries.push(
           TokenAndError(
@@ -17302,7 +17358,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names);
+export(RepointHidden, note_repoint_hidden, repoint_hidden_of, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,

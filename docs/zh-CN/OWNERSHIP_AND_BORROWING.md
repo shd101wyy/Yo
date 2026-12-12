@@ -426,7 +426,13 @@ reset :: (fn(p : &Point) -> unit)({
 ### 重新指向：游标遍历
 
 局部引用可以用 `cur = &place` 或 `cur = &mut place` 移到另一个位置，这样代码可以遍历链式结构而不拷贝节点。
-右侧的符号决定含义：`cur = &mut n.next` 让 `cur` 重新指向，而 `cur.* = v` 通过它写入。
+左侧决定 `=` 存入什么：`cur = e` 把一个引用存入 `cur`，`cur.* = v` 把一个值存入 `cur` 所引用的位置。
+因此 `cur = &mut n.next` 让 `cur` 重新指向，而 `cur.* = v` 通过它写入。
+
+重新指向的右侧可以是任何引用表达式：借出（`cur = &place`）、引用绑定（`cur = other`）、返回引用的调用
+（`cur = pick(&a, &b)`），或者每个结果都是上述之一的 `cond`、`match` 或块（`cur = cond(c => &a, true => &b)`）。
+右侧是值时是 E0926：经由引用写入是 `r.* = v`。重新指向的检查等同于先把右侧绑定到一个新的局部变量、再让引用
+重新指向该局部变量：`r = pick(&a, &b)` 被接受或拒绝，与 `s := pick(&a, &b); r = s;` 完全一致。
 
 ```yo
 { assert } :: import("std/assert");

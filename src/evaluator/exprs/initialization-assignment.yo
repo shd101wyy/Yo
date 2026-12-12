@@ -64,6 +64,8 @@
   note_chain_ref_binding,
   note_chain_ref_leaves,
   record_branch_init,
+  mark_node_preevaluated,
+  unmark_node_preevaluated,
   GlobalAllocatorDecl,
   global_allocator_entry,
   set_global_allocator_decl,
@@ -127,7 +129,7 @@
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copies_enabled, _static_module_level, _static_origin_reject, _static_value_offense, _static_lend_offense } :: import("../utils.yo");
 { is_mut_binding, is_thread_local_binding, owner_deref_object, ast_rewritten_node } :: import("../../expr.yo");
-{ throw_rhs_contains_control_flow_expression_error, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
+{ throw_rhs_contains_control_flow_expression_error, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object, evaluate_assignment } :: import("./assignment.yo");
 {
   evaluate_destructuring_assignment,
   destructure_type,
@@ -190,7 +192,10 @@
   reference_field_read_type,
   deref_exempt_marks,
   is_uninstantiated_generic_fn,
-  generic_fn_item_uninferred_error
+  generic_fn_item_uninferred_error,
+  RepointHidden,
+  note_repoint_hidden,
+  repoint_hidden_of
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -1029,7 +1034,12 @@ _annotation_declared_origin :: (
   )
 );
 _projection_temporary_message :: (fn(var_name : &String, call_text : &String, arg : &AstExpr) -> String)(
-  `Cannot bind \`${var_name}\` to \`${call_text}\`: the projection's result is a place inside \`${ast_expr_to_string(arg)}\`, which is a temporary that ends with this statement. Bind the borrowed value to a local first, or copy the result out with \`(${var_name} : T) = ${call_text}\`.`
+  match(
+    repoint_hidden_of(var_name),
+    // R-ASSIGN's re-point `r = f(…)`: there is no copy-out reading of it.
+    .Some(rh) => `Cannot re-point \`${rh.target}\` to \`${call_text}\`: the projection's result is a place inside \`${ast_expr_to_string(arg)}\`, which is a temporary that ends with this statement. Bind the borrowed value to a local first.`,
+    .None => `Cannot bind \`${var_name}\` to \`${call_text}\`: the projection's result is a place inside \`${ast_expr_to_string(arg)}\`, which is a temporary that ends with this statement. Bind the borrowed value to a local first, or copy the result out with \`(${var_name} : T) = ${call_text}\`.`
+  )
 );
 /// `r := t.index(i)` / `r := t.index_mut(i)`: a binding of a projection
 /// call's result (plans/reference/VALUES_AND_OWNERSHIP.md decision 24) is a local borrow
@@ -1079,6 +1089,10 @@ _bind_projection_result :: (
   call_text := ast_expr_to_string(rhs);
   name_tok := ast_expr_token(name_expr);
   var_name := name_tok.*.value.*.clone();
+  // R-ASSIGN's hidden binding (`evaluate_reference_assign`) is reported as
+  // the re-point of the binding the program wrote.
+  (shown : String) = match(repoint_hidden_of(&var_name), .Some(rh) => rh.target.clone(), .None => var_name.clone());
+  (verb : String) = String.from(match(repoint_hidden_of(&var_name), .Some(_) => "re-point", .None => "bind"));
   if(is_compile_time_only || ctx.is_evaluating_function_body_or_async_block.is_none(), {
     return(
       .Err(
@@ -1158,12 +1172,12 @@ _bind_projection_result :: (
         chain_held.push(leaf_moves);
       });
     });
-    match(_chain_block_local_root(rhs, &chain_roots), .Some(bl_root) => return(.Err(dyn(Box.new(_chain_block_local_error(rhs, &bl_root, &var_name))))), .None => ());
+    match(_chain_block_local_root(rhs, &chain_roots), .Some(bl_root) => return(.Err(dyn(Box.new(_chain_block_local_error(rhs, &bl_root, &shown))))), .None => ());
     (cr_i : usize) = usize(0);
     while(cr_i < chain_roots.len(), cr_i = (cr_i + usize(1)), {
       cr := chain_roots(cr_i).clone();
       if(cr.place.root_name == ORIGIN_TEMPORARY_ROOT, {
-        return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot bind \`${var_name}\` to this result: it holds a reference into \`${cr.place.text}\`, a temporary that ends with this statement, while \`${var_name}\` lives on.`, Option(String).Some(`bind \`${cr.place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
+        return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to this result: it holds a reference into \`${cr.place.text}\`, a temporary that ends with this statement, while \`${shown}\` lives on.`, Option(String).Some(`bind \`${cr.place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
       });
       if(!is_mut || cr.is_mut, {
         match(get_variables_from_env(env, cr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
@@ -1211,7 +1225,7 @@ _bind_projection_result :: (
       (cri : usize) = usize(0);
       while(cri < cr_roots.len(), cri = (cri + usize(1)), {
         if(cr_roots(cri).place.root_name == ORIGIN_TEMPORARY_ROOT, {
-          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot bind \`${var_name}\` to \`${call_text}\`: it holds a reference into \`${cr_roots(cri).place.text}\`, a temporary that ends with this statement, while \`${var_name}\` lives on.`, Option(String).Some(`bind \`${cr_roots(cri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
+          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: it holds a reference into \`${cr_roots(cri).place.text}\`, a temporary that ends with this statement, while \`${shown}\` lives on.`, Option(String).Some(`bind \`${cr_roots(cri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
         });
       });
       if(cr_roots.len() > usize(0), {
@@ -1303,7 +1317,7 @@ _bind_projection_result :: (
   // A moved reference whose places are not this frame's (a consuming arm's
   // owned `&mut`) is bound with none: it borrows nothing here.
   if((places.len() == usize(0)) && (moved_leaves.len() == usize(0)), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(rhs), `Cannot bind \`${var_name}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`)))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`)))));
   });
   // A `&mut` result writes its places: each must be writable, and nothing
   // else may borrow them (E0908 / E0911).
@@ -1952,6 +1966,136 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
   expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
   expr_info_set_lowered_to(&expr_info, &Option(AstExpr).Some(rp));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
+  .Ok(Rc.clone(expr.*))
+});
+/// `r = e` in user code with `r` a reference binding and `e` neither a name
+/// nor a lend: R-ASSIGN (VERDICTS-117) reads `e` by the left side's type, so
+/// its evaluated type decides (`evaluate_reference_assign`).
+is_reference_assign_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
+  if(ctx.is_evaluating_function_body_or_async_block.is_none(), {
+    return(false);
+  });
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false));
+  rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => return(false));
+  if(!ast_expr_is_atom(&lhs) || ast_expr_is_atom(&rhs), {
+    return(false);
+  });
+  if(ast_expr_is_fn_call_of(&rhs, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&rhs, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
+    return(false);
+  });
+  // `r.* = e` arrives as `r = e` with `r` exempt: it writes the referent.
+  if(deref_exempt_marks(&lhs) || is_reference_deref_site(ast_expr_token(&lhs)) || !deref_rule_applies(ast_expr_token(&lhs), ctx), {
+    return(false);
+  });
+  match(
+    get_variables_from_env(env, ast_expr_token(&lhs).*.value.*.clone()).last().cloned(),
+    .Some(lv) => variable_is_reference_binding(&lv),
+    .None => false
+  )
+});
+/// R-ASSIGN (VERDICTS-117; plans/reference/VALUES_AND_OWNERSHIP.md §4): in
+/// `r = e` the left side's type is the expectation. `e` is evaluated as a
+/// `:=` initializer is (a result chain whose every leaf is a reference reads
+/// each leaf as the reference, R-TAIL). A call that returns a reference (a
+/// projection call) or such a chain is a reference expression, and the store
+/// re-points `r`: it is evaluated as `{ t := e; r = t }` with a hidden `t`,
+/// so its verdict and its loans are those of the two statements (the
+/// binding's roots, then the re-point by move's KILL and GEN). Any other `e`
+/// is `=`'s own (`evaluate_assignment`, with `e` already evaluated): a value
+/// is E0926, whose `r.* = …` is the write through, and so is any `e` when `r`
+/// is no local borrow (a reference parameter).
+evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  (env : Environment) = Rc.clone(env_in);
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+  rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
+  name := ast_expr_token(&lhs).*.value.*.clone();
+  cur_var := match(get_variables_from_env(&env, name.clone()).last().cloned(), .Some(v) => v, .None => make_err_variable(&env));
+  info_opt := local_borrow_info_of_variable(&cur_var);
+  info := match(&info_opt, .Some(i) => i.clone(), .None => local_borrow_info_placeholder(name.clone(), &ast_expr_token(&lhs)));
+  chain_leaves := if(is_result_chain_node(&rhs), ref_chain_leaves_of(&rhs, &env, deref_rule_applies(ast_expr_token(&rhs), ctx)), Option(ArrayList(AstExpr)).None);
+  (ra_i : usize) = usize(0);
+  while(ra_i < match(&chain_leaves, .Some(ra_leaves) => ra_leaves.len(), .None => usize(0)), ra_i = (ra_i + usize(1)), {
+    match(&chain_leaves, .Some(ra_leaves) => chain_ref_leaf_register(ast_expr_token(&ra_leaves(ra_i))), .None => ());
+  });
+  // A chain is evaluated as `:=`'s initializer is (no expected type); any
+  // other right side as `=`'s is, with the referent's type as the hint.
+  ra_saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = if(chain_leaves.is_some(), Option(ExpectedTypeCtx).None, Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : variable_value_type(&cur_var), env : Rc.clone(&env))));
+  ra_evaluated := evaluate_expression_raw(&rhs, &env, ctx);
+  ctx.expected_type = ra_saved_expected;
+  (ra_j : usize) = usize(0);
+  while(ra_j < match(&chain_leaves, .Some(ra_leaves) => ra_leaves.len(), .None => usize(0)), ra_j = (ra_j + usize(1)), {
+    match(&chain_leaves, .Some(ra_leaves) => chain_ref_leaf_forget(ast_expr_token(&ra_leaves(ra_j))), .None => ());
+  });
+  rhs_ev := try(ra_evaluated);
+  rhs_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_ev)), .Some(ri) => Rc.clone(ri.ty()), .None => t_unit());
+  proj_mode := projection_call_mode_of(&rhs_ev, ctx);
+  is_chain := (chain_leaves.is_some() && t_slot_is_borrow(&rhs_ty));
+  if((proj_mode.is_none() && !is_chain) || info_opt.is_none(), {
+    // Not a reference expression R-ASSIGN takes, or `r` is no local borrow
+    // (a reference parameter is not reassigned): `=`'s own path judges it,
+    // reading the right side it was given (E0926 for a value).
+    mark_node_preevaluated(ast_expr_id(&rhs));
+    ra_value := evaluate_assignment(expr, &env, ctx);
+    unmark_node_preevaluated(ast_expr_id(&rhs));
+    return(ra_value);
+  });
+  rhs_text := ast_expr_to_string(&rhs);
+  rhs_tok := ast_expr_token(&rhs);
+  rhs_is_mut := if(is_chain, t_slot_is_mut_ref(&rhs_ty), match(proj_mode, .Some(m) => m, .None => false));
+  if(info.is_mut != rhs_is_mut, {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                &rhs_tok,
+                `\`${name}\` is a \`${cond(info.is_mut => "&mut", true => "&")}\` borrow, and \`${rhs_text}\` is a \`${cond(rhs_is_mut => "&mut", true => "&")}\` reference: a re-point keeps \`${name}\`'s mode.`
+              ),
+              E_INCOMPATIBLE_TYPES
+            )
+          )
+        )
+      )
+    );
+  });
+  place_ty := if(is_chain, t_slot_pointee(&rhs_ty), Rc.clone(rhs_ty));
+  if(!are_types_compatible(&place_ty, &variable_value_type(&cur_var)), {
+    return(.Err(dyn(Box.new(format_error_message(&rhs_tok, `Cannot re-point \`${name}\` to \`${rhs_text}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${rhs_text}\` refers to ${type_to_string(&place_ty)}.`)))));
+  });
+  // `{ t := e; r = t }`, at the `=`'s position (a source position no name
+  // or lend of the program has). `e` keeps its evaluation.
+  eq_tok := ast_expr_token(expr);
+  hidden := generate_new_temp_variable_name(&env.module_path().*, usize(eq_tok.*.row), usize(eq_tok.*.column), .None, .Some(eq_tok.*.module_path.*.clone()));
+  t_decl := _lend_atom(&hidden, TokenKind.Identifier, &eq_tok);
+  t_use := _lend_atom(&hidden, TokenKind.Identifier, &eq_tok);
+  init_args := ArrayList(AstExpr).new();
+  init_args.push(t_decl);
+  init_args.push(Rc.clone(&rhs_ev));
+  init := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from(BK_INIT_ASSIGN), TokenKind.Operator, &eq_tok), Rc.new(init_args), true, Rc.clone(&eq_tok)));
+  repoint_args := ArrayList(AstExpr).new();
+  repoint_args.push(Rc.clone(&lhs));
+  repoint_args.push(t_use);
+  repoint := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from("="), TokenKind.Operator, &eq_tok), Rc.new(repoint_args), true, Rc.clone(&eq_tok)));
+  block_args := ArrayList(AstExpr).new();
+  block_args.push(init);
+  block_args.push(repoint);
+  block := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from(BK_BEGIN), TokenKind.Identifier, &eq_tok), Rc.new(block_args), false, Rc.clone(&eq_tok)));
+  note_repoint_hidden(&Option(RepointHidden).Some(RepointHidden(name : hidden.clone(), target : name.clone(), source : rhs_text.clone())));
+  mark_node_preevaluated(ast_expr_id(&rhs_ev));
+  ra_block := evaluate_expression_raw(&block, &env, ctx);
+  unmark_node_preevaluated(ast_expr_id(&rhs_ev));
+  note_repoint_hidden(&Option(RepointHidden).None);
+  block_ev := try(ra_block);
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&block_ev)), .Some(bi) => env_adopt(&env, &bi.env()), .None => ());
+  expr_info := new_expr_info(&env, t_unit());
+  expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
+  expr_info_set_lowered_to(&expr_info, &Option(AstExpr).Some(block_ev));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
   .Ok(Rc.clone(expr.*))
 });
@@ -3323,4 +3467,4 @@ Use \`::\` for compile-time definitions inside impl.`
     .Ok(Rc.clone(expr.*))
   })
 });
-export(evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move);
+export(evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move, is_reference_assign_candidate, evaluate_reference_assign);
