@@ -2817,9 +2817,14 @@ unsize_reference_mode :: (fn(id : usize) -> Option(bool))(
 /// (`projection_call_mode_of`, codegen's `call_projection_mode`).
 (g_yield_reference_modes : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
 _vh_yield_modes_len :: (fn(m : &HashMap(usize, bool)) -> usize)(m.len());
-note_yield_reference :: (fn(id : usize, is_mut : bool) -> unit)({
+/// Where each such `yield`'s origin is declared: the coroutine body's
+/// literal, outside every block and loop of the body, as a parameter is.
+(g_yield_reference_decls : RefCell(HashMap(usize, Token))) = RefCell(HashMap(usize, Token)).new(HashMap(usize, Token).new());
+note_yield_reference :: (fn(id : usize, is_mut : bool, decl : &Token) -> unit)({
   _m := g_yield_reference_modes.with_mut({ id, is_mut }(m) => m.insert(id, is_mut));
+  _d := g_yield_reference_decls.with_mut({ id, d : Rc.clone(decl) }(m) => m.insert(id, d));
 });
+yield_reference_decl :: (fn(id : usize) -> Option(Token))(g_yield_reference_decls.with({ id }(m) => m.get(&id).cloned()));
 yield_reference_mode :: (fn(id : usize) -> Option(bool))(
   if(g_yield_reference_modes.with(_vh_yield_modes_len) == usize(0), Option(bool).None, g_yield_reference_modes.with({ id }(m) => m.get(&id).copied()))
 );
@@ -3305,6 +3310,7 @@ export(
   unsize_reference_mode,
   note_yield_reference,
   yield_reference_mode,
+  yield_reference_decl,
   lookup_struct_ctor_value,
   record_branch_init,
   record_branch_consume,

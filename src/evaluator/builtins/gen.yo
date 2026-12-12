@@ -142,6 +142,9 @@ GenBodyFrame :: struct(
   /// The literal's position (`_site_key`).
   site : String,
   module_path : String,
+  /// The literal's first token: where a `coro` body's per-resume origins
+  /// are declared, outside every block of the body.
+  first_tok : Token,
   /// The rune offsets of the literal's first and last tokens: a place
   /// declared between them is the frame's (a local of the body or a capture).
   start : u32,
@@ -198,6 +201,7 @@ enter_anonymous_body :: (fn(literal : &AstExpr, is_fn_literal : bool) -> usize)(
     is_fn_literal : is_fn_literal,
     site : key,
     module_path : mp.clone(),
+    first_tok : Rc.clone(first),
     start : first.*.character,
     end : _max_char_in(literal, &mp, first.*.character),
     item : match(&site, .Some(s) => s.item.clone(), .None => Option(TypeValue).None),
@@ -737,7 +741,7 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
   resumes_ref := (frame.is_coro && t_slot_is_borrow(&frame.resume));
   out_info := new_expr_info(&cur_env, &if(resumes_ref, t_slot_pointee(&frame.resume), Rc.clone(frame.resume)));
   if(resumes_ref, {
-    note_yield_reference(ast_expr_id(expr), t_slot_is_mut_ref(&frame.resume));
+    note_yield_reference(ast_expr_id(expr), t_slot_is_mut_ref(&frame.resume), &frame.first_tok);
   });
   rargs := ArrayList(AstExpr).new();
   rargs.push(evaluated);
