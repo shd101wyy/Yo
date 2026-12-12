@@ -2020,10 +2020,12 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   while(ra_i < match(&chain_leaves, .Some(ra_leaves) => ra_leaves.len(), .None => usize(0)), ra_i = (ra_i + usize(1)), {
     match(&chain_leaves, .Some(ra_leaves) => chain_ref_leaf_register(ast_expr_token(&ra_leaves(ra_i))), .None => ());
   });
-  // A chain is evaluated as `:=`'s initializer is (no expected type); any
-  // other right side as `=`'s is, with the referent's type as the hint.
+  // `e` is evaluated as `:=`'s initializer is, with no expected type: a
+  // generic call's binder is solved from its arguments (`ident(&y)` is a
+  // `&T`), never from the referent's type. A bare `.Variant(…)` takes the
+  // referent's type as its hint, so a value there reaches E0926.
   ra_saved_expected := ctx.expected_type.clone();
-  ctx.expected_type = if(chain_leaves.is_some(), Option(ExpectedTypeCtx).None, Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : variable_value_type(&cur_var), env : Rc.clone(&env))));
+  ctx.expected_type = if(_rhs_is_bare_variant_literal(&rhs), Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : variable_value_type(&cur_var), env : Rc.clone(&env))), Option(ExpectedTypeCtx).None);
   ra_evaluated := evaluate_expression_raw(&rhs, &env, ctx);
   ctx.expected_type = ra_saved_expected;
   (ra_j : usize) = usize(0);
@@ -2091,6 +2093,9 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   unmark_node_preevaluated(ast_expr_id(&rhs_ev));
   note_repoint_hidden(&Option(RepointHidden).None);
   block_ev := try(ra_block);
+  // The statement leaves the scope the block left, as a written block
+  // statement does (the live env's frames are the block's own until then).
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&block_ev)), .Some(bi) => env_adopt(&env, &bi.env()), .None => ());
   expr_info := new_expr_info(&env, t_unit());
   expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
