@@ -1,13 +1,16 @@
 { ArrayList } :: import("std/collections/array-list");
 World :: struct(tick : u64, load : i64, items : ArrayList(i64));
 // C16: `seen` gains the argument's origin by flow and is used after a `yield`.
+// A collection holds no reference (E0909), so the holder is a struct field.
+Seen :: struct(last : Option(&World), count : i64);
 watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
   coro((first : &World) => {
-    mut(seen) := ArrayList(&World).new();
+    mut(seen) := Seen(last : .None, count : i64(0));
     mut(world) := first;
     while(true, {
-      seen.push(world);
-      world = yield(i64(seen.len()));
+      seen.last = .Some(world);
+      seen.count = (seen.count + i64(1));
+      world = yield(seen.count);
     });
   })
 );

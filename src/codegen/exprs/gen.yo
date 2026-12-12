@@ -1,5 +1,6 @@
-//! codegen/exprs/gen — a `gen` body's frame, its step, `next` and drop
-//! (plans/backlog/GENERATORS.md §6).
+//! codegen/exprs/gen — a `gen` or `coro` body's frame, its step, `next` or
+//! `resume`, and drop (plans/backlog/GENERATORS.md §6,
+//! plans/backlog/COROUTINES.md §5).
 //!
 //! A generator's type `G` is its frame: a C struct holding the frame's state
 //! (`__yo_fs`: 0 not started, k suspended at the `yield` of state k, -1
@@ -19,6 +20,15 @@
 //!   - `Option(T) <G>_next(<G>* self)`: the `Iterator` member;
 //!   - `void <G>_drop(<G>* sm)`: the drop walk (G9): the locals a suspended
 //!     frame holds, newest first, then the captures it did not move.
+//!
+//! A coroutine's (`coro`) frame is the same with three differences
+//! (COROUTINES §5): its step takes the resume's argument,
+//! `int <C>_step(<C>* sm, T* __yo_res, Y* __yo_item, R __yo_arg)`, which is
+//! the value of the `yield` that suspended (the first resume's argument is
+//! the parameter, a frame field); the body's value is the result
+//! (`*__yo_res`); and `CoroutineState(Y, T) <C>_resume(<C>* self, R arg)`
+//! answers `.Yielded(item)` or `.Complete(result)`, and traps when the body
+//! has already ended (C10).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -28,6 +38,7 @@
 { AstExpr, ast_expr_id, ast_call_args_unmarked, ast_expr_is_fn_call_of, BK_BORROW_MUT } :: import("../../expr.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_i8, t_i16, t_i32, t_u8 } :: import("../../types/creators.yo");
+{ get_func_type } :: import("../../function-value.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { type_contains_some_type_deep, type_somes_all_resolve_concrete, type_needs_drop, get_alignment_of_type } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
@@ -95,13 +106,27 @@ GenFrame :: struct(
   /// (`_lent_param_capture_fields`).
   lent_labels : ArrayList(String),
   /// The crossing locals that enter the frame late (`LateFrameEntry`).
-  late_entries : ArrayList(LateFrameEntry)
+  late_entries : ArrayList(LateFrameEntry),
+  /// A coroutine's parameter, the first resume's argument, when the body's
+  /// analysis has no local for it: a slot of its own the step's state 0
+  /// fills.
+  param : Option(ClosureParamSlot),
+  /// The frame field of the parameter's local (and its move flag), which
+  /// the step's state 0 fills: the parameter is a crossing local of the
+  /// body like any other, dropped by the walk when the frame holds it.
+  param_field : Option(String),
+  param_flag : Option(String)
 );
 derive(GenFrame, Clone);
 /// The frames laid out, by the generator type's struct id.
 (g_gen_frames : RefCell(HashMap(String, GenFrame))) = RefCell(HashMap(String, GenFrame)).new(HashMap(String, GenFrame).new());
 /// Set while a generator's step is emitted: where a `yield` is lowered.
 (g_gen_step_depth : RefCell(usize)) = RefCell(usize).new(usize(0));
+/// The kinds of the steps being emitted, innermost last: `true` for a
+/// coroutine's, whose `yield` stores into `*__yo_item` and is the resume's
+/// argument.
+(g_step_is_coro : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
+_in_coro_step :: (fn() -> bool)(g_step_is_coro.with(ks => match(ks.last(), .Some(k) => k.*, .None => false)));
 _frame_of :: (fn(struct_id : &String) -> Option(GenFrame))(g_gen_frames.with({ struct_id : &struct_id.* }(m) => m.get(struct_id.clone()).cloned()));
 _struct_id_of :: (fn(ty : &TypeValue) -> String)(match(ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.new()));
 // ---------------------------------------------------------------------------
@@ -122,6 +147,22 @@ preregister_gen_frames :: (fn(context : &mut FunctionGenerationContext) -> unit)
   while(i < infos.len(), i = (i + usize(1)), {
     _layout_gen_frame(&infos(i), context);
   });
+});
+/// `s` with the characters a C string literal cannot hold as they are
+/// escaped.
+_c_string_text :: (fn(s : &String) -> String)({
+  out := String.new();
+  (i : usize) = usize(0);
+  while(i < s.len(), i = (i + usize(1)), {
+    b := s.byte_at(i);
+    cond(
+      (b == u8(92)) => out.push_str("\\\\"),
+      (b == u8(34)) => out.push_str("\\\""),
+      (b == u8(37)) => out.push_str("%%"),
+      true => out.push_byte(b)
+    );
+  });
+  out
 });
 /// `fields` ordered by alignment, widest first, so the frame has no padding
 /// between fields (a field of unknown alignment goes first). The order is
@@ -182,7 +223,20 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   bound := ((raw.await_points.len() * usize(2)) + usize(2));
   kinded := kind_frame_captures(raw, &capture_type);
   register_sm_captured_names(&kinded.captured_variables);
-  cbr := frame_cross_boundary(&info.body, &kinded, &Option(ArrayList(ClosureParamSlot)).None, &struct_id, context);
+  // A coroutine's parameter: the body's local for it, which the frame
+  // always holds (the step fills it in state 0), or a slot of its own.
+  slot := if(info.is_coro, _coro_param_slot(info, context), Option(ClosureParamSlot).None);
+  param_local := match(&slot, .Some(ps) => _param_local(&kinded.captured_variables, &ps.decl_site), .None => Option(CapturedVariable).None);
+  param := if(param_local.is_some(), Option(ClosureParamSlot).None, slot);
+  param_slots := match(&param, .Some(ps) => {
+    l := ArrayList(ClosureParamSlot).new();
+    l.push(ps.clone());
+    Option(ArrayList(ClosureParamSlot)).Some(l)
+  }, .None => Option(ArrayList(ClosureParamSlot)).None);
+  mut(cbr) := frame_cross_boundary(&info.body, &kinded, &param_slots, &struct_id, context);
+  match(&param_local, .Some(pl) => {
+    cbr.cross_boundary_ids.insert(pl.base.id.to_string());
+  }, .None => ());
   kept := frame_variables(&kinded.captured_variables, &cbr.cross_boundary_ids, &cbr.await_future_temp_var_aliases, &HashMap(String, String).new());
   fields := ArrayList(RuntimeStructField).new();
   fields.push(RuntimeStructField(label : String.from("__yo_fs"), ty : cond((bound < usize(127)) => t_i8(), (bound < usize(32767)) => t_i16(), true => t_i32())));
@@ -215,6 +269,7 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     },
     .None => ()
   );
+  match(&param, .Some(ps) => fields.push(RuntimeStructField(label : ps.field_name.clone(), ty : _c_slot_type(&ps.param_type))), .None => ());
   (ki : usize) = usize(0);
   while(ki < kept.len(), ki = (ki + usize(1)), {
     v := kept(ki).clone();
@@ -260,10 +315,91 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     cross_boundary_ids : cbr.cross_boundary_ids.clone(),
     move_flags : move_flags,
     lent_labels : lent_labels,
-    late_entries : cbr.late_entries.clone()
+    late_entries : cbr.late_entries.clone(),
+    param : param,
+    param_field : match(&param_local, .Some(pl) => Option(String).Some(get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None)), .None => Option(String).None),
+    param_flag : match(&param_local, .Some(pl) => {
+      f := get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None);
+      if(move_flags.contains(&`__yo_mv_${f}`), Option(String).Some(`__yo_mv_${f}`), Option(String).None)
+    }, .None => Option(String).None)
   );
   g_gen_frames.with_mut({ k : struct_id, frame }(m) => m.insert(k, frame));
 });
+/// A frame field's type for a value of `t`: a `unit` value has no storage
+/// of its own, so its field is one byte.
+_c_slot_type :: (fn(t : &TypeValue) -> TypeValue)(if(is_unit_type(t), t_u8(), Rc.clone(t)));
+/// A coroutine's parameter as a frame slot: its name, its type `R`, and
+/// where the closure literal declares it. `.None` for a body with no
+/// parameter (`R = unit`, the argument passes nothing the body reads).
+_coro_param_slot :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationContext) -> Option(ClosureParamSlot))(
+  match(
+    get_func_type(&info.closure_fid),
+    Rc(.Func({ meta : fm })) => match(
+      fm.*.param_labels.get(usize(0)),
+      .Some(pname) => {
+        site := _param_site(&info.closure, &pname);
+        Option(ClosureParamSlot).Some(ClosureParamSlot(field_name : String.from("__yo_param_0"), c_type : _item_slot_c(&info.resume, context), param_name : pname, param_type : Rc.clone(info.resume), decl_site : site))
+      },
+      .None => Option(ClosureParamSlot).None
+    ),
+    _ => Option(ClosureParamSlot).None
+  )
+);
+/// The local of the body's analysis that the parameter declared at one of
+/// `sites` (`|`-separated) is.
+_param_local :: (fn(cvs : &ArrayList(CapturedVariable), sites : &String) -> Option(CapturedVariable))({
+  parts := sites.split("|");
+  (i : usize) = usize(0);
+  while(i < cvs.len(), i = (i + usize(1)), {
+    v := cvs(i).clone();
+    if(match(v.kind, .Local => true, .Outer => false) && (v.base.decl_site.len() > usize(0)) && parts.contains(&v.base.decl_site), {
+      return(Option(CapturedVariable).Some(v));
+    });
+  });
+  Option(CapturedVariable).None
+});
+/// Where the closure literal `closure` declares its parameter `name`
+/// (`module:row:col` of the name atom, and of the `:` of a typed one),
+/// `|`-separated: the parameter's variable carries one of them.
+_param_site :: (fn(closure : &AstExpr, name : &String) -> String)({
+  params := match(closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => match(ca.get(usize(0)).cloned(), .Some(p) => p, .None => return(String.new())), Rc(.Atom(_, _)) => return(String.new()));
+  out := ArrayList(String).new();
+  _collect_param_sites(&params, name, &mut out);
+  (joined : String) = String.new();
+  (i : usize) = usize(0);
+  while(i < out.len(), i = (i + usize(1)), {
+    if(i > usize(0), {
+      joined.push_str("|");
+    });
+    joined.push_str(out(i).as_str());
+  });
+  joined
+});
+_site_of :: (fn(t : &Token) -> String)(`${t.*.*.module_path.*}:${t.*.*.row.to_string()}:${t.*.*.column.to_string()}`);
+/// The sites of the atoms named `name` in `e`, and of each `:` node whose
+/// binder holds one (`(x : T)`, `(__yo_imm(x) : T)`).
+_collect_param_sites :: (fn(e : &AstExpr, name : &String, out : &mut ArrayList(String)) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if(t.*.*.value.* == name.*, {
+      out.push(_site_of(t));
+    }),
+    Rc(.FnCall(_, _, Rc(args), _, ctok)) => {
+      if(ast_expr_is_fn_call_of(e, ":", Option(usize).Some(usize(2))), {
+        before := out.len();
+        recur(&args(usize(0)), name, out);
+        if(out.len() > before, {
+          out.push(_site_of(ctok));
+        });
+        return(());
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        recur(&args(i), name, out);
+      });
+    }
+  )
+);
 // ---------------------------------------------------------------------------
 // The generator's functions
 // ---------------------------------------------------------------------------
@@ -288,8 +424,15 @@ _request_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerati
   c := get_type_string(&frame.info.ty, &mut context.base);
   res_c := _item_slot_c(&frame.info.item, context);
   opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
-  context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res);  // the generator ${frame.info.site.clone()}`);
-  context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_next(${c.clone()}* self);`);
+  if(frame.info.is_coro, {
+    ret_c := _item_slot_c(&frame.info.ret, context);
+    arg_c := _item_slot_c(&frame.info.resume, context);
+    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c}* __yo_item, ${arg_c.clone()} __yo_arg);  // the coroutine ${frame.info.site.clone()}`);
+    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_resume(${c.clone()}* self, ${arg_c} arg);`);
+  }, {
+    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res);  // the generator ${frame.info.site.clone()}`);
+    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_next(${c.clone()}* self);`);
+  });
   context.base.emitter.emit_declaration_string_line(`static inline void ${c}_drop(${c}* sm);`);
 });
 /// The frame of the generator type `ty` (or of what `&G` / `&mut G` points
@@ -306,7 +449,8 @@ _requested_frame :: (fn(ty : &TypeValue, context : &mut FunctionGenerationContex
     .None => Option(GenFrame).None
   )
 });
-/// `gen(closure)`: a new generator, not started. Its frame is zeroed, its
+/// `gen(closure)` and `coro(closure)`: a new generator or coroutine, not
+/// started. Its frame is zeroed, its
 /// captures are taken as the closure literal's would be, and each named
 /// local's move flag is set (its slot holds no value yet).
 generate_gen_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
@@ -369,12 +513,16 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     ),
     .None => _call_generate_expr(&arg, indent.clone(), context)
   );
+  is_coro := _in_coro_step();
+  // A generator's item goes to `*__yo_res`; a coroutine's to `*__yo_item`
+  // (its `*__yo_res` is the body's result).
+  slot := if(is_coro, "__yo_item", "__yo_res");
   if(is_unit_type(&item_ty), {
     if(code.len() > usize(0), {
       context.base.emitter.emit_string_line(`${indent.*}${code};`);
     });
   }, {
-    context.base.emitter.emit_string_line(`${indent.*}*__yo_res = ${code};`);
+    context.base.emitter.emit_string_line(`${indent.*}*${slot} = ${code};`);
   });
   k := sm_lowering_next_state(context);
   ks := k.to_string();
@@ -382,12 +530,28 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.*}return __YO_STEP_PENDING;`);
   context.base.emitter.emit_string_line(`${indent.*}__yo_resume_${ks}: ;`);
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : false, is_io : false));
-  String.new()
+  // A coroutine's `yield` is the resume's argument (COROUTINES C3).
+  resumed := match(context.base.get_expr_info(expr), .Some(yi) => Rc.clone(yi.ty()), .None => return(codegen_fatal_expr(String.from("a `yield` has no type"))));
+  if(is_coro && !is_unit_type(&resumed), String.from("__yo_arg"), String.new())
 });
 /// `__yo_gen_next(self)`: the `Iterator` member's body.
 generate_gen_next :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
   _generate_member_call(expr, "next", indent, context)
 );
+/// `__yo_coro_resume(self, arg)`: the `Coroutine` member's body.
+generate_coro_resume :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  rargs := match(context.base.get_expr_info(expr), .Some(ei) => match(&ei.runtime_arg_exprs_in_order(), .Some(r) => r.clone(), .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  if(rargs.len() != usize(2), {
+    return(codegen_fatal_expr(String.from("a coroutine's resume without its `self` and argument")));
+  });
+  self_arg := Rc.clone(rargs(usize(0)));
+  self_ty := match(context.base.get_expr_info(&self_arg), .Some(ai) => Rc.clone(ai.ty()), .None => return(codegen_fatal_expr(String.from("a coroutine's resume: its `self` has no type"))));
+  frame := match(_requested_frame(&self_ty, context), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("a coroutine's resume on a type whose frame was not laid out"))));
+  self_code := _pointer_arg_code(&self_arg, indent, context);
+  arg := Rc.clone(rargs(usize(1)));
+  arg_code := if(t_slot_is_borrow(&frame.info.resume), _pointer_arg_code(&arg, indent, context), _call_generate_expr(&arg, indent.clone(), context));
+  `${get_type_string(&frame.info.ty, &mut context.base)}_resume(${self_code}, ${if(is_unit_type(&frame.info.resume), String.from("0"), arg_code)})`
+});
 /// `__yo_gen_drop(self)`: the `Drop` member's body.
 generate_gen_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
   _generate_member_call(expr, "drop", indent, context)
@@ -399,7 +563,9 @@ _generate_member_call :: (fn(expr : &AstExpr, member : &(str, static), indent : 
   self_code := _pointer_arg_code(&arg, indent, context);
   `${get_type_string(&frame.info.ty, &mut context.base)}_${member}(${self_code})`
 });
-/// `Option(T)`'s variant `variant` as a C value, with `payload` for `Some`.
+/// The variant `variant` of `Option(T)` or `CoroutineState(Y, T)` as a C
+/// value, with `payload` for a variant that carries one (`.None` for a
+/// `unit` payload, which has no storage).
 _option_code :: (fn(opt_ty : &TypeValue, variant : &(str, static), payload : &Option(String), context : &mut FunctionGenerationContext) -> String)(
   cond(
     can_optimize_as_nullable_pointer(opt_ty).is_some() => match(payload, .Some(p) => p.clone(), .None => String.from("NULL")),
@@ -475,8 +641,18 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     },
     .None => ()
   );
+  // A coroutine's parameter reads its frame field (`__closure_param_0`).
+  field_aliases := HashMap(String, String).new();
+  match(
+    &frame.param,
+    .Some(ps) => {
+      sm_var_map.insert(String.from("__closure_param_0"), _make_sm_captured_variable(&String.from("__closure_param_0"), &ps.param_name, &ps.param_type, CapturedVariableKind.Local));
+      field_aliases.insert(String.from("__closure_param_0"), ps.field_name.clone());
+    },
+    .None => ()
+  );
   saved_sm_vars := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(sm_var_map));
-  saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(HashMap(String, String).new()));
+  saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(field_aliases));
   hold_ids := HashSet(usize).new();
   holds := collect_operand_holds(&frame.info.body, context);
   (hi : usize) = usize(0);
@@ -493,15 +669,27 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   context.base.declared_c_var_names = Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
   declare_c_var_name(&context.base, String.from("sm"));
   declare_c_var_name(&context.base, String.from("__yo_res"));
+  if(frame.info.is_coro, {
+    declare_c_var_name(&context.base, String.from("__yo_item"));
+    declare_c_var_name(&context.base, String.from("__yo_arg"));
+  });
   context.base.declared_scopes = Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   push_declared_scope(&context.base, String.from("sm"));
   context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
   context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
   saved_binding_ids := replace(&mut context.state_machine_binding_ids, Option(HashSet(String)).Some(HashSet(String).new()));
   context.base.emitter.clear_yo_line_position();
-  context.base.emitter.emit_string_line(`// Step of the generator ${site.clone()}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
-  context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res) {`);
-  context.base.emitter.emit_string_line(String.from("  (void)__yo_res;"));
+  if(frame.info.is_coro, {
+    ret_c := _item_slot_c(&frame.info.ret, context);
+    arg_c := _item_slot_c(&frame.info.resume, context);
+    context.base.emitter.emit_string_line(`// Step of the coroutine ${site.clone()}: runs its body with the resume's argument to the next \`yield\` (pending, the value in *__yo_item) or to its end (ready, the result in *__yo_res)`);
+    context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c.clone()}* __yo_item, ${arg_c} __yo_arg) {`);
+    context.base.emitter.emit_string_line(String.from("  (void)__yo_res; (void)__yo_item; (void)__yo_arg;"));
+  }, {
+    context.base.emitter.emit_string_line(`// Step of the generator ${site.clone()}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
+    context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res) {`);
+    context.base.emitter.emit_string_line(String.from("  (void)__yo_res;"));
+  });
   (li : usize) = usize(0);
   while(li < frame.lent_labels.len(), li = (li + usize(1)), {
     l := frame.lent_labels(li).clone();
@@ -509,17 +697,24 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   });
   context.base.emitter.emit_string_line(String.from("  goto __yo_dispatch;"));
   context.base.emitter.emit_string_line(String.from("__yo_state_0: ;"));
+  // The first resume's argument is the parameter (COROUTINES C3).
+  match(&frame.param, .Some(ps) => context.base.emitter.emit_string_line(`  sm->${ps.field_name} = __yo_arg;  // ${ps.param_name}, the first resume's argument`), .None => ());
+  match(&frame.param_field, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = __yo_arg;  // the parameter, the first resume's argument`), .None => ());
+  match(&frame.param_flag, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = 0;  // the parameter holds its value`), .None => ());
   g_gen_step_depth.with_mut(d => {
     d.* = (d.* + usize(1));
   });
+  g_step_is_coro.with_mut({ k : frame.info.is_coro }(ks) => ks.push(k));
   p_late := replace(&mut context.late_frame_entries, frame.late_entries.clone());
   p_held := replace(&mut context.late_frame_held, HashMap(String, CapturedVariable).new());
-  _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, true, "__YO_STEP_READY", context);
+  // A coroutine's body's value is its result; a generator's has none.
+  _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, !frame.info.is_coro || is_unit_type(&frame.info.ret), "__YO_STEP_READY", context);
   context.late_frame_entries = p_late;
   context.late_frame_held = p_held;
   g_gen_step_depth.with_mut(d => {
     d.* = (d.* - usize(1));
   });
+  _popped_kind := g_step_is_coro.with_mut(ks => ks.pop());
   context.base.emitter.clear_yo_line_position();
   context.base.emitter.declared_ref = prev_declared_ref;
   context.base.emitter.scope_ref = prev_scope_ref;
@@ -528,15 +723,34 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   context.state_machine_variables = saved_sm_vars;
   context.state_machine_field_aliases = saved_field_aliases;
   context.sm_operand_holds = saved_operand_holds;
-  // next: one step; an item is `.Some`, the end `.None`.
   opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
-  some := _option_code(&frame.info.option_ty, "Some", &Option(String).Some(String.from("__yo_item")), context);
-  none := _option_code(&frame.info.option_ty, "None", &Option(String).None, context);
-  context.base.emitter.emit_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_next(${c.clone()}* self) {`);
-  context.base.emitter.emit_string_line(`  ${res_c} __yo_item;`);
-  context.base.emitter.emit_string_line(`  if (${c.clone()}_step(self, &__yo_item) == __YO_STEP_PENDING) return ${some};`);
-  context.base.emitter.emit_string_line(`  return ${none};`);
-  context.base.emitter.emit_string_line(String.from("}"));
+  if(frame.info.is_coro, {
+    // resume: one step with the argument; a `yield` is `.Yielded`, the end
+    // `.Complete`. A resume after the end traps (C10): no result is left.
+    ret_c := _item_slot_c(&frame.info.ret, context);
+    arg_c := _item_slot_c(&frame.info.resume, context);
+    yielded := _option_code(&frame.info.option_ty, "Yielded", &if(is_unit_type(&frame.info.item), Option(String).None, Option(String).Some(String.from("__yo_item"))), context);
+    complete := _option_code(&frame.info.option_ty, "Complete", &if(is_unit_type(&frame.info.ret), Option(String).None, Option(String).Some(String.from("__yo_ret"))), context);
+    context.base.emitter.emit_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_resume(${c.clone()}* self, ${arg_c} arg) {`);
+    context.base.emitter.emit_string_line(`  ${ret_c} __yo_ret;`);
+    context.base.emitter.emit_string_line(`  ${res_c} __yo_item;`);
+    context.base.emitter.emit_string_line(String.from("  if (self->__yo_fs == -1) {"));
+    context.base.emitter.emit_string_line(`    fflush(stdout); fprintf(stderr, "panic: a coroutine was resumed after it completed (the coroutine at ${_c_string_text(&site)})\\n");`);
+    context.base.emitter.emit_string_line(String.from("    __yo_abort();"));
+    context.base.emitter.emit_string_line(String.from("  }"));
+    context.base.emitter.emit_string_line(`  if (${c.clone()}_step(self, &__yo_ret, &__yo_item, arg) == __YO_STEP_PENDING) return ${yielded};`);
+    context.base.emitter.emit_string_line(`  return ${complete};`);
+    context.base.emitter.emit_string_line(String.from("}"));
+  }, {
+    // next: one step; an item is `.Some`, the end `.None`.
+    some := _option_code(&frame.info.option_ty, "Some", &Option(String).Some(String.from("__yo_item")), context);
+    none := _option_code(&frame.info.option_ty, "None", &Option(String).None, context);
+    context.base.emitter.emit_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_next(${c.clone()}* self) {`);
+    context.base.emitter.emit_string_line(`  ${res_c} __yo_item;`);
+    context.base.emitter.emit_string_line(`  if (${c.clone()}_step(self, &__yo_item) == __YO_STEP_PENDING) return ${some};`);
+    context.base.emitter.emit_string_line(`  return ${none};`);
+    context.base.emitter.emit_string_line(String.from("}"));
+  });
   // drop: a frame that has not finished holds the locals its state keeps
   // (each slot's move flag says whether it holds a value); every frame holds
   // the captures it did not move.
@@ -561,6 +775,7 @@ export(
   generate_gen_expr,
   generate_yield,
   generate_gen_next,
+  generate_coro_resume,
   generate_gen_drop,
   generate_deferred_gen_steps
 );

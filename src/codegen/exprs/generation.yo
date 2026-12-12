@@ -72,9 +72,11 @@
   BF_CONSUME,
   BF_UNSAFE,
   BF_GEN,
+  BF_CORO,
   BF_YIELD,
   BF_YO_GEN_NEXT,
   BF_YO_GEN_DROP,
+  BF_YO_CORO_RESUME,
   BF_OLD,
   BF_LOGIC,
   BF_LEMMA,
@@ -140,7 +142,7 @@
 { Environment, get_variables_from_env } :: import("../../env.yo");
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { generate_async_block, generate_io_async_sync_call, io_async_await_analysis, io_async_closure_body } :: import("./async.yo");
-{ generate_gen_expr, generate_yield, generate_gen_next, generate_gen_drop } :: import("./gen.yo");
+{ generate_gen_expr, generate_yield, generate_gen_next, generate_coro_resume, generate_gen_drop } :: import("./gen.yo");
 {
   generate_await,
   generate_state,
@@ -1065,10 +1067,11 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BK_OP_AND, Option(usize).None), return(generate_op_and(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BK_OP_OR, Option(usize).None), return(generate_op_or(expr, indent.clone(), context)));
   // `gen` blocks (plans/backlog/GENERATORS.md §6).
-  if(ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None), return(generate_gen_expr(expr, indent.clone(), context)));
+  if(ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).None), return(generate_gen_expr(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YIELD, Option(usize).None), return(generate_yield(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_GEN_NEXT, Option(usize).None), return(generate_gen_next(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_GEN_DROP, Option(usize).None), return(generate_gen_drop(expr, indent.clone(), context)));
+  if(ast_expr_is_fn_call_of(expr, BF_YO_CORO_RESUME, Option(usize).None), return(generate_coro_resume(expr, indent.clone(), context)));
   // io.async / io.await / io.state / io.spawn / JoinHandle.await (Phase 5).
   if(is_io_async_call(expr), {
     // FSM path requires BOTH the await analysis AND an extractable closure

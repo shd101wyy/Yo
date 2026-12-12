@@ -127,9 +127,11 @@ import("std/fmt");
   BF_TRY,
   BF_TRY_MATCH,
   BF_GEN,
+  BF_CORO,
   BF_YIELD,
   BF_YO_GEN_NEXT,
   BF_YO_GEN_DROP,
+  BF_YO_CORO_RESUME,
   BF_DROP,
   BF_VA_START,
   BF_ADDRESS_OF,
@@ -263,9 +265,9 @@ _is_deleted_borrow_word :: (fn(e : &AstExpr, with_imm : bool) -> bool)(
 { evaluate_while } :: import("./while.yo");
 { evaluate_identifier_and_operator } :: import("./identifer-and-operator.yo");
 { evaluate_anonymous_function_implementation } :: import("../values/anonymous-function.yo");
-{ evaluate_gen, evaluate_yield, evaluate_gen_next, evaluate_gen_drop, enter_anonymous_body, leave_anonymous_body } :: import("../builtins/gen.yo");
+{ evaluate_gen, evaluate_coro, evaluate_yield, evaluate_gen_next, evaluate_coro_resume, evaluate_gen_drop, enter_anonymous_body, leave_anonymous_body } :: import("../builtins/gen.yo");
 /// An anonymous function literal, on the stack of bodies a `yield` reads
-/// (`enter_anonymous_body`): a `gen` body's closure is its body, any other
+/// (`enter_anonymous_body`): a `gen` or `coro` body's closure is its body, any other
 /// literal a body of its own (plans/backlog/GENERATORS.md G4).
 _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   depth := enter_anonymous_body(expr, false);
@@ -1097,12 +1099,16 @@ _evaluate_expression :: (
           .Ok(try(evaluate_try_match(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_GEN, .None)) =>
           .Ok(try(evaluate_gen(expr, env, ctx))),
+        ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BF_CORO, .None)) =>
+          .Ok(try(evaluate_coro(expr, env, ctx))),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BF_YIELD, .None)) =>
           .Ok(try(evaluate_yield(expr, env, ctx))),
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BF_YO_GEN_NEXT, .None)) =>
           .Ok(try(evaluate_gen_next(expr, env, ctx))),
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BF_YO_GEN_DROP, .None)) =>
           .Ok(try(evaluate_gen_drop(expr, env, ctx))),
+        ((__dk_len == usize(16)) && ast_expr_is_fn_call_of(expr, BF_YO_CORO_RESUME, .None)) =>
+          .Ok(try(evaluate_coro_resume(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_DROP, .None)) =>
           .Ok(try(evaluate_drop(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_DROP_IN_PLACE, .None)) =>

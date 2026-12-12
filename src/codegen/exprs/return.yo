@@ -20,6 +20,7 @@
 { emit_async_future_completion } :: import("./async-completion.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_future_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
+{ coro_result_type_of } :: import("../../evaluator/builtins/gen.yo");
 { t_unit } :: import("../../types/creators.yo");
 { generate_atom } :: import("./atom.yo");
 
@@ -808,9 +809,13 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         &context.in_async_state_machine,
         .Some(iasm) => {
           child_ty := match(
-            extract_future_trait_from_type(&iasm.future_type),
-            .Some(ftt) => match(ftt, Rc(.FutureTraitT({ output : o })) => o.clone(), _ => t_unit()),
-            .None => t_unit()
+            coro_result_type_of(&iasm.future_type),
+            .Some(rt) => rt,
+            .None => match(
+              extract_future_trait_from_type(&iasm.future_type),
+              .Some(ftt) => match(ftt, Rc(.FutureTraitT({ output : o })) => o.clone(), _ => t_unit()),
+              .None => t_unit()
+            )
           );
           is_unit_result := is_unit_type(&child_ty);
           generate_pending_deferred_drops(indent.clone(), context, expr, true, Option(HashSet(String)).None);
@@ -907,9 +912,13 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         &context.in_async_state_machine,
         .Some(iasm_u) => {
           child_ty_u := match(
-            extract_future_trait_from_type(&iasm_u.future_type),
-            .Some(ftt_u) => match(ftt_u, Rc(.FutureTraitT({ output : ou })) => ou.clone(), _ => t_unit()),
-            .None => t_unit()
+            coro_result_type_of(&iasm_u.future_type),
+            .Some(rt_u) => rt_u,
+            .None => match(
+              extract_future_trait_from_type(&iasm_u.future_type),
+              .Some(ftt_u) => match(ftt_u, Rc(.FutureTraitT({ output : ou })) => ou.clone(), _ => t_unit()),
+              .None => t_unit()
+            )
           );
           is_unit_result_u := is_unit_type(&child_ty_u);
           generate_pending_deferred_drops(indent.clone(), context, expr, true, Option(HashSet(String)).None);

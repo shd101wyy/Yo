@@ -582,28 +582,32 @@ E_SCOPED_TASK_NOT_JOINED :: "E0938";
 /// `io.spawn_scoped` outside an `io.async` body: a scoped child starts in the
 /// calling task's frame (the AFA-4c ruling's D4, rule 1).
 E_SPAWN_SCOPED_OUTSIDE_TASK :: "E0939";
-/// `yield` where no `gen` body owns it (plans/backlog/GENERATORS.md G4,
-/// G5): outside every `gen` body, or inside a closure or `fn` literal nested
-/// in one (a nested literal is a body of its own, and a function a `gen`
-/// body calls cannot yield for it).
+/// `yield` where no `gen` or `coro` body owns it (plans/backlog/GENERATORS.md
+/// G4, G5; COROUTINES.md C4, C5): outside every such body, or inside a
+/// closure or `fn` literal nested in one (a nested literal is a body of its
+/// own, and a function the body calls cannot yield for it).
 E_YIELD_PLACEMENT :: "E0941";
-/// A borrow whose origin is the `gen` body's own local, or a by-value
-/// capture, is live across a `yield` (GENERATORS G6): a suspended generator
-/// is a value that moves by memcpy, so it cannot hold a borrow of its own
-/// frame.
+/// A value live across a `yield` that cannot be (GENERATORS G6,
+/// COROUTINES C6, C16): a borrow of the body's own local or of a by-value
+/// capture (a suspended generator or coroutine is a value that moves by
+/// memcpy, so it cannot hold a borrow of its own frame), a method receiver
+/// borrowed before a `yield` in its arguments, or a value that carries a
+/// borrowed resume argument's origin, lent for one resume.
 E_LIVE_ACROSS_YIELD :: "E0942";
-/// A `gen` expression whose form is not a generator body (GENERATORS G1,
-/// G3): its argument is not a closure literal, the closure has a parameter,
-/// the body returns a value (`return(v)`) or ends in a value that is not
-/// `unit`.
+/// A `gen` or `coro` expression whose form is not a body of its kind
+/// (GENERATORS G1, G3; COROUTINES C1, C16): its argument is not a closure
+/// literal; a `gen` closure has a parameter, returns a value (`return(v)`)
+/// or ends in a value that is not `unit`; a `coro` closure has two or more
+/// parameters, a resume type that is not known, or one that spells an
+/// origin.
 E_GEN_BODY_FORM :: "E0943";
-/// A generator whose frame contains itself, directly or through other
-/// generators (GENERATORS G12): its size would be infinite. Box the
-/// recursive use, `for(Box.new(walk(...)), v => yield(v))`.
+/// A generator or coroutine whose frame contains itself, directly or
+/// through other frames (GENERATORS G12, COROUTINES C12): its size would be
+/// infinite. Box the recursive use, `for(Box.new(walk(...)), v => yield(v))`.
 E_GEN_FRAME_CYCLE :: "E0944";
-/// `io.await` in a `gen` body (GENERATORS G13): a generator is stepped by
-/// `next`, which cannot wait. Await first and walk the result, or write a
-/// `Stream`.
+/// `io.await` in a `gen` or `coro` body (GENERATORS G13, COROUTINES C13): a
+/// generator is stepped by `next` and a coroutine by `resume`, which cannot
+/// wait. Await first and walk the result, or write a `Stream`.
 E_AWAIT_IN_GEN_BODY :: "E0945";
 /// `try` in a `gen` body whose item is not a `Result`, or not known yet
 /// where the `try` is written (GENERATORS G14, §5): `try` there yields the
@@ -1002,6 +1006,8 @@ rust_std_name_hint :: (fn(name : &String) -> Option(String))(
     (name.* == "PartialEq") => .Some(String.from("`PartialEq` and `Eq` are one trait in Yo: `Eq(T)` (the prelude binds it)")),
     (name.* == "PartialOrd") => .Some(String.from("`PartialOrd` and `Ord` are one trait in Yo: `Ord(T)` (the prelude binds it)")),
     (name.* == "Not") => .Some(String.from("`!` is `LogicalNot` and yields `bool`; Rust's `!` on an integer is `~`, `BitNot` (the prelude binds both)")),
+    (name.* == "Generator") => .Some(String.from("a value resumed with an argument is a `Coroutine(R)` in Yo (the prelude binds it): `coro((first : R) => ...)` makes one, and `c.resume(arg)` steps it. A sequence of items with no argument is a `gen(() => ...)` block, an `Iterator`")),
+    (name.* == "GeneratorState") => .Some(String.from("`GeneratorState` is `CoroutineState(Y, T)` in Yo (the prelude binds it): `c.resume(arg)` answers `.Yielded(v)` or `.Complete(r)`")),
     true => _removed_macro_name_hint(name)
   )
 );

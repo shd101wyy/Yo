@@ -11187,6 +11187,36 @@ impl(
     next : (fn(self : &mut Self) -> Option(A))(self.*.*.next())
   )
 );
+/// What one `resume` of a coroutine gives back: the value its body handed
+/// out at a `yield`, or its result once the body has ended
+/// (plans/backlog/COROUTINES.md §1).
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    /// The body suspended at a `yield(value)`; the next `resume` continues
+    /// after it.
+    Yielded(value : Y),
+    /// The body ended with `value`. A `resume` after this one panics.
+    Complete(value : T)
+  )
+);
+export(CoroutineState);
+/// Coroutine trait — a body that takes a value of type `R` at each resume,
+/// hands out a `Yield` at each `yield`, and ends with a `Return`. A
+/// `coro((first : R) => body)` expression is a value of its own type that
+/// implements it; the bound is spelled `Coroutine(R)(Yield := Y, Return := T)`.
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    /// The type a `yield` hands out.
+    Yield : Type,
+    /// The type of the body's result.
+    Return : Type,
+    /// Run the body with `arg` until its next `yield` (`.Yielded(v)`) or its
+    /// end (`.Complete(r)`). The first resume's `arg` is the body's
+    /// parameter; each later one is the value of the `yield` that suspended.
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+export(Coroutine);
 /// DoubleEndedIterator trait — an `Iterator` that can also be advanced from the
 /// BACK. `next` and `next_back` consume from opposite ends of the same sequence
 /// and meet in the middle; once they meet, both return `.None`.

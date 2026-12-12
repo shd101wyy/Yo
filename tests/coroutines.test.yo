@@ -1,0 +1,330 @@
+//! `coro` blocks (plans/backlog/COROUTINES.md, C-1): a coroutine is a value
+//! of its own type that implements `Coroutine(R)(Yield := Y, Return := T)`;
+//! each `resume(arg)` runs its body to the next `yield` or its end, the
+//! first argument is the body's parameter and each later one the value of
+//! the `yield` that suspended.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+// --- the shapes of COROUTINES.md §1 -------------------------------------------
+/// The running mean of the values it is resumed with, until a negative one.
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(n) := i64(0);
+    mut(x) := first;
+    while(x >= i64(0), {
+      sum = (sum + x);
+      n = (n + i64(1));
+      x = yield(sum / n);
+    });
+    n
+  })
+);
+/// What one resume answered, as a number: the yielded value, or 1000 plus
+/// the result.
+_mean_step :: (fn(s : CoroutineState(i64, i64)) -> i64)(match(s, .Yielded(m) => m, .Complete(n) => (i64(1000) + n)));
+test("a coroutine takes a value at each resume and ends with a result", {
+  mut(c) := running_mean();
+  assert(_mean_step(c.resume(i64(10))) == i64(10), "mean of 10");
+  assert(_mean_step(c.resume(i64(20))) == i64(15), "mean of 10 and 20");
+  assert(_mean_step(c.resume(i64(-1))) == i64(1002), "done after 2");
+});
+HandshakeError :: enum(BadGreeting, Refused, Denied);
+derive(HandshakeError, Eq);
+Session :: struct(user : String);
+/// §1's handshake: a capture moved into the result, `return(v)` from the
+/// middle of the body.
+handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+  coro({ user }(greeting : String) => {
+    cond(greeting.starts_with("220") => (), true => return(.Err(.BadGreeting)));
+    hello := yield(`HELO ${user}`);
+    cond(hello.starts_with("250") => (), true => return(.Err(.Refused)));
+    auth := yield(`AUTH ${user}`);
+    cond(auth.starts_with("235") => (), true => return(.Err(.Denied)));
+    .Ok(Session(user : user))
+  })
+);
+test("a handshake script runs top to bottom", {
+  mut(c) := handshake(String.from("ann"));
+  match(c.resume(String.from("220 hi")), .Yielded(line) => assert(line == String.from("HELO ann"), "HELO"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(String.from("250 ok")), .Yielded(line) => assert(line == String.from("AUTH ann"), "AUTH"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(String.from("235 in")), .Yielded(_) => assert(false, "done"), .Complete(r) => match(r, .Ok(s) => assert(s.user == String.from("ann"), "the session"), .Err(_) => assert(false, "accepted")));
+});
+test("return(v) ends a coroutine early", {
+  mut(c) := handshake(String.from("bob"));
+  match(c.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
+  match(c.resume(String.from("554 no")), .Yielded(_) => assert(false, "refused"), .Complete(r) => match(r, .Ok(_) => assert(false, "refused"), .Err(e) => assert(e == HandshakeError.Refused, "Refused")));
+});
+expect :: (fn(line : &String, code : &str) -> Result(unit, HandshakeError))(
+  cond(line.starts_with(code) => .Ok(()), true => .Err(.Refused))
+);
+/// The handshake with `try` (C14): a failure leaves through `Return`.
+handshake_try :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+  coro({ user }(greeting : String) => {
+    try(expect(&greeting, "220"));
+    hello := yield(`HELO ${user}`);
+    try(expect(&hello, "250"));
+    .Ok(Session(user : user))
+  })
+);
+test("try in a coroutine body completes with the failure (C14)", {
+  mut(c) := handshake_try(String.from("cy"));
+  match(c.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
+  match(c.resume(String.from("500 no")), .Yielded(_) => assert(false, "failed"), .Complete(r) => assert(r.is_err(), "the failure"));
+  mut(d) := handshake_try(String.from("di"));
+  match(d.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
+  match(d.resume(String.from("250 ok")), .Yielded(_) => assert(false, "done"), .Complete(r) => assert(r.is_ok(), "the session"));
+});
+test("a coroutine with no parameter is resumed with ()", {
+  mut(c) := coro(() => {
+    yield(i32(1));
+    true
+  });
+  assert(match(c.resume(()), .Yielded(v) => (v == i32(1)), .Complete(_) => false), "yields 1");
+  assert(match(c.resume(()), .Yielded(_) => false, .Complete(b) => b), "ends with true");
+});
+// --- the per-resume argument (C16) --------------------------------------------
+/// Resumed with a borrow of a list it pushes into; the borrow is the
+/// resume's own, rebound at each `yield`.
+fill :: (fn() -> Impl(Coroutine(&mut ArrayList(i64))(Yield := usize, Return := unit)))(
+  coro((first : &mut ArrayList(i64)) => {
+    mut(next) := i64(0);
+    mut(arg) := first;
+    while(next < i64(4), {
+      arg.push(next);
+      next = (next + i64(1));
+      arg = yield(arg.len());
+    });
+  })
+);
+test("each resume lends its own place", {
+  mut(c) := fill();
+  mut(a) := ArrayList(i64).new();
+  assert(match(c.resume(&mut a), .Yielded(n) => (n == usize(1)), .Complete(_) => false), "a has 1");
+  {
+    mut(b) := ArrayList(i64).new();
+    assert(match(c.resume(&mut b), .Yielded(n) => (n == usize(1)), .Complete(_) => false), "b has 1");
+    assert(match(c.resume(&mut b), .Yielded(n) => (n == usize(2)), .Complete(_) => false), "b has 2");
+  };
+  a.push(i64(100));
+  assert(match(c.resume(&mut a), .Yielded(n) => (n == usize(3)), .Complete(_) => false), "a has 3");
+  assert(match(c.resume(&mut a), .Yielded(_) => false, .Complete(_) => true), "done");
+});
+World :: struct(tick : u64, load : i64);
+/// A controller resumed with `&World` each tick (§2's accepted form).
+controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
+  coro({ limit }(first : &World) => {
+    mut(world) := first;
+    while(true, {
+      world = yield(world.load > limit);
+    });
+  })
+);
+test("a borrowed argument rebound by each yield", {
+  mut(c) := controller(i64(5));
+  mut(over) := usize(0);
+  mut(w) := World(tick : u64(0), load : i64(0));
+  while(w.tick < u64(10), {
+    match(c.resume(&w), .Yielded(o) => if(o, {
+      over = (over + usize(1));
+    }), .Complete(_) => ());
+    w.tick = (w.tick + u64(1));
+    w.load = i64(w.tick);
+  });
+  assert(over == usize(4), "loads 6 to 9");
+});
+Sink :: struct(frames : ArrayList(ArrayList(u8)));
+Feed :: struct(input : &ArrayList(u8), out : &mut Sink);
+/// A frame decoder resumed with a struct of borrows: four bytes a frame.
+decoder :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
+  coro((first : Feed) => {
+    mut(pending) := ArrayList(u8).new();
+    mut(feed) := first;
+    while(true, {
+      for(feed.input, b => {
+        pending.push(b.*);
+        if(pending.len() == usize(4), {
+          feed.out.frames.push(pending);
+          pending = ArrayList(u8).new();
+        });
+      });
+      feed = yield(());
+    });
+  })
+);
+test("a decoder resumed with a struct of borrows", {
+  mut(sink) := Sink(frames : ArrayList(ArrayList(u8)).new());
+  mut(c) := decoder();
+  {
+    bytes := ArrayList(u8).from([u8(1), u8(2), u8(3)]);
+    c.resume(Feed(input : &bytes, out : &mut sink));
+  };
+  more := ArrayList(u8).from([u8(4), u8(5), u8(6), u8(7), u8(8), u8(9)]);
+  c.resume(Feed(input : &more, out : &mut sink));
+  assert(sink.frames.len() == usize(2), "two frames");
+  assert(sink.frames(usize(1))(usize(0)) == u8(5), "the second starts at 5");
+});
+/// An owned argument used after a `yield` is a local the frame owns.
+echo :: (fn() -> Impl(Coroutine(String)(Yield := usize, Return := usize)))(
+  coro((first : String) => {
+    yield(first.len());
+    first.len()
+  })
+);
+test("an owned argument lives across a yield", {
+  mut(c) := echo();
+  assert(match(c.resume(String.from("abc")), .Yielded(n) => (n == usize(3)), .Complete(_) => false), "3");
+  assert(match(c.resume(String.from("discarded")), .Yielded(_) => false, .Complete(n) => (n == usize(3)), "the first argument's length");
+});
+// --- the value: moves and drops (C8, C9) --------------------------------------
+(mut(g_coro_drops) : i32) = i32(0);
+CoroTok :: struct(id : i32);
+impl(
+  CoroTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_coro_drops = (g_coro_drops + i32(1));
+    })
+  )
+);
+holds_token :: (fn() -> Impl(Coroutine(unit)(Yield := i32, Return := i32)))(
+  coro(() => {
+    t := CoroTok(id : i32(7));
+    yield(t.id);
+    t.id
+  })
+);
+test("dropping a suspended coroutine drops the locals it holds", {
+  g_coro_drops = i32(0);
+  {
+    mut(c) := holds_token();
+    assert(match(c.resume(()), .Yielded(v) => (v == i32(7)), .Complete(_) => false), "7");
+  };
+  assert(g_coro_drops == i32(1), "the suspended local is dropped once");
+});
+test("a completed coroutine dropped its locals when it completed", {
+  g_coro_drops = i32(0);
+  {
+    mut(c) := holds_token();
+    c.resume(());
+    assert(match(c.resume(()), .Yielded(_) => false, .Complete(v) => (v == i32(7))), "completes");
+    assert(g_coro_drops == i32(1), "dropped at the end of the body");
+  };
+  assert(g_coro_drops == i32(1), "not again when the coroutine is dropped");
+});
+test("an unstarted coroutine drops nothing it did not make", {
+  g_coro_drops = i32(0);
+  {
+    _c := holds_token();
+  };
+  assert(g_coro_drops == i32(0), "no local was made");
+});
+/// An owned argument with a `Drop`, discarded by a `yield(e);` statement.
+takes_tokens :: (fn() -> Impl(Coroutine(CoroTok)(Yield := i32, Return := i32)))(
+  coro((first : CoroTok) => {
+    yield(first.id);
+    yield(first.id + i32(1));
+    first.id
+  })
+);
+test("an argument the body does not keep is dropped", {
+  g_coro_drops = i32(0);
+  {
+    mut(c) := takes_tokens();
+    c.resume(CoroTok(id : i32(1)));
+    c.resume(CoroTok(id : i32(2)));
+    assert(g_coro_drops == i32(1), "the second argument is dropped");
+  };
+  assert(g_coro_drops == i32(2), "the parameter is dropped with the suspended coroutine");
+});
+make_string :: (fn() -> String)(String.from("hello"));
+combine :: (fn(s : String, n : usize) -> usize)(s.len() + n);
+/// A temporary evaluated before a `yield` in the same call lives in the
+/// frame across it.
+measure :: (fn() -> Impl(Coroutine(usize)(Yield := unit, Return := usize)))(
+  coro((first : usize) => {
+    combine(make_string(), yield(()))
+  })
+);
+test("a temporary held across a yield", {
+  mut(c) := measure();
+  c.resume(usize(1));
+  assert(match(c.resume(usize(2)), .Yielded(_) => false, .Complete(n) => (n == usize(7))), "5 + 2");
+  {
+    mut(d) := measure();
+    d.resume(usize(1));
+  };
+});
+test("a coroutine moves between resumes", {
+  mut(c) := running_mean();
+  c.resume(i64(2));
+  mut(d) := c;
+  assert(_mean_step(d.resume(i64(4))) == i64(3), "d resumes where c stopped");
+  mut(b) := Box.new(d);
+  assert(_mean_step(b.*.resume(i64(6))) == i64(4), "and through a box");
+});
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(i64)(Yield := i64, Return := i64))) -> i64)(
+  _mean_step(c.resume(i64(4)))
+);
+drive_impl :: (fn(c : &mut Impl(Coroutine(i64)(Yield := i64, Return := i64))) -> i64)(
+  _mean_step(c.resume(i64(8)))
+);
+test("a generic consumer resumes it", {
+  mut(c) := running_mean();
+  assert(drive(&mut c) == i64(4), "bound form");
+  assert(drive_impl(&mut c) == i64(6), "Impl form");
+});
+/// A coroutine that owns and resumes another.
+twice :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := unit)))(
+  coro((first : i64) => {
+    mut(inner) := running_mean();
+    mut(x) := first;
+    while(x >= i64(0), {
+      m := match(inner.resume(x), .Yielded(v) => v, .Complete(_) => i64(0));
+      x = yield(m * i64(2));
+    });
+  })
+);
+test("a coroutine in a coroutine", {
+  mut(c) := twice();
+  assert(match(c.resume(i64(4)), .Yielded(v) => (v == i64(8)), .Complete(_) => false), "8");
+  assert(match(c.resume(i64(8)), .Yielded(v) => (v == i64(12)), .Complete(_) => false), "12");
+  assert(match(c.resume(i64(-1)), .Yielded(_) => false, .Complete(_) => true), "done");
+});
+// --- the rules (COROUTINES.md §2) ---------------------------------------------
+_run_once :: (fn(f : Impl(Fn() -> unit)) -> unit)(f());
+test("a coro body's form (C1, E0943)", {
+  comptime_expect_error({
+    _c := coro((a : i32, b : i32) => {
+      yield(a);
+      b
+    });
+  }, "A `coro` body takes one parameter");
+  comptime_expect_error({
+    _c := coro(x => {
+      yield(x);
+    });
+  }, "the first resume's argument, is not known");
+  comptime_expect_error({
+    _g := gen((x : i32) => {
+      yield(x);
+    });
+  }, "A `gen` body takes no parameter");
+});
+test("yield belongs to the innermost coro body (C4, E0941)", {
+  comptime_expect_error({
+    _c := coro(() => {
+      _run_once(() => {
+        yield(i32(1));
+      });
+      i32(0)
+    });
+  }, "is inside a closure, not in the `coro` body");
+});
+test("a coroutine's types (C2, C3)", {
+  comptime_expect_error({
+    _c := coro((x : i64) => x + i64(1));
+  }, "Cannot infer this coroutine's `Yield`");
+});

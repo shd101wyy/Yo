@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token } :: import("../../token.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
-{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_YIELD, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_CORO, BF_YIELD, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_lowering, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
@@ -696,7 +696,7 @@ analyze_yield_points :: (
           found
         })
       ),
-      should_skip_body : dyn(Box.new(expr => (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).Some(usize(1))) || is_io_async_call(expr)))),
+      should_skip_body : dyn(Box.new(expr => (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).Some(usize(1))) || is_io_async_call(expr)))),
       follow_lowerings : true
     )
   );
@@ -1167,7 +1167,36 @@ raise_two_futures_in_one_slot :: (fn(tok : &Token, t : &TypeValue) -> Result(uni
 /// slot or a function-pointer type cannot have (rejection 4 of
 /// plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
 erased_future_result_of :: (fn(result : &TypeValue) -> Option(TypeValue))(
-  if((type_implements_future(result) && future_slot_identity(result).is_none()) || impl_iterator_item_of(result).is_some(), Option(TypeValue).Some(Rc.clone(result)), Option(TypeValue).None)
+  if((type_implements_future(result) && future_slot_identity(result).is_none()) || impl_iterator_item_of(result).is_some() || impl_coroutine_bound_of(result).is_some(), Option(TypeValue).Some(Rc.clone(result)), Option(TypeValue).None)
+);
+/// The bound, as written, of `t` when it is an `Impl(Coroutine(R)(...))`
+/// that names no one coroutine: a coroutine's type cannot be written either
+/// (plans/backlog/COROUTINES.md C11), so a struct field, a `Dyn` slot or a
+/// function-pointer type cannot have it.
+impl_coroutine_bound_of :: (fn(t : &TypeValue) -> Option(String))(
+  match(
+    t,
+    Rc(.SomeT({ name : sn, bounds : b })) => if(some_resolution(t).is_some() || (sn.* != "Impl"), Option(String).None, {
+      req := b.required();
+      (found : Option(String)) = Option(String).None;
+      (i : usize) = usize(0);
+      while((i < req.len()) && found.is_none(), i = (i + usize(1)), {
+        match(
+          req.get(i).cloned(),
+          .Some(tt) => match(
+            &tt,
+            Rc(.TraitT({ name : tn })) => if(tn.* == "Coroutine", {
+              found = Option(String).Some(type_to_string(&tt));
+            }),
+            _ => ()
+          ),
+          .None => ()
+        );
+      });
+      found
+    }),
+    _ => Option(String).None
+  )
 );
 /// The `Item` of `t` when it is an `Impl(Iterator(...))` that names no one
 /// iterator (an unresolved written `Impl` bounded by `Iterator`): like an
@@ -1220,17 +1249,24 @@ raise_erased_future_result :: (fn(what : &String, result : &TypeValue, tok : &To
   out := match(extract_future_trait_from_type(result), .Some(Rc(.FutureTraitT({ output : fo }))) => type_to_string(&fo), _ => String.from("T"));
   (msg, help) := match(
     impl_iterator_item_of(result),
+    .None => match(
+      impl_coroutine_bound_of(result),
+      .Some(bound) => (
+        `${what.*} cannot return \`Impl(${bound})\`: every function or payload behind it returns a coroutine of its own type (a coroutine's type is its body's), and one slot cannot name them all`,
+        `return \`Box(Dyn(${bound}))\`, the erased coroutine (\`dyn(Box.new(c))\`)`
+      ),
+      .None => (
+        `${what.*} cannot return \`Impl(Future(${out}))\`: every function or payload behind it returns the future of its own body, a type of its own, and one slot cannot name them all`,
+        `return \`BoxFuture(${out})\`, the erased future (\`BoxFuture.new(f)\`)`
+      )
+    ),
     .Some(item) => {
       it := type_to_string(&item);
       (
         `${what.*} cannot return \`Impl(Iterator(Item := ${it}))\`: every function or payload behind it returns an iterator of its own type (a generator's type is its body's), and one slot cannot name them all`,
         `return \`Box(Dyn(Iterator(Item := ${it})))\`, the erased iterator (\`dyn(Box.new(it))\`)`
       )
-    },
-    .None => (
-      `${what.*} cannot return \`Impl(Future(${out}))\`: every function or payload behind it returns the future of its own body, a type of its own, and one slot cannot name them all`,
-      `return \`BoxFuture(${out})\`, the erased future (\`BoxFuture.new(f)\`)`
-    )
+    }
   );
   return(
     .Err(
@@ -1725,6 +1761,7 @@ export(
   reject_mixed_future_arms,
   erased_future_result_of,
   impl_iterator_item_of,
+  impl_coroutine_bound_of,
   raise_erased_future_result,
   fn_pointer_erased_future_result,
   reject_fn_pointer_future_result,

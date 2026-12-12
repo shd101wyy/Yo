@@ -48,7 +48,7 @@ import("std/fmt");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { type_is_comptime_only_full, type_implements_future, extract_future_trait_from_type } :: import("../trait-checking.yo");
-{ future_slot_identity, reject_fn_pointer_future_result, impl_iterator_item_of } :: import("../async/await-analysis.yo");
+{ future_slot_identity, reject_fn_pointer_future_result, impl_iterator_item_of, impl_coroutine_bound_of } :: import("../async/await-analysis.yo");
 { E_IMPL_FUTURE_FIELD } :: import("../../diagnostics.yo");
 { _ctfe_args_equal } :: import("../calls/comptime-fn.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -242,6 +242,29 @@ evaluate_struct_type :: (
             )
           );
         },
+        .None => ()
+      );
+    });
+    // `struct(f : Impl(Coroutine(R)(...)))` (COROUTINES C11, E0631).
+    if(!field.is_comptime, {
+      match(
+        impl_coroutine_bound_of(&field.ty),
+        .Some(bound) => return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_token(&arg),
+                    &`The field \`${field.label}\` cannot be typed \`Impl(${bound})\`: a field has one type, and \`Impl(${bound})\` is the one coroutine a function returns (a coroutine's type is its body's), whose type cannot be written`,
+                    Option(String).Some(`store a \`Box(Dyn(${bound}))\` (\`dyn(Box.new(c))\`), or make the struct generic over the coroutine's type`)
+                  ),
+                  E_IMPL_FUTURE_FIELD
+                )
+              )
+            )
+          )
+        ),
         .None => ()
       );
     });
