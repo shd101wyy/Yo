@@ -8682,7 +8682,9 @@ VerifyFnInput :: struct(
   (elision_obligations : bool) ?= false,
   /// The task's body is generic and verified abstractly: no obligation is
   /// elidable (§5.1 rule 5 of SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
-  (body_abstract : bool) ?= false
+  (body_abstract : bool) ?= false,
+  /// The body lists a binder in `duck(...)` (`VerifyTask.body_duck`).
+  (body_duck : bool) ?= false
 );
 /// The function-entry state every walk of a function starts from: the
 /// parameters bound as declared variables (a refined one assumes its
@@ -9114,7 +9116,13 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
     .Some(_) => true,
     .None => false
   );
-  if(!root_typed, {
+  // A `duck(...)` body is checked at each instantiation: its uses of the
+  // binder resolve through no bound, so no member of it has a contract the
+  // definition could be proved against (GCM-4).
+  if(input.body_duck, {
+    _fail_subset(&mut ctx, String.from("a `duck(...)` body is checked at each instantiation, not proved at its definition"), &input.body);
+  });
+  if(!root_typed && !input.body_duck, {
     _fail_subset(
       &mut ctx,
       String.from("the body carries no type information: its definition-time evaluation did not reach the body node and recorded no error (a compiler defect)"),

@@ -175,9 +175,9 @@ test("a generic body proves through its bound's contracted members", {
     io,
     true
   );
-  // good_now, deadline, deadline_dyn, twice, use_it.
+  // good_now, its impl-variance task, deadline, deadline_dyn, twice, use_it.
   assert(_count_outcome(&reports, String.from("ok")) == reports.len(), `every task proves, got: [${_reports_dump(&reports)}]`);
-  assert(reports.len() == usize(5), `five tasks, got: [${_reports_dump(&reports)}]`);
+  assert(reports.len() == usize(6), `six tasks, got: [${_reports_dump(&reports)}]`);
 });
 
 test("a generic body that a bound member's contract does not support refutes", {
@@ -191,4 +191,24 @@ test("a generic body that a bound member's contract does not support refutes", {
   );
   // `late` claims more than `now` gives; `zero_step` breaks `bump`'s requires.
   assert(_count_outcome(&reports, String.from("refuted")) == usize(2), `both performers refute, got: [${_reports_dump(&reports)}]`);
+});
+
+test("a duck performer is reported as checked per instantiation", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/generic-duck-performer.yo"),
+    io,
+    true
+  );
+  assert(reports.len() == usize(1), `one task, got: [${_reports_dump(&reports)}]`);
+  match(
+    reports.get(usize(0)).cloned(),
+    .Some(rp) => {
+      assert(rp.outcome == "subset-error", `a duck body is not proved, got: [${_reports_dump(&reports)}]`);
+      assert(rp.subset_construct.contains(String.from("checked at each instantiation")), `the report names duck, got: [${_reports_dump(&reports)}]`);
+    },
+    .None => ()
+  );
 });
