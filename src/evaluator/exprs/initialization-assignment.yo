@@ -195,7 +195,8 @@
   generic_fn_item_uninferred_error,
   RepointHidden,
   note_repoint_hidden,
-  repoint_hidden_of
+  repoint_hidden_of,
+  reject_repoint_to_derived_result
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -2099,6 +2100,10 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
     return(.Err(e));
   });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&init_ev)), .Some(ii) => env_adopt(&env, &ii.env()), .None => ());
+  match(reject_repoint_to_derived_result(&info, &hidden, &lhs_tok, &rhs_text, &lhs_tok, ctx), .Ok(_) => (), .Err(e) => {
+    note_repoint_hidden(&Option(RepointHidden).None);
+    return(.Err(e));
+  });
   ra_repoint := evaluate_expression_raw(&repoint, &env, ctx);
   note_repoint_hidden(&Option(RepointHidden).None);
   repoint_ev := try(ra_repoint);
