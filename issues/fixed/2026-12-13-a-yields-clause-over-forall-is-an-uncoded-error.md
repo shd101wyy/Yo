@@ -4,7 +4,7 @@
 the user wrote a ghost-only builtin outside a contract clause, for a predicate
 that is inside one.
 
-**Status: FIXED** (this PR): such a clause is E0948, which says why nothing can
+**Status: FIXED** (`v0288/yieldsfix`): such a clause is E0948, which says why nothing can
 check it.
 
 Found by Fable while probing for VERDICTS-118 (F13, probes `c4` and `c4b`).

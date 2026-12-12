@@ -4,7 +4,7 @@
 violates its `yields` clause runs to the end with exit 0, and for one shape
 `yo verify` says the clause is an assert at each `yield`.
 
-**Status: FIXED** (this PR): the body may bind locals before its `gen`
+**Status: FIXED** (`v0288/yieldsfix`): the body may bind locals before its `gen`
 expression and is checked; a `yields` clause inside another expression is
 E0948.
 
