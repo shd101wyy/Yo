@@ -62,7 +62,7 @@ it can pass the argument through the vtable slot, and with none it reaches a
 path that emits a call to a malformed function. `could not transpile` is the
 definition-time evaluation failing inside the generated helper — the same
 family as the `void *` capture bug filed separately
-(`issues/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md`).
+(`issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md`).
 
 ## Workaround
 

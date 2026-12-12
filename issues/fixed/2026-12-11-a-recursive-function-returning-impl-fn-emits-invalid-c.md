@@ -141,7 +141,11 @@ only for futures.
 dispatch binds a call's result in the spelling the callee was emitted with)
 when the site's result type is a SomeT whose resolution chain ends
 unresolved. A result the site resolved itself keeps its own spelling, so a
-shared field-fn's per-call resolution is untouched.
+shared field-fn's per-call resolution is untouched. A `recur(...)` call is
+emitted by its own path (`src/codegen/exprs/recur.yo`), which declared its
+temp the same way; it now takes the current function's prototype spelling
+(`override_return_type_str`, the same `_return_type_override` the
+prototype used) under the same condition.
 
 The reproducer prints `10` (the doc above said `11`; `mk(1)` is the identity
 closure, so `f(10)` is `10`).

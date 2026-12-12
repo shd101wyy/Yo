@@ -14,10 +14,8 @@
 ```yo
 { println } :: import("std/fmt");
 
-compose :: (fn(f : Impl(Fn(x : i64) -> i64), g : Impl(Fn(x : i64) -> i64)) -> Impl(Fn(x : i64) -> i64))(
-  { f, g }(x : i64) => f(g(x))
-);
-inc :: (fn(x : i64) -> i64)((x + i64(1)));
+compose :: (fn(f : Impl(Fn(x : i64) -> i64), g : Impl(Fn(x : i64) -> i64)) -> Impl(Fn(x : i64) -> i64))({ f, g }(x : i64) => f(g(x)));
+inc :: (fn(x : i64) -> i64)(x + i64(1));
 repeated :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))(
   cond(
     (n == i64(0)) => Impl(Fn(x : i64) -> i64)(x),

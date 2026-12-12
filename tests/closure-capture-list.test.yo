@@ -1371,12 +1371,13 @@ test("`recur` cannot call an `FnOnce` closure that owns its captures again", {
     "`recur` cannot call an `FnOnce(...)` closure again"
   );
 });
-// A capture list naming a lent `&Impl(Fn(...))` parameter: the def-time
-// body and each specialization printed the field's type alike, so they
-// shared one capture struct whose field was the def era's `void **`, and the
-// specialization stored the address of a typed function pointer in it
-// (issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md).
-_ccl_next_of :: (fn(n : i64) -> i64)((n + i64(1)));
+// A capture list naming a lent `&Impl(Fn(...))` parameter bound to a named
+// function: the field holds the address of a function value, spelled
+// `void **` (a function value in a data slot is the erased `void*`), while
+// the parameter is a typed function pointer, so `&next` needed a cast to the
+// field's type (issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md).
+// The closure argument is the control: it compiled before.
+_ccl_next_of :: (fn(n : i64) -> i64)(n + i64(1));
 _ccl_force_through :: (fn(start : i64, next : &Impl(Fn(n : i64) -> i64)) -> i64)({
   (th : Impl(Fn() -> i64)) = ({ next, head : start }() => next(head));
   th()
