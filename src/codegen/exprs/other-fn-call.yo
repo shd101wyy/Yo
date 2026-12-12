@@ -23,7 +23,7 @@
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { generate_comptime_value } :: import("./comptime-value.yo");
 { generate_deferred_drop_expressions, _looks_like_minted_temp } :: import("./drop-dup.yo");
-{ expr_contains_await } :: import("../../expr-traversal.yo");
+{ expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
 { _call_generate_expr, call_projection_mode, unsized_lend_pair_code } :: import("./dispatch.yo");
@@ -597,7 +597,7 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
 ///   typed by the option's payload, which a header parameter spelling can
 ///   reject (`LPDWORD` vs `uint32_t*` on Windows)
 ///   (issues/fixed/2026-10-25-an-option-none-operand-is-spilled-into-a-wrong-typed-temp.md);
-/// - (state machine) an operand a later operand's `await` separates from its use
+/// - (state machine) an operand a later operand's `await` or `yield` separates from its use
 ///   is not copied into a C local, which does not survive the suspension: it is
 ///   held in its task slot instead (`collect_operand_holds`, exprs/async.yo)
 ///   (issues/fixed/2026-10-25-an-operand-before-an-await-in-a-later-operand-is-read-after-the-resume.md);
@@ -640,7 +640,7 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
     while(k < n, {
       match(
         operands.get(k).cloned(),
-        .Some(later) => if(expr_contains_await(&later), {
+        .Some(later) => if(expr_contains_await(&later) || expr_contains_yield(&later), {
           if(hold_ty.is_none() || !match(&context.sm_operand_holds, .Some(h) => h.contains(ast_expr_id(arg)), .None => false), {
             return(code);
           });

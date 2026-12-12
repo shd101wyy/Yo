@@ -36,18 +36,18 @@
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 { AstExpr, ast_expr_id, ast_call_args_unmarked, ast_expr_is_fn_call_of, BK_BORROW_MUT } :: import("../../expr.yo");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { t_i8, t_i16, t_i32, t_u8 } :: import("../../types/creators.yo");
 { get_func_type } :: import("../../function-value.yo");
 { Token } :: import("../../token.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ type_contains_some_type_deep, type_somes_all_resolve_concrete, type_needs_drop, get_alignment_of_type } :: import("../../types/utils.yo");
+{ type_contains_some_type_deep, type_somes_all_resolve_concrete, type_needs_drop, get_alignment_of_type, type_is_sized, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { CapturedVariable, CapturedVariableKind, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
 { get_gen_yield_analysis } :: import("../../evaluator/async/await-analysis.yo");
 { GenTypeInfo, gen_type_info_of, all_gen_type_infos, all_gen_closure_fids } :: import("../../evaluator/builtins/gen.yo");
 { get_closure_capture_info, mark_io_async_sm_closure } :: import("../../function-value.yo");
-{ CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type, yield_reference_mode } :: import("../../expr-info.yo");
+{ CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type, yield_reference_mode, is_discarded_yield } :: import("../../expr-info.yo");
 {
   declare_c_var_name,
   push_declared_scope,
@@ -82,6 +82,7 @@
   _owned_capture_fields,
   _lent_param_capture_fields,
   _emit_frame_capture_drops,
+  _rc_field_drop_line,
   _make_sm_captured_variable,
   _capture_struct_fields
 } :: import("./async.yo");
@@ -121,7 +122,11 @@ GenFrame :: struct(
   /// The parameter's C local when its local does not cross a `yield` (a
   /// borrowed argument never does, C16): declared at the step's top and
   /// filled in state 0.
-  param_c_local : Option(String)
+  param_c_local : Option(String),
+  /// The parameter is a `&T` the closure takes by value (its C ABI, as any
+  /// call of it would): its local holds the referent, read from the
+  /// argument's pointer in state 0.
+  param_by_value_ref : bool
 );
 derive(GenFrame, Clone);
 /// The frames laid out, by the generator type's struct id.
@@ -243,6 +248,10 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   // The parameter's local is a frame field when it crosses a `yield`, as any
   // local is; otherwise the step's own C local.
   param_crosses := match(&param_local, .Some(pl) => cbr.cross_boundary_ids.contains(&pl.base.id.to_string()), .None => false);
+  param_by_value_ref := (
+    param_local.is_some() && t_slot_is_borrow(&info.resume) && !t_slot_is_mut_ref(&info.resume) && type_is_sized(&t_slot_pointee(&info.resume)) && !match(fn_abi_param_is_ptr(&get_func_type(&info.closure_fid)).get(usize(0)).copied(), .Some(b) => b, .None => false)
+  );
+  param_local_id := match(&param_local, .Some(pl) => pl.base.id.to_string(), .None => String.new());
   kept := frame_variables(&kinded.captured_variables, &cbr.cross_boundary_ids, &cbr.await_future_temp_var_aliases, &HashMap(String, String).new());
   fields := ArrayList(RuntimeStructField).new();
   fields.push(RuntimeStructField(label : String.from("__yo_fs"), ty : cond((bound < usize(127)) => t_i8(), (bound < usize(32767)) => t_i16(), true => t_i32())));
@@ -282,7 +291,8 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     is_local := match(v.kind, .Local => true, .Outer => false);
     if(is_local && cbr.cross_boundary_ids.contains(v.base.id.to_string()) && !cbr.await_future_temp_var_aliases.contains_key(v.base.id.to_string()), {
       field := get_state_machine_field_name(&v.base.id.to_string(), &Option(HashMap(String, String)).None);
-      fields.push(RuntimeStructField(label : field.clone(), ty : Rc.clone(v.base.ty)));
+      // A by-value `&T` parameter's local holds the referent.
+      fields.push(RuntimeStructField(label : field.clone(), ty : if(param_by_value_ref && (v.base.id.to_string() == param_local_id), t_slot_pointee(&info.resume), Rc.clone(v.base.ty))));
       // A named local with drop glue: its slot holds no value until its
       // first store, and none once moved out or dropped at its scope's end
       // (G9). A slot with nothing to drop needs no flag.
@@ -338,7 +348,8 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     param : param,
     param_field : param_field,
     param_flag : param_flag,
-    param_c_local : param_c_local
+    param_c_local : param_c_local,
+    param_by_value_ref : param_by_value_ref
   );
   g_gen_frames.with_mut({ k : struct_id, frame }(m) => m.insert(k, frame));
 });
@@ -552,9 +563,17 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   cond(
     // At a reference resume type it is the place the argument refers to, as
     // a projection call is (`call_projection_mode`).
-    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => String.from("(*__yo_arg)"),
+    // A reference binding's C local is a `T*`, so the place is read through
+    // one, `&T`'s `T const*` included.
+    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => `(*((${get_type_string(&resumed, &mut context.base)}*)__yo_arg))`,
     // An owned argument the evaluator gave a temporary (a discarded
     // `yield(e);` drops it, C9) is bound to it here.
+    // A `yield` written as a statement drops the argument here, where it
+    // resumes (C9).
+    (is_coro && is_discarded_yield(ast_expr_id(expr)) && !is_unit_type(&resumed)) => {
+      match(_rc_field_drop_line(&String.from("__yo_arg"), &resumed, indent, context), .Some(line) => context.base.emitter.emit_string_line(&line), .None => ());
+      String.new()
+    },
     (is_coro && !is_unit_type(&resumed)) => bind_owning_result_temp(expr, String.from("__yo_arg"), indent, context),
     true => String.new()
   )
@@ -712,7 +731,8 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     context.base.emitter.emit_string_line(String.from("  (void)__yo_res; (void)__yo_item; (void)__yo_arg;"));
     match(&frame.param_c_local, .Some(pn) => {
       declare_c_var_name(&context.base, pn.clone());
-      context.base.emitter.emit_string_line(`  ${arg_c.clone()} ${pn};`);
+      local_c := if(frame.param_by_value_ref, get_type_string(&t_slot_pointee(&frame.info.resume), &mut context.base), arg_c.clone());
+      context.base.emitter.emit_string_line(`  ${local_c} ${pn};`);
     }, .None => ());
   }, {
     context.base.emitter.emit_string_line(`// Step of the generator ${site.clone()}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
@@ -728,9 +748,10 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   context.base.emitter.emit_string_line(String.from("__yo_state_0: ;"));
   // The first resume's argument is the parameter (COROUTINES C3).
   match(&frame.param, .Some(ps) => context.base.emitter.emit_string_line(`  sm->${ps.field_name} = __yo_arg;  // ${ps.param_name}, the first resume's argument`), .None => ());
-  match(&frame.param_field, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = __yo_arg;  // the parameter, the first resume's argument`), .None => ());
+  first_arg := if(frame.param_by_value_ref, String.from("*__yo_arg"), String.from("__yo_arg"));
+  match(&frame.param_field, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = ${first_arg};  // the parameter, the first resume's argument`), .None => ());
   match(&frame.param_flag, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = 0;  // the parameter holds its value`), .None => ());
-  match(&frame.param_c_local, .Some(pn) => context.base.emitter.emit_string_line(`  ${pn} = __yo_arg;  // the parameter, the first resume's argument`), .None => ());
+  match(&frame.param_c_local, .Some(pn) => context.base.emitter.emit_string_line(`  ${pn} = ${first_arg};  // the parameter, the first resume's argument`), .None => ());
   g_gen_step_depth.with_mut(d => {
     d.* = (d.* + usize(1));
   });

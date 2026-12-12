@@ -34,7 +34,10 @@ pragma(Pragma.AllowUnsafe);
   BK_COND,
   BK_MATCH,
   BK_BEGIN,
-  BK_WHILE
+  BK_WHILE,
+  BF_YIELD,
+  BF_GEN,
+  BF_CORO
 } :: import("./expr.yo");
 { lookup_lowering } :: import("./expr-info.yo");
 { codegen_tables_enabled, canonical_module_path } :: import("./utils.yo");
@@ -192,6 +195,28 @@ expr_contains_loop_terminator :: (fn(expr : &AstExpr) -> bool)(
     }
   )
 );
+/// Whether `expr` holds a `yield` of the body it is in: a nested `gen` or
+/// `coro` body is a body of its own (and a closure cannot yield, E0941).
+/// A lowered call is read through its lowering.
+expr_contains_yield :: (fn(expr : &AstExpr) -> bool)({
+  match(lookup_lowering(ast_expr_id(expr)), .Some(me) => return(recur(&me)), .None => ());
+  match(
+    expr,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, fn_box, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(expr, BF_YIELD, Option(usize).None) => true,
+      (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).None)) => false,
+      true => {
+        (found : bool) = recur(&fn_box.*);
+        (i : usize) = usize(0);
+        while(!found && (i < args.len()), i = (i + usize(1)), {
+          found = recur(&args(i));
+        });
+        found
+      }
+    )
+  )
+});
 /// Walk `expr` looking for an `io.await(...)` call. Skips nested `io.async(...)`
 /// scopes and function/closure boundaries (`=>`), but recurses directly into
 /// `cond`/`match` branch parts (bypassing the `=>` boundary check there).
@@ -655,6 +680,7 @@ export(
   expr_tree_contains_return,
   expr_contains_loop_terminator,
   expr_contains_await,
+  expr_contains_yield,
   expr_contains_while_with_await,
   // Await-site fusion, F1
   FusionCandidate,

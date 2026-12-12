@@ -2828,6 +2828,17 @@ yield_reference_decl :: (fn(id : usize) -> Option(Token))(g_yield_reference_decl
 yield_reference_mode :: (fn(id : usize) -> Option(bool))(
   if(g_yield_reference_modes.with(_vh_yield_modes_len) == usize(0), Option(bool).None, g_yield_reference_modes.with({ id }(m) => m.get(&id).copied()))
 );
+/// The `yield(v)` calls of a coroutine body written as a statement, whose
+/// value nothing reads, by node id: the resumed argument is dropped at the
+/// resumption label, never kept in a temporary to its scope's end
+/// (plans/backlog/COROUTINES.md C9).
+(g_discarded_yields : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
+note_discarded_yield :: (fn(id : usize) -> unit)({
+  g_discarded_yields.with_mut({ id }(s) => {
+    s.insert(id);
+  });
+});
+is_discarded_yield :: (fn(id : usize) -> bool)(g_discarded_yields.with({ id }(s) => s.contains(&id)));
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
 /// `Option(&mut V)`, a view of the payload that copies nothing
@@ -3311,6 +3322,8 @@ export(
   note_yield_reference,
   yield_reference_mode,
   yield_reference_decl,
+  note_discarded_yield,
+  is_discarded_yield,
   lookup_struct_ctor_value,
   record_branch_init,
   record_branch_consume,

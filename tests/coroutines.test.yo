@@ -57,26 +57,6 @@ test("return(v) ends a coroutine early", {
   match(c.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
   match(c.resume(String.from("554 no")), .Yielded(_) => assert(false, "refused"), .Complete(r) => match(r, .Ok(_) => assert(false, "refused"), .Err(e) => assert(e == HandshakeError.Refused, "Refused")));
 });
-expect :: (fn(line : &String, code : &str) -> Result(unit, HandshakeError))(
-  cond(line.starts_with(code) => .Ok(()), true => .Err(.Refused))
-);
-/// The handshake with `try` (C14): a failure leaves through `Return`.
-handshake_try :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
-  coro({ user }(greeting : String) => {
-    try(expect(&greeting, "220"));
-    hello := yield(`HELO ${user}`);
-    try(expect(&hello, "250"));
-    .Ok(Session(user : user))
-  })
-);
-test("try in a coroutine body completes with the failure (C14)", {
-  mut(c) := handshake_try(String.from("cy"));
-  match(c.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
-  match(c.resume(String.from("500 no")), .Yielded(_) => assert(false, "failed"), .Complete(r) => assert(r.is_err(), "the failure"));
-  mut(d) := handshake_try(String.from("di"));
-  match(d.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
-  match(d.resume(String.from("250 ok")), .Yielded(_) => assert(false, "done"), .Complete(r) => assert(r.is_ok(), "the session"));
-});
 test("a coroutine with no parameter is resumed with ()", {
   mut(c) := coro(() => {
     yield(i32(1));

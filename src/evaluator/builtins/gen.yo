@@ -73,6 +73,8 @@ pragma(Pragma.AllowUnsafe);
   some_resolution,
   LocalBorrowPlace,
   note_yield_reference,
+  note_discarded_yield,
+  is_discarded_yield,
   yield_reference_mode
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -749,7 +751,9 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   // The argument is moved into the body, which owns it: a value that is not
   // bound or passed on is dropped as a temporary is (COROUTINES C9).
-  if(frame.is_coro && type_needs_drop(&frame.resume), {
+  // A `yield` written as a statement drops it where it resumes instead
+  // (`note_discarded_yield`).
+  if(frame.is_coro && type_needs_drop(&frame.resume) && !is_discarded_yield(ast_expr_id(expr)), {
     attach_temp_variable_to_expr(expr, true, ctx);
   });
   .Ok(Rc.clone(expr.*))
@@ -808,6 +812,37 @@ _body_children :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
     Rc(.Atom(_, _)) => ()
   );
   out
+});
+/// Note each `yield` of the body `e` whose value nothing reads: a block's
+/// statement before its last, and the last statement of a loop's body
+/// (COROUTINES C9). A nested literal's `yield`s are its own.
+_note_discarded_yields :: (fn(e : &AstExpr) -> unit)({
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, "begin", Option(usize).None), {
+        (i : usize) = usize(0);
+        while((i + usize(1)) < args.len(), i = (i + usize(1)), {
+          if(ast_expr_is_fn_call_of(&args(i), BF_YIELD, Option(usize).None), {
+            note_discarded_yield(ast_expr_id(&args(i)));
+          });
+        });
+      });
+      if(ast_expr_is_fn_call_of(e, "while", Option(usize).None) && (args.len() >= usize(2)), {
+        loop_body := Rc.clone(args(args.len() - usize(1)));
+        last := match(&loop_body, Rc(.FnCall(_, _, Rc(bs), _, _)) => if(ast_expr_is_fn_call_of(&loop_body, "begin", Option(usize).None) && (bs.len() > usize(0)), Rc.clone(bs(bs.len() - usize(1))), Rc.clone(loop_body)), Rc(.Atom(_, _)) => Rc.clone(loop_body));
+        if(ast_expr_is_fn_call_of(&last, BF_YIELD, Option(usize).None), {
+          note_discarded_yield(ast_expr_id(&last));
+        });
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+  kids := _body_children(e);
+  (k : usize) = usize(0);
+  while(k < kids.len(), k = (k + usize(1)), {
+    recur(&kids(k));
+  });
 });
 /// `e` contains a `yield` of this body.
 _contains_yield :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)({
@@ -2678,6 +2713,10 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     ),
     .None => ()
   );
+  // C9: a `yield` written as a statement drops its argument where it resumes.
+  match(&closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => if(ca.len() == usize(2), {
+    _note_discarded_yields(&ca(usize(1)));
+  }), Rc(.Atom(_, _)) => ());
   depth := enter_suspendable_body(coro_body_facts(), &resume, &match(&slot_item, .Some(t) => Rc.clone(t), .None => t_unit()), &slot_ret);
   saved_expected := ctx.expected_type.clone();
   ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : closure_ty, env : snapshot_env(env)));
