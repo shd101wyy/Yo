@@ -43,10 +43,12 @@ registry :: import("./registry");
 { fprintf, fflush, snprintf, stderr, stdout } :: import("../libc/stdio");
 { atexit } :: import("../libc/stdlib");
 { atomic_size_t, memory_order_acquire, memory_order_relaxed, memory_order_release, atomic_load_size_t, atomic_store_size_t, atomic_compare_exchange_size_t } :: import("../libc/stdatomic");
-// The header's four words sit right before the payload: the check word, the
-// requested size, the alignment and the payload's offset in the backing
-// block. The payload starts `max(align, 32)` bytes into the backing block, so
-// it keeps the alignment the backing heap gave the block.
+// The header's four words sit right before the payload: the payload's offset
+// in the backing block, the requested size, the alignment and, last, the
+// check word. The check word touches the payload so that a backing heap that
+// writes its free-list links at the start of a freed block (glibc's tcache
+// does) leaves it readable. The payload starts `max(align, 32)` bytes into
+// the backing block, so it keeps the alignment the backing heap gave it.
 _WORD :: size_of(usize);
 _HEADER :: (size_of(usize) * usize(4));
 _ALIVE :: usize(0x5A17E11D);
@@ -97,7 +99,7 @@ _word :: (fn(payload : *void, i : usize) -> *usize)((*usize)(unsafe((*u8)(payloa
 // The header of `payload`, after its check word: aborts on a block freed
 // twice or a pointer this heap never handed out.
 _checked :: (fn(payload : *void) -> unit)({
-  check := unsafe(_word(payload, usize(0)).*);
+  check := unsafe(_word(payload, usize(3)).*);
   cond(
     (check == _ALIVE) => (),
     (check == _FREED) => __yo_panic("heap.Debug: a block was freed twice"),
@@ -108,10 +110,10 @@ _checked :: (fn(payload : *void) -> unit)({
 _open :: (fn(c : *_DebugCounts, block : *void, size : usize, align : usize) -> *void)({
   offset := _offset_of(align);
   payload := (*void)(unsafe((*u8)(block).add(offset)));
-  unsafe(_word(payload, usize(0)).* = _ALIVE);
+  unsafe(_word(payload, usize(3)).* = _ALIVE);
   unsafe(_word(payload, usize(1)).* = size);
   unsafe(_word(payload, usize(2)).* = align);
-  unsafe(_word(payload, usize(3)).* = offset);
+  unsafe(_word(payload, usize(0)).* = offset);
   _ := unsafe(memset(payload, int(0xAA), size));
   _lock(c);
   unsafe(c.*.live_blocks = (c.*.live_blocks + usize(1)));
@@ -138,8 +140,8 @@ _open :: (fn(c : *_DebugCounts, block : *void, size : usize, align : usize) -> *
 _close :: (fn(c : *_DebugCounts, payload : *void) -> *void)({
   _checked(payload);
   size := unsafe(_word(payload, usize(1)).*);
-  offset := unsafe(_word(payload, usize(3)).*);
-  unsafe(_word(payload, usize(0)).* = _FREED);
+  offset := unsafe(_word(payload, usize(0)).*);
+  unsafe(_word(payload, usize(3)).* = _FREED);
   _ := unsafe(memset(payload, int(0xDD), size));
   _lock(c);
   unsafe(c.*.live_blocks = (c.*.live_blocks - usize(1)));

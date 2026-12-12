@@ -9,13 +9,18 @@ pragma(Pragma.AllowUnsafe);
 global_allocator :: Debug(System, report_at_exit : true);
 _live :: (fn() -> usize)(DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator)));
 main :: (fn() -> unit)({
+  // The first `println` sets up stdout's buffer, which lives to the end.
+  println("counts:");
   before := _live();
   {
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    println(`inside: ${_live() > before}`);
+    inside := (_live() > before);
+    println(`inside: ${inside}`);
   };
-  println(`after: ${_live() == before}`);
+  // Read before the line is built: an interpolation's buffer is a block.
+  balanced := (_live() == before);
+  println(`after: ${balanced}`);
   p := unsafe(GlobalAllocator.malloc(usize(64)));
   unsafe(GlobalAllocator.free(p));
   unsafe(GlobalAllocator.free(p));

@@ -734,7 +734,8 @@ global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
 main :: (fn() -> unit)({
   s := `${i32(6) * i32(7)}`;
   println(&s);
-  println(`live: ${TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator))} blocks`);
+  n := TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator));
+  println(`live: ${n} blocks`);
 });
 export(main);
 ```
@@ -752,6 +753,8 @@ export(main);
   `addr_of(global_allocator)`. With `report_at_exit : true` the report line goes
   to stderr when the process exits:
   `heap: peak 12.3 KiB of 256.0 KiB, 41 allocations, live at exit: 2 blocks / 96 bytes`.
+  The line is printed by an `atexit` handler, which a `wasm32-unknown-emscripten`
+  program does not run: there, call `report` at the end of `main`.
 - **Thread-safe**: every call takes the heap's lock. A double free, or a free of
   a pointer outside the region, aborts with its message.
 - **A large region costs compile time.** The compiler builds the array as a

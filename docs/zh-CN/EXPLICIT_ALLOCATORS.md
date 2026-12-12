@@ -657,7 +657,8 @@ global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
 main :: (fn() -> unit)({
   s := `${i32(6) * i32(7)}`;
   println(&s);
-  println(`live: ${TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator))} blocks`);
+  n := TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator));
+  println(`live: ${n} blocks`);
 });
 export(main);
 ```
@@ -672,6 +673,8 @@ export(main);
   `allocations`、`capacity` 和 `report`，通过 `addr_of(global_allocator)` 读取。
   `report_at_exit : true` 时，进程退出时报告行写到 stderr：
   `heap: peak 12.3 KiB of 256.0 KiB, 41 allocations, live at exit: 2 blocks / 96 bytes`。
+  这一行由 `atexit` 处理函数打印，而 `wasm32-unknown-emscripten` 程序不会运行它：
+  在那里请在 `main` 结尾调用 `report`。
 - **线程安全**：每次调用都持有堆的锁。重复释放，或释放区域之外的指针，会带着消息中止。
 - **大区域会增加编译时间。** 编译器把数组作为常量构建并写入 C：每 MiB 让编译多花约
   0.2 秒和 34 MB，让未优化的 C 编译多花 1.7 秒和 92 MB。几 MiB 的区域代价很小；需要大堆
