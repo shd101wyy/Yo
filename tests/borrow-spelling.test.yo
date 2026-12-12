@@ -760,6 +760,28 @@ comptime_expect_error(
   }),
   "empty origin `static`"
 );
+// A whole module-level binding over `static` takes only static values, as a
+// field write of it does (VERDICTS-74 rule 2;
+// issues/fixed/2026-12-12-a-whole-module-level-binding-assignment-skips-the-static-origin-check.md).
+(mut(bs_static_global) : Option(&(BsLent, static))) = .None;
+bs_static_global_k :: BsLent(n : i32(7));
+comptime_expect_error(
+  bs_static_global_local :: (fn() -> unit)({
+    x := BsLent(n : i32(1));
+    bs_static_global = .Some(&x);
+  }),
+  "Cannot keep this value in `bs_static_global`"
+);
+comptime_expect_error(
+  bs_static_global_param :: (fn(first : &BsLent) -> unit)({
+    bs_static_global = .Some(first);
+  }),
+  "Cannot keep this value in `bs_static_global`"
+);
+test("a whole module-level binding over static takes a static value", {
+  bs_static_global = .Some(&bs_static_global_k);
+  assert(match(bs_static_global, .Some(r) => (r.n == i32(7)), .None => false), "the global holds `&bs_static_global_k`");
+});
 comptime_expect_error(
   bs_binder_lend_then_move :: (fn() -> unit)({
     x := BsLent(n : i32(1));
