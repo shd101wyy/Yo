@@ -106,7 +106,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_runtime_ensures_on } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -294,6 +294,10 @@ derive(GenTypeInfo, Clone);
 /// `try`'s `.Err` item runs before it is yielded. The source `yield`s carry
 /// them in the body itself (`splice_yields_checks`).
 (g_gen_yields_checks : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+/// The item type each such body's function spells (`Item := T` of its
+/// result), by the same key: a checked item is bound at it, so a bare
+/// variant (`.Ok(d)`) is inferred.
+(g_gen_yields_item_types : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
 (g_gen_yields_owned : OwnedKeys) = owned_keys_new();
 /// Forget the generator types the module `owner` made.
 purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
@@ -301,6 +305,7 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
   (si : usize) = usize(0);
   while(si < sites.len(), si = (si + usize(1)), {
     _c := g_gen_yields_checks.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
+    _t := g_gen_yields_item_types.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
   });
   keys := owned_keys_take(&g_gen_keys_owned, owner);
   for(&keys, k => {
@@ -1610,15 +1615,15 @@ _reads_outside_old :: (fn(e : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
 /// `e` with every `yield(x)` of this body (not of a nested literal) replaced
 /// by `{ __yo_yields_item := x; <checks>; yield(__yo_yields_item) }`.
 /// `.None` when `e` has no such `yield`.
-_check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> Option(AstExpr))(
+_check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr)) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
     Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BF_YIELD, Option(usize).Some(usize(1))), {
-        x := match(recur(&args(usize(0)), checks), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
+        x := match(recur(&args(usize(0)), checks, item_ty), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
         stmts := ArrayList(AstExpr).new();
-        stmts.push(_bind_item(&x, &tok.*));
+        stmts.push(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &x, &tok.*));
         (ki : usize) = usize(0);
         while(ki < checks.len(), ki = (ki + usize(1)), {
           stmts.push(clone_expr_fresh_ids(&checks(ki)));
@@ -1633,7 +1638,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> Option(As
       });
       branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
       (changed : bool) = false;
-      new_callee := match(recur(&callee.*, checks), .Some(c) => {
+      new_callee := match(recur(&callee.*, checks, item_ty), .Some(c) => {
         changed = true;
         c
       }, .None => Rc.clone(callee.*));
@@ -1643,7 +1648,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> Option(As
         a := Rc.clone(args(i));
         if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
           match(&a, Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
-            recur(&arm(usize(1)), checks),
+            recur(&arm(usize(1)), checks, item_ty),
             .Some(nb) => {
               changed = true;
               arm2 := ArrayList(AstExpr).new();
@@ -1654,7 +1659,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> Option(As
             .None => new_args.push(Rc.clone(a))
           ), Rc(.Atom(_, _)) => new_args.push(Rc.clone(a)));
         }, {
-          match(recur(&a, checks), .Some(na) => {
+          match(recur(&a, checks, item_ty), .Some(na) => {
             changed = true;
             new_args.push(na);
           }, .None => new_args.push(a));
@@ -1664,13 +1669,24 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> Option(As
     }
   )
 );
-/// `__yo_yields_item := x`, at the `yield`'s token.
-_bind_item :: (fn(x : &AstExpr, tok : &Token) -> AstExpr)({
-  b_args := ArrayList(AstExpr).new();
-  b_args.push(contract_synth_atom(&String.from(_YIELDS_ITEM), tok));
-  b_args.push(Rc.clone(x.*));
-  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(":="), tok), Rc.new(b_args), true, Rc.clone(tok.*)))
-});
+/// The `T` of `Item := T` in a result type `Impl(Iterator(Item := T))`.
+_item_type_expr :: (fn(e : &AstExpr) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, t)) => (t.*.*.value.* == "Item"), Rc(.FnCall(_, _, _, _, _)) => false), {
+        return(Option(AstExpr).Some(Rc.clone(args(usize(1)))));
+      });
+      (found : Option(AstExpr)) = Option(AstExpr).None;
+      (i : usize) = usize(0);
+      while((i < args.len()) && found.is_none(), i = (i + usize(1)), {
+        found = recur(&args(i));
+      });
+      found
+    }
+  )
+);
 /// G15a: a function's `yields` clauses, checked and lowered. The form rules
 /// hold in every mode:
 /// - the clause names the function's labelled result;
@@ -1688,6 +1704,8 @@ splice_yields_checks :: (
     body : &AstExpr,
     ensures_exprs : &ArrayList(AstExpr),
     return_label : &Option(String),
+    /// The declared result type, `Impl(Iterator(Item := T))`.
+    result_type : &Option(AstExpr),
     param_names : &ArrayList(String),
     param_slots : &ArrayList(TypeValue),
     in_erased_fn : bool
@@ -1766,7 +1784,8 @@ splice_yields_checks :: (
   c_tok := ast_expr_token(&c);
   c_arrow := match(&c, Rc(.FnCall(_, arrow, _, _, _)) => Rc.clone(arrow.*), Rc(.Atom(_, _)) => make_err_expr());
   c_infix := match(&c, Rc(.FnCall(_, _, _, inf, _)) => inf.*, Rc(.Atom(_, _)) => true);
-  new_body := match(_check_yields_in(&c_body, &checks), .Some(nb) => nb, .None => c_body);
+  item_ty := match(result_type, .Some(rt) => _item_type_expr(rt), .None => Option(AstExpr).None);
+  new_body := match(_check_yields_in(&c_body, &checks, &item_ty), .Some(nb) => nb, .None => c_body);
   new_lhs := if(snapshots.len() == usize(0), c_lhs, _with_captures(&c_lhs, &snapshots));
   ca2 := ArrayList(AstExpr).new();
   ca2.push(new_lhs);
@@ -1774,6 +1793,9 @@ splice_yields_checks :: (
   new_closure := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), c_arrow, Rc.new(ca2), c_infix, Rc.clone(c_tok)));
   site := _site_key(&c_tok);
   g_gen_yields_checks.with_mut({ k : site.clone(), checks }(m) => m.insert(k, checks));
+  match(&item_ty, .Some(it) => {
+    g_gen_yields_item_types.with_mut({ k : site.clone(), t : Rc.clone(it) }(m) => m.insert(k, t));
+  }, .None => ());
   owned_keys_record(&g_gen_yields_owned, &site);
   gc := gen_call.unwrap();
   g_callee := match(&gc, Rc(.FnCall(_, gcal, _, _, _)) => Rc.clone(gcal.*), Rc(.Atom(_, _)) => make_err_expr());
@@ -1820,7 +1842,7 @@ _with_captures :: (fn(lhs : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExp
 });
 /// `e` (a `try`'s placed expansion) with the statement `__yo_yields_checks`
 /// replaced by fresh copies of `checks`.
-fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> AstExpr)(
+fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr)) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, t)) => if(t.*.*.value.* == "__yo_yields_checks", {
@@ -1832,13 +1854,25 @@ fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr)) -> AstExpr
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &t.*), Rc.new(stmts), false, Rc.clone(t.*)))
     }, Rc.clone(e.*)),
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
+      // `__yo_yields_item := v` is bound at the item type.
+      if(item_ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == _YIELDS_ITEM), Rc(.FnCall(_, _, _, _, _)) => false), {
+        return(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &recur(&args(usize(1)), checks, item_ty), &tok.*));
+      });
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), checks));
+        new_args.push(recur(&args(i), checks, item_ty));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, item_ty), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
+  )
+);
+/// The item type a `try`'s checked `.Err` item is bound at (G15a).
+gen_body_yields_item_type :: (fn() -> Option(AstExpr))(
+  match(
+    _innermost(),
+    .Some(f) => if(f.is_gen, g_gen_yields_item_types.with({ k : &f.site }(m) => m.get(k.clone()).cloned()), Option(AstExpr).None),
+    .None => Option(AstExpr).None
   )
 );
 /// The checks a `try`'s `.Err` item runs in the innermost `gen` body, when
@@ -1871,5 +1905,6 @@ export(
   evaluate_yields,
   splice_yields_checks,
   gen_body_yields_checks,
+  gen_body_yields_item_type,
   fill_yields_checks
 );
