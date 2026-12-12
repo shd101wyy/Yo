@@ -273,24 +273,24 @@ test("the cursor walk re-points with `cur = &mut n.next` (decision 25)", {
 // expectation. With `r` a reference binding, a call returning a reference and
 // a `cond`/`match`/block whose every result is a reference re-point `r`; a
 // value is E0926, whose write through is `r.* = v`.
-bs_pick :: (fn(a : &Point, b : &Point) -> &Point)(cond((a.x > b.x) => a, true => b));
-bs_pick_mut :: (fn(a : &mut Point, b : &mut Point) -> &mut Point)(cond((a.x > b.x) => a, true => b));
-bs_ident :: (fn(generic(T : Type), v : T) -> T)(v);
+bs_ra_pick :: (fn(a : &Point, b : &Point) -> &Point)(cond((a.x > b.x) => a, true => b));
+bs_ra_pick_mut :: (fn(a : &mut Point, b : &mut Point) -> &mut Point)(cond((a.x > b.x) => a, true => b));
+bs_ra_ident :: (fn(generic(T : Type), v : T) -> T)(v);
 test("`r = f(..)` re-points a reference binding to the call's result (R-ASSIGN)", {
   mut(p) := Point(x : i32(1), y : i32(10));
   mut(q) := Point(x : i32(2), y : i32(20));
   mut(r) := &p;
-  r = bs_pick(&p, &q);
+  r = bs_ra_pick(&p, &q);
   assert(r.y == i32(20), "r points at q");
   mut(i) := i32(0);
   while(i < i32(3), {
-    r = bs_pick(&q, &p);
+    r = bs_ra_pick(&q, &p);
     i = (i + i32(1));
   });
   assert(r.y == i32(20), "re-pointed in a loop");
   mut(z) := Point(x : i32(0), y : i32(30));
   mut(m) := &mut z;
-  m = bs_pick_mut(&mut p, &mut q);
+  m = bs_ra_pick_mut(&mut p, &mut q);
   m.y = i32(21);
   assert(q.y == i32(21), "the write through m landed in q");
   assert(z.y == i32(30), "z was not written");
@@ -302,9 +302,9 @@ test("`r = cond(..)`, `r = match(..)` and `r = { .. }` of references re-point (R
   mut(r) := &p;
   r = cond((p.x > i32(0)) => &q, true => &p);
   assert(r.y == i32(20), "the cond's arm");
-  r = { s := bs_pick(&p, &p); s };
+  r = { bs_ra_pick(&p, &p) };
   assert(r.y == i32(10), "the block's tail");
-  r = match(q.x, i32(2) => bs_pick(&q, &p), _ => &p);
+  r = match(q.x, i32(2) => bs_ra_pick(&q, &p), _ => &p);
   assert(r.y == i32(20), "the match's arm");
 });
 comptime_expect_error(
@@ -320,7 +320,7 @@ comptime_expect_error(
     p := Point(x : i32(1), y : i32(10));
     q := Point(x : i32(2), y : i32(20));
     mut(r) := &p;
-    r = bs_ident(&q);
+    r = bs_ra_ident(&q);
     _n := r.y;
   }),
   "a reference-typed value a re-point does not take"
@@ -331,7 +331,7 @@ comptime_expect_error(
     mut(q) := Point(x : i32(2), y : i32(20));
     mut(z) := Point(x : i32(0), y : i32(30));
     mut(m) := &mut z;
-    m = bs_pick(&p, &q);
+    m = bs_ra_pick(&p, &q);
     m.y = i32(1);
   }),
   "a re-point keeps `m`'s mode"
@@ -341,7 +341,7 @@ comptime_expect_error(
     mut(p) := Point(x : i32(1), y : i32(10));
     mut(q) := Point(x : i32(2), y : i32(20));
     mut(r) := &p;
-    r = bs_pick(&p, &q);
+    r = bs_ra_pick(&p, &q);
     q.y = i32(9);
     _n := r.y;
   }),
@@ -349,10 +349,22 @@ comptime_expect_error(
 );
 comptime_expect_error(
   bs_repoint_param :: (fn(a : &Point, b : &Point) -> i32)({
-    a = bs_pick(b, b);
+    a = bs_ra_pick(b, b);
     a.y
   }),
   "Cannot re-point `a`: it is a reference parameter"
+);
+// `m = f(m)` for `&mut` re-points to a result derived from `m`'s target:
+// rejected, as the two-statement `t := f(m); m = t;` is (P1b-2 decides it).
+bs_ra_step_mut :: (fn(n : &mut Point) -> &mut Point)(n);
+comptime_expect_error(
+  bs_repoint_mut_self_derived :: (fn() -> unit)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    mut(m) := &mut p;
+    m = bs_ra_step_mut(m);
+    m.y = i32(2);
+  }),
+  "Cannot re-point `m` to `bs_ra_step_mut(m)`"
 );
 
 // --- Capture lists ------------------------------------------------------------

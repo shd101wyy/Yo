@@ -2069,12 +2069,15 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   if(!are_types_compatible(&place_ty, &variable_value_type(&cur_var)), {
     return(.Err(dyn(Box.new(format_error_message(&rhs_tok, `Cannot re-point \`${name}\` to \`${rhs_text}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${rhs_text}\` refers to ${type_to_string(&place_ty)}.`)))));
   });
-  // `t := e; r = t`, at the `=`'s position (a source position no name or
-  // lend of the program has). `e` keeps its evaluation.
+  // `t := e; r = t`. `t` sits at `r`'s position, so it is live where the
+  // re-point names `r`, as the two-statement spelling's `t` is (decision 38 A
+  // judges a `t` derived from `r`'s target); the statements at the `=`'s.
+  // `e` keeps its evaluation.
   eq_tok := ast_expr_token(expr);
+  lhs_tok := ast_expr_token(&lhs);
   hidden := generate_new_temp_variable_name(&env.module_path().*, usize(eq_tok.*.row), usize(eq_tok.*.column), .None, .Some(eq_tok.*.module_path.*.clone()));
-  t_decl := _lend_atom(&hidden, TokenKind.Identifier, &eq_tok);
-  t_use := _lend_atom(&hidden, TokenKind.Identifier, &eq_tok);
+  t_decl := _lend_atom(&hidden, TokenKind.Identifier, &lhs_tok);
+  t_use := _lend_atom(&hidden, TokenKind.Identifier, &lhs_tok);
   init_args := ArrayList(AstExpr).new();
   init_args.push(t_decl);
   init_args.push(Rc.clone(&rhs_ev));
