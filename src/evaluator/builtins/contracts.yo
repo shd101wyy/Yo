@@ -2793,13 +2793,82 @@ _obs_is_array_list :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// A walk's state: the functions whose bodies it is inside, and how often it
+/// met one of them again (a call cycle), which keeps an `ok` it reached from
+/// being memoized before the cycle closes.
+_ObsWalk :: struct(
+  in_progress : HashSet(String),
+  cycle_hits : usize
+);
+/// The memo of `_observer_function_verdict`, by function id: the body it was
+/// taken on (a re-evaluated module's function has a new body) and why the
+/// body is not what OB3 allows (`.None`: it is).
+_ObsVerdict :: struct(
+  body : ExprId,
+  why : Option(String)
+);
+derive(_ObsVerdict, Clone);
+(g_observer_verdicts : RefCell(HashMap(String, _ObsVerdict))) = RefCell(HashMap(String, _ObsVerdict)).new(HashMap(String, _ObsVerdict).new());
+_observer_verdict_memo :: (fn(fid : &String, body : ExprId) -> Option(Option(String)))(
+  match(
+    g_observer_verdicts.with({ fid : &fid.* }(m) => m.get(fid).cloned()),
+    .Some(v) => cond((v.body == body) => Option(Option(String)).Some(v.why.clone()), true => Option(Option(String)).None),
+    .None => Option(Option(String)).None
+  )
+);
+_observer_verdict_note :: (fn(fid : &String, body : ExprId, why : &Option(String)) -> unit)({
+  fid_owned := fid.clone();
+  verdict := _ObsVerdict(body : body, why : why.clone());
+  g_observer_verdicts.with_mut({ fid_owned, verdict }(m) => m.insert(fid_owned.clone(), verdict.clone()));
+  ()
+});
+/// Whether the body of the function `fid` is what OB3 allows of an
+/// observer's callee: `.None` when it cannot be judged here (no memo, and the
+/// body was not evaluated into `table`), else `.Some(.None)` or
+/// `.Some(.Some(why))`. A verdict is memoized unless it rests on a call cycle
+/// still open in this walk; `summarize_function_bodies` takes it for each
+/// function while its module's table is alive, so a later module's walk under
+/// `check` reads it.
+_observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : &AstExpr, st : &mut _ObsWalk) -> Option(Option(String)))({
+  body_id := ast_expr_id(body);
+  memo := _observer_verdict_memo(fid, body_id);
+  if(memo.is_some(), {
+    return(memo);
+  });
+  if(st.in_progress.contains(fid), {
+    st.cycle_hits = (st.cycle_hits + usize(1));
+    return(Option(Option(String)).Some(Option(String).None));
+  });
+  if(expr_info_table_get(table, body_id).is_none(), {
+    return(Option(Option(String)).None);
+  });
+  before := st.cycle_hits;
+  st.in_progress.insert(fid.clone());
+  why := match(
+    _observer_body_violation(table, body, st),
+    .Some(v) => Option(String).Some(v.why.clone()),
+    .None => Option(String).None
+  );
+  st.in_progress.remove(fid);
+  if(why.is_some() || (st.cycle_hits == before), {
+    _observer_verdict_note(fid, body_id, &why);
+  });
+  Option(Option(String)).Some(why)
+});
+/// The verdict of `_observer_function_verdict` for a function value, taken
+/// while its module's ExprInfo table is alive (`summarize_function_bodies`).
+note_observer_function_verdict :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> unit)({
+  st := _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0));
+  _v := _observer_function_verdict(table, fid, body, &mut st);
+  ()
+});
 /// The callee `fvd` of `call`, by SPEC_AND_PROOF.md §4.2: a `logic` function
 /// and one of the list model's reads (`len`, `is_empty`, `get` on an
 /// `ArrayList`, named `method` on `receiver`) are allowed; a contracted
 /// function is not; a contract-free function is allowed when its own body
-/// passes the same check (`visited` stops a recursion).
+/// passes the same check, transitively.
 _observer_callee_violation :: (
-  fn(table : &ExprInfoTable, call : &AstExpr, fvd : &Rc(FuncValData), method : &String, receiver : &Option(AstExpr), visited : &mut HashSet(String)) -> Option(_ObserverViolation)
+  fn(table : &ExprInfoTable, call : &AstExpr, fvd : &Rc(FuncValData), method : &String, receiver : &Option(AstExpr), st : &mut _ObsWalk) -> Option(_ObserverViolation)
 )({
   fid := fvd.*.*.func_id.clone();
   name := _callee_text(call);
@@ -2815,16 +2884,13 @@ _observer_callee_violation :: (
     return(Option(_ObserverViolation).None);
   });
   if(_has_contract(&fid), {
-    return(_observer_violation(call, `it calls '${name}', which has a contract, so its body is not its meaning`));
+    return(_observer_violation(call, `calls '${name}', which has a contract, so its body is not its meaning`));
   });
-  if(visited.contains(&fid), {
-    return(Option(_ObserverViolation).None);
-  });
-  visited.insert(fid.clone());
   match(
-    _observer_body_violation(table, &fvd.*.*.body, visited),
-    .Some(inner) => _observer_violation(call, `it calls '${name}', and in '${name}' ${inner.why}`),
-    .None => Option(_ObserverViolation).None
+    _observer_function_verdict(table, &fid, &fvd.*.*.body, st),
+    .Some(.Some(why)) => _observer_violation(call, `calls '${name}', which ${why}`),
+    .Some(.None) => Option(_ObserverViolation).None,
+    .None => _observer_violation(call, `calls '${name}', whose body is not known here (a generic function's body is checked at its specializations)`)
   )
 });
 /// What a callee that is not a function value with a body is, by its
@@ -2835,10 +2901,10 @@ _observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee :
   match(
     expr_info_table_get(table, ast_expr_id(callee)),
     .Some(cinfo) => cond(
-      is_function_type(&cinfo.ty()) => _observer_violation(call, `it calls '${_callee_text(call)}', whose body is not known here (a function value or an \`extern\` function)`),
+      is_function_type(&cinfo.ty()) => _observer_violation(call, `calls '${_callee_text(call)}', whose body is not known here (a function value or an \`extern\` function)`),
       true => Option(_ObserverViolation).None
     ),
-    .None => _observer_violation(call, `it calls '${_callee_text(call)}', whose callee is not resolved here`)
+    .None => _observer_violation(call, `calls '${_callee_text(call)}', which is not resolved here`)
   )
 );
 /// OB3 of plans/backlog/LEXICAL_HANDLERS.md §7.4 over an evaluated body `e`:
@@ -2847,7 +2913,7 @@ _observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee :
 /// a module-level `mut` binding, or a call outside SPEC_AND_PROOF.md §4.2's
 /// table (operators, field reads, `logic` functions, the list model's reads,
 /// observers, and contract-free functions whose bodies pass the same check).
-_observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, visited : &mut HashSet(String)) -> Option(_ObserverViolation))({
+_observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut _ObsWalk) -> Option(_ObserverViolation))({
   match(
     e,
     Rc(.Atom(_, _)) => {
@@ -2856,7 +2922,7 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, visited : 
         .Some(ainfo) => match(
           ainfo.source_variable(),
           .Some(v) => if(v.*.is_module_level() && v.*.is_reassignable(), {
-            return(_observer_violation(e, `it reads the module-level mutable '${ast_expr_text(e).*}'`));
+            return(_observer_violation(e, `reads the module-level mutable '${ast_expr_text(e).*}'`));
           }),
           .None => ()
         ),
@@ -2885,10 +2951,10 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, visited : 
     forbidden := _spec_forbidden_calls();
     cond(
       forbidden.contains(head.clone()) => {
-        return(_observer_violation(e, `'${head}(...)' is not allowed in it`));
+        return(_observer_violation(e, `holds '${head}(...)', and a specification is one expression with a value on every path`));
       },
       (head == BF_UNSAFE) => {
-        return(_observer_violation(e, String.from("'unsafe(...)' is not allowed in it: nothing checks what an unsafe block does")));
+        return(_observer_violation(e, String.from("holds 'unsafe(...)', whose effects nothing checks")));
       },
       (head == ".") => {
         // A field read `x.f` reads its receiver; `.Variant` names a variant.
@@ -2931,7 +2997,7 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, visited : 
     if(!is_structural, {
       hit = match(
         expr_info_table_get(table, ast_expr_id(&callee)).and_then(ci => ci.value()),
-        .Some(Rc(.FuncVal(cfvd, _))) => _observer_callee_violation(table, e, &cfvd, &String.new(), &Option(AstExpr).None, visited),
+        .Some(Rc(.FuncVal(cfvd, _))) => _observer_callee_violation(table, e, &cfvd, &String.new(), &Option(AstExpr).None, st),
         _ => _observer_opaque_callee(table, e, &callee)
       );
     });
@@ -2943,16 +3009,16 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, visited : 
       match(&receiver, .Some(r) => to_walk.push(Rc.clone(r)), .None => ());
       hit = match(
         lookup_method_callee_value(ast_expr_id(e)),
-        .Some(Rc(.FuncVal(mfvd, _))) => _observer_callee_violation(table, e, &mfvd, &method, &receiver, visited),
+        .Some(Rc(.FuncVal(mfvd, _))) => _observer_callee_violation(table, e, &mfvd, &method, &receiver, st),
         _ => match(
           lookup_bound_member_call(&ast_expr_id(&callee).to_string()),
           .Some(bm) => cond(
             trait_member_is_observer(&bm.trait_id, &bm.label) => Option(_ObserverViolation).None,
-            true => _observer_violation(e, `it calls '${method}', a member of a bound that is not an observer of its trait`)
+            true => _observer_violation(e, `calls '${method}', a member of a bound that is not an observer of its trait`)
           ),
           .None => match(
             expr_info_table_get(table, ast_expr_id(&callee)).and_then(ci => ci.value()),
-            .Some(Rc(.FuncVal(sfvd, _))) => _observer_callee_violation(table, e, &sfvd, &method, &Option(AstExpr).None, visited),
+            .Some(Rc(.FuncVal(sfvd, _))) => _observer_callee_violation(table, e, &sfvd, &method, &Option(AstExpr).None, st),
             _ => _observer_opaque_callee(table, e, &callee)
           )
         )
@@ -2970,7 +3036,7 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, visited : 
     match(
       to_walk.get(wi).cloned(),
       .Some(a) => {
-        inner := _observer_body_violation(table, &a, visited);
+        inner := _observer_body_violation(table, &a, st);
         if(inner.is_some(), {
           return(inner);
         });
@@ -2994,11 +3060,11 @@ reject_observer_member_form :: (
   if(!trait_member_is_observer(trait_id, label), {
     return(.Ok(()));
   });
-  visited := HashSet(String).new();
+  st := _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0));
   body := match(
     member_val,
     Rc(.FuncVal(__ob_fvd, _)) => {
-      visited.insert(__ob_fvd.*.*.func_id.clone());
+      st.in_progress.insert(__ob_fvd.*.*.func_id.clone());
       Rc.clone(__ob_fvd.*.*.body)
     },
     _ => {
@@ -3006,7 +3072,7 @@ reject_observer_member_form :: (
     }
   );
   match(
-    _observer_body_violation(table, &body, &mut visited),
+    _observer_body_violation(table, &body, &mut st),
     .Some(hit) => {
       return(
         .Err(
@@ -3015,7 +3081,7 @@ reject_observer_member_form :: (
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(&hit.at),
-                  `Type "${receiver_name.*}" implements the observer "${label.*}" of trait "${trait_name.*}", which a clause of the trait reads, so its body is what that clause means and must be a function of the receiver; ${hit.why}`,
+                  `Type "${receiver_name.*}" implements the observer "${label.*}" of trait "${trait_name.*}", which a clause of the trait reads, so its body is what that clause means and must be a function of the receiver, but it ${hit.why}`,
                   Option(String).Some(String.from("compute the value as one expression (`cond`, `match`, `:=` bindings in a block) that calls only operators, field reads, `logic` functions, the list reads `len`/`is_empty`/`get`, observers, and functions without a contract whose bodies have the same form; or keep the state the clause needs in a field the observer returns"))
                 ),
                 E_OBSERVER_FORM
@@ -5178,6 +5244,7 @@ export(
   take_verify_tasks,
   reject_clauseless_member_function,
   reject_observer_member_form,
+  note_observer_function_verdict,
   prepare_callsite_contracts,
   callsite_contracts_for,
   CallsiteContracts,

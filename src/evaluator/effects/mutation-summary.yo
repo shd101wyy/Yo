@@ -65,6 +65,7 @@
 { type_needs_drop, trait_impl_epoch } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ note_observer_function_verdict } :: import("../builtins/contracts.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { is_thread_local } :: import("../../expr-info.yo");
@@ -4555,10 +4556,12 @@ function_reaches_non_send_global :: (
 /// (issues/fixed/check-cannot-see-function-bodies-from-other-modules.md).
 /// While a module's table is still alive, the loader hands this the functions
 /// whose bodies were evaluated into it — the module's definitions and impl
-/// members, and the specializations its evaluation minted — and the two body
+/// members, and the specializations its evaluation minted — and the three body
 /// summaries other modules' walks read are computed for each: the D1 reach
-/// verdict and the parameter mutation mask. Both are memoized by function
-/// id and body, which is all a later walk consults. A body with no ExprInfo in
+/// verdict, the parameter mutation mask, and whether an observer's
+/// implementation may call the function (`note_observer_function_verdict`,
+/// E0637). Each is memoized by function id and body, which is all a later
+/// walk consults. A body with no ExprInfo in
 /// `table` (a generic body deferred to its specializations, a body evaluated
 /// into another module's table) is skipped, so no memo is written for it.
 /// Every module's own bodies are evaluated by the time it finishes, and the
@@ -4581,6 +4584,7 @@ summarize_function_bodies :: (fn(values : &ArrayList(EvalValue), table : &ExprIn
           if(!is_extern && expr_info_table_get(table, ast_expr_id(&fvd.*.body)).is_some(), {
             _r := function_reaches_non_send_global(fid.clone(), &fvd.*.body, table, env);
             _m := function_param_mutation_mask(&fid, &fvd.*.body, table);
+            note_observer_function_verdict(&fid, &fvd.*.body, table);
             summarized = (summarized + usize(1));
           });
         },
