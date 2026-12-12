@@ -2,7 +2,7 @@
 
 **Severity:** S2 — in a module with `pragma(Pragma.VerifyOrAssert);`, a caller's `ensures` that the solver proves from a callee's `assumed()` clause loses its run-time assert even when that clause is false; the binary returns the wrong value (`f(1) = 1`, exit 0) where the same program without the pragma stops with `ensures failed` (rc 134). It needs an `assumed()` clause that is satisfiable, false and cannot run; the workaround is no pragma (runtime mode) or `Pragma.Verify`, which never strips an `ensures` assert.
 
-- Filed: 2026-12-11, from probe A of [`VERDICTS-110`](../plans/verdicts/VERDICTS-110-verify-surface-before-0-3.md) ("What was measured").
+- Filed: 2026-12-11, from probe A of [`VERDICTS-110`](../../plans/verdicts/VERDICTS-110-verify-surface-before-0-3.md) ("What was measured").
 - Status: open. Reproduces with `yo 0.2.86` and Z3 5.1.0 on `origin/develop` `10b987a4d`.
 - It is the residue of `issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md`: S2's satisfiability probe catches a contradictory `assumed()` contract, and this one is satisfiable, so the probe passes it.
 

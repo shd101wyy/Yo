@@ -504,9 +504,14 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 | 模式 | 选择方式 | 行为 |
 | --- | --- | --- |
 | `runtime`（默认） | 无 pragma | 契约降级为运行期 `assert(...)` —— 现状行为 |
-| `verify`（严格） | `pragma(Pragma.Verify);` | 模块中每个函数都必须是 `ok`，否则 `check`、`compile`、`build` 与 `verify` 都失败：被驳倒、未证明、`assumed`、子集之外的函数体等都算失败（[严格 pragma](#严格-pragma不会悄悄变绿的门禁)）。证明替代 `ensures` 断言。`requires` 保留运行期入口检查，因为验证器看不到的调用方（子集之外、导出符号的外部调用方、经函数值的调用）什么也证明不了 |
+| `verify`（严格） | `pragma(Pragma.Verify);` | 模块中每个函数都必须是 `ok`，否则 `check`、`compile`、`build` 与 `verify` 都失败：被驳倒、未证明、`assumed`、子集之外的函数体等都算失败（[严格 pragma](#严格-pragma不会悄悄变绿的门禁)） |
 | `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed` 与子集之外的无契约函数体通过 |
-| `ignore` | `pragma(Pragma.NoContracts);` | 契约完全擦除 |
+
+没有哪种模式会移除运行期检查。每种模式都在入口断言每条 `requires`，在每个出口
+断言每条 `ensures`；验证器已证明的检查只有在构建以 `--proved-checks erase`
+要求时才会离开二进制（[由证明移除的检查](#由证明移除的检查--proved-checks)）。
+即便如此 `requires` 也保留入口检查，因为验证器看不到的调用方（子集之外、导出符号的
+外部调用方、经函数值的调用）什么也证明不了。
 
 无法在运行期执行的子句在任何模式下都只用于证明，不会变成断言：含量词、
 `==>` 或 std/spec 幽灵集合（`seq_*`、`seq_of`、`ms_*`、`set_*`、`str_bytes`）、
@@ -522,8 +527,8 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 每个 `return(v)`，以 `v` 作为结果（`ensures#N@行:列`，即该 `return` 的位置）。
 返回的路径不再继续，因此分支之后的代码只在该分支未被选中处遍历；每条路径
 都返回的函数体在末尾不欠任何义务。`try(expr)` 是失败分支返回的 `match`，
-使用它的函数以同样方式证明。在 `verify+` 中，只有当某条 `ensures` 子句在每个出口上的
-义务都得到证明时，它的断言才会被省去。
+使用它的函数以同样方式证明。在 `--proved-checks erase` 下，只有当某条 `ensures`
+子句在每个出口上的义务都得到证明时，它的断言才会被省去。
 
 `yo verify <路径>` 以 `verify+` 运行没有验证 pragma 的文件，
 `--verify-mode runtime|verify|verify+` 可为这类文件另选模式。文件自身的
@@ -797,24 +802,35 @@ refuted  fn@src/math.yo:8 [verify]
     fn@src/math.yo:8/divisor-nonzero: REFUTED  counter-example: y = #x00000000
 ```
 
-### 由证明移除的守卫
+### 由证明移除的检查：`--proved-checks`
 
-安全模式会给每个定长数组下标、整数除法和移位加上运行期守卫。当 `yo compile`
-构建一个 `verify` 或 `verify+` 入口文件时，义务已被证明的守卫会直接生成为裸运算，
-编译会报告 `verify: N guard(s) elided (proved safe)`。只有同时满足以下条件，守卫才会被移除：
+安全模式会给每个定长数组下标、整数除法和移位加上运行期守卫，每条能在运行期执行的
+契约子句也都会被断言。默认（`yo compile --proved-checks keep`）它们全部保留，无论
+是否已证明：一个已被验证器证明却仍然触发的检查，就是在运行期发现的验证器缺陷。
+`yo compile --proved-checks erase` 在 `verify` 或 `verify+` 入口文件中移除证明已经
+覆盖的检查：已证明的守卫直接生成为裸运算，已证明的 `ensures` 子句去掉其断言。编译会
+报告 `verify: N guard(s) elided (proved safe)` 与
+`verify: N ensures assert(s) erased (proved)`。两种检查由同一条规则决定。只有同时
+满足以下条件，检查才会被移除：
 
 - 函数的结果是 `ok`（每条义务都已证明）；
+- 对 `ensures` 子句而言，它在每个出口上的义务都已证明；
 - 证明路径上没有运行期不检查的假设：没有入口检查的 `requires`（调用了 `logic` 函数
-  的，或 `lemma` 的任何 `requires`）、`refine` 参数，或被调用函数的 `ensures`；
-- 目标平台是 64 位。
+  的，或 `lemma` 的任何 `requires`）、`refine` 参数，或被调用函数的 `ensures`
+  （包括 `assumed()` 的）；
+- 函数体是具体验证的，而不是作为泛型函数体抽象验证的；
+- 对守卫而言，目标平台是 64 位。
+
+已证明但不满足其中某条的子句保留其断言，编译会在报告行后加上 `; M proved but kept`。
+`requires` 的入口检查从不移除。
 
 覆盖下标、`/` 与 `%`、移位、`+ - *` 以及取负，且只在入口文件中生效。`ArrayList` 的下标 `xs(i)` 同样可以省去检查：它的边界检查写在 std 的 `Index` 实现里，而不是代码生成的守卫，所以已证明的位置改为调用该列表的 `IndexUnchecked` 孪生方法（即去掉长度检查的 `index`；写入时为 `IndexUncheckedMut`）。该孪生方法是投影，而投影只能经由下标到达，所以安全代码无法直接调用它。有符号 `/` 或 `%`
 只有在两种陷阱都被排除时才会移除守卫：除数为零，以及 `MIN / -1`。溢出检查（`MIN / -1`、
-`+ - *`、取负）是*仅用于移除守卫*的义务：没被证明时守卫照常保留，它从不导致编译失败，
-也不影响函数的结果。`yo verify` 只在加 `--elision` 时证明它们，因此普通运行的报告不变。
-没有求解器时什么都证明不了，因此什么也不移除。
-`--no-guard-elision` 保留所有守卫，`scripts/check-guard-elision.py` 检查每个被移除的守卫
-都有一条指明其位置的证明。
+`+ - *`、取负）是*仅用于移除守卫*的义务，在 `erase` 下生成：没被证明时守卫照常保留，
+它从不导致编译失败，也不影响函数的结果。`yo verify` 只在加 `--elision` 时证明它们，
+因此普通运行的报告不变。没有求解器时什么都证明不了，因此什么也不移除。
+`scripts/check-guard-elision.py` 检查每个被移除的守卫都有一条指明其位置的证明，
+且每个被移除的 `ensures` 断言都属于结果为 `ok` 的函数。
 
 ## 可验证子集（当前状态）
 

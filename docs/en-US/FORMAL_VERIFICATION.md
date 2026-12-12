@@ -666,9 +666,16 @@ a hover computation (they need the solver).
 | Mode | How to select | Behavior |
 | --- | --- | --- |
 | `runtime` (default) | no pragma | Contracts lower to runtime `assert(...)` — today's behavior |
-| `verify` (strict) | `pragma(Pragma.Verify);` | Every function of the module is `ok`, or `check`, `compile`, `build` and `verify` fail: refuted, unproven, `assumed`, a body outside the subset and the rest all fail ([The strict pragma](#the-strict-pragma-a-gate-that-cannot-go-quietly-green)). Proofs replace the `ensures` asserts. `requires` keeps its runtime entry check, because a caller the verifier never sees (outside the subset, an exported symbol's foreign caller, a call through a function value) proves nothing |
+| `verify` (strict) | `pragma(Pragma.Verify);` | Every function of the module is `ok`, or `check`, `compile`, `build` and `verify` fail: refuted, unproven, `assumed`, a body outside the subset and the rest all fail ([The strict pragma](#the-strict-pragma-a-gate-that-cannot-go-quietly-green)) |
 | `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed` and an uncontracted body outside the subset pass |
-| `ignore` | `pragma(Pragma.NoContracts);` | Contracts erased entirely |
+
+No mode removes a runtime check. Every mode asserts each `requires` at entry
+and each `ensures` at every exit; a check the verifier proved leaves the
+binary only when the build asks for it with `--proved-checks erase`
+([Checks a proof removes](#checks-a-proof-removes---proved-checks)). A
+`requires` keeps its entry check even then, because a caller the verifier
+never sees (outside the subset, an exported symbol's foreign caller, a call
+through a function value) proves nothing.
 
 A clause that cannot run is proof-only in every mode and never becomes an
 assert: one that quantifies, uses `==>` or a std/spec ghost collection
@@ -688,8 +695,9 @@ The verifier proves the `ensures` at the same exits: at the body's value
 does not continue, so the code after a branch that returns is walked only
 where that branch was not taken, and a body whose every path returns owes
 nothing at its end. `try(expr)` is a `match` whose failure arm returns, so
-a function using it is proved the same way. In `verify+`, an `ensures` clause's asserts are left
-out only when every exit's obligation for it proved.
+a function using it is proved the same way. Under `--proved-checks erase`, an
+`ensures` clause's asserts are left out only when every exit's obligation for
+it proved.
 
 `yo verify <path>` runs a file with no verify pragma in `verify+`, and
 `--verify-mode runtime|verify|verify+` picks another mode for such a file.
@@ -1021,20 +1029,31 @@ refuted  fn@src/math.yo:8 [verify]
     fn@src/math.yo:8/divisor-nonzero: REFUTED  counter-example: y = #x00000000
 ```
 
-### Guards a proof removes
+### Checks a proof removes: `--proved-checks`
 
 Safe mode puts a runtime guard on every fixed-array subscript, integer
-division and shift. When `yo compile` builds a `verify` or `verify+` entry
-file, a guard whose obligation is proved is emitted as the bare operation
-instead, and the compile reports `verify: N guard(s) elided (proved safe)`.
-A guard is removed only when all of these hold:
+division and shift, and every contract clause that can run is asserted. By
+default (`yo compile --proved-checks keep`) all of them stay, proved or not:
+a check the verifier proved that still fires is a verifier bug found at run
+time. `yo compile --proved-checks erase` removes the checks the proofs
+discharge, in a `verify` or `verify+` entry file: a proved guard is emitted as
+the bare operation, and a proved `ensures` clause loses its asserts. The
+compile reports `verify: N guard(s) elided (proved safe)` and
+`verify: N ensures assert(s) erased (proved)`. One rule decides both kinds of
+check. A check is removed only when all of these hold:
 
 - the function's outcome is `ok` (every obligation proved);
+- for an `ensures` clause, its obligation proved at every exit;
 - no assumption on the proof's path goes unchecked at run time: a
   `requires` without an entry check (one that calls a `logic` function, or
   any `requires` of a `lemma`), a `refine` parameter, or a callee's
-  `ensures`;
-- the target is 64-bit.
+  `ensures` (an `assumed()` one included);
+- the body was verified concretely, not as a generic body;
+- for a guard, the target is 64-bit.
+
+A clause that proved but fails one of these keeps its asserts, and the compile
+adds `; M proved but kept` to its line. A `requires` entry check is never
+removed.
 
 That covers subscripts, `/` and `%`, shifts, `+ - *` and negation, in the
 entry file only. An `ArrayList` subscript `xs(i)` elides too: its bounds
@@ -1044,13 +1063,13 @@ instead (`IndexUncheckedMut` for a write). Safe code cannot call that twin
 itself: it is a projection, and a projection is reached only through the
 subscript. A signed `/` or `%` elides only when both of its traps are
 ruled out: a zero divisor and `MIN / -1`. The overflow checks (`MIN / -1`,
-`+ - *`, negation) are *elision-only* obligations. When one is not proved,
-its guard simply stays; it never fails the compile or the function's
-outcome. `yo verify` proves them only under `--elision`, so a plain run's
-report is unchanged. Without a solver nothing is proved, so nothing is
-removed. `--no-guard-elision` keeps every guard, and
-`scripts/check-guard-elision.py` checks that each removed guard has a proof
-naming its site.
+`+ - *`, negation) are *elision-only* obligations, generated under `erase`.
+When one is not proved, its guard simply stays; it never fails the compile or
+the function's outcome. `yo verify` proves them only under `--elision`, so a
+plain run's report is unchanged. Without a solver nothing is proved, so
+nothing is removed. `scripts/check-guard-elision.py` checks that each removed
+guard has a proof naming its site and that each removed `ensures` assert
+belongs to an `ok` function.
 
 ## The verifiable subset (current state)
 

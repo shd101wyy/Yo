@@ -2,7 +2,7 @@
 
 **Severity:** S3 — `pragma(Pragma.NoContracts);` is documented to erase a module's contract clauses, but it does so only in the file passed to `yo compile`: in an imported module, and in every file under `--no-verify` (which `yo test` uses), the asserts stay and fire (`ensures failed`, rc 134). The program is never less safe than written; the pragma just does not do what it says outside the entry file.
 
-- Filed: 2026-12-11, from probe B of [`VERDICTS-110`](../plans/verdicts/VERDICTS-110-verify-surface-before-0-3.md) ("What was measured").
+- Filed: 2026-12-11, from probe B of [`VERDICTS-110`](../../plans/verdicts/VERDICTS-110-verify-surface-before-0-3.md) ("What was measured").
 - Status: open. Reproduces with `yo 0.2.86` on `origin/develop` `10b987a4d`.
 
 ## Reproducer

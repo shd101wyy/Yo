@@ -1,28 +1,38 @@
 #!/usr/bin/env python3
-"""The 5b C-diff oracle (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.3).
+"""The 5b C-diff oracle (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.3),
+for both kinds of check a proof can remove (DEFAULT_ON_VERIFICATION D14, G1a).
 
-It fails if a safe-mode runtime guard disappears without a proof. For each
-fixture it emits C twice, once normally and once with `--no-guard-elision`,
-and checks three things:
+It fails if a safe-mode runtime guard or a spliced `ensures` assert
+disappears without a proof. For each fixture it emits C twice, with
+`--proved-checks erase` and with `--proved-checks keep`, and checks:
 
-1. Soundness: every guard present in the reference C but missing from the
-   elided C has each proof it needs as a `proved` obligation site in
+1. Soundness: every guard present in the `keep` C but missing from the
+   `erase` C has each proof it needs as a `proved` obligation site in
    `yo verify --elision --format json` for the same file (same file, row,
    column and class). A signed division needs two: `divisor-nonzero` and
-   `div-no-overflow`.
-2. Nothing else changes: every differing line of the reference C carries
-   one of those removed guards, and the line counts match.
+   `div-no-overflow`. Every `ensures failed: ... (at F:R:C)` assert missing
+   from the `erase` C lies in a function whose report is `ok`.
+2. Nothing else changes: every differing line of the `keep` C carries one
+   of those removed guards or belongs to a removed `ensures` assert (a hunk
+   that only deletes lines and holds an `ensures failed:` message), and no
+   line is added.
 3. Firing: a fixture whose header says `// expect-elided: N` has exactly N
-   guards removed, and the compiler reported the same N.
-4. Twins, for a fixture that elides something: with `--target
-   wasm32-wasip1` (rule 4: no elision off 64-bit) and with no solver on a
-   cold cache (an empty `YO_CACHE_DIR`, no `YO_Z3_PATH`), both builds must
-   agree on the exit status and, when they compile, emit identical C.
+   guards removed, `// expect-erased-ensures: N` exactly N `ensures`
+   asserts, and `// expect-kept-ensures: N` reports N asserts kept although
+   proved; the compiler reported the same counts.
+4. Twins, for a fixture that removes something: with `--target
+   wasm32-wasip1` (rule 4: no guard elision off 64-bit, so only `ensures`
+   asserts may go) and with no solver on a cold cache (an empty
+   `YO_CACHE_DIR`, no `YO_Z3_PATH`: nothing may go), the builds must agree
+   on the exit status and emit the C the rule allows.
+5. Running: a fixture whose header says `// expect-run-fails: TEXT` is built
+   with `--proved-checks erase` and run; it must exit non-zero with TEXT on
+   stderr (a check whose proof rests on something unchecked stays).
 
 Usage: scripts/check-guard-elision.py [--bin yo] [FILE_OR_DIR ...]
 Default inputs: tests/spec/fixtures/elision/ and tests/spec/fixtures/valid/.
-Needs the pinned Z3: nothing elides without a solver, so without one every
-fixture that expects elision fails. The FV CI job has the solver.
+Needs the pinned Z3: nothing is removed without a solver, so without one
+every fixture that expects a removal fails. The FV CI job has the solver.
 """
 import argparse
 import difflib
@@ -56,7 +66,13 @@ def needs(helper):
         return {"neg-no-overflow"}
     return {"no-overflow"}
 ELIDED_LINE = re.compile(r"verify: (\d+) guard\(s\) elided")
+ERASED_LINE = re.compile(r"verify: (\d+) ensures assert\(s\) erased \(proved\)(?:; (\d+) proved but kept)?")
 EXPECT = re.compile(r"^//\s*expect-elided:\s*(\d+)\s*$", re.M)
+EXPECT_ERASED = re.compile(r"^//\s*expect-erased-ensures:\s*(\d+)\s*$", re.M)
+EXPECT_KEPT = re.compile(r"^//\s*expect-kept-ensures:\s*(\d+)\s*$", re.M)
+EXPECT_RUN_FAILS = re.compile(r"^//\s*expect-run-fails:\s*(.+?)\s*$", re.M)
+# A spliced `ensures` assert's message; the site is the clause's, 1-based.
+ENSURES_MSG = re.compile(r'"ensures failed: .* \(at ([^"]*):(\d+):(\d+)\)"')
 
 
 def _call_args(text, open_at):
@@ -100,6 +116,24 @@ def guards(c_text):
     return out
 
 
+def ensures_asserts(lines):
+    """(file basename, row, col) of every `ensures failed` message, with
+    multiplicity (a clause asserted at several exits repeats its site)."""
+    out = []
+    for line in lines:
+        m = ENSURES_MSG.search(line)
+        if m:
+            out.append((os.path.basename(m.group(1)), int(m.group(2)), int(m.group(3))))
+    return out
+
+
+def erased_counts(log):
+    m = ERASED_LINE.search(log)
+    if not m:
+        return 0, 0
+    return int(m.group(1)), int(m.group(2) or 0)
+
+
 def compile_c(binary, src, out_base, extra, env=None):
     cmd = [binary, "compile", src, "--emit-c", "--skip-c-compiler", "-o", out_base] + extra
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
@@ -108,13 +142,16 @@ def compile_c(binary, src, out_base, extra, env=None):
     return p.returncode, c_text, p.stdout + p.stderr
 
 
-def proved_sites(binary, src):
+def verify_report(binary, src):
     p = subprocess.run([binary, "verify", src, "--elision", "--format", "json"], capture_output=True, text=True)
     lines = p.stdout.split("\n")
     start = next((i for i, l in enumerate(lines) if l.startswith("{")), None)
     if start is None:
         return None
-    report = json.loads("\n".join(lines[start:]))
+    return json.loads("\n".join(lines[start:]))
+
+
+def proved_sites(report):
     sites = set()
     for fn in report.get("functions", []):
         for obl in fn.get("obligations", []):
@@ -124,56 +161,107 @@ def proved_sites(binary, src):
     return sites
 
 
+FN_ID = re.compile(r"^fn@(.*):(\d+)(?::\d+)?$")
+
+
+def ok_function_of(report, f, row):
+    """The outcome of the function an `ensures` clause at 1-based `row` of
+    file `f` belongs to: the last function of that file that starts on or
+    before the clause's row (a report id carries its 0-based row)."""
+    best = None
+    for fn in report.get("functions", []):
+        m = FN_ID.match(fn.get("fn_id", ""))
+        if not m or os.path.basename(m.group(1)) != f:
+            continue
+        start = int(m.group(2)) + 1
+        if start <= row and (best is None or start > best[0]):
+            best = (start, fn.get("outcome"))
+    return best[1] if best else None
+
+
 def check(binary, src, work):
     """Returns a list of failure strings (empty = pass) and a status note."""
-    base_a = os.path.join(work, "elided")
-    base_b = os.path.join(work, "reference")
-    rc_a, c_a, log_a = compile_c(binary, src, base_a, [])
-    rc_b, c_b, log_b = compile_c(binary, src, base_b, ["--no-guard-elision"])
+    base_a = os.path.join(work, "erase")
+    base_b = os.path.join(work, "keep")
+    rc_a, c_a, log_a = compile_c(binary, src, base_a, ["--proved-checks", "erase"])
+    rc_b, c_b, log_b = compile_c(binary, src, base_b, ["--proved-checks", "keep"])
     if (rc_a == 0) != (rc_b == 0):
-        return [f"only one variant compiled (elided rc {rc_a}, reference rc {rc_b})"], ""
-    header = EXPECT.search(open(src).read())
+        return [f"only one variant compiled (erase rc {rc_a}, keep rc {rc_b})"], ""
+    text = open(src).read()
+    header = EXPECT.search(text)
+    header_erased = EXPECT_ERASED.search(text)
+    header_kept = EXPECT_KEPT.search(text)
+    run_fails = EXPECT_RUN_FAILS.search(text)
+    expects = header or header_erased or header_kept or run_fails
     if rc_a != 0:
-        if header is not None:
+        if expects is not None:
             return [f"an elision fixture must compile (rc {rc_a}): {log_a.strip()[-300:]}"], ""
         return [], "skipped (does not compile standalone)"
     fails = []
     reported = ELIDED_LINE.search(log_a)
     n_reported = int(reported.group(1)) if reported else 0
+    n_erased_reported, n_kept_reported = erased_counts(log_a)
+    if ELIDED_LINE.search(log_b) or ERASED_LINE.search(log_b):
+        fails.append("--proved-checks keep reported a removal")
     removed = guards(c_b) - guards(c_a)
     added = guards(c_a) - guards(c_b)
     if added:
-        fails.append(f"elision ADDED guards: {sorted(added)}")
-    if removed:
-        proved = proved_sites(binary, src)
-        if proved is None:
+        fails.append(f"erase ADDED guards: {sorted(added)}")
+    lines_a = c_a.split("\n")
+    lines_b = c_b.split("\n")
+    # Pure deletions that hold an `ensures failed` message are removed
+    # asserts; every other differing line must carry a removed guard.
+    erased = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines_b, lines_a, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        gone = lines_b[i1:i2]
+        msgs = ensures_asserts(gone)
+        if tag == "delete" and msgs:
+            if any(guards(line) for line in gone):
+                fails.append(f"a removed ensures assert hunk also holds a guard: {gone[0].strip()[:160]}")
+            erased += msgs
+            continue
+        for line in gone:
+            if not (guards(line) & removed):
+                fails.append(f"a line without a removed guard changed: {line.strip()[:160]}")
+        for line in lines_a[j1:j2]:
+            if not guards(line):
+                fails.append(f"erase changed a line: {line.strip()[:160]}")
+    if removed or erased:
+        report = verify_report(binary, src)
+        if report is None:
             fails.append("no JSON report from yo verify")
-            proved = set()
+            report = {}
+        proved = proved_sites(report)
         for helper, f, r, col in sorted(removed):
             missing = [c for c in sorted(needs(helper)) if (c, os.path.basename(f), r, col) not in proved]
             if missing:
                 fails.append(f"guard removed WITHOUT a proof: {helper} at {f}:{r}:{col} (unproved: {', '.join(missing)})")
-    lines_a = c_a.split("\n")
-    lines_b = c_b.split("\n")
-    if len(lines_a) != len(lines_b):
-        fails.append(f"line count changed ({len(lines_b)} -> {len(lines_a)})")
-    for tag, i1, i2, _j1, _j2 in difflib.SequenceMatcher(None, lines_b, lines_a, autojunk=False).get_opcodes():
-        if tag == "equal":
-            continue
-        for line in lines_b[i1:i2]:
-            if not (guards(line) & removed):
-                fails.append(f"a line without a removed guard changed: {line.strip()[:160]}")
+        for f, r, col in sorted(set(erased)):
+            outcome = ok_function_of(report, f, r)
+            if outcome != "ok":
+                fails.append(f"ensures assert removed from a function that is not ok ({outcome}): clause at {f}:{r}:{col}")
     if n_reported != len(removed):
         fails.append(f"compiler reported {n_reported} elided, C lost {len(removed)} guard(s)")
+    if n_erased_reported != len(erased):
+        fails.append(f"compiler reported {n_erased_reported} ensures assert(s) erased, C lost {len(erased)}")
     if header is not None and int(header.group(1)) != len(removed):
         fails.append(f"expected {header.group(1)} elided, got {len(removed)}")
-    if removed:
-        fails += twins(binary, src, work)
-    return fails, f"{len(removed)} elided"
+    if header_erased is not None and int(header_erased.group(1)) != len(erased):
+        fails.append(f"expected {header_erased.group(1)} ensures assert(s) erased, got {len(erased)}")
+    if header_kept is not None and int(header_kept.group(1)) != n_kept_reported:
+        fails.append(f"expected {header_kept.group(1)} ensures assert(s) kept although proved, the compiler reported {n_kept_reported}")
+    if removed or erased:
+        fails += twins(binary, src, work, len(erased))
+    if run_fails is not None:
+        fails += run_erased(binary, src, work, run_fails.group(1))
+    return fails, f"{len(removed)} elided, {len(erased)} ensures erased, {n_kept_reported} kept"
 
 
-def twins(binary, src, work):
-    """Rule 4 and the no-solver rule: these builds must elide nothing."""
+def twins(binary, src, work, n_erased):
+    """Rule 4 and the no-solver rule. Off 64-bit no guard goes, and the
+    `ensures` asserts go as on the host; with no solver nothing goes."""
     fails = []
     cold = os.path.join(work, "cold-cache")
     os.mkdir(cold)
@@ -183,15 +271,38 @@ def twins(binary, src, work):
         ("wasm32", ["--target", "wasm32-wasip1"], None),
         ("no-solver", [], no_solver),
     ]:
-        rc_a, c_a, log_a = compile_c(binary, src, os.path.join(work, name + "-elided"), extra, env)
-        rc_b, c_b, _ = compile_c(binary, src, os.path.join(work, name + "-reference"), extra + ["--no-guard-elision"], env)
+        rc_a, c_a, log_a = compile_c(binary, src, os.path.join(work, name + "-erase"), extra + ["--proved-checks", "erase"], env)
+        rc_b, c_b, _ = compile_c(binary, src, os.path.join(work, name + "-keep"), extra + ["--proved-checks", "keep"], env)
         if (rc_a == 0) != (rc_b == 0):
-            fails.append(f"{name}: only one variant compiled (elided rc {rc_a}, reference rc {rc_b})")
-        elif rc_a == 0 and c_a != c_b:
-            fails.append(f"{name}: the C differs from --no-guard-elision")
-        elif ELIDED_LINE.search(log_a):
-            fails.append(f"{name}: the compiler reported an elision")
+            fails.append(f"{name}: only one variant compiled (erase rc {rc_a}, keep rc {rc_b})")
+            continue
+        if rc_a != 0:
+            continue
+        if ELIDED_LINE.search(log_a):
+            fails.append(f"{name}: the compiler reported a guard elision")
+        if name == "no-solver":
+            if c_a != c_b:
+                fails.append(f"{name}: the C differs from --proved-checks keep")
+            continue
+        if guards(c_a) != guards(c_b):
+            fails.append(f"{name}: erase removed a guard")
+        lost = len(ensures_asserts(c_b.split("\n"))) - len(ensures_asserts(c_a.split("\n")))
+        if lost != n_erased:
+            fails.append(f"{name}: erase removed {lost} ensures assert(s), the host build {n_erased}")
     return fails
+
+
+def run_erased(binary, src, work, text):
+    """Build with `--proved-checks erase`, run, and expect a failing exit with
+    `text` on stderr."""
+    exe = os.path.join(work, "run-erase")
+    p = subprocess.run([binary, "compile", src, "--proved-checks", "erase", "-o", exe], capture_output=True, text=True)
+    if p.returncode != 0:
+        return [f"run: the erase build failed (rc {p.returncode}): {(p.stdout + p.stderr).strip()[-300:]}"]
+    r = subprocess.run([exe], capture_output=True, text=True)
+    if r.returncode == 0 or text not in r.stderr:
+        return [f"run: expected a failing exit with '{text}', got rc {r.returncode}, stdout {r.stdout.strip()[:120]!r}, stderr {r.stderr.strip()[:200]!r}"]
+    return []
 
 
 def main():
