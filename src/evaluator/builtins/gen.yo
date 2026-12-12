@@ -33,7 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { AnyError } :: import("std/error");
-{ Token, TokenKind } :: import("../../token.yo");
+{ Token, TokenKind, TokenData } :: import("../../token.yo");
 {
   AstExpr,
   AstExprNode,
@@ -58,6 +58,9 @@ pragma(Pragma.AllowUnsafe);
   BK_ANON_STRUCT,
   BF_OLD,
   BF_YIELDS,
+  BF_ACCEPTS,
+  BF_COMPLETES,
+  BF_YO_CORO_ARG,
   BK_RETURN,
   BK_BREAK,
   BK_CONTINUE,
@@ -77,6 +80,7 @@ pragma(Pragma.AllowUnsafe);
   new_expr_info,
   expr_info_table_set,
   expr_info_table_get,
+  ExprInfoTable,
   expr_info_adopt_env,
   expr_info_closure_function_value,
   expr_info_origin,
@@ -87,6 +91,7 @@ pragma(Pragma.AllowUnsafe);
   note_yield_reference,
   note_discarded_yield,
   is_discarded_yield,
+  note_yield_entry_block,
   yield_reference_mode
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -97,7 +102,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
@@ -123,7 +128,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on, contract_runtime_requires_on, ensures_is_runtime_checkable } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -351,6 +356,38 @@ derive(GenTypeInfo, Clone);
 /// variant (`.Ok(d)`) is inferred.
 (g_gen_yields_item_types : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
 (g_gen_yields_owned : OwnedKeys) = owned_keys_new();
+/// The `completes` checks of each `coro` body whose function states one, by
+/// the same key: the asserts a failed `try`'s result runs before it
+/// completes the coroutine (C14). The source `return`s and the body's end
+/// carry them in the body itself.
+(g_coro_completes_checks : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+/// The result type each such body's function spells (`Return := T`).
+(g_coro_return_types : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+/// The `yield`s (`_site_key` of the call) that carry the work of the resume
+/// that enters after them as a second argument: the `accepts` checks and the
+/// `old(...)` snapshots of the argument (COROUTINES §6, CV-1).
+(g_coro_entry_yields : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Where a per-step clause is checked (VERDICTS-118's hand-overs 2 and 3):
+/// the clause's index among the function's `ensures`, the kind of site
+/// (`entry`, `yield`, `return`, `end`, `try`), and whether a proof may erase
+/// it. An `accepts` check never may: it is the guard that makes `accepts` an
+/// enforced assumption of the body.
+StepCheckSite :: struct(clause_index : usize, kind : String, erasable : bool);
+derive(StepCheckSite, Clone);
+/// The sites of each body's checks, by the body's closure literal.
+(g_step_check_sites : RefCell(HashMap(String, ArrayList(StepCheckSite)))) = RefCell(HashMap(String, ArrayList(StepCheckSite))).new(HashMap(String, ArrayList(StepCheckSite)).new());
+/// The check sites recorded for the body at `site`.
+step_check_sites_of :: (fn(site : &String) -> ArrayList(StepCheckSite))(
+  g_step_check_sites.with({ k : site }(m) => match(m.get(k.clone()).cloned(), .Some(l) => l, .None => ArrayList(StepCheckSite).new()))
+);
+_note_step_check_site :: (fn(site : &String, clause_index : usize, kind : &str) -> unit)({
+  entry := StepCheckSite(clause_index : clause_index, kind : String.from(kind), erasable : (kind != "entry"));
+  g_step_check_sites.with_mut({ k : site.clone(), entry }(m) => {
+    l := match(m.get(k.clone()).cloned(), .Some(x) => x, .None => ArrayList(StepCheckSite).new());
+    l.push(entry);
+    m.insert(k, l);
+  });
+});
 /// Forget the generator types the module `owner` made.
 purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
   sites := owned_keys_take(&g_gen_yields_owned, owner);
@@ -358,6 +395,10 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
   while(si < sites.len(), si = (si + usize(1)), {
     _c := g_gen_yields_checks.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
     _t := g_gen_yields_item_types.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
+    _cc := g_coro_completes_checks.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
+    _ct := g_coro_return_types.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
+    _ce := g_coro_entry_yields.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
+    _cs := g_step_check_sites.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
   });
   keys := owned_keys_take(&g_gen_keys_owned, owner);
   for(&keys, k => {
@@ -698,7 +739,10 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
       return(.Ok(Rc.clone(expr.*)));
     }
   );
-  if(args.len() != usize(1), {
+  // A `coro` body's checked `yield` carries the work of the resume that
+  // enters after it (CV-1a, `_check_yields_in`).
+  entry := if(frame.is_coro && (args.len() == usize(2)) && is_coro_entry_yield(&tok), Option(AstExpr).Some(Rc.clone(args(usize(1)))), Option(AstExpr).None);
+  if((args.len() != usize(1)) && entry.is_none(), {
     try(_raise(&tok, `\`yield\` takes one argument, the value it hands out; this call has ${args.len().to_string()}.`, Option(String).None, E_GEN_BODY_FORM));
   });
   // `yield(v)` passes its item as a call passes an argument: `&x` and
@@ -792,6 +836,16 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
   if(frame.is_coro && type_needs_drop(&frame.resume) && !is_discarded_yield(ast_expr_id(expr)), {
     attach_temp_variable_to_expr(expr, true, ctx);
   });
+  match(
+    &entry,
+    .Some(en) => {
+      eout := ArrayList(AstExpr).new();
+      eerr := evaluate_expression_guarded(en, &cur_env, ctx, &mut eout);
+      match(eerr, .Some(e) => return(.Err(e)), .None => ());
+      match(eout.get(usize(0)).cloned(), .Some(ee) => note_yield_entry_block(ast_expr_id(expr), &ee), .None => ());
+    },
+    .None => ()
+  );
   .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
@@ -1965,7 +2019,7 @@ _check_rho_exits :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Re
     &x,
     Rc(.Atom(_, _)) => .Ok(()),
     Rc(.FnCall(_, _, Rc(args), _, ctok)) => {
-      if(ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).Some(usize(1))) && _carries_rho(&ast_expr_strip_borrow_marker(&args(usize(0))), c, ctx), {
+      if(ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).None) && _carries_rho(&ast_expr_strip_borrow_marker(&args(usize(0))), c, ctx), {
         return(_raise_rho_out(ctok, "yielded", "yield an owned value or a copy (`x.*` for a `Copy` value, `x.clone()`)"));
       });
       if(ast_expr_is_fn_call_of(&x, BK_RETURN, Option(usize).Some(usize(1))) && _carries_rho(&args(usize(0)), c, ctx), {
@@ -2950,6 +3004,31 @@ evaluate_gen_next :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
+/// `__yo_coro_arg()`, written only by CV-1's checks
+/// (`splice_yields_checks`): a shared borrow of the argument of the resume
+/// in progress, in the `coro` body that check runs in. It names no local:
+/// the step's argument is set by each resume, so it is never a frame field
+/// (VERDICTS-118's hand-over 5).
+evaluate_coro_arg :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  tok := ast_expr_token(expr);
+  resume := match(
+    _innermost(),
+    .Some(f) => if(f.suspends && f.is_coro, Rc.clone(f.resume), {
+      try(_raise(&tok, String.from("`__yo_coro_arg()` outside a `coro` body: it reads the argument of the resume in progress."), Option(String).None, E_GEN_BODY_FORM));
+      return(.Ok(Rc.clone(expr.*)));
+    }),
+    .None => {
+      try(_raise(&tok, String.from("`__yo_coro_arg()` outside a `coro` body: it reads the argument of the resume in progress."), Option(String).None, E_GEN_BODY_FORM));
+      return(.Ok(Rc.clone(expr.*)));
+    }
+  );
+  if(ast_call_args_unmarked(expr).len() != usize(0), {
+    try(_raise(&tok, String.from("`__yo_coro_arg()` takes no argument."), Option(String).None, E_GEN_BODY_FORM));
+  });
+  info := new_expr_info(env, &t_reference(&resume, false));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
+  .Ok(Rc.clone(expr.*))
+});
 /// `__yo_coro_resume(self, arg)`: the `Coroutine` member's body. The
 /// argument moves into the body (COROUTINES C9).
 evaluate_coro_resume :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
@@ -2995,31 +3074,117 @@ _YIELDS_ITEM :: "__yo_yields_item";
 _yields_err :: (fn(tok : &Token, message : String, help : String) -> Result(AstExpr, AnyError))(
   .Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &message, &Option(String).Some(help)), E_YIELDS_FORM))))
 );
-/// `yields(g, v => P)` (G15): in an `ensures` whose labelled result `g` is an
-/// iterator, every item `g.next()` returns satisfies `P`. Ghost-only: `v` is
-/// bound to an unknown item of `g`'s `Item`, and `P` is checked as a predicate.
+/// The clause's name: `yields`, `accepts` or `completes`.
+_step_clause_name :: (fn(expr : &AstExpr) -> String)(
+  cond(
+    ast_expr_is_fn_call_of(expr, BF_ACCEPTS, Option(usize).None) => String.from(BF_ACCEPTS),
+    ast_expr_is_fn_call_of(expr, BF_COMPLETES, Option(usize).None) => String.from(BF_COMPLETES),
+    true => String.from(BF_YIELDS)
+  )
+);
+/// The binders of a clause's closure: `v` or `(a, v)`, each an identifier
+/// (`_` included). `.None` for any other shape.
+_clause_binders :: (fn(lhs : &AstExpr) -> Option(ArrayList(Token)))({
+  out := ArrayList(Token).new();
+  match(
+    lhs,
+    Rc(.Atom(_, t)) => if(t.*.*.kind == TokenKind.Identifier, {
+      out.push(Rc.clone(t.*));
+    }, {
+      return(Option(ArrayList(Token)).None);
+    }),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(
+          &args(i),
+          Rc(.Atom(_, t)) => if(t.*.*.kind == TokenKind.Identifier, {
+            out.push(Rc.clone(t.*));
+          }, {
+            return(Option(ArrayList(Token)).None);
+          }),
+          Rc(.FnCall(_, _, _, _, _)) => return(Option(ArrayList(Token)).None)
+        );
+      });
+    }
+  );
+  if(out.len() == usize(0), Option(ArrayList(Token)).None, Option(ArrayList(Token)).Some(out))
+});
+/// The shape a clause takes on an iterator result (`coro == false`) or a
+/// coroutine result.
+_clause_shape :: (fn(name : &String, g : &String, coro : bool) -> String)(
+  cond(
+    (name.* == BF_ACCEPTS) => `write \`accepts(${g.*}, a => P)\`: \`a\` is each resume's argument`,
+    (name.* == BF_COMPLETES) => `write \`completes(${g.*}, (a, r) => P)\`: \`a\` is the last resume's argument, \`r\` the coroutine's result`,
+    coro => `write \`yields(${g.*}, (a, v) => P)\`: \`a\` is the resume's argument, \`v\` the value it yields`,
+    true => `write \`yields(${g.*}, v => P)\`: \`v\` names one of the iterator's items`
+  )
+);
+/// The identifiers `e` reads, inside `old(...)` (`in_old`) or outside it,
+/// with their tokens. A member name (`x.f`) is not a read.
+_reads_by_old :: (fn(e : &AstExpr, in_old : bool, want_old : bool, out : &mut ArrayList(Token)) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if((t.*.*.kind == TokenKind.Identifier) && (in_old == want_old), {
+      out.push(Rc.clone(t.*));
+    }),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
+        recur(&args(usize(0)), true, want_old, out);
+        return(());
+      });
+      if(ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2))), {
+        recur(&args(usize(0)), in_old, want_old, out);
+        return(());
+      });
+      recur(&callee.*, in_old, want_old, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        recur(&args(i), in_old, want_old, out);
+      });
+    }
+  )
+);
+/// The first read of `name` in `reads`.
+_read_of :: (fn(reads : &ArrayList(Token), name : &String) -> Option(Token))({
+  (i : usize) = usize(0);
+  while(i < reads.len(), i = (i + usize(1)), {
+    if(reads(i).*.value.* == name.*, {
+      return(Option(Token).Some(Rc.clone(reads(i))));
+    });
+  });
+  Option(Token).None
+});
+/// A per-step clause in an `ensures` (GENERATORS §7, COROUTINES §6):
+/// - `yields(g, v => P)`: every item an iterator result `g` returns
+///   satisfies `P`; on a coroutine `yields(c, (a, v) => P)`, with `a` the
+///   argument of the resume that yields `v`;
+/// - `accepts(c, a => P)`: every resume's argument satisfies `P`;
+/// - `completes(c, (a, r) => P)`: the result `r` the body ends with does,
+///   `a` being the last resume's argument.
+/// Ghost-only: each binder is an unknown value of its type, and `P` is
+/// checked as a predicate in every mode. Where the checks run is
+/// `splice_yields_checks`.
 evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   try(contract_reject_not_ghost_context(expr, ctx));
   tok := ast_expr_token(expr);
+  name := _step_clause_name(expr);
   args := ast_call_args_unmarked(expr);
-  shape := String.from("write `yields(g, v => P)`: `g` is the function's labelled result, `v` names one of its items");
+  shape0 := _clause_shape(&name, &String.from("c"), name != BF_YIELDS);
   if(args.len() != usize(2), {
-    return(_yields_err(&tok, `\`yields\` takes two arguments, the labelled result and a closure \`v => P\`; this call has ${args.len().to_string()}.`, shape));
+    return(_yields_err(&tok, `\`${name}\` takes two arguments, the labelled result and a closure; this call has ${args.len().to_string()}.`, shape0));
   });
   g := Rc.clone(args(usize(0)));
   lam := Rc.clone(args(usize(1)));
   if(!ast_expr_is_atom(&g), {
-    return(_yields_err(&ast_expr_token(&g), String.from("The first argument of `yields` names the function's labelled result."), shape));
+    return(_yields_err(&ast_expr_token(&g), `The first argument of \`${name}\` names the function's labelled result.`, shape0));
   });
+  g_name := ast_expr_text(&g).*.clone();
   if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
-    return(_yields_err(&ast_expr_token(&lam), String.from("The second argument of `yields` is a closure literal with one parameter, `v => P`."), shape));
+    return(_yields_err(&ast_expr_token(&lam), `The second argument of \`${name}\` is a closure literal over the clause's values.`, _clause_shape(&name, &g_name, name != BF_YIELDS)));
   });
   lam_args := ast_call_args_unmarked(&lam);
-  v := Rc.clone(lam_args(usize(0)));
   pred := Rc.clone(lam_args(usize(1)));
-  if(!ast_expr_is_atom(&v), {
-    return(_yields_err(&ast_expr_token(&v), String.from("The closure of `yields` takes one parameter, the item: `v => P`."), shape));
-  });
   (cur_env : Environment) = Rc.clone(env);
   g_eval := try(evaluate_expression_raw(&g, &cur_env, ctx));
   g_ty := match(
@@ -3028,21 +3193,105 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
       cur_env = expr_info_adopt_env(&gi);
       gi.ty()
     },
-    .None => return(_yields_err(&ast_expr_token(&g), String.from("The result `yields` names could not be typed."), shape))
+    .None => return(_yields_err(&ast_expr_token(&g), `The result \`${name}\` names could not be typed.`, shape0))
   );
-  item := match(
-    resolve_assoc_type_for_target(&g_ty, &String.from("Item"), &cur_env),
-    .Some(it) => it,
-    .None => return(
+  // The result's kind: an iterator (`Item`) or a coroutine (`Coroutine(R)`
+  // with `Yield` and `Return`).
+  slot := _coro_slot(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(g_ty), env : snapshot_env(&cur_env))));
+  is_coro := slot.is_some();
+  item := if(is_coro, Option(TypeValue).None, resolve_assoc_type_for_target(&g_ty, &String.from("Item"), &cur_env));
+  if(!is_coro && item.is_none() && resolve_assoc_type_for_target(&g_ty, &String.from("Yield"), &cur_env).is_some(), {
+    return(
+      _yields_err(
+        &tok,
+        `This \`${name}\` clause is on a function whose body does not end in a \`coro\` expression: \`${g_name}\` has type \`${type_to_string(&g_ty)}\`, a hand-written coroutine, and nothing would check the clause at each resume.`,
+        String.from("state a hand-written coroutine's contract on its `resume`")
+      )
+    );
+  });
+  if(!is_coro && item.is_none(), {
+    return(
       _yields_err(
         &ast_expr_token(&g),
-        `\`${ast_expr_text(&g).*}\` has type \`${type_to_string(&g_ty)}\`, which is not an iterator: \`yields\` states a fact about every item an \`Iterator\` returns.`,
-        String.from("label an iterator result, `-> (g : Impl(Iterator(Item := T)))`")
+        `\`${g_name}\` has type \`${type_to_string(&g_ty)}\`, which is neither an iterator nor a coroutine: \`${name}\` states a fact about each step of one.`,
+        String.from("label an iterator or coroutine result, `-> (c : Impl(Coroutine(R)(Yield := Y, Return := T)))`")
       )
-    )
+    );
+  });
+  if(!is_coro && (name != BF_YIELDS), {
+    return(
+      _yields_err(
+        &tok,
+        `\`${name}\` states a fact about a coroutine's resumes, and \`${g_name}\` is an iterator: an iterator takes no argument and has no result.`,
+        `state a fact about its items, \`yields(${g_name}, v => P)\``
+      )
+    );
+  });
+  binders := match(
+    _clause_binders(&lam_args(usize(0))),
+    .Some(b) => b,
+    .None => return(_yields_err(&ast_expr_token(&lam_args(usize(0))), `The closure of \`${name}\` binds plain names, one per value the clause is about.`, _clause_shape(&name, &g_name, is_coro)))
   );
+  want := if(is_coro && (name != BF_ACCEPTS), usize(2), usize(1));
+  if(binders.len() != want, {
+    return(
+      _yields_err(
+        &ast_expr_token(&lam_args(usize(0))),
+        `This \`${name}\` closure binds ${binders.len().to_string()} name${if(binders.len() == usize(1), "", "s")}; on ${if(is_coro, "a coroutine", "an iterator")} it binds ${want.to_string()}.`,
+        _clause_shape(&name, &g_name, is_coro)
+      )
+    );
+  });
+  // Each binder's type, in order.
+  types := ArrayList(TypeValue).new();
+  resume := match(&slot, .Some(sl) => match(&sl.resume, .Some(r) => Rc.clone(r), .None => t_unit()), .None => t_unit());
+  if(is_coro, {
+    types.push(Rc.clone(resume));
+    if(name == BF_YIELDS, {
+      types.push(match(&slot, .Some(sl) => match(&sl.item, .Some(y) => Rc.clone(y), .None => t_unit()), .None => t_unit()));
+    });
+    if(name == BF_COMPLETES, {
+      types.push(match(&slot, .Some(sl) => match(&sl.ret, .Some(r) => Rc.clone(r), .None => t_unit()), .None => t_unit()));
+    });
+  }, {
+    types.push(item.unwrap());
+  });
+  // What a clause reads as `a` (COROUTINES §6, VERDICTS-118 Q2): in
+  // `yields` and `completes`, the argument directly when `R` is `Copy`,
+  // otherwise only inside `old(...)`, taken where the resume enters; in
+  // `accepts`, directly, and never through `old(...)`.
+  if(is_coro, {
+    a_name := binders(usize(0)).*.value.*.clone();
+    if(name == BF_ACCEPTS, {
+      in_old := ArrayList(Token).new();
+      _reads_by_old(&pred, false, true, &mut in_old);
+      match(
+        _read_of(&in_old, &a_name),
+        .Some(rt) => return(_yields_err(&rt, `This \`old(...)\` reads \`${a_name}\` in \`accepts\`: the clause is checked as the resume enters, so the argument has only that state.`, `read it directly, \`accepts(${g_name}, ${a_name} => P(${a_name}))\``)),
+        .None => ()
+      );
+    }, if(type_requires_explicit_copy(&resume), {
+      outside := ArrayList(Token).new();
+      _reads_by_old(&pred, false, false, &mut outside);
+      match(
+        _read_of(&outside, &a_name),
+        .Some(rt) => return(
+          if(
+            t_slot_is_mut_ref(&resume),
+            _yields_err(&rt, `This clause reads \`${a_name}\`, a \`&mut\` argument, outside \`old(...)\`: that read is its referent when the resume returns, which a clause cannot state yet.`, `\`${a_name}\` is a \`&mut\` argument: \`old(...)\` of a read through it is its value when the resume began. A fact about its value when the resume returns cannot be stated yet.`),
+            _yields_err(&rt, `\`${a_name}\` is the resume's argument, a \`${type_to_string(&resume)}\` the body takes ownership of: a clause can read only its state when the resume began.`, `read it inside \`old(...)\`, \`old(${a_name}.len())\`, a value taken when the resume began`)
+          )
+        ),
+        .None => ()
+      );
+    }));
+  });
   _ := cur_env.push_frame(true);
-  _ := add_variable_to_env(&cur_env, ast_expr_text(&v).*.clone(), item.clone(), Option(EvalValue).Some(create_unknown_val(item.clone())), false, false, false, false, tok.clone());
+  (bi : usize) = usize(0);
+  while(bi < binders.len(), bi = (bi + usize(1)), {
+    bt := Rc.clone(types(bi));
+    _ := add_variable_to_env(&cur_env, binders(bi).*.value.*.clone(), Rc.clone(bt), Option(EvalValue).Some(create_unknown_val(bt)), false, false, false, false, tok.clone());
+  });
   prev_pred := ctx.is_evaluating_contract_predicate;
   ctx.is_evaluating_contract_predicate = true;
   evaluated := try(evaluate_expression_raw(&pred, &cur_env, ctx));
@@ -3060,16 +3309,33 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
-/// The `gen` call a function body is: the body itself, or the one
-/// expression of a block.
-_body_gen_call :: (fn(body : &AstExpr) -> Option(AstExpr))(
+/// The `gen` or `coro` expression a function body ends in, and the
+/// statements before it: the body itself, or the last statement of its
+/// block.
+_SuspendableTail :: struct(prefix : ArrayList(AstExpr), call : AstExpr, is_coro : bool);
+_body_suspendable_tail :: (fn(body : &AstExpr) -> Option(_SuspendableTail))(
   cond(
-    ast_expr_is_fn_call_of(body, BF_GEN, Option(usize).Some(usize(1))) => Option(AstExpr).Some(Rc.clone(body.*)),
-    ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).Some(usize(1))) => {
-      inner := Rc.clone(ast_call_args_unmarked(body)(usize(0)));
-      if(ast_expr_is_fn_call_of(&inner, BF_GEN, Option(usize).Some(usize(1))), Option(AstExpr).Some(inner), Option(AstExpr).None)
+    ast_expr_is_fn_call_of(body, BF_GEN, Option(usize).Some(usize(1))) => Option(_SuspendableTail).Some(_SuspendableTail(prefix : ArrayList(AstExpr).new(), call : Rc.clone(body.*), is_coro : false)),
+    ast_expr_is_fn_call_of(body, BF_CORO, Option(usize).Some(usize(1))) => Option(_SuspendableTail).Some(_SuspendableTail(prefix : ArrayList(AstExpr).new(), call : Rc.clone(body.*), is_coro : true)),
+    ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) => {
+      stmts := ast_call_args_unmarked(body);
+      if(stmts.len() == usize(0), {
+        return(Option(_SuspendableTail).None);
+      });
+      match(
+        recur(&stmts(stmts.len() - usize(1))),
+        .Some(t) => if(t.prefix.len() == usize(0), {
+          prefix := ArrayList(AstExpr).new();
+          (i : usize) = usize(0);
+          while((i + usize(1)) < stmts.len(), i = (i + usize(1)), {
+            prefix.push(Rc.clone(stmts(i)));
+          });
+          Option(_SuspendableTail).Some(_SuspendableTail(prefix : prefix, call : t.call, is_coro : t.is_coro))
+        }, Option(_SuspendableTail).None),
+        .None => Option(_SuspendableTail).None
+      )
     },
-    true => Option(AstExpr).None
+    true => Option(_SuspendableTail).None
   )
 );
 /// The names a closure literal's capture list binds (`{ n, &xs, k : e }`).
@@ -3304,15 +3570,18 @@ _reads_outside_old :: (fn(e : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
   )
 );
 /// `e` with every `yield(x)` of this body (not of a nested literal) replaced
-/// by `{ __yo_yields_item := x; <checks>; yield(__yo_yields_item) }`.
-/// `.None` when `e` has no such `yield`.
-_check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr)) -> Option(AstExpr))(
+/// by `{ __yo_yields_item := x; <checks>; yield(__yo_yields_item) }`. In a
+/// `coro` body whose resumes have work to do as they enter (`entry`: the
+/// `accepts` checks, the argument's `old(...)` snapshots), the `yield` takes
+/// a fresh copy of it as a second argument, run where the next resume
+/// enters (`g_coro_entry_yields`). `.None` when `e` has no such `yield`.
+_check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr), entry : &Option(AstExpr)) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
     Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BF_YIELD, Option(usize).Some(usize(1))), {
-        x := match(recur(&args(usize(0)), checks, item_ty), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
+        x := match(recur(&args(usize(0)), checks, item_ty, entry), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
         stmts := ArrayList(AstExpr).new();
         stmts.push(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &x, &tok.*));
         (ki : usize) = usize(0);
@@ -3321,6 +3590,15 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
         });
         y_args := ArrayList(AstExpr).new();
         y_args.push(contract_synth_atom(&String.from(_YIELDS_ITEM), &tok.*));
+        match(
+          entry,
+          .Some(en) => {
+            y_args.push(_fresh_check(en));
+            g_coro_entry_yields.with_mut({ k : _site_key(&tok.*) }(m) => m.insert(k));
+            owned_keys_record(&g_gen_yields_owned, &_site_key(&tok.*));
+          },
+          .None => ()
+        );
         stmts.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(y_args), false, Rc.clone(tok.*))));
         return(Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &tok.*), Rc.new(stmts), false, Rc.clone(tok.*)))));
       });
@@ -3330,7 +3608,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
       branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
       (changed : bool) = false;
       new_callee := match(
-        recur(&callee.*, checks, item_ty),
+        recur(&callee.*, checks, item_ty, entry),
         .Some(c) => {
           changed = true;
           c
@@ -3345,7 +3623,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
           match(
             &a,
             Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
-              recur(&arm(usize(1)), checks, item_ty),
+              recur(&arm(usize(1)), checks, item_ty, entry),
               .Some(nb) => {
                 changed = true;
                 arm2 := ArrayList(AstExpr).new();
@@ -3359,7 +3637,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
           );
         }, {
           match(
-            recur(&a, checks, item_ty),
+            recur(&a, checks, item_ty, entry),
             .Some(na) => {
               changed = true;
               new_args.push(na);
@@ -3372,107 +3650,374 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
     }
   )
 );
-/// The `T` of `Item := T` in a result type `Impl(Iterator(Item := T))`.
-_item_type_expr :: (fn(e : &AstExpr) -> Option(AstExpr))(
+/// The `T` of `label := T` in a result type (`Item` of
+/// `Impl(Iterator(Item := T))`, `Yield` and `Return` of a coroutine's).
+_assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, t)) => (t.*.*.value.* == "Item"), Rc(.FnCall(_, _, _, _, _)) => false), {
+      if(ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, t)) => (t.*.*.value.* == label.*), Rc(.FnCall(_, _, _, _, _)) => false), {
         return(Option(AstExpr).Some(Rc.clone(args(usize(1)))));
       });
       (found : Option(AstExpr)) = Option(AstExpr).None;
       (i : usize) = usize(0);
       while((i < args.len()) && found.is_none(), i = (i + usize(1)), {
-        found = recur(&args(i));
+        found = recur(&args(i), label);
       });
       found
     }
   )
 );
-/// G15a: a function's `yields` clauses, checked and lowered. The form rules
-/// hold in every mode:
-/// - the clause names the function's labelled result;
-/// - `P` reads a `&mut` parameter only through `old(...)`;
-/// - when the body is a `gen` expression, `P` reads only the parameters the
-///   generator captures, anything else through `old(...)`.
-/// Where `ensures` clauses run as asserts (no `Pragma.Verify`), each
-/// `yield(x)` of the body checks every clause on its item first, `old(e)` is
-/// taken once before the generator is made and captured by it, and a
-/// `try`'s `.Err` item is checked the same way (`gen_body_yields_checks`).
-/// A body that is not one `gen` expression (a hand-written iterator) is not
-/// checked at run time; the verifier reports it outside its subset.
+/// A per-step clause written as a whole `ensures(...)` argument.
+_is_step_clause :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, BF_YIELDS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_ACCEPTS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_COMPLETES, Option(usize).Some(usize(2)))
+);
+/// A per-step clause inside `e`, below its root.
+_nested_step_clause :: (fn(e : &AstExpr) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := Rc.clone(args(i));
+        if(ast_expr_is_fn_call_of(&a, BF_YIELDS, Option(usize).None) || ast_expr_is_fn_call_of(&a, BF_ACCEPTS, Option(usize).None) || ast_expr_is_fn_call_of(&a, BF_COMPLETES, Option(usize).None), {
+          return(Option(AstExpr).Some(a));
+        });
+        match(recur(&a), .Some(n) => return(Option(AstExpr).Some(n)), .None => ());
+      });
+      Option(AstExpr).None
+    }
+  )
+);
+/// Whether the per-step clause `clause` of a function in `module_path` is
+/// checked at its sites (VERDICTS-118's hand-over 1): `yields` and
+/// `completes` wherever an `ensures` is asserted, `accepts` wherever a
+/// `requires` entry guard is. The splice, the verifier's report and the
+/// proof's erasure read this one predicate.
+step_clause_checked_at_sites :: (fn(clause : &AstExpr, module_path : &String) -> bool)(
+  cond(
+    ast_expr_is_fn_call_of(clause, BF_ACCEPTS, Option(usize).Some(usize(2))) => contract_runtime_requires_on(module_path),
+    _is_step_clause(clause) => contract_runtime_ensures_on(module_path),
+    true => false
+  )
+);
+/// A token at `at`'s position with the text `value`.
+_synth_tok :: (fn(kind : TokenKind, value : &str, at : &Token, offset : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : kind,
+      value : Rc.new(String.from(value)),
+      row : at.*.*.row,
+      column : at.*.*.column,
+      character : at.*.*.character,
+      byte_offset : (at.*.*.byte_offset + offset),
+      module_path : Rc.clone(at.*.*.module_path),
+      input : Rc.clone(at.*.*.input)
+    )
+  )
+);
+/// `__yo_coro_arg().*`, at the clause's read `at`: the argument of the
+/// resume in progress, read through a shared borrow (it is never moved).
+_coro_arg_read :: (fn(at : &Token) -> AstExpr)({
+  call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_CORO_ARG), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)));
+  dtok := _synth_tok(TokenKind.Dot, ".", at, u32(0));
+  dargs := ArrayList(AstExpr).new();
+  dargs.push(call);
+  // The star sits just past the name: a deref site is keyed by its star.
+  dargs.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_tok(TokenKind.Operator, "*", at, u32(at.*.*.value.*.len())))));
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), Rc.clone(dtok))), Rc.new(dargs), true, dtok))
+});
+/// `e` with each read of `name` (not a member name) replaced by the
+/// argument of the resume in progress.
+_subst_coro_arg :: (fn(e : &AstExpr, name : &String) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*), _coro_arg_read(&t.*), clone_expr_fresh_ids(e)),
+    Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      member := ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2)));
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(if(member && (i == usize(1)), clone_expr_fresh_ids(&args(i)), recur(&args(i), name)));
+      });
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&callee.*, name), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// The `old(...)` snapshots taken where each resume enters: every
+/// `old(e)` of a clause that reads the argument `a_name` becomes the local
+/// `__yo_cv_o<k>`, and `e` (its `a` read as the argument) is recorded.
+(mut(g_coro_snapshot_counter) : usize) = usize(0);
+_hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, names : &mut ArrayList(String), values : &mut ArrayList(AstExpr)) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Rc.clone(e.*),
+    Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
+        reads := ArrayList(Token).new();
+        _reads_by_old(&args(usize(0)), false, false, &mut reads);
+        if(_read_of(&reads, a_name).is_some(), {
+          g_coro_snapshot_counter = (g_coro_snapshot_counter + usize(1));
+          n := `__yo_cv_o${g_coro_snapshot_counter.to_string()}`;
+          names.push(n.clone());
+          values.push(_subst_coro_arg(&args(usize(0)), a_name));
+          return(contract_synth_atom(&n, &tok.*));
+        });
+        return(Rc.clone(e.*));
+      });
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(recur(&args(i), a_name, names, values));
+      });
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&callee.*, a_name, names, values), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// `e` with every `return(x)` of this body (not of a nested literal)
+/// replaced by `{ __yo_cv_ret := x; <checks>; return(__yo_cv_ret) }`.
+/// `.None` when `e` has no such `return`.
+_check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr)) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
+      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && (args.len() <= usize(1)), {
+        x := match(args.get(usize(0)).cloned(), .Some(a) => match(recur(&a, checks, ret_ty), .Some(na) => na, .None => a), .None => _unit_expr(&tok.*));
+        return(Option(AstExpr).Some(_checked_completion(&x, checks, ret_ty, &tok.*)));
+      });
+      if(_is_own_body(e), {
+        return(Option(AstExpr).None);
+      });
+      branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
+      (changed : bool) = false;
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := Rc.clone(args(i));
+        if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+          match(
+            &a,
+            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
+              recur(&arm(usize(1)), checks, ret_ty),
+              .Some(nb) => {
+                changed = true;
+                arm2 := ArrayList(AstExpr).new();
+                arm2.push(Rc.clone(arm(usize(0))));
+                arm2.push(nb);
+                new_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
+              },
+              .None => new_args.push(Rc.clone(a))
+            ),
+            Rc(.Atom(_, _)) => new_args.push(Rc.clone(a))
+          );
+        }, {
+          match(
+            recur(&a, checks, ret_ty),
+            .Some(na) => {
+              changed = true;
+              new_args.push(na);
+            },
+            .None => new_args.push(a)
+          );
+        });
+      });
+      if(changed, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(new_args), infix.*, Rc.clone(tok.*)))), Option(AstExpr).None)
+    }
+  )
+);
+/// `()` at `at`.
+_unit_expr :: (fn(at : &Token) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_TUPLE), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)))
+);
+/// The name a coroutine's checked result is bound to.
+_CORO_RET :: "__yo_cv_ret";
+/// The statements that check the result `x` and complete with it:
+/// `__yo_cv_ret := x; <checks>; return(__yo_cv_ret)`.
+_completion_stmts :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> ArrayList(AstExpr))({
+  stmts := ArrayList(AstExpr).new();
+  stmts.push(contract_typed_binding(&String.from(_CORO_RET), ret_ty, x, at));
+  (ki : usize) = usize(0);
+  while(ki < checks.len(), ki = (ki + usize(1)), {
+    stmts.push(_fresh_check(&checks(ki)));
+  });
+  r_args := ArrayList(AstExpr).new();
+  r_args.push(contract_synth_atom(&String.from(_CORO_RET), at));
+  stmts.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_RETURN), at), Rc.new(r_args), false, Rc.clone(at.*))));
+  stmts
+});
+_checked_completion :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), at), Rc.new(_completion_stmts(x, checks, ret_ty, at)), false, Rc.clone(at.*)))
+);
+/// A begin block of `stmts` at `at`.
+_block_of :: (fn(stmts : ArrayList(AstExpr), at : &Token) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), at), Rc.new(stmts), false, Rc.clone(at.*)))
+);
+/// `mut(name) := value` (`declare`) or `name = value`.
+_snapshot_stmt :: (fn(name : &String, value : &AstExpr, declare : bool, at : &Token) -> AstExpr)({
+  l := ArrayList(AstExpr).new();
+  if(declare, {
+    m := ArrayList(AstExpr).new();
+    m.push(contract_synth_atom(name, at));
+    l.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_MUT), at), Rc.new(m), false, Rc.clone(at.*))));
+  }, {
+    l.push(contract_synth_atom(name, at));
+  });
+  l.push(clone_expr_fresh_ids(value));
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(if(declare, BK_INIT_ASSIGN, BK_ASSIGN)), at), Rc.new(l), true, Rc.clone(at.*)))
+});
+/// GENERATORS G15a and COROUTINES CV-1a: a function's per-step clauses,
+/// checked and lowered. The form rules hold in every mode:
+/// - each clause is a whole `ensures(...)` argument and names the function's
+///   labelled result, and the body ends in the `gen` or `coro` expression
+///   the clause is about (a hand-written iterator or coroutine states its
+///   contract on `next` or `resume`): nothing else would check it;
+/// - `P` reads a `&mut` parameter, or one the body does not capture, only
+///   through `old(...)`, taken once when the generator or coroutine is made;
+///   one `old(...)` reads the resume's argument or the parameters, not both;
+/// - `P` can run: until the proofs (G15b, CV-1b), a clause nothing can check
+///   is an error.
+/// Where the clause is checked (`step_clause_checked_at_sites`):
+/// - `yields`: at each `yield` of the body, on its item, before it leaves;
+///   a `try`'s `.Err` item in a `gen` body the same way
+///   (`gen_body_yields_checks`);
+/// - `accepts`: where each resume enters, at the body's start for the
+///   parameter and where each `yield` resumes for its value;
+/// - `completes`: before each `return(r)`, at the body's end, and at a
+///   `try`'s failure exit (`coro_body_completes_checks`).
+/// The argument `a` of the resume in progress is read through
+/// `__yo_coro_arg()`, and an `old(...)` of it is a local set where each
+/// resume enters, after its `accepts` checks: neither is a frame field.
 splice_yields_checks :: (
   fn(
     body : &AstExpr,
     ensures_exprs : &ArrayList(AstExpr),
     return_label : &Option(String),
-    /// The declared result type, `Impl(Iterator(Item := T))`.
+    /// The declared result type, `Impl(Iterator(Item := T))` or
+    /// `Impl(Coroutine(R)(Yield := Y, Return := T))`.
     result_type : &Option(AstExpr),
     param_names : &ArrayList(String),
     param_slots : &ArrayList(TypeValue),
     in_erased_fn : bool,
     /// The function's definition scope: a pattern's bare name that names a
     /// constant there binds nothing.
-    env : &Environment
+    env : &Environment,
+    /// The evaluated clauses' info: whether a predicate can run.
+    table : &ExprInfoTable
   ) -> Result(AstExpr, AnyError)
 )({
   clauses := ArrayList(AstExpr).new();
+  indices := ArrayList(usize).new();
   (ei : usize) = usize(0);
   while(ei < ensures_exprs.len(), ei = (ei + usize(1)), {
     e := Rc.clone(ensures_exprs(ei));
-    if(ast_expr_is_fn_call_of(&e, BF_YIELDS, Option(usize).Some(usize(2))), {
+    if(_is_step_clause(&e), {
       clauses.push(e);
+      indices.push(ei);
+    }, {
+      match(
+        _nested_step_clause(&e),
+        .Some(n) => {
+          nm := _step_clause_name(&n);
+          try(_yields_err(&ast_expr_token(&n), `This \`${nm}\` clause is part of a larger \`ensures\` predicate, where nothing checks it: a per-step clause is checked whole, at each step.`, `give it its own \`ensures(...)\`: \`ensures(${nm}(c, ...)), ensures(<the rest>)\``));
+        },
+        .None => ()
+      );
     });
   });
   if((clauses.len() == usize(0)) || in_erased_fn, {
     return(.Ok(Rc.clone(body.*)));
   });
-  gen_call := _body_gen_call(body);
-  closure := match(&gen_call, .Some(gc) => Option(AstExpr).Some(Rc.clone(ast_call_args_unmarked(gc)(usize(0)))), .None => Option(AstExpr).None);
-  caps := match(&closure, .Some(c) => _capture_names(c), .None => ArrayList(String).new());
+  tail := match(
+    _body_suspendable_tail(body),
+    .Some(t) => t,
+    .None => {
+      first := Rc.clone(clauses(usize(0)));
+      nm := _step_clause_name(&first);
+      iter := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")).is_some(), .None => false);
+      try(
+        _yields_err(
+          &ast_expr_token(&first),
+          `This \`${nm}\` clause is on a function whose body does not end in a \`${if(iter, "gen", "coro")}\` expression: nothing would check it at each step.`,
+          if(iter, String.from("state a hand-written iterator's contract on its `next`: `next : (fn(self : &mut Self, ensures(...)) -> Option(T))`"), String.from("state a hand-written coroutine's contract on its `resume`"))
+        )
+      );
+      return(.Ok(Rc.clone(body.*)));
+    }
+  );
+  closure := Rc.clone(ast_call_args_unmarked(&tail.call)(usize(0)));
+  is_coro := tail.is_coro;
+  caps := _capture_names(&closure);
+  what := if(is_coro, "coroutine", "generator");
   (cj : usize) = usize(0);
   while(cj < clauses.len(), cj = (cj + usize(1)), {
     cl := Rc.clone(clauses(cj));
+    nm := _step_clause_name(&cl);
     cargs := ast_call_args_unmarked(&cl);
     g_name := ast_expr_text(&cargs(usize(0))).*.clone();
     if(match(return_label, .Some(l) => (l.* != g_name), .None => true), {
-      try(_yields_err(&ast_expr_token(&cargs(usize(0))), `\`yields(${g_name}, ...)\` names \`${g_name}\`, which is not the function's labelled result.`, String.from("label the result, `-> (g : Impl(Iterator(Item := T)))`, and name it: `yields(g, v => P)`")));
+      try(_yields_err(&ast_expr_token(&cargs(usize(0))), `\`${nm}(${g_name}, ...)\` names \`${g_name}\`, which is not the function's labelled result.`, `label the result, \`-> (c : Impl(...))\`, and name it: \`${nm}(c, ...)\``));
     });
     lam_args := ast_call_args_unmarked(&cargs(usize(1)));
-    item_name := ast_expr_text(&lam_args(usize(0))).*.clone();
+    binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
+    bnames := ArrayList(String).new();
+    for(&binders, b => bnames.push(b.*.value.*.clone()));
+    a_name := if(is_coro && (bnames.len() > usize(0)), bnames(usize(0)).clone(), String.new());
+    pred := Rc.clone(lam_args(usize(1)));
     reads := ArrayList(Token).new();
-    _reads_outside_old(&lam_args(usize(1)), &mut reads);
+    _reads_outside_old(&pred, &mut reads);
     (ri : usize) = usize(0);
     while(ri < reads.len(), ri = (ri + usize(1)), {
       rt := Rc.clone(reads(ri));
       n := rt.*.value.*.clone();
       (pi : usize) = usize(0);
-      while((n != item_name) && (pi < param_names.len()), pi = (pi + usize(1)), {
+      while(!bnames.contains(&n) && (pi < param_names.len()), pi = (pi + usize(1)), {
         if(match(param_names.get(pi).cloned(), .Some(pn) => (pn == n), .None => false), {
           if(match(param_slots.get(pi).cloned(), .Some(sl) => t_slot_is_mut_ref(&sl), .None => false), {
-            try(_yields_err(&rt, `The \`yields\` clause reads \`${n}\`, a \`&mut\` parameter, outside \`old(...)\`: the consumer may change what it refers to between two items.`, `read the value the call began with, \`old(${n}.*)\``));
+            try(_yields_err(&rt, `The \`${nm}\` clause reads \`${n}\`, a \`&mut\` parameter, outside \`old(...)\`: the consumer may change what it refers to between two ${if(is_coro, "resumes", "items")}.`, `read the value the call began with, \`old(${n}.*)\``));
           });
-          if(closure.is_some() && !caps.contains(&n), {
-            try(_yields_err(&rt, `The \`yields\` clause reads \`${n}\`, which the generator does not capture: the clause is about the items, and it is checked where they are made.`, `capture it, \`gen({ ${n} }() => ...)\`, or read the value the call began with, \`old(${n})\``));
+          if(!caps.contains(&n), {
+            try(_yields_err(&rt, `The \`${nm}\` clause reads \`${n}\`, which the ${what} does not capture: the clause is about ${if(is_coro, "each resume", "the items")}, and it is checked where ${if(is_coro, "the body runs", "they are made")}.`, `capture it, \`${if(is_coro, "coro", "gen")}({ ${n} }(...) => ...)\`, or read the value the call began with, \`old(${n})\``));
           });
         });
       });
     });
+    // One `old(...)` is taken at one time: the argument's where a resume
+    // enters, a parameter's when the coroutine is made.
+    if(is_coro, {
+      try(_check_old_times(&pred, &a_name, param_names, &nm));
+    });
+    if(!ensures_is_runtime_checkable(&pred, table), {
+      try(_yields_err(&ast_expr_token(&pred), `This \`${nm}\` clause cannot run as a check (it quantifies, or calls a \`logic\` function), and nothing proves it yet: it would hold in no build.`, String.from("state it with operations that run: no `forall`, `exists` or `logic` call")));
+    });
   });
-  match(&closure, .Some(_) => (), .None => return(.Ok(Rc.clone(body.*))));
-  body_tok := ast_expr_token(body);
-  if(!contract_runtime_ensures_on(&body_tok.*.module_path.*), {
+  module_path := ast_expr_token(body).*.module_path.*.clone();
+  checked := ArrayList(AstExpr).new();
+  checked_idx := ArrayList(usize).new();
+  (ck : usize) = usize(0);
+  while(ck < clauses.len(), ck = (ck + usize(1)), {
+    if(step_clause_checked_at_sites(&clauses(ck), &module_path), {
+      checked.push(Rc.clone(clauses(ck)));
+      checked_idx.push(indices(ck));
+    });
+  });
+  if(checked.len() == usize(0), {
     return(.Ok(Rc.clone(body.*)));
   });
-  c := closure.unwrap();
-  // The checks: one assert per clause over `__yo_yields_item`, its
+  if(is_coro, {
+    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env));
+  });
+  // A generator: one assert per clause over `__yo_yields_item`, its
   // `old(...)` reads hoisted to bindings made before the generator.
   snapshots := ArrayList(AstExpr).new();
   checks := ArrayList(AstExpr).new();
-  (ck : usize) = usize(0);
-  while(ck < clauses.len(), ck = (ck + usize(1)), {
-    cl := Rc.clone(clauses(ck));
+  c_tok := ast_expr_token(&closure);
+  site := _site_key(&c_tok);
+  (cc : usize) = usize(0);
+  while(cc < checked.len(), cc = (cc + usize(1)), {
+    cl := Rc.clone(checked(cc));
     cl_lam := Rc.clone(ast_call_args_unmarked(&cl)(usize(1)));
     lam_args := ast_call_args_unmarked(&cl_lam);
     from := ArrayList(String).new();
@@ -3481,23 +4026,12 @@ splice_yields_checks :: (
     to.push(String.from(_YIELDS_ITEM));
     hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env), &mut snapshots);
     checks.push(contract_assert_call(&contract_rename_names_fresh(&hoisted, &from, &to), &cl, &String.from("yields failed")));
+    _note_step_check_site(&site, checked_idx(cc), "yield");
   });
-  // The closure, its body checked at each `yield` and its capture list
-  // taking the snapshots.
-  c_parts := ast_call_args_unmarked(&c);
-  c_lhs := Rc.clone(c_parts(usize(0)));
+  c_parts := ast_call_args_unmarked(&closure);
   c_body := Rc.clone(c_parts(usize(1)));
-  c_tok := ast_expr_token(&c);
-  c_arrow := match(&c, Rc(.FnCall(_, arrow, _, _, _)) => Rc.clone(arrow.*), Rc(.Atom(_, _)) => make_err_expr());
-  c_infix := match(&c, Rc(.FnCall(_, _, _, inf, _)) => inf.*, Rc(.Atom(_, _)) => true);
-  item_ty := match(result_type, .Some(rt) => _item_type_expr(rt), .None => Option(AstExpr).None);
-  new_body := match(_check_yields_in(&c_body, &checks, &item_ty), .Some(nb) => nb, .None => c_body);
-  new_lhs := if(snapshots.len() == usize(0), c_lhs, _with_captures(&c_lhs, &snapshots));
-  ca2 := ArrayList(AstExpr).new();
-  ca2.push(new_lhs);
-  ca2.push(new_body);
-  new_closure := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), c_arrow, Rc.new(ca2), c_infix, Rc.clone(c_tok)));
-  site := _site_key(&c_tok);
+  item_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")), .None => Option(AstExpr).None);
+  new_body := match(_check_yields_in(&c_body, &checks, &item_ty, &Option(AstExpr).None), .Some(nb) => nb, .None => c_body);
   g_gen_yields_checks.with_mut({ k : site.clone(), checks }(m) => m.insert(k, checks));
   match(
     &item_ty,
@@ -3507,18 +4041,162 @@ splice_yields_checks :: (
     .None => ()
   );
   owned_keys_record(&g_gen_yields_owned, &site);
-  gc := gen_call.unwrap();
-  g_callee := match(&gc, Rc(.FnCall(_, gcal, _, _, _)) => Rc.clone(gcal.*), Rc(.Atom(_, _)) => make_err_expr());
-  g_tok := ast_expr_token(&gc);
+  .Ok(_rebuilt_tail(body, &tail, &closure, &new_body, &snapshots))
+});
+/// One `old(...)` of a coroutine's clause reads the resume's argument
+/// `a_name` or the function's parameters, not both: the first is taken
+/// where a resume enters, the second when the coroutine is made.
+_check_old_times :: (fn(e : &AstExpr, a_name : &String, param_names : &ArrayList(String), nm : &String) -> Result(unit, AnyError))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => .Ok(()),
+    Rc(.FnCall(_, callee, Rc(args), _, tok)) => {
+      if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
+        reads := ArrayList(Token).new();
+        _reads_by_old(&args(usize(0)), false, false, &mut reads);
+        if(_read_of(&reads, a_name).is_some(), {
+          (pi : usize) = usize(0);
+          while(pi < param_names.len(), pi = (pi + usize(1)), {
+            if(_read_of(&reads, &param_names(pi)).is_some(), {
+              _e := try(_yields_err(&tok.*, `This \`old(...)\` in \`${nm.*}\` reads both \`${a_name.*}\`, the resume's argument, and \`${param_names(pi)}\`, a parameter: the first is taken where the resume enters, the second when the coroutine is made.`, `take each in its own \`old(...)\`: \`old(${a_name.*}.f) <= old(${param_names(pi)})\``));
+            });
+          });
+        });
+        return(.Ok(()));
+      });
+      try(recur(&callee.*, a_name, param_names, nm));
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        try(recur(&args(i), a_name, param_names, nm));
+      });
+      .Ok(())
+    }
+  )
+);
+/// The function body with its `gen` or `coro` expression's closure body
+/// replaced by `new_body`, the creation snapshots `snapshots` bound before
+/// it and captured by it, after the statements the body began with.
+_rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, new_body : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExpr)({
+  c_parts := ast_call_args_unmarked(closure);
+  c_lhs := Rc.clone(c_parts(usize(0)));
+  c_tok := ast_expr_token(closure);
+  c_arrow := match(closure, Rc(.FnCall(_, arrow, _, _, _)) => Rc.clone(arrow.*), Rc(.Atom(_, _)) => make_err_expr());
+  c_infix := match(closure, Rc(.FnCall(_, _, _, inf, _)) => inf.*, Rc(.Atom(_, _)) => true);
+  new_lhs := if(snapshots.len() == usize(0), c_lhs, _with_captures(&c_lhs, snapshots));
+  ca2 := ArrayList(AstExpr).new();
+  ca2.push(new_lhs);
+  ca2.push(Rc.clone(new_body.*));
+  new_closure := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), c_arrow, Rc.new(ca2), c_infix, Rc.clone(c_tok)));
+  g_callee := match(&tail.call, Rc(.FnCall(_, gcal, _, _, _)) => Rc.clone(gcal.*), Rc(.Atom(_, _)) => make_err_expr());
+  g_tok := ast_expr_token(&tail.call);
   g_args := ArrayList(AstExpr).new();
   g_args.push(new_closure);
-  new_gen := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), g_callee, Rc.new(g_args), false, Rc.clone(g_tok)));
-  if(snapshots.len() == usize(0), {
-    return(.Ok(new_gen));
+  new_call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), g_callee, Rc.new(g_args), false, Rc.clone(g_tok)));
+  if((snapshots.len() == usize(0)) && (tail.prefix.len() == usize(0)), {
+    return(new_call);
   });
-  stmts := snapshots.clone();
-  stmts.push(new_gen);
-  .Ok(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &body_tok), Rc.new(stmts), false, Rc.clone(body_tok))))
+  stmts := tail.prefix.clone();
+  stmts.extend(snapshots.clone());
+  stmts.push(new_call);
+  _block_of(stmts, &ast_expr_token(body))
+});
+/// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
+/// module), spliced where each runs.
+_splice_coro_checks :: (
+  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), env : &Environment) -> Result(AstExpr, AnyError)
+)({
+  c_tok := ast_expr_token(closure);
+  site := _site_key(&c_tok);
+  yield_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Yield")), .None => Option(AstExpr).None);
+  ret_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Return")), .None => Option(AstExpr).None);
+  creation := ArrayList(AstExpr).new();
+  snap_names := ArrayList(String).new();
+  snap_values := ArrayList(AstExpr).new();
+  entry_checks := ArrayList(AstExpr).new();
+  yield_checks := ArrayList(AstExpr).new();
+  end_checks := ArrayList(AstExpr).new();
+  (ci : usize) = usize(0);
+  while(ci < clauses.len(), ci = (ci + usize(1)), {
+    cl := Rc.clone(clauses(ci));
+    nm := _step_clause_name(&cl);
+    lam_args := ast_call_args_unmarked(&ast_call_args_unmarked(&cl)(usize(1)));
+    binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
+    a_name := match(binders.get(usize(0)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new());
+    marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
+    resumed := _hoist_resume_old(&marked, &a_name, &mut snap_names, &mut snap_values);
+    made := contract_hoist_old(&resumed, &mut creation);
+    read := _subst_coro_arg(&made, &a_name);
+    cond(
+      (nm == BF_ACCEPTS) => {
+        entry_checks.push(contract_assert_call(&read, &cl, &String.from("accepts failed")));
+        _note_step_check_site(&site, indices(ci), "entry");
+      },
+      (nm == BF_YIELDS) => {
+        from := ArrayList(String).new();
+        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new()));
+        to := ArrayList(String).new();
+        to.push(String.from(_YIELDS_ITEM));
+        yield_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed")));
+        _note_step_check_site(&site, indices(ci), "yield");
+      },
+      true => {
+        from := ArrayList(String).new();
+        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new()));
+        to := ArrayList(String).new();
+        to.push(String.from(_CORO_RET));
+        end_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed")));
+        _note_step_check_site(&site, indices(ci), "return");
+        _note_step_check_site(&site, indices(ci), "end");
+        _note_step_check_site(&site, indices(ci), "try");
+      }
+    );
+  });
+  // Where a resume enters: the `accepts` checks, then the argument's
+  // snapshots. At the body's start the snapshots are declared; where a
+  // `yield` resumes they are set again.
+  first := ArrayList(AstExpr).new();
+  again := ArrayList(AstExpr).new();
+  for(&entry_checks, c => {
+    first.push(_fresh_check(c));
+    again.push(Rc.clone(c));
+  });
+  (si : usize) = usize(0);
+  while(si < snap_names.len(), si = (si + usize(1)), {
+    first.push(_snapshot_stmt(&snap_names(si), &snap_values(si), true, &c_tok));
+    again.push(_snapshot_stmt(&snap_names(si), &snap_values(si), false, &c_tok));
+  });
+  entry := if(again.len() == usize(0), Option(AstExpr).None, {
+    again.push(_unit_expr(&c_tok));
+    Option(AstExpr).Some(_block_of(again, &c_tok))
+  });
+  c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
+  b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry), .Some(nb) => nb, .None => c_body));
+  b2 := if(end_checks.len() == usize(0), b1, match(_check_returns_in(&b1, &end_checks, &ret_ty), .Some(nb) => nb, .None => b1));
+  // The body's end completes through the same checks as a `return`.
+  stmts := if(ast_expr_is_fn_call_of(&b2, BK_BEGIN, Option(usize).None), ast_call_args_unmarked(&b2), {
+    one := ArrayList(AstExpr).new();
+    one.push(Rc.clone(b2));
+    one
+  });
+  if(end_checks.len() > usize(0), {
+    last := match(stmts.last().cloned(), .Some(l) => l, .None => _unit_expr(&c_tok));
+    if(!ast_expr_is_fn_call_of(&last, BK_RETURN, Option(usize).None), {
+      _popped := stmts.pop();
+      stmts.extend(_completion_stmts(&last, &end_checks, &ret_ty, &ast_expr_token(&last)));
+    });
+    g_coro_completes_checks.with_mut({ k : site.clone(), end_checks }(m) => m.insert(k, end_checks));
+    match(
+      &ret_ty,
+      .Some(rt) => {
+        g_coro_return_types.with_mut({ k : site.clone(), t : Rc.clone(rt) }(m) => m.insert(k, t));
+      },
+      .None => ()
+    );
+  });
+  all := first.clone();
+  all.extend(stmts);
+  owned_keys_record(&g_gen_yields_owned, &site);
+  .Ok(_rebuilt_tail(body, tail, closure, &_block_of(all, &ast_expr_token(&c_body)), &creation))
 });
 /// The capture list `lhs` (`{ caps }()`, or `()`) with the names the
 /// snapshot bindings `snapshots` bind appended.
@@ -3562,12 +4240,14 @@ _with_captures :: (fn(lhs : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExp
   ps := match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), new_cl, Rc.new(ps), false, Rc.clone(tok)))
 });
-/// `e` (a `try`'s placed expansion) with the statement `__yo_yields_checks`
-/// replaced by fresh copies of `checks`.
-fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr)) -> AstExpr)(
+/// `e` (a `try`'s placed expansion) with the statement `placeholder`
+/// (`__yo_yields_checks`, `__yo_cv_checks`) replaced by fresh copies of
+/// `checks`, and the binding of `binding` (`__yo_yields_item`,
+/// `__yo_cv_ret`) given the type `ty`.
+fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Option(AstExpr), placeholder : &String, binding : &String) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, t)) => if(t.*.*.value.* == "__yo_yields_checks", {
+    Rc(.Atom(_, t)) => if(t.*.*.value.* == placeholder.*, {
       stmts := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < checks.len(), i = (i + usize(1)), {
@@ -3576,19 +4256,40 @@ fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : 
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &t.*), Rc.new(stmts), false, Rc.clone(t.*)))
     }, Rc.clone(e.*)),
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
-      // `__yo_yields_item := v` is bound at the item type.
-      if(item_ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == _YIELDS_ITEM), Rc(.FnCall(_, _, _, _, _)) => false), {
-        return(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &recur(&args(usize(1)), checks, item_ty), &tok.*));
+      // The checked value is bound at its declared type.
+      if(ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == binding.*), Rc(.FnCall(_, _, _, _, _)) => false), {
+        return(contract_typed_binding(binding, ty, &recur(&args(usize(1)), checks, ty, placeholder, binding), &tok.*));
       });
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), checks, item_ty));
+        new_args.push(recur(&args(i), checks, ty, placeholder, binding));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, item_ty), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, ty, placeholder, binding), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
+/// The `completes` checks a failed `try` runs in the innermost `coro` body
+/// before it completes the coroutine (C14), when its function states one and
+/// the clause is checked (CV-1a).
+coro_body_completes_checks :: (fn() -> ArrayList(AstExpr))(
+  match(
+    _innermost(),
+    .Some(f) => if(f.suspends && f.is_coro, g_coro_completes_checks.with({ k : &f.site }(m) => match(m.get(k.clone()).cloned(), .Some(cs) => cs, .None => ArrayList(AstExpr).new())), ArrayList(AstExpr).new()),
+    .None => ArrayList(AstExpr).new()
+  )
+);
+/// The result type a failed `try`'s checked result is bound at.
+coro_body_return_type :: (fn() -> Option(AstExpr))(
+  match(
+    _innermost(),
+    .Some(f) => if(f.suspends && f.is_coro, g_coro_return_types.with({ k : &f.site }(m) => m.get(k.clone()).cloned()), Option(AstExpr).None),
+    .None => Option(AstExpr).None
+  )
+);
+/// Whether the `yield` at `tok` carries its next resume's entry work as a
+/// second argument (`_check_yields_in`).
+is_coro_entry_yield :: (fn(tok : &Token) -> bool)(g_coro_entry_yields.with({ k : _site_key(tok) }(m) => m.contains(&k)));
 /// The item type a `try`'s checked `.Err` item is bound at (G15a).
 gen_body_yields_item_type :: (fn() -> Option(AstExpr))(
   match(
@@ -3623,6 +4324,7 @@ export(
   evaluate_coro,
   evaluate_yield,
   evaluate_coro_resume,
+  evaluate_coro_arg,
   evaluate_gen_next,
   evaluate_gen_drop,
   recursive_gen_result,
@@ -3631,5 +4333,11 @@ export(
   splice_yields_checks,
   gen_body_yields_checks,
   gen_body_yields_item_type,
-  fill_yields_checks
+  fill_yields_checks,
+  coro_body_completes_checks,
+  coro_body_return_type,
+  is_coro_entry_yield,
+  step_clause_checked_at_sites,
+  step_check_sites_of,
+  StepCheckSite
 );

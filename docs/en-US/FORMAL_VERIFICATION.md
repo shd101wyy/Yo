@@ -563,7 +563,11 @@ Without a verify pragma the clause is an assert at each `yield`, and at the
 clause over an item that is not `Copy` reads it through a borrow:
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. A
 clause that reads a `&mut` parameter without `old(...)`, or a parameter the
-generator does not capture, is E0948. The verifier does not prove a `yields`
+generator does not capture, is E0948. So is a clause no check reaches: one
+inside a larger predicate (`ensures(yields(...) && x)`), or one on a function
+whose body does not end in its `gen` expression (a hand-written iterator states
+its contract as an `ensures` on its `next`). A clause that cannot run, such as
+one with `forall`, is E0948 too, until the verifier proves it. The verifier does not prove a `yields`
 clause yet: its function is a `subset-error`, never a silent `ok`.
 
 ### Pure functions in specs

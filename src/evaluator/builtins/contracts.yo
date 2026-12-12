@@ -38,6 +38,8 @@
   BF_EXISTS,
   BF_IMPLIES,
   BF_YIELDS,
+  BF_ACCEPTS,
+  BF_COMPLETES,
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
@@ -4300,7 +4302,7 @@ ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> 
 /// The ghost-only builtins (FORMAL_VERIFICATION.md §6): each one's evaluator
 /// rejects a use outside ghost context (`_reject_not_ghost_context`).
 _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
-  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
+  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_ACCEPTS) || (name.* == BF_COMPLETES) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
   match(
@@ -5356,4 +5358,13 @@ contract_runtime_ensures_on :: (fn(module_path : &String) -> bool)({
   mode := resolve_verify_mode(module_path);
   (mode != "ignore") && (mode != "verify")
 });
-export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on);
+/// Whether a `requires` entry guard is spliced into a function of
+/// `module_path` (`wrap_function_body_with_contracts`): in every mode but
+/// `ignore`.
+contract_runtime_requires_on :: (fn(module_path : &String) -> bool)({
+  if(!_is_verify_target(module_path), {
+    return(true);
+  });
+  resolve_verify_mode(module_path) != "ignore"
+});
+export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on, contract_runtime_requires_on);

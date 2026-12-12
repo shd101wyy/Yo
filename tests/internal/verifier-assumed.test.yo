@@ -512,9 +512,10 @@ test("a contract on a c_include declaration is E0947 (no solver needed)", {
   assert(rendered.contains(String.from("E0947")), `the diagnostic carries E0947, got: ${rendered}`);
   assert(rendered.contains(String.from("a contract on a declared function")), `the diagnostic names the rule, got: ${rendered}`);
 });
-// GENERATORS G15a (§7, §9.4): a `yields` clause is never a silent `ok`. On a
-// `gen` body it waits for G15b's proof; on a hand-written iterator's result it
-// is outside the subset.
+// GENERATORS G15a (§7, §9.4) and COROUTINES CV-1a (§6): a per-step clause is
+// never a silent `ok`. On a `gen` body it waits for G15b's proof, on a `coro`
+// body for CV-1b's; on a hand-written iterator's result nothing checks it, and
+// it is E0948.
 /// The report whose subset construct names a `yields` clause.
 _yields_report :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyFnReport)({
   (mut(found) : Option(VerifyFnReport)) = Option(VerifyFnReport).None;
@@ -532,13 +533,16 @@ _yields_report :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyFnReport)({
     }
   )
 });
-test("a yields clause is a subset-error until G15b, and outside the subset on a hand-written iterator (no solver needed)", {
+test("a per-step clause is a subset-error until its proof, and E0948 on a hand-written iterator (no solver needed)", {
   evens := _load_reports(String.from("./tests/generators/spec/yields-evens.yo"), io, true);
   on_gen := _yields_report(&evens);
   assert(on_gen.outcome == "subset-error", `evens is a subset-error, got ${on_gen.outcome}`);
   assert(on_gen.subset_construct.contains(String.from("G15b")), `the construct names G15b: ${on_gen.subset_construct}`);
-  counts := _load_reports(String.from("./tests/generators/spec/yields-hand-written.yo"), io, true);
-  hand := _yields_report(&counts);
-  assert(hand.outcome == "subset-error", `count is a subset-error, got ${hand.outcome}`);
-  assert(hand.subset_construct.contains(String.from("hand-written")), `the construct names the hand-written iterator: ${hand.subset_construct}`);
+  mean := _load_reports(String.from("./tests/generators/spec/coro-mean.yo"), io, true);
+  on_coro := _yields_report(&mean);
+  assert(on_coro.outcome == "subset-error", `running_mean is a subset-error, got ${on_coro.outcome}`);
+  assert(on_coro.subset_construct.contains(String.from("CV-1b")), `the construct names CV-1b: ${on_coro.subset_construct}`);
+  rendered := _load_error(String.from("./tests/generators/spec/yields-hand-written.yo"), io);
+  assert(rendered.contains(String.from("E0948")), `a hand-written iterator's clause is E0948, got: ${rendered}`);
+  assert(rendered.contains(String.from("does not end in a `gen` expression")), `the diagnostic says nothing checks it: ${rendered}`);
 });

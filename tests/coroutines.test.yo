@@ -465,3 +465,276 @@ test("two answers bound in one scope", {
   c.resume(Probe(world : &x, n : i64(2)));
   assert(match(c.resume(Probe(world : &x, n : i64(5))), .Yielded(_) => false, .Complete(r) => (r == i64(6))), "1 + 5");
 });
+// --- per-step contracts (COROUTINES.md §6, CV-1a) ----------------------------
+/// §6's `running_mean` with its three clauses, each checked where it runs:
+/// `accepts` where a resume enters, `yields` before the `yield`,
+/// `completes` at the body's end.
+cv_mean :: (
+  fn(
+    ensures(accepts(c, a => (a < i64(1000000)))),
+    ensures(yields(c, (a, v) => (v >= i64(0)))),
+    ensures(completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
+  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+)(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(n) := i64(0);
+    mut(x) := first;
+    while((x >= i64(0)) && (n < i64(1000000)), {
+      invariant((n >= i64(0)) && (n <= i64(1000000)) && (sum >= i64(0)) && (sum <= (n * i64(1000000))) && (x < i64(1000000)));
+      sum = (sum + x);
+      n = (n + i64(1));
+      x = yield(sum / n);
+    });
+    n
+  })
+);
+test("running_mean's clauses hold at each resume (CV-1a)", {
+  mut(c) := cv_mean();
+  assert(_mean_step(c.resume(i64(10))) == i64(10), "mean of 10");
+  assert(_mean_step(c.resume(i64(20))) == i64(15), "mean of 10 and 20");
+  assert(_mean_step(c.resume(i64(-1))) == i64(1002), "done after 2");
+});
+/// §6's script: each clause reads the argument of the resume it is about.
+cv_exchange :: (
+  fn(
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
+    ensures(yields(c, (a, v) => (v == (a * i64(2))))),
+    ensures(completes(c, (a, r) => (r >= a)))
+  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+)(
+  coro((first : i64) => {
+    second := yield(first * i64(2));
+    first + second
+  })
+);
+test("a clause reads the argument of the resume in progress (CV-1a)", {
+  mut(c) := cv_exchange();
+  assert(_mean_step(c.resume(i64(5))) == i64(10), "5 doubled");
+  assert(_mean_step(c.resume(i64(7))) == i64(1012), "5 + 7");
+});
+/// §6's `&mut` argument: `old(buf.len())` is its length when the resume
+/// began.
+cv_fill :: (
+  fn(
+    ensures(accepts(c, buf => (buf.len() < usize(4096)))),
+    ensures(yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
+  ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
+)(
+  coro((first : &mut ArrayList(u8)) => {
+    first.push(u8(0));
+    mut(n) := first.len();
+    while(true, {
+      buf := yield(n);
+      buf.push(u8(0));
+      n = buf.len();
+    });
+  })
+);
+test("old(...) of a &mut argument is taken where each resume enters (CV-1a)", {
+  mut(c) := cv_fill();
+  mut(a) := ArrayList(u8).new();
+  assert(match(c.resume(&mut a), .Yielded(n) => (n == usize(1)), .Complete(_) => false), "one");
+  assert(match(c.resume(&mut a), .Yielded(n) => (n == usize(2)), .Complete(_) => false), "two");
+  mut(b) := ArrayList(u8).new();
+  b.push(u8(9));
+  b.push(u8(9));
+  assert(match(c.resume(&mut b), .Yielded(n) => (n == usize(3)), .Complete(_) => false), "a new list of two, and one more");
+});
+/// An owned argument: each resume yields its line's length, which the clause
+/// states through `old(line.len())`, taken before the body owns the line.
+cv_lengths :: (
+  fn(
+    ensures(accepts(c, line => (line.len() < usize(80)))),
+    ensures(yields(c, (line, v) => (v == old(line.len())))),
+    ensures(completes(c, (line, n) => (n == old(line.len()))))
+  ) -> (c : Impl(Coroutine(String)(Yield := usize, Return := usize)))
+)(
+  coro((first : String) => {
+    mut(line) := first;
+    while(line != String.from("end"), {
+      line = yield(line.len());
+    });
+    line.len()
+  })
+);
+test("old(...) of an owned argument is taken before the body owns it (CV-1a)", {
+  mut(c) := cv_lengths();
+  assert(match(c.resume(String.from("ab")), .Yielded(n) => (n == usize(2)), .Complete(_) => false), "ab");
+  assert(match(c.resume(String.from("abcd")), .Yielded(n) => (n == usize(4)), .Complete(_) => false), "abcd");
+  assert(match(c.resume(String.from("end")), .Yielded(_) => false, .Complete(n) => (n == usize(3))), "end");
+});
+/// C14 with `completes`: a failed `try` completes through the clause's check.
+cv_checked_handshake :: (
+  fn(
+    user : String,
+    ensures(completes(c, (a, r) => match(&r, .Ok(_) => true, .Err(e) => (e.* == HandshakeError.Refused))))
+  ) -> (c : Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))
+)(
+  coro({ user }(greeting : String) => {
+    try(expect(&greeting, "220"));
+    hello := yield(`HELO ${user}`);
+    try(expect(&hello, "250"));
+    .Ok(Session(user : user))
+  })
+);
+test("a failed try completes through the completes check (C14, CV-1a)", {
+  mut(c) := cv_checked_handshake(String.from("fy"));
+  match(c.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
+  assert(match(c.resume(String.from("500 no")), .Yielded(_) => false, .Complete(r) => r.is_err()), "the failure");
+  mut(d) := cv_checked_handshake(String.from("gy"));
+  match(d.resume(String.from("220 hi")), .Yielded(_) => (), .Complete(_) => assert(false, "not done"));
+  assert(match(d.resume(String.from("250 ok")), .Yielded(_) => false, .Complete(r) => r.is_ok()), "the session");
+});
+/// A coroutine at `R = &World` whose clauses read the argument.
+cv_controller :: (
+  fn(
+    limit : i64,
+    ensures(accepts(c, w => (w.load >= i64(0)))),
+    ensures(yields(c, (w, over) => (over == (w.load > limit))))
+  ) -> (c : Impl(Coroutine(&World)(Yield := bool, Return := unit)))
+)(
+  coro({ limit }(first : &World) => {
+    mut(world) := first;
+    while(true, {
+      w := yield(world.load > limit);
+      world = w;
+    });
+  })
+);
+test("a coroutine whose clauses read a borrowed argument stays Send (CV-1a)", {
+  mut(c) := cv_controller(i64(100));
+  a := World(tick : u64(0), load : i64(50));
+  b := World(tick : u64(1), load : i64(150));
+  assert(match(c.resume(&a), .Yielded(v) => !v, .Complete(_) => false), "50 is not over");
+  assert(match(c.resume(&b), .Yielded(v) => v, .Complete(_) => false), "150 is over");
+  comptime_assert(Type.impls(type_of(c), Send), "the checks add no frame field");
+});
+test("a per-step clause no check reaches, or that reads what it may not, is E0948 (CV-1a)", {
+  comptime_expect_error({
+    _f :: (fn(ensures(yields(c, v => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro((first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    _c := _f();
+  }, "on a coroutine it binds 2");
+  comptime_expect_error({
+    _f :: (fn(ensures(accepts(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32))))(
+      gen(() => {
+        yield(i32(1));
+      })
+    );
+    _g := _f();
+  }, "states a fact about a coroutine's resumes");
+  comptime_expect_error({
+    _f :: (fn(ensures(completes(c, (line, n) => (n == line.len())))) -> (c : Impl(Coroutine(String)(Yield := unit, Return := usize))))(
+      coro((first : String) => {
+        first.len()
+      })
+    );
+    _c := _f();
+  }, "a clause can read only its state when the resume began");
+  comptime_expect_error({
+    _f :: (fn(ensures(yields(c, (w, v) => (v == (w.load > i64(0)))))) -> (c : Impl(Coroutine(&mut World)(Yield := bool, Return := unit))))(
+      coro((first : &mut World) => {
+        mut(over) := (first.load > i64(0));
+        while(true, {
+          w := yield(over);
+          over = (w.load > i64(0));
+        });
+      })
+    );
+    _c := _f();
+  }, "a fact about its value when the resume returns cannot be stated yet");
+  comptime_expect_error({
+    _f :: (fn(ensures(accepts(c, a => (old(a) >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro((first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    _c := _f();
+  }, "the clause is checked as the resume enters");
+  comptime_expect_error({
+    _f :: (fn(limit : i64, ensures(yields(c, (a, v) => (v <= limit)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro((first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    _c := _f(i64(1));
+  }, "which the coroutine does not capture");
+  comptime_expect_error({
+    _f :: (fn(limit : &mut i64, ensures(yields(c, (a, v) => (v <= limit.*)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro({ limit }(first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    mut(l) := i64(1);
+    _c := _f(&mut l);
+  }, "a `&mut` parameter, outside `old(...)`");
+  comptime_expect_error({
+    _f :: (fn(limit : i64, ensures(yields(c, (a, v) => (v <= old(a + limit))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro({ limit }(first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    _c := _f(i64(1));
+  }, "reads both `a`, the resume's argument, and `limit`");
+  comptime_expect_error({
+    _f :: (fn(ensures(yields(c, (a, v) => (v >= i64(0))) && true)) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro((first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    _c := _f();
+  }, "is part of a larger `ensures` predicate");
+  comptime_expect_error({
+    _f :: (fn(ensures(yields(c, (a, v) => forall((k : i64) => ((k < i64(0)) || (v >= k)))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(
+      coro((first : i64) => {
+        mut(x) := first;
+        while(true, {
+          x = yield(x);
+        });
+      })
+    );
+    _c := _f();
+  }, "cannot run as a check");
+});
+/// A hand-written coroutine: a per-step clause on a function returning one
+/// has no check to reach it.
+CvCounter :: struct(n : i64);
+impl(
+  CvCounter,
+  Coroutine(i64)(
+    Yield : i64,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : i64) -> CoroutineState(i64, unit))({
+      self.n = (self.n + arg);
+      .Yielded(self.n)
+    })
+  )
+);
+test("a clause on a hand-written coroutine is E0948 (CV-1a)", {
+  comptime_expect_error({
+    _f :: (fn(ensures(yields(c, (a, v) => (v >= i64(0))))) -> (c : CvCounter))(CvCounter(n : i64(0)));
+    _c := _f();
+  }, "does not end in a `coro` expression");
+});

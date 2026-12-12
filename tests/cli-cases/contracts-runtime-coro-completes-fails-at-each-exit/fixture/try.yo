@@ -1,0 +1,18 @@
+// Completes through a failed `try`, `.Err(-3)`.
+{ println } :: import("std/fmt");
+_check :: (fn(x : i64) -> Result(i64, i64))(cond((x >= i64(0)) => .Ok(x), true => .Err(x)));
+exits :: (
+  fn(ensures(completes(c, (a, r) => match(&r, .Ok(v) => (v.* >= i64(10)), .Err(_) => false)))) -> (c : Impl(Coroutine(i64)(Yield := unit, Return := Result(i64, i64))))
+)(
+  coro((first : i64) => {
+    cond((first == i64(0)) => return(.Ok(i64(0))), true => ());
+    x := try(_check(first));
+    .Ok(x)
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := exits();
+  match(c.resume(i64(-3)), .Yielded(_) => (), .Complete(_) => println("complete"));
+  println("not reached");
+});
+export(main);
