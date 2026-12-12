@@ -545,10 +545,12 @@ _is_frame_place :: (fn(p : &LocalBorrowPlace, f : &GenBodyFrame, env : &Environm
     i = (i - usize(1));
     v := Rc.clone(vars(i));
     if(v.*.token.*.character == p.root_decl.*.character, {
-      // A `&mut` binding of the body (a capture, a local, the parameter) is
-      // a place of the frame too: a reborrow through it borrows the binding
-      // (G6, C6). A shared reference is copied, and its referent is outside.
-      return(match(variable_slot_type(&v), Rc(.Reference(_, m, _)) => m, _ => true));
+      // A `coro` body's `&mut` binding (a capture, a local, the parameter)
+      // is a place of the frame too: a reborrow through it may neither cross
+      // a `yield` nor be yielded (COROUTINES §3's table, C2, C6). A `gen`
+      // body yields such reborrows, which G7 freezes at the call site. A
+      // shared reference is copied, and its referent is outside.
+      return(match(variable_slot_type(&v), Rc(.Reference(_, m, _)) => (m && f.is_coro), _ => true));
     });
   });
   true
