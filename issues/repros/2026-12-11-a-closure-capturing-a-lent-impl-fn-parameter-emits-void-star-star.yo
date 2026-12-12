@@ -1,0 +1,21 @@
+{ println } :: import("std/fmt");
+{ RefCell } :: import("std/sync/refcell");
+S :: struct(head : i64, tail : Rc(RefCell(Option(Rc(Self)))));
+derive(S, Clone);
+g :: (fn(n : i64) -> Rc(S))(Rc.new(S(head : n, tail : Rc.new(RefCell(Option(Rc(S))).new(.None)))));
+
+ref_ :: (fn(s : &S, n : usize, next : &Impl(Fn(n : i64) -> Rc(S))) -> i64)({
+  mut(cur) := s.clone();
+  mut(k) := n;
+  while(k > usize(0), {
+    // capture `next` (a &Impl) AND a field of cur in one capture list
+    (th : Impl(Fn() -> Rc(S))) = ({ next, head : cur.head }( ) => next(head));
+    k = (k - usize(1));
+  });
+  cur.head
+});
+
+main :: (fn() -> unit)({
+  println(`${ref_(&g(i64(5)).*, usize(0), &g)}`);
+});
+export(main);
