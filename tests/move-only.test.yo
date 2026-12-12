@@ -3029,12 +3029,12 @@ test("std/mem: a Box", {
   assert(g_mo_disposed == (before + i32(3)), "every payload once");
   assert(g_mo_sum == i32(6), "each by its own value");
 });
-// Decision 20's non-copying element access (V2b B6-a): `take(i)`, `with(i,
-// body)` and `swap(i, j)` on a list or deque of move-only elements move
+// Decision 20's non-copying element access (V2b B6-a): `take(i)`, a
+// `xs.index_mut(i)` projection and `swap(i, j)` on a list or deque of move-only elements move
 // nothing out by copy, and an element `replace` beside a value that cannot
 // reach the list is accepted
 // (issues/fixed/2026-10-24-an-element-borrow-rejects-a-sibling-argument-that-cannot-reach-the-container.md).
-test("B6-a: take, with, swap and an element replace on move-only elements", {
+test("B6-a: take, index_mut, swap and an element replace on move-only elements", {
   g_mo_sum = i32(0);
   before := g_mo_disposed;
   mut(xs) := ArrayList(_MoDef).new();
@@ -3043,10 +3043,9 @@ test("B6-a: take, with, swap and an element replace on move-only elements", {
   t := xs.take(usize(0));
   assert((t.n == i32(1)) && (xs(usize(0)).n == i32(0)), "the element out, the default in");
   assert(_mo_take_def(t) == i32(1), "the taken element is owned");
-  r := xs.with(usize(1), d => {
-    d.n = (d.n + i32(10));
-    d.n
-  });
+  d := xs.index_mut(usize(1));
+  d.n = (d.n + i32(10));
+  r := d.n;
   assert((r == i32(12)) && (xs(usize(1)).n == i32(12)), "written in place");
   old_ := replace(&mut xs(usize(1)), _MoDef(n : i32(3)));
   assert((old_.n == i32(12)) && (xs(usize(1)).n == i32(3)), "an element replace");

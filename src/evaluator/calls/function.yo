@@ -10948,7 +10948,7 @@ STD_RAISE_NOTE :: "raised here, inside the standard library";
 /// What the decision-20 accessor lookup found at a method call `r.m(args)`
 /// (`_copying_accessor_info`): the two registry names, the receiver's type
 /// (the reader the re-anchored subject names), whether the receiver reads in
-/// place (`Index`) and writes through (`with`), and whether the element has
+/// place (`Index`) and writes in place (`IndexMut`), and whether the element has
 /// no `Clone` (so the `_cloned` sibling is registered nowhere).
 AccessorCallInfo :: struct(
   method : String,
@@ -10956,7 +10956,7 @@ AccessorCallInfo :: struct(
   recv_text : String,
   recv_ty_text : String,
   has_index : bool,
-  has_with : bool,
+  has_index_mut : bool,
   (element_lacks_clone : bool) ?= false
 );
 /// The receiver of an accessor call as the user wrote it: a method call
@@ -10991,7 +10991,7 @@ _accessor_recv_text :: (fn(e : &AstExpr) -> String)(
 /// `call` is a method call `r.m(args)` whose receiver type has an `m_cloned`
 /// sibling in the impl registry (B6-b; plans/archive/VALUES_BY_DEFAULT.md decision
 /// 20): the sibling's name, whether the receiver also reads an element in
-/// place (`index` registered) and writes one through `with` — every name
+/// place (`index` registered) and writes one in place (`index_mut`) — every name
 /// comes from the registry (through the SAME resolver method resolution
 /// uses, generic-impl fallback included; a `<name>_cloned` in a generic impl
 /// like ArrayList's is registered per instantiation, not eagerly), and the
@@ -11078,15 +11078,16 @@ _copying_accessor_info :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCo
       recv_text : _accessor_recv_text(&ca_recv),
       recv_ty_text : type_to_string(&ca_recv_ty),
       has_index : (get_type_trait_methods_by_name_from_env(env, String.from("index"), &ca_recv_ty).len() > usize(0)),
-      has_with : (get_type_trait_methods_by_name_from_env(env, String.from("with"), &ca_recv_ty).len() > usize(0)),
+      has_index_mut : (get_type_trait_methods_by_name_from_env(env, String.from("index_mut"), &ca_recv_ty).len() > usize(0)),
       element_lacks_clone : (!ca_has_cloned || ca_res_lacks_clone)
     )
   )
 });
 /// Decision 20's guidance for a copying accessor, as a help sentence:
 /// "Read it in place with `r(i)`, copy it with `r.m_cloned(...)`, or write
-/// through it with `r.with(i, ...)`." — the in-place read only where the
-/// receiver is index-addressed, `with` only where the receiver has it, and
+/// through it with `r.index_mut(i)`." — the in-place read only where the
+/// receiver is index-addressed, the in-place write only where it is
+/// `IndexMut`, and
 /// every name from the registry (`_copying_accessor_info`). It is appended
 /// to the help sentence before it (`_with_primary_help`), so it starts with a
 /// capital and ends with a period. Where the element has no `Clone` the
@@ -11098,8 +11099,8 @@ _accessor_help_sentence :: (fn(info : &AccessorCallInfo) -> String)({
     parts.push(`Read it in place with \`${info.recv_text}(i)\``);
   });
   if(info.element_lacks_clone, {
-    if(info.has_with, {
-      parts.push(`write through it with \`${info.recv_text}.with(i, ...)\``);
+    if(info.has_index_mut, {
+      parts.push(`write through it with \`${info.recv_text}.index_mut(i)\``);
     });
     give_verb := if(parts.is_empty(), String.from("Give"), String.from("give"));
     parts.push(`${give_verb} the element \`Clone\` (a \`derive\`) to copy it`);
@@ -11107,8 +11108,8 @@ _accessor_help_sentence :: (fn(info : &AccessorCallInfo) -> String)({
     copy_verb := if(parts.is_empty(), String.from("Copy"), String.from("copy"));
     cloned_args := if(info.cloned == "cloned", String.from("()"), String.from("(...)"));
     parts.push(`${copy_verb} it with \`${info.recv_text}.${info.cloned}${cloned_args}\``);
-    if(info.has_with, {
-      parts.push(`write through it with \`${info.recv_text}.with(i, ...)\``);
+    if(info.has_index_mut, {
+      parts.push(`write through it with \`${info.recv_text}.index_mut(i)\``);
     });
   });
   out := String.new();
@@ -17504,11 +17505,10 @@ Fix: wrap the call:
               match(
                 method_info.receiver_value.clone(),
                 .Some(rcv_val) => if(!is_unknown_val(&rcv_val), {
-                  call_result_m.arg_values.args.with(usize(0), self_ae => {
-                    self_needs_value := match(self_ae.value.clone(), .Some(sv) => is_unknown_val(&sv), .None => true);
-                    if(self_needs_value, {
-                      self_ae.value = Option(EvalValue).Some(Rc.clone(rcv_val));
-                    });
+                  self_ae := call_result_m.arg_values.args.index_mut(usize(0));
+                  self_needs_value := match(self_ae.value.clone(), .Some(sv) => is_unknown_val(&sv), .None => true);
+                  if(self_needs_value, {
+                    self_ae.value = Option(EvalValue).Some(Rc.clone(rcv_val));
                   });
                 }),
                 .None => ()

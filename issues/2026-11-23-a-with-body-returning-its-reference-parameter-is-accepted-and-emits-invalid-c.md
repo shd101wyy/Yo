@@ -1,6 +1,6 @@
 # A `with` body returning its reference parameter is accepted and emits invalid C
 
-**Severity:** S2 — `yo check` accepts a reference escaping `RefCell.with` / `ArrayList.with` / `Mutex.with_lock` through the generic result `R := &T`, and only the C compiler stops it; with valid C it would be a use-after-free.
+**Severity:** S2 — `yo check` accepts a reference escaping `RefCell.with` / `Mutex.with_lock` through the generic result `R := &T`, and only the C compiler stops it; with valid C it would be a use-after-free. (`ArrayList.with` and `Deque.with` are deleted, STD_RUST_ALIGNMENT P-1 end: an element is lent with `xs.index_mut(i)`, whose origin the checker follows, and the respelled `iteration/x01.yo` is E0911.)
 
 Filed 2026-11-23 by the test 7 lane while respelling the audit corpus's drifted negatives
 (`scripts/test7/respell-manifest.tsv`, plan `plans/handover/VBD_V0279_RETIREMENTS_AND_CLAIM.md` §3.6). Probe: `probes/cells/rcc01_with_returns_ref.yo` (also `rcc01b`, `rcc11`, `iteration/x01.yo`, `iteration/r01.yo`, `boundary/c01-…`, `c02-…`
