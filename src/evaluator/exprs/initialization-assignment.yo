@@ -2069,8 +2069,8 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   if(!are_types_compatible(&place_ty, &variable_value_type(&cur_var)), {
     return(.Err(dyn(Box.new(format_error_message(&rhs_tok, `Cannot re-point \`${name}\` to \`${rhs_text}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${rhs_text}\` refers to ${type_to_string(&place_ty)}.`)))));
   });
-  // `{ t := e; r = t }`, at the `=`'s position (a source position no name
-  // or lend of the program has). `e` keeps its evaluation.
+  // `t := e; r = t`, at the `=`'s position (a source position no name or
+  // lend of the program has). `e` keeps its evaluation.
   eq_tok := ast_expr_token(expr);
   hidden := generate_new_temp_variable_name(&env.module_path().*, usize(eq_tok.*.row), usize(eq_tok.*.column), .None, .Some(eq_tok.*.module_path.*.clone()));
   t_decl := _lend_atom(&hidden, TokenKind.Identifier, &eq_tok);
@@ -2083,19 +2083,31 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   repoint_args.push(Rc.clone(&lhs));
   repoint_args.push(t_use);
   repoint := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from("="), TokenKind.Operator, &eq_tok), Rc.new(repoint_args), true, Rc.clone(&eq_tok)));
-  block_args := ArrayList(AstExpr).new();
-  block_args.push(init);
-  block_args.push(repoint);
-  block := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from(BK_BEGIN), TokenKind.Identifier, &eq_tok), Rc.new(block_args), false, Rc.clone(&eq_tok)));
+  // The two statements are evaluated in this scope, as the statements of
+  // the block they are written in: `e`'s recorded env is this scope's, and
+  // a block pushed around it would adopt that env and lose its own frame.
+  // `t`'s live range is its own statement and the re-point that reads it.
   note_repoint_hidden(&Option(RepointHidden).Some(RepointHidden(name : hidden.clone(), target : name.clone(), source : rhs_text.clone())));
   mark_node_preevaluated(ast_expr_id(&rhs_ev));
-  ra_block := evaluate_expression_raw(&block, &env, ctx);
+  ra_init := evaluate_expression_raw(&init, &env, ctx);
   unmark_node_preevaluated(ast_expr_id(&rhs_ev));
+  init_ev := match(ra_init, .Ok(v) => v, .Err(e) => {
+    note_repoint_hidden(&Option(RepointHidden).None);
+    return(.Err(e));
+  });
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&init_ev)), .Some(ii) => env_adopt(&env, &ii.env()), .None => ());
+  ra_repoint := evaluate_expression_raw(&repoint, &env, ctx);
   note_repoint_hidden(&Option(RepointHidden).None);
-  block_ev := try(ra_block);
-  // The statement leaves the scope the block left, as a written block
-  // statement does (the live env's frames are the block's own until then).
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&block_ev)), .Some(bi) => env_adopt(&env, &bi.env()), .None => ());
+  repoint_ev := try(ra_repoint);
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&repoint_ev)), .Some(pi) => env_adopt(&env, &pi.env()), .None => ());
+  // Codegen emits the two as a statement block, `{ T* t = e; r = t; }`.
+  block_args := ArrayList(AstExpr).new();
+  block_args.push(init_ev);
+  block_args.push(repoint_ev);
+  block_ev := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from(BK_BEGIN), TokenKind.Identifier, &eq_tok), Rc.new(block_args), false, Rc.clone(&eq_tok)));
+  block_info := new_expr_info(&env, t_unit());
+  block_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&block_ev), &block_info);
   expr_info := new_expr_info(&env, t_unit());
   expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
