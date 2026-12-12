@@ -32,7 +32,7 @@ test("a coroutine takes a value at each resume and ends with a result", {
   assert(_mean_step(c.resume(i64(-1))) == i64(1002), "done after 2");
 });
 HandshakeError :: enum(BadGreeting, Refused, Denied);
-derive(HandshakeError, Eq);
+derive(HandshakeError, Eq(HandshakeError));
 Session :: struct(user : String);
 /// §1's handshake: a capture moved into the result, `return(v)` from the
 /// middle of the body.
@@ -86,16 +86,18 @@ test("a coroutine with no parameter is resumed with ()", {
   assert(match(c.resume(()), .Yielded(_) => false, .Complete(b) => b), "ends with true");
 });
 // --- the per-resume argument (C16) --------------------------------------------
-/// Resumed with a borrow of a list it pushes into; the borrow is the
-/// resume's own, rebound at each `yield`.
+/// Resumed with a borrow of a list it pushes into; each resume lends its
+/// own list, bound afresh at each `yield`.
 fill :: (fn() -> Impl(Coroutine(&mut ArrayList(i64))(Yield := usize, Return := unit)))(
   coro((first : &mut ArrayList(i64)) => {
-    mut(next) := i64(0);
-    mut(arg) := first;
-    while(next < i64(4), {
+    first.push(i64(0));
+    mut(n) := first.len();
+    mut(next) := i64(1);
+    while(next < i64(5), {
+      arg := yield(n);
       arg.push(next);
       next = (next + i64(1));
-      arg = yield(arg.len());
+      n = arg.len();
     });
   })
 );
@@ -113,16 +115,18 @@ test("each resume lends its own place", {
   assert(match(c.resume(&mut a), .Yielded(_) => false, .Complete(_) => true), "done");
 });
 World :: struct(tick : u64, load : i64);
-/// A controller resumed with `&World` each tick (§2's accepted form).
+/// A controller resumed with `&World` each tick (§2's accepted form): each
+/// tick's world is read before the next `yield`.
 controller :: (fn(limit : i64) -> Impl(Coroutine(&World)(Yield := bool, Return := unit)))(
   coro({ limit }(first : &World) => {
-    mut(world) := first;
+    mut(over) := (first.load > limit);
     while(true, {
-      world = yield(world.load > limit);
+      world := yield(over);
+      over = (world.load > limit);
     });
   })
 );
-test("a borrowed argument rebound by each yield", {
+test("a borrowed argument bound afresh by each yield", {
   mut(c) := controller(i64(5));
   mut(over) := usize(0);
   mut(w) := World(tick : u64(0), load : i64(0));
@@ -143,7 +147,7 @@ decoder :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
     mut(pending) := ArrayList(u8).new();
     mut(feed) := first;
     while(true, {
-      for(feed.input, b => {
+      for(&feed.input.*, b => {
         pending.push(b.*);
         if(pending.len() == usize(4), {
           feed.out.frames.push(pending);
@@ -176,7 +180,7 @@ echo :: (fn() -> Impl(Coroutine(String)(Yield := usize, Return := usize)))(
 test("an owned argument lives across a yield", {
   mut(c) := echo();
   assert(match(c.resume(String.from("abc")), .Yielded(n) => (n == usize(3)), .Complete(_) => false), "3");
-  assert(match(c.resume(String.from("discarded")), .Yielded(_) => false, .Complete(n) => (n == usize(3)), "the first argument's length");
+  assert(match(c.resume(String.from("discarded")), .Yielded(_) => false, .Complete(n) => (n == usize(3))), "the first argument's length");
 });
 // --- the value: moves and drops (C8, C9) --------------------------------------
 (mut(g_coro_drops) : i32) = i32(0);
@@ -202,7 +206,8 @@ test("dropping a suspended coroutine drops the locals it holds", {
     mut(c) := holds_token();
     assert(match(c.resume(()), .Yielded(v) => (v == i32(7)), .Complete(_) => false), "7");
   };
-  assert(g_coro_drops == i32(1), "the suspended local is dropped once");
+  d := g_coro_drops;
+  assert(d == i32(1), "the suspended local is dropped once");
 });
 test("a completed coroutine dropped its locals when it completed", {
   g_coro_drops = i32(0);
@@ -210,16 +215,19 @@ test("a completed coroutine dropped its locals when it completed", {
     mut(c) := holds_token();
     c.resume(());
     assert(match(c.resume(()), .Yielded(_) => false, .Complete(v) => (v == i32(7))), "completes");
-    assert(g_coro_drops == i32(1), "dropped at the end of the body");
+    d := g_coro_drops;
+    assert(d == i32(1), "dropped at the end of the body");
   };
-  assert(g_coro_drops == i32(1), "not again when the coroutine is dropped");
+  e := g_coro_drops;
+  assert(e == i32(1), "not again when the coroutine is dropped");
 });
 test("an unstarted coroutine drops nothing it did not make", {
   g_coro_drops = i32(0);
   {
     _c := holds_token();
   };
-  assert(g_coro_drops == i32(0), "no local was made");
+  d := g_coro_drops;
+  assert(d == i32(0), "no local was made");
 });
 /// An owned argument with a `Drop`, discarded by a `yield(e);` statement.
 takes_tokens :: (fn() -> Impl(Coroutine(CoroTok)(Yield := i32, Return := i32)))(
@@ -235,9 +243,11 @@ test("an argument the body does not keep is dropped", {
     mut(c) := takes_tokens();
     c.resume(CoroTok(id : i32(1)));
     c.resume(CoroTok(id : i32(2)));
-    assert(g_coro_drops == i32(1), "the second argument is dropped");
+    d := g_coro_drops;
+    assert(d == i32(1), "the second argument is dropped");
   };
-  assert(g_coro_drops == i32(2), "the parameter is dropped with the suspended coroutine");
+  e := g_coro_drops;
+  assert(e == i32(2), "the parameter is dropped with the suspended coroutine");
 });
 make_string :: (fn() -> String)(String.from("hello"));
 combine :: (fn(s : String, n : usize) -> usize)(s.len() + n);
@@ -325,6 +335,104 @@ test("yield belongs to the innermost coro body (C4, E0941)", {
 });
 test("a coroutine's types (C2, C3)", {
   comptime_expect_error({
-    _c := coro((x : i64) => x + i64(1));
+    _c := coro((x : i64) => (x + i64(1)));
   }, "Cannot infer this coroutine's `Yield`");
+});
+test("a borrowed argument lives for one resume (C16, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      yield(first.load);
+      yield(first.load);
+    });
+  }, "is live across this `yield`");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      r := &first.load;
+      yield(i64(0));
+      r.*
+    });
+  }, "is live across this `yield`");
+});
+test("a borrowed argument does not leave the body (C2, E0923)", {
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      yield(first);
+    });
+  }, "carries the resume argument's origin and cannot be yielded");
+});
+test("a receiver is borrowed before a yield in its arguments (C6, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : i64) => {
+      mut(buf) := ArrayList(i64).new();
+      buf.push(first);
+      buf.push(yield(()));
+    });
+  }, "as the receiver of `push`");
+});
+StaticSink :: struct(r : Option(&(World, static)));
+(mut(g_static_sink) : StaticSink) = StaticSink(r : .None);
+keep_static :: (fn(r : &(World, static)) -> unit)(());
+test("a resume argument is never static (C16, O10, E0923)", {
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      g_static_sink.r = .Some(first);
+    });
+  }, "declared over the empty origin `static`");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      a := first.load;
+      g_static_sink.r = .Some(yield(a > i64(0)));
+    });
+  }, "declared over the empty origin `static`");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      a := first.load;
+      w := yield(a > i64(0));
+      g_static_sink.r = .Some(w);
+    });
+  }, "declared over the empty origin `static`");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      a := first.load;
+      keep_static(yield(a > i64(0)));
+    });
+  }, "static");
+});
+/// The next argument bound, then moved into the rotating binding.
+watch_rotating :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    mut(world) := first;
+    while(true, {
+      w := yield(world.load);
+      world = w;
+    });
+  })
+);
+test("a borrowed argument bound, then re-pointed by move", {
+  mut(c) := watch_rotating();
+  a := World(tick : u64(0), load : i64(3));
+  assert(match(c.resume(&a), .Yielded(v) => (v == i64(3)), .Complete(_) => false), "3");
+  {
+    b := World(tick : u64(1), load : i64(9));
+    assert(match(c.resume(&b), .Yielded(v) => (v == i64(9)), .Complete(_) => false), "9");
+  };
+  assert(match(c.resume(&a), .Yielded(v) => (v == i64(3)), .Complete(_) => false), "3 again");
+});
+Probe :: struct(world : &World, n : i64);
+/// Two answers bound in one scope, each read before the next `yield`.
+two_answers :: (fn() -> Impl(Coroutine(Probe)(Yield := bool, Return := i64)))(
+  coro((first : Probe) => {
+    a := first.n;
+    f := yield(a > i64(0));
+    b := (f.world.load + f.n);
+    g := yield(b > i64(0));
+    (g.world.load + g.n)
+  })
+);
+test("two answers bound in one scope", {
+  mut(c) := two_answers();
+  x := World(tick : u64(0), load : i64(1));
+  c.resume(Probe(world : &x, n : i64(1)));
+  c.resume(Probe(world : &x, n : i64(2)));
+  assert(match(c.resume(Probe(world : &x, n : i64(5))), .Yielded(_) => false, .Complete(r) => (r == i64(6))), "1 + 5");
 });

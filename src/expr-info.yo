@@ -2808,6 +2808,21 @@ note_unsize_reference :: (fn(id : usize, is_mut : bool) -> unit)({
 unsize_reference_mode :: (fn(id : usize) -> Option(bool))(
   if(g_unsize_reference_modes.with(_vh_unsize_modes_len) == usize(0), Option(bool).None, g_unsize_reference_modes.with({ id }(m) => m.get(&id).copied()))
 );
+/// The `yield(v)` calls of a coroutine body whose resume type is a
+/// reference, by node id, with its mode (`true` for `&mut`;
+/// plans/backlog/COROUTINES.md C3, C16). Such a `yield` is a projection of
+/// the next resume's argument: its ExprInfo type is the argument's pointee
+/// (the place it refers to), its mode lives here, and its result has no
+/// root in the body, as a reference parameter's has none
+/// (`projection_call_mode_of`, codegen's `call_projection_mode`).
+(g_yield_reference_modes : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
+_vh_yield_modes_len :: (fn(m : &HashMap(usize, bool)) -> usize)(m.len());
+note_yield_reference :: (fn(id : usize, is_mut : bool) -> unit)({
+  _m := g_yield_reference_modes.with_mut({ id, is_mut }(m) => m.insert(id, is_mut));
+});
+yield_reference_mode :: (fn(id : usize) -> Option(bool))(
+  if(g_yield_reference_modes.with(_vh_yield_modes_len) == usize(0), Option(bool).None, g_yield_reference_modes.with({ id }(m) => m.get(&id).copied()))
+);
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
 /// `Option(&mut V)`, a view of the payload that copies nothing
@@ -3288,6 +3303,8 @@ export(
   note_dyn_clone_into_witness,
   is_dyn_clone_into_witness,
   unsize_reference_mode,
+  note_yield_reference,
+  yield_reference_mode,
   lookup_struct_ctor_value,
   record_branch_init,
   record_branch_consume,

@@ -47,7 +47,7 @@
 { get_gen_yield_analysis } :: import("../../evaluator/async/await-analysis.yo");
 { GenTypeInfo, gen_type_info_of, all_gen_type_infos, all_gen_closure_fids } :: import("../../evaluator/builtins/gen.yo");
 { get_closure_capture_info, mark_io_async_sm_closure } :: import("../../function-value.yo");
-{ CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type } :: import("../../expr-info.yo");
+{ CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type, yield_reference_mode } :: import("../../expr-info.yo");
 {
   declare_c_var_name,
   push_declared_scope,
@@ -533,7 +533,13 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : false, is_io : false));
   // A coroutine's `yield` is the resume's argument (COROUTINES C3).
   resumed := match(context.base.get_expr_info(expr), .Some(yi) => Rc.clone(yi.ty()), .None => return(codegen_fatal_expr(String.from("a `yield` has no type"))));
-  if(is_coro && !is_unit_type(&resumed), String.from("__yo_arg"), String.new())
+  cond(
+    // At a reference resume type it is the place the argument refers to, as
+    // a projection call is (`call_projection_mode`).
+    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => String.from("(*__yo_arg)"),
+    (is_coro && !is_unit_type(&resumed)) => String.from("__yo_arg"),
+    true => String.new()
+  )
 });
 /// `__yo_gen_next(self)`: the `Iterator` member's body.
 generate_gen_next :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(

@@ -67,7 +67,8 @@
   GlobalAllocatorDecl,
   global_allocator_entry,
   set_global_allocator_decl,
-  register_extern_c_global_alias
+  register_extern_c_global_alias,
+  yield_reference_mode
 } :: import("../../expr-info.yo");
 {
   Environment,
@@ -165,6 +166,7 @@
   local_borrow_place_of_variable,
   local_borrow_info_placeholder,
   projection_call_mode_of,
+  yield_origin_place,
   chain_ref_leaf_register,
   is_result_chain_node,
   ORIGIN_TEMPORARY_ROOT,
@@ -1299,6 +1301,16 @@ _bind_projection_result :: (
       );
     });
     ri = (ri + usize(1));
+  });
+  // A coroutine's `yield` at a reference resume type borrows the next
+  // resume's argument: one rigid origin of its own, which no place of the
+  // body holds (COROUTINES §3, VERDICTS-117).
+  if(!chain && view_lhs_id.is_none() && yield_reference_mode(ast_expr_id(rhs)).is_some(), {
+    yp := yield_origin_place(rhs);
+    root_labels.push(String.from("the resume argument"));
+    root_names.push(yp.root_name.clone());
+    places.push(yp);
+    held_places.push(true);
   });
   // A moved reference whose places are not this frame's (a consuming arm's
   // owned `&mut`) is bound with none: it borrows nothing here.
