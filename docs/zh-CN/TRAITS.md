@@ -735,7 +735,7 @@ assert(b.*.norm1() == 9);
   和 `Arc(T)`，std 在 `T : ?Sized` 之上实现了含义取决于载荷值的那些 trait：
   `Display`、`Debug`、`Eq`、`Ord`、`Hash`。每一个都是以 `T` 为约束、显式声明的
   impl。载荷的其他成员一律通过 `.*` 访问。因此 `${err}` 和 `println(&err)` 打印
-  `err : Box(Dyn(Error, Clone))` 的内容；两个 `Arc` 句柄在载荷相等时相等；句柄
+  `err : Box(Dyn(Error))` 的内容；两个 `Arc` 句柄在载荷相等时相等；句柄
   的排序、作为 map 的键以及 `cmp` 都取决于它的载荷；为句柄再写一个这些 trait 的
   impl 是 E0612：
 
@@ -747,13 +747,12 @@ assert(b.*.norm1() == 9);
   impl(Point, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write(&`(${self.x}, ${self.y})`))));
   MathError :: enum(DivisionByZero);
   impl(MathError, Display(fmt : ((self, f) -> f.write(&`Division by zero`))), Error());
-  derive(MathError, Clone);
   main :: (fn() -> unit)({
     p := Rc.new(Point(x : 3, y : 4));
     println(`p = ${p}`); // p = (3, 4)：Rc 以它的载荷渲染
     a := Arc.new(i32(2));
     assert((a == Arc.new(i32(2))) && (a < Arc.new(i32(3))), "by payload");
-    (err : Box(Dyn(Error, Clone))) = dyn(Box.new(MathError.DivisionByZero));
+    (err : Box(Dyn(Error))) = dyn(Box.new(MathError.DivisionByZero));
     println(`Error: ${err}`); // Error: Division by zero
   });
   export(main);

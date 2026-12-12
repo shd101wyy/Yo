@@ -15,7 +15,7 @@
 { DefaultHasher } :: import("std/hash");
 { Display, Debug, Formatter } :: import("std/fmt");
 { ToJson, JsonValue } :: import("std/encoding/json");
-{ Error, AnyError } :: import("std/error");
+{ Error } :: import("std/error");
 
 _pm_len :: (fn(s : &String) -> usize)(s.len());
 _pm_plain_len :: (fn(s : &String) -> usize)(s.len());
@@ -977,7 +977,7 @@ _PmKey :: struct(n : i32);
 derive(_PmKey, Hash, Debug);
 impl(_PmKey, Display(fmt : ((self, f) -> f.write(&self.n))));
 impl(_PmKey, ToJson(to_json : (fn(self : &Self) -> JsonValue)(JsonValue.Int(value : i64(self.n)))));
-impl(_PmKey, Error(source : (fn(self : &Self) -> Option(AnyError))(.None)));
+impl(_PmKey, Error(source : (fn(self : &Self) -> Option(&Dyn(Error)))(.None)));
 _pm_hash_of :: (fn(generic(T : Type), x : &T, where(T <: Hash)) -> u64)({
   mut(h) := DefaultHasher.new();
   x.hash(&mut h);
@@ -1005,7 +1005,7 @@ test("Hash, Debug, a spec'd Display, ToJson and Error.source read a & borrow", {
 test("Hash, Debug, ToJson and Error impls may not take self : &mut Self", {
   comptime_expect_error(impl(_PmReadOnly, Debug(debug_fmt : (fn(self : &mut Self, f : &mut Formatter) -> unit)(f.write(&self.n)))), "lends its receiver read-only");
   comptime_expect_error(impl(_PmReadOnly, ToJson(to_json : (fn(self : &mut Self) -> JsonValue)(JsonValue.Null))), "lends its receiver read-only");
-  comptime_expect_error(impl(_PmReadOnly, Error(source : (fn(self : &mut Self) -> Option(AnyError))(.None))), "lends its receiver read-only");
+  comptime_expect_error(impl(_PmReadOnly, Error(source : (fn(self : &mut Self) -> Option(&Dyn(Error)))(.None))), "lends its receiver read-only");
   comptime_expect_error(impl(_PmReadOnly, Hash(hash : (fn(generic(H : Type), self : &mut Self, hasher : &mut H, where(H <: Hasher)) -> unit)(hasher.write_i32(self.n)))), "lends its receiver read-only");
 });
 // Operand sequencing: a by-value operand is read where it is written, before

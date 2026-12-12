@@ -1429,15 +1429,19 @@ _resolve_round :: (
       handles.push(unsafe(e.spawn(_resolve_package(Rc.clone(state), i, e))));
       i = (i + usize(1));
     });
-    outs := e.await(join_all(handles, e));
+    mut(outs) := e.await(join_all(handles, e));
     (changed : bool) = false;
     i = usize(0);
     while(i < count, {
+      // Moved out of the list (an `AnyError` is move-only).
+      (out : Option(Result(bool, AnyError))) = cond(
+        (i < outs.len()) => outs.index_mut(i).take(),
+        true => .None
+      );
       step := match(
-        outs.get(i).cloned(),
-        .Some(.Some(.Ok(b))) => b,
-        .Some(.Some(.Err(err))) => return(.Err(err)),
-        .Some(.None) => return(.Err(dyn(Box.new(String.from("Error: a dependency's resolution task ended without a result"))))),
+        out,
+        .Some(.Ok(b)) => b,
+        .Some(.Err(err)) => return(.Err(err)),
         .None => return(.Err(dyn(Box.new(String.from("Error: a dependency's resolution task ended without a result")))))
       );
       if(step, {

@@ -4,7 +4,7 @@
 //! of plans/archive/STD_API_STABILIZATION.md held up by a defect rather than a decision
 //! (issues/fixed/self-trait-in-a-return-type-loses-the-trait-on-an-erased-receiver.md).
 //!
-//! `source` is declared `fn(inout(self) : Self) -> Option(Dyn(SelfTrait))`, and
+//! `source` is declared `fn(self : &Self) -> Option(&Dyn(SelfTrait))`, and
 //! `SelfTrait` is `Error` there. `TraitT` equality was NOMINAL, and a trait's
 //! name is attached EXTERNALLY by its variable binding — `evaluate_trait_type`
 //! builds the value with `trait_name_str := String.from("")` and the name
@@ -19,6 +19,7 @@
 { assert } :: import("std/assert");
 { Error, AnyError, Context, root_cause, error_chain } :: import("std/error");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt/display");
 _Inner :: enum(Boom);
 derive(_Inner, Copy, Clone);
@@ -36,28 +37,21 @@ impl(
   ),
   Error()
 );
-test("an Error.source() result re-erases as AnyError, so a chain can be walked", {
+// The walk passes each lent cause back in as a `&Dyn(Error)`: what failed to
+// type-check was exactly that, `source()` declared over `Dyn(SelfTrait)`
+// handing back a `Dyn` that was no longer an `Error`.
+_links :: (fn(e : &Dyn(Error)) -> usize)(
+  match(e.source(), .Some(next) => (_links(next) + usize(1)), .None => usize(1))
+);
+_last :: (fn(e : &Dyn(Error)) -> &Dyn(Error))(
+  match(e.source(), .Some(next) => &_last(next), .None => e)
+);
+test("an Error.source() result is a lent Dyn(Error), so a chain can be walked", {
   (base : AnyError) = dyn(Box.new(_Inner.Boom));
   (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
-  (mut(cur) : AnyError) = top;
-  (mut(links) : usize) = usize(1);
-  // The assignment `cur = next` is what failed to type-check: `source()` is
-  // declared to return `Option(Dyn(SelfTrait))` and this stores it back.
-  (mut(walking) : bool) = true;
-  while(walking, {
-    match(
-      cur.*.source(),
-      .Some(next) => {
-        cur = next;
-        links = (links + usize(1));
-      },
-      .None => {
-        walking = false;
-      }
-    );
-  });
+  links := _links(&top.*);
   assert(links == usize(2), `the chain has two links, got ${links.to_string()}`);
-  assert(cur.*.to_string() == `boom`, `the root cause is the inner error, got ${cur.*.to_string()}`);
+  assert(_last(&top.*).to_string() == `boom`, `the root cause is the inner error, got ${_last(&top.*).to_string()}`);
 });
 test("a one-link error reports no source", {
   (c : AnyError) = dyn(Box.new(_Inner.Boom));
@@ -143,26 +137,26 @@ test("root_cause returns the innermost error, and is identity on a lone error", 
   (base : AnyError) = dyn(Box.new(_Inner.Boom));
   (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
   assert(
-    root_cause(&top).*.to_string() == `boom`,
-    `root_cause of a wrapped error is the inner one, got ${root_cause(&top).*.to_string()}`
+    root_cause(&top.*).to_string() == `boom`,
+    `root_cause of a wrapped error is the inner one, got ${root_cause(&top.*).to_string()}`
   );
   // An error with nothing underneath is its own root cause — never .None, so
   // callers need no unwrapping.
   (lone : AnyError) = dyn(Box.new(_Inner.Boom));
   assert(
-    root_cause(&lone).*.to_string() == `boom`,
+    root_cause(&lone.*).to_string() == `boom`,
     "root_cause of a lone error is that error"
   );
 });
 
 // `error_chain` is the same walk as `root_cause`, yielding every link instead of
-// keeping only the last. Its cursor is an `Option(AnyError)` struct FIELD, which
-// is a step past what `root_cause` needs (a local) — the field has to survive
-// `source()`'s re-erasure across a method boundary.
+// keeping only the last. Its cursor is an `Option(&Dyn(Error))` struct FIELD
+// carrying the error's origin, a step past what `root_cause` needs (a
+// parameter): each lent cause is stored back across a method boundary.
 test("error_chain yields every link, outermost first", {
   (base : AnyError) = dyn(Box.new(_Inner.Boom));
   (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
-  mut(it) := error_chain(&top);
+  mut(it) := error_chain(&top.*);
   (mut(links) : usize) = usize(0);
   (mut(last) : String) = String.new();
   (mut(going) : bool) = true;
@@ -171,7 +165,7 @@ test("error_chain yields every link, outermost first", {
       it.next(),
       .Some(link) => {
         links = (links + usize(1));
-        last = link.*.to_string();
+        last = link.to_string();
       },
       .None => {
         going = false;
@@ -182,7 +176,8 @@ test("error_chain yields every link, outermost first", {
   assert(last == `boom`, `the last link is the root cause, got ${last}`);
 });
 test("error_chain of a lone error yields exactly one link", {
-  mut(it) := error_chain(dyn(Box.new(_Inner.Boom)));
+  (lone : AnyError) = dyn(Box.new(_Inner.Boom));
+  mut(it) := error_chain(&lone.*);
   (mut(links) : usize) = usize(0);
   (mut(going) : bool) = true;
   while(going, {
@@ -197,4 +192,15 @@ test("error_chain of a lone error yields exactly one link", {
     );
   });
   assert(links == usize(1), `a lone error is one link, got ${links.to_string()}`);
+});
+test("error_chain is a for source: each link is lent, nothing is copied", {
+  (base : AnyError) = dyn(Box.new(_Inner.Boom));
+  (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
+  mut(parts) := ArrayList(String).new();
+  for(error_chain(&top.*), link => {
+    parts.push(link.to_string());
+  });
+  assert(parts.len() == usize(2), `two links, got ${parts.len().to_string()}`);
+  assert(parts(usize(0)) == `while loading: boom`, `the outer link first, got ${parts(usize(0))}`);
+  assert(parts(usize(1)) == `boom`, `the root last, got ${parts(usize(1))}`);
 });

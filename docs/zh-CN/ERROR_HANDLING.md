@@ -99,7 +99,7 @@ entries := match(
 ## `Error` trait 与 `AnyError`
 
 `Error` 是错误类型实现的 trait（它要求 `Display`）。`AnyError` 是
-`Box(Dyn(Error, Clone))`：任何实现了 `Error` 与 `Clone` 的类型的一个自有错误，用于失败
+`Box(Dyn(Error))`：任何实现了 `Error` 的类型的一个自有、只能移动的错误，用于失败
 来自多个来源的函数，相当于 Rust 程序中的 `Box<dyn Error>` 或 `anyhow::Error`。
 
 ```yo
@@ -125,7 +125,6 @@ impl(
   ),
   Error()
 );
-derive(MathError, Clone);
 // `try` 可以把 MathError 从错误类型为 AnyError 的体中传递出去：
 impl(AnyError, From(MathError)(from : (e -> dyn(Box.new(e)))));
 
@@ -153,8 +152,9 @@ export(main);
 ```
 
 标准库返回的每个错误枚举都有到 `AnyError` 的 `From` 实现，因此 `try` 能从错误类型为
-`AnyError` 的体中把它传递出去。`root_cause` 与 `error_chain`（`std/error`）沿错误的
-`source()` 链遍历，`Context` 为错误附加一条消息。
+`AnyError` 的体中把它传递出去。`source()` 以 `Option(&Dyn(Error))` 借出错误的原因；
+`root_cause(&err.*)` 与 `error_chain(&err.*)`（`std/error`）沿这条链遍历而不拷贝，
+`Context` 为错误附加一条消息。
 
 ## 一个错误枚举覆盖多个
 
