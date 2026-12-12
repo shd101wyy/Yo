@@ -162,7 +162,7 @@ id 上；调用点会以**具体**实参类型求值签名谓词（在泛型自�
 
 ```yo
 pick :: (
-  fn(generic(T : Type), flag : bool, a : T, b : T, ensures((result == a) || (result == b))) -> (result : T)
+  fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
 // 调用方自己的后条件只有通过假设的泛型 ensures 才可证明 ——

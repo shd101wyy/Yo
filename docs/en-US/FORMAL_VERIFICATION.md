@@ -185,7 +185,7 @@ evaluation is what gives the verifier typed predicate nodes).
 
 ```yo
 pick :: (
-  fn(generic(T : Type), flag : bool, a : T, b : T, ensures((result == a) || (result == b))) -> (result : T)
+  fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
 // The caller's own post-condition is proved THROUGH pick's ensures. The
