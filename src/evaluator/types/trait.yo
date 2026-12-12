@@ -40,6 +40,7 @@ import("std/fmt");
   BF_REQUIRES,
   BF_ENSURES,
   BK_IMM,
+  BK_BORROW_MUT,
   BK_MUT,
   is_maybe_sized_kind_spelling
 }
@@ -653,8 +654,9 @@ _note_clause_reads :: (fn(e : &AstExpr, selfs : &ArrayList(String), trait_id : &
 });
 /// Record the observer facts of the trait member `label` from its written
 /// function type `type_expr`: whether its own signature is an observer's
-/// (`self : &Self` first, no `requires` or `ensures`), and which members of
-/// the trait its clauses read on a `Self`-typed parameter (OB1).
+/// (`self : &Self` first, no `&mut` parameter, a result other than `unit`, no
+/// `requires` or `ensures`), and which members of the trait its clauses read
+/// on a `Self`-typed parameter (OB1).
 _note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, type_expr : &AstExpr) -> unit)({
   if(!ast_expr_is_fn_call_of(type_expr, "->", .Some(usize(2))), {
     return(());
@@ -664,6 +666,7 @@ _note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, ty
   selfs := ArrayList(String).new();
   clauses := ArrayList(AstExpr).new();
   (first_is_shared_self : bool) = false;
+  (has_mut_param : bool) = false;
   (pi : usize) = usize(0);
   while(pi < params.len(), {
     p := match(params.get(pi).cloned(), .Some(x_) => x_, .None => make_err_expr());
@@ -684,6 +687,9 @@ _note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, ty
               (is_imm || is_mut) => match(_obs_call_args(&pname_written).get(usize(0)).cloned(), .Some(inner) => inner, .None => make_err_expr()),
               true => pname_written
             );
+            if(is_mut || ast_expr_is_fn_call_of(&pty, BK_BORROW_MUT, .Some(usize(1))), {
+              has_mut_param = true;
+            });
             if(ast_expr_is_atom(&pname), {
               if(_obs_is_self_type(&pty), {
                 selfs.push(ast_expr_text(&pname).*.clone());
@@ -700,7 +706,9 @@ _note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, ty
     });
     pi = (pi + usize(1));
   });
-  if(first_is_shared_self && (clauses.len() == usize(0)), {
+  result_ty := match(_obs_call_args(type_expr).get(usize(1)).cloned(), .Some(r) => r, .None => make_err_expr());
+  returns_unit := (ast_expr_is_atom(&result_ty) && (ast_expr_text(&result_ty).* == "unit"));
+  if(first_is_shared_self && !has_mut_param && !returns_unit && (clauses.len() == usize(0)), {
     note_trait_observer_shaped(trait_id, label);
   });
   (ci : usize) = usize(0);

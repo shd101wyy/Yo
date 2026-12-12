@@ -1,0 +1,20 @@
+// INVALID program (LEXICAL_HANDLERS §7.4 OB3, VERDICTS-114 F2): an observer
+// that reads a module-level `mut` binding is not a function of its receiver,
+// so a proof through a bound could not read it as one (E0637).
+(mut(g_count) : i64) = i64(0);
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+Steps :: struct(n : i64);
+impl(
+  Steps,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.n + g_count),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);

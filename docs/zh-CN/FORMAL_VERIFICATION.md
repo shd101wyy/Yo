@@ -111,8 +111,9 @@ trait 方法的契约 —— 它们像自己声明的一样注册到方法值上
 ### 观察者：关于处理器状态的契约
 
 若 trait 的契约要谈论 `self` 背后的状态，就通过**观察者**来指称该状态：
-receiver 为 `self : &Self`、不带 `requires` 或 `ensures`、并且被同一 trait
-中某个成员的子句读取的成员。
+receiver 为 `self : &Self`、没有 `&mut` 参数、有结果、不带 `requires` 或
+`ensures`、并且被同一 trait 中某个成员的子句读取的成员。受该 trait 约束的
+函数的子句可以读取观察者，但不会使成员成为观察者。
 
 ```yo
 Counter :: trait(
@@ -142,12 +143,30 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
   `ensures`：每次调用之后，`&mut` receiver 是一个新项，`old(...)` 读取调用
   之前的项。
 - **观察者的每个实现都具有 `logic` 函数的形式**：在每条路径上都有值的单个
-  表达式，没有循环、赋值、`return` 和 `panic`（E0637，任何模式下都检查）。
-  正是这一形式使观察者成为其 receiver 的函数。没有被 trait 的任何子句读取的
+  表达式，没有循环、赋值、`return`、`panic` 和 `unsafe(...)`，不读取模块级
+  `mut` 绑定，并且只调用规约可以调用的东西：运算符、字段读取、`logic` 函数、
+  列表读取 `len`、`is_empty` 和 `get`、观察者，以及函数体（传递地）通过同一
+  检查、不带契约的函数（E0637，任何模式下都检查）。正是这一点使观察者成为其
+  receiver 的函数。没有被 trait 的任何子句读取的
   `&Self` 成员不是观察者，其实现不受此限制。
 - **观察者会运行**：读取观察者的子句与其他子句一样在运行时断言，无论调用是
   直接的还是经由泛型约束。
-- 经由类型变量或 `Dyn` 读取的观察者在验证子集之外。
+- **经由类型变量或 trait 对象，观察者是 receiver 的函数**，除此之外对它
+  一无所知：相等的 receiver 项给出相等的值。泛型执行者只凭成员的契约即可
+  证明，对每个实现都成立：
+
+  ```yo
+  twice :: (
+    fn(generic(C : Type), c : &mut C, where(C <: Counter), requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(2)))) ->
+      unit
+  )({
+    c.tick();
+    c.tick();
+  });
+  ```
+
+  断言更多（两次调用得到 `+ 3`）的执行者会被驳倒。没有被其 trait 的任何
+  子句读取、不带契约的成员不是观察者，经由约束读取它的子句在验证子集之外。
 
 ### 泛型函数
 
@@ -162,7 +181,7 @@ id 上；调用点会以**具体**实参类型求值签名谓词（在泛型自�
 
 ```yo
 pick :: (
-  fn(generic(T : Type), flag : bool, a : T, b : T, ensures((result == a) || (result == b))) -> (result : T)
+  fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
 // 调用方自己的后条件只有通过假设的泛型 ensures 才可证明 ——
@@ -174,6 +193,35 @@ caller :: (fn(ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))(
 
 违反泛型 `requires` 的调用方（给 `requires(flag)` 的被调方传
 `flag = false`）会在调用点被以反例驳倒。
+
+在泛型函数体内，约束提供的方法就是该 trait 的成员，对每个实例化都相同。
+对 trait 声明了契约的成员的调用，按该契约证明一次：函数体在成员参数绑定到
+实参后证明成员的 `requires`，把成员可能写入的每个实参（`&mut` 参数，
+包括接收者）重绑定为新项，并在新的结果项上假设成员的 `ensures`。
+不读取任何实现；每个 `impl` 在自己的任务中为自己的函数体负责。对 trait
+对象（`&Dyn(Tr)`、`&mut Dyn(Tr)`，其值不透明）的调用也一样：
+
+```yo
+Clock :: trait(
+  now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+
+deadline :: (
+  fn(generic(C : Type), clock : &C, floor : i64, where(C <: Clock), requires(floor >= i64(0)), ensures(d >= i64(0))) -> (d : i64)
+)(clock.now(floor));
+
+deadline_dyn :: (fn(clock : &Dyn(Clock), floor : i64, requires(floor >= i64(0)), ensures(d >= i64(0))) -> (d : i64))(
+  clock.now(floor)
+);
+```
+
+声称超出成员 `ensures` 所给出的结论、或在其 `requires` 之外调用它的函数体，
+会在自己的任务中被驳倒，与实现无关。trait 未声明契约的成员在这样的调用处
+位于子集之外，除非它是观察者（§观察者）。
+
+泛型函数的契约子句在函数自身的类型上求值。在那里无法求值的子句（它读取
+类型变量的任何约束都不提供的成员）不会被丢弃：该函数被报告为子集之外，
+并附带错误信息，无论其他子句证明了什么。
 
 ### 循环不变式
 
@@ -881,10 +929,11 @@ refuted  fn@src/math.yo:8 [verify]
 | `str` 与 `String` 值及其引用 —— 列表模型的字节二元组（contents, len）：`s.len()`、`s.is_empty()`、在 `index-in-bounds`（`i < s.len()`）义务下的字节读取 `s.byte_at(i)`、`s(i)` 或 `s.as_bytes()(i)`、按字节比较的 `==` 与 `!=`、`a + b`（两者的字节相接，其 `len()` 为两者之和）、字面量（解码转义后的字节），以及 `s.as_str()`、`s.clone()`、`String.from(s)` 与 `&s.*`（同样的字节）。因此 `requires(s == "match")` 推出 `s.len() == 5`，`(a.clone() + b.clone()).len()` 能证明 `ensures(r == (a.len() + b.len()))`。`<` 等排序运算符，以及上述之外的方法（除非方法带有契约）都在子集之外 | ✅ 已支持（L1） |
 | Ghost 代码（`ghost`、`logic` 与 `lemma` 擦除） | ✅ 已支持（V5 任务 3） |
 | Trait 方法契约 —— 无契约 impl 方法的**继承** + **可变性**义务（`trait.requires ⇒ impl.requires` 逆变、`impl.ensures ⇒ trait.ensures` 协变，合成为 `impl-variance@…` 任务） | ✅ 已支持（V6 任务 1） |
-| 具体 receiver 上 trait 子句中的观察者（§观察者）：被子句读取、不带契约的 `&Self` 成员在那里的含义就是它的函数体；每个实现都是单个表达式（E0637） | ✅ 已支持（LH-2） |
+| trait 子句中的观察者（§观察者）：被子句读取、不带契约的 `&Self` 成员在具体 receiver 上的含义是它的函数体，经由约束或 `Dyn` 时是 receiver 的未解释函数；每个实现都是只（传递地）调用规约可以调用的函数的单个表达式（E0637） | ✅ 已支持（LH-2） |
 | 带契约的**泛型**函数在调用点 —— 每个单态化调用点结算 `requires` 并假设 `ensures`（泛型函数体本身在其自身任务中被抽象地验证一次） | ✅ 已支持（V6 任务 2） |
 | 互递归 —— 函数组每个成员都带 `decreases(M)`；组内调用证明被调方测度在实参上递减（函数组由调用图推导） | ✅ 已支持（V6 任务 4） |
-| 泛型函数体的抽象验证（未解释类型排序、trait 约束公理）、`Refine` | V6 |
+| 泛型函数体的抽象验证：类型参数是未解释排序（相等与透传），对约束中带契约成员的调用、以及对 `&Dyn(Tr)` 上成员的调用，即该 trait 的契约（§泛型函数） | ✅ 已支持（GCM-4） |
+| trait 约束公理（约束陈述的、不经成员调用的定律）、`Refine` | V6 |
 | `object`/堆、字符串修改（`push_str`、`push_byte` 等）、浮点、效应、`unsafe`、FFI | 子集之外 |
 
 整数按**确宽二补码位向量**建模。在安全代码中，会溢出的算术在运行时

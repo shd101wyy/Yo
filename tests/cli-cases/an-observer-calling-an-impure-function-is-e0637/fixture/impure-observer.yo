@@ -1,0 +1,38 @@
+// VERDICTS-114 P1: an observer whose impl is one expression that calls an
+// impure function. Through the bound the observer is an uninterpreted
+// function of the receiver (OB2), so without E0637's callee check `same`
+// would prove `r == true` and the run would stop at its `ensures`.
+pragma(Pragma.Verify);
+{ println } :: import("std/fmt");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+(mut(g_next) : i64) = i64(0);
+next :: (fn() -> i64)({
+  g_next = (g_next + i64(1));
+  g_next
+});
+
+Steps :: struct(n : i64);
+impl(
+  Steps,
+  Counter(
+    count : (fn(self : &Self) -> i64)(next()),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);
+
+same :: (fn(generic(C : Type), c : &C, where(C <: Counter), ensures(r == true)) -> (r : bool))(
+  c.count() == c.count()
+);
+
+main :: (fn() -> unit)({
+  (s : Steps) = Steps(n : i64(3));
+  println(`same: ${same(&s)}`);
+});
+export(main);

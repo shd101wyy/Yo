@@ -176,7 +176,7 @@ pragma(Pragma.AllowUnsafe);
 { as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
-{ check_spec_context_call, record_call_default_arg } :: import("../builtins/contracts.yo");
+{ check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 { create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_to_string } :: import("../../value.yo");
 /// Named call-result unknown: promotes a Type-universe result to
@@ -265,6 +265,14 @@ _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
     cur = t_slot_pointee(&cur);
   });
   is_some_type(&cur)
+});
+/// A receiver whose type is a trait object (`Dyn(Tr)`), or a reference to one.
+_is_dyn_receiver :: (fn(t : &TypeValue) -> bool)({
+  (cur : TypeValue) = Rc.clone(t);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+  });
+  is_dyn_type(&cur)
 });
 /// Record the traits of `hits` (each trait's id and, for a parameterized
 /// trait, its constructor's, the key of the generic registry) at `site`.
@@ -1910,6 +1918,19 @@ _find_receiver_method_of :: (
   );
   if(recv_is_type_param, {
     _record_bound_method_site(&bound_site, &hits);
+  });
+  // GCM-4: one trait member answers the call through a bound or a trait
+  // object, so the verifier proves the call against the member's contract.
+  if(recv_is_type_param || (!is_static && _is_dyn_receiver(&receiver_type)), {
+    if(hits.len() == usize(1), {
+      match(
+        hits.get(usize(0)),
+        .Some(bm_hit) => if(bm_hit.source_trait_id.len() > usize(0), {
+          register_bound_member_call(&ast_expr_id(callee).to_string(), &bm_hit.source_trait_id, &method_name, &bm_hit.ty);
+        }),
+        .None => ()
+      );
+    });
   });
   // Lazy impls (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): a miss on a NAMED
   // receiver type may be answered by an `impl` of that type placed later in
