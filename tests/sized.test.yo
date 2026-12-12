@@ -173,6 +173,63 @@ test("the slice's own impls: len, is_empty, contains, Eq, Hash", {
   assert(_sz_hash(unsize(&a)) != _sz_hash(unsize(&c)), "the length is hashed");
 });
 
+// `split_at` / `split_at_mut` (plans/backlog/RUST_ADOPTION_CANDIDATES.md S2
+// row 1): two halves that borrow the slice together. `mid > len` panics
+// (tests/cli-cases/slice-split-at-mid-past-len-panics).
+_sz_sum :: (fn(s : &[i32]) -> i32)({
+  p := unsafe(__yo_slice_ptr(s));
+  mut(t) := i32(0);
+  mut(i) := usize(0);
+  while(i < s.len(), i = (i + usize(1)), {
+    t = (t + unsafe(__yo_ptr_add(&p, i).*));
+  });
+  t
+});
+_sz_fill :: (fn(s : &mut [i32], v : i32) -> unit)({
+  p := unsafe(__yo_slice_ptr(s));
+  mut(i) := usize(0);
+  while(i < s.len(), i = (i + usize(1)), {
+    unsafe(__yo_ptr_add(&p, i).* = v);
+  });
+});
+test("split_at lends the first mid elements and the rest", {
+  a := Array(i32, 4)(1, 2, 3, 4);
+  (lo, hi) := unsize(&a).split_at(usize(1));
+  assert((lo.len() == usize(1)) && (hi.len() == usize(3)), "the halves' lengths");
+  assert((_sz_sum(lo) == i32(1)) && (_sz_sum(hi) == i32(9)), "the halves' elements");
+  (all, none) := unsize(&a).split_at(usize(4));
+  assert((all.len() == usize(4)) && none.is_empty(), "mid == len leaves the second half empty");
+  (e, rest) := unsize(&a).split_at(usize(0));
+  assert(e.is_empty() && (rest.len() == usize(4)), "mid == 0 leaves the first half empty");
+});
+test("split_at_mut writes both halves while both are live", {
+  mut(v) := ArrayList(i32).new();
+  v.push(i32(1));
+  v.push(i32(2));
+  v.push(i32(3));
+  (lo, hi) := v.*.split_at_mut(usize(1));
+  _sz_fill(lo, i32(10));
+  _sz_fill(hi, i32(20));
+  assert((_sz_sum(lo) == i32(10)) && (_sz_sum(hi) == i32(40)), "each half reads its own writes");
+  assert(_sz_sum(&v.*) == i32(50), "the writes land in the owner");
+  mut(b) := Array(i32, 2)(1, 2);
+  (x, y) := unsize(&mut b).split_at_mut(usize(1));
+  _sz_fill(y, i32(7));
+  _sz_fill(x, i32(5));
+  assert((b(usize(0)) == i32(5)) && (b(usize(1)) == i32(7)), "an array split in place");
+});
+// The halves borrow the owner exclusively: a `push` while one lives is E0911.
+comptime_expect_error(
+  _sz_split_then_push :: (fn() -> usize)({
+    mut(v) := ArrayList(i32).new();
+    v.push(i32(1));
+    (lo, _hi) := v.*.split_at_mut(usize(0));
+    v.push(i32(2));
+    lo.len()
+  }),
+  "`lo` borrows `((v.deref_mut))()` with `&mut` and is still live"
+);
+
 mut(_SZ_CLONED) := i32(0);
 _SzCl :: struct(n : i32);
 impl(

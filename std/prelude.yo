@@ -7831,6 +7831,35 @@ impl(
       );
     });
     false
+  }),
+  /// The first `mid` elements and the rest, two `&[T]` that borrow `self`
+  /// together: Rust's `<[T]>::split_at`. `mid > len()` panics.
+  split_at : (fn(self : &Self, mid : usize) -> Tuple(&[T], &[T]))({
+    n := __yo_slice_len(self);
+    if(mid > n, {
+      __yo_panic("slice: split_at: mid > len");
+    });
+    p := unsafe(__yo_slice_ptr(self));
+    // SAFETY: `mid <= n`, so `[0, mid)` and `[mid, n)` lie inside the
+    // slice, which the `&Self` receiver keeps alive.
+    a := unsafe(__yo_slice_from_raw_parts(p, mid));
+    b := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, mid), n - mid));
+    (&a.*, &b.*)
+  }),
+  /// The first `mid` elements and the rest, two `&mut [T]` that borrow
+  /// `self` exclusively together, so each half is written while the other
+  /// is live: Rust's `<[T]>::split_at_mut`. `mid > len()` panics.
+  split_at_mut : (fn(self : &mut Self, mid : usize) -> Tuple(&mut [T], &mut [T]))({
+    n := __yo_slice_len(self);
+    if(mid > n, {
+      __yo_panic("slice: split_at_mut: mid > len");
+    });
+    p := unsafe(__yo_slice_ptr(self));
+    // SAFETY: `mid <= n`, so `[0, mid)` and `[mid, n)` are disjoint runs
+    // inside the slice, which the `&mut Self` receiver lends exclusively.
+    a := unsafe(__yo_slice_from_raw_parts(p, mid));
+    b := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, mid), n - mid));
+    (&mut a.*, &mut b.*)
   })
 );
 /// `bs(i)` reads byte `i` of a `[u8]` (what `s.as_bytes()` lends); an index
