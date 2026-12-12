@@ -1030,14 +1030,16 @@ test("A discarded chain of references reads each leaf as the reference", {
   _rr_statements(&mut s, false);
   assert(s.n == i32(5), "the other arms");
 });
-test("A block whose tail names its own reference binding binds the reference", {
-  mut(s) := _RrS(n : i32(0));
-  h := &mut s;
+_rr_local_bind :: (fn(h : &mut _RrS) -> unit)({
   t := {
     r := _rr_bump(h);
     r
   };
-  t.n = i32(7);
+  t.n = (t.n + i32(6));
+});
+test("A block whose tail names its own reference binding binds the reference", {
+  mut(s) := _RrS(n : i32(0));
+  _rr_local_bind(&mut s);
   assert(s.n == i32(7), "written through the block's reference");
   x := i32(3);
   u := {
@@ -1045,6 +1047,29 @@ test("A block whose tail names its own reference binding binds the reference", {
     q
   };
   assert(u.* == i32(3), "a shared lend");
+  w := {
+    m := &mut s;
+    m
+  };
+  w.n = i32(8);
+  assert(s.n == i32(8), "an exclusive lend");
+});
+_rr_mixed_match :: (fn(h : &mut _RrS, c : bool) -> unit)({
+  t := match(c, true => h, false => _rr_bump(h));
+  t.n = (t.n + i32(4));
+});
+_rr_mixed_cond :: (fn(k : &mut _RrS, c : bool) -> unit)({
+  v := cond(c => k, true => _rr_bump(k));
+  v.n = (v.n + i32(1));
+});
+test("A chain mixing a reference binding and a projection call binds the reference", {
+  mut(s) := _RrS(n : i32(0));
+  _rr_mixed_match(&mut s, true);
+  assert(s.n == i32(4), "the binding's arm");
+  _rr_mixed_match(&mut s, false);
+  assert(s.n == i32(9), "the call's arm");
+  _rr_mixed_cond(&mut s, false);
+  assert(s.n == i32(11), "a cond");
 });
 // A projection call of the other mode is no `&mut` result.
 _rr_shared :: (fn(s : &_RrS) -> &_RrS)(s);
@@ -1058,6 +1083,15 @@ comptime_expect_error(
       r
     };
     _ := t.n;
+  }),
+  ""
+);
+// An arm that yields `h` moves it into the binding.
+comptime_expect_error(
+  _rr_arm_moves :: (fn(h : &mut _RrS, c : bool) -> unit)({
+    t := match(c, true => h, false => _rr_bump(h));
+    h.n = i32(1);
+    t.n = i32(2);
   }),
   ""
 );

@@ -3675,12 +3675,19 @@ _projection_call_tail :: (fn(call : &AstExpr, is_mut : bool) -> AstExpr)({
 });
 /// A result position written as a call that may call a projection: a
 /// prefix call or a method call, not an operator, a field read, a tuple
-/// literal (the unit `()` a `{ return(x); }` block ends with included) or a
-/// compiler form the rewrite already walks.
+/// literal (the unit `()` a `{ return(x); }` block ends with included), an
+/// `unsafe(...)` block (its value is the raw step it writes) or another
+/// compiler form (`comptime(...)`, a `__yo_*` builtin).
 _is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
-    Rc(.FnCall(_, _, _, pcl_infix, _)) => (!pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !ast_expr_is_fn_call_of(e, BF_ADDR_OF, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None)),
+    Rc(.FnCall(_, pcl_callee, _, pcl_infix, _)) => (
+      !pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !ast_expr_is_fn_call_of(e, BF_ADDR_OF, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) && !ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_COMPTIME, Option(usize).None) && match(
+        &pcl_callee.*,
+        Rc(.Atom(_, pcl_tok)) => !pcl_tok.*.*.value.*.starts_with("__yo_"),
+        _ => true
+      )
+    ),
     Rc(.Atom(_, _)) => false
   )
 );

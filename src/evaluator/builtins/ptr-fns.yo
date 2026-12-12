@@ -21,6 +21,8 @@ pragma(Pragma.AllowUnsafe);
   expr_info_index_trait_ptr_type,
   expr_info_set_comptime_ref,
   expr_info_set_is_index_trait_address_of,
+  expr_info_set_lowered_to,
+  record_lowering,
   allow_global_allocator_address,
   is_global_allocator_address,
   is_global_allocator_variable
@@ -689,8 +691,22 @@ evaluate_address_call :: (
   // A projection result written as a call (`PROJECTION_*_CALL_PATH`, P8b):
   // a call of a projection is lent on as `&f(x)` is; any other call is the
   // node as written, and the body check judges it.
+  // The marker node stands for the call: it takes the call's type, value and
+  // control flow, and codegen emits the call it is lowered to.
   if(projection_call_tail_mode(expr).is_some() && projection_call_mode_of(&eval_arg, ctx).is_none(), {
-    return(.Ok(eval_arg));
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
+      .Some(ca_info) => {
+        lc_info := new_expr_info(&expr_info_adopt_env(&ca_info), &ca_info.ty());
+        lc_info.set_value(ca_info.value());
+        lc_info.set_control_flow(ca_info.control_flow());
+        record_lowering(ast_expr_id(expr), eval_arg.clone());
+        expr_info_set_lowered_to(&lc_info, Option(AstExpr).Some(eval_arg.clone()));
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &lc_info);
+        return(.Ok(Rc.clone(expr.*)));
+      },
+      .None => return(.Ok(eval_arg))
+    );
   });
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg));
   match(
