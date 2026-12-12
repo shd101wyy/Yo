@@ -1580,7 +1580,7 @@ _mentions_rho :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> bool)
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => match(_var_of(&x, ctx), .Some(v) => c.rho.contains(_decl_key(&v.*.*.token)), .None => false),
+    Rc(.Atom(_, _)) => match(_var_of(&x, ctx), .Some(v) => c.rho.contains(_decl_key(&v.*.token)), .None => false),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       if(c.resume_borrows && ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).None), {
         return(true);
@@ -1612,6 +1612,7 @@ _carries_rho :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> bool)(
 /// `x(i)`), and whether the path reaches its place through a reference: the
 /// binding holds one, or a step reads a field of reference type.
 _PlaceRoot :: struct(var : Variable, through_ref : bool);
+derive(_PlaceRoot, Clone);
 _place_root :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(_PlaceRoot))({
   x := ast_expr_strip_borrow_marker(e);
   match(
@@ -1641,6 +1642,7 @@ _place_root :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(_PlaceRoot))({
 /// One store the body makes: `target` receives `value` (a method call's
 /// receiver and an argument, or an assignment's place and its value).
 _Store :: struct(target : AstExpr, value : AstExpr, tok : Token);
+derive(_Store, Clone);
 /// The method call `e` (`recv.m(args)`) takes its receiver `&mut`, or its
 /// callee's type is not known here.
 _receiver_is_mut :: (fn(callee : &AstExpr, ctx : &EvalContext) -> bool)(
@@ -1743,7 +1745,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
       );
       // `x = v`: the binding takes the value.
       if(ast_expr_is_fn_call_of(&x, "=", Option(usize).Some(usize(2))) && ast_expr_is_atom(&args(usize(0))) && _carries_rho(&args(usize(1)), c, ctx), {
-        match(_var_of(&args(usize(0)), ctx), .Some(v) => _note_rho(c, _decl_key(&v.*.*.token), v.*.*.name.clone(), type_needs_drop(&variable_slot_type(&v))), .None => ());
+        match(_var_of(&args(usize(0)), ctx), .Some(v) => _note_rho(c, _decl_key(&v.*.token), v.*.name.clone(), type_needs_drop(&variable_slot_type(&v))), .None => ());
       });
       stores := _stores_of(&x, ctx);
       (si : usize) = usize(0);
@@ -1753,7 +1755,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
           match(
             _place_root(&st.target, ctx),
             .Some(r) => if(!r.through_ref && _is_body_local(&r.var, c), {
-              _note_rho(c, _decl_key(&r.var.*.*.token), r.var.*.*.name.clone(), type_needs_drop(&variable_slot_type(&r.var)));
+              _note_rho(c, _decl_key(&r.var.*.token), r.var.*.name.clone(), type_needs_drop(&variable_slot_type(&r.var)));
             }),
             .None => ()
           );
@@ -1811,14 +1813,14 @@ _check_rho_exits :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Re
           match(
             _place_root(&st.target, ctx),
             .Some(r) => if(r.through_ref, {
-              rkey := _decl_key(&r.var.*.*.token);
+              rkey := _decl_key(&r.var.*.token);
               cond(
                 // The argument's own places: the per-resume origin is rigid,
                 // so no borrow is known to outlive them (C16, ruling 5).
-                c.rho.contains(rkey) => return(
+                c.rho.contains(&rkey) => return(
                   _raise(
                     &st.tok,
-                    `This stores a borrow into \`${r.var.*.*.name}\`, a place the resume argument lends: that origin is new at each resume, and no borrow the body holds is known to outlive it.`,
+                    `This stores a borrow into \`${r.var.*.name}\`, a place the resume argument lends: that origin is new at each resume, and no borrow the body holds is known to outlive it.`,
                     Option(String).Some(String.from("store an owned value or a copy, or keep the value in the body and hand it out with `yield`")),
                     E_ORIGIN_MISMATCH
                   )
@@ -1826,7 +1828,7 @@ _check_rho_exits :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Re
                 (_is_capture(&r.var, c) && _carries_rho(&st.value, c, ctx)) => return(
                   _raise(
                     &st.tok,
-                    `This stores the resume argument's borrow through \`${r.var.*.*.name}\`, which the coroutine captures: the place outlives the resume, and the argument's borrow ends when \`resume\` returns.`,
+                    `This stores the resume argument's borrow through \`${r.var.*.name}\`, which the coroutine captures: the place outlives the resume, and the argument's borrow ends when \`resume\` returns.`,
                     Option(String).Some(String.from("store an owned value or a copy")),
                     E_ORIGIN_MISMATCH
                   )
@@ -1853,6 +1855,7 @@ _check_rho_exits :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Re
 _LiveLoop :: struct(after : HashSet(String), head : HashSet(String));
 derive(_LiveLoop, Clone);
 _Violation :: struct(tok : Token, key : String);
+derive(_Violation, Clone);
 _Liveness :: struct(loops : ArrayList(_LiveLoop), violation : Option(_Violation));
 _set_union :: (fn(a : &HashSet(String), b : &HashSet(String)) -> HashSet(String))({
   out := a.clone();
@@ -1872,7 +1875,7 @@ _live_before :: (fn(e : &AstExpr, after : HashSet(String), c : &_BodyCheck, lv :
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, at)) => {
+    Rc(.Atom(_, _)) => {
       if(ast_expr_is_atom_of(&x, BK_BREAK), {
         return(match(lv.loops.last(), .Some(l) => l.after.clone(), .None => after));
       });
@@ -1882,7 +1885,7 @@ _live_before :: (fn(e : &AstExpr, after : HashSet(String), c : &_BodyCheck, lv :
       match(
         _var_of(&x, ctx),
         .Some(v) => {
-          k := _decl_key(&v.*.*.token);
+          k := _decl_key(&v.*.token);
           if(c.rho.contains(k.clone()), {
             out := after.clone();
             out.insert(k);
@@ -1951,7 +1954,7 @@ _live_before :: (fn(e : &AstExpr, after : HashSet(String), c : &_BodyCheck, lv :
         .None => ()
       );
       if(ast_expr_is_fn_call_of(&x, "=", Option(usize).Some(usize(2))) && ast_expr_is_atom(&args(usize(0))), {
-        killed := match(_var_of(&args(usize(0)), ctx), .Some(v) => _set_without(&after, &_decl_key(&v.*.*.token)), .None => after.clone());
+        killed := match(_var_of(&args(usize(0)), ctx), .Some(v) => _set_without(&after, &_decl_key(&v.*.token)), .None => after.clone());
         return(recur(&args(usize(1)), killed, c, lv, ctx));
       });
       if(ast_expr_is_fn_call_of(&x, BK_RETURN, Option(usize).None), {
@@ -2039,7 +2042,7 @@ _note_mentioned :: (fn(e : &AstExpr, c : &_BodyCheck, out : &mut HashSet(String)
   match(
     e,
     Rc(.Atom(_, _)) => match(_var_of(e, ctx), .Some(v) => {
-      k := _decl_key(&v.*.*.token);
+      k := _decl_key(&v.*.token);
       if(c.rho.contains(k.clone()), {
         out.insert(k);
       });
@@ -2066,7 +2069,7 @@ _lends_frame_place :: (fn(o : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> 
   if(ast_expr_is_fn_call_of(o, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(o, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
     match(
       _place_root(o, ctx),
-      .Some(r) => if(!r.through_ref && (_is_body_local(&r.var, c) || _is_capture(&r.var, c)), Option(String).Some(r.var.*.*.name.clone()), Option(String).None),
+      .Some(r) => if(!r.through_ref && (_is_body_local(&r.var, c) || _is_capture(&r.var, c)), Option(String).Some(r.var.*.name.clone()), Option(String).None),
       .None => Option(String).None
     )
   }, Option(String).None)
@@ -2104,7 +2107,7 @@ _check_crossing :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Res
               match(
                 _place_root(&recv, ctx),
                 .Some(r) => if((_is_body_local(&r.var, c) && !r.through_ref) || (_is_capture(&r.var, c) && (!t_slot_is_borrow(&variable_slot_type(&r.var)) || t_slot_is_mut_ref(&variable_slot_type(&r.var)))), {
-                  rtext := r.var.*.*.name.clone();
+                  rtext := r.var.*.name.clone();
                   return(
                     _raise(
                       &ytok,
@@ -2195,7 +2198,7 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     changed : false
   );
   if(c.resume_borrows, {
-    match(&param, .Some(t) => _note_rho(&mut c, _decl_key(t), t.*.value.*.clone(), type_needs_drop(resume)), .None => ());
+    match(&param, .Some(t) => _note_rho(&mut c, _decl_key(t), t.*.*.value.*.clone(), type_needs_drop(resume)), .None => ());
     (rounds : usize) = usize(0);
     c.changed = true;
     while(c.changed && (rounds < usize(16)), rounds = (rounds + usize(1)), {
@@ -2214,7 +2217,7 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     lv := _Liveness(loops : ArrayList(_LiveLoop).new(), violation : Option(_Violation).None);
     _live := _live_before(body, HashSet(String).new(), &c, &mut lv, ctx);
     match(
-      lv.violation,
+      &lv.violation,
       .Some(vi) => {
         ytok := Rc.clone(vi.tok);
         k := vi.key.clone();
@@ -2223,8 +2226,8 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
         try(
           _raise(
             &ytok,
-            `\`${name}\` is live across this \`yield\`: it ${if(is_param, String.from("is the resume argument"), String.from("carries the resume argument's origin"))}, which is lent for one resume, and it is used after the \`yield\`${if(c.rho_drops.contains(k), String.from(" (its drop at the end of its scope reads it)"), String.new())}.`,
-            Option(String).Some(if(c.rho_drops.contains(k), String.from("move it into the operand, or `drop(...)` it before the `yield`"), String.from("read what you need before the `yield`, or keep the next argument: `x = yield(...)`"))),
+            `\`${name}\` is live across this \`yield\`: it ${if(is_param, String.from("is the resume argument"), String.from("carries the resume argument's origin"))}, which is lent for one resume, and it is used after the \`yield\`${if(c.rho_drops.contains(&k), String.from(" (its drop at the end of its scope reads it)"), String.new())}.`,
+            Option(String).Some(if(c.rho_drops.contains(&k), String.from("move it into the operand, or `drop(...)` it before the `yield`"), String.from("read what you need before the `yield`, or keep the next argument: `x = yield(...)`"))),
             E_LIVE_ACROSS_YIELD
           )
         );
@@ -2308,7 +2311,7 @@ _trait_resume_type :: (fn(tb : &TraitTBody(TypeValue)) -> Option(TypeValue))({
       return(
         match(
           types.get(k).cloned(),
-          .Some(Rc(.Func({ param_types : pts }))) => match(pts.get(usize(1)), .Some(slot) => Option(TypeValue).Some(match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot))), .None => Option(TypeValue).None),
+          .Some(Rc(.Func({ param_types : pts }))) => match(pts.get(usize(1)), .Some(slot) => Option(TypeValue).Some(match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(&slot))), .None => Option(TypeValue).None),
           _ => Option(TypeValue).None
         )
       );
@@ -2363,7 +2366,7 @@ _spells_origin :: (fn(t : &TypeValue, depth : usize) -> bool)({
     Rc(.Tuple(_, fts)) => {
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
-        if(recur(&fts(i), depth + usize(1)), {
+        if(match(fts.get(i), .Some(a) => recur(&a, depth + usize(1)), .None => false), {
           return(true);
         });
       });
@@ -2617,7 +2620,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     .None => match(
       get_func_type(&closure_fid),
       Rc(.Func({ result : fr })) => {
-        r := t_slot_pointee(&fr.*);
+        r := t_slot_pointee(&fr);
         cond(
           (!is_some_type(&r) && !is_never_type(&r)) => r,
           is_never_type(&body_ty) => t_unit(),

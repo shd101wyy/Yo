@@ -1,0 +1,272 @@
+//! coroutines — the benchmarks of plans/backlog/COROUTINES.md §5 on a compiler with
+//! `coro` (C-1). Each workload twice, as a hand-written type that implements
+//! `Coroutine(R)` and as a `coro` block, both Yo source compiled by the same compiler
+//! and resumed through the same generic consumer. `scripts/bench-coroutines.sh` builds
+//! this file with gcc and clang at `--optimize 2`, runs each mode with and without the
+//! consumption, and prints user-space instructions per unit (the difference over the
+//! units) and `size_of` each frame.
+//!
+//!   P  a push parser: a stream of frames, each a 2-byte little-endian length L and L
+//!      payload bytes, fed in chunks of `BENCH_CHUNK` bytes; the decoder adds every
+//!      payload byte into a sum it reports to a sink each resume lends (the unit is a
+//!      stream byte)
+//!   M  a running mean: `resume(x)` answers `Yielded(mean)` (the unit is a resume)
+//!
+//! Environment: `BENCH_W` (`1` = P, `2` = M), `BENCH_CORO` (0 = hand-written, 1 =
+//! `coro`), `BENCH_COUNT` (stream bytes for P, resumes for M), `BENCH_CHUNK` (P's chunk
+//! bytes), `BENCH_CONSUME` (0 = the setup only), `BENCH_SIZES=1` (print `size_of` each
+//! frame and exit).
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ ArrayList } :: import("std/collections/array-list");
+
+_env_i64 :: (fn(name : &str, deflt : i64) -> i64)(
+  match(
+    env.var(name),
+    .Ok(c) => match(
+      c.parse(i64),
+      .Ok(n) => n,
+      .Err(_) => deflt
+    ),
+    .Err(_) => deflt
+  )
+);
+
+// ---------------------------------------------------------------------------
+// P: the frame decoder.
+// ---------------------------------------------------------------------------
+Sink :: struct(total : u64, frames : u64);
+/// One resume's chunk, `buf` from `start` to `end`, and the sink it reports to.
+Feed :: struct(buf : &ArrayList(u8), start : usize, end : usize, out : &mut Sink);
+
+/// The stream: frames of xorshift lengths below 600; `want` bytes at least.
+_make_stream :: (fn(want : usize, expect : &mut Sink) -> ArrayList(u8))({
+  mut(s) := ArrayList(u8).with_capacity(want + usize(70000));
+  mut(x) := u64(88172645463325252);
+  while(s.len() < want, {
+    x = (x ^ (x << u64(13)));
+    x = (x ^ (x >> u64(7)));
+    x = (x ^ (x << u64(17)));
+    len := (x % u64(600));
+    s.push(u8(len & u64(255)));
+    s.push(u8(len >> u64(8)));
+    mut(j) := u64(0);
+    while(j < len, {
+      b := u8(((x >> (j % u64(56))) + j) & u64(255));
+      s.push(b);
+      expect.total = (expect.total + u64(b));
+      j = (j + u64(1));
+    });
+    expect.frames = (expect.frames + u64(1));
+  });
+  s
+});
+
+/// The hand-written decoder: a state tag and the fields, a `cond` per byte run.
+HandP :: struct(st : u32, need : u64, b0 : u64, sum : u64);
+impl(
+  HandP,
+  Coroutine(Feed)(
+    Yield : unit,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : Feed) -> CoroutineState(unit, unit))({
+      mut(i) := arg.start;
+      while(i < arg.end, {
+        cond(
+          (self.st == u32(0)) => {
+            self.b0 = u64(arg.buf.*(i));
+            i = (i + usize(1));
+            self.st = u32(1);
+          },
+          (self.st == u32(1)) => {
+            self.need = (self.b0 | (u64(arg.buf.*(i)) << u64(8)));
+            i = (i + usize(1));
+            self.sum = u64(0);
+            cond(
+              (self.need == u64(0)) => {
+                arg.out.frames = (arg.out.frames + u64(1));
+                self.st = u32(0);
+              },
+              true => {
+                self.st = u32(2);
+              }
+            );
+          },
+          true => {
+            mut(take) := u64(arg.end - i);
+            cond((take > self.need) => {
+              take = self.need;
+            }, true => ());
+            mut(sum) := self.sum;
+            stop := (i + usize(take));
+            while(i < stop, {
+              sum = (sum + u64(arg.buf.*(i)));
+              i = (i + usize(1));
+            });
+            self.sum = sum;
+            self.need = (self.need - take);
+            cond((self.need == u64(0)) => {
+              arg.out.total = (arg.out.total + self.sum);
+              arg.out.frames = (arg.out.frames + u64(1));
+              self.st = u32(0);
+            }, true => ());
+          }
+        );
+      });
+      .Yielded(())
+    })
+  )
+);
+_hand_p :: (fn() -> HandP)(HandP(st : u32(0), need : u64(0), b0 : u64(0), sum : u64(0)));
+
+/// The `coro` decoder: the same steps written top to bottom; each `yield` hands the
+/// chunk back and answers with the next one.
+_coro_p :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
+  coro((first : Feed) => {
+    mut(feed) := first;
+    mut(i) := feed.start;
+    while(true, {
+      while(i == feed.end, {
+        feed = yield(());
+        i = feed.start;
+      });
+      b0 := u64(feed.buf.*(i));
+      i = (i + usize(1));
+      while(i == feed.end, {
+        feed = yield(());
+        i = feed.start;
+      });
+      mut(need) := (b0 | (u64(feed.buf.*(i)) << u64(8)));
+      i = (i + usize(1));
+      mut(sum) := u64(0);
+      while(need > u64(0), {
+        while(i == feed.end, {
+          feed = yield(());
+          i = feed.start;
+        });
+        mut(take) := u64(feed.end - i);
+        cond((take > need) => {
+          take = need;
+        }, true => ());
+        stop := (i + usize(take));
+        while(i < stop, {
+          sum = (sum + u64(feed.buf.*(i)));
+          i = (i + usize(1));
+        });
+        need = (need - take);
+      });
+      feed.out.total = (feed.out.total + sum);
+      feed.out.frames = (feed.out.frames + u64(1));
+    });
+  })
+);
+
+_drive_p :: (fn(generic(C : Type), c : &mut C, stream : &ArrayList(u8), chunk : usize, sink : &mut Sink, where(C <: Coroutine(Feed)(Yield := unit, Return := unit))) -> unit)({
+  n := stream.len();
+  mut(pos) := usize(0);
+  while(pos < n, {
+    mut(end) := (pos + chunk);
+    cond((end > n) => {
+      end = n;
+    }, true => ());
+    c.resume(Feed(buf : stream, start : pos, end : end, out : &mut sink.*));
+    pos = end;
+  });
+});
+
+// ---------------------------------------------------------------------------
+// M: the running mean.
+// ---------------------------------------------------------------------------
+HandM :: struct(sum : i64, n : i64);
+impl(
+  HandM,
+  Coroutine(i64)(
+    Yield : i64,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : i64) -> CoroutineState(i64, unit))({
+      self.sum = (self.sum + arg);
+      self.n = (self.n + i64(1));
+      .Yielded(self.sum / self.n)
+    })
+  )
+);
+
+_coro_m :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := unit)))(
+  coro((first : i64) => {
+    mut(sum) := first;
+    mut(n) := i64(1);
+    while(true, {
+      x := yield(sum / n);
+      sum = (sum + x);
+      n = (n + i64(1));
+    });
+  })
+);
+
+_drive_m :: (fn(generic(C : Type), c : &mut C, count : i64, where(C <: Coroutine(i64)(Yield := i64, Return := unit))) -> i64)({
+  mut(acc) := i64(0);
+  mut(k) := i64(0);
+  while(k < count, {
+    match(c.resume(k % i64(1000)), .Yielded(m) => {
+      acc = (acc + m);
+    }, .Complete(_) => ());
+    k = (k + i64(1));
+  });
+  acc
+});
+
+main :: (fn() -> unit)({
+  cond(
+    (_env_i64("BENCH_SIZES", i64(0)) == i64(1)) => {
+      println(`size P hand ${size_of(HandP)} coro ${size_of(type_of(_coro_p()))}`);
+      println(`size M hand ${size_of(HandM)} coro ${size_of(type_of(_coro_m()))}`);
+      return();
+    },
+    true => ()
+  );
+  w := _env_i64("BENCH_W", i64(1));
+  coro_arm := (_env_i64("BENCH_CORO", i64(0)) == i64(1));
+  count := _env_i64("BENCH_COUNT", i64(1000000));
+  chunk := usize(_env_i64("BENCH_CHUNK", i64(4096)));
+  consuming := (_env_i64("BENCH_CONSUME", i64(1)) == i64(1));
+  cond(
+    (w == i64(1)) => {
+      mut(expect) := Sink(total : u64(0), frames : u64(0));
+      stream := _make_stream(usize(count), &mut expect);
+      mut(sink) := Sink(total : u64(0), frames : u64(0));
+      cond(
+        !consuming => (),
+        coro_arm => {
+          mut(c) := _coro_p();
+          _drive_p(&mut c, &stream, chunk, &mut sink);
+        },
+        true => {
+          mut(c) := _hand_p();
+          _drive_p(&mut c, &stream, chunk, &mut sink);
+        }
+      );
+      cond(
+        (consuming && ((sink.total != expect.total) || (sink.frames != expect.frames))) => println(`P wrong: ${sink.total}/${sink.frames}, want ${expect.total}/${expect.frames}`),
+        true => ()
+      );
+      println(`P coro ${coro_arm} chunk ${chunk} units ${stream.len()} sum ${sink.total}`);
+    },
+    true => {
+      s := cond(
+        !consuming => i64(0),
+        coro_arm => {
+          mut(c) := _coro_m();
+          c.resume(i64(0));
+          _drive_m(&mut c, count)
+        },
+        true => {
+          mut(c) := HandM(sum : i64(0), n : i64(0));
+          c.resume(i64(0));
+          _drive_m(&mut c, count)
+        }
+      );
+      println(`M coro ${coro_arm} units ${count} sum ${s}`);
+    }
+  );
+});
+export(main);

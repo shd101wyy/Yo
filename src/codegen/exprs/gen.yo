@@ -39,6 +39,7 @@
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_i8, t_i16, t_i32, t_u8 } :: import("../../types/creators.yo");
 { get_func_type } :: import("../../function-value.yo");
+{ Token } :: import("../../token.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { type_contains_some_type_deep, type_somes_all_resolve_concrete, type_needs_drop, get_alignment_of_type } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
@@ -301,6 +302,9 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   _gc := get_type_string(&info.ty, &mut context.base);
   _oc := get_type_string(&info.option_ty, &mut context.base);
   register_gen_frame_fields(&struct_id, _by_alignment(&fields));
+  // The parameter's local: its field, and its move flag when it has one.
+  param_field := match(&param_local, .Some(pl) => Option(String).Some(get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None)), .None => Option(String).None);
+  param_flag := match(&param_field, .Some(f) => if(move_flags.contains(&`__yo_mv_${f}`), Option(String).Some(`__yo_mv_${f}`), Option(String).None), .None => Option(String).None);
   frame := GenFrame(
     info : info.clone(),
     struct_id : struct_id.clone(),
@@ -317,11 +321,8 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     lent_labels : lent_labels,
     late_entries : cbr.late_entries.clone(),
     param : param,
-    param_field : match(&param_local, .Some(pl) => Option(String).Some(get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None)), .None => Option(String).None),
-    param_flag : match(&param_local, .Some(pl) => {
-      f := get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None);
-      if(move_flags.contains(&`__yo_mv_${f}`), Option(String).Some(`__yo_mv_${f}`), Option(String).None)
-    }, .None => Option(String).None)
+    param_field : param_field,
+    param_flag : param_flag
   );
   g_gen_frames.with_mut({ k : struct_id, frame }(m) => m.insert(k, frame));
 });
@@ -335,7 +336,7 @@ _coro_param_slot :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationCo
   match(
     get_func_type(&info.closure_fid),
     Rc(.Func({ meta : fm })) => match(
-      fm.*.param_labels.get(usize(0)),
+      fm.*.param_labels.*.items.get(usize(0)).cloned(),
       .Some(pname) => {
         site := _param_site(&info.closure, &pname);
         Option(ClosureParamSlot).Some(ClosureParamSlot(field_name : String.from("__yo_param_0"), c_type : _item_slot_c(&info.resume, context), param_name : pname, param_type : Rc.clone(info.resume), decl_site : site))
