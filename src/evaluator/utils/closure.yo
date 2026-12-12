@@ -1169,6 +1169,15 @@ closure_signature_key :: (fn(fn_ty : &TypeValue) -> String)(
     _ => String.new()
   )
 );
+/// `t` with every `&` / `&mut` layer removed: where a reference capture's
+/// key reads its SomeT resolution.
+_capture_key_peel_references :: (fn(t : &TypeValue) -> TypeValue)({
+  (cur : TypeValue) = Rc.clone(t);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+  });
+  cur
+});
 /// Create the capture struct type (and optional value) for a closure from
 /// its captured variables.
 ///
@@ -1271,11 +1280,17 @@ create_capture_type_and_value :: (
         // types, so the resolved-era spec initialized a void* field with a
         // concrete struct value (clang error; the forwarded-closure family,
         // tests/closure-param-forwarding.test.yo arm 2). Append the resolved
-        // identity so the two eras mint DISTINCT capture structs.
+        // identity so the two eras mint DISTINCT capture structs. A capture
+        // of a lent `&Impl(Fn(...))` parameter is a `Reference` to such a
+        // SomeT and prints alike in both eras too: the def era's field
+        // lowered to `void **` and the spec era stored the address of a
+        // typed function pointer in it
+        // (issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md),
+        // so the resolution is read through the reference layers.
         match(
           field_types.get(csi).cloned(),
           .Some(ck_t) => match(
-            ck_t,
+            _capture_key_peel_references(&ck_t),
             Rc(.SomeT({ id : ck_sid, resolution : ck_rc })) => {
               cap_key.push_str("@res:");
               match(
@@ -1300,6 +1315,9 @@ create_capture_type_and_value :: (
         );
         cap_key.push_str(",");
         csi = (csi + usize(1));
+      });
+      if(debug_knob(`YO_DEBUG_CAPTURE`).is_some(), {
+        eprintln(`[cap-key] ${cap_key}`);
       });
       struct_id := match(
         g_capture_struct_ids.with({ &cap_key }(m) => m.get(cap_key.clone()).cloned()),
