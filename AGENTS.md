@@ -39,6 +39,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
 | `ghost_fn(...)`                                                                                          | `logic(...)` for a function that returns a value, `lemma(...)` for a `unit` function with an `ensures` (`plans/backlog/SPEC_AND_PROOF.md`) |
 | `yo verify --strict`, `yo verify --deny <outcomes>`, `build.verify`'s `strict : true` | gone: `pragma(Pragma.Verify);` in the module is the gate, and every function there is `ok` or the build fails (`plans/backlog/DEFAULT_ON_VERIFICATION.md` D13) |
+| a function or line "in `src/main.yo`" (`src/main.yo:NNNN`) in a record before v0.2.88 | `src/cli.yo` (VERDICTS-113: `src/main.yo` is now the root that declares the heap) |
 | a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
 | `plans/VALUES_BY_DEFAULT.md` ("VBD"), "decision N" of it, "§3.13 A1–A6" | the decision ids: `plans/reference/VALUES_AND_OWNERSHIP.md` (§10's index); the campaign record (phases V0–V5, PR logs): `plans/archive/VALUES_BY_DEFAULT.md` |
 | `plans/handover/VBD_*.md`, `D43_STEP3_N2_DESIGN.md`, `V5_PART_B_CLASSIFICATION.md`                    | `plans/archive/<same name>` |
@@ -72,7 +73,9 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | Path                                                                                                                  | Role                                                                                                                       |
 | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `src/`                                                                                                                | The compiler; `src/README.md` has the layout                                                                               |
-| `src/main.yo`                                                                                                         | CLI entry point and subcommand dispatch                                                                                    |
+| `src/main.yo`                                                                                                         | The root: the compiler's heap (`global_allocator`, per target) and `main`                                                  |
+| `src/cli.yo`                                                                                                          | CLI entry point and subcommand dispatch (`cli_main`)                                                                       |
+| `src/main-system.yo`                                                                                                  | The root on the C library's heap; the portable `yo.c` is emitted from it                                                   |
 | `src/lexer.yo`, `src/token.yo`, `src/parser.yo`, `src/expr.yo`                                                        | Tokens → AST; `expr.yo` holds the node types and builtin keyword constants                                                 |
 | `src/expr-info.yo`                                                                                                    | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads                                            |
 | `src/evaluator/`                                                                                                      | Type checking, CTFE, trait resolution; `exprs/` per node, `calls/` specialization and dispatch, `effects/`, `builtins/`    |
@@ -123,7 +126,7 @@ The linked doc is authoritative.
 yo check ./src --std-path ./std    # run FIRST; evaluator only. --std-path: without it the seed resolves its BUNDLED std
 yo check ./std --std-path ./std
 yo build --std-path ./std          # → yo-out/<target>/bin/yo; --std-path is load-bearing (CI builds stage 1 with the tree's std)
-yo compile src/main.yo --skip-c-compiler   # catches what check cannot: a hollow `io.async` body (E0905) fires in codegen
+yo compile src/main.yo --skip-c-compiler --std-path ./std   # catches what check cannot: a hollow `io.async` body (E0905) fires in codegen
 nix develop . --command bash -c 'yo build --std-path ./std --cc clang'   # CI's C compiler; run the built binary inside the same wrapper
 
 yo test ./tests/try.test.yo --bail -v --parallel 1 &> output.txt                   # one file; save verbose output
@@ -149,7 +152,7 @@ yo compile tmp/fixme.yo --optimize 2 --sanitize address --allocator system -o te
 
 ### Every change
 
-- Run `yo check ./src` before any longer command, and `yo compile src/main.yo --skip-c-compiler` when async code changed.
+- Run `yo check ./src` before any longer command, and `yo compile src/main.yo --skip-c-compiler --std-path ./std` when async code changed.
 - Make commands succeed yourself; do not ask the user to run them, and do not stop until they pass. If you have not modified code, do not re-run commands.
 - No hardcoding, shortcuts or simplifications in the evaluator or codegen. A refactor covers everything: no placeholders, no TODOs.
 - Do not create new `.yo` files unless told to.

@@ -1,26 +1,9 @@
-//! mimalloc as the process heap: `link_bundled` links the bundled sources, and
-//! a `GlobalAlloc` impl calls them (what std/heap/mimalloc.yo becomes once the
-//! seed carries `link_bundled`).
+//! Whether a block is mimalloc's: the program's heap is `std/heap/mimalloc`,
+//! whose `link_bundled` puts the bundled sources in the link.
 pragma(Pragma.AllowUnsafe);
-{ GlobalAlloc } :: import("std/heap");
-link_bundled("mimalloc");
 mi :: c_include(
   "<mimalloc.h>",
-  mi_malloc_aligned : (fn(size : usize, alignment : usize) -> ?*void),
-  mi_realloc_aligned : (fn(p : ?*void, newsize : usize, alignment : usize) -> ?*void),
-  mi_free : (fn(p : ?*void) -> unit),
   mi_is_in_heap_region : (fn(p : ?*void) -> bool)
 );
-MimallocAlloc :: struct();
-derive(MimallocAlloc, Clone, Copy);
-impl(
-  MimallocAlloc,
-  GlobalAlloc(
-    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(unsafe(mi.mi_malloc_aligned(size, align))),
-    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(unsafe(mi.mi_realloc_aligned(ptr, new_size, align))),
-    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(mi.mi_free(ptr)))
-  )
-);
-Mimalloc :: MimallocAlloc();
 in_mimalloc :: (fn(p : ?*void) -> bool)(unsafe(mi.mi_is_in_heap_region(p)));
-export(MimallocAlloc, Mimalloc, in_mimalloc);
+export(in_mimalloc);

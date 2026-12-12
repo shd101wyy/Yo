@@ -9,7 +9,7 @@
 { CodeGenContext } :: import("../utils/index.yo");
 { Emitter } :: import("../../emitter.yo");
 { is_target_windows, is_target_macos } :: import("../../target.yo");
-{ emit_fixed_allocator_defines, emit_fixed_allocator_impl, emit_aligned_free_arity } :: import("./allocator-fixed.yo");
+{ emit_fixed_allocator_defines, emit_fixed_allocator_impl } :: import("./allocator-fixed.yo");
 { emit_debug_allocator_defines, emit_debug_allocator_impl } :: import("./allocator-debug.yo");
 { global_allocator_decl } :: import("../../expr-info.yo");
 /// Collect C include headers from the collected types and extern functions.
@@ -116,23 +116,18 @@ emit_mimalloc_allocator_defines :: (fn(emitter : &mut Emitter) -> unit)({
   emitter.emit_header_line("#define __yo_realloc mi_realloc");
   emitter.emit_header_line("#define __yo_free mi_free");
   emitter.emit_header_line("#define __yo_aligned_alloc mi_aligned_alloc");
-  emitter.emit_header_line("#define __YO_ALIGNED_FREE_1(p) mi_free(p)");
-  emitter.emit_header_line("#define __YO_ALIGNED_FREE_2(p, a) mi_free(p)");
-  emit_aligned_free_arity(emitter);
+  emitter.emit_header_line("#define __yo_aligned_free(p, a) mi_free(p)");
 });
 /// The root module declares `global_allocator` (§7.1): the six entry points
 /// call its `GlobalAlloc` methods, through the three `__yo_ga_*` functions
 /// that `emit_global_allocator_definitions` (codegen-c.yo) defines once the
 /// type and the methods' prototypes exist. `__yo_calloc` is `alloc` and a
-/// zero fill. Until std passes the alignment to `__yo_aligned_free`
-/// (Generation B), the aligned family asks for at least 32 bytes, so its
-/// one-argument free, which knows only the family, routes like the block was
-/// allocated.
+/// zero fill. `__yo_aligned_free` passes the block's alignment on, so `free`
+/// routes it to the family that `alloc` took (§7.3 C3).
 _emit_global_allocator_defines :: (fn(emitter : &mut Emitter) -> unit)({
   emitter.emit_header_string_line(
     `
 // Global allocator: the root module's \`global_allocator\` (GlobalAlloc, std/heap).
-#define __YO_GA_ALIGNED(a) ((a) > 16 ? (a) : 32)
 static inline void* __yo_ga_alloc(size_t size, size_t align);
 static inline void* __yo_ga_realloc(void* ptr, size_t size, size_t align);
 static inline void __yo_ga_free(void* ptr, size_t align);
@@ -146,11 +141,9 @@ static inline void* __yo_calloc(size_t nmemb, size_t size) {
 }
 static inline void* __yo_realloc(void* ptr, size_t size) { return __yo_ga_realloc(ptr, size, 16); }
 static inline void __yo_free(void* ptr) { __yo_ga_free(ptr, 16); }
-static inline void* __yo_aligned_alloc(size_t alignment, size_t size) { return __yo_ga_alloc(size, __YO_GA_ALIGNED(alignment)); }
-#define __YO_ALIGNED_FREE_1(p) __yo_ga_free((p), 32)
-#define __YO_ALIGNED_FREE_2(p, a) __yo_ga_free((p), __YO_GA_ALIGNED(a))`
+static inline void* __yo_aligned_alloc(size_t alignment, size_t size) { return __yo_ga_alloc(size, alignment); }
+static inline void __yo_aligned_free(void* ptr, size_t alignment) { __yo_ga_free(ptr, alignment); }`
   );
-  emit_aligned_free_arity(emitter);
 });
 /// The three `__yo_ga_*` prototypes alone, for the debug arm over a declared
 /// allocator (which defines the six entry points itself).
@@ -262,14 +255,11 @@ _Noreturn static inline void __yo_abort(void) {
       context.emitter.emit_header_line("#define __yo_free free");
       if(is_windows, {
         context.emitter.emit_header_line("static inline void* __yo_aligned_alloc(size_t alignment, size_t size) { return _aligned_malloc(size, alignment); }");
-        context.emitter.emit_header_line("#define __YO_ALIGNED_FREE_1(p) _aligned_free(p)");
-        context.emitter.emit_header_line("#define __YO_ALIGNED_FREE_2(p, a) _aligned_free(p)");
+        context.emitter.emit_header_line("#define __yo_aligned_free(p, a) _aligned_free(p)");
       }, {
         context.emitter.emit_header_line("#define __yo_aligned_alloc aligned_alloc");
-        context.emitter.emit_header_line("#define __YO_ALIGNED_FREE_1(p) free(p)");
-        context.emitter.emit_header_line("#define __YO_ALIGNED_FREE_2(p, a) free(p)");
+        context.emitter.emit_header_line("#define __yo_aligned_free(p, a) free(p)");
       });
-      emit_aligned_free_arity(&mut context.emitter);
     }
   );
   // OOM hardening (plans/reference/FIXED_REGION_ALLOCATOR.md §2.5): allocation

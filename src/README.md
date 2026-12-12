@@ -87,7 +87,7 @@ The strongest evaluator gate is not the unit suite but the self-hosted
 binary itself:
 
 ```bash
-yo compile src/main.yo --optimize 2 -o /tmp/yo-self-bin         # ~6 min (always --optimize 2; -O0 hits stack ceilings)
+yo compile src/main.yo --optimize 2 --std-path ./std -o /tmp/yo-self-bin   # ~6 min (always --optimize 2; -O0 hits stack ceilings)
 /tmp/yo-self-bin check ./std                                     # 153/153
 /tmp/yo-self-bin test ./tests --exclude tests/internal --parallel 1   # fast language suite
 # Stage-2 self-compile + fixpoint (the strongest gate of all):

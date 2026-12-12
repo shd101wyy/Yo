@@ -40,7 +40,13 @@ if [ -z "$SSL_FLAGS" ] && command -v brew >/dev/null 2>&1; then
     SSL_FLAGS=""
   fi
 fi
-clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 $SSL_FLAGS /tmp/${P}_stage2.c -o /tmp/${P}_s2 2> /tmp/${P}_clang.log
+# src/main.yo declares mimalloc as the heap on Linux (std/heap/mimalloc.yo's
+# link_bundled): a stage-2 C that includes <mimalloc.h> links the bundled sources.
+MI_FLAGS=""
+if grep -q '^#include <mimalloc.h>' /tmp/${P}_stage2.c; then
+  MI_FLAGS="vendor/mimalloc/src/static.c -I vendor/mimalloc/include -DMI_BUILD_RELEASE"
+fi
+clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 $SSL_FLAGS /tmp/${P}_stage2.c $MI_FLAGS -o /tmp/${P}_s2 2> /tmp/${P}_clang.log
 clang_rc=$?
 echo "CLANG_RC=$clang_rc"
 [ "$clang_rc" -eq 0 ] || rc=1

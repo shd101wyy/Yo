@@ -1217,7 +1217,7 @@ again that they are free.
 | `Thread(T).spawn`, `spawn(&pool, cb)`, `spawn_on` | The closure receives `thread_io`'s answer on the new thread; `thread_exit` runs when that thread ends. After EX-2 the pool's `submit` decorates that value (§7) |
 | `spawn_blocking` | It brackets the native loop by name, which is wrong under any complete executor, declared or hand-built. GI moves the bracket behind the park's token (R5) |
 | `yo test` | A test file is an entry module and may declare `global_io`. `yo test --io sim` is the runner's override, as `yo test --allocator debug` is the heap's: each test root is compiled as if it declared std's simulation executor, unless it declares its own. No `yo compile` or `yo build` flag exists |
-| A library build | E0966. Whether a library's thread entries call the program's `thread_io` follows the ruling on `issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` |
+| A library build | E0966. Whether a library's thread entries call the program's `thread_io` follows the ruling on `issues/retired/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md` |
 | Freestanding and no-libc targets | [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P0 to P9 keep the native runtime, so nothing changes there. On a target with none (its P10), `global_io` is how an entry point gets an `Io` at all; without it, E0970 |
 
 **X8.** `Allocator.global()` exists because allocation is ambient

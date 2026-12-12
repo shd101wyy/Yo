@@ -26,7 +26,10 @@ from `unwind` to an early `return` with ERRORS_AS_VALUES E-5a (v0.2.86): the
 `global_allocator` declaration, `GlobalAlloc` (`std/heap/index.yo`), `SystemAlloc`/`System`
 (`std/heap/system.yo`), the direct-call entry points, the debug arm over a declared heap, errors
 E0960–E0965, `link_bundled` and both `__yo_build_executable` arities; §7.1's *As built* note lists
-what it covers and what waits. Generation B needs a seed that carries it.
+what it covers and what waits. **C0 Generation B part 1 (c0b-1) built 2026-12-12 (v0.2.88, branch `v0288/c0b`;
+`plans/verdicts/VERDICTS-113-c0-genb-roots.md`):** `std/heap/mimalloc.yo`, the aligned free with its alignment, and
+the compiler's two roots (`src/main.yo` per target, `src/main-system.yo`) over `src/cli.yo`; §7.1's second *As built*
+note. Parts 2 and 3 are v0.2.89.
 
 **Status: BACKLOG — drafted 2026-10-21 at the maintainer's request** ("I
 was expecting we have real arena … I expect Yo to have all the kinds of
@@ -650,7 +653,7 @@ The first exists from phase A3; the second from A4.
 
 | Phase | Lands | Needs | Gate |
 | --- | --- | --- | --- |
-| C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7). **Generation A built 2026-12-09** (v0.2.87; §7.1 *As built*) | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
+| C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7). **Generation A built 2026-12-09** (v0.2.87; §7.1 *As built*). Generation B: c0b-1 in v0.2.88 (the compiler's roots, `std/heap/mimalloc.yo`), c0b-2 and c0b-3 in v0.2.89 | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
 | A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each) (**built 2026-12-06**); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case (**built 2026-12-06**); (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), meant to be the only PR that touches codegen's runtime (**built 2026-12-06** through libc headers: no runtime change). A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal. *Run 2026-12-06 on `heap/a1-catalog`, Linux x86_64 with the stage 1; the other OS legs are CI's. Row 13's test and cli-case landed with E-5a (an early `return`, since `unwind` is deleted)* |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
@@ -708,7 +711,8 @@ The first phase, before A1. C0 lands the root declaration that selects the proce
 `heap.*` modules; A1 adds the rest of the catalog. The placement face it sits beside (`alloc : .Some(a)`, the `Allocator` handle, the owner
 prefix) landed and is the record in `plans/reference/ALLOCATOR_PLACEMENT.md`, which has the verdict, the four rules,
 the rejected alternatives and §11.1, the placement allocator a user writes. Generation A is built (2026-12-09,
-§7.1 *As built*); `heap.Tlsf`, `heap.Debug`, `heap.Mimalloc` and Generation B are not started.
+§7.1 *As built*), and so is Generation B's first part (2026-12-12, `heap.Mimalloc` and the compiler's roots);
+`heap.Tlsf`, `heap.Debug` and the deletions are parts 2 and 3.
 
 ### 7.1 The declaration: Generation A, std, Generation B
 
@@ -730,14 +734,11 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
       exports an accessor for other modules (a counter's `live(state : *Self)` reads through it). A by-value use
       of `global_allocator` is an error: it would copy the initial state. This differs from any other `::`
       constant, whose `addr_of` makes its own static and whose by-value read gives the initial value.
-    - **Library builds.** *(Open, not built: Generation A ships only error 1 and leaves a library's entry points
-      as they were; whether a library shares the program's heap is
-      `issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md`, to be decided
-      before Generation B.)* In a library build the six entry points are `extern` declarations and the final
-      program defines them, so a block made in the library and freed in the program goes through one
-      allocator. A library that declares `global_allocator` is error 1. Today both sides resolve to libc, so the
-      mismatch cannot show (the library's runtime helpers are already `static` duplicates,
-      `src/codegen/c/collection.yo:259-266`).
+    - **Library builds. DECIDED (VERDICTS-113, option (b)):** a library keeps its own entry points, and its
+      blocks come from the C library's heap. A library that declares is E0960. A program whose root declares a type
+      other than `SystemAlloc` and links a Yo library is a build error that names the library
+      (`issues/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`, due with
+      c0b-3).
     - State that needs runtime setup (a region's headers, an `mmap`, a lock word) is stored in its "not yet"
       form (zero, `.None`), and the allocator initializes it **lazily on its first call**, behind a flag it owns.
       There is no `init` hook (§7.4).
@@ -780,16 +781,23 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   example of lazy initialization. `GlobalAllocator`'s static surface (`std/allocator.yo:94-176`) then calls the
   declared allocator, and `__yo_aligned_free` takes the alignment (§7.3 C3).
 - **Generation B (on that seed).**
-  - `src/main.yo` declares its allocator, and `build.yo` drops `host_allocator` (`build.yo:39-53`).
-  - **OPEN (2026-10-27): the compiler's per-target allocator has no home after the deletion.** `host_allocator`
-    picks mimalloc on Linux (`x86_64` and `aarch64`, gnu and musl) and system on macOS and Windows, the split the
-    shipped bundles follow (`plans/reference/WINDOWS_ALLOCATOR_DECISION.md`). One `global_allocator ::
-    heap.Mimalloc;` in `src/main.yo` would lose it. When C0 deletes `host_allocator`, the root declaration
-    must express the per-target choice itself, in one of two ways. The first is a comptime conditional on the
-    compilation target; it must not be the build host, which is what `host_allocator` reads today
-    (`build.target_host`). The second is a std `heap.PlatformDefault` that resolves to `heap.Mimalloc` on Linux
-    and the system heap elsewhere. Generation A's declaration rules (a comptime value, §7.4) must admit whichever
-    is picked.
+  - `src/main.yo` is the root: the declaration and `main`. The CLI is `src/cli.yo` (the former `src/main.yo`), which
+    exports `cli_main` and no `main`. `src/main-system.yo` is the second root, `global_allocator :: System;`.
+    `build.yo` drops `host_allocator`.
+  - **DECIDED (VERDICTS-113): the per-target heap** is a comptime `cond` on `platform` in `src/main.yo`, `Mimalloc` on
+    Linux and `System` elsewhere, each arm importing its own module. No `heap.PlatformDefault`.
+  - **Three pieces (VERDICTS-113 Q4).**
+    - **c0b-1 (v0.2.88):** `std/heap/mimalloc.yo`; `__yo_aligned_free` takes the alignment (C3); the two roots and
+      `src/cli.yo`; `build.yo` drops `host_allocator`; every `--allocator` on a compile of `src/main.yo` goes, seed-run
+      steps included; the portable `yo.c` arms are emitted from `src/main-system.yo`;
+      `scripts/bootstrap/libc_mimalloc/mimalloc.h` gains `mi_malloc_aligned` and `mi_realloc_aligned`;
+      `fixpoint_only.sh` links mimalloc when the stage-2 C includes it; `.github/actions/build-stage1`'s `allocator`
+      input picks the clang line only; seed-run commands over `src/main.yo` in live docs gain `--std-path ./std`;
+      `tests/internal/compile.test.yo` imports `src/cli.yo`; E0960's library message says a library's blocks come
+      from the C library's heap; a cli-case emits the per-target root for wasm.
+    - **c0b-2 (v0.2.89):** `heap.Tlsf` (a `GlobalAlloc` impl over A3's `std/heap/tlsf.yo`) and `heap.Debug`.
+    - **c0b-3 (v0.2.89, or v0.2.88 if c0b-2 is done; not seed-gated):** the deletions and the sweep below, and the
+      library-link build error.
   - **With it:** `test.yml`'s `test-native` step "--allocator mimalloc on Windows (a user program)" was added on
     2026-10-27, when the Windows suite legs moved to the system allocator the bundles ship. Since then it is
     the only CI coverage of mimalloc on Windows. The sweep below converts it rather than deleting it: it becomes
@@ -851,8 +859,31 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   - **Not built here.** `std/heap/mimalloc.yo` uses `link_bundled`, so it waits for the seed (parked in
     `plans/backlog/SEED_VERSION_AUTOMATION.md`); `heap.Tlsf` (error 5) and `heap.Debug` are std work due before
     Generation B deletes `--allocator fixed`; error 6's compile-time form waits for §7.6.
-- **Seed steps.** `release.yml:623` and `:1090` run the seed with `--allocator mimalloc`. They keep the flag until
-  `SEED_VERSION` carries Generation B, then a follow-up drops it.
+- *As built (Generation B part 1, c0b-1, 2026-12-12, lane v88-zsa; VERDICTS-113).*
+  - **`std/heap/mimalloc.yo`:** `MimallocAlloc` and `Mimalloc`, `link_bundled("mimalloc")` at the top; `alloc` and
+    `realloc` are `mi_malloc_aligned` and `mi_realloc_aligned`, `free` is `mi_free` (one family).
+  - **C3, the std side:** the prelude's `__yo_aligned_free(ptr, alignment)`, `Box`'s aligned cell passes its
+    alignment, and `GlobalAllocator.aligned_free(ptr, alignment)` takes the alignment the block was allocated with
+    (raised to `sizeof(*void)` as `aligned_alloc` raises it). Every codegen arm defines `__yo_aligned_free(p, a)`
+    alone: the arity picker, `__YO_ALIGNED_FREE_1/_2` and the declared arm's `__YO_GA_ALIGNED` are gone, so a
+    declared heap's `free` is told the alignment its `alloc` was given.
+  - **The roots.** `git mv src/main.yo src/cli.yo`; its `main` became `cli_main`, its only export besides the five
+    functions `tests/internal/compile.test.yo` imports. `src/main.yo` is the per-target `cond` root and
+    `src/main-system.yo` the `System` root, each `main :: (fn(io : Io) -> unit)(cli_main(io));`. A directory `check`
+    of `src/` checks both roots, each as its own entry. `build.yo` names no heap.
+  - **E0960 in a library build** now says a library's blocks come from the C library's heap and a library does not
+    choose a heap (diagnostic, `yo explain` in both languages, the `global-allocator-in-a-library` golden).
+  - **CI and scripts:** `--allocator` left every compile of `src/main.yo` (seed-run ones included; the seed carries
+    E0964); the portable arms (`release.yml`'s four cross-emitted ones and the two Linux ones) come from
+    `src/main-system.yo`; the `bundle_allocator`/`allocator` matrix fields are the expected heap, read by the clang
+    lines and `scripts/assert-binary-allocator.sh`; `.github/actions/build-stage1`'s `allocator` input picks the
+    clang line only; the stand-in `scripts/bootstrap/libc_mimalloc/mimalloc.h` maps `mi_malloc_aligned` and
+    `mi_realloc_aligned`; `fixpoint_only.sh` links the bundled sources when the stage-2 C includes `<mimalloc.h>`.
+  - **Tests:** the cli-case `global-allocator-per-target-root-on-wasm` (Q1 condition 3); the heap mix is
+    `issues/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md` (S2, due with
+    c0b-3).
+- **Seed steps.** The seed carries E0964, so `--allocator mimalloc` leaves every compile of `src/main.yo` in c0b-1,
+  seed-run steps included.
 
 ### 7.2 Tests
 
@@ -870,16 +901,15 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
     non-root module and one in a library build; a value holding a `String`, one holding a pointer that is not
     null, a function or `addr_of` of a `::` constant, and a by-value use of `global_allocator`; a type with no
     `GlobalAlloc` impl. A value holding a function pointer compiles.
-  - **A library and a program.** *(Waits for
-    `issues/questions/2026-12-09-does-a-yo-library-share-the-heap-of-the-program-that-links-it.md`.)* A static
-    library that returns a `String` to a program whose root declares
-    `LiveCount` sees the count rise and fall by one: the library's entry points are the program's.
+  - **A library and a program.** A `System` root receives a `String` from a static library and frees it; a
+    `LiveCount` root that links the same library fails `yo build`, naming the library (VERDICTS-113 Q3).
   - **The debug wrapper over a user allocator.** `yo test --allocator debug` over that root reports a leak, and its
     report counts blocks that came through `LiveCount`'s `alloc`. A `GlobalAlloc` whose `alloc` builds a `String`
     aborts with "the global allocator allocated through itself" (error 6).
   - **The hot path.** Under `--optimize 2`, the emitted C of a `heap.System` root calls `malloc` from
     `__yo_malloc` with no indirect call. `check src/main.yo` allocation counts and RSS stay within the
-    ratchets.
+    ratchets. The before and after of `check ./src` on a stage-2 binary (wall, peak RSS, without `--emit-c`) are recorded
+    with c0b-1.
   - **One family.** A `heap.System` block allocated with `align` 64 is released through the same `free`, which
     `align` routes (a Windows CI job).
 
@@ -887,10 +917,8 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
 
 **Open questions.**
 
-- **The portable-C arm's allocator.** `release.yml:643` emits the portable C with `--allocator system` for a Linux
-   triple, while `src/main.yo`'s C0 declaration picks mimalloc on Linux. **Position:** a second root file
-   declares `global_allocator :: heap.System;` and runs `src/main.yo`'s `main`. The release emits the portable C
-   from that root, so no flag survives for it. Decide in C0's Generation B.
+- **The portable-C arm's allocator. DECIDED (VERDICTS-113):** `src/main-system.yo`. Every arm of the portable `yo.c`
+   is emitted from it.
 - **A missing `vendor/mimalloc` under C0. Resolved 2026-10-24 (maintainer): a hard error.** The position was
    the question's own recommendation, option 2: a hard error that names the path, and `#error` in the emitted C. The
    maintainer confirmed it and asked for it now, so it landed for today's `--allocator mimalloc` before C0

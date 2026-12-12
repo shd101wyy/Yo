@@ -1,0 +1,20 @@
+//! The heap chosen per compile target, as `src/main.yo` chooses the
+//! compiler's: each arm imports its own module, so a wasm emit never reaches
+//! `std/heap/mimalloc` and its `link_bundled` (E0965 on wasm).
+{ println } :: import("std/fmt");
+{ platform, Platform } :: import("std/process");
+global_allocator :: cond(
+  (platform == Platform.Linux) => {
+    { Mimalloc } :: import("std/heap/mimalloc");
+    Mimalloc
+  },
+  true => {
+    { System } :: import("std/heap/system");
+    System
+  }
+);
+main :: (fn() -> unit)({
+  s := `${i32(6) * i32(7)}`;
+  println(&s);
+});
+export(main);

@@ -184,15 +184,16 @@ jobs:
         with:
           yo: ./yo-stage1
 
-      # The allocator travels with the matrix row (see the matrix comment):
-      # system on every leg, the allocator the macOS and Windows bundles ship.
+      # src/main.yo's `global_allocator` picks the system heap for every one
+      # of these targets, the heap the macOS and Windows bundles ship; the
+      # matrix row's `allocator` is that expectation (see the matrix comment).
       - name: "Cross-emit the suite compiler C (${{ matrix.yo_target }})"
         if: steps.restore.outputs.cache-hit != 'true'
         env:
           YO_MAIN_STACK_MB: "4096"
         run: |
           mkdir -p cross
-          ./yo-stage1 compile src/main.yo --optimize 2 --allocator ${{ matrix.allocator }} \
+          ./yo-stage1 compile src/main.yo --optimize 2 \
             --std-path ./std --target ${{ matrix.yo_target }} \
             --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.target }}" > /dev/null
           ( cd cross && sha256sum "yo-${{ matrix.target }}.c" > "yo-${{ matrix.target }}.c.sha256" )
@@ -530,7 +531,7 @@ jobs:
         run: |
           ./yo-stage1 install --locked
           YO_STD="$PWD/std" ./yo-stage1 compile src/main.yo \
-            --optimize 2 --allocator mimalloc --std-path ./std \
+            --optimize 2 --std-path ./std \
             --emit-c --skip-c-compiler -o /tmp/stage2 > /dev/null
           clang -std=c11 -fno-strict-aliasing -fwrapv -w -O2 \
             /tmp/stage2.c vendor/mimalloc/src/static.c \

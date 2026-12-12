@@ -165,14 +165,20 @@ GlobalAllocator :: impl({
       }
     )
   );
-  /// Release a block from `aligned_alloc`. `.None` is a no-op.
+  /// Release a block from `aligned_alloc`, given the `alignment` it was
+  /// allocated with. `.None` is a no-op.
   ///
   /// NEVER pass a block from `malloc`, `calloc` or `realloc` here — use
   /// `free`. On Windows this is the CRT's `_aligned_free`, which reads the
   /// alignment header `_aligned_malloc` wrote and is undefined for any other
   /// block; on POSIX and under mimalloc both names resolve to the ordinary
-  /// deallocator.
-  aligned_free :: __yo_aligned_free;
+  /// deallocator. A root's `global_allocator` is told the alignment, raised
+  /// to `sizeof(*void)` as `aligned_alloc` raised it, so its `free` routes the
+  /// block to the family its `alloc` took.
+  aligned_free :: (fn(ptr : ?*void, alignment : usize) -> unit)({
+    min_alignment :: size_of(*void);
+    __yo_aligned_free(ptr, cond((alignment < min_alignment) => min_alignment, true => alignment));
+  });
   export(
     malloc,
     calloc,
@@ -221,7 +227,7 @@ _global_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : 
             // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
             // distinct blocks.
             unsafe(memcpy(q, p, n));
-            __yo_aligned_free(ptr);
+            GlobalAllocator.aligned_free(ptr, align);
           },
           .None => ()
         );
@@ -234,7 +240,7 @@ _global_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : 
 _global_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)(
   cond(
     (align <= ALLOC_PREFIX_SIZE) => __yo_free(ptr),
-    true => __yo_aligned_free(ptr)
+    true => GlobalAllocator.aligned_free(ptr, align)
   )
 );
 // A module-level `:=` global: the vtable is ONE object with one address for

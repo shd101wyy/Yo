@@ -637,12 +637,13 @@ jobs:
         shell: bash
         env:
           YO_MAIN_STACK_MB: "4096"
-        run: yo compile src/main.yo --optimize 2 --allocator mimalloc --std-path ./std -o yo-candidate
+        run: yo compile src/main.yo --optimize 2 --std-path ./std -o yo-candidate
 
-      # Two emits by the candidate: the mimalloc-flavored C for the bundle
-      # binary, and the libc-flavored portable arm (published as
+      # Two emits by the candidate, from two roots: the bundle C from
+      # src/main.yo (whose `global_allocator` picks this target's heap), and
+      # the libc-flavored portable arm from src/main-system.yo (published as
       # `portable-c-<target>` directly, so the portable-c assembly job needs
-      # nothing from the macOS runners).
+      # nothing from the macOS runners; VERDICTS-113 Q2).
       - name: "Cross-emit the bundle C and the portable arm (libc)"
         shell: bash
         env:
@@ -653,11 +654,14 @@ jobs:
           # 2026-08-18): measured faster than mimalloc on macOS self-compiles
           # (369.8s vs 418-429s wall on equal input) and needs no vendored
           # mimalloc in the assemble job's clang line. Linux/CI stay mimalloc
-          # (glibc malloc inflates the emit's RSS ~72%).
-          ./yo-candidate compile src/main.yo --optimize 2 --allocator ${{ matrix.bundle_allocator }} \
+          # (glibc malloc inflates the emit's RSS ~72%). The choice is
+          # src/main.yo's per-target `global_allocator`; `bundle_allocator` is
+          # the heap it is expected to pick, for the clang line and the
+          # allocator assertion.
+          ./yo-candidate compile src/main.yo --optimize 2 \
             --std-path ./std --target ${{ matrix.yo_target }} \
             --emit-c --skip-c-compiler -o "cross/yo-${{ matrix.target }}" > /dev/null
-          ./yo-candidate compile src/main.yo --optimize 2 --allocator system \
+          ./yo-candidate compile src/main-system.yo --optimize 2 \
             --std-path ./std --target ${{ matrix.yo_target }} \
             --emit-c --skip-c-compiler -o "portable-arm/${{ matrix.target }}" > /dev/null
           # Travel the allocator WITH the C rather than repeating it in the
@@ -1011,7 +1015,7 @@ jobs:
       # The one seed-driven self-emit in this file that had NO swapfile, while
       # seed-cross-emit and test.yml's musl leg all provision
       # one. That asymmetry killed the v0.2.10 release: this job ran the same
-      # `yo compile src/main.yo --optimize 2 --allocator mimalloc` its test.yml
+      # `yo compile src/main.yo --optimize 2` (mimalloc on Linux) its test.yml
       # twin runs, on a bare 16 GB runner, and the runner DIED at 50 min —
       # "The hosted runner lost communication with the server ... starves it
       # for CPU/Memory", the documented starvation signature. The identical
@@ -1083,7 +1087,7 @@ jobs:
         env:
           YO_MAIN_STACK_MB: "4096"
         run: |
-          yo compile src/main.yo --optimize 2 --allocator mimalloc \
+          yo compile src/main.yo --optimize 2 \
             --std-path ./std --emit-c --skip-c-compiler -o yo-g1 > /dev/null
           ls -la yo-g1.c
 
@@ -1112,7 +1116,7 @@ jobs:
         env:
           YO_MAIN_STACK_MB: "4096"
         run: |
-          ./yo-g1 compile src/main.yo --optimize 2 --allocator mimalloc \
+          ./yo-g1 compile src/main.yo --optimize 2 \
             --std-path ./std --emit-c --skip-c-compiler -o yo-musl > /dev/null
           ls -la yo-musl.c
 
@@ -1141,7 +1145,7 @@ jobs:
         env:
           YO_MAIN_STACK_MB: "4096"
         run: |
-          ./yo-musl compile src/main.yo --optimize 2 --allocator mimalloc \
+          ./yo-musl compile src/main.yo --optimize 2 \
             --std-path ./std --emit-c --skip-c-compiler -o gate-stage3 > /dev/null
           test -s gate-stage3.c
           SIZE=$(wc -c < gate-stage3.c)
@@ -1288,7 +1292,8 @@ jobs:
       # than reusing yo-musl.c, because that one is mimalloc-flavored: it
       # needs mimalloc's headers and static.c, and stops at #error without
       # them. The published file must not depend on what the user happens to
-      # have installed, so the arm is libc-flavored (--allocator system).
+      # have installed, so the arm is libc-flavored: src/main-system.yo, the
+      # root that declares `global_allocator :: System;`.
       # Emitted by the SHIPPED gen-2 binary, not the seed — same bootstrap
       # veil as the bundle: a seed-emitted yo.c compiles into a compiler
       # whose own `yo build` machinery hangs on the first poll-yield.
@@ -1299,7 +1304,7 @@ jobs:
           YO_MAIN_STACK_MB: "4096"
         run: |
           mkdir -p portable-arm
-          ./yo-musl compile src/main.yo --optimize 2 --allocator system \
+          ./yo-musl compile src/main-system.yo --optimize 2 \
             --std-path ./std --emit-c --skip-c-compiler \
             -o "portable-arm/${{ matrix.portable_target }}" > /dev/null
           ls -la "portable-arm/${{ matrix.portable_target }}.c"

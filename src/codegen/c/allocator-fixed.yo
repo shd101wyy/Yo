@@ -22,15 +22,6 @@
 { Emitter } :: import("../../emitter.yo");
 { CodeGenContext } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
-/// `__yo_aligned_free` takes the block's alignment as a second argument
-/// (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.3 C3) and, until std passes it
-/// (Generation B), still the pointer alone: `__YO_ALIGNED_FREE_1(p)` and
-/// `__YO_ALIGNED_FREE_2(p, align)` are each arm's two forms, picked by the
-/// argument count.
-emit_aligned_free_arity :: (fn(emitter : &mut Emitter) -> unit)({
-  emitter.emit_header_line("#define __YO_ALIGNED_FREE_PICK(_1, _2, NAME, ...) NAME");
-  emitter.emit_header_line("#define __yo_aligned_free(...) __YO_ALIGNED_FREE_PICK(__VA_ARGS__, __YO_ALIGNED_FREE_2, __YO_ALIGNED_FREE_1, 0)(__VA_ARGS__)");
-});
 /// Emit the `#define __yo_malloc __yo_fixed_malloc` family and the external
 /// prototypes into the header section. Mirrors the shape of the mimalloc /
 /// system arms in `collection.yo`.
@@ -45,15 +36,13 @@ emit_fixed_allocator_defines :: (fn(emitter : &mut Emitter) -> unit)({
 #define __yo_realloc __yo_fixed_realloc
 #define __yo_free __yo_fixed_free
 #define __yo_aligned_alloc __yo_fixed_aligned_alloc
-#define __YO_ALIGNED_FREE_1(p) __yo_fixed_free(p)
-#define __YO_ALIGNED_FREE_2(p, a) __yo_fixed_free(p)
+#define __yo_aligned_free(p, a) __yo_fixed_free(p)
 void* __yo_fixed_malloc(size_t size);
 void* __yo_fixed_calloc(size_t nmemb, size_t size);
 void* __yo_fixed_realloc(void* ptr, size_t size);
 void __yo_fixed_free(void* ptr);
 void* __yo_fixed_aligned_alloc(size_t alignment, size_t size);`
   );
-  emit_aligned_free_arity(emitter);
 });
 /// Emit the allocator implementation + the fixed-arm `__yo_alloc_fail` into
 /// the code section. `heap_bytes` is validated upstream (granule-aligned,
@@ -555,4 +544,4 @@ static void ${name}(char* buf, size_t n, size_t bytes) {
   snprintf(buf, n, "%.1f %s", v, unit);
 }`
 );
-export(emit_fixed_allocator_defines, emit_fixed_allocator_impl, emit_heap_format_size, emit_aligned_free_arity);
+export(emit_fixed_allocator_defines, emit_fixed_allocator_impl, emit_heap_format_size);

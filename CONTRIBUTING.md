@@ -56,7 +56,7 @@ enforced there. If you touch async code, also run the front half of a compile
 (about 3 minutes):
 
 ```bash
-$ yo compile src/main.yo --skip-c-compiler
+$ yo compile src/main.yo --skip-c-compiler --std-path ./std
 ```
 
 Build the compiler from source with its own build file,

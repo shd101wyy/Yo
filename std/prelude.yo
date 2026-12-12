@@ -10216,11 +10216,12 @@ extern(
   __yo_free :
     (fn(ptr : ?*void) -> unit),
   // The aligned family, for a payload aligned above what `__yo_malloc`
-  // guarantees (16). `aligned_free` releases only `aligned_alloc` blocks.
+  // guarantees (16). `aligned_free` releases only `aligned_alloc` blocks and
+  // is told the alignment they were allocated with.
   __yo_aligned_alloc :
     (fn(alignment : usize, size : usize) -> ?*void),
   __yo_aligned_free :
-    (fn(ptr : ?*void) -> unit)
+    (fn(ptr : ?*void, alignment : usize) -> unit)
 );
 // A placed `Box` cell's owner record: `{ctx, vtable}`, the layout of
 // `std/allocator.yo`'s `_AllocPrefix` and codegen's `__yo_alloc_prefix_t`, in
@@ -10404,7 +10405,7 @@ impl(
         owner.vtable.*.free(owner.ctx, .Some((*void)(unsafe(payload.sub(span)))), span + sz, span);
       },
       (sz == usize(0)) => (),
-      (al > _BOX_MALLOC_ALIGN) => __yo_aligned_free(.Some((*void)(payload))),
+      (al > _BOX_MALLOC_ALIGN) => __yo_aligned_free(.Some((*void)(payload)), al),
       true => __yo_free(.Some((*void)(payload)))
     );
   }),

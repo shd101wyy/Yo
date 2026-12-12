@@ -50,7 +50,7 @@ $ yo check ./src --watch
 还要跑一遍编译的前半段（约 3 分钟）：
 
 ```bash
-$ yo compile src/main.yo --skip-c-compiler
+$ yo compile src/main.yo --skip-c-compiler --std-path ./std
 ```
 
 用编译器自己的构建文件 [`build.yo`](../../build.yo) 从源码构建编译器，产物位于
