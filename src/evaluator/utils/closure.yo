@@ -1169,12 +1169,25 @@ closure_signature_key :: (fn(fn_ty : &TypeValue) -> String)(
     _ => String.new()
   )
 );
-/// `t` with every `&` / `&mut` layer removed: where a reference capture's
-/// key reads its SomeT resolution.
+/// `t` with every pointer and reference layer removed: where the key of a
+/// capture that holds an address (a lent parameter's field is `*(T)`) reads
+/// its SomeT resolution.
 _capture_key_peel_references :: (fn(t : &TypeValue) -> TypeValue)({
   (cur : TypeValue) = Rc.clone(t);
-  while(t_slot_is_borrow(&cur), {
-    cur = t_slot_pointee(&cur);
+  (more : bool) = true;
+  while(more, {
+    match(
+      Rc.clone(cur),
+      Rc(.Pointer(pk_p)) => {
+        cur = Rc.clone(pk_p);
+      },
+      Rc(.Reference(pk_r, _, _)) => {
+        cur = Rc.clone(pk_r);
+      },
+      _ => {
+        more = false;
+      }
+    );
   });
   cur
 });
@@ -1281,12 +1294,12 @@ create_capture_type_and_value :: (
         // concrete struct value (clang error; the forwarded-closure family,
         // tests/closure-param-forwarding.test.yo arm 2). Append the resolved
         // identity so the two eras mint DISTINCT capture structs. A capture
-        // of a lent `&Impl(Fn(...))` parameter is a `Reference` to such a
-        // SomeT and prints alike in both eras too: the def era's field
-        // lowered to `void **` and the spec era stored the address of a
-        // typed function pointer in it
+        // of a lent `&Impl(Fn(...))` parameter holds its address, a `*(T)`
+        // over such a SomeT, and prints alike in both eras too: the def
+        // era's field lowered to `void **` and the spec era stored the
+        // address of a typed function pointer in it
         // (issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md),
-        // so the resolution is read through the reference layers.
+        // so the resolution is read through the pointer layers.
         match(
           field_types.get(csi).cloned(),
           .Some(ck_t) => match(
