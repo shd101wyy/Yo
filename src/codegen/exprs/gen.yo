@@ -248,9 +248,12 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     },
     .None => Option(ArrayList(ClosureParamSlot)).None
   );
-  cbr := frame_cross_boundary(&info.body, &kinded, &param_slots, &struct_id, context);
+  entry_locals := ArrayList(CapturedVariable).new();
+  match(&param_local, .Some(pl) => entry_locals.push(pl.clone()), .None => ());
+  cbr := frame_cross_boundary(&info.body, &kinded, &param_slots, &entry_locals, &struct_id, context);
   // The parameter's local is a frame field when it crosses a `yield`, as any
-  // local is; otherwise the step's own C local.
+  // local is (one with drop glue lives to the body's end); otherwise the
+  // step's own C local.
   param_crosses := match(&param_local, .Some(pl) => cbr.cross_boundary_ids.contains(&pl.base.id.to_string()), .None => false);
   param_by_value_ref := (
     param_local.is_some() && t_slot_is_borrow(&info.resume) && !t_slot_is_mut_ref(&info.resume) && type_is_sized(&t_slot_pointee(&info.resume)) && !match(fn_abi_param_is_ptr(&get_func_type(&info.closure_fid)).get(usize(0)).copied(), .Some(b) => b, .None => false)
