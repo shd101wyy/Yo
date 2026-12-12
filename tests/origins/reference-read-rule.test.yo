@@ -1065,6 +1065,13 @@ _rr_mixed_cond :: (fn(k : &mut _RrS, c : bool) -> unit)({
   v := cond(c => k, true => _rr_bump(k));
   v.n = (v.n + i32(1));
 });
+// A later arm's generic projection binds its binder from the pointee of the
+// earlier arms' reference type, its expected type.
+_rr_idm :: (fn(generic(T : Type), x : &mut T) -> &mut T)(x);
+_rr_generic_arms :: (fn(h : &mut _RrS, c : bool) -> unit)({
+  t := match(c, true => _rr_bump(h), false => _rr_idm(h));
+  t.n = (t.n + i32(2));
+});
 test("A chain mixing a reference binding and a projection call binds the reference", {
   mut(s) := _RrS(n : i32(0));
   _rr_mixed_match(&mut s, true);
@@ -1073,10 +1080,14 @@ test("A chain mixing a reference binding and a projection call binds the referen
   assert(s.n == i32(9), "the call's arm");
   _rr_mixed_cond(&mut s, false);
   assert(s.n == i32(11), "a cond");
+  _rr_generic_arms(&mut s, false);
+  assert(s.n == i32(13), "a generic projection in a later arm");
+  _rr_generic_arms(&mut s, true);
+  assert(s.n == i32(16), "the first arm");
 });
 // A projection call of the other mode is no `&mut` result.
 _rr_shared :: (fn(s : &_RrS) -> &_RrS)(s);
-comptime_expect_error(_rr_mode_mismatch :: (fn(h : &mut _RrS) -> &mut _RrS)(_rr_shared(h)), "");
+comptime_expect_error(_rr_mode_mismatch :: (fn(h : &mut _RrS) -> &mut _RrS)(_rr_shared(h)), "`_rr_shared` is a read projection (`-> &T`)");
 // A block-local root stays E0911 through a block-local reference binding.
 comptime_expect_error(
   _rr_local_root :: (fn() -> unit)({
@@ -1087,14 +1098,14 @@ comptime_expect_error(
     };
     _ := t.n;
   }),
-  ""
+  "Cannot end this block while its result borrows `w`"
 );
-// An arm that yields `h` moves it into the binding.
+// The binding holds what an arm yields: `h` is reached only through `t`.
 comptime_expect_error(
   _rr_arm_moves :: (fn(h : &mut _RrS, c : bool) -> unit)({
     t := match(c, true => h, false => _rr_bump(h));
     h.n = i32(1);
     t.n = i32(2);
   }),
-  ""
+  "`t` borrows `h` with `&mut` and is still live"
 );

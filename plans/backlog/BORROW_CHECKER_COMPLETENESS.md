@@ -402,6 +402,15 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   Compiler-synthesized code keeps the old reading unless the slot takes a reference to a reference
   (`deref_rule_applies`, `is_self_lend_forced`), as for a binding
   (`issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md`).
+- 2026-12-13 (v0.2.89 lane `rf1b`, `armref`): P8b's projection-call half landed. A call in a `-> &T` / `-> &mut T`
+  result position is a result leaf: a projection call is lent on as `&f(x)` is, and any other call is judged as
+  written. The "write `&r.get()`" clause of the decision-24 message is deleted, and `rrb_forward_bare` is positive.
+  The field-read half and `through_cell` are open. P2's R-TAIL leaves now also cover a statement whose value is
+  discarded, a block whose tail names its own reference binding (the block's scope-closed origin), and a shape
+  form's lowering (marked by node). An arm that yields a moved `&mut` binding is not moved twice
+  (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`). Open neighbours:
+  `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`
+  and `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
 - 2026-11-09: R3 landed (VERDICTS-23: a specialization keeps the declared shape of its slots). A by-value slot whose
   type becomes a reference at a specialization (`-> T` / `v : T` at `T := &U`) is `ValueSlot(&U)`, a node of its own
   next to the borrow `Reference` slot, so `-> T` is a reference VALUE (a pointer), no longer lowered as a projection,
