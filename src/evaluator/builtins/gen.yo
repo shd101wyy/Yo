@@ -50,6 +50,7 @@ pragma(Pragma.AllowUnsafe);
   make_err_expr,
   BK_TUPLE,
   BK_BEGIN,
+  BK_COLON,
   BK_ANON_STRUCT,
   BF_OLD,
   BF_YIELDS,
@@ -71,7 +72,9 @@ pragma(Pragma.AllowUnsafe);
   expr_info_set_origin,
   expr_info_lowered_to,
   some_resolution,
-  LocalBorrowPlace
+  LocalBorrowPlace,
+  ExprInfoTable,
+  scope_variables
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take } :: import("../../utils.yo");
@@ -1536,7 +1539,13 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   evaluated := try(evaluate_expression_raw(&pred, &cur_env, ctx));
   ctx.is_evaluating_contract_predicate = prev_pred;
   cur_env.pop_frame();
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(pi) => { cur_env = expr_info_adopt_env(&pi); }, .None => ());
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(pi) => {
+      cur_env = expr_info_adopt_env(&pi);
+    },
+    .None => ()
+  );
   out_info := new_expr_info(&cur_env, &t_bool());
   out_info.set_value(Option(EvalValue).Some(create_unknown_val(t_bool())));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
@@ -1561,13 +1570,17 @@ _capture_names :: (fn(closure : &AstExpr) -> ArrayList(String))({
   match(
     decl,
     .Some(d) => if(ast_expr_is_capture_list_params(&d), {
-      match(&d, Rc(.FnCall(_, cl, _, _, _)) => {
-        caps := ast_call_args_unmarked(&cl.*);
-        (ci : usize) = usize(0);
-        while(ci < caps.len(), ci = (ci + usize(1)), {
-          match(_first_atom(&caps(ci)), .Some(n) => out.push(n), .None => ());
-        });
-      }, Rc(.Atom(_, _)) => ());
+      match(
+        &d,
+        Rc(.FnCall(_, cl, _, _, _)) => {
+          caps := ast_call_args_unmarked(&cl.*);
+          (ci : usize) = usize(0);
+          while(ci < caps.len(), ci = (ci + usize(1)), {
+            match(_first_atom(&caps(ci)), .Some(n) => out.push(n), .None => ());
+          });
+        },
+        Rc(.Atom(_, _)) => ()
+      );
     }),
     .None => ()
   );
@@ -1588,6 +1601,107 @@ _first_atom :: (fn(e : &AstExpr) -> Option(String))(
     }
   )
 );
+/// A clause's checks are copied to every `yield` and every `try` of the
+/// body, and a state machine knows a local by its name and the site that
+/// declares it, so the names a clause declares (a `match` arm's binding, a
+/// `:=`) are renamed in each copy. `_YIELDS_BINDER` marks them in the
+/// template, and `_fresh_check` gives one copy its own names.
+_YIELDS_BINDER :: "__yo_yb_";
+(mut(g_yields_copy_counter) : usize) = usize(0);
+/// The site `module:row:column` of `tok`.
+_token_site :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`);
+/// The sites of the identifier atoms of `e`.
+_atom_sites :: (fn(e : &AstExpr, out : &mut HashSet(String)) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if(t.*.*.kind == TokenKind.Identifier, {
+      out.insert(_token_site(&t.*));
+    }),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      recur(&f.*, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        recur(&args(i), out);
+      });
+    }
+  )
+);
+/// `e` (an evaluated clause body) with fresh ids and every read of a name
+/// declared inside `e` (its declaring atom among `sites`) renamed to
+/// `_YIELDS_BINDER` + the name. A member name and a named argument's label
+/// are not reads.
+_mark_binders :: (fn(e : &AstExpr, sites : &HashSet(String), table : &ExprInfoTable) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => {
+      name := t.*.*.value.*.clone();
+      declared_inside := (
+        (t.*.*.kind == TokenKind.Identifier) && match(
+          expr_info_table_get(table, ast_expr_id(e)),
+          .Some(info) => match(
+            scope_variables(ast_expr_id(e), &info.env(), &name).last().cloned(),
+            .Some(v) => sites.contains(&_token_site(&v.*.token)),
+            .None => false
+          ),
+          .None => false
+        )
+      );
+      if(declared_inside, {
+        marked := String.from(_YIELDS_BINDER);
+        marked.push_str(name.as_str());
+        contract_synth_atom(&marked, &t.*)
+      }, clone_expr_fresh_ids(e))
+    },
+    Rc(.FnCall(_, f, Rc(args), infix, tok)) => {
+      is_member := ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2)));
+      is_label := ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).Some(usize(2)));
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(
+          cond(
+            (is_member && (i == usize(1))) => clone_expr_fresh_ids(&args(i)),
+            (is_label && (i == usize(0)) && ast_expr_is_atom(&args(i))) => clone_expr_fresh_ids(&args(i)),
+            true => recur(&args(i), sites, table)
+          )
+        );
+      });
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&f.*, sites, table), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// The names in `e` that `_mark_binders` marked.
+_marked_names :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if(t.*.*.value.*.starts_with(_YIELDS_BINDER) && !out.contains(&t.*.*.value.*), {
+      out.push(t.*.*.value.*.clone());
+    }),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      recur(&f.*, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        recur(&args(i), out);
+      });
+    }
+  )
+);
+/// One copy of the check `c`, its marked names made its own.
+_fresh_check :: (fn(c : &AstExpr) -> AstExpr)({
+  from := ArrayList(String).new();
+  _marked_names(c, &mut from);
+  if(from.len() == usize(0), {
+    return(clone_expr_fresh_ids(c));
+  });
+  g_yields_copy_counter = (g_yields_copy_counter + usize(1));
+  copy := g_yields_copy_counter;
+  to := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < from.len(), i = (i + usize(1)), {
+    to.push(`${from(i)}_${copy.to_string()}`);
+  });
+  contract_rename_names_fresh(c, &from, &to)
+});
 /// The identifiers `e` reads outside every `old(...)`, with their tokens. A
 /// member name (`x.f`) is not a read.
 _reads_outside_old :: (fn(e : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
@@ -1626,7 +1740,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
         stmts.push(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &x, &tok.*));
         (ki : usize) = usize(0);
         while(ki < checks.len(), ki = (ki + usize(1)), {
-          stmts.push(clone_expr_fresh_ids(&checks(ki)));
+          stmts.push(_fresh_check(&checks(ki)));
         });
         y_args := ArrayList(AstExpr).new();
         y_args.push(contract_synth_atom(&String.from(_YIELDS_ITEM), &tok.*));
@@ -1638,31 +1752,43 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
       });
       branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
       (changed : bool) = false;
-      new_callee := match(recur(&callee.*, checks, item_ty), .Some(c) => {
-        changed = true;
-        c
-      }, .None => Rc.clone(callee.*));
+      new_callee := match(
+        recur(&callee.*, checks, item_ty),
+        .Some(c) => {
+          changed = true;
+          c
+        },
+        .None => Rc.clone(callee.*)
+      );
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         a := Rc.clone(args(i));
         if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
-          match(&a, Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
-            recur(&arm(usize(1)), checks, item_ty),
-            .Some(nb) => {
-              changed = true;
-              arm2 := ArrayList(AstExpr).new();
-              arm2.push(Rc.clone(arm(usize(0))));
-              arm2.push(nb);
-              new_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
-            },
-            .None => new_args.push(Rc.clone(a))
-          ), Rc(.Atom(_, _)) => new_args.push(Rc.clone(a)));
+          match(
+            &a,
+            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
+              recur(&arm(usize(1)), checks, item_ty),
+              .Some(nb) => {
+                changed = true;
+                arm2 := ArrayList(AstExpr).new();
+                arm2.push(Rc.clone(arm(usize(0))));
+                arm2.push(nb);
+                new_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
+              },
+              .None => new_args.push(Rc.clone(a))
+            ),
+            Rc(.Atom(_, _)) => new_args.push(Rc.clone(a))
+          );
         }, {
-          match(recur(&a, checks, item_ty), .Some(na) => {
-            changed = true;
-            new_args.push(na);
-          }, .None => new_args.push(a));
+          match(
+            recur(&a, checks, item_ty),
+            .Some(na) => {
+              changed = true;
+              new_args.push(na);
+            },
+            .None => new_args.push(a)
+          );
         });
       });
       if(changed, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), new_callee, Rc.new(new_args), infix.*, Rc.clone(tok.*)))), Option(AstExpr).None)
@@ -1708,7 +1834,9 @@ splice_yields_checks :: (
     result_type : &Option(AstExpr),
     param_names : &ArrayList(String),
     param_slots : &ArrayList(TypeValue),
-    in_erased_fn : bool
+    in_erased_fn : bool,
+    /// The info of the evaluated clauses.
+    table : &ExprInfoTable
   ) -> Result(AstExpr, AnyError)
 )({
   clauses := ArrayList(AstExpr).new();
@@ -1773,7 +1901,9 @@ splice_yields_checks :: (
     from.push(ast_expr_text(&lam_args(usize(0))).*.clone());
     to := ArrayList(String).new();
     to.push(String.from(_YIELDS_ITEM));
-    hoisted := contract_hoist_old(&clone_expr_fresh_ids(&lam_args(usize(1))), &mut snapshots);
+    sites := HashSet(String).new();
+    _atom_sites(&lam_args(usize(1)), &mut sites);
+    hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &sites, table), &mut snapshots);
     checks.push(contract_assert_call(&contract_rename_names_fresh(&hoisted, &from, &to), &cl, &String.from("yields failed")));
   });
   // The closure, its body checked at each `yield` and its capture list
@@ -1793,9 +1923,13 @@ splice_yields_checks :: (
   new_closure := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), c_arrow, Rc.new(ca2), c_infix, Rc.clone(c_tok)));
   site := _site_key(&c_tok);
   g_gen_yields_checks.with_mut({ k : site.clone(), checks }(m) => m.insert(k, checks));
-  match(&item_ty, .Some(it) => {
-    g_gen_yields_item_types.with_mut({ k : site.clone(), t : Rc.clone(it) }(m) => m.insert(k, t));
-  }, .None => ());
+  match(
+    &item_ty,
+    .Some(it) => {
+      g_gen_yields_item_types.with_mut({ k : site.clone(), t : Rc.clone(it) }(m) => m.insert(k, t));
+    },
+    .None => ()
+  );
   owned_keys_record(&g_gen_yields_owned, &site);
   gc := gen_call.unwrap();
   g_callee := match(&gc, Rc(.FnCall(_, gcal, _, _, _)) => Rc.clone(gcal.*), Rc(.Atom(_, _)) => make_err_expr());
@@ -1817,23 +1951,35 @@ _with_captures :: (fn(lhs : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExp
   names := ArrayList(AstExpr).new();
   (si : usize) = usize(0);
   while(si < snapshots.len(), si = (si + usize(1)), {
-    match(_first_atom(&Rc.clone(ast_call_args_unmarked(&snapshots(si))(usize(0)))), .Some(n) => names.push(contract_synth_atom(&n, &tok)), .None => ());
+    // The entry `n : n`: the parse writes a bare capture `n` that way.
+    match(
+      _first_atom(&Rc.clone(ast_call_args_unmarked(&snapshots(si))(usize(0)))),
+      .Some(n) => {
+        pun := ArrayList(AstExpr).new();
+        pun.push(contract_synth_atom(&n, &tok));
+        pun.push(contract_synth_atom(&n, &tok));
+        names.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_COLON), &tok), Rc.new(pun), true, Rc.clone(tok))));
+      },
+      .None => ()
+    );
   });
   if(ast_expr_is_capture_list_params(lhs), {
-    return(match(
-      lhs,
-      Rc(.FnCall(_, cl, Rc(ps), inf, t)) => match(
-        &cl.*,
-        Rc(.FnCall(_, cl_head, Rc(caps), cl_inf, cl_t)) => {
-          caps2 := caps.clone();
-          caps2.extend(names);
-          new_cl := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(cl_head.*), Rc.new(caps2), cl_inf.*, Rc.clone(cl_t.*)));
-          Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), new_cl, Rc.new(ps.clone()), inf.*, Rc.clone(t.*)))
-        },
+    return(
+      match(
+        lhs,
+        Rc(.FnCall(_, cl, Rc(ps), inf, t)) => match(
+          &cl.*,
+          Rc(.FnCall(_, cl_head, Rc(caps), cl_inf, cl_t)) => {
+            caps2 := caps.clone();
+            caps2.extend(names);
+            new_cl := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(cl_head.*), Rc.new(caps2), cl_inf.*, Rc.clone(cl_t.*)));
+            Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), new_cl, Rc.new(ps.clone()), inf.*, Rc.clone(t.*)))
+          },
+          Rc(.Atom(_, _)) => Rc.clone(lhs.*)
+        ),
         Rc(.Atom(_, _)) => Rc.clone(lhs.*)
-      ),
-      Rc(.Atom(_, _)) => Rc.clone(lhs.*)
-    ));
+      )
+    );
   });
   // `() => …`: `{ snapshots }() => …`.
   new_cl := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_ANON_STRUCT), &tok), Rc.new(names), false, Rc.clone(tok)));
@@ -1849,7 +1995,7 @@ fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : 
       stmts := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < checks.len(), i = (i + usize(1)), {
-        stmts.push(clone_expr_fresh_ids(&checks(i)));
+        stmts.push(_fresh_check(&checks(i)));
       });
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &t.*), Rc.new(stmts), false, Rc.clone(t.*)))
     }, Rc.clone(e.*)),
