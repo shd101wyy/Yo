@@ -378,7 +378,7 @@ The rule:
 1. **Who owes.** Every module-level function and inherent method with a body, exported or not, that returns a value or takes a `&mut` parameter. After item 3's shapes that is 2,090 functions in `std/` and 6,451 in `src/` on 2026-12-09; 9 more carry an `ensures` already.
 2. **What counts as a spec.** One of four; anything else is `unspecified`.
    - *A contract:* at least one `ensures` clause that is not `trivial` and that something checks. Either the solver proves it, or it is an assert at every return.
-   - *Its definition:* the function is spec-transparent, so every caller's proof reads its body. E0928 already forbids a contract on a function that a specification calls.
+   - *Its definition:* the function is spec-transparent, so every caller's proof reads its body. E0928 already forbids a contract on a function that a specification calls. An observer (`LEXICAL_HANDLERS.md` §7.4: a contract-free `self : &Self` member that a clause of its own trait reads) is specified the same way, by its definition in each `impl`, which E0637 checks; the summary counts it as its own class. A contract would make it uncallable from the clause that reads it (E0928). A contract-free trait member that no clause reads owes as before ([`VERDICTS-114`](../verdicts/VERDICTS-114-lh2-observer-definition.md)).
    - *Its trait:* an `impl` method or a trait default inherits the trait method's contract. The debt is the trait's: a trait method owes a contract, or a law of its trait that names it, once.
    - *It is specification:* `logic`, `lemma`, `law`.
 3. **Owes nothing, by shape, and is counted by class:**

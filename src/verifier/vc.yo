@@ -71,6 +71,7 @@ pragma(Pragma.AllowUnsafe);
   resolve_verify_mode,
   _is_contract_assert_call
 } :: import("../evaluator/builtins/contracts.yo");
+{ trait_member_is_observer } :: import("../evaluator/values/type-trait-methods.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -7638,6 +7639,14 @@ _callee_call_term :: (
     );
     // GCM-4: a bound's contracted member, called on a type variable of an
     // abstractly verified body.
+    // LEXICAL_HANDLERS §7.4 (OB2): an observer read through the bound.
+    match(
+      lookup_bound_member_call(&ast_expr_id(&callee_atom).to_string()),
+      .Some(obm) => if(trait_member_is_observer(&obm.trait_id, &obm.label), {
+        return(_observer_app_term(ctx, e, args, info, &obm));
+      }),
+      .None => ()
+    );
     match(
       (lookup_bound_member_call(&ast_expr_id(&callee_atom).to_string()), callsite_contracts_for(ast_expr_id(e).to_string())),
       (.Some(bm), .Some(cs)) => {
@@ -8154,6 +8163,71 @@ _callee_call_term :: (
     _frame_havoc_lists(ctx, &havoc_names);
   });
   Option(VcTerm).Some(ret_var)
+});
+/// LEXICAL_HANDLERS §7.4 (OB2): the observer `bm` read through a bound or a
+/// trait object. Nothing is known of it but that it is a function: the call
+/// is an uninterpreted function of its arguments' terms (the receiver's
+/// first), one per member and argument sorts, so equal receiver terms give
+/// equal results. A `&mut` call on the receiver rebinds it to a fresh term
+/// (`_bound_member_call_term`), and the member's `ensures` relates the
+/// observer's value on the new term to its value on the old one. Each
+/// `impl`'s body has a `logic` function's form (OB3, E0637), which is what
+/// makes it such a function.
+_observer_app_term :: (
+  fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo, bm : &BoundMemberCall) -> Option(VcTerm)
+)({
+  callee_params := bm.params.clone();
+  eff_args := _call_bound_args(e, &_method_effective_args(ctx, e, args, &callee_params), callee_params.len());
+  if(eff_args.len() != callee_params.len(), {
+    _fail_subset(ctx, `a read of the observer \`${bm.label}\` whose arguments do not match its parameters`, e);
+    return(Option(VcTerm).None);
+  });
+  arg_terms := ArrayList(VcTerm).new();
+  arg_sorts := ArrayList(VcSort).new();
+  (sort_key : String) = String.new();
+  (i : usize) = usize(0);
+  while(i < eff_args.len(), {
+    a := match(eff_args.get(i).cloned(), .Some(x_) => x_, .None => make_err_expr());
+    at_t := match(
+      _expr_term(ctx, &a),
+      .Some(t) => t,
+      .None => {
+        return(Option(VcTerm).None);
+      }
+    );
+    srt := match(
+      _term_sort(&at_t),
+      .Some(s1) => Option(VcSort).Some(s1),
+      .None => match(expr_info_table_get(&ctx.table, ast_expr_id(&a)), .Some(ainf) => _type_sort(&ainf.ty()), .None => Option(VcSort).None)
+    );
+    match(
+      srt,
+      .Some(s2) => {
+        sort_key = `${sort_key}_${_smt_sanitize(&encode_sort(&s2))}`;
+        arg_sorts.push(s2);
+      },
+      .None => {
+        _fail_subset(ctx, `a read of the observer \`${bm.label}\` with an argument of an unmodeled sort`, &a);
+        return(Option(VcTerm).None);
+      }
+    );
+    arg_terms.push(at_t);
+    i = (i + usize(1));
+  });
+  res_sort := match(
+    _type_sort(&info.ty()),
+    .Some(rs) => rs,
+    .None => {
+      _fail_subset(ctx, `a read of the observer \`${bm.label}\` whose result is of an unmodeled sort`, e);
+      return(Option(VcTerm).None);
+    }
+  );
+  fname := `__yo_obs_${_smt_sanitize(&bm.trait_id)}_${_smt_sanitize(&bm.label)}${sort_key}`;
+  if(!ctx.gfn_keys.contains(fname.clone()), {
+    ctx.gfn_keys.push(fname.clone());
+    ctx.fun_decls.push(VcFunDecl(name : fname.clone(), args : arg_sorts, result : res_sort));
+  });
+  Option(VcTerm).Some(Rc.new(VcTermNode.Ctor(name : fname, args : arg_terms)))
 });
 /// GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS §7.2, LH-1): the call `e`
 /// of the trait member `bm` on a type variable of an abstractly verified

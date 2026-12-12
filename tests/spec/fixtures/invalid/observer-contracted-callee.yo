@@ -1,0 +1,25 @@
+// INVALID program (LEXICAL_HANDLERS §7.4 OB3, VERDICTS-114 F2): a function
+// with a contract is not callable from a specification, whose meaning is the
+// callee's body, and an observer's implementation is what a clause of its
+// trait means: `normalized` carries an `ensures`, so `count` may not call it,
+// not even through `scaled`, a contract-free function (E0637).
+normalized :: (fn(x : i64, ensures(r >= i64(0))) -> (r : i64))(
+  cond((x < i64(0)) => i64(0), true => x)
+);
+scaled :: (fn(x : i64) -> i64)(normalized(x) * i64(2));
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(2)))) -> unit)
+);
+
+Steps :: struct(n : i64);
+impl(
+  Steps,
+  Counter(
+    count : (fn(self : &Self) -> i64)(scaled(self.n)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);

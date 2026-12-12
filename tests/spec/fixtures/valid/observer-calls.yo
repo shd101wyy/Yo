@@ -1,0 +1,38 @@
+// LEXICAL_HANDLERS §7.4 OB3 (VERDICTS-114 F2): an observer's implementation
+// may call what a specification may call. On `i32`, `count` calls `widen`, a
+// function without a contract whose body passes the same check; on
+// `ArrayList(i64)`, `size` reads the list through the list model's `len`.
+// Both implementations load (E0637 accepts both), and every task is `ok`:
+// `tick`'s task proves the `ensures` it inherits through `widen`'s body.
+pragma(Pragma.Verify);
+{ ArrayList } :: import("std/collections/array-list");
+
+widen :: (fn(x : i32) -> i64)(i64(x));
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+impl(
+  i32,
+  Counter(
+    count : (fn(self : &Self) -> i64)(widen(self.*)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i32(1));
+    })
+  )
+);
+
+Measured :: trait(
+  size : (fn(self : &Self) -> usize),
+  last_index : (fn(self : &Self, requires(self.size() > usize(0))) -> usize)
+);
+
+impl(
+  ArrayList(i64),
+  Measured(
+    size : (fn(self : &Self) -> usize)(self.len()),
+    last_index : (fn(self : &Self) -> usize)(self.len() - usize(1))
+  )
+);
