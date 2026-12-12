@@ -1553,7 +1553,10 @@ _BodyCheck :: struct(
   changed : bool
 );
 /// The declaration key of a binding: its declaring token's position.
-_decl_key :: (fn(t : &Token) -> String)(`${t.*.*.module_path.*}|${t.*.*.character.to_string()}`);
+/// A binding's identity in this body: where it is declared, and its name (a
+/// binding a literal makes without a declaration token binds with its
+/// name's synthetic token, which every such name shares the place of).
+_decl_key :: (fn(t : &Token) -> String)(`${t.*.*.module_path.*}|${t.*.*.character.to_string()}|${t.*.*.value.*}`);
 /// The variable the identifier atom `e` reads, through its evaluated env.
 _var_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
   match(
@@ -1568,6 +1571,29 @@ _var_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
     Rc(.FnCall(_, _, _, _, _)) => Option(Variable).None
   )
 );
+/// The key of the parameter `name` as the body reads it: a closure literal's
+/// parameter binds with the token its function type gives it, which need not
+/// be the literal's own, so the key is taken off a read of it.
+_param_read_key :: (fn(e : &AstExpr, name : &String, c : &_BodyCheck, ctx : &EvalContext) -> Option(String))({
+  x := _expanded(e, ctx);
+  match(
+    &x,
+    Rc(.Atom(_, t)) => if((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*), {
+      match(_var_of(&x, ctx), .Some(v) => if(!_is_body_local(&v, c), Option(String).Some(_decl_key(&v.*.token)), Option(String).None), .None => Option(String).None)
+    }, Option(String).None),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(_is_own_body(&x), {
+        return(Option(String).None);
+      });
+      match(recur(&callee.*, name, c, ctx), .Some(k) => return(Option(String).Some(k)), .None => ());
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(recur(&args(i), name, c, ctx), .Some(k) => return(Option(String).Some(k)), .None => ());
+      });
+      Option(String).None
+    }
+  )
+});
 /// The binding `v` is declared in the body (after the capture list), not
 /// the parameter.
 _is_body_local :: (fn(v : &Variable, c : &_BodyCheck) -> bool)(
@@ -1898,6 +1924,9 @@ _live_before :: (fn(e : &AstExpr, after : HashSet(String), c : &_BodyCheck, lv :
       if(ast_expr_is_atom_of(&x, BK_CONTINUE), {
         return(match(lv.loops.last(), .Some(l) => l.head.clone(), .None => after));
       });
+      if(g_debug_coro, {
+        eprintln(`[coro-live] ${ast_expr_token(&x).*.value.*} -> ${match(_var_of(&x, ctx), .Some(v) => _decl_key(&v.*.token), .None => String.from("none"))}`);
+      });
       match(
         _var_of(&x, ctx),
         .Some(v) => {
@@ -2214,6 +2243,8 @@ _first_yield_token :: (fn(e : &AstExpr, ctx : &EvalContext) -> Token)({
 /// The body checks of a `gen` or `coro` body: C6's crossing values (both
 /// kinds), and for a coroutine whose resume type borrows, C2's exits, C16's
 /// stores and C16's liveness (COROUTINES §2, §3).
+/// `YO_DEBUG_GEN`: trace the coroutine body checks.
+(g_debug_coro : bool) = debug_knob(`YO_DEBUG_GEN`).is_some();
 _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue, param : Option(Token), is_coro : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
   first := ast_expr_first_token(closure);
   mp := first.*.module_path.*.clone();
@@ -2230,13 +2261,24 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     rho_drops : HashSet(String).new(),
     changed : false
   );
+  match(&param, .Some(t) => match(_param_read_key(body, &t.*.*.value.*, &c, ctx), .Some(k) => {
+    c.param_key = Option(String).Some(k);
+  }, .None => ()), .None => ());
+  if(g_debug_coro, {
+    eprintln(`[coro-check] param=${match(&c.param_key, .Some(k) => k.clone(), .None => String.from("-"))} resume_borrows=${c.resume_borrows.to_string()} resume=${type_to_string(resume)}`);
+  });
   if(c.resume_borrows, {
-    match(&param, .Some(t) => _note_rho(&mut c, _decl_key(t), t.*.*.value.*.clone(), _drop_reads(resume)), .None => ());
+    match(&param, .Some(t) => _note_rho(&mut c, match(&c.param_key, .Some(k) => k.clone(), .None => _decl_key(t)), t.*.*.value.*.clone(), _drop_reads(resume)), .None => ());
     (rounds : usize) = usize(0);
     c.changed = true;
     while(c.changed && (rounds < usize(16)), rounds = (rounds + usize(1)), {
       c.changed = false;
       _taint_walk(body, &mut c, ctx);
+    });
+    if(g_debug_coro, {
+      for(&c.rho, k => {
+        eprintln(`[coro-check] rho ${k}`);
+      });
     });
     try(_check_rho_exits(body, &c, ctx));
     // The body's value leaves through `.Complete`.
