@@ -996,7 +996,7 @@ re-solves them.
 
 Two more counts are reported and never fail anything: `unprobed`, a clause
 the probe cannot encode (it names a value outside the subset, such as a
-`String`), and `restated`, a clause `r == e` where `e` is, as written, the
+float), and `restated`, a clause `r == e` where `e` is, as written, the
 expression the body yields. A restated clause is not trivial, but it says
 nothing a reader of the body does not already have.
 

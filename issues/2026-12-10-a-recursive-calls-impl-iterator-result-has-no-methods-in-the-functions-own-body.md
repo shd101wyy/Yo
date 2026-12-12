@@ -64,3 +64,35 @@ a boxed recursive `io.async` call (`_start_operand_c_type`).
 
 Open for non-`gen` bodies. The regression test is the reproducer, which
 type-checks once fixed.
+
+## The `Impl(Fn(...))` call (2026-12-12)
+
+Calling a recursive call's closure in the function's own body fails the same
+way at codegen, after `check` passes:
+
+```yo
+{ println } :: import("std/fmt");
+mk :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))(
+  cond(
+    (n == i64(0)) => Impl(Fn(x : i64) -> i64)(x),
+    true => {
+      v := mk(n - i64(1))(i64(1));
+      println(`${v}`);
+      mk(n - i64(1))
+    }
+  )
+);
+main :: (fn() -> unit)({
+  f := mk(i64(2));
+  println(`${f(i64(10))}`);
+});
+export(main);
+```
+
+The call dispatches on the unresolved SomeT, so it is emitted as a call
+through a function pointer cast of the closure struct (`operand of type
+'__yo_t_…' where arithmetic or pointer type is required`). The fix of
+[`2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c`](fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md)
+gave the recursive call's temp the callee's emitted type, which is all a
+returned call needs; a call or method on the value needs the hidden type in
+the evaluator, which is this issue.

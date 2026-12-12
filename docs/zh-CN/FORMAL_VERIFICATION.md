@@ -774,7 +774,7 @@ a trivial ensures claims nothing about the function`）；在带严格 pragma �
 所以只有修改契约才会重新求解。
 
 另有两个计数会被报告，但从不导致失败：`unprobed`，即探测无法编码的子句（它提及了子集
-之外的值，例如 `String`）；`restated`，即形如 `r == e`、而 `e` 正是函数体按原样产出的
+之外的值，例如浮点数）；`restated`，即形如 `r == e`、而 `e` 正是函数体按原样产出的
 表达式的子句。复述的子句不算平凡，但它没有说出读函数体的人不知道的任何东西。
 
 ## 自动义务（AoRTE）
