@@ -62,7 +62,7 @@ it can pass the argument through the vtable slot, and with none it reaches a
 path that emits a call to a malformed function. `could not transpile` is the
 definition-time evaluation failing inside the generated helper — the same
 family as the `void *` capture bug filed separately
-(`issues/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md`).
+(`issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md`).
 
 ## Workaround
 
@@ -77,5 +77,35 @@ That is the spelling chapter 3 uses for `Thunk.run`.
 
 ## Fix
 
-Open. The reproducer is the regression test; it should compile and print `hi`
-once fixed.
+Fixed 2026-12-12 (v0.2.88, branch `v0288/sicpfix`).
+
+**Root cause.** The program never called the `Dyn`. `f.*.()` is not call
+syntax: it parses as the member access `.(f.*, ())`, whose member is the
+unit expression `()`. A member is an atom (a field or method name, a tuple
+index, `*`, or a parenthesized operator such as `x.(==)`); `()` is none of
+them, so `_evaluate_property_access_node`
+(`src/evaluator/exprs/property-access.yo`) reached its fallthrough, which
+returns the node WITHOUT an ExprInfo for codegen's method-callee path. In
+value position the missing ExprInfo was reported (`Failed to evaluate, got
+(y.(()))`); in statement position nothing read it, so `check` passed and the
+body reached codegen with an untranspiled statement, which became the
+`failed to transpile` stub. Any receiver did this (`y.()` on an `i64` too),
+and `f.*.(x)` failed the same way, so "works with one argument" did not hold
+for this spelling either.
+
+The zero-argument `Dyn(Fn() -> unit)` call itself works: `f.*()` on an
+`Rc(Dyn(Fn() -> unit))`, `f.*.*()` through an `&Rc(Dyn(Fn() -> unit))`
+(`.*` once for the borrow, once for the `Rc`).
+
+**Change.** A member access whose member is not an atom is an error at the
+fallthrough, with a help line naming the call spellings:
+
+```text
+error: `()` after `.` names no member: a member is a field or method name, a tuple index, `*` or a parenthesized operator such as `.(==)`.
+  --> 2026-12-11-a-zero-argument-dyn-fn-unit-call-does-not-transpile.yo:6:7
+```
+
+**Test.** `tests/dyn.test.yo`: "a zero-argument Dyn(Fn() -> unit) is called
+through Rc and a lent Rc" (runs both spellings) and "`.()` after a value
+names no member and is a compile-time error" (`f.*.()` and `y.(y + 1)`,
+both accepted by `check` before the change).

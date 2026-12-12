@@ -10,7 +10,7 @@
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots } :: import("../../types/definitions.yo");
 { is_reference_struct_type, is_reference_enum_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type } :: import("../../types/guards.yo");
-{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type } :: import("../../types/utils.yo");
+{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name } :: import("../functions/context.yo");
@@ -3063,7 +3063,23 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                   .Some(ot_ovr) => {
                     c_type = ot_ovr;
                   },
-                  .None => ()
+                  // A result the site holds as an UNRESOLVED SomeT spells the
+                  // erasure `void*`, while the callee's prototype returns the
+                  // opaque `Impl(...)`'s hidden type by value: a function's
+                  // call of ITSELF, typed while its own body (the thing that
+                  // resolves the `Impl`) is evaluated
+                  // (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
+                  // The callee's emitted spelling is the C truth
+                  // (`emitted_return_type_string`).
+                  .None => if(is_some_type(&result_type) && is_some_type(&resolution_chain_end(&result_type)), {
+                    match(
+                      emitted_return_type_string(&fid, &mut context.base),
+                      .Some(ot_emitted) => if(!ot_emitted.is_empty(), {
+                        c_type = ot_emitted;
+                      }),
+                      .None => ()
+                    );
+                  })
                 )
               );
               already := match(&context.declared_temp_vars, .Some(s) => s.contains(tv.clone()), .None => false);

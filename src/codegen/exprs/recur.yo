@@ -5,13 +5,26 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_variable_name_for_codegen_at, get_type_string, fresh_local_name } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
-{ is_unit_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_some_type } :: import("../../types/guards.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _apply_ref_amp } :: import("./other-fn-call.yo");
-{ fn_abi_param_is_ptr } :: import("../../types/utils.yo");
-{ fn_param_slots, no_types } :: import("../../types/definitions.yo");
+{ fn_abi_param_is_ptr, resolution_chain_end } :: import("../../types/utils.yo");
+{ TypeValue, fn_param_slots, no_types } :: import("../../types/definitions.yo");
 { ArrayList } :: import("std/collections/array-list");
+/// The C type of a `recur`'s result temp. A result the site holds as an
+/// UNRESOLVED SomeT is the current function's own `Impl(...)` result, typed
+/// while the body that resolves it is evaluated; its spelling is the erasure
+/// `void*`, while the function's prototype returns the hidden type
+/// (`override_return_type_str`, the prototype's `_return_type_override`)
+/// (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
+_recur_result_c_type :: (fn(ty : &TypeValue, context : &mut FunctionGenerationContext) -> String)(
+  match(
+    if(is_some_type(ty) && is_some_type(&resolution_chain_end(ty)), context.override_return_type_str.clone(), Option(String).None),
+    .Some(rr_override) => rr_override,
+    .None => get_type_string(ty, &mut context.base)
+  )
+);
 /// Emit a recursive self-call `<currentFunctionName>(<args>)` as a statement:
 /// into the recur's result temp (or a fresh one), or bare for a unit result,
 /// so the call node's deferred drops are flushed after the call and
@@ -70,7 +83,7 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       match(
         &ei.variable_name(),
         .Some(temp_var) => if(!is_unit_type(&ei.ty()), {
-          c_type := get_type_string(&ei.ty(), &mut context.base);
+          c_type := _recur_result_c_type(&ei.ty(), context);
           temp_var_name := get_variable_name_for_codegen_at(ast_expr_id(expr), temp_var.clone(), Option(Environment).Some(ei.env()));
           already := match(&context.declared_temp_vars, .Some(s) => s.contains(temp_var_name.clone()), .None => false);
           if(!already, {
@@ -115,7 +128,7 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       fresh := fresh_local_name(String.from("__yo_recur"), context.base.current_function_name.clone());
       record_declared_temp_var(context, fresh.clone());
       fline := indent.clone();
-      fline.push_str(get_type_string(&ei.ty(), &mut context.base).as_str());
+      fline.push_str(_recur_result_c_type(&ei.ty(), context).as_str());
       fline.push_str(" ");
       fline.push_str(fresh.as_str());
       fline.push_str(" = ");

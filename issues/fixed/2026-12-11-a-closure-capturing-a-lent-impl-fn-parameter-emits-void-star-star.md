@@ -101,5 +101,30 @@ chapter 3 uses, and it costs one indirect call per element.
 
 ## Fix
 
-Open. The regression test is the reproducer, which must compile and print `5`
-once fixed; `src/codegen/`'s capture-struct builder is the place to look.
+Fixed 2026-12-12 (v0.2.88, branch `v0288/sicpfix`).
+
+**Root cause.** `ref_` takes an `Impl` parameter, so it is specialized per
+argument. With a named function (`&g`) the specialization's `next` is a
+`fn(n : i64) -> Rc(S)`, and the capture of a lent parameter holds its
+address: the field's type is `*(fn(n : i64) -> Rc(S))`. A function value in
+a data slot is the erased `void*` (`get_type_string`'s `Func` arm; a call
+through the slot casts back to the function type), so the field is
+`void **`. The parameter itself is emitted as a typed function pointer
+(the prototype generator), so `&next` is `R (**)(int64_t)`, and C does not
+convert that to `void **` implicitly. The capture-list lowering stored the
+address as is. With a closure argument the field is a pointer to the
+closure's capture struct and the address matched, which is why only a
+named function failed.
+
+**Change.** A borrow capture's address is cast to its field's C type when
+the field points at a function type (`_capture_address_as_field`,
+`src/codegen/exprs/closures.yo`). The spelling of the field is the design's
+erasure; the read through the field already cast `*field` back to the
+function type.
+
+The reproducer prints `5`.
+
+**Test.** `tests/closure-capture-list.test.yo`, "a capture list names a lent
+`&Impl(Fn(...))` parameter": a named function (fails the C compiler with the
+error above before the change) and a capturing closure (the control) lent to
+the same parameter.

@@ -608,6 +608,27 @@ test("a cond or match tail returns its arms' closure as an Impl(Fn) result", {
   assert(_impl_tail_generic(i32(8), true)() == i32(8), "generic, i32");
   assert(_impl_tail_generic(i64(9), false)() == i64(9), "generic, i64");
 });
+// A function returning `Impl(Fn(...))` that calls ITSELF: while its body is
+// evaluated the call's result is the unresolved `Impl`, whose C spelling is
+// `void*`, and its temp was declared so while the callee returns the closure
+// by value (issues/fixed/2026-12-11-a-recursive-function-returning-impl-fn-emits-invalid-c.md).
+_impl_rec_named :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))(
+  cond(
+    (n == i64(0)) => Impl(Fn(x : i64) -> i64)(x),
+    true => _impl_rec_named(n - i64(1))
+  )
+);
+_impl_rec_recur :: (fn(n : i64) -> Impl(Fn(x : f64) -> f64))(
+  cond(
+    (n == i64(0)) => Impl(Fn(x : f64) -> f64)(x + x),
+    true => recur(n - i64(1))
+  )
+);
+test("a recursive function returning Impl(Fn(...)) returns its own call's closure", {
+  assert(_impl_rec_named(i64(0))(i64(10)) == i64(10), "the base arm");
+  assert(_impl_rec_named(i64(3))(i64(11)) == i64(11), "three recursive calls by name");
+  assert(_impl_rec_recur(i64(2))(f64(1.5)) == f64(3.0), "through `recur`, an f64 result");
+});
 test("a closure returned through a cond tail keeps and releases its capture once", {
   before := g_cap_disposed;
   {

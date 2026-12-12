@@ -1371,3 +1371,20 @@ test("`recur` cannot call an `FnOnce` closure that owns its captures again", {
     "`recur` cannot call an `FnOnce(...)` closure again"
   );
 });
+// A capture list naming a lent `&Impl(Fn(...))` parameter bound to a named
+// function: the field holds the address of a function value, spelled
+// `void **` (a function value in a data slot is the erased `void*`), while
+// the parameter is a typed function pointer, so `&next` needed a cast to the
+// field's type (issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md).
+// The closure argument is the control: it compiled before.
+_ccl_next_of :: (fn(n : i64) -> i64)(n + i64(1));
+_ccl_force_through :: (fn(start : i64, next : &Impl(Fn(n : i64) -> i64)) -> i64)({
+  (th : Impl(Fn() -> i64)) = ({ next, head : start }() => next(head));
+  th()
+});
+test("a capture list names a lent `&Impl(Fn(...))` parameter", {
+  assert(_ccl_force_through(i64(4), &_ccl_next_of) == i64(5), "a named function lent to the parameter");
+  k := i64(3);
+  (triple : Impl(Fn(n : i64) -> i64)) = ({ k }(n : i64) => (n * k));
+  assert(_ccl_force_through(i64(4), &triple) == i64(12), "a closure lent to the parameter");
+});

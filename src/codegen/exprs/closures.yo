@@ -7,7 +7,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { type_implements_fn, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { ExprInfo, expr_info_closure_function_value, expr_info_capture_type, expr_info_capture_field_inits, some_resolution, scope_variables } :: import("../../expr-info.yo");
-{ type_is_sized } :: import("../../types/utils.yo");
+{ type_is_sized, resolution_chain_end } :: import("../../types/utils.yo");
 { declare_c_var_name, type_key, get_variable_name_for_codegen_at, ImplClosureCallInfo, get_type_string, sanitize_for_c_identifier, scope_stack_contains, c_field_name, fresh_local_name, unsized_place_fat_code } :: import("../utils/index.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { sm_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
@@ -240,6 +240,32 @@ _sm_moved_capture_read :: (fn(expr : &AstExpr, label : &String, sm_code : String
   context.base.emitter.defer_move_zero(marker.clone(), &stmts);
   `${sm_code} ${marker}`
 });
+/// The address a borrow capture stores, spelled as its field's C type. A
+/// function value in a data slot is the erased `void*` (`get_type_string`),
+/// so a field holding the address of a function-typed place is `void**`,
+/// while a function parameter's own C type is a typed function pointer: `&p`
+/// is `R (**)(A)`, which C does not convert implicitly. The field's spelling
+/// is the design's, so the address is cast to it (calls through the field
+/// cast back to the function type)
+/// (issues/fixed/2026-12-11-a-closure-capturing-a-lent-impl-fn-parameter-emits-void-star-star.md).
+_capture_address_as_field :: (fn(capture_ty : &TypeValue, fi : usize, addr : String, context : &mut FunctionGenerationContext) -> String)(
+  match(
+    capture_ty,
+    Rc(.Struct({ field_types : caf_fts })) => match(
+      caf_fts.get(fi),
+      .Some(caf_t) => {
+        caf_pointee := match(&caf_t, Rc(.Pointer(caf_p)) => Option(TypeValue).Some(Rc.clone(caf_p)), Rc(.Reference(caf_r, _, _)) => Option(TypeValue).Some(Rc.clone(caf_r)), _ => Option(TypeValue).None);
+        match(
+          caf_pointee,
+          .Some(caf_pt) => if(is_function_type(&resolution_chain_end(&caf_pt)), `((${get_type_string(&caf_t, &mut context.base)})${addr})`, addr),
+          .None => addr
+        )
+      },
+      .None => addr
+    ),
+    _ => addr
+  )
+);
 generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("Missing closure metadata"))));
   // A capture-record rebuild (a closure's clone) has no function value: its
@@ -306,7 +332,7 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
                     // The address of an unsized place (`v` with
                     // `v : &[T]` or `&str` captured as `{ v }`) is the fat
                     // pointer the place was read through, not `&` of it.
-                    if(match(context.base.get_expr_info(&cfi.init), .Some(cb_ei) => (!type_is_sized(&cb_ei.ty()) || (t_slot_is_borrow(&cb_ei.ty()) && !type_is_sized(&t_slot_pointee(&cb_ei.ty())))), .None => false), unsized_place_fat_code(&init_code), `(&(${init_code}))`),
+                    if(match(context.base.get_expr_info(&cfi.init), .Some(cb_ei) => (!type_is_sized(&cb_ei.ty()) || (t_slot_is_borrow(&cb_ei.ty()) && !type_is_sized(&t_slot_pointee(&cb_ei.ty())))), .None => false), unsized_place_fat_code(&init_code), _capture_address_as_field(&capture_ty, fi, `(&(${init_code}))`, context)),
                     init_code.clone()
                   )
                 );

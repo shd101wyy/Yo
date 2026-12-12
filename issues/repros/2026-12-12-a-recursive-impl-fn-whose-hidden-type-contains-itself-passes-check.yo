@@ -1,0 +1,20 @@
+{ println } :: import("std/fmt");
+
+// SICP exercise 1.43's `repeated` through `compose`: the hidden type of
+// `repeated`'s `Impl(Fn(...))` result is `compose`'s closure, which captures
+// `repeated`'s own result, so it contains itself. Passes `yo check`; the C
+// compiler rejects the call to the untranspiled body. See
+// issues/2026-12-12-a-recursive-impl-fn-whose-hidden-type-contains-itself-passes-check.md.
+compose :: (fn(f : Impl(Fn(x : i64) -> i64), g : Impl(Fn(x : i64) -> i64)) -> Impl(Fn(x : i64) -> i64))({ f, g }(x : i64) => f(g(x)));
+inc :: (fn(x : i64) -> i64)(x + i64(1));
+repeated :: (fn(n : i64) -> Impl(Fn(x : i64) -> i64))(
+  cond(
+    (n == i64(0)) => Impl(Fn(x : i64) -> i64)(x),
+    true => compose(inc, repeated(n - i64(1)))
+  )
+);
+main :: (fn() -> unit)({
+  f := repeated(i64(3));
+  println(`${f(i64(10))}`);
+});
+export(main);
