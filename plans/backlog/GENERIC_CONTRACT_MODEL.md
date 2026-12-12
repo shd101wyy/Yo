@@ -1,6 +1,6 @@
 # Generic bodies are checked against their bounds (the contract model)
 
-> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 landed (v0.2.87): E0634 is an error ("The error" below); its Generation B (v0.2.88): the prelude's identity impls take their bounds and the seed bridge is deleted ("Generation B" below).** Answers
+> **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 landed (v0.2.87): E0634 is an error ("The error" below); its Generation B (v0.2.88): the prelude's identity impls take their bounds and the seed bridge is deleted ("Generation B" below); GCM-4 (v0.2.88): a generic body is proved against its bounds' contracted members ("GCM-4" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 > (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
@@ -51,7 +51,7 @@ writes `T.from_int_literal(0)`.
 | GCM-1 | v0.2.85 | the check behind a census knob, `YO_DEBUG_GENERIC_BOUNDS=census` (landed: the census below); `Integer` declares supertraits, `MIN`/`MAX`/`BITS`, `FromIntLiteral` (below); the verifier folds compile-time static trait calls |
 | GCM-2 | v0.2.86 | std and src at zero; one coded diagnostic, severity warning, on by default; `duck` enforced; `yo fix --generic-bounds` |
 | GCM-3 | v0.2.87 | Generation B: the same code is an error; the warning path is deleted; docs rewritten |
-| GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members (today: equality only) |
+| GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members: a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (landed, below) |
 | GCM-4 (derived laws) | planned (filed when RM-3 landed, 2026-12-09) | the laws of a derived impl: a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume without reading the body ([`REMOVE_MACROS`](REMOVE_MACROS.md) Q5, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q6). `derive` generates them from a closed list (D7), so the meaning is the compiler's, not a rule's |
 
 Hard stop for GCM-3: the v0.2.90 freeze. The warning is a sweep instrument, not a deprecation window.
@@ -352,6 +352,42 @@ take their bounds"), merged before GCM-4.
   are hash-mangled (`__yo_fs_<n>`, `yo_id_<n>`) with no map back to Yo names, so the bounds-check, coherence and
   overload-trial shares could not be read off it; with Generation B's delta inside ±0.2% the action threshold
   ("one site carries more than half of the delta") has nothing to act on, and the item is closed with these numbers.
+
+## GCM-4 (v0.2.88)
+
+The contracted-member slice ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-1, §7.2). A generic body's method call
+that one trait member answers through a bound is the same member for every instantiation (the rule above), so a
+contracted body is proved against the member's contract once, in its own task.
+
+- **The record:** the method dispatch (`_find_receiver_method_of`, `src/evaluator/calls/function.yo`) records a call
+  on a type-variable receiver, or on a `Dyn(Tr)` one, that a single trait member with a clause answers
+  (`BoundMemberCall`, `src/evaluator/builtins/contracts.yo`: the trait, the member, its function type, its
+  parameter labels and return label), keyed by the callee node.
+- **The clauses at the call:** after the abstract trial, `prepare_bound_member_contracts` evaluates the trait's
+  clauses at each recorded call, the member's parameters unknowns of the call's types (the receiver a type
+  variable of the body), and stashes them as the call's `CallsiteContracts`; a concrete body's stash takes the same
+  path for a `Dyn` call (`_stash_bound_member_contracts`). A `requires` that does not evaluate leaves the call
+  unstashed: the walk reports it, a precondition is never skipped.
+- **The walk:** `_bound_member_call_term` (`src/verifier/vc.yo`) proves each `requires` with the member's parameters
+  bound to the arguments, rebinds each argument the member may write (a `&mut` parameter, the receiver included) to
+  a fresh term that `old(...)` reads before the call, and assumes each `ensures` over a fresh result bound to the
+  member's return label. No implementation is read; each `impl` answers in its own tasks (the variance and
+  inheritance tasks). The frame is open, as for any callee whose frame no run checks. A trait object behind a
+  reference is an uninterpreted sort, like a boxed one.
+- **A clause that does not evaluate is reported** (VERDICTS-114
+  F3): a generic function's clause is soft-evaluated at its own types, and one that fails was dropped, so a
+  function whose only clause read a supertrait's member through a subtrait bound was `ok — no obligations`. The
+  failure now rides the task (`VerifyTask.clause_failure`) and the driver reports `subset-error` with the error;
+  `tests/spec/fixtures/negative/generic-subtrait-clause-unevaluated.yo`. Reading the supertrait's member through the
+  subtrait bound is v0.2.89 (LH-3).
+- **What stays outside:** a member whose trait declares no clause; a `duck(...)` body, now reported as "checked at
+  each instantiation, not proved at its definition" instead of an untyped body; laws a bound states without a
+  member call; a struct handler (the struct subset, S5).
+- **Tests:** `tests/spec/fixtures/valid/generic-bound-member.yo` (a performer over `C <: Clock`, the same over
+  `&Dyn(Clock)`, two `&mut` operations where the second's `requires` follows from the first's `ensures`, the
+  installer), `negative/generic-bound-member-false.yo` (an `ensures` the member does not give; a call outside the
+  member's `requires`), `negative/generic-duck-performer.yo`, and three tests in
+  `tests/internal/verifier-generics.test.yo`.
 
 ## Risks
 
