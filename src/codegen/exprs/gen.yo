@@ -87,6 +87,7 @@
 } :: import("./async.yo");
 { operand_hold_field, bind_owning_result_temp } :: import("./other-fn-call.yo");
 { register_gen_frame_fields } :: import("../types/generation.yo");
+{ collect_type } :: import("../types/collection.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { _pointer_arg_code } :: import("./sizeof.yo");
 { codegen_fatal, codegen_fatal_expr } :: import("../constants.yo");
@@ -297,17 +298,24 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   while(hi < holds.len(), hi = (hi + usize(1)), {
     fields.push(RuntimeStructField(label : operand_hold_field(holds(hi).expr_id), ty : Rc.clone(holds(hi).ty)));
   });
-  // Every type the frame and its functions name is registered before the
-  // type declarations, which order the frame after the types it holds.
+  register_gen_frame_fields(&struct_id, _by_alignment(&fields));
+  // Every type the frame and its functions name is collected before the
+  // type declarations, which declare each after the types it holds. A type
+  // met first here (the resume type of a coroutine nothing calls) is not
+  // declared on demand, ahead of the types its fields point to.
+  named := ArrayList(TypeValue).new();
   (ti : usize) = usize(0);
   while(ti < fields.len(), ti = (ti + usize(1)), {
-    _fc := get_type_string(&fields(ti).ty, &mut context.base);
+    named.push(Rc.clone(fields(ti).ty));
   });
-  _gc := get_type_string(&info.ty, &mut context.base);
-  _oc := get_type_string(&info.option_ty, &mut context.base);
+  named.push(Rc.clone(info.ty));
+  named.push(Rc.clone(info.option_ty));
   // A coroutine's step and `resume` also name its resume type.
-  _rc := get_type_string(&info.resume, &mut context.base);
-  register_gen_frame_fields(&struct_id, _by_alignment(&fields));
+  named.push(Rc.clone(info.resume));
+  for(&named, t => {
+    collect_type(t, &mut context.base);
+    _c := get_type_string(t, &mut context.base);
+  });
   // The parameter's local: its field, and its move flag when it has one.
   param_field := match(&param_local, .Some(pl) => if(param_crosses, Option(String).Some(get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None)), Option(String).None), .None => Option(String).None);
   param_c_local := match(&param_local, .Some(pl) => if(param_crosses, Option(String).None, Option(String).Some(sanitize_for_c_identifier(&pl.base.name, false))), .None => Option(String).None);

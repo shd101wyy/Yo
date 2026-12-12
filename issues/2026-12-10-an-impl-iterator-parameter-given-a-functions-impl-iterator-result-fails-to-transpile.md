@@ -52,6 +52,10 @@ parameter's `SomeT` does not reach the `Iterator` impl through the
 argument's resolution, or the `Item` it reads is not the bound's `i32`. A
 `gen` block's `Impl(Iterator)` return (GENERATORS G-1b) hits the same path,
 so `tests/generators.test.yo` writes its collector as `generic(I : Type)`.
+A `coro` block's `Impl(Coroutine(R))` return hits it too: `c : &mut
+Impl(Coroutine(i64)(Yield := i64, Return := i64))` given `&mut c` of a
+`running_mean()` result is E1301 (COROUTINES C-1), so
+`tests/coroutines.test.yo` writes its consumer as `generic(C : Type)`.
 
 ## Fix
 
