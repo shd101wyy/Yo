@@ -2,6 +2,8 @@
 
 Status: the verdict as delivered. Adoption is the coordinator's and the maintainer's. Nothing in the repository was edited; the plan edits are under "Text to paste". The probes are `v118-probes/` beside this file.
 
+**Corrigendum (2026-12-13):** the three example blocks below (`running_mean`, `exchange` and `fill` in "Text to paste") wrote one `ensures(...)` per clause; they are respelled as one `ensures(...)` whose arguments are the clauses. The language's rule is explicit and it stands: "Multiple 'ensures(...)' clauses in the same signature are a syntax error. Combine the predicates into one call: 'ensures(Q1, Q2, ...)'" (`src/evaluator/types/function.yo`). The rule this verdict states is unchanged and was always the one meant: a clause is a whole `ensures(...)` *argument*, so the single call takes them in any order and count.
+
 Fact base: `origin/develop` `913dfa6b2`; the released `yo 0.2.87`; the C-1 lane's worktree `v0289/coro` at `08936ef97` and the binary it built at 02:36 on 2026-12-13 (it has `coro`, C14's `try` and G15a); the SE lane's `v0289/se` at `87a9ab17e` and the P1b lane's `v0289/p1b` at `dd7ffa4fd`, read and run but not changed. COROUTINES §6, §10, §11 and audit #2215 finding 6; GENERATORS §7, §9.4 and G15a (`73b10808a`); VERDICTS-117; DEFAULT_ON_VERIFICATION D14, D11a, SE, S6a; SAFE_MODE_5B §5.1. **measured** = run today; **read** = from a plan or the source; **predicted** = follows from read source, not run. *Judgment* marks an assessment.
 
 Two names used below. **CV-1a** is what C-3 builds: the three forms, their form errors, their run-time checks, and a verifier report that never says `ok`. **CV-1b** is the proofs: the body's obligations, the consumer's assumptions, and erasure of a proved check.
@@ -138,9 +140,7 @@ The clauses that read `a` move to a loop-free example, `exchange`, which proves 
 > ```yo ignore
 > running_mean :: (
 >   fn(
->     ensures(accepts(c, a => (a < i64(1000000)))),
->     ensures(yields(c, (a, v) => (v >= i64(0)))),
->     ensures(completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
+>     ensures(accepts(c, a => (a < i64(1000000))),yields(c, (a, v) => (v >= i64(0))),completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
 >   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 > )(
 >   coro((first : i64) => {
@@ -160,9 +160,7 @@ The clauses that read `a` move to a loop-free example, `exchange`, which proves 
 > // A script: each clause relates a value that leaves to the argument of the same resume.
 > exchange :: (
 >   fn(
->     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000))))),
->     ensures(yields(c, (a, v) => (v == (a * i64(2))))),
->     ensures(completes(c, (a, r) => (r >= a)))
+>     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))),yields(c, (a, v) => (v == (a * i64(2)))),completes(c, (a, r) => (r >= a)))
 >   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 > )(
 >   coro((first : i64) => {
@@ -174,8 +172,7 @@ The clauses that read `a` move to a loop-free example, `exchange`, which proves 
 > // A `&mut` argument: `old(...)` is its value when the resume began.
 > fill :: (
 >   fn(
->     ensures(accepts(c, buf => (buf.len() < usize(4096)))),
->     ensures(yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
+>     ensures(accepts(c, buf => (buf.len() < usize(4096))),yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
 >   ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
 > )(
 >   coro((first : &mut ArrayList(u8)) => {
