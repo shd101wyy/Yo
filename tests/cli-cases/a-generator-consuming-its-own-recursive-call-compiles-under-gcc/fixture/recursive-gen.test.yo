@@ -1,0 +1,90 @@
+//! A generator whose step consumes a generator of its own type, directly or
+//! through another generator's step, compiles under gcc: its step is the
+//! out-of-line call on the cycle, not `always_inline`
+//! (issues/fixed/2026-12-13-a-recursive-generator-consumed-without-a-box-fails-gcc-15-at-o0.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+TreeNode :: struct(value : i32, left : i32, right : i32);
+derive(TreeNode, Copy, Clone);
+/// A tree of five nodes, in-order 1 2 3 4 5, rooted at index 0.
+_tree5 :: (fn() -> ArrayList(TreeNode))({
+  mut(t) := ArrayList(TreeNode).new();
+  t.push(TreeNode(value : i32(3), left : i32(1), right : i32(2)));
+  t.push(TreeNode(value : i32(2), left : i32(3), right : i32(-1)));
+  t.push(TreeNode(value : i32(5), left : i32(4), right : i32(-1)));
+  t.push(TreeNode(value : i32(1), left : i32(-1), right : i32(-1)));
+  t.push(TreeNode(value : i32(4), left : i32(-1), right : i32(-1)));
+  t
+});
+/// The size of the subtree at `at`: the step consumes two generators of its
+/// own type, each ended before the `yield`.
+subtree_size :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item := usize)))(
+  gen({ t, at }() => {
+    if(at < i32(0), {
+      return();
+    });
+    mut(below) := usize(0);
+    for(subtree_size(t, t(usize(at)).left), k => {
+      below = (below + k);
+    });
+    for(subtree_size(t, t(usize(at)).right), k => {
+      below = (below + k);
+    });
+    yield(below + usize(1));
+  })
+);
+/// `n` and the count of `odd_count(n - 1)`'s items: two generators, each
+/// consuming the other's in its step.
+even_count :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    if(n < i32(0), {
+      return();
+    });
+    mut(c) := i32(0);
+    for(odd_count(n - i32(1)), _k => {
+      c = (c + i32(1));
+    });
+    yield(n + c);
+  })
+);
+odd_count :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    if(n < i32(0), {
+      return();
+    });
+    mut(c) := i32(0);
+    for(even_count(n - i32(1)), _k => {
+      c = (c + i32(1));
+    });
+    yield(n + c);
+  })
+);
+/// A generator that consumes none of its own kind: its step is inlined.
+squares :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, i = (i + i32(1)), {
+      yield(i * i);
+    });
+  })
+);
+test("a generator consuming its own recursive call", {
+  t := _tree5();
+  mut(sizes) := ArrayList(usize).new();
+  for(subtree_size(&t, i32(0)), k => sizes.push(k));
+  assert(sizes.len() == usize(1), "one item");
+  assert(sizes(usize(0)) == usize(5), "the tree has five nodes");
+});
+test("two generators consuming each other", {
+  mut(items) := ArrayList(i32).new();
+  for(even_count(i32(3)), k => items.push(k));
+  assert(items.len() == usize(1), "one item");
+  assert(items(usize(0)) == i32(4), "3 + one item below");
+});
+test("a non-recursive generator beside them", {
+  mut(sum) := i32(0);
+  for(squares(i32(4)), k => {
+    sum = (sum + k);
+  });
+  assert(sum == i32(14), "0 + 1 + 4 + 9");
+});
