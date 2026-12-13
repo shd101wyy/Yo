@@ -349,7 +349,10 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   module-level `:=` global runs at module init and gets an unmangled C name). Conversely a comptime-known
   value bound with `:=` at module level is rejected ("Expected "::" instead of ":=""): untyped
   `arr := [1, 2, 3];` is `Array(comptime_int, N)`, so write `arr :: [1, 2, 3];` or type the elements
-  (`arr := [i32(1), i32(2)];`). `Array(T, n).fill(v)` is a runtime value: bind it with `:=`.
+  (`arr := [i32(1), i32(2)];`). `Array(T, n).fill(v)` is a runtime value: bind it with `:=`. The same
+  rejection covers the DESTRUCTURING form at every scope: `{ AF_UNIX } := import("std/sys/socket");` takes
+  the same error (the right-hand side is a compile-time module value; a `{ x, y } := runtime_record` is
+  unaffected).
 - **A tuple TYPE is `Tuple(A, B)`** (`(fn(x : i32) -> Tuple(String, usize))`); `(A, B)` in type position is
   a tuple value holding types ("Cannot store a type value in tuple"). Tuple values are `(a, b)`.
 
