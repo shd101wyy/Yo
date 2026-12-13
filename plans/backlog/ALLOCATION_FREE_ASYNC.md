@@ -51,7 +51,11 @@ Generation B lands in v0.2.88 on the v0.2.87 seed: std starts `sleep`,
 `park`, `yield_now` and the join wait in place, so a channel round trip, a
 `Mutex.lock` iteration, a `yield_now` and a `timeout` cost 0 cells, and the
 table's entry `yield` is `yield_now` (GENERATORS G-1's Generation B).
-Generation C deletes the cell entries in v0.2.89 (§5, "AFA-8, measured").** The fact base is `origin/develop`
+Generation C deletes the cell entries in v0.2.89 (§5, "AFA-8, measured").
+AFA-9 was decided on 2026-12-13 by [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md): kept, for the count
+and not the clock (one 64-byte malloc per std I/O call measured on io_uring and epoll; 178 instructions,
+about 1% of a call's time). AFA-9a (the timer node and the park token stop allocating) lands in v0.2.89;
+Generation A in v0.2.90, B in v0.2.91, C in v0.2.92 (§5, "AFA-9, measured").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -451,7 +455,10 @@ argument, `IoOp`) lands as a compiler builtin one release before std uses it.
 | **AFA-6** | with AFA-5 | A, B | Compiler (A): `io.spawn_scoped` places the child's whole task block (header, result, root frame) in a field of the calling frame, one field per site. Rules 2–4 of the AFA-4c ruling make one live child per site structural. The field is not in the await slot's union, because the child runs while the parent awaits other futures. The block's last release hands its bytes back to the frame. An embedded child aborted with a resume still owed reads Aborting until that resume releases it. std (B): `select` and `timeout` on scoped children; `_Scoped` and the three `unsafe(io.spawn(...))` go; `std/http/client`'s deadline is a call to `timeout`; a completed child is joined without a wait. `both` is not a std function, so the combinators are `select` and `timeout` (decided 2026-12-06). Placement stays the call site's named argument (§2), which is the mechanism. Both parts landed in v0.2.85. Not in AFA-6: the prelude's `spawn` declaring `alloc`, step D-2 (v0.2.87) of the decided `issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md` | Restated at the start (2026-12-05): no cell of the combinator's own. The operand and deadline tasks, the join futures, the combinator's future and the `Rc` go. What remains are executor operations that AFA-8 makes in place: a join wait while an operand is still running, and `timeout`'s timer. Measured: 0 cells per `select` of two no-await operands; 2 per `timeout` (the timer and the aborted deadline's join wait). Instructions per iteration, before → after on the v0.2.85 integration base: `select` 1,545 → 910, `timeout` 3,440 → 1,871 |
 | **AFA-7** | v0.2.86, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (E-5 deleted `unwind`, so no body catches one; what is left of D5 is E0940, `io.spawn_scoped` in a body whose row is not `Io`) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED`, and the AFA-4c ruling's D5 (E0940: `io.spawn_scoped` in a body whose row is not `Io`) | `check ./src`; the same files |
 | **AFA-8** | A v0.2.87, B v0.2.88, C v0.2.89 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule. Compiler and runtime (A, v0.2.87): the frame's operation field and `__yo_io_op_place`, the in-place entries on every backend, the native fill by signature, the lingering rule in the IO plan's §3. std (B, v0.2.88, landed with G-1's Generation B): the table's `sleep`, `park` and `yield_now` take `op : *IoOp`; `park`, `yield_now`, `join_wait` and `sleep` start in place; `Park` holds a park token. C (v0.2.89): the cell entries go | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0. Measured on the v0.2.87 compiler: **0** (§5, "AFA-8, measured") |
-| **AFA-9** | gated on AFA-8's numbers | A, B, C | The ~90 backend entries on four backends, ordered against NO_LIBC P4 | Mallocs per std I/O call 1 → 0; `bench-vs-libuv.sh`; `LINUX_ASYNC_IO_PERFORMANCE.md` §4 |
+| **AFA-9a** | v0.2.89 | no | Two per-thread free lists: the timer node (`__yo_timer_arm`) and the park token (`__yo_waker_park_new`) | The malloc column of the benchmark table reads 0 in every mode (a counting `malloc` shim; [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md) F7). Today: `timeout` 1, `pingpong` 2, `mutex` 2 |
+| **AFA-9 A** | v0.2.90 | no | The in-place body of every backend operation on every runtime, the cell shape kept as its wrapper; the fill's in-place arm; the ring's datagram record; IOCP's pipe-read record, wide path and socket registry | `tests/internal/io-native-runtime.test.yo`: every backend defines `__yo_async_<label>_op`. The async suites on every leg |
+| **AFA-9 B** | v0.2.91 | A (the seed carries A) | The prelude's 31 operation fields take `op : *IoOp` and its four caller-less fields (`scandir`, `opendir`, `readdir`, `closedir`) are deleted; the 50 `std/sys` sites start their operation in place; `completed` deleted; the seven tests | **Mallocs per std I/O call 1 → 0**, both Linux backends, a task and `main`. `bench-vs-libuv.sh` within noise. `std-vs-raw` no worse |
+| **AFA-9 C** | v0.2.92 | none (stage 1 does not depend on it) | The cell twins, the four caller-less entries and the cell constructors deleted | The emitted C has none of them |
 
 ### Benchmark table (filled in per stage)
 
@@ -468,8 +475,9 @@ column is the stage's acceptance number.
 | cells per cold await at a static site | 1 | 0 | AFA-3 |
 | cells per `select` / `timeout` | **7 per `select`** of two no-await operands: 1 `select` future, 2 operand tasks, 2 join futures, 2 join waits. **9 per `timeout`** of a no-await operand: 1 `timeout` future, 1 operand task, 1 deadline task, 2 join futures, its timer future, 2 join waits and the wait on both (an `Rc` besides, which is not a future cell). Counted by a `-D YO_ASYNC_STATS` build of `scripts/bench/async-chain.yo` run with `YO_ASYNC_STATS=1` (AFA-0): 3 state machines + 2 sync futures + 2 I/O-class cells per `select`; 4 + 1 + 4 per `timeout` | 0, restated by AFA-6: none of the combinator's own; the join waits and the timer are AFA-8's. AFA-6: **0 per `select`**, **2 per `timeout`** (its timer, the deadline's join wait) | AFA-6 |
 | an unboxed cycle of the await graph (`fib`, `ping`/`pong`) | kept its cell (AFA-3's fallback); printed under `YO_DEBUG_AWAIT_GRAPH=1` | rejected, E0936, with a `yo fix` repair that boxes the closing await | AFA-5 |
-| cells per executor operation (`yield`, `park`, `sleep`, join wait, channel ping-pong, `Mutex.lock`) | 1 | 0. AFA-8 Generation B (v0.2.88, on the v0.2.87 compiler): **0** per `yield_now` (was 1), per channel round trip (was 2), per `Mutex.lock` iteration (was 4) and per `timeout` (was 2) | AFA-8 |
-| mallocs per std I/O call | 1 | 0 | AFA-9 |
+| cells per executor operation (`yield`, `park`, `sleep`, join wait, channel ping-pong, `Mutex.lock`) | 1 | 0. AFA-8 Generation B (v0.2.88, on the v0.2.87 compiler): **0** per `yield_now` (was 1), per channel round trip (was 2), per `Mutex.lock` iteration (was 4) and per `timeout` (was 2). In mallocs the same rows read 2 per channel round trip, 2 per `Mutex.lock` iteration and 1 per `timeout` ([`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md) F7); AFA-9a takes them to 0 | AFA-8 |
+| mallocs per std I/O call | **1** (measured 2026-12-13, [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md) F1: one 64-byte block per call, on io_uring and on epoll, awaited from a task, from `main` and from a plain function) | 0 | AFA-9 B |
+| mallocs per executor operation (`sleep`, a blocked channel send or receive, `Mutex.lock`, `timeout`) | **1** (the same measurement, F7 and F8: a 32-byte timer node per `sleep`; a 64-byte park token per blocked channel operation and per contended lock. The cells row above reads 0 because its counter counts `__yo_io_cell_alloc` only) | 0 | AFA-9a |
 | std I/O versus the raw operation (`std-vs-raw`) | 1.00–1.01 | no worse | every stage |
 
 How the instruction rows are measured (AFA-0, 2026-11-27, x86_64 WSL2, `-O2`,
@@ -692,6 +700,79 @@ The `select` cost is now explained: the join's frame gains an operation slot, an
 
 How the operation lives in the frame: an `io.async` body that starts an operation has one field for it, `__yo_op` (the extent and owner prefix of an allocator-placed cell, then the `__yo_io_future_t`). `__yo_io_op_place(slot, task)` writes the header with the tag bit and one reference, the awaiter's, and takes one reference to the task, which the operation's last release drops (`__yo_io_op_slot_free`). That is the lingering rule: an aborted task whose operation the backend still holds lingers until the operation retires. A frame's next operation reuses the field, so a field still referenced when it is placed again, or when the frame is released, is a panic. Outside an `io.async` body (a C-stack await of `main`) `__yo_io_op_new()` is a cell of its own. The park token is the park's state: a `Park` holds it, a `Waker` is a handle to it, and the operation waiting on it is linked to it, so a wake that comes before the wait is kept and an aborted wait unlinks. A join wait on one task is linked into the task's waiter list and unlinked when its joiner is aborted, except while the task is Aborting (-4): then the joiner lingers until the task has retired (VERDICTS-83 §3 part 4). A wait on several tasks stays a cell of its own (`__yo_join_wait_new`), because a run-time number of registrations cannot be unlinked from a frame.
 
+### AFA-9, measured
+
+AFA-9 was measured on 2026-12-13, before any of it was built, by its design lane ([`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md), facts F1–F17). x86_64 WSL2, clang 21 at `-O2`, callgrind because `perf` cannot count on the box, load 13 to 17 from other lanes. The compiler is a stage 1 of develop `cf636d473` with that tree's `std`; the released v0.2.87 compiler re-measured 18 rows and read the same. Every figure is (value at N) − (value at N = 0) over N = 100,000. The malloc column comes from an `LD_PRELOAD` shim that counts libc's `malloc`, `calloc`, `realloc` and `free`: a default build maps `__yo_malloc` to them, so the shim sees every heap call. The probes, scripts and logs are the design lane's, not in the repository; the verdict cites them by file name.
+
+**Cells and mallocs per operation** (F1, F2; `m1.tsv`, 60 rows, 48 of them the cell shape). A cell-shaped std I/O call costs one I/O cell, which is one `malloc` and one `free` of a 64-byte block (F3), on io_uring and on epoll, however it is awaited. An operation started in place costs none.
+
+| Operation | Awaited from | Cells per operation | Mallocs per operation | Operations in place |
+| --- | --- | --- | --- | --- |
+| `sys.completed(7)`: a cell born completed, no syscall | a task, `main`, a plain function | 1 | 1 | 0 |
+| the same answer from an operation placed in the frame (the shape AFA-9 gives every backend entry) | a task, `main` | 0 | 0 | 1 |
+| the same, from a plain function (no frame, so a cell) | a plain function | 1 | 1 | 0 |
+| `yield_now` | a task, `main`, a plain function | 0 | 0 | 1 |
+| `setsockopt` (one syscall) | all three | 1 | 1 | 0 |
+| a socket send and a receive that complete inline (2 operations) | all three | 1 | 1 | 0 |
+| a receive that parks, woken by a second task (2 operations) | all three | 1 | 1 | 1 |
+| a file write, a file read, `statx`, open and close (2 operations) | all three | 1 | 1 | 0 |
+
+"A task" is inside an `io.async` body started by `io.spawn`, "`main`" inside one awaited from `main`, "a plain function" a function that awaits each operation with no body around it. On a fixed-region heap (`--allocator fixed --heap-size 4M --debug-heap`) 50,000 calls make 50,021 allocations and 50,000 socket round trips 100,021; the in-place shape 23. Peak use does not grow (848 B of 4 MiB), so a sequential call's cell is returned at once (F4).
+
+**Instructions per operation** (F5; `instr.tsv`).
+
+| Operation | Backend | Instructions |
+| --- | --- | --- |
+| a completed cell (from a task or from `main`; 289.0 from a plain function) | either | 300.0 |
+| the same operation in place (from a task or from `main`; 290.0 from a plain function, where it is a cell) | either | 122.2 |
+| `yield_now` | io_uring | 686.0 |
+| `setsockopt` | io_uring | 533.0 |
+| one socket send or receive | either | 590.0 |
+| `statx` | io_uring | 538.0 |
+| a parked receive, per operation | io_uring / epoll | 1,513.0 / 1,639.0 |
+| a file write | epoll | 617.0 |
+| a file read / a file write on the ring | io_uring | 1,498.1 / 1,502.1 |
+| open or close, per operation | io_uring | 1,363.5 |
+
+The cell is **178 instructions** (300.0 − 122.2): 30 to 33% of the user-space instructions of the cheapest calls.
+
+**Nanoseconds per operation** (F6; `nanos.txt`: median of 9 interleaved runs, the minimum in brackets, pinned to one CPU, load 17; a rough clock on a loaded box).
+
+| Operation | io_uring | epoll |
+| --- | --- | --- |
+| a completed cell | 53 [28] | 57 [41] |
+| the same operation in place | 30 [24] | 34 [25] |
+| `setsockopt` | 1,477 [1,383] | 1,478 [1,277] |
+| one socket send or receive | 3,491 [2,868] | 3,380 [2,892] |
+| `statx` | 3,748 [2,993] | 4,116 [3,887] |
+| a file write | 21,513 [19,101] | 2,997 [2,765] |
+
+The cell is **23 ns by the medians** (0.6 to 1.6% of a call's time), 4 and 16 ns by the minimums.
+
+**The benchmark's malloc column** (F7, F8; `chain.tsv`, `chain-sizes.txt`). `scripts/bench/async-chain.yo` at N = 100,000 under the shim, run twice with the same result. The `-D YO_ASYNC_STATS` counter `io_cells` counts `__yo_io_cell_alloc` only, so it reads 0 while `__yo_timer_arm` (a 32-byte `__yo_timer_t` per `sleep`, freed at expiry or cancel) and `__yo_waker_park_new` (a 64-byte park token per `Park.new(io)`, which is one per blocked channel send or receive and per contended `Mutex.lock`) still allocate through `__yo_rc_alloc`.
+
+| Mode | Mallocs per iteration | Operations in place | I/O cells |
+| --- | --- | --- | --- |
+| `chain` | 0 | 0 | 0 |
+| `select` | 0 | 0 | 0 |
+| `timeout` | **1** (50,000 blocks of 32 bytes) | 2 | 0 |
+| `spawn` | 0 | 0 | 0 |
+| `pingpong` | **2** (100,000 blocks of 64 bytes) | 2 | 0 |
+| `yield` | 0 | 1 | 0 |
+| `mutex` | **2** (99,999 blocks of 64 bytes) | 4 | 0 |
+
+300 in-place sleeps in a task: 0 I/O cells, 300 operations in place, mallocs 7 → 308, on both backends (`sl.txt`).
+
+**The `bench-vs-libuv.sh` baseline** (F9; `bench-vs-libuv.txt`), before AFA-9: 7 rounds, pinned to one CPU, libuv 1.51.0, load 17.21. Ops per second, Yo ring / Yo epoll / libuv: `uecho_1` 210,746 / 205,431 / 171,908; `echo_1` 4,123 / 4,072 / 4,304; `echo_conc` 76,016 / 73,012 / 69,819; `timer` 3,074,085 / 1,111,605 / 1,573,936; `file` 10,795 / 24,547 / 4,736. One op of the echo rows is one send or one receive. No row is expected to move after AFA-9. libuv is in no `pkg-config` on the box, so the script takes it through two variables: the store paths below are that run's `libuv.dev` and `libuv`.
+
+```bash
+export LIBUV_CFLAGS="-I<nix-store>/libuv-1.51.0-dev/include"
+export LIBUV_LIBS="-L<nix-store>/libuv-1.51.0/lib -Wl,-rpath,<nix-store>/libuv-1.51.0/lib -luv"
+nix develop . --command bash -c 'YO=<stage-1> YO_STD=$PWD/std REPS=7 CPU=30 CC=clang bash scripts/bench-vs-libuv.sh'
+```
+
+**What Windows adds besides the cell** (F13, read from the source and the emitted C, not measured: no Windows box). On IOCP a parked **pipe** read takes a `__yo_win_pipe_read_t` from `__yo_malloc` for each park (`runtime-io-windows.yo:3319`). Three more allocations sit on the per-call path: `__yo_win_utf8_to_wide` (`:260`) takes a block per path, in `openat`, `statx`, `mkdirat`, `unlinkat`, `renameat`, `symlinkat`, `linkat` and `spawn_cwd`; `__yo_win_fd_mark_socket` (`:1136`) takes a registry node per socket created and per accepted socket, freed at close; `spawn_cwd` builds a command line and an environment block. So on Windows a path-taking call costs 2 mallocs today, and Generation A takes all three (Q9-4 (a)).
+
 ## 6. Rejected
 
 | Option | Verdict |
@@ -714,7 +795,7 @@ Answers are the maintainer's adoption of 2026-11-25.
 | **Q2** | Unboxed recursion | An error plus a `yo fix` repair; not silent boxing |
 | **Q3** | The scoped child | `io.spawn_scoped(f, e)` returning a handle bound to the frame; `select` and `timeout` stay std functions |
 | **Q4** | `io.state(&f)` always answers `Cold` | Delete it and keep `JoinHandle.state()` (1 use in `std/` and `src/`, 8 in tests) |
-| **Q5** | Is 0 mallocs per syscall-bound operation worth ~90 entries on four backends? | Decided on AFA-8's numbers; the maintainer leans towards allocation-free, so AFA-9 is the default unless the numbers show no gain |
+| **Q5** | Is 0 mallocs per syscall-bound operation worth ~90 entries on four backends? | Decided 2026-12-13 by [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md). The census is 35 entries (21 that never park, 5 that park on io_uring only, 9 on every backend; 4 with no caller, deleted), 159 functions on five runtimes. Measured: one 64-byte malloc per call today; 178 instructions, 0.6 to 1.6% of a call's time on the box; no `bench-vs-libuv.sh` row expected to move. Adopted for the claim and for EX-3: AFA-9a in v0.2.89, Generation A in v0.2.90, B in v0.2.91, C in v0.2.92 |
 | **Q6** | Lingering | The rule of §4 is confirmed, and today's io_uring behaviour on abort is investigated now (a potential S1, its own lane) |
 | **Q7** | Static task slots wait for an embedded target (§2) | Agreed |
 | **Q-A** | `io.spawn(box, alloc : …)` (the AFA-4c ruling, 2026-12-03) | A check-time error for every operand that is already a block (a box, any other erased future, an `IoFuture`); `__yo_box_future_new` takes the same `alloc` |
