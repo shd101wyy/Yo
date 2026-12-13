@@ -36,6 +36,7 @@ pragma(Pragma.AllowUnsafe);
   create_unknown_val,
   create_unknown_val_with_name,
   register_enum_cfid,
+  note_enum_cfid_variants,
   lookup_enum_cfid,
   register_type_ctor_value,
   value_to_string
@@ -1486,7 +1487,12 @@ evaluate_comptime_fn_call :: (
     Rc(.TypeVal(rv_eb)) => {
       match(
         rv_eb,
-        Rc(.EnumT(eid, _, _, _, _, _, _, _, _, _)) => register_enum_cfid(&eid, func_id_str.clone()),
+        // The variants of an enum this constructor produced: an observer's
+        // callee judged by name asks of them (value.yo `enum_cfid_has_variant`).
+        Rc(.EnumT(eid, _, vns, _, _, _, _, _, _, _)) => {
+          register_enum_cfid(&eid, func_id_str.clone());
+          note_enum_cfid_variants(&func_id_str, &vns);
+        },
         _ => ()
       );
       // The constructor's own value, for inferring a kind-annotated binder

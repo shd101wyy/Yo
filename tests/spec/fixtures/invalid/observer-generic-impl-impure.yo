@@ -1,0 +1,26 @@
+// INVALID program (LEXICAL_HANDLERS §7.4 OB3, VERDICTS-114 F2): a generic
+// `impl`'s observer is checked like a concrete one. Its body is evaluated
+// only at its specializations, so its names resolve in the `impl`'s
+// environment: `next` assigns a module-level `mut` (E0637).
+(mut(g_next) : i64) = i64(0);
+next :: (fn() -> i64)({
+  g_next = (g_next + i64(1));
+  g_next
+});
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+Holder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i64, v : T));
+impl(
+  generic(T : Type),
+  Holder(T),
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.n + next()),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i64(1));
+    })
+  )
+);

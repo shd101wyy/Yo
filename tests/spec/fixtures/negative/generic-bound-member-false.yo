@@ -1,0 +1,26 @@
+// The false twins of valid/generic-bound-member.yo: a performer whose
+// `ensures` the trait's contract does not give, and one that calls a member
+// outside its `requires`. Both refute in the generic body itself, whatever
+// the handler.
+pragma(Pragma.Verify);
+
+Clock :: trait(
+  now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+Counter :: trait(
+  bump : (fn(self : &mut Self, by : i64, requires(by > i64(0)), ensures(r >= by)) -> (r : i64))
+);
+
+// `now` promises `t >= floor`, not `t > floor`.
+late :: (
+  fn(generic(C : Type), clock : &C, floor : i64, where(C <: Clock), ensures(d > floor)) -> (d : i64)
+)(
+  clock.now(floor)
+);
+
+// `bump` requires `by > 0`.
+zero_step :: (
+  fn(generic(K : Type), k : &mut K, where(K <: Counter), ensures(s >= i64(0))) -> (s : i64)
+)(
+  k.bump(i64(0))
+);
