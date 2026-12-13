@@ -74,8 +74,8 @@
 { TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name } :: import("../../types/string.yo");
-{ is_function_type } :: import("../../types/guards.yo");
-{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword } :: import("../../types/creators.yo");
+{ is_function_type, is_type_0 } :: import("../../types/guards.yo");
+{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { file_has_pragma, is_yo_namespace_name } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
@@ -2882,11 +2882,14 @@ _observer_push_params :: (fn(labels : &ArrayList(String), slots : &ArrayList(Typ
   ()
 });
 /// Note `ty` when it is an enum, then each of its type arguments that is one.
+/// An enum a signature's slot holds can be a shell, a snapshot taken before
+/// its variants existed (an enum minted by a type constructor, `Option(T)`):
+/// its final form is what has the variants, so that is what is noted.
 _observer_note_enums :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue)) -> unit)({
   match(
     t_refine_inner(ty),
     Rc(.EnumT({ type_arguments : eas })) => {
-      out.push(Rc.clone(ty));
+      out.push(resolve_enum_shell(ty));
       (i : usize) = usize(0);
       while(i < eas.len(), {
         match(
@@ -3159,28 +3162,39 @@ _observer_enums_have_variant :: (fn(enums : &ArrayList(TypeValue), e : &String, 
     match(
       enums.get(i).cloned(),
       .Some(t) => match(
-        t_refine_inner(&t),
-        Rc(.EnumT({ name : en, variant_names : vns })) => {
-          if((en == e.*), {
-            (j : usize) = usize(0);
-            while((j < vns.len()) && !found, {
-              match(
-                vns.get(j),
-                .Some(v) => if((v == variant.*), {
-                  found = true;
-                }),
-                .None => ()
-              );
-              j = (j + usize(1));
-            });
-          });
-        },
+        resolve_enum_shell(&t),
+        Rc(.EnumT({ name : en })) => if((en == e.*), {
+          found = _observer_type_has_variant(&t, variant);
+        }),
         _ => ()
       ),
       .None => ()
     );
     i = (i + usize(1));
   });
+  found
+});
+/// Whether the enum type `t` has the variant `variant`. A shell (a snapshot
+/// of an enum taken before its variants existed) stands for its final form.
+_observer_type_has_variant :: (fn(t : &TypeValue, variant : &String) -> bool)({
+  (found : bool) = false;
+  match(
+    resolve_enum_shell(t),
+    Rc(.EnumT({ variant_names : vns })) => {
+      (j : usize) = usize(0);
+      while((j < vns.len()) && !found, {
+        match(
+          vns.get(j),
+          .Some(v) => if((v == variant.*), {
+            found = true;
+          }),
+          .None => ()
+        );
+        j = (j + usize(1));
+      });
+    },
+    _ => ()
+  );
   found
 });
 /// Whether `callee`, which has no record, is an enum's variant by its names:
@@ -3221,11 +3235,132 @@ _observer_is_a_variant :: (fn(st : &_ObsWalk, callee : &AstExpr) -> bool)(
     )
   )
 );
+/// Whether `receiver.method(..)` builds a variant of an enum: `receiver` is
+/// a path `E` or `E(..)` whose head `E` names an enum that has the variant
+/// `method`. A body judged by name has no record of the receiver, so the enum
+/// is one the walked function's signature names (`_ObsFn.enums`) or the
+/// binding of that name in the walk's environment, a module-level
+/// `E :: enum(..)`. A parameter of the walked function spelled like the head
+/// is a value the call is made on, not a type.
+_observer_receiver_is_a_variant_path :: (fn(st : &_ObsWalk, receiver : &Option(AstExpr), method : &String) -> bool)({
+  if((method.len() == usize(0)), {
+    return(false);
+  });
+  head := match(
+    receiver,
+    .Some(r) => _observer_path_head(r),
+    .None => String.new()
+  );
+  if((head.len() == usize(0)), {
+    return(false);
+  });
+  match(
+    &st.by_name,
+    .Some(of) => if(_observer_slot_of(&of.params, &head).is_some(), {
+      return(false);
+    }),
+    .None => ()
+  );
+  match(
+    &st.by_name,
+    .Some(of) => if(_observer_enums_have_variant(&of.enums, &head, method), {
+      return(true);
+    }),
+    .None => ()
+  );
+  match(
+    &st.env,
+    .Some(env) => match(
+      find_variable_in_env(env, &head),
+      .Some(nv) => match(
+        nv.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(t))) => _observer_type_has_variant(&t, method),
+        _ => false
+      ),
+      .None => false
+    ),
+    .None => false
+  )
+});
+/// Whether the function `fid` is a type constructor: its declared result is
+/// a type (`Name :: (fn(comptime(T) : Type) -> comptime(Type))(..)`), so a
+/// call of it is a type (`Option(i64)`), which runs at compile time and
+/// builds nothing a specification reads.
+_observer_is_type_former :: (fn(fid : &String) -> bool)(
+  match(
+    get_func_type(fid),
+    Rc(.Func({ result : r })) => cond(
+      is_type_0(&r) => true,
+      true => is_type_0(&t_slot_pointee(&r))
+    ),
+    _ => false
+  )
+);
+/// Whether `callee` is a type applied to type arguments (`Option(i64)`,
+/// `Pair(T)`), which a body judged by name meets as a call with no record:
+/// a builtin type name, or a name the walk's environment binds to a type or
+/// to a type constructor. It runs at compile time and builds nothing.
+_observer_is_a_type_application :: (fn(st : &_ObsWalk, callee : &AstExpr) -> bool)(
+  match(
+    callee,
+    Rc(.FnCall(_, f, _, _, _)) => cond(
+      ast_expr_is_atom(&f.*) => cond(
+        _observer_names_a_type(&ast_expr_text(&f.*).*) => true,
+        true => match(
+          _observer_named(st, &f.*),
+          .Some(nv) => match(
+            nv.*.value().get(usize(0)),
+            .Some(Rc(.TypeVal(_))) => true,
+            .Some(Rc(.FuncVal(nfvd, _))) => _observer_is_type_former(&nfvd.*.func_id),
+            _ => false
+          ),
+          .None => false
+        )
+      ),
+      true => false
+    ),
+    _ => false
+  )
+);
+/// `YO_DEBUG_OBSWALK=1`: what a body judged by name knew when it could not
+/// resolve a callee (the walk's own state; printed before the violation is
+/// taken). `YO_DEBUG_SWALLOW` is the model.
+_observer_debug_unresolved :: (fn(st : &_ObsWalk, call : &AstExpr) -> unit)({
+  if(debug_knob(`YO_DEBUG_OBSWALK`).is_none(), {
+    return(());
+  });
+  line := `[obswalk] unresolved '${_callee_text(call)}' by_name=${st.by_name.is_some()} env=${st.env.is_some()}`;
+  match(
+    &st.by_name,
+    .Some(of) => {
+      line = `${line} enums=${of.enums.len()}`;
+      (i : usize) = usize(0);
+      while(i < of.enums.len(), {
+        match(
+          of.enums.get(i).cloned(),
+          .Some(t) => match(
+            resolve_enum_shell(&t),
+            Rc(.EnumT({ name : en, variant_names : vns })) => {
+              line = `${line} [${en}: ${vns.len()} variants]`;
+            },
+            _ => ()
+          ),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  eprintln(&line);
+  ()
+});
 /// What a callee that is not a function value with a body is, by its
 /// recorded type: a function type (a closure or function-typed parameter, an
 /// `extern` function) has no body to check; anything else (a type applied as
 /// a constructor, an enum variant) is a value former. A body judged by name
-/// has no record: an enum's variant is a value former (`_observer_is_a_variant`),
+/// has no record: an enum's variant and a type applied to type arguments are
+/// value formers (`_observer_is_a_variant`, `_observer_is_a_type_application`),
 /// and anything else is not resolved.
 _observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee : &AstExpr, st : &_ObsWalk) -> Option(_ObserverViolation))(
   match(
@@ -3233,7 +3368,11 @@ _observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee :
     .Some(cinfo) => _observer_opaque_by_type(call, &cinfo.ty()),
     .None => cond(
       _observer_is_a_variant(st, callee) => Option(_ObserverViolation).None,
-      true => _observer_violation(call, `calls '${_callee_text(call)}', which is not resolved here`)
+      _observer_is_a_type_application(st, callee) => Option(_ObserverViolation).None,
+      true => {
+        _observer_debug_unresolved(st, call);
+        _observer_violation(call, `calls '${_callee_text(call)}', which is not resolved here`)
+      }
     )
   )
 );
@@ -3360,7 +3499,11 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut 
             _observer_named(st, &callee),
             .Some(nv) => match(
               nv.*.value().get(usize(0)),
-              .Some(Rc(.FuncVal(nfvd, _))) => _observer_callee_violation(table, e, &nfvd, &String.new(), &Option(AstExpr).None, st),
+              // A type constructor applied to its type arguments is a type.
+              .Some(Rc(.FuncVal(nfvd, _))) => cond(
+                _observer_is_type_former(&nfvd.*.func_id) => Option(_ObserverViolation).None,
+                true => _observer_callee_violation(table, e, &nfvd, &String.new(), &Option(AstExpr).None, st)
+              ),
               .Some(Rc(.TypeVal(_))) => Option(_ObserverViolation).None,
               _ => _observer_opaque_by_type(e, &variable_value_type(&nv))
             ),
@@ -3378,19 +3521,22 @@ _observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut 
       receiver := dargs.get(usize(0)).cloned();
       method := match(dargs.get(usize(1)).cloned(), .Some(m) => cond(ast_expr_is_atom(&m) => ast_expr_text(&m).*.clone(), true => String.new()), .None => String.new());
       match(&receiver, .Some(r) => to_walk.push(Rc.clone(r)), .None => ());
-      hit = match(
-        lookup_method_callee_value(ast_expr_id(e)),
-        .Some(Rc(.FuncVal(mfvd, _))) => _observer_callee_violation(table, e, &mfvd, &method, &receiver, st),
-        _ => match(
-          lookup_bound_member_call(&ast_expr_id(&callee).to_string()),
-          .Some(bm) => cond(
-            trait_member_is_observer(&bm.trait_id, &bm.label) => Option(_ObserverViolation).None,
-            true => _observer_violation(e, `calls '${method}', a member of a bound that is not an observer of its trait`)
-          ),
-          .None => match(
-            expr_info_table_get(table, ast_expr_id(&callee)).and_then(ci => ci.value()),
-            .Some(Rc(.FuncVal(sfvd, _))) => _observer_callee_violation(table, e, &sfvd, &method, &Option(AstExpr).None, st),
-            _ => _observer_opaque_callee(table, e, &callee, st)
+      hit = cond(
+        _observer_receiver_is_a_variant_path(st, &receiver, &method) => Option(_ObserverViolation).None,
+        true => match(
+          lookup_method_callee_value(ast_expr_id(e)),
+          .Some(Rc(.FuncVal(mfvd, _))) => _observer_callee_violation(table, e, &mfvd, &method, &receiver, st),
+          _ => match(
+            lookup_bound_member_call(&ast_expr_id(&callee).to_string()),
+            .Some(bm) => cond(
+              trait_member_is_observer(&bm.trait_id, &bm.label) => Option(_ObserverViolation).None,
+              true => _observer_violation(e, `calls '${method}', a member of a bound that is not an observer of its trait`)
+            ),
+            .None => match(
+              expr_info_table_get(table, ast_expr_id(&callee)).and_then(ci => ci.value()),
+              .Some(Rc(.FuncVal(sfvd, _))) => _observer_callee_violation(table, e, &sfvd, &method, &Option(AstExpr).None, st),
+              _ => _observer_opaque_callee(table, e, &callee, st)
+            )
           )
         )
       );
