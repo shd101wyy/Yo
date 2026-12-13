@@ -2553,9 +2553,6 @@ run_verify_cmd :: (
 )({
   (target_path : String) = String.new();
   (solver_path : Option(String)) = Option(String).None;
-  // The mode a file with no verify pragma runs in: `verify+`, always (the
-  // comment by the override below says why).
-  mode_str :: String.from("verify+");
   (rlimit_opt : Option(usize)) = Option(usize).None;
   (format_json : bool) = false;
   (no_cache : bool) = false;
@@ -2661,11 +2658,6 @@ run_verify_cmd :: (
       }
     );
   });
-  // V3: the mode of a file with no verify pragma (a pragma always wins:
-  // `resolve_verify_mode`) is fixed at `verify+`: zero-contract files still
-  // get their bounds/div-by-zero obligations, and a file with no pragma is
-  // never strict (DEFAULT_ON_VERIFICATION.md D13; no invocation picks a
-  // module's mode, D14).
   // Validate the target path up front (fail fast on a typo).
   if(target_path.len() == usize(0), {
     return(.Err(dyn(Box.new(`verify: missing input file. Usage: yo verify <input.yo | dir> [options]`))));
@@ -2760,7 +2752,12 @@ run_verify_cmd :: (
     );
     fi = (fi + usize(1));
   });
-  set_verify_mode_override(Option(String).Some(mode_str.clone()));
+  // V3: the mode of a file with no verify pragma (a pragma always wins:
+  // `resolve_verify_mode`) is fixed at `verify+`: zero-contract files still
+  // get their bounds/div-by-zero obligations, and a file with no pragma is
+  // never strict (DEFAULT_ON_VERIFICATION.md D13; no invocation picks a
+  // module's mode, D14).
+  set_verify_mode_override(Option(String).Some(String.from("verify+")));
   set_verify_target_paths(abs_targets.clone());
   clear_module_cache();
   if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
