@@ -35,7 +35,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
-{ AstExpr, ast_expr_id, ast_call_args_unmarked, ast_expr_is_fn_call_of, BK_BORROW_MUT } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_call_args_unmarked, ast_expr_is_fn_call_of, BK_BORROW_MUT, BF_YO_GEN_NEXT } :: import("../../expr.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { t_i8, t_i16, t_i32, t_u8 } :: import("../../types/creators.yo");
 { get_func_type } :: import("../../function-value.yo");
@@ -67,7 +67,11 @@
   sm_lowering_next_state,
   sm_lowering_note_emitted,
   sm_lowering_push_suspension,
-  LateFrameEntry
+  LateFrameEntry,
+  gen_step_enter,
+  gen_step_leave,
+  current_gen_step,
+  gen_step_calls
 } :: import("../functions/context.yo");
 { emit_frame_step_body, OverlappingSlot } :: import("../async/state-machine.yo");
 { get_state_machine_field_name, register_sm_captured_names, note_sm_move_flag_field, sm_capture_move_flag_name } :: import("../async/state-machine-naming.yo");
@@ -131,8 +135,10 @@ GenFrame :: struct(
 derive(GenFrame, Clone);
 /// The frames laid out, by the generator type's struct id.
 (g_gen_frames : RefCell(HashMap(String, GenFrame))) = RefCell(HashMap(String, GenFrame)).new(HashMap(String, GenFrame).new());
-/// Set while a generator's step is emitted: where a `yield` is lowered.
-(g_gen_step_depth : RefCell(usize)) = RefCell(usize).new(usize(0));
+/// Per generator, by struct id: the generators whose `<G>_next` its step
+/// calls by name (`_generate_member_call`). A call of a generator's
+/// `Iterator` method is in `gen_step_calls` (functions/context.yo).
+(g_gen_step_callees : RefCell(HashMap(String, HashSet(String)))) = RefCell(HashMap(String, HashSet(String))).new(HashMap(String, HashSet(String)).new());
 /// The kinds of the steps being emitted, innermost last: `true` for a
 /// coroutine's, whose `yield` stores into `*__yo_item` and is the resume's
 /// argument.
@@ -447,28 +453,165 @@ _item_slot_c :: (fn(item : &TypeValue, context : &mut FunctionGenerationContext)
 /// method, which is always inlined too (`internal_function_linkage`), so a
 /// consumer's loop holds the step's body as it holds a hand-written
 /// iterator's `next` (GENERATORS §9.2). A dyn call reaches the out-of-line
-/// copy its vtable wrapper makes.
+/// copy its vtable wrapper makes. The attribute is on the declarations
+/// (`emit_gen_function_declarations`), which precede the definitions.
 _GEN_INLINE :: "static inline __attribute__((always_inline))";
-/// Declare the generator `frame`'s functions and queue its step, once.
+/// Declare the generator `frame`'s drop and queue its step, once. Its step
+/// and `next` are declared after every step is emitted
+/// (`emit_gen_function_declarations`).
 _request_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext) -> unit)({
   if(context.base.gen_steps_requested.contains(frame.struct_id.clone()), {
     return(());
   });
   context.base.gen_steps_requested.insert(frame.struct_id.clone());
   context.base.gen_steps_pending.push(frame.struct_id.clone());
+  context.base.gen_steps_in_order.push(frame.struct_id.clone());
   c := get_type_string(&frame.info.ty, &mut context.base);
-  res_c := _item_slot_c(&frame.info.item, context);
-  opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
+  // The item and option types are still spelled here, as they were when the
+  // declarations followed: only the step and `next` declarations moved
+  // (`emit_gen_function_declarations`), nothing else in the emitted C.
+  _res_c := _item_slot_c(&frame.info.item, context);
+  _opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
   if(frame.info.is_coro, {
-    ret_c := _item_slot_c(&frame.info.ret, context);
-    arg_c := _item_slot_c(&frame.info.resume, context);
-    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c}* __yo_item, ${arg_c.clone()} __yo_arg);  // the coroutine ${frame.info.site.clone()}`);
-    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_resume(${c.clone()}* self, ${arg_c} arg);`);
-  }, {
-    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res);  // the generator ${frame.info.site.clone()}`);
-    context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_next(${c.clone()}* self);`);
+    // A coroutine's step and `resume` also name its result and resume types,
+    // as they did when the declarations followed.
+    _ret_c := _item_slot_c(&frame.info.ret, context);
+    _arg_c := _item_slot_c(&frame.info.resume, context);
   });
   context.base.emitter.emit_declaration_string_line(`static inline void ${c}_drop(${c}* sm);`);
+});
+/// Record that the step being emitted, if any, calls `<G>_next` of the
+/// generator whose struct id is `callee`.
+_note_step_callee :: (fn(callee : String) -> unit)(
+  match(
+    current_gen_step(),
+    .Some(caller) => g_gen_step_callees.with_mut({ caller, callee }(m) => {
+      if(!m.contains_key(&caller), {
+        _none := m.insert(caller.clone(), HashSet(String).new());
+      });
+      match(
+        m.get_mut(&caller),
+        .Some(set) => {
+          _new := set.insert(callee);
+        },
+        .None => ()
+      );
+    }),
+    .None => ()
+  )
+);
+/// The generator whose `next` the function `fid` calls when `fid` is a
+/// generator's `Iterator` method (its body `__yo_gen_next(self)`, always
+/// inlined like the step).
+_gen_next_callee_of :: (fn(fid : &String, context : &FunctionGenerationContext) -> Option(String))({
+  body := match(
+    context.base.get_function_entry(fid),
+    .Some(e) => match(&e.value, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => return(Option(String).None)),
+    .None => return(Option(String).None)
+  );
+  if(!ast_expr_is_fn_call_of(&body, BF_YO_GEN_NEXT, Option(usize).Some(usize(1))), {
+    return(Option(String).None);
+  });
+  arg := match(_only_arg(&body, context), .Some(a) => a, .None => return(Option(String).None));
+  self_ty := match(context.base.get_expr_info(&arg), .Some(ai) => Rc.clone(ai.ty()), .None => return(Option(String).None));
+  pointee := match(&self_ty, Rc(.Reference(p, _, _)) => Rc.clone(p.*), Rc(.Pointer(p)) => Rc.clone(p.*), _ => Rc.clone(&self_ty));
+  match(gen_type_info_of(&t_slot_pointee(&pointee)), .Some(gi) => Option(String).Some(_struct_id_of(&gi.ty)), .None => Option(String).None)
+});
+/// Per generator, by struct id: the generators whose `next` its step calls,
+/// by name or through their `Iterator` method.
+_gen_step_edges :: (fn(context : &FunctionGenerationContext) -> HashMap(String, HashSet(String)))({
+  edges := g_gen_step_callees.with(m => m.clone());
+  calls := gen_step_calls();
+  for(&calls, (sid, fids) => {
+    for(fids, fid => {
+      match(
+        _gen_next_callee_of(fid, context),
+        .Some(callee) => {
+          if(!edges.contains_key(sid), {
+            _none := edges.insert(sid.clone(), HashSet(String).new());
+          });
+          match(
+            edges.get_mut(sid),
+            .Some(set) => {
+              _new := set.insert(callee);
+            },
+            .None => ()
+          );
+        },
+        .None => ()
+      );
+    });
+  });
+  edges
+});
+/// The generators whose step can reach itself through steps' calls of
+/// `next` (`_gen_step_edges`): each is on a cycle of `always_inline`
+/// functions (its step, the `Iterator` method, `next`), which gcc rejects
+/// ("recursive inlining"; clang drops the attribute). A generator consuming
+/// a recursive call to its own function is one; a recursive call reached
+/// through a `Box(Dyn(Iterator))` is not, its vtable wrapper is out of line
+/// (issues/fixed/2026-12-13-a-recursive-generator-consumed-without-a-box-fails-gcc-15-at-o0.md).
+_recursive_gen_steps :: (fn(context : &FunctionGenerationContext) -> HashSet(String))({
+  m := _gen_step_edges(context);
+  out := HashSet(String).new();
+  for(&m, (start, callees) => {
+    // Depth-first from `start`'s callees: a path back to `start` puts it
+    // on a cycle.
+    seen := HashSet(String).new();
+    stack := ArrayList(String).new();
+    for(callees, c => stack.push(c.clone()));
+    (found : bool) = false;
+    while((stack.len() > usize(0)) && !found, {
+      n := match(stack.pop(), .Some(x) => x, .None => String.new());
+      cond(
+        (n == start.*) => {
+          found = true;
+        },
+        seen.contains(&n) => (),
+        true => {
+          _new := seen.insert(n.clone());
+          match(m.get(&n), .Some(cs) => for(cs, c => stack.push(c.clone())), .None => ());
+        }
+      );
+    });
+    if(found, {
+      _new := out.insert(start.clone());
+    });
+  });
+  out
+});
+/// Declare every requested generator's step and `next`, once every step is
+/// emitted and so every step's calls are known: `always_inline`
+/// (`_GEN_INLINE`), except the step of a generator on a cycle
+/// (`_recursive_gen_steps`), which is `static inline` alone, the one call
+/// on the cycle left out of line. Its `next` keeps the attribute.
+emit_gen_function_declarations :: (fn(context : &mut FunctionGenerationContext) -> unit)({
+  recursive := _recursive_gen_steps(context);
+  order := replace(&mut context.base.gen_steps_in_order, ArrayList(String).new());
+  (i : usize) = usize(0);
+  while(i < order.len(), i = (i + usize(1)), {
+    match(
+      _frame_of(&order(i)),
+      .Some(frame) => {
+        c := get_type_string(&frame.info.ty, &mut context.base);
+        res_c := _item_slot_c(&frame.info.item, context);
+        opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
+        step_linkage := cond(recursive.contains(order(i).clone()) => "static inline", true => _GEN_INLINE);
+        if(frame.info.is_coro, {
+          // The coroutine's step takes the result and the resume's argument;
+          // its member is `resume` (COROUTINES §5).
+          ret_c := _item_slot_c(&frame.info.ret, context);
+          arg_c := _item_slot_c(&frame.info.resume, context);
+          context.base.emitter.emit_declaration_string_line(`${step_linkage} int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c}* __yo_item, ${arg_c.clone()} __yo_arg);  // the coroutine ${frame.info.site.clone()}`);
+          context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_resume(${c.clone()}* self, ${arg_c} arg);`);
+        }, {
+          context.base.emitter.emit_declaration_string_line(`${step_linkage} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res);  // the generator ${frame.info.site.clone()}`);
+          context.base.emitter.emit_declaration_string_line(`${_GEN_INLINE} ${opt_c} ${c}_next(${c.clone()}* self);`);
+        });
+      },
+      .None => ()
+    );
+  });
 });
 /// The frame of the generator type `ty` (or of what `&G` / `&mut G` points
 /// to), declared and queued.
@@ -528,7 +671,7 @@ _only_arg :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> Optio
 /// `yield(v)` in a generator's step: the item into `*__yo_res`, the state
 /// the next step resumes in, and the step's answer; the resume label after.
 generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  if((g_gen_step_depth.with(d => d.*) == usize(0)) || context.sm_inline_lowering.is_none(), {
+  if(current_gen_step().is_none() || context.sm_inline_lowering.is_none(), {
     return(codegen_fatal_expr(String.from("a `yield` reached codegen outside a generator's step")));
   });
   arg := match(_only_arg(expr, context), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("a `yield` without its item"))));
@@ -611,6 +754,7 @@ _generate_member_call :: (fn(expr : &AstExpr, member : &(str, static), indent : 
   arg := match(_only_arg(expr, context), .Some(a) => a, .None => return(codegen_fatal_expr(`a generator's ${member} without its \`self\``)));
   self_ty := match(context.base.get_expr_info(&arg), .Some(ai) => Rc.clone(ai.ty()), .None => return(codegen_fatal_expr(`a generator's ${member}: its \`self\` has no type`)));
   frame := match(_requested_frame(&self_ty, context), .Some(f) => f, .None => return(codegen_fatal_expr(`a generator's ${member} on a type whose frame was not laid out`)));
+  if(member.* == "next", _note_step_callee(frame.struct_id.clone()));
   self_code := _pointer_arg_code(&arg, indent, context);
   `${get_type_string(&frame.info.ty, &mut context.base)}_${member}(${self_code})`
 });
@@ -734,7 +878,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     ret_c := _item_slot_c(&frame.info.ret, context);
     arg_c := _item_slot_c(&frame.info.resume, context);
     context.base.emitter.emit_string_line(`// Step of the coroutine ${site.clone()}: runs its body with the resume's argument to the next \`yield\` (pending, the value in *__yo_item) or to its end (ready, the result in *__yo_res)`);
-    context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c.clone()}* __yo_item, ${arg_c} __yo_arg) {`);
+    context.base.emitter.emit_string_line(`static inline int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c.clone()}* __yo_item, ${arg_c} __yo_arg) {`);
     context.base.emitter.emit_string_line(String.from("  (void)__yo_res; (void)__yo_item; (void)__yo_arg;"));
     match(
       &frame.param_c_local,
@@ -747,7 +891,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     );
   }, {
     context.base.emitter.emit_string_line(`// Step of the generator ${site.clone()}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
-    context.base.emitter.emit_string_line(`${_GEN_INLINE} int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res) {`);
+    context.base.emitter.emit_string_line(`static inline int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res) {`);
     context.base.emitter.emit_string_line(String.from("  (void)__yo_res;"));
   });
   (li : usize) = usize(0);
@@ -763,9 +907,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   match(&frame.param_field, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = ${first_arg};  // the parameter, the first resume's argument`), .None => ());
   match(&frame.param_flag, .Some(pf) => context.base.emitter.emit_string_line(`  sm->${pf} = 0;  // the parameter holds its value`), .None => ());
   match(&frame.param_c_local, .Some(pn) => context.base.emitter.emit_string_line(`  ${pn} = ${first_arg};  // the parameter, the first resume's argument`), .None => ());
-  g_gen_step_depth.with_mut(d => {
-    d.* = (d.* + usize(1));
-  });
+  gen_step_enter(frame.struct_id.clone());
   g_step_is_coro.with_mut({ k : frame.info.is_coro }(ks) => ks.push(k));
   p_late := replace(&mut context.late_frame_entries, frame.late_entries.clone());
   p_held := replace(&mut context.late_frame_held, HashMap(String, CapturedVariable).new());
@@ -773,9 +915,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, !frame.info.is_coro || is_unit_type(&frame.info.ret), "__YO_STEP_READY", context);
   context.late_frame_entries = p_late;
   context.late_frame_held = p_held;
-  g_gen_step_depth.with_mut(d => {
-    d.* = (d.* - usize(1));
-  });
+  gen_step_leave();
   _popped_kind := g_step_is_coro.with_mut(ks => ks.pop());
   context.base.emitter.clear_yo_line_position();
   context.base.emitter.declared_ref = prev_declared_ref;
@@ -793,7 +933,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     arg_c := _item_slot_c(&frame.info.resume, context);
     yielded := _option_code(&frame.info.option_ty, "Yielded", &if(is_unit_type(&frame.info.item), Option(String).None, Option(String).Some(String.from("__yo_item"))), context);
     complete := _option_code(&frame.info.option_ty, "Complete", &if(is_unit_type(&frame.info.ret), Option(String).None, Option(String).Some(String.from("__yo_ret"))), context);
-    context.base.emitter.emit_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_resume(${c.clone()}* self, ${arg_c} arg) {`);
+    context.base.emitter.emit_string_line(`static inline ${opt_c} ${c.clone()}_resume(${c.clone()}* self, ${arg_c} arg) {`);
     context.base.emitter.emit_string_line(`  ${ret_c} __yo_ret;`);
     context.base.emitter.emit_string_line(`  ${res_c} __yo_item;`);
     context.base.emitter.emit_string_line(String.from("  if (self->__yo_fs == -1) {"));
@@ -807,7 +947,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     // next: one step; an item is `.Some`, the end `.None`.
     some := _option_code(&frame.info.option_ty, "Some", &Option(String).Some(String.from("__yo_item")), context);
     none := _option_code(&frame.info.option_ty, "None", &Option(String).None, context);
-    context.base.emitter.emit_string_line(`${_GEN_INLINE} ${opt_c} ${c.clone()}_next(${c.clone()}* self) {`);
+    context.base.emitter.emit_string_line(`static inline ${opt_c} ${c.clone()}_next(${c.clone()}* self) {`);
     context.base.emitter.emit_string_line(`  ${res_c} __yo_item;`);
     context.base.emitter.emit_string_line(`  if (${c.clone()}_step(self, &__yo_item) == __YO_STEP_PENDING) return ${some};`);
     context.base.emitter.emit_string_line(`  return ${none};`);
@@ -839,5 +979,6 @@ export(
   generate_gen_next,
   generate_coro_resume,
   generate_gen_drop,
-  generate_deferred_gen_steps
+  generate_deferred_gen_steps,
+  emit_gen_function_declarations
 );
