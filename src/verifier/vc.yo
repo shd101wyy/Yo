@@ -3733,9 +3733,10 @@ _gen_call_fid :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(String))(
 /// An `Option(Item)` type's enum id and the sort of the item its `Some`
 /// carries; `.None` for any other type, and for an item outside the subset.
 OptionParts :: struct(e_id : String, item_sort : VcSort);
-_option_parts :: (fn(t : &TypeValue) -> Option(OptionParts))(
+_option_parts :: (fn(t : &TypeValue) -> Option(OptionParts))({
+  inner := t_refine_inner(t);
   match(
-    t_refine_inner(t),
+    &inner,
     Rc(.EnumT({ id : o_id, variant_names : o_names, variant_fields : o_fields, is_reference_semantics : o_ref })) => cond(
       (o_ref.* || (o_id.len() == usize(0))) => Option(OptionParts).None,
       true => {
@@ -3760,7 +3761,7 @@ _option_parts :: (fn(t : &TypeValue) -> Option(OptionParts))(
     ),
     _ => Option(OptionParts).None
   )
-);
+});
 /// What the generator `src`'s clauses say about the item `item`: one term
 /// per clause, `P[v := item]`. GENERATORS §7: "`P` reads `v` and the
 /// function's parameters as they were at the call", so the function's
@@ -3827,7 +3828,7 @@ _gen_facts_term :: (fn(ctx : &mut VcCtx, src : &GenSource, item : &VcTerm, at : 
 _gen_item_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, at : &AstExpr, parts : &mut ArrayList(VcTerm)) -> unit)({
   base := match(
     scrut,
-    Rc(.Proj(_, _, t)) => Rc.clone(t),
+    Rc(.Proj(_, _, t)) => Rc.clone(t.*),
     _ => Rc.clone(scrut.*)
   );
   bname := match(&base, Rc(.Var(bn, _)) => bn.clone(), _ => String.new());
@@ -4959,7 +4960,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
 /// a missing binding goes back to missing).
 _restore_one :: (fn(ctx : &mut VcCtx, name : &String, saved : &Option(VcTerm)) -> unit)({
   match(
-    saved,
+    saved.clone(),
     .Some(sv) => {
       ctx.vars.insert(name.clone(), Rc.clone(sv));
       ()
