@@ -143,7 +143,9 @@ puts `T` in the caller's `duck(...)`. A use no known bound provides (a field of
 reported with its line and left as it is; the run then exits non-zero. A
 definition-time trial stops at a body's first failure, so a site behind it
 shows once that failure is gone: run the fix again until it reports nothing.
-Rewritten files are formatted; `--dry-run` prints what it would do.A module-level or `thread_local` runtime binding is immutable (Rust's
+Rewritten files are formatted; `--dry-run` prints what it would do.
+
+A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or
 calling a `&mut self` method on it. A write through a door the
