@@ -578,9 +578,9 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 
 ## Where to look next
 
-- The manuals ship with the toolchain: `yo context --docs` lists them,
-  `yo context --doc INDEX` maps them by topic, `yo context --doc STRINGS`
-  prints one. Contracts (`requires`, `ensures`) are proved by `yo verify`
+- `yo context --docs` lists the manuals, `yo context --doc INDEX` maps them
+  by topic, `yo context --doc STRINGS` prints one. Contracts (`requires`,
+  `ensures`, a generator's `yields`) are proved by `yo verify`
   (`--doc FORMAL_VERIFICATION`).
 - A spec-only function is `logic((fn(...) -> T)(body))` (Verus's `spec fn`);
   a proved claim is `lemma(...)`, returning `unit` with an `ensures` (Verus's
