@@ -3932,16 +3932,16 @@ _checked_completion :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : 
 _block_of :: (fn(stmts : ArrayList(AstExpr), at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), at), Rc.new(stmts), false, Rc.clone(at.*)))
 );
-/// `mut(name) := value` (`declare`) or `name = value`.
+/// `name := value` (`declare`) or `name = value`.
+///
+/// The declared name is the bare atom `desugar_if_calls` leaves behind for
+/// `mut(name)`: the splice runs after the parse-time desugar, so a `mut(name)`
+/// wrapper synthesized here would reach the evaluator as the deleted
+/// local-borrow spelling (E0927). The re-set `name = value` needs no marker:
+/// the name is in the `__yo_` namespace, which `binding_require_mut` exempts.
 _snapshot_stmt :: (fn(name : &String, value : &AstExpr, declare : bool, at : &Token) -> AstExpr)({
   l := ArrayList(AstExpr).new();
-  if(declare, {
-    m := ArrayList(AstExpr).new();
-    m.push(contract_synth_atom(name, at));
-    l.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_MUT), at), Rc.new(m), false, Rc.clone(at.*))));
-  }, {
-    l.push(contract_synth_atom(name, at));
-  });
+  l.push(contract_synth_atom(name, at));
   l.push(clone_expr_fresh_ids(value));
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(if(declare, BK_INIT_ASSIGN, BK_ASSIGN)), at), Rc.new(l), true, Rc.clone(at.*)))
 });
