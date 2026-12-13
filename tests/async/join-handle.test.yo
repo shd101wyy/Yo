@@ -9,7 +9,6 @@ import("std/libc/stdio");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
-_externs :: import("std/sys/externs");
 
 // ---------------------------------------------------------------------------
 // 1. state() on a completed task reads Completed without blocking
@@ -158,11 +157,12 @@ test("Test abort cancels the pending timer and releases the task", {
 // ---------------------------------------------------------------------------
 // Cancellation gaps closed by plans/archive/ASYNC_IO_API_AUDIT.md A3.
 // ---------------------------------------------------------------------------
-test("abort of a directly spawned raw IoFuture stays Aborted after the operation's time", {
+test("abort of a directly spawned sleep task stays Aborted after the operation's time", {
   // issues/fixed/abort-of-a-directly-spawned-raw-io-future-is-undone-by-its-completion.md
-  // The runtime's sleep cell: the table's sleep starts in place (AFA-8), so
-  // a raw timer future is the cell entry itself (deleted in Generation C).
-  h := io.spawn(unsafe(_externs.__yo_async_sleep_start(u64(30))));
+  // The raw timer cell this test spawned is gone (AFA-8 Generation C deleted
+  // the cell entries), so the task is the timer's own future: the table's
+  // sleep starts in the spawned task's frame, and the abort cancels it there.
+  h := io.spawn(sleep(u64(30), io));
   h.abort();
   assert(h.state() == FutureState.Aborted, "Aborted right after the abort");
   io.await(sleep(u64(80), io));
@@ -546,9 +546,10 @@ test("h.await() of a finished task calls no entry", {
   assert(io.await(_join_tail(deco.spawn(_slow(i32(7), deco)), io)) == Option(i32).Some(i32(7)), "a join's tail");
   assert(c.runs == i32(0), `no wait reached run_until: ${c.runs}`);
 });
-test("h.await() of an operation cell's handle waits on the native loop", {
-  // The runtime's sleep cell: the table's sleep starts in place (AFA-8).
-  h := io.spawn(unsafe(_externs.__yo_async_sleep_start(u64(10))));
+test("h.await() of a pending operation's handle waits on the native loop", {
+  // The table's sleep starts in the spawned task's frame (AFA-8); the handle's
+  // blocking await drives the loop until the operation retires.
+  h := io.spawn(sleep(u64(10), io));
   assert(!h.is_finished(), "the sleep is pending");
   assert(h.await().is_some(), "the operation completed");
 });

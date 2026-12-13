@@ -187,6 +187,9 @@ Acceptance: channel ping-pong, `Mutex.lock` and a `yield` loop cost 0 cells per 
 `_park_start` and `_yield_start`, the cell park's waker `__yo_waker_new`, `native_io_entry_c_name`'s cell branch, and the `std/sys/externs` declaration of
 `__yo_async_sleep_start` that Generation B keeps for the raw-timer cases of `tests/async/join-handle.test.yo` and
 `tests/sys/timer.test.yo`.
+**Done in v0.2.89 (`v0289/afa8c`)**: the deleted set also covers the dead `__yo_async_yield` value and the waker
+token's `future` field and `park` flag (every token is a park token); the two raw-timer tests spawn `sleep`'s own
+future and arm `__yo_io_op_new()`'s cell through the table's in-place entry.
 
 ## Seed-gated follow-up (2026-12-09): C0 Generation B — the root `global_allocator` replaces `--allocator` (ZIG_STYLE_ALLOCATORS C0)
 
