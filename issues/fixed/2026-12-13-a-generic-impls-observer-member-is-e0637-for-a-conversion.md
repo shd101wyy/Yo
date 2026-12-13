@@ -35,14 +35,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`yo check tmp/fixme.yo` on `913dfa6b2`:
+`yo check tests/cli-cases/an-observer-calling-an-impure-function-is-e0637/fixture/generic-impl.yo --std-path ./std` from the worktree root on DEVELOP `913dfa6b2` (rc=1; FIXED `c9884171b` is rc=0 on the same file; both in `~/Workspace/Yo-wt/v88-lh2rss-final-logs/repro/generic-impl-on-develop.txt`):
 
 ```text
 error[E0637]: Type "Holder(T)" implements the observer "count" of trait "Counter", which a clause of the trait reads, so its body is what that clause means and must be a function of the receiver, but it calls 'i64', which is not resolved here
-   --> tmp/fixme.yo:14:39
-   |
-14 |     count : (fn(self : &Self) -> i64)(i64(self.n)),
-   |                                       ^^^
+   --> tests/cli-cases/an-observer-calling-an-impure-function-is-e0637/fixture/generic-impl.yo:17:40
 help: compute the value as one expression (`cond`, `match`, `:=` bindings in a block) that calls only operators, field reads, `logic` functions, the list reads `len`/`is_empty`/`get`, observers, and functions without a contract whose bodies have the same form; or keep the state the clause needs in a field the observer returns
 help: run `yo explain E0637` for more information
 yo: error: check: 1 file(s) failed evaluator coverage
