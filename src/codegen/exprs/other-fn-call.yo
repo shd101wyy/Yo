@@ -13,7 +13,7 @@
 { type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
-{ record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name } :: import("../functions/context.yo");
+{ record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name, note_step_call } :: import("../functions/context.yo");
 { sm_local_field_name, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, thin_deref_code, thin_place_pointer_code, box_payload_place_code, future_start_code_of_c_type } :: import("../utils/index.yo");
@@ -405,10 +405,12 @@ _inline_alias_call_code :: (fn(op : &String, args : &ArrayList(String), expr : &
   code := generate_yo_inline_function_call(op, args, expr, context, indent.clone());
   if(call_projection_mode(expr, context).is_some(), thin_deref_code(&code, &match(context.base.get_expr_info(expr), .Some(ia_ei) => ia_ei.ty(), .None => t_unit())), code)
 });
-/// The C function name registered for a func id, if any.
-_c_func_name :: (fn(func_id : &String, context : &FunctionGenerationContext) -> Option(String))(
+/// The C function name registered for a func id, if any, for a call to it
+/// (noted for a generator's step: `note_step_call`).
+_c_func_name :: (fn(func_id : &String, context : &FunctionGenerationContext) -> Option(String))({
+  note_step_call(func_id);
   match(context.base.get_function_entry(func_id), .Some(e) => Option(String).Some(e.c_name.clone()), .None => Option(String).None)
-);
+});
 /// The last binding for `name` (in node `key`'s recorded scope `env`) whose
 /// value is a registered FuncVal → the C name it is passed as
 /// (`fn_value_c_name`: a future-returning function goes through its
