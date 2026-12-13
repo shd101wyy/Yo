@@ -23,7 +23,7 @@ test("Test JoinHandle state after completion", {
   s := h.state();
   assert(s == FutureState.Completed, "no-await task should be Completed right after spawn");
   assert(h.is_finished(), "is_finished should be true for a completed task");
-  r := h.await(io);
+  r := h.await();
   assert(match(r, .Some(v) => (v == u64(7)), .None => false), "await after completion should read the result");
 });
 // ---------------------------------------------------------------------------
@@ -38,7 +38,7 @@ test("Test JoinHandle state while suspended", {
   s := h.state();
   assert((s != FutureState.Completed) && (s != FutureState.Aborted), "sleeping task should not be terminal");
   assert(!h.is_finished(), "is_finished should be false while suspended");
-  r := h.await(io);
+  r := h.await();
   assert(match(r, .Some(v) => (v == i32(1)), .None => false), "task should still complete normally");
 });
 // ---------------------------------------------------------------------------
@@ -56,7 +56,7 @@ test("Test JoinHandle abort returns None", {
   h := io.spawn(fut);
   h.abort();
   assert(h.state() == FutureState.Aborted, "abort should mark the task Aborted");
-  r := h.await(io);
+  r := h.await();
   assert(match(r, .Some(_) => false, .None => true), "awaiting an aborted task should give .None");
   assert(!ran.*.with(cur => cur.*), "the aborted body must not resume past its suspension point");
 });
@@ -76,7 +76,7 @@ test("Test aborted task pending completion is safe", {
   });
   h := io.spawn(fut);
   h.abort();
-  r := h.await(io);
+  r := h.await();
   assert(match(r, .Some(_) => false, .None => true), "aborted task should give .None");
   // Outlive the aborted task's 10ms timer so its continuation fires into the
   // aborted state machine while the loop is still alive.
@@ -107,7 +107,7 @@ test("Test abort after completion is a no-op", {
   assert(h.is_finished(), "yield task should finish while the sleep loop drives the event loop");
   h.abort();
   assert(h.state() == FutureState.Completed, "abort of a completed task must not change its state");
-  r := h.await(io);
+  r := h.await();
   assert(match(r, .Some(v) => (v == u64(11)), .None => false), "completed result should be intact");
 });
 // ---------------------------------------------------------------------------
@@ -143,7 +143,7 @@ test("Test abort cancels the pending timer and releases the task", {
     assert(!h.is_finished(), "task should be parked on the 30 s sleep");
     assert(g_abort_capture_disposed == i32(0), "capture is alive while the task is");
     h.abort();
-    r := h.await(io);
+    r := h.await();
     assert(match(r, .Some(_) => false, .None => true), "aborted task should give .None");
   };
   // The local reference is gone and the handle is consumed, so the only thing
@@ -167,7 +167,7 @@ test("abort of a directly spawned raw IoFuture stays Aborted after the operation
   assert(h.state() == FutureState.Aborted, "Aborted right after the abort");
   io.await(sleep(u64(80), io));
   assert(h.state() == FutureState.Aborted, "still Aborted after the timer would have fired");
-  assert(h.await(io).is_none(), "await reads .None");
+  assert(h.await().is_none(), "await reads .None");
 });
 test("aborting a task aborts the named child future it awaits", {
   ran := Rc.new(RefCell(bool).new(false));
@@ -187,7 +187,7 @@ test("aborting a task aborts the named child future it awaits", {
   hp.abort();
   io.await(sleep(u64(80), io));
   assert(!ran.*.with(cur => cur.*), "and its body never resumed past its sleep");
-  assert(hp.await(io).is_none(), "the parent reads .None");
+  assert(hp.await().is_none(), "the parent reads .None");
 });
 test("aborting a task leaves a task it joins running", {
   ran := Rc.new(RefCell(bool).new(false));
@@ -206,7 +206,7 @@ test("aborting a task leaves a task it joins running", {
   hw.abort();
   // Aborting the waiter aborted its join, which dropped the handle: the
   // joined task is detached and keeps running.
-  assert(hw.await(io).is_none(), "the waiter reads .None");
+  assert(hw.await().is_none(), "the waiter reads .None");
   io.await(sleep(u64(60), io));
   assert(ran.*.with(cur => cur.*), "the joined task's body ran to the end");
 });
@@ -222,7 +222,7 @@ test("a user method named await compiles and runs as a method", {
   t := _Awaitable(v : i32(5));
   assert(t.await(io) == i32(6), "the user's await ran");
   h := io.spawn(io.async((io : Io) => i32(2)));
-  assert(match(h.await(io), .Some(v) => (v == i32(2)), .None => false), "JoinHandle.await is still the builtin");
+  assert(match(h.await(), .Some(v) => (v == i32(2)), .None => false), "JoinHandle.await is still the builtin");
 });
 // ---------------------------------------------------------------------------
 // A `JoinHandle` is a move-only value (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3):
@@ -233,8 +233,8 @@ test("a second await of a JoinHandle is E0901", {
   comptime_expect_error(
     _jh_await_twice :: (fn(io : Io) -> i32)({
       h := io.spawn(io.async((io : Io) => i32(1)));
-      _a := h.await(io);
-      match(h.await(io), .Some(v) => v, .None => i32(0))
+      _a := h.await();
+      match(h.await(), .Some(v) => v, .None => i32(0))
     }),
     "use of moved value"
   );
@@ -242,7 +242,7 @@ test("a second await of a JoinHandle is E0901", {
     _jh_join_then_await :: (fn(io : Io) -> i32)({
       h := io.spawn(io.async((io : Io) => i32(1)));
       _f := h.join(io);
-      match(h.await(io), .Some(v) => v, .None => i32(0))
+      match(h.await(), .Some(v) => v, .None => i32(0))
     }),
     "use of moved value"
   );
@@ -251,14 +251,14 @@ test("a second await of a JoinHandle is E0901", {
       h := io.spawn(io.async((io : Io) => i32(1)));
       g := h;
       _b := h.is_finished();
-      match(g.await(io), .Some(v) => v, .None => i32(0))
+      match(g.await(), .Some(v) => v, .None => i32(0))
     }),
     "use of moved value"
   );
   h := io.spawn(io.async((io : Io) => i32(3)));
   assert(h.is_finished(), "the borrowing reads leave the handle usable");
   assert(h.state() == FutureState.Completed, "state borrows");
-  assert(match(h.await(io), .Some(v) => (v == i32(3)), .None => false), "the one await reads the result");
+  assert(match(h.await(), .Some(v) => (v == i32(3)), .None => false), "the one await reads the result");
 });
 test("a handle moved into join cannot be used after it", {
   comptime_expect_error(
@@ -288,7 +288,7 @@ test("awaiting a handle moves a move-only result out; a dropped handle releases 
   {
     h := io.spawn(io.async((io : Io) => _JhRes(n : i32(6))));
     match(
-      h.await(io),
+      h.await(),
       .Some(r) => assert(r.n == i32(6), "the result reaches the awaiter"),
       .None => assert(false, "the task completed")
     );
@@ -344,12 +344,12 @@ test("a handle list: borrow elements in place, pop to own one", {
   assert(hs(usize(1)).state() == FutureState.Aborted, "abort through the element");
   match(
     hs.pop(),
-    .Some(h) => assert(h.await(io).is_none(), "the popped handle owns the aborted task"),
+    .Some(h) => assert(h.await().is_none(), "the popped handle owns the aborted task"),
     .None => assert(false, "the list had two handles")
   );
   match(
     hs.pop(),
-    .Some(h) => assert(match(h.await(io), .Some(v) => (v == i32(1)), .None => false), "the popped handle reads its result"),
+    .Some(h) => assert(match(h.await(), .Some(v) => (v == i32(1)), .None => false), "the popped handle reads its result"),
     .None => assert(false, "the list had one handle left")
   );
   assert(hs.len() == usize(0), "both handles moved out");
@@ -358,7 +358,7 @@ test("Option.take moves a handle out of an optional slot", {
   (mut(slot) : Option(JoinHandle(i32))) = .Some(io.spawn(io.async((io : Io) => i32(9))));
   match(
     slot.take(),
-    .Some(h) => assert(match(h.await(io), .Some(v) => (v == i32(9)), .None => false), "the taken handle is owned"),
+    .Some(h) => assert(match(h.await(), .Some(v) => (v == i32(9)), .None => false), "the taken handle is owned"),
     .None => assert(false, "the slot held a handle")
   );
   assert(slot.is_none(), "take left .None");
@@ -398,26 +398,26 @@ test("A spawn's alloc places the task block and takes it back", {
     h1 := io.spawn(_placed_one(io), alloc : .Some(heap));
     h2 := io.spawn(_placed_slow(io), alloc : .Some(heap));
     assert(counts.allocs == usize(2), "both blocks from the allocator");
-    assert(match(h1.await(io), .Some(v) => v, .None => i32(0)) == i32(1), "a body with no await");
-    assert(match(h2.await(io), .Some(v) => v, .None => i32(0)) == i32(2), "a body that parks");
+    assert(match(h1.await(), .Some(v) => v, .None => i32(0)) == i32(1), "a body with no await");
+    assert(match(h2.await(), .Some(v) => v, .None => i32(0)) == i32(2), "a body that parks");
   };
   assert(counts.frees == usize(2), "both blocks went back to the allocator");
 });
 test("A spawn's alloc : .None is the global allocator", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
   h := io.spawn(_placed_one(io), alloc : .None);
-  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(1), "the result");
+  assert(match(h.await(), .Some(v) => v, .None => i32(0)) == i32(1), "the result");
   assert(counts.allocs == usize(0), "nothing placed");
 });
 test("A placed task spawned inside a task, and an aborted one", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
   heap := Allocator.from_raw(addr_of(counts));
   {
-    outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), alloc : .Some(heap)).await(io), .Some(v) => v, .None => i32(0)));
+    outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), alloc : .Some(heap)).await(), .Some(v) => v, .None => i32(0)));
     assert(io.await(outer) == i32(2), "spawned and joined in a task");
     h := io.spawn(_placed_slow(io), alloc : .Some(heap));
     h.abort();
-    assert(h.await(io).is_none(), "the aborted placed task reads .None");
+    assert(h.await().is_none(), "the aborted placed task reads .None");
   };
   assert((counts.allocs == usize(2)) && (counts.frees == usize(2)), "each placed block went back once");
 });
@@ -450,7 +450,7 @@ test("A spawn that leaves alloc out, or writes it, returns a handle a collection
       match(
         hs.pop(),
         .Some(h) => {
-          sum = (sum + match(h.await(io), .Some(v) => v, .None => i32(0)));
+          sum = (sum + match(h.await(), .Some(v) => v, .None => i32(0)));
         },
         .None => ()
       );
@@ -464,7 +464,7 @@ _spawn_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
     (n <= i32(0)) => i32(0),
     true => {
       h := e.spawn(_spawn_countdown(n - i32(1), e));
-      match(h.await(e), .Some(v) => (v + i32(1)), .None => i32(-1000))
+      match(h.await(), .Some(v) => (v + i32(1)), .None => i32(-1000))
     }
   ))
 );

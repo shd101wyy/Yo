@@ -72,7 +72,7 @@ lib.yo
 `ArrayList`）、引用和指针，以及数组、切片和元组的元素。遍历找到的东西决定参数的
 种类：
 
-- `io`：prelude 的 `Io`。
+- `io`：prelude 的 `Io`，或 `JoinHandle`/`ScopedJoinHandle`（在句柄上等待可能驱动其任务启动时所用的 `Io` 的循环）。
 - `alloc`：prelude 的 `Allocator`。
 - `handler`：由调用方提供代码的值，并列出其 trait。它是受声明了方法的 trait 约束
   的类型变量或 `Impl(...)`（静态分派），或者 `Dyn(...)`、函数值（动态分派）；

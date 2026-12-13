@@ -185,8 +185,12 @@ These are the language, and none of them needs `io.vtable`. The compiler
 touches the vtable in exactly two lowerings:
 - `io.spawn(f)` becomes `io.vtable.spawn(io.ctx, f)` after the receiver's `Io`
   is injected into the frame;
-- `io.await` or `JoinHandle.await` **from a sync context** (`main`, a plain
-  function) becomes `io.vtable.run_until(io.ctx, f)`.
+- `io.await` **from a sync context** (`main`, a plain function) becomes
+  `io.vtable.run_until(io.ctx, f)`. `JoinHandle.await` takes no `io`
+  (USER_DEFINED_IO_EXECUTORS §16.4): the wait reads the task's own `Io` from
+  its root frame (`__yo_task_io`, at `vt->io_offset`) and calls that `Io`'s
+  `run_until` — or the native loop's for an operation cell, which has no
+  slot — and calls no entry at all on a terminal task.
 
 Inside a task, `io.await` is the inline protocol and never calls through the
 table.
@@ -216,7 +220,7 @@ above `__YO_FUTURE_PREFIX`.
 | `Io` injection | `__yo_future_set_io(f, &io, sizeof io)` writes the receiver at `io_offset` when `io.await(f)` / `io.spawn(f)` starts a block; an embedded child gets it by one typed assignment |
 | Waker token | `__yo_waker_token_t` and its ownership counter (the cross-thread inbox of `__yo_loop_t`) |
 | `IoFuture` | `__yo_io_future_t` = the prefix plus `int32_t result`, `cancel_fn` and `backend_link` |
-| Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park`, `yield_now` (§2). `sleep`, `park` and `yield_now` take the caller's `op : *IoOp` after `ctx` and return nothing (`__yo_async_sleep_op`, `_park_op`, `_yield_op`; AFA-8). The native table fills a field by its signature, so the runtime's cell shape (an `IoFuture` result, `__yo_async_<op>_start`) is still accepted until AFA-8 Generation C deletes it |
+| Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park`, `yield_now` (§2). `spawn` never leaves the calling thread, on every `Io`: the task is started, run and released on the spawner's thread, and `fut` may point inside another block (a scoped child's cell is a field of its parent's frame), which is why a Yo-written `spawn` only forwards it (USER_DEFINED_IO_EXECUTORS D3, stated in the prelude entry's doc comment) | `sleep`, `park` and `yield_now` take the caller's `op : *IoOp` after `ctx` and return nothing (`__yo_async_sleep_op`, `_park_op`, `_yield_op`; AFA-8). The native table fills a field by its signature, so the runtime's cell shape (an `IoFuture` result, `__yo_async_<op>_start`) is still accepted until AFA-8 Generation C deletes it |
 | Operation in place (AFA-8) | `IoOp` is the prelude's name for the opaque C type `__yo_io_op_t`, a typedef of `__yo_io_future_t` (an `extern` type of its own, because a bare `__yo_io_future_t` parameter lowers to a pointer to one). A frame that starts an operation has one field for it, `__yo_op` (`__YO_IO_OP_SLOT_SIZE`: the extent and owner prefix of an allocator-placed cell, then the operation), placed by `__yo_io_op_place(slot, task)` with the header's tag bit and one reference (the awaiter's). Its owner is the task the frame runs in: the operation holds one reference to that task, released by its last release (`__yo_io_op_slot_free`). `__yo_io_op_new()` lowers to the placement in an `io.async` body and is a cell of its own anywhere else; `__yo_io_op_complete(op, r)` completes one at its start |
 
 **Guard rails from the allocation-free async plan** (decided 2026-11-25,

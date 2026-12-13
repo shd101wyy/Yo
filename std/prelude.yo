@@ -13827,7 +13827,7 @@ export(FutureState);
 ///
 /// A move-only value (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3): the handle OWNS
 /// one reference to the task's future, and its `Drop` releases it. It has
-/// no `Clone`, so one task has one handle. Awaiting it (`h.await(io)`,
+/// no `Clone`, so one task has one handle. Awaiting it (`h.await()`,
 /// `io.await(h.join(io))`) CONSUMES it: the result moves out of the task,
 /// and a second await of the same handle is a use after move (E0901). A
 /// result several tasks need is joined once and shared (`Rc(T)`, a channel).
@@ -14073,7 +14073,11 @@ impl(
   /// Inspect the current state of a `Future` without blocking.
   state : __yo_io_state,
   /// Spawn a `Future` as an independent task on this `Io`'s loop
-  /// (`IoVTable.spawn`), returning a `JoinHandle`. `alloc : .Some(a)` places
+  /// (`IoVTable.spawn`), returning a `JoinHandle`. The task is started, run
+  /// and released on the calling thread, on every `Io`: `fut` is never
+  /// transferred to another thread, and it may point inside another block
+  /// (a scoped child's cell is a field of its parent's frame), so a
+  /// Yo-written `spawn` only forwards it. `alloc : .Some(a)` places
   /// the task block in `a`, which takes it back when the task is released;
   /// with `alloc`, `f` is an `io.async` future (one that is already a block,
   /// a box or an `IoFuture`, has nothing to place: E0937).
@@ -14111,15 +14115,17 @@ impl(
 /// JoinHandle methods — defined after Io so `io : Io` resolves.
 extern(
   "Yo",
-  __yo_join_handle_await : (fn(generic(T : Type), self : JoinHandle(T), io : Io) -> Option(T))
+  __yo_join_handle_await : (fn(generic(T : Type), self : JoinHandle(T)) -> Option(T))
 );
 impl(
   generic(T : Type),
   JoinHandle(T),
   /// Wait for the task and return its result, `.None` if it was aborted. It
   /// consumes the handle: the result moves out of the task, and the handle's
-  /// reference is released. A BLOCKING poll of the event loop, for `main` and
-  /// plain functions; inside a task, `io.await(h.join(io))`
+  /// reference is released. The wait runs on the `Io` the task was started
+  /// under (the receiver of its `io.spawn`); a finished or aborted task is
+  /// read without calling any entry. A BLOCKING poll of that event loop, for
+  /// `main` and plain functions; inside a task, `io.await(h.join(io))`
   /// (`std/async`) suspends instead.
   await : __yo_join_handle_await
 );
@@ -14190,7 +14196,7 @@ impl(
 /// aborted) and the handle's reference is released. It consumes the handle.
 extern(
   "Yo",
-  __yo_scoped_join_handle_await : (fn(generic(T : Type), self : ScopedJoinHandle(T), io : Io) -> Option(T))
+  __yo_scoped_join_handle_await : (fn(generic(T : Type), self : ScopedJoinHandle(T)) -> Option(T))
 );
 impl(
   generic(T : Type),

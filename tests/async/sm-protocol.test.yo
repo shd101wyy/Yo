@@ -54,11 +54,11 @@ test("two tasks awaiting one pending future both resume", {
   hs := io.spawn(shared);
   ha := io.spawn(_wait_for_task(hs.as_ptr(), io));
   hb := io.spawn(_wait_for_task(hs.as_ptr(), io));
-  ra := ha.await(io);
-  rb := hb.await(io);
+  ra := ha.await();
+  rb := hb.await();
   assert(match(ra, .Some(v) => (v == i32(1)), .None => false), "the first waiter resumed");
   assert(match(rb, .Some(v) => (v == i32(1)), .None => false), "the second waiter resumed");
-  assert(match(hs.await(io), .Some(v) => (v == i32(7)), .None => false), "the task's result is intact");
+  assert(match(hs.await(), .Some(v) => (v == i32(7)), .None => false), "the task's result is intact");
 });
 
 // issues/fixed/aborting-a-task-never-wakes-its-awaiter.md
@@ -71,9 +71,9 @@ test("aborting a task wakes the task awaiting it", {
   ha := io.spawn(_wait_for_task(hf.as_ptr(), io));
   io.await(yield_now(io));
   hf.abort();
-  ra := ha.await(io);
+  ra := ha.await();
   assert(match(ra, .Some(v) => (v == i32(1)), .None => false), "the awaiter woke on the abort");
-  rf := hf.await(io);
+  rf := hf.await();
   assert(rf.is_none(), "the aborted task reads .None");
 });
 
@@ -201,8 +201,8 @@ test("a JoinHandle is awaited once: the await consumes it", {
   comptime_expect_error(
     _sm_await_twice :: (fn(io : Io) -> i32)({
       h := io.spawn(io.async((io : Io) => i32(7)));
-      _a := h.await(io);
-      match(h.await(io), .Some(v) => v, .None => i32(-1))
+      _a := h.await();
+      match(h.await(), .Some(v) => v, .None => i32(-1))
     }),
     "use of moved value"
   );
@@ -212,7 +212,7 @@ test("a JoinHandle is awaited once: the await consumes it", {
       i32(7)
     })
   );
-  a := match(h.await(io), .Some(v) => v, .None => i32(-1));
+  a := match(h.await(), .Some(v) => v, .None => i32(-1));
   assert(a == i32(7), "the await read the task's result");
 });
 // issues/fixed/join-handle-of-a-raw-io-future-uses-the-state-machine-header-layout.md
@@ -221,7 +221,7 @@ test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // state-machine layout used to miss.
   // The table's entry itself: std/sys's operations are cold futures.
   h := io.spawn(io.vtable.*.socket(io.ctx, i32(2), i32(1), i32(0)));
-  fd := match(h.await(io), .Some(v) => v, .None => i32(-99));
+  fd := match(h.await(), .Some(v) => v, .None => i32(-99));
   assert(fd > i32(2), "the handle read the operation's fd");
   // Through the runtime: on Windows the fd is a SOCKET, and the CRT's
   // close() on it hits the invalid-parameter handler (abort, exit code 22).
@@ -229,7 +229,7 @@ test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // A pending raw future: a join wait no task is added to.
   h2 := io.spawn(unsafe(_externs.__yo_join_wait_new()));
   h2.abort();
-  assert(h2.await(io).is_none(), "the aborted raw future reads .None");
+  assert(h2.await().is_none(), "the aborted raw future reads .None");
 });
 
 // issues/fixed/an-escape-after-a-closed-branch-re-drops-its-value-enum-locals.md
@@ -279,7 +279,7 @@ test("an early return after a closed branch drops each value-enum local once", {
   // finished task is freed, and its locals dropped, when the block ends.
   {
     h := io.spawn(_sm_exit_after_branch(io));
-    exited = (h.await(io) == Option(i32).Some(i32(-1)));
+    exited = (h.await() == Option(i32).Some(i32(-1)));
   };
   assert(exited, "the task's early return ended it");
   assert(g_disposed == (before + i32(2)), `both Things were released exactly once, disposed ${g_disposed - before}`);
@@ -311,7 +311,7 @@ test("an escape inside a reassignment's await releases the old value once", {
     h := io.spawn(_sm_reassign_across_escape(io));
     io.await(yield_now(io));
     h.abort();
-    escaped = h.await(io).is_none();
+    escaped = h.await().is_none();
   };
   assert(escaped, "the task escaped");
   assert(g_disposed == (before + i32(1)), `the old Thing was released exactly once, disposed ${g_disposed - before}`);
@@ -355,7 +355,7 @@ test("an index result passed to an async call in a task is released", {
   };
   {
     h := io.spawn(_sm_pass_indexed(&keep, io));
-    got := h.await(io);
+    got := h.await();
     assert(match(got, .Some(v) => (v == i32(11)), .None => false), "the task summed both");
   };
   t0 := Rc.clone(&keep(usize(0)));
@@ -396,7 +396,7 @@ test("an error a task returns after an await is released", {
   before := g_disposed;
   {
     h := io.spawn(_sm_fail_after_await(io));
-    assert(match(h.await(io), .Some(.Err(e)) => (e.n == i32(1)), _ => false), "the task returned its error");
+    assert(match(h.await(), .Some(.Err(e)) => (e.n == i32(1)), _ => false), "the task returned its error");
   };
   assert(g_disposed == (before + i32(1)), `the returned error was disposed, ${g_disposed - before} times`);
 });
@@ -433,7 +433,7 @@ test("the native executor entries drive and leave tasks as the table promises", 
   assert(h.is_finished(), "run_until returned with the task terminal");
   t1 := io.vtable.*.now(io.ctx);
   assert(t1 >= (t0 + u64(1000000)), `now advanced across the 2 ms timer (${t1 - t0} ns)`);
-  assert(h.await(io) == Option(i32).Some(i32(9)), "the task completed once, with its result");
+  assert(h.await() == Option(i32).Some(i32(9)), "the task completed once, with its result");
 });
 
 // plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8: the executor's operations
@@ -500,7 +500,7 @@ test("an in-place park resumes on its waker, and a wake before the wait is kept"
   assert(!unsafe(_externs.__yo_waker_is_woken(w)), "not woken yet");
   unsafe(_externs.__yo_waker_wake(w));
   assert(unsafe(_externs.__yo_waker_is_woken(w)), "the wake reached the waiting task");
-  assert(h.await(io) == Option(i32).Some(i32(0)), "the park resolved");
+  assert(h.await() == Option(i32).Some(i32(0)), "the park resolved");
   unsafe(_externs.__yo_waker_release(w));
   unsafe(_externs.__yo_waker_park_drop(t));
   // Woken before the task waits: the wait completes at once.
@@ -519,7 +519,7 @@ test("an aborted park reads not woken, so a waiter list passes the wake on", {
   h.abort();
   unsafe(_externs.__yo_waker_wake(w));
   assert(!unsafe(_externs.__yo_waker_is_woken(w)), "the wake reached no live task");
-  assert(h.await(io).is_none(), "the parked task was aborted");
+  assert(h.await().is_none(), "the parked task was aborted");
   unsafe(_externs.__yo_waker_release(w));
   unsafe(_externs.__yo_waker_park_drop(t));
 });
@@ -531,9 +531,9 @@ test("an in-place join wait resumes when the task ends, and an aborted joiner le
     })
   );
   j := io.spawn(_op_join(f.as_ptr(), io));
-  assert(j.await(io) == Option(i32).Some(i32(0)), "the join wait fired when the task completed");
+  assert(j.await() == Option(i32).Some(i32(0)), "the join wait fired when the task completed");
   assert(f.is_finished(), "the joined task is done");
-  assert(f.await(io) == Option(i32).Some(i32(7)), "its result is intact");
+  assert(f.await() == Option(i32).Some(i32(7)), "its result is intact");
   // A joiner aborted while it waits unlinks its wait; the task runs on.
   g := io.spawn(
     io.async((io : Io) => {
@@ -544,16 +544,16 @@ test("an in-place join wait resumes when the task ends, and an aborted joiner le
   k := io.spawn(_op_join(g.as_ptr(), io));
   io.await(yield_now(io));
   k.abort();
-  assert(k.await(io).is_none(), "the joiner was aborted");
+  assert(k.await().is_none(), "the joiner was aborted");
   assert(io.await(_op_join(g.as_ptr(), io)) == i32(0), "a second joiner waits for the task's end");
   // A task that is terminal already completes the wait at once.
   assert(io.await(_op_join(g.as_ptr(), io)) == i32(0), "joined without a wait");
-  assert(g.await(io) == Option(i32).Some(i32(11)), "the joined task kept running to its result");
+  assert(g.await() == Option(i32).Some(i32(11)), "the joined task kept running to its result");
 });
 test("a task aborted in an in-place sleep is released once the timer is taken back", {
   h := io.spawn(_op_sleep(u64(10000), io));
   io.await(yield_now(io));
   h.abort();
-  assert(h.await(io).is_none(), "the sleeping task was aborted");
+  assert(h.await().is_none(), "the sleeping task was aborted");
   assert(io.await(_op_sleep(u64(1), io)) == i32(8), "the loop goes on");
 });

@@ -513,7 +513,7 @@ double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
 main :: (fn(io : Io) -> unit)({
   a := io.spawn(double_later(i32(1), io)); // a JoinHandle
   b := io.await(double_later(i32(5), io));
-  ra := match(a.await(io), .Some(v) => v, .None => i32(0)); // .None: aborted
+  ra := match(a.await(), .Some(v) => v, .None => i32(0)); // .None: aborted
   assert((ra == i32(2)) && (b == i32(10)), "both tasks ran");
 });
 export(main);

@@ -126,7 +126,7 @@ test("io.spawn and a sync await go through the receiver's table, and forward the
   assert(c.runs == i32(1), `the sync await drove the loop through run_until: ${c.runs}`);
   assert(c.parks == i32(1), `the task body's Park used the bundle's Io: ${c.parks}`);
   assert(v == i32(2), "the awaited task's result");
-  assert(h.await(io) == Option(i32).Some(i32(5)), "the forwarded task ran to completion");
+  assert(h.await() == Option(i32).Some(i32(5)), "the forwarded task ran to completion");
 });
 /// A record whose `io` field is the receiver of the await below.
 _IoHolder :: struct(io : Io);
@@ -136,7 +136,7 @@ _sync_await_through_field :: (fn(fake : Io) -> i32)({
   b := _IoHolder(io : fake);
   b.io.await(b.io.async((io : Io) => i32(7)))
 });
-test("a sync await through a field receiver and JoinHandle.await call the handed Io's run_until", {
+test("a sync await through a field receiver calls the handed Io's run_until; a handle's wait does not", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
   fake := _decorated(addr_of(c), addr_of(vt));
@@ -144,6 +144,6 @@ test("a sync await through a field receiver and JoinHandle.await call the handed
   assert(c.runs == i32(1), `the field receiver's table drove the loop: ${c.runs}`);
   h := io.spawn(io.async((io : Io) => i32(3)));
   assert(c.spawns == i32(0), "a spawn on the native Io does not reach the decorator");
-  assert(h.await(fake) == Option(i32).Some(i32(3)), "the task's result");
-  assert(c.runs == i32(2), `JoinHandle.await drove the loop through the Io it was handed: ${c.runs}`);
+  assert(h.await() == Option(i32).Some(i32(3)), "the task's result");
+  assert(c.runs == i32(1), `JoinHandle.await drove the loop of the Io the task was started under, not the handed one: ${c.runs}`);
 });
