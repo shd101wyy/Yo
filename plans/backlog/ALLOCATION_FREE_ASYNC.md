@@ -51,7 +51,9 @@ Generation B lands in v0.2.88 on the v0.2.87 seed: std starts `sleep`,
 `park`, `yield_now` and the join wait in place, so a channel round trip, a
 `Mutex.lock` iteration, a `yield_now` and a `timeout` cost 0 cells, and the
 table's entry `yield` is `yield_now` (GENERATORS G-1's Generation B).
-Generation C deletes the cell entries in v0.2.89 (§5, "AFA-8, measured").
+Generation C landed in v0.2.89 (`v0289/afa8c`): the cell entries are gone,
+`sleep`/`park`/`yield_now` exist only in the in-place shape, and the waker
+token is park-only (§5, "AFA-8, measured", the Generation C column).
 AFA-9 was decided on 2026-12-13 by [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md): kept, for the count
 and not the clock (one 64-byte malloc per std I/O call measured on io_uring and epoll; 178 instructions,
 about 1% of a call's time). AFA-9a (the timer node and the park token stop allocating) lands in v0.2.89;
@@ -699,6 +701,19 @@ Generation B was measured again on 2026-12-12 as it landed, on the v0.2.87 compi
 The `select` cost is now explained: the join's frame gains an operation slot, and with the slot's release check clang no longer inlines that frame's `_frame_release` into `select`'s step function. Inlining it by hand in the emitted C gives 865 instructions (`issues/2026-12-12-a-frame-with-an-operation-slot-gets-an-out-of-line-release-and-select-costs-10-percent-more.md`, S3). The `-D YO_ASYNC_STATS` goldens of five cli-cases record the same move: `io_cells` → 0, with `ops_in_place` counting the operations.
 
 How the operation lives in the frame: an `io.async` body that starts an operation has one field for it, `__yo_op` (the extent and owner prefix of an allocator-placed cell, then the `__yo_io_future_t`). `__yo_io_op_place(slot, task)` writes the header with the tag bit and one reference, the awaiter's, and takes one reference to the task, which the operation's last release drops (`__yo_io_op_slot_free`). That is the lingering rule: an aborted task whose operation the backend still holds lingers until the operation retires. A frame's next operation reuses the field, so a field still referenced when it is placed again, or when the frame is released, is a panic. Outside an `io.async` body (a C-stack await of `main`) `__yo_io_op_new()` is a cell of its own. The park token is the park's state: a `Park` holds it, a `Waker` is a handle to it, and the operation waiting on it is linked to it, so a wake that comes before the wait is kept and an aborted wait unlinks. A join wait on one task is linked into the task's waiter list and unlinked when its joiner is aborted, except while the task is Aborting (-4): then the joiner lingers until the task has retired (VERDICTS-83 §3 part 4). A wait on several tasks stays a cell of its own (`__yo_join_wait_new`), because a run-time number of registrations cannot be unlinked from a frame.
+
+Generation C (v0.2.89, `v0289/afa8c`) deleted the cell entries on 2026-12-13: `__yo_async_sleep_start` on every backend, `__yo_async_park_start`, `__yo_async_yield_start`, the dead pre-AFA-8 `__yo_async_yield` value, and the cell park's waker `__yo_waker_new` (named for deletion by `SEED_VERSION_AUTOMATION`'s Generation C note), which leaves the waker token park-only (no `future` field, no `park` flag). `__yo_join_wait_new` builds its own cell (`__yo_io_cell_new` plus `__yo_park_cancel`), so the several-tasks wait keeps its cell under a private name (VERDICTS-119 finding 7); `__yo_io_op_new()` outside an `io.async` body stays a cell, the C-stack path. The native table's fill lost its cell branches: an `IoVTable` field of the cell shape maps to no entry and is an internal compiler error. Measured like the 2026-12-12 re-measure (callgrind, 100,000 iterations; the base column is the stage 1 of develop `cf636d473` with its std, the C column the stage 1 of the branch with its std): deleting dead code moves nothing that runs — the hot paths have been in place since Generation B.
+
+| Mode | Instructions per iteration: base → C | I/O cells per iteration | Mallocs per iteration (VERDICTS-119's counter) |
+| --- | --- | --- | --- |
+| `yield` | 622 → **622** | 0 → 0 | 0 → 0 |
+| `pingpong` | 3,078 → **3,070** (−0.3%) | 0 → 0 | 2 → 2 |
+| `mutex` | 3,734 → **3,692** (−1.1%) | 0 → 0 | 2 → 2 |
+| `timeout` | 1,661 → **1,661** | 0 → 0 | 1 → 1 |
+| `select` | 924 → **924** | 0 → 0 | 0 → 0 |
+| `chain`, `spawn` | 220, 198 unchanged | 0 → 0 | 0 → 0 |
+
+The mallocs are AFA-9a's rows, not Generation C's (the in-place `sleep`'s timer node, the park token of a blocked channel operation or a contended `Mutex.lock`), and are unchanged by the deletion; the ASan and LeakSanitizer builds of the seven modes are clean. `check ./src` max RSS by the ratchet's method (the stage-2 binary's `check src/main.yo`, `/usr/bin/time -v`): STAGE2_RSS_KB.
 
 ### AFA-9, measured
 
