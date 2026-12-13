@@ -11,27 +11,35 @@ Found by develop's "Evaluator memory ratchet (rss)" job on `913dfa6b2` (test.yml
 /usr/bin/time -v <stage-2> check src/main.yo --std-path ./std
 ```
 
-Measured on the 64 GB Linux box, one heavy slot:
+CI's own stage-2 binaries of the two runs, on the lane's Linux box:
 
 | Commit | Max RSS | Wall |
 | --- | --- | --- |
 | `5fa8c8fd3` (GCM-4) | 2,755,232 kB | 18:07 |
 | `913dfa6b2` (#2456 LH-2 part B, #2457) | 2,844,440 kB | 17:38 |
 
+One locally built stage-2 binary of `913dfa6b2` with the hook switched off by a temporary environment variable: 2,743,348 kB. The same binary with the hook on: 2,825,068 kB. The hook costs 82 MB.
+
 ## Root cause
 
-LH-2 part B (VERDICTS-114 F2) added `note_observer_function_verdict` to `summarize_function_bodies` (`src/evaluator/effects/mutation-summary.yo`). It judges every function a module offers to the summaries, so that `check` can read a callee of another module after that module's ExprInfo table is gone. The memo kept the whole reason for each function as one string: "calls 'a', which calls 'b', which calls 'c', which holds 'while(...)'". The walk also visited a body's callees in order, before it reached the body's own loop or assignment. So nearly every function in `src/` ended its walk deep in some callee and stored a long chain. Those strings stayed for the whole run.
+LH-2 part B (VERDICTS-114 F2) added `note_observer_function_verdict` to `summarize_function_bodies` (`src/evaluator/effects/mutation-summary.yo`). E0637 checks what an observer's implementation calls, transitively; under `check` a callee of another module has no ExprInfo left to read (each module's table dies with it), so the hook judged every function a module offers to the summaries, while the module's table was alive, and kept the verdict for the rest of the run. That is every definition, every `impl` member and every specialization each of the several hundred modules of `src/` and `std/` mints. No member of a std trait is an observer, so none of those verdicts is ever read.
+
+The first attempt kept the hook and made each memo entry one short step. It recovered 15 MB of the 82 (2,829,576 kB), so the cost is the number of entries, not only the length of the reason strings. How the 82 MB splits between the entries and the walk's own allocations was not measured.
 
 ## Fix
 
-- The memo (`_ObsVerdict` in `src/evaluator/builtins/contracts.yo`) holds one step per function: whether the body is allowed, its own reason, and the function id of the callee that continues it. `_observer_why_text` rebuilds the full reason from the memo only when E0637 is reported.
-- A function's verdict checks the body's form first (`_first_call_named` over the forbidden heads and `unsafe`). Most bodies hold a loop or an assignment, so the walk ends before any callee.
-- The forbidden list is built once per walk, and a callee's text is computed only for a violation.
+An observer's callee is judged when E0637 reaches it, and only then (`46c33ad7c`, `ca519980e`):
 
-E0637's messages are unchanged.
+- `summarize_function_bodies` takes no observer verdict. It still takes the two summaries the later walks read, the D1 reach verdict and the parameter mutation mask.
+- `reject_observer_member_form` walks the observer's implementation as before. For each callee it meets, `_observer_function_verdict` judges the callee's body: through its ExprInfo when the body was evaluated into the table at hand, otherwise through its names. The names resolve in the environment the callee's module keeps for its finished walk (`finished_walk_for`, `module_walk_force_env`) or, for a generic `impl`'s member, in the `impl`'s, and the callee's own type binders and parameters are locals of the body.
+- A walk by name resolves what a name can tell, as an evaluated body's walk does: a builtin type name applied to a value is a conversion, a leading-dot path is an enum variant, the list model's reads are known by the receiver's type or by the callee's own `self` slot, and a called parameter is judged by its declared slot (`issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md`). A name that still resolves to nothing is an error, as before.
+- Each verdict is memoized by function id and body as one step: whether the body is allowed, its own reason, and the callee whose verdict continues the reason. `_observer_why_text` assembles the whole reason from the memo when E0637 is reported.
+
+E0637's verdicts and messages are those of the hook for every body the walk evaluates. A body it judges by name can know less than an evaluation: the type of a `:=` local or of a field read is not available to it, and such a callee fails closed.
 
 ## Tests
 
-- The memory ratchet: stage-2 `check src/main.yo` (numbers in the PR).
-- `tests/cli-cases/an-observer-calling-an-impure-function-is-e0637` and `observers-form-and-run-time` keep their goldens, so the rebuilt reasons read as before.
+- The memory ratchet: stage-2 `check src/main.yo`, before and after (the numbers are in the PR that closes this).
+- `tests/cli-cases/an-observer-calling-an-impure-function-is-e0637` keeps its golden for the impure observer and gains the programs that exercise the walk by name: a helper of another module that converts, reads a list, builds an enum value or has a parameter spelled like a module-level mutable loads; one that calls a function value, or ends a chain that crosses two modules in an impure function, is E0637 with the message the hook gave.
+- `tests/cli-cases/observers-form-and-run-time` keeps its golden.
 - `tests/internal/verifier-trait-variance.test.yo`'s E0637 tests.

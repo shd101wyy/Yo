@@ -1,0 +1,65 @@
+# A generic `impl`'s observer member is E0637 for a list read on a field
+
+**Severity:** S2: a valid program is rejected. A generic `impl` whose observer member reads an `ArrayList` held in a field (`self.xs.len()`) fails with E0637 in every mode, while the same member of a concrete `impl` is accepted.
+
+Found on `develop` `913dfa6b2` on 2026-12-13, while `v0288/lh2rss` was gated against develop's own binary. LH-2 part B shipped it (#2456, VERDICTS-114 F2). Not fixed in `v0288/lh2rss`, which reworks the same walk: that PR fixes what a name can tell (`issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md`), and this case needs a type.
+
+## Reproducer
+
+`tmp/fixme.yo`:
+
+```yo
+{ ArrayList } :: import("std/collections");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> usize),
+  tick : (fn(self : &mut Self, requires(self.count() < usize(1000)), ensures(self.count() == (old(self.count()) + usize(1)))) -> unit)
+);
+
+Bag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+impl(
+  generic(T : Type),
+  Bag(T),
+  Counter(
+    count : (fn(self : &Self) -> usize)(self.xs.len()),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(self.xs.get(usize(0)).copied());
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag(i64)) = Bag(i64)(xs : xs);
+  b.tick();
+});
+export(main);
+```
+
+`yo check tmp/fixme.yo` on `913dfa6b2`:
+
+```text
+error[E0637]: Type "Bag(T)" implements the observer "count" of trait "Counter", which a clause of the trait reads, so its body is what that clause means and must be a function of the receiver, but it calls '((self.xs).len)', which is not resolved here
+   --> tmp/fixme.yo:14:45
+   |
+14 |     count : (fn(self : &Self) -> usize)(self.xs.len()),
+   |                                             ^
+help: compute the value as one expression (`cond`, `match`, `:=` bindings in a block) that calls only operators, field reads, `logic` functions, the list reads `len`/`is_empty`/`get`, observers, and functions without a contract whose bodies have the same form; or keep the state the clause needs in a field the observer returns
+help: run `yo explain E0637` for more information
+yo: error: check: 1 file(s) failed evaluator coverage
+```
+
+The member is a function of the receiver, and `len` is one of the reads a specification may make.
+
+## Root cause
+
+E0637 checks an observer's implementation where the `impl` is defined (`reject_observer_member_form`, `src/evaluator/builtins/contracts.yo`). A generic `impl`'s member is evaluated only at its specializations, so at that point its body has no ExprInfo, and `_observer_body_violation` walks it by its names.
+
+A method call is resolved through three records: the method-callee registry (`lookup_method_callee_value`), the bound-member table, and the callee node's recorded type. A read of the list model is recognised through the receiver's recorded type. None of these exists for a body that was never evaluated, and the receiver `self.xs` is a field of `Self`, a type variable: the walk can know neither the type of the field nor which `len` the call reaches. It fails closed and reports the call as unresolved.
+
+A read through a parameter is not affected, before or after `v0288/lh2rss`: `v0288/lh2rss` reads the parameter's declared slot, and before it the hook had judged the helper's body where it was evaluated.
+
+## Fix direction (not done)
+
+Check a generic `impl`'s observer member where its body is evaluated, at each specialization, where the walk has what a concrete `impl`'s member has. Keep a check at the `impl`'s definition for what names alone tell (a loop, an assignment, `unsafe(...)`, a call of a module-level function), so that an `impl` no program instantiates is still reported.
