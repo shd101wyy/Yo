@@ -37,6 +37,7 @@
   BF_FORALL,
   BF_EXISTS,
   BF_IMPLIES,
+  BF_YIELDS,
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
@@ -55,6 +56,9 @@
   BK_COLON,
   BK_MATCH,
   ast_expr_is_atom_of,
+  ast_expr_is_atom_and_operator,
+  is_builtin_call_head_name,
+  BF_UNSAFE,
   is_function_boundary_arrow,
   BF_ADDRESS_OF,
   BK_BORROW_MUT,
@@ -64,14 +68,16 @@
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
-{ snapshot_env, Environment, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
-{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def } :: import("../context.yo");
-{ EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
+{ snapshot_env, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
+{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
+{ EvalValue, EvalValueNode, FuncValData, create_unknown_val, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { get_func_type } :: import("../../function-value.yo");
-{ t_type, t_unit, t_bool, t_i64, t_u8 } :: import("../../types/creators.yo");
+{ type_display_name } :: import("../../types/string.yo");
+{ is_function_type, is_type_0 } :: import("../../types/guards.yo");
+{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
-{ file_has_pragma } :: import("../memory-safety.yo");
+{ file_has_pragma, is_yo_namespace_name } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
 { ArrayList } :: import("std/collections/array-list");
 // V6 task 1: the trait-method contract tables (inheritance + variance).
@@ -2109,6 +2115,14 @@ VerifyTask :: struct(
   /// width-specific and each specialization is a distinct emission
   /// (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.1 rule 5).
   (body_abstract : bool) ?= false,
+  /// The generic body lists a binder in `duck(...)`: it is checked at each
+  /// instantiation, so its definition has no abstract proof (GCM-4).
+  (body_duck : bool) ?= false,
+  /// A clause of this generic function that did not evaluate at its own
+  /// types, with the error: the task is outside the subset for that reason,
+  /// whatever its other clauses say (VERDICTS-114 F3). None when every
+  /// clause evaluated.
+  (clause_failure : Option(String)) ?= Option(String).None,
   /// The task is a `law`'s (`evaluate_law`). Nothing runs a law, so it has no
   /// runtime assert to fall back to: it fails unless `ok` in every proving
   /// mode, `verify+` included (plans/backlog/DEFAULT_ON_VERIFICATION.md D13).
@@ -2632,51 +2646,6 @@ reject_clauseless_member_function :: (
   );
   .Ok(())
 });
-/// OB3 of plans/backlog/LEXICAL_HANDLERS.md §7.4: an `impl` member that
-/// implements an observer (`trait_member_is_observer`) is what a clause of
-/// the trait means on this receiver, so its body has a `logic` function's
-/// form: one expression with a value on every path, no loop, no assignment,
-/// no early exit (`_spec_forbidden_calls`). Checked in every mode: the form is
-/// what makes the observer a function of its receiver, which the verifier
-/// assumes wherever a clause reads it (E0637).
-reject_observer_member_form :: (
-  fn(trait_id : &String, label : &String, member_val : &EvalValue, receiver_name : &String, trait_name : &String) -> Result(unit, AnyError)
-)({
-  if(!trait_member_is_observer(trait_id, label), {
-    return(.Ok(()));
-  });
-  body := match(
-    member_val,
-    Rc(.FuncVal(__ob_fvd, _)) => Rc.clone(__ob_fvd.*.*.body),
-    _ => {
-      return(.Ok(()));
-    }
-  );
-  forbidden := _spec_forbidden_calls();
-  match(
-    _first_call_named(&body, &forbidden),
-    .Some(hit) => {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  ast_expr_token(&hit),
-                  `Type "${receiver_name.*}" implements the observer "${label.*}" of trait "${trait_name.*}", which a clause of the trait reads, so its body is what that clause means: one expression with a value on every path, and '${_callee_text(&hit)}(...)' is not allowed in it`,
-                  Option(String).Some(String.from("compute the value as one expression (`cond`, `match`, `:=` bindings in a block), or keep the state the clause needs in a field the observer returns"))
-                ),
-                E_OBSERVER_FORM
-              )
-            )
-          )
-        )
-      );
-    },
-    .None => ()
-  );
-  .Ok(())
-});
 /// Whether two predicate lists are the SAME AST NODES in the same order
 /// (node-id identity) — true when one side is a lambda origin-copy of the
 /// other, i.e. not independently declared contracts.
@@ -2743,6 +2712,989 @@ register_callsite_contracts :: (
 callsite_contracts_for :: (fn(call_id : &String) -> Option(CallsiteContracts))(
   g_callsite_contracts.with({ call_id : &call_id.* }(m) => m.get(call_id).cloned())
 );
+/// GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS LH-1): a method call on a
+/// type-variable receiver that a bound's contracted trait member answers
+/// (`clock.now(floor)` under `where(C <: Clock)`). The member is the same for
+/// every instantiation, so its contract is the trait's: the body is verified
+/// once against it. Keyed by the callee (the dot node) id; `member_ty` is the
+/// trait member's function type (its parameter labels, `self` first, and
+/// slots), `params` its labels and `ret_label` the label its clauses name the
+/// result by. Written by the method dispatch, read by the call-site stash and
+/// the verifier's walk.
+BoundMemberCall :: struct(
+  trait_id : String,
+  label : String,
+  member_ty : TypeValue,
+  params : ArrayList(String),
+  ret_label : Option(String)
+);
+derive(BoundMemberCall, Clone);
+(g_bound_member_calls : RefCell(HashMap(String, BoundMemberCall))) = RefCell(HashMap(String, BoundMemberCall)).new(HashMap(String, BoundMemberCall).new());
+/// Record that the dot callee `callee_id` resolves to the contracted member
+/// `label` of the trait `trait_id` through a bound. Only a member with a
+/// clause or an observer is recorded: any other uncontracted member gives the
+/// walk nothing to use.
+register_bound_member_call :: (fn(callee_id : &String, trait_id : &String, label : &String, member_ty : &TypeValue) -> unit)({
+  // An observer (LEXICAL_HANDLERS §7.4, OB2) has no clause, and the walk
+  // reads it as a function of its receiver.
+  if((trait_method_requires(trait_id.clone(), label.clone()).len() == usize(0)) && (trait_method_ensures(trait_id.clone(), label.clone()).len() == usize(0)) && !trait_member_is_observer(trait_id, label), {
+    return(());
+  });
+  key_owned := callee_id.clone();
+  bm := BoundMemberCall(
+    trait_id : trait_id.clone(),
+    label : label.clone(),
+    member_ty : Rc.clone(member_ty),
+    params : _func_type_param_labels(member_ty),
+    ret_label : trait_method_return_label(trait_id.clone(), label.clone())
+  );
+  _ := g_bound_member_calls.with_mut({ key_owned, bm }(m) => m.insert(key_owned, bm));
+});
+/// The bound member the dot callee `callee_id` resolved to, if any.
+lookup_bound_member_call :: (fn(callee_id : &String) -> Option(BoundMemberCall))(
+  g_bound_member_calls.with({ callee_id : &callee_id.* }(m) => m.get(callee_id).cloned())
+);
+/// Why the body of an observer's implementation is not what OB3 allows:
+/// the node to point at and the reason.
+_ObserverViolation :: struct(
+  at : AstExpr,
+  why : String,
+  // The function whose own verdict the call at `at` failed on (its memo
+  // continues the reason, `_observer_why_text`); empty when `why` is all of
+  // it.
+  next : String
+);
+_observer_violation :: (fn(at : &AstExpr, why : String) -> Option(_ObserverViolation))(
+  Option(_ObserverViolation).Some(_ObserverViolation(at : Rc.clone(at.*), why : why, next : String.new()))
+);
+_obs_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  )
+);
+_obs_first :: (fn(args : &ArrayList(AstExpr)) -> ArrayList(AstExpr))({
+  out := ArrayList(AstExpr).new();
+  match(args.get(usize(0)).cloned(), .Some(a) => out.push(a), .None => ());
+  out
+});
+/// Whether `ty` (a borrow of it included) is the prelude's `ArrayList`: the
+/// list model of the verifier (`_is_array_list_shape` in src/verifier/vc.yo).
+_obs_is_array_list :: (fn(ty : &TypeValue) -> bool)(
+  match(
+    t_refine_inner(&t_slot_pointee(ty)),
+    Rc(.Struct({ id : ls_id, name : ls_name, field_labels : ls_fls })) => {
+      display := cond(
+        (ls_name.len() > usize(0)) => ls_name.clone(),
+        true => match(type_display_name(&ls_id), .Some(d) => d, .None => String.new())
+      );
+      labels := ls_fls.*.items.clone();
+      head_ok := ((display == "ArrayList") || display.starts_with("ArrayList("));
+      fields_ok := ((labels.len() == usize(3)) && match(labels.get(usize(0)).cloned(), .Some(l0) => (l0 == "_ptr"), .None => false) && match(labels.get(usize(1)).cloned(), .Some(l1) => (l1 == "_length"), .None => false) && match(labels.get(usize(2)).cloned(), .Some(l2) => (l2 == "_capacity"), .None => false));
+      head_ok && fields_ok
+    },
+    _ => false
+  )
+);
+/// A parameter of a function whose body a walk judges by name (`_ObsWalk`),
+/// with the slot its function type declares for it.
+_ObsParam :: struct(
+  name : String,
+  slot : TypeValue
+);
+derive(_ObsParam, Clone);
+/// What a walk that judges a body by name knows of the function the body
+/// belongs to, read off its registered function type: its type binders and
+/// parameters, each with its slot, and the enum types its signature names.
+/// The environment the body's names resolve in holds neither: a parameter
+/// shadows a module-level binding spelled the same, a called one is judged
+/// by its declared slot, and a variant qualified by its enum
+/// (`Option(A).Some(..)`) is recognised by that enum's variants.
+_ObsFn :: struct(
+  params : ArrayList(_ObsParam),
+  enums : ArrayList(TypeValue)
+);
+derive(_ObsFn, Clone);
+/// A walk's state: the functions whose bodies it is inside, how often it met
+/// one of them again (a call cycle, which keeps an `ok` it reached from being
+/// memoized before the cycle closes), and, where the body was not evaluated
+/// (a generic `impl`'s member, whose body is evaluated at its specializations;
+/// a function of a module whose table `check` dropped), the environment its
+/// names resolve in and what it knows of its own function (`_ObsFn`).
+_ObsWalk :: struct(
+  in_progress : HashSet(String),
+  cycle_hits : usize,
+  env : Option(Environment),
+  // `_spec_forbidden_calls()` and `unsafe`, built once per walk.
+  forbidden : ArrayList(String),
+  // Set with `env`.
+  by_name : Option(_ObsFn)
+);
+_obs_walk_new :: (fn() -> _ObsWalk)({
+  forbidden := _spec_forbidden_calls();
+  forbidden.push(String.from(BF_UNSAFE));
+  _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0), env : Option(Environment).None, forbidden : forbidden, by_name : Option(_ObsFn).None)
+});
+/// What a walk by name knows of the function `fid`. A list of labels that
+/// does not correspond to its slots is left out: the walk then resolves the
+/// names of that list in the environment.
+_observer_fn_of :: (fn(fid : &String) -> _ObsFn)({
+  params := ArrayList(_ObsParam).new();
+  enums := ArrayList(TypeValue).new();
+  match(
+    get_func_type(fid),
+    Rc(.Func({ forall_types : fts, param_types : pts, result : res, meta : m })) => {
+      _observer_push_params(&m.*.forall_labels.*.items, &fts.*.items, &mut params);
+      _observer_push_params(&m.*.param_labels.*.items, &pts.*.items, &mut params);
+      (i : usize) = usize(0);
+      while(i < pts.len(), {
+        match(
+          pts.get(i),
+          .Some(s) => _observer_note_enums(&t_slot_pointee(&s), &mut enums),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+      _observer_note_enums(&t_slot_pointee(&res), &mut enums);
+    },
+    _ => ()
+  );
+  _ObsFn(params : params, enums : enums)
+});
+/// Push each label of `labels` with the type at its index in `slots`.
+_observer_push_params :: (fn(labels : &ArrayList(String), slots : &ArrayList(TypeValue), out : &mut ArrayList(_ObsParam)) -> unit)({
+  if(labels.len() == slots.len(), {
+    (i : usize) = usize(0);
+    while(i < slots.len(), {
+      match(
+        labels.get(i).cloned(),
+        .Some(l) => match(
+          slots.get(i).cloned(),
+          .Some(s) => out.push(_ObsParam(name : l, slot : s)),
+          .None => ()
+        ),
+        .None => ()
+      );
+      i = (i + usize(1));
+    });
+  });
+  ()
+});
+/// Note `ty` when it is an enum, then each of its type arguments that is one.
+/// An enum a signature's slot holds can be a shell, a snapshot taken before
+/// its variants existed (an enum minted by a type constructor, `Option(T)`):
+/// its final form is what has the variants, so that is what is noted.
+_observer_note_enums :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue)) -> unit)({
+  match(
+    t_refine_inner(ty),
+    Rc(.EnumT({ type_arguments : eas })) => {
+      out.push(resolve_enum_shell(ty));
+      (i : usize) = usize(0);
+      while(i < eas.len(), {
+        match(
+          eas.get(i),
+          .Some(a) => _observer_note_enums(&t_slot_pointee(&a), out),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    _ => ()
+  );
+  ()
+});
+/// The slot declared for the parameter `e` names in the body being judged by
+/// name (`.None`: `e` is not an atom, or names no parameter of that function).
+_observer_param_slot :: (fn(st : &_ObsWalk, e : &AstExpr) -> Option(TypeValue))({
+  if(!ast_expr_is_atom(e), {
+    return(Option(TypeValue).None);
+  });
+  name := ast_expr_text(e);
+  match(
+    &st.by_name,
+    .Some(of) => _observer_slot_of(&of.params, &name.*),
+    .None => Option(TypeValue).None
+  )
+});
+/// The slot declared for the parameter `name` in `params`.
+_observer_slot_of :: (fn(params : &ArrayList(_ObsParam), name : &String) -> Option(TypeValue))({
+  (i : usize) = usize(0);
+  (found : Option(TypeValue)) = Option(TypeValue).None;
+  while((i < params.len()) && found.is_none(), {
+    match(
+      params.get(i).cloned(),
+      .Some(p) => if(p.name == name.*, {
+        found = Option(TypeValue).Some(Rc.clone(p.slot));
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  found
+});
+/// The type of `e` as a walk knows it: what its evaluation recorded in
+/// `table`, else the slot of the parameter it names.
+_observer_value_type :: (fn(table : &ExprInfoTable, st : &_ObsWalk, e : &AstExpr) -> Option(TypeValue))(
+  match(
+    expr_info_table_get(table, ast_expr_id(e)),
+    .Some(info) => Option(TypeValue).Some(info.ty()),
+    .None => _observer_param_slot(st, e)
+  )
+);
+/// Whether the first parameter of the function `fid` is a borrow of an
+/// `ArrayList`: then `fid` is one of the list model's members, whoever it is
+/// called on.
+_observer_self_is_array_list :: (fn(fid : &String) -> bool)(
+  match(
+    get_func_type(fid),
+    Rc(.Func({ param_types : pts, meta : _ })) => match(
+      pts.get(usize(0)),
+      .Some(slot) => _obs_is_array_list(&slot),
+      .None => false
+    ),
+    _ => false
+  )
+);
+/// Whether a name no binding holds is one the evaluator resolves to a type
+/// before any lookup (`evaluate_identifier_and_operator`): a builtin type
+/// name, `Self`, `SelfTrait`. A call of it applies a type (a conversion, a
+/// constructor), which is a value former.
+_observer_names_a_type :: (fn(name : &String) -> bool)(
+  builtin_type_keyword(name).is_some() || (name.* == "Self") || (name.* == "SelfTrait")
+);
+/// The memo of `_observer_function_verdict`, by function id: the body it was
+/// taken on (a re-evaluated module's function has a new body), whether the
+/// body is what OB3 allows, and if not, this body's own step of the reason
+/// and the callee whose verdict continues it (`_observer_why_text`). Only the
+/// functions an observer's implementation reaches are judged, when E0637
+/// checks it; nothing is computed for the rest
+/// (issues/fixed/2026-12-13-the-observer-callee-memo-raised-check-rss-past-the-ratchet.md).
+_ObsVerdict :: struct(
+  body : ExprId,
+  ok : bool,
+  step : String,
+  next : String
+);
+derive(_ObsVerdict, Clone);
+(g_observer_verdicts : RefCell(HashMap(String, _ObsVerdict))) = RefCell(HashMap(String, _ObsVerdict)).new(HashMap(String, _ObsVerdict).new());
+_observer_verdict_get :: (fn(fid : &String) -> Option(_ObsVerdict))(
+  g_observer_verdicts.with({ fid : &fid.* }(m) => m.get(fid).cloned())
+);
+_observer_verdict_note :: (fn(fid : &String, verdict : _ObsVerdict) -> unit)({
+  fid_owned := fid.clone();
+  g_observer_verdicts.with_mut({ fid_owned, verdict }(m) => m.insert(fid_owned.clone(), verdict.clone()));
+  ()
+});
+/// The whole reason of `v`: its step, then each memoized step of the callees
+/// it failed through.
+_observer_why_text :: (fn(v : &_ObserverViolation) -> String)({
+  out := v.why.clone();
+  (cur : String) = v.next.clone();
+  seen := HashSet(String).new();
+  while((cur.len() > usize(0)) && !seen.contains(&cur), {
+    seen.insert(cur.clone());
+    match(
+      _observer_verdict_get(&cur),
+      .Some(cv) => cond(
+        cv.ok => {
+          cur = String.new();
+        },
+        true => {
+          out = `${out}, which ${cv.step}`;
+          cur = cv.next.clone();
+        }
+      ),
+      .None => {
+        cur = String.new();
+      }
+    );
+  });
+  out
+});
+/// Whether the body of the function `fid` is what OB3 allows of an
+/// observer's callee: `.None` when it cannot be judged here, else
+/// `.Some(true)` or `.Some(false)` (the memo holds why). A verdict is
+/// memoized unless it rests on a call cycle still open in this walk.
+///
+/// A body evaluated into `table` is walked through its ExprInfo. `check`
+/// drops a module's table when the module is done, so the body of a function
+/// of another module is walked through its names instead: they resolve in
+/// that module's environment, which its finished walk keeps
+/// (`finished_walk_for`), as a generic `impl`'s member resolves in the
+/// `impl`'s. What only an evaluation can tell (the type of a `:=` local, of
+/// a field read) is not known to such a walk.
+_observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : &AstExpr, st : &mut _ObsWalk) -> Option(bool))({
+  body_id := ast_expr_id(body);
+  match(
+    _observer_verdict_get(fid),
+    .Some(memo) => if(memo.body == body_id, {
+      return(Option(bool).Some(memo.ok));
+    }),
+    .None => ()
+  );
+  if(st.in_progress.contains(fid), {
+    st.cycle_hits = (st.cycle_hits + usize(1));
+    return(Option(bool).Some(true));
+  });
+  evaluated_here := expr_info_table_get(table, body_id).is_some();
+  body_env := cond(
+    evaluated_here => Option(Environment).None,
+    true => match(
+      finished_walk_for(&ast_expr_token(body).*.module_path.*),
+      .Some(walk) => Option(Environment).Some(module_walk_force_env(&walk)),
+      .None => Option(Environment).None
+    )
+  );
+  if(!evaluated_here && body_env.is_none(), {
+    return(Option(bool).None);
+  });
+  before := st.cycle_hits;
+  // A callee's names are its own module's, not the walk's environment's.
+  outer_env := st.env.clone();
+  outer_by_name := st.by_name.clone();
+  st.env = body_env;
+  st.by_name = cond(
+    evaluated_here => Option(_ObsFn).None,
+    true => Option(_ObsFn).Some(_observer_fn_of(fid))
+  );
+  st.in_progress.insert(fid.clone());
+  verdict := match(
+    _observer_body_violation(table, body, st),
+    .Some(v) => _ObsVerdict(body : body_id, ok : false, step : v.why.clone(), next : v.next.clone()),
+    .None => _ObsVerdict(body : body_id, ok : true, step : String.new(), next : String.new())
+  );
+  st.in_progress.remove(fid);
+  st.env = outer_env;
+  st.by_name = outer_by_name;
+  ok := verdict.ok;
+  if(!ok || (st.cycle_hits == before), {
+    _observer_verdict_note(fid, verdict);
+  });
+  Option(bool).Some(ok)
+});
+/// The step of a body that holds a form a specification does not have.
+_observer_form_step :: (fn(head : &String) -> String)(
+  cond(
+    (head.* == BF_UNSAFE) => String.from("holds 'unsafe(...)', whose effects nothing checks"),
+    true => `holds '${head.*}(...)', and a specification is one expression with a value on every path`
+  )
+);
+/// The callee `fvd` of `call`, by SPEC_AND_PROOF.md §4.2: a `logic` function
+/// and one of the list model's reads (`len`, `is_empty`, `get` on an
+/// `ArrayList`, named `method` on `receiver`) are allowed; a contracted
+/// function is not; a contract-free function is allowed when its own body
+/// passes the same check, transitively.
+_observer_callee_violation :: (
+  fn(table : &ExprInfoTable, call : &AstExpr, fvd : &Rc(FuncValData), method : &String, receiver : &Option(AstExpr), st : &mut _ObsWalk) -> Option(_ObserverViolation)
+)({
+  fid := fvd.*.*.func_id.clone();
+  if(_is_erased_fn_or_base(&fid), {
+    return(Option(_ObserverViolation).None);
+  });
+  // The receiver's type says whether this is a read of the list model; where
+  // the walk does not know it (the receiver is a field of a body judged by
+  // name), the callee's own `self` does: a member that takes an `ArrayList`
+  // is one wherever it is called.
+  is_list_read := cond(
+    !((method.* == "len") || (method.* == "is_empty") || (method.* == "get")) => false,
+    true => match(
+      receiver,
+      .Some(r) => match(
+        _observer_value_type(table, st, r),
+        .Some(rty) => _obs_is_array_list(&rty),
+        .None => _observer_self_is_array_list(&fid)
+      ),
+      .None => false
+    )
+  );
+  if(is_list_read, {
+    return(Option(_ObserverViolation).None);
+  });
+  if(_has_contract(&fid), {
+    return(_observer_violation(call, `calls '${_callee_text(call)}', which has a contract, so its body is not its meaning`));
+  });
+  match(
+    _observer_function_verdict(table, &fid, &fvd.*.*.body, st),
+    .Some(false) => Option(_ObserverViolation).Some(_ObserverViolation(at : Rc.clone(call.*), why : `calls '${_callee_text(call)}'`, next : fid.clone())),
+    .Some(true) => Option(_ObserverViolation).None,
+    .None => _observer_violation(call, `calls '${_callee_text(call)}', whose body is not known here (a generic function's body is checked at its specializations)`)
+  )
+});
+/// Whether `e` is a leading-dot path, `.Variant` or `.Enum.Variant`: it names
+/// a variant of the enum its use infers, so a call of it builds a value.
+_observer_is_leading_dot :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => cond(
+      !ast_expr_is_atom(&f.*) => false,
+      true => cond(
+        (ast_expr_text(&f.*).*.clone() == ".") => cond(
+          (args.len() == usize(1)) => match(
+            args.get(usize(0)).cloned(),
+            .Some(inner) => _observer_is_leading_dot(&inner),
+            .None => false
+          ),
+          true => false
+        ),
+        true => false
+      )
+    )
+  )
+);
+/// The head of a path `E` or `E(..)`: the name `E`. Empty for anything else.
+_observer_path_head :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => ast_expr_text(e).*.clone(),
+    Rc(.FnCall(_, f, _, _, _)) => cond(
+      ast_expr_is_atom(&f.*) => ast_expr_text(&f.*).*.clone(),
+      true => String.new()
+    )
+  )
+);
+/// The type constructor that produced the enum `t`: by the id `t` carries,
+/// else by that of the final a shell resolves to. Empty for any other type,
+/// and for an enum no constructor produced (`E :: enum(..)`).
+_observer_enum_ctor :: (fn(t : &TypeValue) -> String)({
+  (own : String) = match(
+    t,
+    Rc(.EnumT(eid, _, _, _, _, _, _, _, _, _)) => eid.clone(),
+    _ => String.new()
+  );
+  (final_id : String) = match(
+    resolve_enum_shell(t),
+    Rc(.EnumT(eid, _, _, _, _, _, _, _, _, _)) => eid.clone(),
+    _ => String.new()
+  );
+  own_ctor := cond(
+    (own.len() > usize(0)) => lookup_enum_cfid(&own),
+    true => String.new()
+  );
+  cond(
+    (own_ctor.len() > usize(0)) => own_ctor,
+    (final_id.len() > usize(0)) => lookup_enum_cfid(&final_id),
+    true => String.new()
+  )
+});
+/// Whether the enum `t` is called `e`. An enum's name can be empty (the
+/// prelude's `Option(i64)` instances are), so an empty name is no name.
+_observer_enum_is_named :: (fn(t : &TypeValue, e : &String) -> bool)(
+  match(
+    resolve_enum_shell(t),
+    Rc(.EnumT({ name : en })) => ((en.len() > usize(0)) && (en == e.*)),
+    _ => false
+  )
+);
+/// Whether one of `enums` is an enum the path head `e` names and has the
+/// variant `variant`: the enum called `e` (`Shape.Circle`), or one the type
+/// constructor `ctor` produced (`Option(T).Some`, `T` a binder of the walked
+/// function; `ctor` empty when the head is no constructor).
+_observer_enums_have_variant :: (fn(enums : &ArrayList(TypeValue), e : &String, ctor : &String, variant : &String) -> bool)({
+  (i : usize) = usize(0);
+  (found : bool) = false;
+  while((i < enums.len()) && !found, {
+    match(
+      enums.get(i).cloned(),
+      .Some(t) => if(_observer_enum_is_named(&t, e) || ((ctor.len() > usize(0)) && (_observer_enum_ctor(&t) == ctor.*)), {
+        found = _observer_type_has_variant(&t, variant);
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  found
+});
+/// Whether the enum type `t` has the variant `variant`. A shell (a snapshot
+/// of an enum taken before its variants existed) stands for its final form.
+_observer_type_has_variant :: (fn(t : &TypeValue, variant : &String) -> bool)({
+  (found : bool) = false;
+  match(
+    resolve_enum_shell(t),
+    Rc(.EnumT({ variant_names : vns })) => {
+      (j : usize) = usize(0);
+      while((j < vns.len()) && !found, {
+        match(
+          vns.get(j),
+          .Some(v) => if(v == variant.*, {
+            found = true;
+          }),
+          .None => ()
+        );
+        j = (j + usize(1));
+      });
+    },
+    _ => ()
+  );
+  found
+});
+/// Whether `callee`, which has no record, is an enum's variant by its names:
+/// a leading-dot path (`.Some(x)`), or the member access `E.m` of a path
+/// `E`/`E(..)` whose head `E` names an enum that has the variant `m`
+/// (`_observer_receiver_is_a_variant_path`). Anything else is not resolved:
+/// the walk fails closed.
+_observer_is_a_variant :: (fn(st : &_ObsWalk, callee : &AstExpr) -> bool)(
+  cond(
+    _observer_is_leading_dot(callee) => true,
+    true => match(
+      callee,
+      Rc(.FnCall(_, f, Rc(args), _, _)) => cond(
+        !ast_expr_is_fn_call_of(callee, ".", .Some(usize(2))) => false,
+        true => match(
+          args.get(usize(1)).cloned(),
+          .Some(nm) => cond(
+            ast_expr_is_atom(&nm) => _observer_receiver_is_a_variant_path(st, &args.get(usize(0)).cloned(), &ast_expr_text(&nm).*),
+            true => false
+          ),
+          .None => false
+        )
+      ),
+      Rc(.Atom(_, _)) => false
+    )
+  )
+);
+/// Whether `receiver.method(..)` builds a variant of an enum: `receiver` is
+/// a path `E` or `E(..)` whose head `E` names an enum that has the variant
+/// `method`. A body judged by name has no record of the receiver, so the enum
+/// is found by `E`:
+///
+/// - the binding of `E` in the walk's environment: a type (a module-level
+///   `E :: enum(..)`), or the type constructor of a generic enum
+///   (`Option(i64)`, `Option(T)` for a binder `T` of the walked function),
+///   one of whose produced enums has the variant — the walk cannot apply the
+///   constructor to `T`, and a variant list does not depend on the argument;
+/// - an enum the walked function's signature names (`_ObsFn.enums`) that is
+///   called `E` or was produced by that constructor.
+///
+/// A parameter of the walked function spelled like the head is a value the
+/// call is made on, not a type.
+_observer_receiver_is_a_variant_path :: (fn(st : &_ObsWalk, receiver : &Option(AstExpr), method : &String) -> bool)({
+  if(method.len() == usize(0), {
+    return(false);
+  });
+  head := match(
+    receiver,
+    .Some(r) => _observer_path_head(r),
+    .None => String.new()
+  );
+  if(head.len() == usize(0), {
+    return(false);
+  });
+  match(
+    &st.by_name,
+    .Some(of) => if(_observer_slot_of(&of.params, &head).is_some(), {
+      return(false);
+    }),
+    .None => ()
+  );
+  (found : bool) = false;
+  (ctor : String) = String.new();
+  match(
+    &st.env,
+    .Some(env) => match(
+      find_variable_in_env(env, &head),
+      .Some(nv) => match(
+        nv.*.value().get(usize(0)),
+        .Some(Rc(.TypeVal(t))) => if(_observer_type_has_variant(&t, method), {
+          found = true;
+        }),
+        .Some(Rc(.FuncVal(nfvd, _))) => if(_observer_is_type_former(&nfvd.*.func_id), {
+          ctor = nfvd.*.func_id.clone();
+        }),
+        _ => ()
+      ),
+      .None => ()
+    ),
+    .None => ()
+  );
+  if(found, {
+    return(true);
+  });
+  match(
+    &st.by_name,
+    .Some(of) => if(_observer_enums_have_variant(&of.enums, &head, &ctor, method), {
+      found = true;
+    }),
+    .None => ()
+  );
+  cond(
+    found => true,
+    (ctor.len() > usize(0)) => enum_cfid_has_variant(&ctor, method),
+    true => false
+  )
+});
+/// Whether the function `fid` is a type constructor: its declared result is
+/// a type (`Name :: (fn(comptime(T) : Type) -> comptime(Type))(..)`), so a
+/// call of it is a type (`Option(i64)`), which runs at compile time and
+/// builds nothing a specification reads.
+_observer_is_type_former :: (fn(fid : &String) -> bool)(
+  match(
+    get_func_type(fid),
+    Rc(.Func({ result : r })) => cond(
+      is_type_0(&r) => true,
+      true => is_type_0(&t_slot_pointee(&r))
+    ),
+    _ => false
+  )
+);
+/// Whether `callee` is a type applied to type arguments (`Option(i64)`,
+/// `Pair(T)`), which a body judged by name meets as a call with no record:
+/// a builtin type name, or a name the walk's environment binds to a type or
+/// to a type constructor. It runs at compile time and builds nothing.
+_observer_is_a_type_application :: (fn(st : &_ObsWalk, callee : &AstExpr) -> bool)(
+  match(
+    callee,
+    Rc(.FnCall(_, f, _, _, _)) => cond(
+      ast_expr_is_atom(&f.*) => cond(
+        _observer_names_a_type(&ast_expr_text(&f.*).*) => true,
+        true => match(
+          _observer_named(st, &f.*),
+          .Some(nv) => match(
+            nv.*.value().get(usize(0)),
+            .Some(Rc(.TypeVal(_))) => true,
+            .Some(Rc(.FuncVal(nfvd, _))) => _observer_is_type_former(&nfvd.*.func_id),
+            _ => false
+          ),
+          .None => false
+        )
+      ),
+      true => false
+    ),
+    _ => false
+  )
+);
+/// `YO_DEBUG_OBSWALK=1`: what a body judged by name knew when it could not
+/// resolve a callee (the walk's own state; printed before the violation is
+/// taken). `YO_DEBUG_SWALLOW` is the model.
+_observer_debug_unresolved :: (fn(st : &_ObsWalk, call : &AstExpr) -> unit)({
+  if(debug_knob(`YO_DEBUG_OBSWALK`).is_none(), {
+    return(());
+  });
+  line := `[obswalk] unresolved '${_callee_text(call)}' by_name=${st.by_name.is_some()} env=${st.env.is_some()}`;
+  match(
+    &st.by_name,
+    .Some(of) => {
+      line = `${line} enums=${of.enums.len()}`;
+      (i : usize) = usize(0);
+      while(i < of.enums.len(), {
+        match(
+          of.enums.get(i).cloned(),
+          .Some(t) => match(
+            resolve_enum_shell(&t),
+            Rc(.EnumT({ name : en, variant_names : vns })) => {
+              line = `${line} [${en}: ${vns.len()} variants]`;
+            },
+            _ => ()
+          ),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  // What the environment holds for the path's head: a type constructor, and
+  // whether it is one.
+  dhead := cond(
+    ast_expr_is_fn_call_of(call, ".", .Some(usize(2))) => match(
+      _obs_args(call).get(usize(0)).cloned(),
+      .Some(r) => _observer_path_head(&r),
+      .None => String.new()
+    ),
+    true => _observer_path_head(call)
+  );
+  match(
+    &st.env,
+    .Some(env) => match(
+      find_variable_in_env(env, &dhead),
+      .Some(dnv) => match(
+        dnv.*.value().get(usize(0)),
+        .Some(Rc(.FuncVal(dnfvd, _))) => {
+          former := cond(
+            _observer_is_type_former(&dnfvd.*.func_id) => "yes",
+            true => "no"
+          );
+          line = `${line} head=${dhead} ctor=${dnfvd.*.func_id} type_former=${former}`;
+        },
+        _ => ()
+      ),
+      .None => ()
+    ),
+    .None => ()
+  );
+  eprintln(&line);
+  ()
+});
+/// What a callee that is not a function value with a body is, by its
+/// recorded type: a function type (a closure or function-typed parameter, an
+/// `extern` function) has no body to check; anything else (a type applied as
+/// a constructor, an enum variant) is a value former. A body judged by name
+/// has no record: an enum's variant and a type applied to type arguments are
+/// value formers (`_observer_is_a_variant`, `_observer_is_a_type_application`),
+/// and anything else is not resolved.
+_observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee : &AstExpr, st : &_ObsWalk) -> Option(_ObserverViolation))(
+  match(
+    expr_info_table_get(table, ast_expr_id(callee)),
+    .Some(cinfo) => _observer_opaque_by_type(call, &cinfo.ty()),
+    .None => cond(
+      _observer_is_a_variant(st, callee) => Option(_ObserverViolation).None,
+      _observer_is_a_type_application(st, callee) => Option(_ObserverViolation).None,
+      true => {
+        _observer_debug_unresolved(st, call);
+        _observer_violation(call, `calls '${_callee_text(call)}', which is not resolved here`)
+      }
+    )
+  )
+);
+_observer_opaque_by_type :: (fn(call : &AstExpr, ty : &TypeValue) -> Option(_ObserverViolation))(
+  cond(
+    is_function_type(ty) => _observer_violation(call, `calls '${_callee_text(call)}', whose body is not known here (a function value or an \`extern\` function)`),
+    true => Option(_ObserverViolation).None
+  )
+);
+/// The binding a name means in a body that was not evaluated (`_ObsWalk.env`).
+/// A parameter of the body's own function is none: it is a local, which the
+/// environment does not hold, whatever module-level binding spells the same.
+_observer_named :: (fn(st : &_ObsWalk, e : &AstExpr) -> Option(Variable))(
+  match(
+    &st.env,
+    .Some(env) => cond(
+      ast_expr_is_atom(e) => cond(
+        _observer_param_slot(st, e).is_some() => Option(Variable).None,
+        true => find_variable_in_env(env, &ast_expr_text(e).*)
+      ),
+      true => Option(Variable).None
+    ),
+    .None => Option(Variable).None
+  )
+);
+/// OB3 of plans/backlog/LEXICAL_HANDLERS.md §7.4 over an evaluated body `e`:
+/// the first node that is not a `logic` function's form (a loop, an
+/// assignment, an early exit, `panic`, `assert`), an `unsafe(...)`, a read of
+/// a module-level `mut` binding, or a call outside SPEC_AND_PROOF.md §4.2's
+/// table (operators, field reads, `logic` functions, the list model's reads,
+/// observers, and contract-free functions whose bodies pass the same check).
+_observer_body_violation :: (fn(table : &ExprInfoTable, e : &AstExpr, st : &mut _ObsWalk) -> Option(_ObserverViolation))({
+  match(
+    e,
+    Rc(.Atom(_, _)) => {
+      source := match(
+        expr_info_table_get(table, ast_expr_id(e)),
+        .Some(ainfo) => ainfo.source_variable(),
+        .None => _observer_named(st, e)
+      );
+      match(
+        source,
+        .Some(v) => if(v.*.is_module_level() && v.*.is_reassignable(), {
+          return(_observer_violation(e, `reads the module-level mutable '${ast_expr_text(e).*}'`));
+        }),
+        .None => ()
+      );
+      return(Option(_ObserverViolation).None);
+    },
+    Rc(.FnCall(_, _, _, _, _)) => ()
+  );
+  // A call whose value is a type ran at compile time (`ArrayList(i64)`, an
+  // annotation), and a function literal does nothing until it is called,
+  // where its body is checked as the callee's.
+  if(match(expr_info_table_get(table, ast_expr_id(e)).and_then(ei => ei.value()), .Some(Rc(.TypeVal(_))) => true, _ => false), {
+    return(Option(_ObserverViolation).None);
+  });
+  callee := match(e, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), Rc(.Atom(_, _)) => make_err_expr());
+  args := _obs_args(e);
+  if(ast_expr_is_fn_call_of(&callee, "->", .Some(usize(2))) && match(_obs_args(&callee).get(usize(0)).cloned(), .Some(sig) => (ast_expr_is_fn_call_of(&sig, BK_FN, .None) || ast_expr_is_fn_call_of(&sig, BK_UNSAFE_FN, .None)), .None => false), {
+    return(Option(_ObserverViolation).None);
+  });
+  (is_structural : bool) = false;
+  (to_walk : ArrayList(AstExpr)) = args.clone();
+  (hit : Option(_ObserverViolation)) = Option(_ObserverViolation).None;
+  if(ast_expr_is_atom(&callee), {
+    head := ast_expr_text(&callee).*.clone();
+    cond(
+      st.forbidden.contains(head.clone()) => {
+        return(_observer_violation(e, _observer_form_step(&head)));
+      },
+      (head == ".") => {
+        // A field read `x.f` reads its receiver; `.Variant` names a variant.
+        is_structural = true;
+        to_walk = cond((args.len() == usize(2)) => _obs_first(&args), true => ArrayList(AstExpr).new());
+      },
+      (head == BK_MATCH) => {
+        // The scrutinee, each arm's guard and value; a pattern binds and
+        // calls nothing.
+        is_structural = true;
+        to_walk = _obs_first(&args);
+        (mi : usize) = usize(1);
+        while(mi < args.len(), {
+          match(
+            args.get(mi).cloned(),
+            .Some(arm) => cond(
+              ast_expr_is_fn_call_of(&arm, "=>", .Some(usize(2))) => {
+                arm_args := _obs_args(&arm);
+                match(
+                  arm_args.get(usize(0)).cloned(),
+                  .Some(pat) => if(ast_expr_is_fn_call_of(&pat, "&&", .Some(usize(2))), {
+                    match(_obs_args(&pat).get(usize(1)).cloned(), .Some(guard) => to_walk.push(guard), .None => ());
+                  }),
+                  .None => ()
+                );
+                match(arm_args.get(usize(1)).cloned(), .Some(value) => to_walk.push(value), .None => ());
+              },
+              true => to_walk.push(arm)
+            ),
+            .None => ()
+          );
+          mi = (mi + usize(1));
+        });
+      },
+      (ast_expr_is_atom_and_operator(&callee) || is_builtin_call_head_name(&head) || is_yo_namespace_name(&head)) => {
+        is_structural = true;
+      },
+      true => ()
+    );
+    if(!is_structural, {
+      hit = match(
+        expr_info_table_get(table, ast_expr_id(&callee)),
+        .Some(cinfo) => match(
+          cinfo.value(),
+          .Some(Rc(.FuncVal(cfvd, _))) => _observer_callee_violation(table, e, &cfvd, &String.new(), &Option(AstExpr).None, st),
+          _ => _observer_opaque_by_type(e, &cinfo.ty())
+        ),
+        .None => match(
+          // A parameter the body calls is judged by its declared slot, as
+          // an evaluated body is by the slot's record.
+          _observer_param_slot(st, &callee),
+          .Some(slot) => _observer_opaque_by_type(e, &t_slot_pointee(&slot)),
+          .None => match(
+            _observer_named(st, &callee),
+            .Some(nv) => match(
+              nv.*.value().get(usize(0)),
+              // A type constructor applied to its type arguments is a type.
+              .Some(Rc(.FuncVal(nfvd, _))) => cond(
+                _observer_is_type_former(&nfvd.*.func_id) => Option(_ObserverViolation).None,
+                true => _observer_callee_violation(table, e, &nfvd, &String.new(), &Option(AstExpr).None, st)
+              ),
+              .Some(Rc(.TypeVal(_))) => Option(_ObserverViolation).None,
+              _ => _observer_opaque_by_type(e, &variable_value_type(&nv))
+            ),
+            .None => cond(
+              _observer_names_a_type(&head) => Option(_ObserverViolation).None,
+              true => _observer_violation(e, `calls '${head}', which is not resolved here`)
+            )
+          )
+        )
+      );
+    });
+  }, {
+    if(ast_expr_is_fn_call_of(&callee, ".", .Some(usize(2))), {
+      dargs := _obs_args(&callee);
+      receiver := dargs.get(usize(0)).cloned();
+      method := match(dargs.get(usize(1)).cloned(), .Some(m) => cond(ast_expr_is_atom(&m) => ast_expr_text(&m).*.clone(), true => String.new()), .None => String.new());
+      match(&receiver, .Some(r) => to_walk.push(Rc.clone(r)), .None => ());
+      hit = match(
+        lookup_method_callee_value(ast_expr_id(e)),
+        .Some(Rc(.FuncVal(mfvd, _))) => _observer_callee_violation(table, e, &mfvd, &method, &receiver, st),
+        _ => match(
+          lookup_bound_member_call(&ast_expr_id(&callee).to_string()),
+          .Some(bm) => cond(
+            trait_member_is_observer(&bm.trait_id, &bm.label) => Option(_ObserverViolation).None,
+            true => _observer_violation(e, `calls '${method}', a member of a bound that is not an observer of its trait`)
+          ),
+          .None => match(
+            expr_info_table_get(table, ast_expr_id(&callee)).and_then(ci => ci.value()),
+            .Some(Rc(.FuncVal(sfvd, _))) => _observer_callee_violation(table, e, &sfvd, &method, &Option(AstExpr).None, st),
+            _ => _observer_opaque_callee(table, e, &callee, st)
+          )
+        )
+      );
+    }, {
+      to_walk.push(Rc.clone(callee));
+      hit = _observer_opaque_callee(table, e, &callee, st);
+    });
+  });
+  if(hit.is_some(), {
+    return(hit);
+  });
+  (wi : usize) = usize(0);
+  while(wi < to_walk.len(), {
+    match(
+      to_walk.get(wi).cloned(),
+      .Some(a) => {
+        inner := _observer_body_violation(table, &a, st);
+        if(inner.is_some(), {
+          return(inner);
+        });
+      },
+      .None => ()
+    );
+    wi = (wi + usize(1));
+  });
+  Option(_ObserverViolation).None
+});
+/// OB3 of plans/backlog/LEXICAL_HANDLERS.md §7.4: an `impl` member that
+/// implements an observer (`trait_member_is_observer`) is what a clause of
+/// the trait means on this receiver, and a proof through a bound reads it as
+/// a function of the receiver (OB2). So its body is a `logic` function's:
+/// one expression with a value on every path, calling only what a
+/// specification may call, transitively (`_observer_body_violation`).
+/// Checked in every mode (E0637).
+reject_observer_member_form :: (
+  fn(trait_id : &String, label : &String, member_val : &EvalValue, receiver_name : &String, trait_name : &String, table : &ExprInfoTable, env : &Environment) -> Result(unit, AnyError)
+)({
+  if(!trait_member_is_observer(trait_id, label), {
+    return(.Ok(()));
+  });
+  st := _obs_walk_new();
+  body := match(
+    member_val,
+    Rc(.FuncVal(__ob_fvd, _)) => {
+      st.in_progress.insert(__ob_fvd.*.*.func_id.clone());
+      // A generic `impl`'s member is evaluated at its specializations: its
+      // names resolve in the `impl`'s environment, its parameters being its
+      // own.
+      if(expr_info_table_get(table, ast_expr_id(&__ob_fvd.*.*.body)).is_none(), {
+        st.env = Option(Environment).Some(Rc.clone(env));
+        st.by_name = Option(_ObsFn).Some(_observer_fn_of(&__ob_fvd.*.*.func_id));
+      });
+      Rc.clone(__ob_fvd.*.*.body)
+    },
+    _ => {
+      return(.Ok(()));
+    }
+  );
+  match(
+    _observer_body_violation(table, &body, &mut st),
+    .Some(hit) => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(&hit.at),
+                  `Type "${receiver_name.*}" implements the observer "${label.*}" of trait "${trait_name.*}", which a clause of the trait reads, so its body is what that clause means and must be a function of the receiver, but it ${_observer_why_text(&hit)}`,
+                  Option(String).Some(String.from("compute the value as one expression (`cond`, `match`, `:=` bindings in a block) that calls only operators, field reads, `logic` functions, the list reads `len`/`is_empty`/`get`, observers, and functions without a contract whose bodies have the same form; or keep the state the clause needs in a field the observer returns"))
+                ),
+                E_OBSERVER_FORM
+              )
+            )
+          )
+        )
+      );
+    },
+    .None => ()
+  );
+  .Ok(())
+});
+/// The parameter labels of a function type, in order.
+_func_type_param_labels :: (fn(fty : &TypeValue) -> ArrayList(String))(
+  match(
+    fty,
+    Rc(.Func({ meta : ftl_m })) => ftl_m.*.*.param_labels.*.items.clone(),
+    _ => ArrayList(String).new()
+  )
+);
 /// Rule 3 of the default-parameter ruling
 /// (issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
 /// an omitted argument is the call with the default written. Step 7 of
@@ -2799,7 +3751,21 @@ prepare_callsite_contracts :: (
     ctx : &mut EvalContext
   ) -> Result(unit, AnyError)
 )({
-  try(_prepare_callsite_contracts(body, env, ctx));
+  try(_prepare_callsite_contracts(body, env, ctx, false));
+  .Ok(())
+});
+/// The stash for an abstractly verified (generic) body: only its calls of a
+/// bound's contracted member (`BoundMemberCall`), whose clauses are typed at
+/// the body's own type variables. Its other contracted calls keep their raw
+/// clauses, as before.
+prepare_bound_member_contracts :: (
+  fn(
+    body : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
+)({
+  try(_prepare_callsite_contracts(body, env, ctx, true));
   .Ok(())
 });
 /// Walk a task body and stash evaluated contract instances for every
@@ -2810,7 +3776,8 @@ _prepare_callsite_contracts :: (
   fn(
     e : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext
+    ctx : &mut EvalContext,
+    bound_only : bool
   ) -> Result(unit, AnyError)
 )({
   // A trailing `; ()` — a sole un-semicoloned `match(...)` would be an
@@ -2829,15 +3796,19 @@ _prepare_callsite_contracts :: (
       match(
         expanded,
         .Some(xp) => {
-          try(_prepare_callsite_contracts(&xp, env, ctx));
+          try(_prepare_callsite_contracts(&xp, env, ctx, bound_only));
         },
         .None => {
-          try(_stash_callsite_contracts(e, &f.*, env, ctx));
+          if(bound_only, {
+            try(_stash_bound_member_contracts(e, &f.*, env, ctx));
+          }, {
+            try(_stash_callsite_contracts(e, &f.*, env, ctx));
+          });
           (ai : usize) = usize(0);
           while(ai < args.len(), {
             match(
               args.get(ai).cloned(),
-              .Some(a) => try(_prepare_callsite_contracts(&a, env, ctx)),
+              .Some(a) => try(_prepare_callsite_contracts(&a, env, ctx, bound_only)),
               .None => ()
             );
             ai = (ai + usize(1));
@@ -3010,7 +3981,8 @@ _stash_callsite_contracts :: (
       }
     ),
     .None => {
-      return(.Ok(()));
+      // No function: a bound's or a trait object's member (GCM-4).
+      return(_stash_bound_member_contracts(e, f, env, ctx));
     }
   );
   raw_reqs := hook_func_requires(fid.clone());
@@ -3031,13 +4003,65 @@ _stash_callsite_contracts :: (
     ),
     .None => ArrayList(String).new()
   );
-  recv_expr := _callsite_method_receiver(ctx, f, &fvd_params);
+  ev := try(_contract_instance(e, f, env, ctx, &raw_reqs, &raw_enss, &fvd_params, &get_func_type(&fid), hook_func_return_label(fid.clone())));
+  register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss);
+  .Ok(())
+});
+/// GCM-4: stash the trait's clauses for a call of a bound's contracted
+/// member (`BoundMemberCall`), with the member's parameters bound to unknowns
+/// of the call's types (the receiver a type variable of the body). A
+/// `requires` that does not evaluate at these types leaves the call
+/// unstashed, so the walk reports it as outside the subset rather than
+/// skipping a precondition.
+_stash_bound_member_contracts :: (
+  fn(
+    e : &AstExpr,
+    f : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
+)({
+  bm := match(lookup_bound_member_call(&ast_expr_id(f).to_string()), .Some(b) => b, .None => return(.Ok(())));
+  raw_reqs := trait_method_requires(bm.trait_id.clone(), bm.label.clone());
+  raw_enss := trait_method_ensures(bm.trait_id.clone(), bm.label.clone());
+  match(
+    _contract_instance(e, f, env, ctx, &raw_reqs, &raw_enss, &bm.params, &bm.member_ty, bm.ret_label.clone()),
+    .Ok(ev) => register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss),
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[bound-member requires dropped] ${_err.*.to_string()}`);
+      });
+    }
+  );
+  .Ok(())
+});
+/// The clauses `raw_reqs` and `raw_enss` of a callee with parameters
+/// `params` (slots from `fty`) and return label `ret_label`, evaluated as
+/// fresh-id clones at the call `e`: each parameter an unknown of the call's
+/// argument type (the receiver's for `self`), the label one of the call's
+/// type. A `requires` that fails to evaluate is an error; an `ensures` that
+/// fails is dropped (`_callsite_ensures_or_drop`).
+_contract_instance :: (
+  fn(
+    e : &AstExpr,
+    f : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    raw_reqs : &ArrayList(AstExpr),
+    raw_enss : &ArrayList(AstExpr),
+    fvd_params : &ArrayList(String),
+    fty : &TypeValue,
+    ret_label : Option(String)
+  ) -> Result(CallsiteContracts, AnyError)
+)({
+  recv_expr := _callsite_method_receiver(ctx, f, fvd_params);
   ret_ty := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
     .Some(ei) => ei.ty(),
     .None => t_unit()
   );
   site_env := Rc.clone(env);
+  site_depth := site_env.frames_len();
   site_env.push_frame(false);
   (bi : usize) = usize(0);
   while(bi < fvd_params.len(), {
@@ -3062,7 +4086,7 @@ _stash_callsite_contracts :: (
       // A reference parameter stays one in the clauses (`ensures(r == v.*)`,
       // decision 43 step 2 N1e-1), as in the callee's own predicates.
       match(
-        (__pv, _callee_param_slot(&get_func_type(&fid), &__pn)),
+        (__pv, _callee_param_slot(fty, &__pn)),
         (.Some(__pvv), .Some(__ps)) => if(t_slot_is_borrow(&__ps), {
           if(t_slot_is_mut_ref(&__ps), {
             variable_set_is_ref(&__pvv, true);
@@ -3076,7 +4100,7 @@ _stash_callsite_contracts :: (
     bi = (bi + usize(1));
   });
   match(
-    hook_func_return_label(fid.clone()),
+    ret_label,
     .Some(rl) => {
       add_variable_to_env(
         &site_env,
@@ -3097,7 +4121,17 @@ _stash_callsite_contracts :: (
   while(ri < raw_reqs.len(), {
     match(
       raw_reqs.get(ri).cloned(),
-      .Some(p) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx))),
+      .Some(p) => match(
+        evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx),
+        .Ok(v) => ev_reqs.push(v),
+        .Err(err) => {
+          // The shared env gets its frames back before the error leaves.
+          while(site_env.frames_len() > site_depth, {
+            site_env.pop_frame();
+          });
+          return(.Err(err));
+        }
+      ),
       .None => ()
     );
     ri = (ri + usize(1));
@@ -3129,8 +4163,7 @@ _stash_callsite_contracts :: (
     ei = (ei + usize(1));
   });
   site_env.pop_frame();
-  register_callsite_contracts(ast_expr_id(e).to_string(), &ev_reqs, &ev_enss);
-  .Ok(())
+  .Ok(CallsiteContracts(reqs : ev_reqs, enss : ev_enss))
 });
 /// Evaluate one callee ENSURES clause at a call site into `out`, or push
 /// nothing when it does not evaluate for the call's concrete types. The
@@ -3815,7 +4848,7 @@ ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> 
 /// The ghost-only builtins (FORMAL_VERIFICATION.md §6): each one's evaluator
 /// rejects a use outside ghost context (`_reject_not_ghost_context`).
 _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
-  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
+  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
   match(
@@ -4754,17 +5787,17 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
   (ci : usize) = usize(0);
   while(ci < ev_reqs.len(), {
-    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
+    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false)), .None => ());
     ci = (ci + usize(1));
   });
   (cj : usize) = usize(0);
   while(cj < ev_enss.len(), {
-    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx)), .None => ());
+    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false)), .None => ());
     cj = (cj + usize(1));
   });
   ctx.is_law_clause = prev_law_clause;
   // The proof block's lemma calls: their contract instances at these sites.
-  try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx));
+  try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx, false));
   pred_env.pop_frame();
   register_verify_task(
     VerifyTask(
@@ -4805,6 +5838,11 @@ export(
   reject_observer_member_form,
   prepare_callsite_contracts,
   callsite_contracts_for,
+  CallsiteContracts,
+  BoundMemberCall,
+  register_bound_member_call,
+  lookup_bound_member_call,
+  prepare_bound_member_contracts,
   record_call_default_arg,
   call_default_arg,
   register_specialized_base,
@@ -4849,3 +5887,20 @@ export(
   evaluate_set_contains,
   strip_proved_ensures_asserts
 );
+/// The contract helpers a `yields` clause's run-time check is built with
+/// (GENERATORS G15, `src/evaluator/builtins/gen.yo`): the splice's own
+/// assert, `old(...)` hoisting, binding and renaming.
+contract_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(_reject_not_ghost_context(expr, ctx));
+contract_assert_call :: (fn(pred : &AstExpr, label_pred : &AstExpr, label : &String) -> AstExpr)(_build_assert_call(pred, label_pred, label, false));
+contract_hoist_old :: (fn(e : &AstExpr, snapshots : &mut ArrayList(AstExpr)) -> AstExpr)(_hoist_old_in(e, snapshots, &String.from(":=")));
+contract_synth_atom :: (fn(value : &String, src_tok : &Token) -> AstExpr)(_synth_atom(value, TokenKind.Identifier, src_tok));
+contract_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(_rename_names_fresh(e, from, to));
+contract_typed_binding :: (fn(name : &String, ty : &Option(AstExpr), value : &AstExpr, src_tok : &Token) -> AstExpr)(_build_result_binding(name, ty, value, src_tok, &String.from(":=")));
+contract_runtime_ensures_on :: (fn(module_path : &String) -> bool)({
+  if(!_is_verify_target(module_path), {
+    return(true);
+  });
+  mode := resolve_verify_mode(module_path);
+  (mode != "ignore") && (mode != "verify")
+});
+export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on);

@@ -10,6 +10,7 @@
 { AstExpr } :: import("../../expr.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { replace } :: import("std/mem");
+{ RefCell } :: import("std/sync/refcell");
 { CapturedVariable, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
 { CodeGenContext, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
 { Token } :: import("../../token.yo");
@@ -663,3 +664,44 @@ export(
   DeferredAsyncBlock,
   DeferredAsyncBlockData
 );
+/// The generators whose step is being emitted (codegen/exprs/gen.yo), by
+/// struct id, innermost last: a `yield` is lowered only inside one.
+(g_gen_steps_emitting : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// Per generator, by struct id: the functions its step calls by name
+/// (`note_step_call`). codegen/exprs/gen.yo picks out the generators'
+/// `Iterator` methods, which call `next`.
+(g_gen_step_calls : RefCell(HashMap(String, HashSet(String)))) = RefCell(HashMap(String, HashSet(String))).new(HashMap(String, HashSet(String)).new());
+/// The step of the generator `sid` is emitted from now on, inside the
+/// steps being emitted.
+gen_step_enter :: (fn(sid : String) -> unit)(g_gen_steps_emitting.with_mut({ sid }(s) => s.push(sid)));
+/// The innermost step being emitted is done.
+gen_step_leave :: (fn() -> unit)(
+  g_gen_steps_emitting.with_mut(s => {
+    _popped := s.pop();
+  })
+);
+/// The struct id of the generator whose step is being emitted, innermost.
+current_gen_step :: (fn() -> Option(String))(g_gen_steps_emitting.with(s => s.last().cloned()));
+/// A call to the function `fid` is emitted: noted for the step being
+/// emitted, if any.
+note_step_call :: (fn(fid : &String) -> unit)(
+  match(
+    current_gen_step(),
+    .Some(sid) => g_gen_step_calls.with_mut({ sid, fid : fid.clone() }(m) => {
+      if(!m.contains_key(&sid), {
+        _none := m.insert(sid.clone(), HashSet(String).new());
+      });
+      match(
+        m.get_mut(&sid),
+        .Some(set) => {
+          _new := set.insert(fid);
+        },
+        .None => ()
+      );
+    }),
+    .None => ()
+  )
+);
+/// Per generator, by struct id: the functions its step called by name.
+gen_step_calls :: (fn() -> HashMap(String, HashSet(String)))(g_gen_step_calls.with(m => m.clone()));
+export(gen_step_enter, gen_step_leave, current_gen_step, note_step_call, gen_step_calls);

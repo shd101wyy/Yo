@@ -73,6 +73,25 @@ _load_reports :: (
   );
   verify_and_strip_tasks(&cfg, &binary, take_verify_tasks())
 });
+/// The diagnostic of a fixture that must fail to load (no solver needed).
+_load_error :: (fn(rel_path : &String, io : Io) -> String)({
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  targets.push(rel_path.clone());
+  targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
+  _ := take_verify_tasks();
+  set_verify_mode_override(Option(String).None);
+  set_verify_target_paths(&targets);
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_trait_variance: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_trait_variance: unexpected throw");
+  assert(!outcome.ok, `fixture ${rel_path} must fail to load`);
+  match(
+    _take_load_error(),
+    .Some(rendered) => rendered,
+    .None => String.from("(no diagnostic recorded)")
+  )
+});
 _reports_dump :: (fn(reports : &ArrayList(VerifyFnReport)) -> String)({
   mut(ids) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);
@@ -400,4 +419,40 @@ test("observers on a concrete receiver: a `tick` that adds two is REFUTED agains
     i = (i + usize(1));
   });
   assert(refuted == usize(1), `tick's own task refutes, got: [${_reports_dump(&reports)}]`);
+});
+test("an observer's implementation may call a contract-free function of the same form and read a list: both load, and every task PROVES", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/observer-calls.yo"),
+    io,
+    true
+  );
+  outcomes := _outcomes(&reports);
+  (mut(i) : usize) = usize(0);
+  while(i < outcomes.len(), {
+    assert(outcomes(i) == "ok", `every task proves, got: [${_reports_dump(&reports)}]`);
+    i = (i + usize(1));
+  });
+});
+test("an observer that reads a module-level `mut` is E0637 (no solver needed)", {
+  rendered := _load_error(String.from("./tests/spec/fixtures/invalid/observer-reads-module-mut.yo"), io);
+  assert(rendered.contains(String.from("E0637")), `the diagnostic carries E0637, got: ${rendered}`);
+  assert(rendered.contains(String.from("module-level mutable 'g_count'")), `the diagnostic names the binding, got: ${rendered}`);
+});
+test("an observer that holds `unsafe(...)` is E0637 (no solver needed)", {
+  rendered := _load_error(String.from("./tests/spec/fixtures/invalid/observer-unsafe.yo"), io);
+  assert(rendered.contains(String.from("E0637")), `the diagnostic carries E0637, got: ${rendered}`);
+  assert(rendered.contains(String.from("holds 'unsafe(...)'")), `the diagnostic names unsafe, got: ${rendered}`);
+});
+test("an observer that reaches a contracted function through a contract-free one is E0637 (no solver needed)", {
+  rendered := _load_error(String.from("./tests/spec/fixtures/invalid/observer-contracted-callee.yo"), io);
+  assert(rendered.contains(String.from("E0637")), `the diagnostic carries E0637, got: ${rendered}`);
+  assert(rendered.contains(String.from("calls 'scaled', which calls 'normalized', which has a contract")), `the diagnostic names the path, got: ${rendered}`);
+});
+test("a generic impl's observer that calls an impure function is E0637: its names resolve in the impl's environment (no solver needed)", {
+  rendered := _load_error(String.from("./tests/spec/fixtures/invalid/observer-generic-impl-impure.yo"), io);
+  assert(rendered.contains(String.from("E0637")), `the diagnostic carries E0637, got: ${rendered}`);
+  assert(rendered.contains(String.from("calls 'next', which holds '=(...)'")), `the diagnostic names the callee, got: ${rendered}`);
 });
