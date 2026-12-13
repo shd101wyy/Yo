@@ -496,8 +496,10 @@ suggests adding a variant to an enum with none, and prints the boxing line
 for `AnyError`. `yo explain E0935` leads with the wrapper and the one
 statement. `docs/*/ERROR_HANDLING.md` gains "One error enum over several",
 the pack one line, `tests/try.test.yo` a two-source case. FX1-b (v0.2.89, on
-the seed that carries the generic-impl matcher fix of v0.2.88): the blanket
-`AnyError` impl replaces the six per-enum ones and E0935's boxing line.
+the v0.2.88 seed that carries the generic-impl matcher fix): the blanket
+`AnyError` impl lands beside the six per-enum ones, with the `<:` witness
+member call fix it needs, and E0935's boxing line goes; the six are deleted
+in v0.2.90, on the seed that carries the witness-member fix.
 
 **Cost.** S: about 40 lines of diagnostics, docs and a test (VERDICTS-103 §5).
 
