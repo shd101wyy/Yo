@@ -97,7 +97,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take } :: import("../../utils.yo");
-{ Environment, Variable, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env } :: import("../../env.yo");
+{ Environment, Variable, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
@@ -3303,7 +3303,24 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   (bi : usize) = usize(0);
   while(bi < binders.len(), bi = (bi + usize(1)), {
     bt := Rc.clone(types(bi));
-    _ := add_variable_to_env(&cur_env, binders(bi).*.value.*.clone(), Rc.clone(bt), Option(EvalValue).Some(create_unknown_val(&bt)), false, false, false, false, tok.clone());
+    new_binder := add_variable_to_env(&cur_env, binders(bi).*.value.*.clone(), Rc.clone(bt), Option(EvalValue).Some(create_unknown_val(&bt)), false, false, false, false, tok.clone());
+    // A reference binder stays one in the predicate, as a reference
+    // parameter does in the function's own clause (`function-type.yo`):
+    // `w.load` through a `w : &World` reads its referent, and `.*` means
+    // what it means in the body. `nb` is the match arm's borrow of the
+    // `Option`, a `&Variable` already: `&nb` would lend the reference
+    // itself to the setter (E0601).
+    if(t_slot_is_borrow(&bt), {
+      match(
+        &new_binder,
+        .Some(nb) => if(t_slot_is_mut_ref(&bt), {
+          variable_set_is_ref(nb, true);
+        }, {
+          variable_set_is_imm_borrow(nb, true);
+        }),
+        .None => ()
+      );
+    });
   });
   prev_pred := ctx.is_evaluating_contract_predicate;
   ctx.is_evaluating_contract_predicate = true;
