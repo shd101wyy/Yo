@@ -140,7 +140,7 @@ The clauses that read `a` move to a loop-free example, `exchange`, which proves 
 > ```yo ignore
 > running_mean :: (
 >   fn(
->     ensures(accepts(c, a => (a < i64(1000000))),yields(c, (a, v) => (v >= i64(0))),completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
+>     ensures(accepts(c, a => (a < i64(1000000))), yields(c, (a, v) => (v >= i64(0))), completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
 >   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 > )(
 >   coro((first : i64) => {
@@ -160,7 +160,7 @@ The clauses that read `a` move to a loop-free example, `exchange`, which proves 
 > // A script: each clause relates a value that leaves to the argument of the same resume.
 > exchange :: (
 >   fn(
->     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))),yields(c, (a, v) => (v == (a * i64(2)))),completes(c, (a, r) => (r >= a)))
+>     ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
 >   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 > )(
 >   coro((first : i64) => {
@@ -172,7 +172,7 @@ The clauses that read `a` move to a loop-free example, `exchange`, which proves 
 > // A `&mut` argument: `old(...)` is its value when the resume began.
 > fill :: (
 >   fn(
->     ensures(accepts(c, buf => (buf.len() < usize(4096))),yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
+>     ensures(accepts(c, buf => (buf.len() < usize(4096))), yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
 >   ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
 > )(
 >   coro((first : &mut ArrayList(u8)) => {
