@@ -189,7 +189,7 @@ export(main);
 
 对七个之外的任何特征使用 `derive` 都是错误 E0635，错误信息会提示手写 `impl`。`impl` 写在类型旁边，它的函数体就是运行的代码。
 
-当函数体对每个字段都是同一个步骤（例如逐个求和或访问）时，把这一步写成一个带约束的泛型辅助函数，再给每个类型写一行 `impl`，其函数体为 `Type.fold_fields(self, init, helper)`：该形式对每个字段调用一次辅助函数，因此新增字段时 `impl` 也随之跟上。见 [形状形式](./TYPE_REFLECTION.md#形状形式shape-forms)。
+当函数体对每个字段都是同一个步骤（例如逐个求和或访问）时，把这一步写成一个带约束的泛型辅助函数，再给每个类型写一行 `impl`，其函数体为 `Type.fold_fields(self, init, helper)`：该形式对每个字段调用一次辅助函数，因此新增字段时 `impl` 也随之跟上。同时读取两个值（`Eq` 与 `Ord` 的形状）写作 `Type.fold_fields2(lhs, rhs, init, helper, mismatch)`，由一个值逐字段得到新值（`Clone`）写作 `Type.map_fields(self, ctx, helper)`，只凭类型构造值（`Default`）写作 `Type.build(Self, ctx, helper)`，字段可能失败时写作 `Type.try_build`。见 [形状形式](./TYPE_REFLECTION.md#形状形式shape-forms)。
 
 ### Error
 
