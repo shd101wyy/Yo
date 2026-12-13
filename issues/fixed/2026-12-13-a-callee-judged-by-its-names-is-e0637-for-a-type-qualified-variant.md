@@ -51,18 +51,18 @@ Round 1 (`d3a4e2efb`) and round 2 (`c9884171b`) as above, both by the coordinato
 
 ## Tests
 
-`check <fixture> --std-path ./std` from the worktree root. The "before" column is rc=1 under UNFIXED `s1-d6654ea35` (`fixtures-unfixed.txt`); the "after" column is rc=0 under FIXED `s1fix2-yo` (`fixtures-after.txt`); DEVELOP (`yo-stage2-bin` of `913dfa6b2`) is the reference a valid program must pass under (`fixtures-develop.txt`).
+`check <fixture> --std-path ./std` from the worktree root. The "before" column is rc=1 under UNFIXED `s1-d6654ea35` (`fixtures-unfixed.txt`); the "after" column is rc=0 under FIXED `s1fix2-c9884171b` (`fixtures-after.txt`); DEVELOP (`yo-stage2-bin` of `913dfa6b2`) is the reference a valid program must pass under (`fixtures-develop.txt`).
 
 | Fixture | UNFIXED | DEVELOP | FIXED |
 | --- | --- | --- | --- |
-| `by-name-generic-variant.yo` | rc=1 `calls '(Option(i64).Some)', which is not resolved here` | rc=0 | PENDING |
-| `by-name-result-variant.yo` | rc=1 `calls '(Result(i64, i64).Ok)', which is not resolved here` | rc=0 | PENDING |
-| `by-name-map-member.yo` | rc=1 `calls '(Option(B).Some)', which is not resolved here` | rc=0 | PENDING |
-| `by-name-prelude-member.yo` | rc=1 `calls 'Option', which calls 'Some', which is not resolved here` | rc=0 | PENDING |
-| `by-name-user-generic-variant.yo` | rc=1 `calls '(Maybe(i64).Just)', which is not resolved here` | rc=0 | PENDING |
-| `by-name-enum-variant.yo` | rc=1 `calls '(Shape.Circle)', which is not resolved here` | rc=0 | PENDING |
-| `by-name-type-application.yo` | rc=1 `calls 'Pair(i64)', which is not resolved here` | rc=0 | PENDING |
-| `by-name-list.yo` / `by-name-variant.yo` (need `resolve_enum_shell`) | rc=1 `calls '(Option(A).Some)'` | rc=0 | PENDING (coverage: pre-existing fixtures) |
-| soundness: `by-name-function-value.yo`, `by-name-chain.yo`, `impure-closure.yo` | rc=1 (must stay) | rc=1 | PENDING (must stay rc=1) |
+| `by-name-generic-variant.yo` | rc=1 `calls '(Option(i64).Some)', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-result-variant.yo` | rc=1 `calls '(Result(i64, i64).Ok)', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-map-member.yo` | rc=1 `calls '(Option(B).Some)', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-prelude-member.yo` | rc=1 `calls 'Option', which calls 'Some', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-user-generic-variant.yo` | rc=1 `calls '(Maybe(i64).Just)', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-enum-variant.yo` | rc=1 `calls '(Shape.Circle)', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-type-application.yo` | rc=1 `calls 'Pair(i64)', which is not resolved here` | rc=0 | rc=0 |
+| `by-name-list.yo` / `by-name-variant.yo` (need `resolve_enum_shell`) | rc=1 `calls '(Option(A).Some)'` | rc=0 | rc=0 (coverage: pre-existing fixtures) |
+| soundness: `by-name-function-value.yo`, `by-name-chain.yo`, `impure-closure.yo` | rc=1 (must stay) | rc=1 | rc=1 (stays) |
 
 The cli case's `cmd` defect that used to hide these is fixed here: the case `an-observer-calling-an-impure-function-is-e0637` stopped at `check impure-observer.yo` (the one command that must fail) and never ran the `by-name-*.yo` checks listed after it. Each check that must fail now has its own case, whose only command is that check: `an-observer-callee-passing-a-function-value-is-e0637`, `an-observers-impure-chain-across-modules-is-e0637`, `an-observer-callee-passing-an-impure-closure-to-a-generic-method-is-e0637`, `an-observer-callee-chaining-a-map-then-unwrap-or-to-an-impure-closure-is-e0637`. Every loading fixture is a `check` in the main case before the failing one.
