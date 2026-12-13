@@ -92,4 +92,4 @@ The cli case's `cmd` lists `check by-name-list.yo` and `check by-name-variant.yo
 
 Resolve the instantiated enum to a form whose `variant_names` are populated (the type creators' `resolve_enum_shell` resolves a generic shell to its final) when `_observer_note_enums` collects the signature's enums, or compare against the enum final rather than the shell. Then reorder the cli case's `cmd` so every loading fixture is checked before the first failing one, and re-record.
 
-Not fixed in `v0288/lh2rss`: the lane's brief forbids changing the compiler after the measurement, and this is the residual the coordinator must route.
+Not fixed in `v0288/lh2rss`: the lane's brief forbids changing the compiler after the measurement, and this is the residual the coordinator must route. The coordinator (GLM-5.4) confirmed these four DIFFs are real false E0637s and is writing the fix on a branch off `b34eccb37`; a module-level enum resolves through the walk's environment there, and the prelude's `Option` snapshots need `resolve_enum_shell`. The cli case's golden must be re-recorded with the fixed binary, not this head.

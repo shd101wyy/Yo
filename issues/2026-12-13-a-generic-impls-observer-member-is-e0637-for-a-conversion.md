@@ -56,6 +56,10 @@ A generic `impl`'s member is evaluated at its specializations, so when E0637 che
 
 The same lookup gave a parameter of the member a module-level binding's meaning when both were spelled alike.
 
+## Status
+
+Fixed on `v0288/lh2rss` by `ca519980e`, which the branch carries: `generic-impl.yo` loads on `d6654ea35` (`check` rc=0), and it was E0637 on `913dfa6b2`. The doc stays at the issues root, not in `fixed/`, until the coordinator's follow-up branch (which fixes the generic-enum variant left by the same walk) lands and re-confirms it.
+
 ## Fix
 
 A walk by name resolves what a name can tell (`ca519980e`):
