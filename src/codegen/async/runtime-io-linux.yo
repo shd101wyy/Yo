@@ -1887,6 +1887,30 @@ static _Thread_local size_t __yo_timer_count = 0;
 static _Thread_local size_t __yo_timer_cap = 0;
 static _Thread_local uint64_t __yo_timer_seq = 0;
 
+// This thread's recycled timer nodes (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// AFA-9a): a sleep takes one, its expiry or its cancel gives it back, and the
+// teardown drains the list, which is also the thread-exit path. Same overlay
+// trick as the epoll pending record's free list below: the first word is the
+// next pointer while a node is on the list, and __yo_timer_arm re-fills every
+// field. A node is taken, given and released on the loop's own thread only:
+// the heap's reference to a future is not atomic, so a timer never crosses
+// threads.
+static _Thread_local __yo_timer_t* __yo_timer_free = NULL;
+
+static __yo_timer_t* __yo_timer_take(void) {
+  if (__yo_timer_free) {
+    __yo_timer_t* t = __yo_timer_free;
+    __yo_timer_free = *(__yo_timer_t**)t;
+    return t;
+  }
+  return (__yo_timer_t*)__yo_rc_alloc(sizeof(__yo_timer_t));
+}
+
+static void __yo_timer_give(__yo_timer_t* t) {
+  *(__yo_timer_t**)t = __yo_timer_free;
+  __yo_timer_free = t;
+}
+
 static uint64_t __yo_mono_ns(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1954,7 +1978,7 @@ static void __yo_timer_finish(__yo_timer_t* t, int32_t result) {
   __yo_pending_io_count--;
   __yo_io_wake(future);
   __yo_decr_rc((void*)future);
-  __yo_free(t);
+  __yo_timer_give(t);
 }
 
 static bool __yo_timer_cancel(__yo_io_future_t* future) {
@@ -1981,7 +2005,7 @@ static void __yo_timer_arm(__yo_io_future_t* future, uint64_t milliseconds) {
     __yo_timers = heap;
     __yo_timer_cap = cap;
   }
-  __yo_timer_t* t = (__yo_timer_t*)__yo_rc_alloc(sizeof(__yo_timer_t));
+  __yo_timer_t* t = __yo_timer_take();
   uint64_t span = (milliseconds > (UINT64_MAX / 2000000ull)) ? (UINT64_MAX / 2) : milliseconds * 1000000ull;
   t->deadline_ns = __yo_mono_ns() + span;
   t->seq = __yo_timer_seq++;
@@ -2023,7 +2047,14 @@ static void __yo_timer_teardown(void) {
     { if (t->future->state != -2) t->future->state = -1; }
     __yo_pending_io_count--;
     __yo_decr_rc((void*)t->future);
-    __yo_free(t);
+    __yo_timer_give(t);
+  }
+  // The recycled nodes go back to the heap with it, like a backend's node
+  // pools in its teardown.
+  while (__yo_timer_free) {
+    __yo_timer_t* n = __yo_timer_free;
+    __yo_timer_free = *(__yo_timer_t**)n;
+    __yo_free(n);
   }
   __yo_free(__yo_timers);
   __yo_timers = NULL;

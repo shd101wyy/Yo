@@ -172,6 +172,16 @@ typedef struct __yo_waker_token_t {
   _Atomic int pstate;
 } __yo_waker_token_t;
 
+// This thread's recycled park tokens (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// AFA-9a), like the continuation free list: __yo_waker_park_new takes one and
+// re-fills every field, the owner loop gives one back when it drops the last
+// reference on its own thread, and __yo_async_free_cont_pool drains the list.
+// The list is the OWNER's, because no other thread may touch a thread-local
+// head; the one release that can run on another thread, a cloned handle
+// dropped after the park is gone, frees the token instead
+// (__yo_waker_token_unref).
+static ${thread_local} __yo_waker_token_t* __yo_waker_token_free = NULL;
+
 typedef struct __yo_loop_t {
   __YO_THREAD_SYNC_TYPE lock;
   __yo_waker_token_t* xwake_head;
@@ -314,13 +324,13 @@ static void __yo_async_scheduler_init(void) {
   ASYNC_DEBUG("[ASYNC] Scheduler initialized\\n");
 }
 
-// Free this thread's recycled continuation nodes. The pool is thread-local, so
-// a node still in it when the thread exits is unreachable: LeakSanitizer
-// reported one for every program that awaited synchronously (a test body, a
-// plain main(io)), where no event loop ends to free it. The loop drivers call
-// this at their end; the thread-exit hook (__yo_async_thread_exit_release,
-// armed by __yo_async_arm_thread_exit) calls it after releasing the tasks
-// still queued or parked on the dying thread.
+// Free this thread's recycled nodes: the continuation pool and the park
+// tokens. Both are thread-local, so a node still in one when the thread exits
+// is unreachable: LeakSanitizer reported one for every program that awaited
+// synchronously (a test body, a plain main(io)), where no event loop ends to
+// free it. The loop drivers call this at their end; the thread-exit hook
+// (__yo_async_thread_exit_release, armed by __yo_async_arm_thread_exit) calls
+// it after releasing the tasks still queued or parked on the dying thread.
 static void __yo_async_free_cont_pool(void) {
   // A yield still parked when its thread exits is completed by no drain: the
   // list holds a reference to each future, released here like the timer
@@ -345,6 +355,14 @@ static void __yo_async_free_cont_pool(void) {
   // (issues/fixed/thread-local-async-registries-leak-at-thread-exit.md). It
   // is idempotent: the loop drivers call the cleanup themselves too.
   __yo_io_cleanup();
+  // The recycled park tokens, last of all: the cleanup's aborts, and the
+  // thread-exit release's queue drain before it, drop Parks and wakers, and a
+  // token whose last reference that drops lands on this list.
+  while (__yo_waker_token_free) {
+    __yo_waker_token_t* t = __yo_waker_token_free;
+    __yo_waker_token_free = *(__yo_waker_token_t**)t;
+    __yo_free(t);
+  }
 }
 
 // Arm the thread-exit hook. Everything that creates per-thread async runtime
@@ -779,8 +797,13 @@ static bool __yo_park_cancel(__yo_io_future_t* f) {
 // handle yet, one reference (the park's own). The park is not a waker: the
 // loop counts a park as wakeable only while a waker handle on it is alive.
 static void* __yo_waker_park_new(void) {
-  __yo_waker_token_t* t = (__yo_waker_token_t*)__yo_rc_alloc(sizeof(__yo_waker_token_t));
   __yo_async_arm_thread_exit();
+  __yo_waker_token_t* t = __yo_waker_token_free;
+  if (t) {
+    __yo_waker_token_free = *(__yo_waker_token_t**)t;
+  } else {
+    t = (__yo_waker_token_t*)__yo_rc_alloc(sizeof(__yo_waker_token_t));
+  }
   t->owner = __yo_loop_self();
   t->xnext = NULL;
   atomic_init(&t->queued, 0);
@@ -897,16 +920,24 @@ static void __yo_waker_fire_local(__yo_waker_token_t* t) {
   }
 }
 
-// Release one reference to a token; the last one out frees it. The token's
-// memory is plain malloc, so any thread may do the free — what may NOT happen
-// on a foreign thread is the loop's live-waker count, which is why
-// 'release_pending' still defers that one step to the owner's drain.
+// Release one reference to a token; the last one out returns its memory. On
+// the owner loop's own thread, which is every release but one, it goes back to
+// the thread's free list; on any other thread it is freed, since only the
+// owner may touch that list. The memory is plain malloc, so any thread may do
+// the free — what may NOT happen on a foreign thread is the loop's live-waker
+// count, which is why 'release_pending' still defers that one step to the
+// owner's drain.
 static void __yo_waker_token_unref(__yo_waker_token_t* t) {
   if (!t) {
     return;
   }
   if (atomic_fetch_sub(&t->refs, 1) == 1) {
-    __yo_free(t);
+    if (t->owner == __yo_loop_self()) {
+      *(__yo_waker_token_t**)t = __yo_waker_token_free;
+      __yo_waker_token_free = t;
+    } else {
+      __yo_free(t);
+    }
   }
 }
 
