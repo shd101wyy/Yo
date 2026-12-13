@@ -101,7 +101,7 @@ test("an aborted task drops its Option and value-struct locals", {
     });
     h := io.spawn(task);
     h.abort();
-    r := h.await(io);
+    r := h.await();
     assert(r.is_none(), "the task was aborted");
   };
   // The aborted task's queued resume runs its aborted-entry guard, which
@@ -229,8 +229,8 @@ test("two io.async closures that update a module global", {
   });
   h1 := io.spawn(t1);
   h2 := io.spawn(t2);
-  _a := h1.await(io);
-  _b := h2.await(io);
+  _a := h1.await();
+  _b := h2.await();
   assert(g_counter == i32(3), "both tasks ran on the loop's own thread");
 });
 
@@ -254,7 +254,7 @@ test("an aborted task drops a pattern binding's scrutinee once", {
     });
     h := io.spawn(task);
     h.abort();
-    r := h.await(io);
+    r := h.await();
     assert(r.is_none(), "the task was aborted");
   };
   (mut(spins) : i32) = i32(0);
@@ -314,7 +314,7 @@ _plain_abort_after :: (fn(spins : i32, io : Io) -> i32)({
     h := io.spawn(_plain_match_task(io));
     _plain_spins(spins, io);
     h.abort();
-    r := h.await(io);
+    r := h.await();
     assert(r.is_none(), "the task was aborted before it completed");
   };
   _plain_spins(i32(20), io);
@@ -351,7 +351,7 @@ _plain_local_abort_after :: (fn(spins : i32, io : Io) -> i32)({
     h := io.spawn(_plain_local_task(io));
     _plain_spins(spins, io);
     h.abort();
-    r := h.await(io);
+    r := h.await();
     assert(r.is_none(), "the task was aborted before it completed");
   };
   _plain_spins(i32(20), io);
@@ -441,7 +441,7 @@ test("an aborted task does not release a local it moved before its await", {
   h := io.spawn(_move_then_sleep(io));
   io.await(yield_now(io));
   h.abort();
-  _r := h.await(io);
+  _r := h.await();
   assert(g_disposed == i32(0), "the moved value belongs to its new owner");
   g_kept_things.with_mut(l => l.clear());
   assert(g_disposed == i32(1), "the new owner releases it exactly once");
@@ -498,7 +498,7 @@ _abort_in_the_second_block :: (fn(io : Io) -> i32)({
   io.await(sleep(u64(10), io));
   seen := g_disposed;
   h.abort();
-  _r := h.await(io);
+  _r := h.await();
   seen
 });
 test("aborting a task in the second of two sibling scopes that share a slot", {
@@ -524,7 +524,7 @@ _abort_alias :: (fn(io : Io) -> unit)({
   h := io.spawn(_alias_sleeper(_thing(i32(1)), io));
   io.await(sleep(u64(10), io));
   h.abort();
-  _r := h.await(io);
+  _r := h.await();
 });
 test("an aborted task does not release a local copied from its capture", {
   g_disposed = i32(0);
@@ -561,7 +561,7 @@ _abort_store :: (fn(io : Io) -> unit)({
   h := io.spawn(_store_then_sleep(io));
   io.await(sleep(u64(10), io));
   h.abort();
-  _r := h.await(io);
+  _r := h.await();
 });
 test("aborting a task after it stored a local in a field releases the local once", {
   g_disposed = i32(0);
@@ -750,7 +750,7 @@ _spawn_across_await :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     h := e.spawn(_spawn_leaf(e));
     e.await(yield_now(e));
-    match(h.await(e), .Some(t) => t.*.n, .None => i32(-1))
+    match(h.await(), .Some(t) => t.*.n, .None => i32(-1))
   })
 );
 test("a spawned future's temp that crosses an await is released", {
@@ -848,7 +848,7 @@ _abort_rebind_then_sleep :: (fn(io : Io) -> unit)({
   h := io.spawn(_rebind_then_sleep(io));
   io.await(sleep(u64(20), io));
   h.abort();
-  _r := h.await(io);
+  _r := h.await();
 });
 test("an aborted task releases a value moved to another name once", {
   g_disposed = i32(0);
@@ -880,7 +880,7 @@ _abort_move_each_iteration :: (fn(io : Io) -> unit)({
   h := io.spawn(_move_each_iteration(io));
   io.await(sleep(u64(20), io));
   h.abort();
-  _r := h.await(io);
+  _r := h.await();
 });
 // A read of a local after it moved into a `sink` parameter is E0901 in a task
 // as in sync code: the new owner may already have released the value
@@ -1418,5 +1418,5 @@ test("an aborted task frees a local moved out of an earlier same-named match bin
   h := io.spawn(_two_ok_v(io));
   io.await(yield_now(io));
   h.abort();
-  assert(h.await(io).is_none(), "the task was aborted");
+  assert(h.await().is_none(), "the task was aborted");
 });

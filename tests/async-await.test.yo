@@ -61,7 +61,7 @@ test("io.await and io.spawn consume a named future", {
   v := io.await(f);
   g := marker_answer(io);
   h := io.spawn(g);
-  w := h.await(io).unwrap_or(i32(0));
+  w := h.await().unwrap_or(i32(0));
   assert((v + w) == i32(82), "sync awaits of named futures");
   task := io.async((io : Io) => {
     k := marker_answer(io);
@@ -1722,8 +1722,8 @@ test("Test basic spawn of two futures", {
   handle1 := io.spawn(task1);
   handle2 := io.spawn(task2);
   // After spawn, both are running — handle.await waits and returns Option(T).
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
+  result1 := handle1.await();
+  result2 := handle2.await();
   // Both tasks completed successfully, results are Some.
   assert(result1.is_some(), "task1 should complete successfully");
   assert(result2.is_some(), "task2 should complete successfully");
@@ -1747,7 +1747,7 @@ test("Test spawn single future", {
     return(counter.*.with(cur => cur.*));
   });
   handle := io.spawn(task);
-  result := handle.await(io);
+  result := handle.await();
   assert(counter.*.with(cur => cur.*) == i32(50), "counter should be 50 after single spawn");
   assert(result.is_some(), "task should complete successfully");
   assert(result.unwrap() == i32(50), "result should be 50");
@@ -1801,8 +1801,8 @@ test("Test spawn with multi-yield futures", {
   });
   handle1 := io.spawn(task1);
   handle2 := io.spawn(task2);
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
+  result1 := handle1.await();
+  result2 := handle2.await();
   // Both tasks completed successfully, results are Some.
   assert(result1.is_some(), "multi-yield task1 should complete");
   assert(result2.is_some(), "multi-yield task2 should complete");
@@ -1821,7 +1821,7 @@ test("Test code after spawn", {
     });
   });
   handle := io.spawn(task);
-  handle.await(io);
+  handle.await();
   // After spawn + await, flag should be set
   assert(flag.*.with(cur => cur.*), "flag should be true after spawn + await");
   // Code after should execute normally
@@ -2147,7 +2147,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
     );
     io.await(yield_now(io));
     h.abort();
-    _r := h.await(io);
+    _r := h.await();
   };
   assert(g_aw_disposed == (b0 + i32(5)), "moved, then aborted at a later await");
   {
@@ -2160,7 +2160,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
     );
     io.await(yield_now(io));
     h.abort();
-    _r := h.await(io);
+    _r := h.await();
   };
   assert(g_aw_disposed == (b0 + i32(6)), "aborted before the move");
   {
@@ -2365,7 +2365,7 @@ test("Test aborting a task drops the locals of the child frame it embeds", {
   io.await(yield_now(io));
   h.abort();
   assert(g_aw_disposed == (b0 + i32(2)), "the child's local and the parent's, at the abort");
-  assert(h.await(io).is_none(), "the task was aborted");
+  assert(h.await().is_none(), "the task was aborted");
   assert(g_aw_disposed == (b0 + i32(2)), "nothing dropped twice");
 });
 // A generic impl awaits its field's future-returning method, where the field's
@@ -2442,7 +2442,7 @@ test("Test a spawned task's handle reads Completed after it ends", {
     spins = (spins + usize(1));
   });
   assert(h.state() == FutureState.Completed, "the handle reads Completed");
-  assert(h.await(io) == .Some(i32(7)), "the task's result");
+  assert(h.await() == .Some(i32(7)), "the task's result");
 });
 test("Test io.state completed after spawn", {
   // After spawn + await, both tasks should be Completed
@@ -2470,8 +2470,8 @@ test("Test io.state completed after spawn", {
   });
   assert(handle_a.state() == FutureState.Completed, "spawned task_a should be Completed");
   assert(handle_b.state() == FutureState.Completed, "spawned task_b should be Completed");
-  handle_a.await(io);
-  handle_b.await(io);
+  handle_a.await();
+  handle_b.await();
   assert(counter.*.with(cur => cur.*) == i32(2), "counter should be 2 after both tasks complete");
 });
 test("Test io.state consistency", {
@@ -2486,7 +2486,7 @@ test("Test io.state consistency", {
   assert(io.await(task) == i32(99), "the await consumes it");
 });
 // ============================================================================
-// JoinHandle Tests — verify handle := io.spawn(task) + handle.await(io)
+// JoinHandle Tests — verify handle := io.spawn(task) + handle.await()
 // ============================================================================
 // ---------------------------------------------------------------------------
 // JoinHandle.await returns Option(T) — .Some on success, .None when aborted
@@ -2497,7 +2497,7 @@ test("Test JoinHandle await returns Some on success", {
     return(i32(42));
   });
   handle := io.spawn(task);
-  result := handle.await(io);
+  result := handle.await();
   assert(result.is_some(), "successful task should return Some");
   assert(result.unwrap() == i32(42), "result should be 42");
 });
@@ -2752,7 +2752,7 @@ test("Test two captured functions, spawned", {
     result
   });
   handle := io.spawn(task);
-  result := handle.await(io);
+  result := handle.await();
   assert(result.is_some(), "task should succeed");
   assert(result.unwrap() == i32(7), "raise should return 7");
 });
@@ -3753,7 +3753,7 @@ test("Test awaited condition really suspends (spawned task interleaves)", {
         cur.* = (cur.* + i32(10));
       });
     });
-    _r := h.await(io);
+    _r := h.await();
     return(order.*.with(cur => cur.*));
   });
   r := io.await(task);
@@ -5293,7 +5293,7 @@ test("Test spawn inside a loop runs tasks concurrently", {
     match(
       handles.pop(),
       .Some(h) => match(
-        h.await(io),
+        h.await(),
         .Some(_v) => {
           done = (done + usize(1));
         },
@@ -5370,7 +5370,7 @@ test("spawned task's ref result is dup'd out and disposed exactly once", {
   {
     task := make_spawn_probe(i32(41), io);
     handle := io.spawn(task);
-    r := handle.await(io);
+    r := handle.await();
     v := r.unwrap();
     assert(v.id == i32(41), "value readable after the handle released the future");
     assert(g_spawn_result_disposed == i32(0), "still alive while v is in scope");
@@ -5507,7 +5507,7 @@ test("Test a module global survives a suspension point", {
   // And through a SPAWNED task, which is the shape the pool tests used.
   _g_async_counter = usize(0);
   h := io.spawn(_bump_suspending(io));
-  d := match(h.await(io), .Some(v) => v, .None => usize(0));
+  d := match(h.await(), .Some(v) => v, .None => usize(0));
   assert(d == usize(2), "a spawned suspending body saw its own increments");
   assert(_g_async_counter == usize(2), "and they landed on the real global");
 });
@@ -7059,7 +7059,7 @@ test("a unit parameter captured by an io.async body", {
 });
 // ---------------------------------------------------------------------------
 // A `=>` closure passed to a generic callback inside an io.async body keeps
-// the future's result type (`h.await(io)` used to find no matching call).
+// the future's result type (`h.await()` used to find no matching call).
 // issues/fixed/closure-argument-inside-an-io-async-body-loses-the-future-result-type.md
 // ---------------------------------------------------------------------------
 _ca_apply :: (fn(generic(A : Type, B : Type, F : Type), v : &A, f : &F, where(F <: (Fn(item : &A) -> B))) -> B)((f)(v));
@@ -7069,7 +7069,7 @@ test("a closure argument inside an io.async body keeps the future's result type"
     r
   });
   h := io.spawn(task);
-  got := h.await(io);
+  got := h.await();
   assert(match(got, .Some(v) => (v == i32(6)), .None => false), "the spawned task's value");
 });
 // ---------------------------------------------------------------------------
@@ -7501,7 +7501,7 @@ test("a borrowing future may hold a & place lent through an Rc deref, not a &mut
     })
   );
   n := io.await(_a2_count_through(&cell, io));
-  pusher.await(io);
+  pusher.await();
   assert(n == usize(2), "the re-derived place reads the push another task made through its own handle");
 });
 // A `ref` object is its own handle: a method whose future borrows
@@ -7651,7 +7651,7 @@ test("a borrowing future cannot hold a place rooted in a mut(G) or thread_local(
     })
   );
   _a2_global_n = i32(7);
-  assert(reader.await(io) == .Some(i32(7)), "a global read by name inside the future sees the other task's write");
+  assert(reader.await() == .Some(i32(7)), "a global read by name inside the future sees the other task's write");
 });
 // A call through a function value cannot show what its future borrows: the
 // future is assumed to borrow every place the call lends
@@ -7866,7 +7866,7 @@ test("a Dyn trait whose method returns Impl(Future) is rejected; the concrete ty
   comptime_expect_error(Dyn(_A2Bump), "cannot return `Impl(Future(i32))`");
   mut(bv) := _A2DynByValue(n : i32(41));
   h := io.spawn(bv.bump(io));
-  assert(h.await(io) == .Some(i32(42)), "a by-value future made by the method is spawned");
+  assert(h.await() == .Some(i32(42)), "a by-value future made by the method is spawned");
   mut(cb) := _A2DynBorrowing(n : i32(1));
   assert(io.await(cb.bump(io)) == i32(2), "the borrowing method is called on the concrete type");
 });
@@ -7958,8 +7958,8 @@ _fill_then_read_lent :: (fn(tag : u8, io : Io) -> Impl(Future(i32)))(
 test("a local whose address a method call lends lives in the task across a suspension", {
   ha := io.spawn(_fill_then_read_lent(u8(65), io));
   hb := io.spawn(_fill_then_read_lent(u8(66), io));
-  ra := ha.await(io);
-  rb := hb.await(io);
+  ra := ha.await();
+  rb := hb.await();
   assert(ra.unwrap() == i32(0), "task A reads back its own 64 bytes and cell through the lent pointers");
   assert(rb.unwrap() == i32(0), "task B reads back its own 64 bytes and cell through the lent pointers");
 });

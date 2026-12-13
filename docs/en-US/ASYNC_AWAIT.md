@@ -23,8 +23,8 @@ main :: (fn(io : Io) -> unit)({
   handle1 := io.spawn(task1);
   handle2 := io.spawn(task2);
   // await on handles and extract results (Option(T))
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
+  result1 := handle1.await();
+  result2 := handle2.await();
 });
 export(main);
 ```
@@ -45,8 +45,8 @@ main :: (fn(io : Io) -> unit)({
   b := io.async((io : Io) => { /* ... */ });
   ha := io.spawn(a); // Start a without waiting (consumes a, returns its JoinHandle)
   hb := io.spawn(b); // Start b without waiting
-  _ra := ha.await(io);
-  _rb := hb.await(io);
+  _ra := ha.await();
+  _rb := hb.await();
 });
 
 // Parallelism: Different threads, true simultaneous execution
@@ -99,8 +99,8 @@ main :: (fn(io : Io) -> unit)({
   // handle.await waits for completion and returns Option(T):
   // 3. task1 resumes: counter=11→12
   // 4. task2 resumes: counter=12→22
-  handle1.await(io);
-  handle2.await(io);
+  handle1.await();
+  handle2.await();
 
   assert(counter.*.with(v => v.*) == i32(22), "both tasks interleaved and completed");
 });
@@ -155,9 +155,9 @@ handle2 := io.spawn(task2);
 handle3 := io.spawn(task3);
 
 // Then handle.await extracts results as Option(T)
-r1 := handle1.await(io);
-r2 := handle2.await(io);
-r3 := handle3.await(io);
+r1 := handle1.await();
+r2 := handle2.await();
+r3 := handle3.await();
 ```
 
 ### Io Effect and Using
@@ -218,8 +218,7 @@ io.await(future)             // Consume the Future: start it if cold, wait, retu
 io.state(&future)             // Query the current state of a Future (returns FutureState); borrows it
 io.spawn(future)              // Consume a cold Future and start it without waiting, returns JoinHandle(T)
 io.spawn(future, alloc : .Some(a)) // The same, with the task's block allocated from `a` (an `Allocator`)
-handle.await(io)              // Consume the handle: wait for the task, return Option(T) (.None on abort); a BLOCKING wait for main / plain fns
-handle.await()                // The same wait, driven by the Io the task was started under
+handle.await()                // Consume the handle: wait for the task on the Io it was started under, return Option(T) (.None on abort); a BLOCKING wait for main / plain fns
 handle.join(io)               // Consume the handle into a Future of the same Option(T) (std/async): the form for inside a task
 handle.state()                // Borrow the handle: the task's FutureState (also is_finished(), abort(), as_ptr())
 yield_now(io)                 // (std/async/waker) Create a pending Future completed by the next loop turn (yields control to the event loop)
@@ -234,7 +233,7 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 2. `io.await(future)` starts a cold future and runs it sequentially to completion
 3. `io.state(&future)` returns the current `FutureState` without blocking or starting the Future
 4. `io.spawn(future)` consumes a cold future and starts it without waiting — returns `JoinHandle(T)` for later awaiting
-5. `handle.await(io)` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. `handle.await()` is the same wait on the `Io` the task was started under (the receiver of its `io.spawn`), so a task spawned through a decorator is waited through that decorator's `run_until`; a finished or aborted task is read without calling any entry. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
+5. `handle.await()` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. The wait runs on the `Io` the task was started under (the receiver of its `io.spawn`), so a task spawned through a decorator is waited through that decorator's `run_until`, and a finished or aborted task is read without calling any entry. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
 6. A Future is **move-only**: `io.await` and `io.spawn` consume it, so an aborted task is reachable only through its `JoinHandle`, which reads `.None`
 7. All async code runs on the **same thread** — no thread spawning
 8. `yield_now()` suspends the current task and yields to other ready tasks in the event loop
@@ -262,9 +261,9 @@ main :: (fn(io : Io) -> unit)({
 
   // handle.await waits for completion and returns Option(T):
   // - event loop resumes t1, t2, t3 in round-robin
-  r1 := h1.await(io);
-  r2 := h2.await(io);
-  r3 := h3.await(io);
+  r1 := h1.await();
+  r2 := h2.await();
+  r3 := h3.await();
 });
 ```
 
@@ -591,7 +590,7 @@ main :: (fn(io : Io) -> unit)({
   handle := io.spawn(task);
   handle.abort();
   // result is Option(i32).None: the task was aborted
-  result := handle.await(io);
+  result := handle.await();
   assert(result.is_none(), "an aborted task returns .None");
 });
 export(main);
@@ -655,7 +654,7 @@ ha := io.spawn(a);
 io.await(yield_now(io));
 ha.abort();
 // Aborting the awaiter aborted the future it was awaiting, too.
-assert(ha.await(io).is_none(), "the aborted task reads .None");
+assert(ha.await().is_none(), "the aborted task reads .None");
 ```
 
 `timeout(fut, d, io)` from `std/async` is built on `abort`. It runs the Future
@@ -713,7 +712,7 @@ main :: (fn(io : Io) -> unit)({
   // Once the task has finished: Completed
   io.await(yield_now(io));
   assert(h.state() == FutureState.Completed, "done task is Completed");
-  r := h.await(io);
+  r := h.await();
   assert(r == .Some(i32(42)), "the handle yields the result");
 });
 export(main);
@@ -884,7 +883,7 @@ The same walk over 100,000 pieces peaks at 4 MB.
 
 ### Waiting for spawned tasks from inside a task
 
-`handle.await(io)` is a **blocking wait**: it loops over the event loop until
+`handle.await()` is a **blocking wait**: it loops over the event loop until
 the handle is finished. That is what you want in `main` or in any plain `fn`.
 Inside an `io.async` body it **nests the event loop**: the waiting task stays
 on the C stack while the inner loop runs the other tasks, the tasks under it
@@ -1267,7 +1266,7 @@ main :: (fn(io : Io) -> unit)({
   h := io.spawn(task);
   // spawn consumes `task`: its reference moves into the JoinHandle, and the
   // running task (the event loop) takes +1 (refcount=2)
-  _r := h.await(io);
+  _r := h.await();
   // Waits for completion and reads the result
   // Task completes, event loop drops its reference (refcount=1)
   // h goes out of scope (refcount=0, freed)
@@ -1290,7 +1289,7 @@ export(main);
 **`JoinHandle(T)` owns a reference.** `io.spawn` returns a move-only value
 struct that holds one reference to the task's Future: `io.spawn` consumed the
 Future, and its reference moved into the handle. The handle has no `Clone`,
-so one task has one handle. Awaiting it (`h.await(io)`, or
+so one task has one handle. Awaiting it (`h.await()`, or
 `io.await(h.join(io))`) consumes it: the result moves out of the task, and
 the handle's reference is released. A handle that is dropped without being
 awaited **detaches** the task: its `Drop` releases the reference, the task
@@ -1640,8 +1639,8 @@ result := io.await(task);
 handle1 := io.spawn(task1);
 handle2 := io.spawn(task2);
 // After spawn, tasks are running — handle.await returns Option(T)
-r1 := handle1.await(io);
-r2 := handle2.await(io);
+r1 := handle1.await();
+r2 := handle2.await();
 ```
 
 ### Example: Concurrent Tasks with Spawn
@@ -1671,8 +1670,8 @@ main :: (fn(io : Io) -> unit)({
   handle1 := io.spawn(task1);
   handle2 := io.spawn(task2);
   // Both run via interleaved execution: counter = 22
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
+  result1 := handle1.await();
+  result2 := handle2.await();
 });
 export(main);
 ```
@@ -1803,7 +1802,7 @@ main :: (fn(io : Io) -> unit)({
   io.await(m.*.lock(io));
   m.*.set(m.*.get() + i64(1));
   m.*.unlock();
-  h.await(io);
+  h.await();
   assert(m.*.get() == i64(2), "both sections ran under the lock");
 });
 export(main);
@@ -1872,8 +1871,8 @@ result := io.await(task);
 // Concurrent: start tasks without waiting, then await handles
 handle1 := io.spawn(task1);
 handle2 := io.spawn(task2);
-r1 := handle1.await(io); // Option(T)
-r2 := handle2.await(io); // Option(T)
+r1 := handle1.await(); // Option(T)
+r2 := handle2.await(); // Option(T)
 ```
 
 ### Key Principles
@@ -1881,7 +1880,7 @@ r2 := handle2.await(io); // Option(T)
 1. **Lazy execution** — `io.async(fn)` creates cold Futures
 2. **`io.await(task)`** — starts cold task, runs sequentially to completion
 3. **`io.spawn(task)`** — starts cold task without waiting, returns `JoinHandle(T)`
-4. **`handle.await(io)`** — waits for spawned task, returns `Option(T)` (`.None` on abort)
+4. **`handle.await()`** — waits for spawned task, returns `Option(T)` (`.None` on abort)
 5. **Single-threaded** — all async code runs on the calling thread
 6. **`yield_now()` yields** — suspends task, gives control to other ready tasks
 7. **State machines** — compiler transforms each `io.await` into state transition
