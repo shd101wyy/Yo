@@ -542,7 +542,7 @@ at runtime.
 `yields(g, v => P)` in an `ensures` states that every item the function's
 labelled result `g` returns satisfies `P`. `v` names one item; `P` reads it and
 the parameters the generator captures, and anything else through `old(...)`,
-which is taken once when the generator is made:
+which is taken once when the function is called:
 
 ```yo
 below :: (
@@ -561,14 +561,17 @@ below :: (
 In every mode the clause is an assert at each `yield`, and at the `.Err`
 item a `try` yields; no proof removes it yet. The assert runs before the item is yielded, so a
 clause over an item that is not `Copy` reads it through a borrow:
-`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. A
-clause that reads a `&mut` parameter without `old(...)`, or a parameter the
-generator does not capture, is E0948. So is a clause no check reaches: one
-inside a larger predicate (`ensures(yields(...) && x)`), or one on a function
-whose body does not end in its `gen` expression (a hand-written iterator states
+`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. The
+clause is checked in the generator the function's body ends in, after any
+statements before it. A clause that reads a `&mut` parameter without
+`old(...)`, or a parameter the generator does not capture, is E0948. So is a
+clause no check reaches: one inside a larger predicate
+(`ensures(yields(...) && x)`), or one on a function whose body does not end
+in its `gen` expression or returns before it (a hand-written iterator states
 its contract as an `ensures` on its `next`). A clause that cannot run, such as
-one with `forall`, is E0948 too, until the verifier proves it. The verifier does not prove a `yields`
-clause yet: its function is a `subset-error`, never a silent `ok`.
+one with `forall`, is E0948 too, until the verifier proves it. The verifier
+does not prove a `yields` clause yet: its function is a `subset-error`, never
+a silent `ok`.
 
 ### Pure functions in specs
 

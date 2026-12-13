@@ -3315,14 +3315,16 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
-/// The `gen` or `coro` expression a function body ends in, and the
-/// statements before it: the body itself, or the last statement of its
-/// block.
-_SuspendableTail :: struct(prefix : ArrayList(AstExpr), call : AstExpr, is_coro : bool);
+/// The `gen` or `coro` expression a function body ends in, and the blocks it
+/// was written in: the body itself, or the last statement of its block,
+/// recursively. `frames` holds, outermost first, the statements that precede
+/// that last statement in each block. The one shape whose steps a per-step
+/// clause is checked at (the splice and the verifier's report both ask it).
+_SuspendableTail :: struct(frames : ArrayList(ArrayList(AstExpr)), call : AstExpr, is_coro : bool);
 _body_suspendable_tail :: (fn(body : &AstExpr) -> Option(_SuspendableTail))(
   cond(
-    ast_expr_is_fn_call_of(body, BF_GEN, Option(usize).Some(usize(1))) => Option(_SuspendableTail).Some(_SuspendableTail(prefix : ArrayList(AstExpr).new(), call : Rc.clone(body.*), is_coro : false)),
-    ast_expr_is_fn_call_of(body, BF_CORO, Option(usize).Some(usize(1))) => Option(_SuspendableTail).Some(_SuspendableTail(prefix : ArrayList(AstExpr).new(), call : Rc.clone(body.*), is_coro : true)),
+    ast_expr_is_fn_call_of(body, BF_GEN, Option(usize).Some(usize(1))) => Option(_SuspendableTail).Some(_SuspendableTail(frames : ArrayList(ArrayList(AstExpr)).new(), call : Rc.clone(body.*), is_coro : false)),
+    ast_expr_is_fn_call_of(body, BF_CORO, Option(usize).Some(usize(1))) => Option(_SuspendableTail).Some(_SuspendableTail(frames : ArrayList(ArrayList(AstExpr)).new(), call : Rc.clone(body.*), is_coro : true)),
     ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) => {
       stmts := ast_call_args_unmarked(body);
       if(stmts.len() == usize(0), {
@@ -3330,20 +3332,42 @@ _body_suspendable_tail :: (fn(body : &AstExpr) -> Option(_SuspendableTail))(
       });
       match(
         recur(&stmts(stmts.len() - usize(1))),
-        .Some(t) => if(t.prefix.len() == usize(0), {
-          prefix := ArrayList(AstExpr).new();
+        .Some(t) => {
+          before := ArrayList(AstExpr).new();
           (i : usize) = usize(0);
           while((i + usize(1)) < stmts.len(), i = (i + usize(1)), {
-            prefix.push(Rc.clone(stmts(i)));
+            before.push(Rc.clone(stmts(i)));
           });
-          Option(_SuspendableTail).Some(_SuspendableTail(prefix : prefix, call : Rc.clone(&t.call), is_coro : t.is_coro))
-        }, Option(_SuspendableTail).None),
+          frames := t.frames.clone();
+          frames.insert(usize(0), before);
+          Option(_SuspendableTail).Some(_SuspendableTail(frames : frames, call : Rc.clone(&t.call), is_coro : t.is_coro))
+        },
         .None => Option(_SuspendableTail).None
       )
     },
     true => Option(_SuspendableTail).None
   )
 );
+/// The innermost part of `pred` that cannot run as a check
+/// (`ensures_is_runtime_checkable`): a quantifier, `ghost(...)`, a `logic`
+/// call. `.None` when all of `pred` runs.
+_part_that_cannot_run :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> Option(AstExpr))({
+  if(ensures_is_runtime_checkable(pred, table), {
+    return(Option(AstExpr).None);
+  });
+  match(
+    pred,
+    Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(pred.*)),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      (found : Option(AstExpr)) = recur(&head.*, table);
+      (i : usize) = usize(0);
+      while(found.is_none() && (i < args.len()), i = (i + usize(1)), {
+        found = recur(&args(i), table);
+      });
+      match(found, .Some(f) => Option(AstExpr).Some(f), .None => Option(AstExpr).Some(Rc.clone(pred.*)))
+    }
+  )
+});
 /// The names a closure literal's capture list binds (`{ n, &xs, k : e }`).
 _capture_names :: (fn(closure : &AstExpr) -> ArrayList(String))({
   out := ArrayList(String).new();
@@ -3675,6 +3699,49 @@ _assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
     }
   )
 );
+/// What a per-step clause states a fact about, for its messages: `item` for
+/// `yields` on an iterator, `value` for `yields` on a coroutine, `argument`
+/// for `accepts`, `result` for `completes`.
+_clause_is_about :: (fn(clause : &AstExpr, result_type : &Option(AstExpr)) -> String)(
+  cond(
+    ast_expr_is_fn_call_of(clause, BF_ACCEPTS, Option(usize).None) => String.from("argument"),
+    ast_expr_is_fn_call_of(clause, BF_COMPLETES, Option(usize).None) => String.from("result"),
+    match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")).is_some(), .None => false) => String.from("item"),
+    true => String.from("value")
+  )
+);
+/// The clause as it is written in an `ensures`, with its binders named as in
+/// its shape: `yields(g, v => P)`, `accepts(c, a => P)`, `yields(c, (a, v) => P)`.
+_clause_form :: (fn(clause : &AstExpr) -> String)({
+  args := ast_call_args_unmarked(clause);
+  g := match(args.get(usize(0)).cloned(), .Some(a) => ast_expr_text(&a).*.clone(), .None => String.from("c"));
+  // A coroutine's `yields` takes two binders, an iterator's one.
+  two := match(
+    args.get(usize(1)).cloned(),
+    .Some(lam) => match(
+      ast_call_args_unmarked(&lam).get(usize(0)).cloned(),
+      .Some(b) => match(_clause_binders(&b), .Some(bs) => (bs.len() == usize(2)), .None => false),
+      .None => false
+    ),
+    .None => false
+  );
+  cond(
+    ast_expr_is_fn_call_of(clause, BF_ACCEPTS, Option(usize).None) => `accepts(${g}, a => P)`,
+    ast_expr_is_fn_call_of(clause, BF_COMPLETES, Option(usize).None) => `completes(${g}, (a, r) => P)`,
+    two => `yields(${g}, (a, v) => P)`,
+    true => `yields(${g}, v => P)`
+  )
+});
+/// E0948 for the per-step clause `n` written inside a larger expression: no
+/// step checks a clause that is not a whole `ensures(...)` argument.
+_nested_clause_err :: (fn(n : &AstExpr, result_type : &Option(AstExpr)) -> Result(AstExpr, AnyError))({
+  nm := _step_clause_name(n);
+  _yields_err(
+    &ast_expr_token(n),
+    `This \`${nm}\` clause is part of a larger expression: a \`${nm}\` clause is a whole \`ensures(...)\` argument, checked at each ${_clause_is_about(n, result_type)} the result returns, and nothing checks one inside another expression.`,
+    `make it an \`ensures\` argument of its own: \`ensures(A, ${_clause_form(n)})\`, not \`ensures(A && ${_clause_form(n)})\``
+  )
+});
 /// A per-step clause inside `e`, below its root.
 _nested_step_clause :: (fn(e : &AstExpr) -> Option(AstExpr))(
   match(
@@ -3859,16 +3926,20 @@ _snapshot_stmt :: (fn(name : &String, value : &AstExpr, declare : bool, at : &To
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(if(declare, BK_INIT_ASSIGN, BK_ASSIGN)), at), Rc.new(l), true, Rc.clone(at.*)))
 });
 /// GENERATORS G15a and COROUTINES CV-1a: a function's per-step clauses,
-/// checked and lowered. The form rules hold in every mode:
+/// checked and lowered. The form rules hold in every mode, so that no clause
+/// is accepted and then checked by nothing (VERDICTS-118, amendment 3):
 /// - each clause is a whole `ensures(...)` argument and names the function's
-///   labelled result, and the body ends in the `gen` or `coro` expression
-///   the clause is about (a hand-written iterator or coroutine states its
-///   contract on `next` or `resume`): nothing else would check it;
+///   labelled result;
+/// - the body ends in the `gen` or `coro` expression the clause is about, and
+///   nothing in it returns before that expression: the result returned there
+///   would be checked by nothing (a hand-written iterator or coroutine states
+///   its contract on `next` or `resume`);
 /// - `P` reads a `&mut` parameter, or one the body does not capture, only
-///   through `old(...)`, taken once when the generator or coroutine is made;
-///   one `old(...)` reads the resume's argument or the parameters, not both;
-/// - `P` can run: until the proofs (G15b, CV-1b), a clause nothing can check
-///   is an error.
+///   through `old(...)`, taken once on entry, before the body's first
+///   statement; one `old(...)` reads the resume's argument or the parameters,
+///   not both;
+/// - `P` can run (no quantifier, `ghost(...)` or `logic` call): until the
+///   proofs (G15b, CV-1b), a clause nothing can check is an error.
 /// Where the clause is checked (`step_clause_checked_at_sites`):
 /// - `yields`: at each `yield` of the body, on its item, before it leaves;
 ///   a `try`'s `.Err` item in a `gen` body the same way
@@ -3910,8 +3981,7 @@ splice_yields_checks :: (
       match(
         _nested_step_clause(&e),
         .Some(n) => {
-          nm := _step_clause_name(&n);
-          try(_yields_err(&ast_expr_token(&n), `This \`${nm}\` clause is part of a larger \`ensures\` predicate, where nothing checks it: a per-step clause is checked whole, at each step.`, `give it its own \`ensures(...)\`: \`ensures(${nm}(c, ...)), ensures(<the rest>)\``));
+          try(_nested_clause_err(&n, result_type));
         },
         .None => ()
       );
@@ -3941,6 +4011,23 @@ splice_yields_checks :: (
   is_coro := tail.is_coro;
   caps := _capture_names(&closure);
   what := if(is_coro, "coroutine", "generator");
+  head := if(is_coro, "coro", "gen");
+  // Only the generator or coroutine the body ends in is checked: a `return`
+  // with a value before it would hand out a result no check reaches.
+  match(
+    _return_with_value(body),
+    .Some(r) => {
+      first_nm := _step_clause_name(&clauses(usize(0)));
+      try(
+        _yields_err(
+          &ast_expr_token(&r),
+          `The body returns before its \`${head}\` expression: the \`${first_nm}\` clause is checked at each step of the ${what} the body ends in, so the result returned here would be checked by nothing.`,
+          `make the ${what} the body's only result, and move the choice into the \`${head}\` body`
+        )
+      );
+    },
+    .None => ()
+  );
   (cj : usize) = usize(0);
   while(cj < clauses.len(), cj = (cj + usize(1)), {
     cl := Rc.clone(clauses(cj));
@@ -3956,6 +4043,15 @@ splice_yields_checks :: (
     for(&binders, b => bnames.push(b.*.*.value.*.clone()));
     a_name := if(is_coro && (bnames.len() > usize(0)), bnames(usize(0)).clone(), String.new());
     pred := Rc.clone(lam_args(usize(1)));
+    // A clause written inside another clause's predicate is checked by
+    // nothing either.
+    match(
+      _nested_step_clause(&pred),
+      .Some(n) => {
+        try(_nested_clause_err(&n, result_type));
+      },
+      .None => ()
+    );
     reads := ArrayList(Token).new();
     _reads_outside_old(&pred, &mut reads);
     (ri : usize) = usize(0);
@@ -3979,9 +4075,23 @@ splice_yields_checks :: (
     if(is_coro, {
       try(_check_old_times(&pred, &a_name, param_names, &nm));
     });
-    if(!ensures_is_runtime_checkable(&pred, table), {
-      try(_yields_err(&ast_expr_token(&pred), `This \`${nm}\` clause cannot run as a check (it quantifies, or calls a \`logic\` function), and nothing proves it yet: it would hold in no build.`, String.from("state it with operations that run: no `forall`, `exists` or `logic` call")));
-    });
+    // Nothing proves a per-step clause yet (G15b, CV-1b), so one that cannot
+    // run would hold in no build. The message names the part that cannot.
+    match(
+      _part_that_cannot_run(&pred, table),
+      .Some(part) => {
+        shown := match(&part, Rc(.FnCall(_, ph, _, _, _)) => if(ast_expr_is_atom(&ph.*), ast_expr_text(&ph.*).*.clone(), ast_expr_text(&part).*.clone()), Rc(.Atom(_, _)) => ast_expr_text(&part).*.clone());
+        site := cond((nm == BF_ACCEPTS) => String.from("resume"), (nm == BF_COMPLETES) => String.from("completion"), true => String.from("`yield`"));
+        help := cond(
+          (nm == BF_ACCEPTS) => String.from("state a fact each argument can be checked against when the resume enters, without"),
+          (nm == BF_COMPLETES) => String.from("state a fact each result can be checked against when the coroutine completes, without"),
+          is_coro => String.from("state a fact each value can be checked against when it is made, without"),
+          true => String.from("state a fact each item can be checked against when it is made, without")
+        );
+        try(_yields_err(&ast_expr_token(&part), `The \`${nm}\` clause cannot run: \`${shown}\` has no run-time meaning, so no ${site} can check the clause, and nothing proves a \`${nm}\` clause yet.`, `${help} \`${shown}\``));
+      },
+      .None => ()
+    );
   });
   // Every mode asserts the clauses, as it asserts an `ensures`: only a
   // proof under `--proved-checks erase` removes a check, and nothing
@@ -4066,8 +4176,9 @@ _check_old_times :: (fn(e : &AstExpr, a_name : &String, param_names : &ArrayList
   )
 );
 /// The function body with its `gen` or `coro` expression's closure body
-/// replaced by `new_body`, the creation snapshots `snapshots` bound before
-/// it and captured by it, after the statements the body began with.
+/// replaced by `new_body`: the creation snapshots `snapshots` are bound on
+/// entry, before the body's own statements, and captured by it. Each block
+/// the expression was written in keeps its statements and its scope.
 _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, new_body : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExpr)({
   c_parts := ast_call_args_unmarked(closure);
   c_lhs := Rc.clone(c_parts(usize(0)));
@@ -4084,13 +4195,32 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
   g_args := ArrayList(AstExpr).new();
   g_args.push(new_closure);
   new_call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), g_callee, Rc.new(g_args), false, Rc.clone(g_tok)));
-  if((snapshots.len() == usize(0)) && (tail.prefix.len() == usize(0)), {
+  if((snapshots.len() == usize(0)) && (tail.frames.len() == usize(0)), {
     return(new_call);
   });
-  stmts := tail.prefix.clone();
-  stmts.extend(snapshots.clone());
-  stmts.push(new_call);
-  _block_of(stmts, &ast_expr_token(body))
+  // The innermost block first; the snapshots are taken on entry, before the
+  // body's own statements.
+  mut(spliced) := Rc.clone(&new_call);
+  if(tail.frames.len() == usize(0), {
+    // The body is the call itself: its snapshots get a block of their own.
+    if(snapshots.len() > usize(0), {
+      stmts := snapshots.clone();
+      stmts.push(Rc.clone(&new_call));
+      spliced = _block_of(stmts, &ast_expr_token(body));
+    });
+  }, {
+    (k : usize) = tail.frames.len();
+    while(k > usize(0), k = (k - usize(1)), {
+      stmts := ArrayList(AstExpr).new();
+      if(k == usize(1), {
+        stmts.extend(snapshots.clone());
+      });
+      stmts.extend(tail.frames(k - usize(1)).clone());
+      stmts.push(Rc.clone(&spliced));
+      spliced = _block_of(stmts, &ast_expr_token(body));
+    });
+  });
+  spliced
 });
 /// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
 /// module), spliced where each runs.
