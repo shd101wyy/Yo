@@ -70,7 +70,7 @@ Limits: 2^32 live allocators and generations per slot on a 64-bit target, 65535 
 | `realloc` / `free`, stale ticket | `realloc routed to a FixedBufferAllocator that was dropped` / `free routed to a FixedBufferAllocator that was dropped` |
 | table full (32-bit only in practice) | `std/heap: too many allocators alive at once (limit 65535)` |
 
-The type name is a literal in each kind's vtable functions. All five print `std/assert.yo:39` as their site today (`issues/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md`); a drop has no caller site in any case.
+The type name is a literal in each kind's vtable functions. All five print `std/assert.yo:39` as their site today (`issues/fixed/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md`); a drop has no caller site in any case.
 
 ### Test rows
 

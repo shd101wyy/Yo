@@ -153,7 +153,7 @@ A program in `src/`, `std/` or an example repo that overflows on a tail self-cal
 | # | Fact | Label |
 | --- | --- | --- |
 | C1 | `generate_panic` bakes the `__yo_panic` call's own token into the message (`src/codegen/exprs/panic.yo`, `ploc` and `rloc`). std's `panic` calls `__yo_panic` from one line, so every `panic` and `assert` names `std/assert.yo` | read |
-| C2 | The S3 is open: `issues/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md`. Its "Fix direction" still says a default of `source_location()` "folded at the call site", which J3 corrected | read |
+| C2 | The S3 is open: `issues/fixed/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md`. Its "Fix direction" still says a default of `source_location()` "folded at the call site", which J3 corrected | read |
 | C3 | A `?=` default is recorded once at the definition and must be compile-time known (E1105), so `?= source_location()` would be the helper's own line for every caller | read (`FUNCTIONS.md:155-158`, J3) |
 | C4 | The design is already written: Z4 (shape), C6 (owner), J3 (the split, "legal only as a `?=` default … filled at each direct call"), K4 (the `assert` sketch). C6 was placed in v0.2.86 (`POST_VBD_PLAN.md:274`), did not ship, and is on no ROADMAP row | read |
 | C5 | std calls `__yo_panic` directly at about 140 sites (32 in `array-list.yo`, 25 in `prelude.yo`), each naming its own std line | measured (grep) |

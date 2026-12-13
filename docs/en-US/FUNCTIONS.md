@@ -237,10 +237,14 @@ check_positive :: (fn(n : i32, (loc : SourceLocation) ?= caller_location()) -> u
 ```
 
 The location is an ordinary run-time argument, so a generic helper is not
-specialized per call site. A call through a function value, a `Fn` parameter
+specialized per call site. A call through a function value, an `Fn` parameter
 or a `Dyn` passes the argument explicitly, since a function type carries no
 defaults. `caller_location()` anywhere else (a body, a constant, a `comptime`
 parameter's default, a default that wraps it) is error E1108.
+
+Std's `panic`, the `assert` family and `Option`/`Result` `unwrap`/`expect`
+take exactly this parameter, so their failures name your call site; a helper
+of your own reports its caller the same way by forwarding its `loc`.
 
 ## Generic function
 
