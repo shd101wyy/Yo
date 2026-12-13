@@ -1,0 +1,20 @@
+// expect: accept
+// R-ASSIGN at `&mut`: `r = pickm(&mut x, &mut y)` re-points `r`; `x` and `y` are
+// read after `r`'s last use.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+World :: struct(name : String, load : i64);
+mk :: (fn(load : i64) -> World)(World(name : String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"), load : load));
+pick :: (fn(a : &World, b : &World) -> &World)(cond((a.load > b.load) => a, true => b));
+pickm :: (fn(a : &mut World, b : &mut World) -> &mut World)(cond((a.load > b.load) => a, true => b));
+main :: (fn() -> unit)({
+  mut(x) := mk(i64(1));
+  mut(y) := mk(i64(2));
+  mut(z) := mk(i64(3));
+  mut(r) := &mut z;
+  r.load = i64(4);
+  r = pickm(&mut x, &mut y);
+  r.load = i64(9);
+  println(`OUT: ${x.load} ${y.load} ${z.load}`);
+});
+export(main);

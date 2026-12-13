@@ -499,8 +499,18 @@ from the moment that argument is evaluated until the call returns. So:
 
 A local reference can be moved to another place with `cur = &place` or
 `cur = &mut place`, so code can walk a linked structure without copying a
-node. The sigil on the right decides: `cur = &mut n.next` re-points `cur`,
-while `cur.* = v` writes through it.
+node. The left side decides what `=` stores: `cur = e` stores a reference
+into `cur`, and `cur.* = v` stores a value into what `cur` refers to. So
+`cur = &mut n.next` re-points `cur`, while `cur.* = v` writes through it.
+
+The right side of a re-point is any reference expression: a lend
+(`cur = &place`), a reference binding (`cur = other`), a call that returns a
+reference (`cur = pick(&a, &b)`), or a `cond`, `match` or block whose every
+result is one of those (`cur = cond(c => &a, true => &b)`). A value on the
+right is E0926: `r.* = v` is the write through. A re-point checks as binding
+the right side to a fresh local and re-pointing to that local:
+`r = pick(&a, &b)` is accepted or rejected exactly as
+`s := pick(&a, &b); r = s;` is.
 
 ```yo
 { assert } :: import("std/assert");
