@@ -1135,8 +1135,13 @@ VcCtx :: struct(
   (gen_depth : usize) ?= usize(0),
   /// The generator the last contracted call returned (`.None`: it returned
   /// none). It is read by the consumer that takes that call's items at
-  /// once (`_for_gen_term`, `_gen_next_term`), before anything else walks.
+  /// once (`_gen_source_of_call`), before anything else walks.
   (gen_source : Option(GenSource)) ?= Option(GenSource).None,
+  /// Every generator a call returned that a NAME may still hold, by the
+  /// name of the call's result term (`mut(g) := f(args); g.next()`,
+  /// `for(g, x => …)`). A rebind of the source name gives it another term,
+  /// and the entry no longer applies (`_gen_held`).
+  (gen_values : HashMap(String, GenSource)) ?= HashMap(String, GenSource).new(),
   /// The items of the `f(args).next()` calls walked so far.
   (gen_items : ArrayList(GenItem)) ?= ArrayList(GenItem).new()
 );
@@ -3730,6 +3735,46 @@ _gen_call_fid :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(String))(
     Rc(.Atom(_, _)) => Option(String).None
   )
 );
+/// The generator the name `e` still holds (`mut(g) := f(args)`, then `g`
+/// unchanged): its term is still the call's result. `.None` for anything
+/// else, and after a rebind (a loop's havoc, a `&mut` call).
+_gen_held :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(GenSource))({
+  if(!ast_expr_is_atom(e), {
+    return(Option(GenSource).None);
+  });
+  term := match(
+    ctx.vars.get(ast_expr_text(e).*.clone()).cloned(),
+    .Some(t) => t,
+    .None => {
+      return(Option(GenSource).None);
+    }
+  );
+  match(
+    &term,
+    Rc(.Var(n, _)) => ctx.gen_values.get(n.clone()).cloned(),
+    _ => Option(GenSource).None
+  )
+});
+/// The generator the call `coll` to the generator function `gfid` returns:
+/// the call is walked here (it proves the `requires`), and the generator it
+/// hands back is read at once, before anything else walks.
+_gen_source_of_call :: (fn(ctx : &mut VcCtx, coll : &AstExpr, gfid : &String) -> Option(GenSource))({
+  match(
+    _expr_term(ctx, coll),
+    .Some(_) => (),
+    .None => {
+      return(Option(GenSource).None);
+    }
+  );
+  match(
+    ctx.gen_source.clone(),
+    .Some(gs) => cond(
+      (gs.fid == gfid.*) => Option(GenSource).Some(gs),
+      true => Option(GenSource).None
+    ),
+    .None => Option(GenSource).None
+  )
+});
 /// An `Option(Item)` type's enum id and the sort of the item its `Some`
 /// carries; `.None` for any other type, and for an item outside the subset.
 OptionParts :: struct(e_id : String, item_sort : VcSort);
@@ -4894,9 +4939,15 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   match(
     _gen_call_fid(ctx, &coll),
     .Some(gfid) => {
-      return(_for_gen_term(ctx, e, args, &gfid));
+      return(_for_gen_term(ctx, e, args, Option(String).Some(gfid.clone())));
     },
-    .None => ()
+    .None => match(
+      _gen_held(ctx, &coll),
+      .Some(_) => {
+        return(_for_gen_term(ctx, e, args, Option(String).None));
+      },
+      .None => ()
+    )
   );
   if(!ast_expr_is_atom(&coll), {
     _fail_subset(ctx, String.from("for over something other than an ArrayList variable"), e);
@@ -4972,9 +5023,11 @@ _restore_one :: (fn(ctx : &mut VcCtx, name : &String, saved : &Option(VcTerm)) -
   );
 });
 /// GENERATORS G15b: `for(f(args), x => body)` over the generator `f` returns
-/// (`gfid` is `f`), whose `yields` clauses say what each item satisfies
-/// (GENERATORS §7: "The consumer assumes `P[x/v]` at the head of each
-/// iteration of `for(f(args), x => …)`"). The call proves `f`'s `requires`.
+/// (`call_fid` names `f`: the call is walked here and proves its `requires`),
+/// or over a name that still holds one (`mut(g) := f(args); for(g, x => …)`,
+/// `call_fid` is `.None`). The generator's `yields` clauses say what each
+/// item satisfies (GENERATORS §7: "The consumer assumes `P[x/v]` at the head
+/// of each iteration of `for(f(args), x => …)`").
 /// The loop is the `while` rule over the iterator loop the `for` desugared
 /// to (`tmp := it.next(); match(tmp, .Some(x) => body, .None => break)`,
 /// which is not walked: `it.next()` is a state machine's step): the item is
@@ -4982,7 +5035,7 @@ _restore_one :: (fn(ctx : &mut VcCtx, name : &String, saved : &Option(VcTerm)) -
 /// it satisfies every clause. As for a `while`, the leading `invariant(...)`
 /// is required — nothing else would be known after the loop, since a
 /// generator may run out at any item.
-_for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), gfid : &String) -> Option(VcTerm))({
+_for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), call_fid : &Option(String)) -> Option(VcTerm))({
   coll := args.get(usize(0)).cloned().unwrap();
   lam := args.get(usize(1)).cloned().unwrap();
   if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
@@ -5047,30 +5100,24 @@ _for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr),
       return(Option(VcTerm).None);
     }
   );
-  // The generator: the call proves its `requires`, and its clauses are what
-  // the items are known by.
-  match(
-    _expr_term(ctx, &coll),
-    .Some(_) => (),
-    .None => {
-      return(Option(VcTerm).None);
-    }
-  );
-  source := match(
-    ctx.gen_source.clone(),
-    .Some(gs) => cond(
-      (gs.fid == gfid.*) => Option(GenSource).Some(gs),
-      true => Option(GenSource).None
-    ),
-    .None => Option(GenSource).None
-  );
+  // The generator, and its clauses, which are what the items are known by.
   src := match(
-    source,
-    .Some(s0) => s0,
-    .None => {
-      _fail_subset(ctx, String.from("a call to a generator function that did not hand back its generator (a contract instance stashed for a generic callee is outside the subset)"), &coll);
-      return(Option(VcTerm).None);
-    }
+    call_fid.clone(),
+    .Some(gfid) => match(
+      _gen_source_of_call(ctx, &coll, &gfid),
+      .Some(s1) => s1,
+      .None => {
+        _fail_subset(ctx, String.from("a call to a generator function that did not hand back its generator (a contract instance stashed for a generic callee is outside the subset)"), &coll);
+        return(Option(VcTerm).None);
+      }
+    ),
+    .None => match(
+      _gen_held(ctx, &coll),
+      .Some(s2) => s2,
+      .None => {
+        return(Option(VcTerm).None);
+      }
+    )
   );
   x_name := ast_expr_text(&var).*.clone();
   saved_x := ctx.vars.get(x_name.clone()).cloned();
@@ -5087,8 +5134,9 @@ _for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr),
   _restore_one(ctx, &x_name, &saved_x);
   r
 });
-/// GENERATORS G15b: `f(args).next()` where `f` is a generator function. The
-/// call proves `f`'s `requires`. The result is a fresh value of the `Option`
+/// GENERATORS G15b: `.next()` on a generator the walk knows: a call to a
+/// generator function (walked here; it proves the `requires`), or a name
+/// that still holds one. The result is a fresh value of the `Option`
 /// datatype, `.Some` or `.None` as at run time, and its `.Some` payload
 /// satisfies every `yields` clause: a `match` arm that binds it assumes
 /// them (`_gen_item_facts`), and an arm that reads no item learns nothing.
@@ -5104,13 +5152,10 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
   if((ms.method != "next") || (_fn_call_args(e).len() != usize(0)), {
     return(Option(Option(VcTerm)).None);
   });
-  gfid := match(
-    _gen_call_fid(ctx, &ms.recv),
-    .Some(g) => g,
-    .None => {
-      return(Option(Option(VcTerm)).None);
-    }
-  );
+  gfid := _gen_call_fid(ctx, &ms.recv);
+  if(gfid.is_none() && _gen_held(ctx, &ms.recv).is_none(), {
+    return(Option(Option(VcTerm)).None);
+  });
   op := match(
     _option_parts(&info.ty()),
     .Some(o) => o,
@@ -5119,30 +5164,24 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
       return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
     }
   );
-  // The generator: the call proves its `requires`, and its clauses are what
-  // the item is known by.
-  match(
-    _expr_term(ctx, &ms.recv),
-    .Some(_) => (),
-    .None => {
-      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
-    }
-  );
-  src := match(
-    ctx.gen_source.clone(),
-    .Some(gs) => cond(
-      (gs.fid == gfid) => Option(GenSource).Some(gs),
-      true => Option(GenSource).None
-    ),
-    .None => Option(GenSource).None
-  );
+  // The generator, and its clauses, which are what the item is known by.
   source := match(
-    src,
-    .Some(s0) => s0,
-    .None => {
-      _fail_subset(ctx, String.from("a call to a generator function that did not hand back its generator (a contract instance stashed for a generic callee is outside the subset)"), &ms.recv);
-      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
-    }
+    gfid.clone(),
+    .Some(g) => match(
+      _gen_source_of_call(ctx, &ms.recv, &g),
+      .Some(s1) => s1,
+      .None => {
+        _fail_subset(ctx, String.from("a call to a generator function that did not hand back its generator (a contract instance stashed for a generic callee is outside the subset)"), &ms.recv);
+        return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+      }
+    ),
+    .None => match(
+      _gen_held(ctx, &ms.recv),
+      .Some(s2) => s2,
+      .None => {
+        return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+      }
+    )
   );
   rsort := match(
     _type_sort(&info.ty()),
@@ -9037,11 +9076,15 @@ _callee_call_term :: (
     _frame_havoc_lists(ctx, &havoc_names);
   });
   // GENERATORS G15b: the generator this call returned, if its function has
-  // `yields` clauses; a call returning anything else forgets the last one.
+  // `yields` clauses (read at once by `_gen_source_of_call`, and by name
+  // while a name holds the result, `_gen_held`); a call returning anything
+  // else forgets the last one.
   ctx.gen_source = cond(
-    (ens_yields.len() > usize(0)) => Option(GenSource).Some(
-      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields)
-    ),
+    (ens_yields.len() > usize(0)) => {
+      src := GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields);
+      _ := ctx.gen_values.insert(ret_name.clone(), src.clone());
+      Option(GenSource).Some(src)
+    },
     true => Option(GenSource).None
   );
   Option(VcTerm).Some(ret_var)
