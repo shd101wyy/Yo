@@ -114,7 +114,7 @@ Norm :: trait(
 );
 impl(
   Point,
-  Norm(norm1 : (fn(self : &Self) -> i32)((self.x.abs() + self.y.abs())))
+  Norm(norm1 : (fn(self : &Self) -> i32)(self.x.abs() + self.y.abs()))
 );
 impl(
   Point,
