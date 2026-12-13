@@ -3817,7 +3817,8 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, names : &mut ArrayList(
         _reads_by_old(&args(usize(0)), false, false, &mut reads);
         if(_read_of(&reads, a_name).is_some(), {
           g_coro_snapshot_counter = (g_coro_snapshot_counter + usize(1));
-          n := `${CORO_ARG_SNAPSHOT_PREFIX}${g_coro_snapshot_counter.to_string()}`;
+          k := g_coro_snapshot_counter;
+          n := `${CORO_ARG_SNAPSHOT_PREFIX}${k.to_string()}`;
           names.push(n.clone());
           values.push(_subst_coro_arg(&args(usize(0)), a_name));
           return(contract_synth_atom(&n, &tok.*));
@@ -4159,8 +4160,9 @@ _check_old_times :: (fn(e : &AstExpr, a_name : &String, param_names : &ArrayList
         if(_read_of(&reads, a_name).is_some(), {
           (pi : usize) = usize(0);
           while(pi < param_names.len(), pi = (pi + usize(1)), {
-            if(_read_of(&reads, &param_names(pi)).is_some(), {
-              _e := try(_yields_err(&tok.*, `This \`old(...)\` in \`${nm.*}\` reads both \`${a_name.*}\`, the resume's argument, and \`${param_names(pi)}\`, a parameter: the first is taken where the resume enters, the second when the coroutine is made.`, `take each in its own \`old(...)\`: \`old(${a_name.*}.f) <= old(${param_names(pi)})\``));
+            pn := match(param_names.get(pi).cloned(), .Some(p) => p, .None => String.new());
+            if(_read_of(&reads, &pn).is_some(), {
+              _e := try(_yields_err(&tok.*, `This \`old(...)\` in \`${nm.*}\` reads both \`${a_name.*}\`, the resume's argument, and \`${pn}\`, a parameter: the first is taken where the resume enters, the second when the coroutine is made.`, `take each in its own \`old(...)\`: \`old(${a_name.*}.f) <= old(${pn})\``));
             });
           });
         });
@@ -4241,7 +4243,8 @@ _splice_coro_checks :: (
   while(ci < clauses.len(), ci = (ci + usize(1)), {
     cl := Rc.clone(clauses(ci));
     nm := _step_clause_name(&cl);
-    lam_args := ast_call_args_unmarked(&ast_call_args_unmarked(&cl)(usize(1)));
+    cl_lam := Rc.clone(ast_call_args_unmarked(&cl)(usize(1)));
+    lam_args := ast_call_args_unmarked(&cl_lam);
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
     a_name := match(binders.get(usize(0)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new());
     marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
@@ -4292,6 +4295,7 @@ _splice_coro_checks :: (
     Option(AstExpr).Some(_block_of(again, &c_tok))
   });
   c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
+  c_body_tok := ast_expr_token(&c_body);
   b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry), .Some(nb) => nb, .None => c_body));
   b2 := if(end_checks.len() == usize(0), b1, match(_check_returns_in(&b1, &end_checks, &ret_ty), .Some(nb) => nb, .None => b1));
   // The body's end completes through the same checks as a `return`.
@@ -4318,7 +4322,7 @@ _splice_coro_checks :: (
   all := first.clone();
   all.extend(stmts);
   owned_keys_record(&g_gen_yields_owned, &site);
-  .Ok(_rebuilt_tail(body, tail, closure, &_block_of(all, &ast_expr_token(&c_body)), &creation))
+  .Ok(_rebuilt_tail(body, tail, closure, &_block_of(all, &c_body_tok), &creation))
 });
 /// The capture list `lhs` (`{ caps }()`, or `()`) with the names the
 /// snapshot bindings `snapshots` bind appended.
