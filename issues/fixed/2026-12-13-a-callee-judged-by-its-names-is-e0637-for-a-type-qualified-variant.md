@@ -63,6 +63,6 @@ Round 1 (`d3a4e2efb`) and round 2 (`c9884171b`) as above, both by the coordinato
 | `by-name-enum-variant.yo` | rc=1 `calls '(Shape.Circle)', which is not resolved here` | rc=0 | rc=0 |
 | `by-name-type-application.yo` | rc=1 `calls 'Pair(i64)', which is not resolved here` | rc=0 | rc=0 |
 | `by-name-list.yo` / `by-name-variant.yo` (need `resolve_enum_shell`) | rc=1 `calls '(Option(A).Some)'` | rc=0 | rc=0 (coverage: pre-existing fixtures) |
-| soundness: `by-name-function-value.yo`, `by-name-chain.yo`, `impure-closure.yo` | rc=1 (must stay) | rc=1 | rc=1 (stays) |
+| soundness: `by-name-function-value.yo`, `by-name-chain.yo`, `impure-closure.yo`, `chained-closure.yo` | rc=1 (must stay) | rc=1 | rc=1 (stays) |
 
 The cli case's `cmd` defect that used to hide these is fixed here: the case `an-observer-calling-an-impure-function-is-e0637` stopped at `check impure-observer.yo` (the one command that must fail) and never ran the `by-name-*.yo` checks listed after it. Each check that must fail now has its own case, whose only command is that check: `an-observer-callee-passing-a-function-value-is-e0637`, `an-observers-impure-chain-across-modules-is-e0637`, `an-observer-callee-passing-an-impure-closure-to-a-generic-method-is-e0637`, `an-observer-callee-chaining-a-map-then-unwrap-or-to-an-impure-closure-is-e0637`. Every loading fixture is a `check` in the main case before the failing one.
