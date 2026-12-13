@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program is rejected. A generic `impl` whose observer member reads an `ArrayList` held in a field (`self.xs.len()`) fails with E0637 in every mode, while the same member of a concrete `impl` is accepted.
 
-Found on `develop` `913dfa6b2` on 2026-12-13, while `v0288/lh2rss` was gated against develop's own binary. LH-2 part B shipped it (#2456, VERDICTS-114 F2). Not fixed in `v0288/lh2rss`, which reworks the same walk: that PR fixes what a name can tell (`issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md`), and this case needs a type.
+Found on `develop` `913dfa6b2` on 2026-12-13, while `v0288/lh2rss` was gated against develop's own binary. LH-2 part B shipped it (#2456, VERDICTS-114 F2). Not fixed in `v0288/lh2rss`, which reworks the same walk: that PR fixes what a name can tell (`issues/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md`), and this case needs a type.
 
 ## Reproducer
 
