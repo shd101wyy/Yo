@@ -234,7 +234,7 @@ find ./tests -name '.yo_selftest_batch_*' -delete 2>/dev/null
 
 # issues/ contributes its Markdown only (a repro under issues/repros/ may be
 # unformatted on purpose), as in test.yml's fmt step.
-YO_MAIN_STACK_MB=4096 "$S1" fmt --check ./std ./tests ./src ./docs ./plans ./.github ./README.md $(git ls-files 'issues/*.md') &> "/tmp/${P}_fmt_self.log"
+YO_MAIN_STACK_MB=4096 "$S1" fmt --check ./std ./tests ./src ./docs ./plans ./.github ./pack ./README.md $(git ls-files 'issues/*.md') &> "/tmp/${P}_fmt_self.log"
 fmt_self_rc=$?
 echo "FMT_SELF_RC=$fmt_self_rc"
 if [ "$fmt_self_rc" != "0" ]; then

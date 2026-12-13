@@ -1,0 +1,25 @@
+// An observer's implementation calls a helper of another module whose
+// parameter is spelled like a module-level mutable of that module: the
+// parameter is a local, not a read of the mutable.
+{ bump } :: import("./names-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+impl(
+  i64,
+  Counter(
+    count : (fn(self : &Self) -> i64)(bump(self.*)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(x) : i64) = i64(1);
+  x.tick();
+});
+export(main);
