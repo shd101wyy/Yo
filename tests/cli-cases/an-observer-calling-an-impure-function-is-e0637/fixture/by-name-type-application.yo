@@ -1,0 +1,30 @@
+// An observer's implementation calls a helper of another module that applies a
+// user type constructor to its type arguments (`Pair(i64)(a : 1, b : 2)`): the
+// call runs at compile time and builds nothing a specification reads.
+// (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md)
+{ ArrayList } :: import("std/collections");
+{ pair } :: import("./variant-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() == self.count()), ensures(self.count() == self.count())) -> unit)
+);
+
+Bag :: struct(xs : ArrayList(i64));
+impl(
+  Bag,
+  Counter(
+    count : (fn(self : &Self) -> i64)(pair().b),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag) = Bag(xs : xs);
+  b.tick();
+});
+export(main);

@@ -1,0 +1,31 @@
+// An observer's implementation calls a helper of another module that reaches a
+// PRELUDE generic member (`n.checked_add(i64(1))`, whose body builds
+// `Option(T).Some(..)` for its own binder `T`): the walk follows the chain and
+// resolves the variant by the constructor the member's signature names.
+// (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md)
+{ ArrayList } :: import("std/collections");
+{ checked } :: import("./variant-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() == self.count()), ensures(self.count() == self.count())) -> unit)
+);
+
+Bag :: struct(xs : ArrayList(i64));
+impl(
+  Bag,
+  Counter(
+    count : (fn(self : &Self) -> i64)(checked(i64(1))),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag) = Bag(xs : xs);
+  b.tick();
+});
+export(main);

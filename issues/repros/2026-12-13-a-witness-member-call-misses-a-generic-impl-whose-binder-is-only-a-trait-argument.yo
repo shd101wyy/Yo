@@ -1,0 +1,45 @@
+// The FX1-b blanket shape in one file (issue doc above): on develop `yo check`
+// passes and `yo compile` fails with `use of undeclared identifier
+// '__yo_t_...__'` at the emitted `from` call.
+{ Error, AnyError } :: import("std/error");
+{ Display, println } :: import("std/fmt");
+
+MathError :: enum(DivisionByZero, NegativeSqrt);
+impl(
+  MathError,
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .DivisionByZero => `Division by zero`,
+          .NegativeSqrt => `Square root of a negative number`
+        )
+      )
+    )
+  ),
+  Error()
+);
+derive(MathError, Clone);
+impl(
+  generic(E : Type),
+  where(E <: (Error, Clone)),
+  AnyError,
+  From(E)(from : (e -> dyn(Box.new(e))))
+);
+
+checked_div :: (fn(a : i32, b : i32) -> Result(i32, MathError))(
+  cond((b == i32(0)) => .Err(.DivisionByZero), true => .Ok(a / b))
+);
+run :: (fn(a : i32, b : i32) -> Result(i32, AnyError))({
+  q := try(checked_div(a, b));
+  .Ok(q + i32(1))
+});
+main :: (fn() -> unit)({
+  match(
+    run(i32(1), i32(0)),
+    .Ok(v) => println(`${v}`),
+    .Err(err) => println(`error: ${err.*}`)
+  );
+});
+export(main);
