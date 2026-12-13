@@ -598,9 +598,8 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 使用它的函数以同样方式证明。在 `--proved-checks erase` 下，只有当某条 `ensures`
 子句在每个出口上的义务都得到证明时，它的断言才会被省去。
 
-`yo verify <路径>` 以 `verify+` 运行没有验证 pragma 的文件，
-`--verify-mode runtime|verify|verify+` 可为这类文件另选模式。文件自身的
-pragma 总是优先，因此没有任何选项能让模块变严格或变宽松。模式效果只作用于被验证的文件 —— 被导入的文件
+`yo verify <路径>` 以 `verify+` 运行没有验证 pragma 的文件。文件自身的
+pragma 总是优先，因此没有任何调用方式能让模块变严格或变宽松。模式效果只作用于被验证的文件 —— 被导入的文件
 （标准库、`std/`）保持原有运行期行为不变。
 
 ## 只有一种退出
@@ -777,8 +776,7 @@ yo verify ./spec          # spec/ 中的每个文件都带 pragma(Pragma.Verify)
 `(N of the ok vacuous; M of T functions covered)` 计数（`covered` 即 `ok` 且非 vacuous）。
 
 什么都没有覆盖的运行不算通过。目标集合中没有任何可验证的函数（路径拼错、文件中
-没有函数）时，以及对没有 pragma 的文件使用 `--verify-mode runtime`（每个契约
-都保留为运行时断言，因此什么都不验证）时，`yo verify` 以退出码 1 结束。若运行验证了
+没有函数）时，`yo verify` 以退出码 1 结束。若运行验证了
 严格模块中的函数，而它们全都是 vacuous 的 `ok`，即声称已证明的模块什么都没证明，
 同样以退出码 1 结束。已证明的函数中夹带一个 vacuous 函数仍然通过。
 
