@@ -102,6 +102,10 @@ both numbers are equal.
   ```
 
   `--cc` takes only `cc|gcc|clang|zig|emcc` (no path), so clang must resolve on `PATH`.
+- **gcc at `-O0` rejects a recursive `always_inline` function** ("recursive inlining"); clang, and gcc at
+  `-O1` and above, accept it. Outside the nix shell `cc` may be gcc, so a gate run there fails on C that
+  CI's clang accepts, and a codegen change that adds `always_inline` is compiled once with `--cc gcc`
+  (`issues/fixed/2026-12-13-a-recursive-generator-consumed-without-a-box-fails-gcc-15-at-o0.md`).
 - **The artifact stamp names the compiler binary** (`yo-binary <path>:<size>:<mtime>`, beside sources,
   `yo.toml`/`yo.lock`, argv and `CURRENT_YO_VERSION`), so `<stage-1> build` really recompiles and yields
   the shipped-configuration stage-2 (mimalloc on Linux, `build.yo`'s flags). Check

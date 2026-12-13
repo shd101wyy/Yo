@@ -296,6 +296,9 @@ _request_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerati
   context.base.gen_steps_pending.push(frame.struct_id.clone());
   context.base.gen_steps_in_order.push(frame.struct_id.clone());
   c := get_type_string(&frame.info.ty, &mut context.base);
+  // The item and option types are still spelled here, as they were when the
+  // declarations followed: only the step and `next` declarations moved
+  // (`emit_gen_function_declarations`), nothing else in the emitted C.
   _res_c := _item_slot_c(&frame.info.item, context);
   _opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
   context.base.emitter.emit_declaration_string_line(`static inline void ${c}_drop(${c}* sm);`);
@@ -369,7 +372,8 @@ _gen_step_edges :: (fn(context : &FunctionGenerationContext) -> HashMap(String, 
 /// functions (its step, the `Iterator` method, `next`), which gcc rejects
 /// ("recursive inlining"; clang drops the attribute). A generator consuming
 /// a recursive call to its own function is one; a recursive call reached
-/// through a `Box(Dyn(Iterator))` is not, its vtable wrapper is out of line.
+/// through a `Box(Dyn(Iterator))` is not, its vtable wrapper is out of line
+/// (issues/fixed/2026-12-13-a-recursive-generator-consumed-without-a-box-fails-gcc-15-at-o0.md).
 _recursive_gen_steps :: (fn(context : &FunctionGenerationContext) -> HashSet(String))({
   m := _gen_step_edges(context);
   out := HashSet(String).new();
