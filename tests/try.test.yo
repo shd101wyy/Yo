@@ -106,6 +106,32 @@ test("try converts two error enums through one impl statement", {
   assert(name == "too big", "TooBig through Num");
 });
 
+/// `AnyError` converts every `Error` + `Clone` error by boxing (FX1-b,
+/// VERDICTS-103): std/error's one blanket `From` impl, so no per-type impl is
+/// written.
+{ Error, AnyError } :: import("std/error");
+{ Display } :: import("std/fmt");
+
+ScaleError :: enum(TooSmall(n : i32));
+impl(
+  ScaleError,
+  Display(fmt : ((self, f) -> f.write(&match(self, .TooSmall(n) => `too small: ${n}`)))),
+  Error()
+);
+derive(ScaleError, Clone);
+
+scaled :: (fn(x : i32) -> Result(i32, ScaleError))(
+  cond((x < i32(10)) => .Err(.TooSmall(n : x)), true => .Ok(x * i32(2)))
+);
+boxed :: (fn(x : i32) -> Result(i32, AnyError))({
+  v := try(scaled(x));
+  .Ok(v)
+});
+test("try boxes an Error + Clone error into AnyError with no written impl", {
+  assert(match(boxed(i32(5)), .Ok(v) => (v == i32(10)), .Err(_) => false), "Ok passes");
+  assert(match(boxed(i32(3)), .Ok(_) => false, .Err(err) => (`${err.*}` == `too small: 3`)), "the ScaleError arrived boxed");
+});
+
 /// A closure's `try` returns from the closure: `outer` returns an `i32`, and
 /// runs on after the closure's early return.
 outer :: (fn(x : i32) -> i32)({
