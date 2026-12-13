@@ -3782,17 +3782,29 @@ _synth_tok :: (fn(kind : TokenKind, value : &str, at : &Token, offset : u32) -> 
     )
   )
 );
+/// The name the argument of the resume in progress is bound to where each
+/// resume enters: a shared borrow of the step's own `__yo_arg`, set again at
+/// every entry (like the `old(...)` snapshots, and with their prefix, so it
+/// is never a frame field).
+_CORO_ARG_LOCAL :: "__yo_cv_oarg";
 /// `__yo_coro_arg().*`, at the clause's read `at`: the argument of the
-/// resume in progress, read through a shared borrow (it is never moved).
+/// resume in progress, read through its entry binding (`_CORO_ARG_LOCAL`).
+/// The binding is an ordinary atom, so its `.*` is a reference deref the
+/// evaluator records in the table (an inline deref of the `__yo_coro_arg()`
+/// call is not a projection call and reached the table with no ExprInfo).
 _coro_arg_read :: (fn(at : &Token) -> AstExpr)({
-  call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_CORO_ARG), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)));
+  local := contract_synth_atom(&String.from(_CORO_ARG_LOCAL), at);
   dtok := _synth_tok(TokenKind.Dot, ".", at, u32(0));
   dargs := ArrayList(AstExpr).new();
-  dargs.push(call);
+  dargs.push(local);
   // The star sits just past the name: a deref site is keyed by its star.
-  dargs.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_tok(TokenKind.Operator, "*", at, u32(at.*.*.value.*.len())))));
+  dargs.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_tok(TokenKind.Operator, "*", at, u32(_CORO_ARG_LOCAL.len())))));
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), Rc.clone(dtok))), Rc.new(dargs), true, dtok))
 });
+/// `__yo_coro_arg()`, the call the entry binding is set from.
+_coro_arg_call :: (fn(at : &Token) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_CORO_ARG), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)))
+);
 /// `e` with each read of `name` (not a member name) replaced by the
 /// argument of the resume in progress.
 _subst_coro_arg :: (fn(e : &AstExpr, name : &String) -> AstExpr)(
@@ -4246,6 +4258,8 @@ _splice_coro_checks :: (
   entry_checks := ArrayList(AstExpr).new();
   yield_checks := ArrayList(AstExpr).new();
   end_checks := ArrayList(AstExpr).new();
+  // Whether any clause reads `a`: only then is there an entry binding.
+  (mut(reads_arg) : bool) = false;
   (ci : usize) = usize(0);
   while(ci < clauses.len(), ci = (ci + usize(1)), {
     cl := Rc.clone(clauses(ci));
@@ -4257,6 +4271,11 @@ _splice_coro_checks :: (
     marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
     resumed := _hoist_resume_old(&marked, &a_name, &mut snap_names, &mut snap_values);
     made := contract_hoist_old(&resumed, &mut creation);
+    arg_reads := ArrayList(Token).new();
+    _reads_outside_old(&made, &mut arg_reads);
+    if(_read_of(&arg_reads, &a_name).is_some(), {
+      reads_arg = true;
+    });
     read := _subst_coro_arg(&made, &a_name);
     cond(
       (nm == BF_ACCEPTS) => {
@@ -4283,11 +4302,21 @@ _splice_coro_checks :: (
       }
     );
   });
-  // Where a resume enters: the `accepts` checks, then the argument's
-  // snapshots. At the body's start the snapshots are declared; where a
-  // `yield` resumes they are set again.
+  // Where a resume enters: the argument's binding, the `accepts` checks,
+  // then its `old(...)` snapshots. At the body's start the binding and the
+  // snapshots are declared; where a `yield` resumes they are set again. The
+  // binding is what every clause's `a` reads (an atom deref, which the
+  // evaluator records), and it is a local of the step, never a frame field
+  // (VERDICTS-118's hand-over 5): it is re-set at each entry before the
+  // checks read it.
+  arg_bind := ArrayList(AstExpr).new();
+  arg_bind.push(_coro_arg_call(&c_tok));
   first := ArrayList(AstExpr).new();
   again := ArrayList(AstExpr).new();
+  if(reads_arg || (entry_checks.len() > usize(0)) || (snap_names.len() > usize(0)), {
+    first.push(_snapshot_stmt(&String.from(_CORO_ARG_LOCAL), &arg_bind(usize(0)), true, &c_tok));
+    again.push(_snapshot_stmt(&String.from(_CORO_ARG_LOCAL), &arg_bind(usize(0)), false, &c_tok));
+  });
   for(&entry_checks, c => {
     first.push(_fresh_check(c));
     again.push(Rc.clone(c));

@@ -2161,7 +2161,7 @@ generate_async_block_resume_function_inline :: (
   context.base.emitter.emit_string_line(`  (void)__yo_inline_budget;`);
   context.base.emitter.emit_string_line(`  goto __yo_dispatch;`);
   context.base.emitter.emit_string_line(`__yo_state_0: ;`);
-  emit_frame_step_body(body_expr, async_block_id, struct_name, resume_function_name, analysis, future_type, capture_type, is_unit_result, "__YO_STEP_PENDING", context)
+  emit_frame_step_body(body_expr, async_block_id, struct_name, resume_function_name, analysis, future_type, capture_type, is_unit_result, "__YO_STEP_PENDING", &Option(HashMap(String, CapturedVariable)).None, context)
 });
 /// The body of a frame's step, after its prologue and its `__yo_state_0`
 /// label: the body's statements once, each suspension stopping where it
@@ -2183,6 +2183,10 @@ emit_frame_step_body :: (
     capture_type : &Option(TypeValue),
     is_unit_result : bool,
     past_end : &(str, static),
+    /// The caller's synthetic state-machine entries the analysis cannot carry
+    /// (a coroutine's parameter slot, `__closure_param_0`): the map this body
+    /// builds keeps them, so a read of the parameter resolves to its field.
+    entry_sm_vars : &Option(HashMap(String, CapturedVariable)),
     context : &mut FunctionGenerationContext
   ) -> ArrayList(String)
 )({
@@ -2210,7 +2214,17 @@ emit_frame_step_body :: (
   p_fx := replace(&mut context.fused_site_exit, Option(FusedSiteExit).None);
   context.in_async_state_machine = Option(InAsyncStateMachine).Some(InAsyncStateMachine(future_type : Rc.clone(future_type)));
   context.variable_id_remapping = Option(HashMap(String, String)).Some(analysis.variable_id_remapping.clone());
-  context.state_machine_variables = Option(HashMap(String, CapturedVariable)).Some(_build_combined_sm_variables(analysis, capture_type));
+  (mut(combined_smv) : HashMap(String, CapturedVariable)) = _build_combined_sm_variables(analysis, capture_type);
+  match(
+    entry_sm_vars,
+    .Some(extra) => for(&extra.*, (k, v) => {
+      if(!combined_smv.contains_key(k.clone()), {
+        _none := combined_smv.insert(k.clone(), v.clone());
+      });
+    }),
+    .None => ()
+  );
+  context.state_machine_variables = Option(HashMap(String, CapturedVariable)).Some(combined_smv);
   pdd := ArrayList(AstExpr).new();
   match(context.base.get_expr_info(body_expr), .Some(ei) => match(&ei.deferred_drop_expressions(), .Some(d) => _append_exprs(&mut pdd, &d.*), .None => ()), .None => ());
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(pdd);

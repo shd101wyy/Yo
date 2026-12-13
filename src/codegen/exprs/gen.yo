@@ -878,7 +878,26 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     },
     .None => ()
   );
-  saved_sm_vars := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(sm_var_map));
+  saved_sm_vars := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(sm_var_map.clone()));
+  // The parameter slot's entry must survive `emit_frame_step_body`, which
+  // builds the step's own map from the analysis (the parameter is no captured
+  // local there).
+  entry_param_vars := Option(HashMap(String, CapturedVariable)).None;
+  match(
+    &frame.param,
+    .Some(_) => {
+      only := HashMap(String, CapturedVariable).new();
+      match(
+        sm_var_map.get(String.from("__closure_param_0")).cloned(),
+        .Some(v) => {
+          _none := only.insert(String.from("__closure_param_0"), v);
+        },
+        .None => ()
+      );
+      entry_param_vars = Option(HashMap(String, CapturedVariable)).Some(only);
+    },
+    .None => ()
+  );
   saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(field_aliases));
   hold_ids := HashSet(usize).new();
   holds := collect_operand_holds(&frame.info.body, context);
@@ -944,7 +963,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   p_late := replace(&mut context.late_frame_entries, frame.late_entries.clone());
   p_held := replace(&mut context.late_frame_held, HashMap(String, CapturedVariable).new());
   // A coroutine's body's value is its result; a generator's has none.
-  _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, !frame.info.is_coro || is_unit_type(&frame.info.ret), "__YO_STEP_READY", context);
+  _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, !frame.info.is_coro || is_unit_type(&frame.info.ret), "__YO_STEP_READY", &entry_param_vars, context);
   context.late_frame_entries = p_late;
   context.late_frame_held = p_held;
   gen_step_leave();
