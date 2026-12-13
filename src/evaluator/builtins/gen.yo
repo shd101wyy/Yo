@@ -1548,9 +1548,16 @@ _frame_types :: (fn(closure_fid : &String, body : &AstExpr, ctx : &EvalContext) 
   // The argument's `old(...)` snapshots (CV-1a) are set where each resume
   // enters and are no part of the frame: they do not decide its markers
   // (VERDICTS-118's hand-over 5).
-  for(&analysis.captured_variables, cv => match(cv.kind, .Local => if(!cv.base.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), {
-    out.push(Rc.clone(cv.base.ty));
-  }), .Outer => ()));
+  for(
+    &analysis.captured_variables,
+    cv => match(
+      cv.kind,
+      .Local => if(!cv.base.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), {
+        out.push(Rc.clone(cv.base.ty));
+      }),
+      .Outer => ()
+    )
+  );
   register_gen_yield_analysis(closure_fid, &analysis);
   out
 });
@@ -3116,13 +3123,13 @@ _clause_binders :: (fn(lhs : &AstExpr) -> Option(ArrayList(Token)))({
   );
   if(out.len() == usize(0), Option(ArrayList(Token)).None, Option(ArrayList(Token)).Some(out))
 });
-/// The shape a clause takes on an iterator result (`coro == false`) or a
+/// The shape a clause takes on an iterator result (`on_coro == false`) or a
 /// coroutine result.
-_clause_shape :: (fn(name : &String, g : &String, coro : bool) -> String)(
+_clause_shape :: (fn(name : &String, g : &String, on_coro : bool) -> String)(
   cond(
     (name.* == BF_ACCEPTS) => `write \`accepts(${g.*}, a => P)\`: \`a\` is each resume's argument`,
     (name.* == BF_COMPLETES) => `write \`completes(${g.*}, (a, r) => P)\`: \`a\` is the last resume's argument, \`r\` the coroutine's result`,
-    coro => `write \`yields(${g.*}, (a, v) => P)\`: \`a\` is the resume's argument, \`v\` the value it yields`,
+    on_coro => `write \`yields(${g.*}, (a, v) => P)\`: \`a\` is the resume's argument, \`v\` the value it yields`,
     true => `write \`yields(${g.*}, v => P)\`: \`v\` names one of the iterator's items`
   )
 );
