@@ -705,7 +705,8 @@ Generation C (v0.2.89, `v0289/afa8c`) deleted the cell entries on 2026-12-13: `_
 | `select` | 924 → **924** | 0 → 0 | 0 → 0 |
 | `chain`, `spawn` | 220, 198 unchanged | 0 → 0 | 0 → 0 |
 
-The mallocs are AFA-9a's rows, not Generation C's (the in-place `sleep`'s timer node, the park token of a blocked channel operation or a contended `Mutex.lock`), and are unchanged by the deletion; the ASan and LeakSanitizer builds of the seven modes are clean. `check ./src` max RSS by the ratchet's method (the stage-2 binary's `check src/main.yo`, `/usr/bin/time -v`): STAGE2_RSS_KB.
+The mallocs are AFA-9a's rows, not Generation C's (the in-place `sleep`'s timer node, the park token of a blocked channel operation or a contended `Mutex.lock`), and are unchanged by the deletion; the ASan and LeakSanitizer builds of the seven modes are clean. `check ./src` max RSS by the ratchet's method (the stage-2 binary's `check src/main.yo`, `/usr/bin/time -v`) measured 2,814,736 and 2,814,024 kB on the branch merged with develop `48856db8d` (two weight-1 runs under load, MemAvailable 70,446 MB and 75,065 MB). That is not a Generation C number: it sits on the ratchet regression `v0288/lh2rss` fixes (develop's own `check src/main.yo` on that head), and this lane re-measures once it merges the v0.2.88 release head.
+
 
 ## 6. Rejected
 
