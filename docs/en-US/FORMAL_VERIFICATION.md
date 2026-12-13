@@ -542,7 +542,7 @@ at runtime.
 `yields(g, v => P)` in an `ensures` states that every item the function's
 labelled result `g` returns satisfies `P`. `v` names one item; `P` reads it and
 the parameters the generator captures, and anything else through `old(...)`,
-which is taken once when the generator is made:
+which is taken once when the function is called:
 
 ```yo
 below :: (
@@ -561,10 +561,15 @@ below :: (
 Without a verify pragma the clause is an assert at each `yield`, and at the
 `.Err` item a `try` yields. The assert runs before the item is yielded, so a
 clause over an item that is not `Copy` reads it through a borrow:
-`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. A
-clause that reads a `&mut` parameter without `old(...)`, or a parameter the
-generator does not capture, is E0948. The verifier does not prove a `yields`
-clause yet: its function is a `subset-error`, never a silent `ok`.
+`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. The
+clause is checked in the generator the function's body ends in, after any
+statements before it. A clause that nothing would check is E0948: one inside a
+larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`),
+one that cannot run (a `forall`, `exists` or `logic` call), and one on a body
+that returns before its `gen` expression. So is a clause that reads a `&mut`
+parameter without `old(...)`, or a parameter the generator does not capture.
+The verifier does not prove a `yields` clause yet: its function is a
+`subset-error`, never a silent `ok`.
 
 ### Pure functions in specs
 

@@ -1,0 +1,31 @@
+// An observer's implementation calls a helper of another module that hands an
+// IMPURE closure to a generic method (`map_or`): E0637 names `next`, the
+// function the closure calls. The soundness side of the walk by name: a
+// closure handed to a generic method is still judged.
+// (issues/fixed/2026-12-12-an-observer-that-calls-an-impure-function-gives-a-false-proof.md)
+{ ArrayList } :: import("std/collections");
+{ impure } :: import("./closure-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() == self.count()), ensures(self.count() == self.count())) -> unit)
+);
+
+Bag :: struct(xs : ArrayList(i64));
+impl(
+  Bag,
+  Counter(
+    count : (fn(self : &Self) -> i64)(impure(&self.xs)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag) = Bag(xs : xs);
+  b.tick();
+});
+export(main);

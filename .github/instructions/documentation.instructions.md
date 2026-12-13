@@ -13,7 +13,7 @@ description: "Use when writing or editing documentation files, or working on the
 ## Code block language tag
 
 - Fence Yo code ` ```yo `, in Markdown and in `///` / `//!` doc comments alike. Never ` ```rust ` for Yo code.
-- `yo fmt` formats every ` ```yo ` block (`yo fmt docs`; a `.yo` file's doc comments with the file). CI runs `yo fmt --check` over `docs/`, `plans/`, `.github/`, `README.md` and the Markdown under `issues/` (not `issues/repros/`), so a block must parse and be laid out the way `yo fmt` writes it.
+- `yo fmt` formats every ` ```yo ` block (`yo fmt docs`; a `.yo` file's doc comments with the file). CI runs `yo fmt --check` over `docs/`, `plans/`, `.github/`, `pack/`, `README.md` and the Markdown under `issues/` (not `issues/repros/`), so a block must parse and be laid out the way `yo fmt` writes it.
 - A fragment, an intentionally invalid "WRONG:" example or an error demo (`a + b * c`) is fenced ` ```yo ignore `: the tag stays, the check is skipped.
 - `yo doc --format markdown` emits ` ```rust ` in its generated pages (GitHub has no Yo highlighting). That is the renderer's translation, not a convention for hand-written docs.
 
