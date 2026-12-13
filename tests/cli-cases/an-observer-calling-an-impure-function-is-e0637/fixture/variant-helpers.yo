@@ -1,0 +1,35 @@
+// Helpers of another module whose bodies a walk by name must resolve. Each
+// builds a value with a form only the evaluator's own rules know: a variant
+// qualified by its enum or by the type constructor of a generic enum, a type
+// applied to its arguments, and a prelude member whose body builds
+// `Option(T).Some(..)`.
+// (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md)
+{ ArrayList } :: import("std/collections");
+
+Shape :: enum(Circle(r : i64), Square(side : i64), Dot);
+Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, b : T));
+Maybe :: (fn(comptime(T) : Type) -> comptime(Type))(enum(Just(v : T), Nothing));
+
+// A variant of a generic enum qualified through its type constructor.
+some_int :: (fn(x : i64) -> Option(i64))(Option(i64).Some(x));
+
+// A variant of a generic enum whose own signature names no enum at all.
+ok_int :: (fn(n : i64) -> i64)(match(Result(i64, i64).Ok(n), .Ok(v) => v, .Err(e) => e));
+
+// A prelude generic member whose body builds `Option(T).Some(..)`.
+checked :: (fn(n : i64) -> i64)(match(n.checked_add(i64(1)), .Some(v) => v, .None => i64(0)));
+
+// A user generic enum's variant through its constructor.
+just :: (fn(n : i64) -> i64)(match(Maybe(i64).Just(n), .Just(v) => v, .Nothing => i64(0)));
+
+// A variant of a non-generic enum, built with an argument.
+circle :: (fn(r : i64) -> i64)(match(Shape.Circle(r : r), .Circle(v) => v, .Square(side) => side, .Dot => i64(0)));
+
+// A type application of a user struct.
+pair :: (fn() -> Pair(i64))(Pair(i64)(a : i64(1), b : i64(2)));
+
+// A chain the walk follows into a generic `impl` member whose body builds
+// `Option(B).Some(..)` for its OWN binder `B`: `Option::map`.
+mapped :: (fn(xs : &ArrayList(i64)) -> Option(i64))(xs.get(usize(0)).map((x : &i64) => i64(x.*)));
+
+export(some_int, ok_int, checked, just, circle, pair, mapped);

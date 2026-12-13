@@ -1124,7 +1124,103 @@ register_enum_cfid :: (fn(enum_id : &String, func_id : &String) -> unit)({
 lookup_enum_cfid :: (fn(enum_id : &String) -> String)(
   match(g_enum_cfids.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()), .Some(f) => f, .None => String.from(""))
 );
-export(register_enum_cfid, lookup_enum_cfid);
+// The variants of the enums each type constructor produced, by func_id
+// (`register_enum_cfid`'s reverse): one shared variant-name list per distinct
+// list among the enums the constructor returned (a handle: no copy). An
+// observer's callee judged by name (`_observer_receiver_is_a_variant_path`)
+// cannot apply `Option` to a type binder of its own, and asks this whether
+// `Some` is a variant of an enum `Option` produces. Noted where
+// `register_enum_cfid` is, with its func_id.
+(g_cfid_enum_variants : RefCell(HashMap(String, ArrayList(SharedList(String))))) = RefCell(HashMap(String, ArrayList(SharedList(String)))).new(HashMap(String, ArrayList(SharedList(String))).new());
+/// Whether `a` and `b` name the same variants in the same order.
+_same_name_list :: (fn(a : &SharedList(String), b : &SharedList(String)) -> bool)({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  (i : usize) = usize(0);
+  (same : bool) = true;
+  while((i < a.len()) && same, {
+    match(
+      a.get(i),
+      .Some(x) => match(
+        b.get(i),
+        .Some(y) => if(x.* != y.*, {
+          same = false;
+        }),
+        .None => {
+          same = false;
+        }
+      ),
+      .None => {
+        same = false;
+      }
+    );
+    i = (i + usize(1));
+  });
+  same
+});
+/// Note that the type constructor `func_id` produced an enum whose variants
+/// are `variant_names`. A shell (no variants yet) says nothing.
+note_enum_cfid_variants :: (fn(func_id : &String, variant_names : &SharedList(String)) -> unit)({
+  if((func_id.len() == usize(0)) || (variant_names.len() == usize(0)), {
+    return(());
+  });
+  (lists : ArrayList(SharedList(String))) = match(
+    g_cfid_enum_variants.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(known) => known,
+    .None => ArrayList(SharedList(String)).new()
+  );
+  (i : usize) = usize(0);
+  while(i < lists.len(), {
+    match(
+      lists.get(i),
+      .Some(known) => if(_same_name_list(known, variant_names), {
+        return(());
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  lists.push(Rc.clone(variant_names));
+  // Owned captures (`with_mut`'s callback is a sink parameter).
+  cv_key := func_id.clone();
+  cv_lists := lists;
+  _ := g_cfid_enum_variants.with_mut({ cv_key, cv_lists }(m) => m.insert(cv_key, cv_lists));
+});
+/// Whether `variant` is a variant of an enum the type constructor `func_id`
+/// produced.
+enum_cfid_has_variant :: (fn(func_id : &String, variant : &String) -> bool)({
+  (found : bool) = false;
+  match(
+    g_cfid_enum_variants.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(lists) => {
+      (i : usize) = usize(0);
+      while((i < lists.len()) && !found, {
+        match(
+          lists.get(i),
+          .Some(names) => {
+            (j : usize) = usize(0);
+            while((j < names.len()) && !found, {
+              match(
+                names.get(j),
+                .Some(v) => if(v.* == variant.*, {
+                  found = true;
+                }),
+                .None => ()
+              );
+              j = (j + usize(1));
+            });
+          },
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  found
+});
+export(register_enum_cfid, lookup_enum_cfid, note_enum_cfid_variants, enum_cfid_has_variant);
 // Type-constructor VALUES by func_id: the comptime function (`Option`,
 // `ArrayList`, a user's `Box`) whose call produced a type. Lets the synthesizer
 // infer a kind-annotated binder `F` in `x : F(A)` from an argument of type
