@@ -1,0 +1,31 @@
+// An observer's implementation calls a helper of another module that reaches a
+// generic `impl` member of the prelude's `Option` (`map`, whose body builds
+// `Option(B).Some(..)` for its own binder `B`) with a pure closure: the walk
+// follows the chain and resolves the variant by the member's own signature.
+// (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md)
+{ ArrayList } :: import("std/collections");
+{ mapped } :: import("./variant-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() == self.count()), ensures(self.count() == self.count())) -> unit)
+);
+
+Bag :: struct(xs : ArrayList(i64));
+impl(
+  Bag,
+  Counter(
+    count : (fn(self : &Self) -> i64)(match(mapped(&self.xs), .Some(v) => v, .None => i64(0))),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag) = Bag(xs : xs);
+  b.tick();
+});
+export(main);
