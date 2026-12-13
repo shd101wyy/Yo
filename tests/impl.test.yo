@@ -730,3 +730,28 @@ test("a forwarding impl binds the trait argument the receiver does not name", {
   assert(Type.impls(_Wrap(_Doubler), _Feed(i64)), "the predicate holds at i64");
   assert(!Type.impls(_Wrap(_Flag), _Feed(i64)), "_Flag implements no _Feed(i64)");
 });
+
+// (issues/fixed/2026-12-13-a-witness-member-call-misses-a-generic-impl-whose-binder-is-only-a-trait-argument.md):
+// a `<:` WITNESS member call — `(D <: From(S)).from`, the shape `try`'s
+// conversion lowers to — must resolve a generic impl whose binder occurs only
+// as the trait argument (the receiver `usize` binds nothing). Before the fix
+// the name-only scan matched no impl, the member fell to the trait's declared
+// field with no value, and codegen emitted a call through the witness's type
+// C name: an undeclared identifier, after `yo check` had passed.
+_WErr :: enum(Bad);
+derive(_WErr, Clone);
+impl(
+  generic(E : Type),
+  where(E <: Clone),
+  usize,
+  From(E)(from : (_e -> usize(7)))
+);
+_witness_convert :: (fn(generic(S : Type, D : Type), v : S, where(D <: From(S))) -> D)((D <: From(S)).from(v));
+test("a witness member call binds the trait argument the receiver does not name", {
+  // `D` is inferred from the typed local (generic binders are inferred, not
+  // passed positionally): each call is a `<:` witness member call.
+  (a : usize) = _witness_convert(_WErr.Bad);
+  (b : usize) = _witness_convert(i32(3));
+  assert(a == usize(7), "the blanket impl's from ran");
+  assert(b == usize(7), "a second source through the same impl");
+});

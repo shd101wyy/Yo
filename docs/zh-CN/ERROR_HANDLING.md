@@ -125,8 +125,10 @@ impl(
   ),
   Error()
 );
-// `try` 可以把 MathError 从错误类型为 AnyError 的体中传递出去：
-impl(AnyError, From(MathError)(from : (e -> dyn(Box.new(e)))));
+derive(MathError, Clone);
+// `try` 可以把 MathError 从错误类型为 AnyError 的体中传递出去，这里无需
+// 手写任何实现：每个实现了 `Error` 和 `Clone` 的错误都会转换为
+// `AnyError`（std/error 的一个 blanket `From` 实现负责装箱）。
 
 checked_div :: (fn(a : i32, b : i32) -> Result(i32, MathError))(
   cond((b == i32(0)) => .Err(.DivisionByZero), true => .Ok(a / b))
@@ -151,10 +153,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-标准库返回的每个错误枚举都有到 `AnyError` 的 `From` 实现，因此 `try` 能从错误类型为
-`AnyError` 的体中把它传递出去。`source()` 以 `Option(&Dyn(Error))` 借出错误的原因；
-`root_cause(&err.*)` 与 `error_chain(&err.*)`（`std/error`）沿这条链遍历而不拷贝，
-`Context` 为错误附加一条消息。
+每个实现了 `Error` 和 `Clone` 的错误都会转换为 `AnyError`——`std/error` 中的一个
+blanket `From` 实现负责装箱——因此 `try` 能从错误类型为 `AnyError` 的体中把任何这样
+的错误传递出去，无需按类型手写实现。`source()` 以 `Option(&Dyn(Error))` 借出错误的
+原因；`root_cause(&err.*)` 与 `error_chain(&err.*)`（`std/error`）沿这条链遍历而不
+拷贝，`Context` 为错误附加一条消息。
 
 ## 一个错误枚举覆盖多个
 

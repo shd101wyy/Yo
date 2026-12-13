@@ -352,20 +352,21 @@ export(main);
   `${x:?}` writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
-  `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. The read
-  API (`split`, `trim`, `parse`) is `str`'s.
+  `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. Reads
+  (`split`, `trim`, `parse`) are `str`'s.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
-  type implements `Display` and `Error`. std's I/O fails with `IoError`.
+  type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
+  std/error). std's I/O fails with `IoError`.
 - `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
   enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
-  an `Option`, the `.Some` value or `return(.None)`. The body returns the same
-  kind (E0934); not in `test(...)`. `opt.ok_or(err)` and `res.ok()` convert.
+  an `Option`, the `.Some` value or `return(.None)`. Same kind both sides
+  (E0934); not in `test(...)`. `opt.ok_or(err)`/`res.ok()` convert.
 - Several error enums: a variant holding each, and
   `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
-- `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
-  `match` work for every `T`.
-- `unwrap`/`expect` are E0611 outside unsafe and test files: `match`, or use
+- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
+  work for every `T`.
+- `unwrap`/`expect` are E0611 outside unsafe and test files: `match`,
   `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs).
 
 ```yo
