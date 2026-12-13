@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program is rejected. A generic `impl` whose observer member reads an `ArrayList` held in a field (`self.xs.len()`) fails with E0637 in every mode, while the same member of a concrete `impl` is accepted.
 
-Found on `develop` `913dfa6b2` on 2026-12-13, while `v0288/lh2rss` was gated against develop's own binary. LH-2 part B shipped it (#2456, VERDICTS-114 F2). Still OPEN at the final head of `v0288/lh2rss` after the coordinator's two rounds: `check` on FIXED (`s1fix2-c9884171b`) is rc=1 with the text below (log `~/Workspace/Yo-wt/v88-lh2rss-final-logs/repro/list-read-on-a-field.txt`), and UNFIXED `s1-d6654ea35` and DEVELOP `yo-stage2-bin` of `913dfa6b2` give the same text. It needs a type: the receiver `self.xs` is a field of `Self`, a type variable, so a walk by name can know neither the field's type nor which `len` the call reaches. The conversion case (`issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md`) is fixed; this one is not.
+Found on `develop` `913dfa6b2` on 2026-12-13, while `v0288/lh2rss` was gated against develop's own binary. LH-2 part B shipped it (#2456, VERDICTS-114 F2). Still OPEN at the final head of `v0288/lh2rss-final` after the coordinator's two rounds: `check` on FIXED (`s1fix2-c9884171b`) is rc=1 with the text below (log `~/Workspace/Yo-wt/v88-lh2rss-final-logs/repro/in-repo-repro-shown.txt`), and UNFIXED `s1-d6654ea35` and DEVELOP `yo-stage2-bin` of `913dfa6b2` give the same text. It needs a type: the receiver `self.xs` is a field of `Self`, a type variable, so a walk by name can know neither the field's type nor which `len` the call reaches. The conversion case (`issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md`) is fixed; this one is not.
 
 **Workaround (both controls measured rc=0 under FIXED, `in-repo-repros.txt`):** the same list read is accepted when the receiver's type is known to the walk — implement the observer on a concrete `impl` (`Bag :: struct(xs : ArrayList(i64))`, `issues/repros/2026-12-13-a-generic-observer-member-reads-a-field-list-concrete-impl-control.yo`), or read the list through a helper that takes it as a typed parameter (`read_len(&self.xs)` where `read_len :: (fn(xs : &ArrayList(i64)) -> usize)(xs.len())`, `issues/repros/2026-12-13-a-generic-observer-member-reads-a-field-list-param-read-control.yo`). What fails is specifically a method call on a field whose type is a type variable.
 
@@ -39,13 +39,13 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`yo check <that file> --std-path ./std` on FIXED `c9884171b` (rc=1, the same text on DEVELOP `913dfa6b2` and UNFIXED `d6654ea35`):
+`yo check issues/repros/2026-12-13-a-generic-observer-member-reads-a-field-list.yo --std-path ./std` from the worktree root on FIXED `c9884171b` (rc=1; the same text on DEVELOP `913dfa6b2` and UNFIXED `d6654ea35`; log `~/Workspace/Yo-wt/v88-lh2rss-final-logs/repro/in-repo-repro-shown.txt`):
 
 ```text
 error[E0637]: Type "Bag(T)" implements the observer "count" of trait "Counter", which a clause of the trait reads, so its body is what that clause means and must be a function of the receiver, but it calls '((self.xs).len)', which is not resolved here
-   --> tmp/fixme.yo:14:45
+   --> issues/repros/2026-12-13-a-generic-observer-member-reads-a-field-list.yo:13:45
    |
-14 |     count : (fn(self : &Self) -> usize)(self.xs.len()),
+13 |     count : (fn(self : &Self) -> usize)(self.xs.len()),
    |                                             ^
 help: compute the value as one expression (`cond`, `match`, `:=` bindings in a block) that calls only operators, field reads, `logic` functions, the list reads `len`/`is_empty`/`get`, observers, and functions without a contract whose bodies have the same form; or keep the state the clause needs in a field the observer returns
 help: run `yo explain E0637` for more information
