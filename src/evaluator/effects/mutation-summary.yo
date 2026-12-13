@@ -1226,7 +1226,16 @@ impl(
       });
       return(Option(ArrayList(AstExpr)).Some(out));
     });
-    if(((args.len() + usize(1)) == labels_len) && ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
+    // A call omitting trailing `?=` parameters (`self.add()` for
+    // `add(self, loc ?= …)`, `Box.new(v)` for `Box(T).new(value, alloc ?= .None)`):
+    // a dot-call's receiver, when it is not a type, is the first parameter's
+    // argument; the given arguments then bind the leading parameters in
+    // order. A default is the callee's own value — it cannot name the
+    // caller's storage — so the omitted positions stay absent, and a caller
+    // that needs one (a mask hit, a returned root) stays conservative. Named
+    // arguments may skip a leading default: no positional reading. More
+    // arguments than the callee declares has no reading either.
+    if(ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
       match(
         func_expr,
         Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(
@@ -1235,12 +1244,6 @@ impl(
             recv_is_type := match(expr_info_table_get(table, ast_expr_id(&recv)), .Some(ri) => is_type_value(&ri.value()), .None => false);
             if(!recv_is_type, {
               out.push(recv);
-              (i2 : usize) = usize(0);
-              while(i2 < args.len(), {
-                match(args.get(i2).cloned(), .Some(a) => out.push(_msp_unmarked_arg(&a)), .None => ());
-                i2 = (i2 + usize(1));
-              });
-              return(Option(ArrayList(AstExpr)).Some(out));
             });
           },
           .None => ()
@@ -1248,13 +1251,7 @@ impl(
         Rc(.Atom(_, _)) => ()
       );
     });
-    // A plain call omitting trailing `?=` parameters (`Box.new(v)` for
-    // `Box(T).new(value, alloc ?= .None)`): the given arguments bind the leading
-    // parameters in order. A default is the callee's own value — it cannot
-    // name the caller's storage — so the omitted positions stay absent, and a
-    // caller that needs one (a mask hit, a returned root) stays conservative.
-    // Named arguments may skip a leading default: no positional reading.
-    if((args.len() < labels_len) && !ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
+    if((out.len() + args.len()) <= labels_len, {
       (i3 : usize) = usize(0);
       while(i3 < args.len(), {
         match(
