@@ -563,12 +563,13 @@ _is_scope_any_error :: (fn(dst : &TypeValue, env : &Environment) -> bool)(
   )
 );
 /// E0935's first repair (VERDICTS-103): the whole `impl` line when one is
-/// determined, the wrapper variant that holds `src` or the boxing into
-/// `AnyError`; otherwise the skeleton, and for an enum with no such variant
-/// the suggestion to add one.
+/// determined, the wrapper variant that holds `src`, or — for `AnyError`,
+/// which converts every `Error` + `Clone` type through std/error's blanket
+/// `From` — the bounds `src` is missing; otherwise the skeleton, and for an
+/// enum with no such variant the suggestion to add one.
 _from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String, env : &Environment) -> String)({
   if(_is_scope_any_error(dst, env), {
-    return(`Implement it, \`impl(AnyError, From(${s})(from : (e -> dyn(Box.new(e)))));\``);
+    return(`Give \`${s}\` \`Error\` and \`Clone\`: every such type converts into \`AnyError\` (std/error's blanket \`From\`)`);
   });
   holders := _variants_holding(dst, src);
   is_enum := match(&_resolved(dst), Rc(.EnumT(..)) => true, _ => false);

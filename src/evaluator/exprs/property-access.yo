@@ -78,7 +78,7 @@ pragma(Pragma.AllowUnsafe);
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
 { AnyError } :: import("std/error");
 { raise_flow_violation } :: import("../../types/flowability.yo");
-{ find_methods_from_generic_impls, MethodCandidate, get_base_trait_key, _substitute_self_in_method_ty }
+{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, MethodCandidate, get_base_trait_key, _substitute_self_in_method_ty }
 :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
@@ -2181,7 +2181,11 @@ Raw pointer operations may dereference invalid memory.`
               tt_ki = (tt_ki + usize(1));
             });
           });
-          tt_cands := find_methods_from_generic_impls(&tt_recv_ty, prop_name_tt.clone(), &env);
+          // The witness names the whole trait application, so the scan can
+          // bind a binder only the impl's trait arguments names (`From(E)` on
+          // a concrete receiver): the blanket-impl case the name-only scan
+          // cannot match.
+          tt_cands := find_trait_methods_from_generic_impls(&tt_recv_ty, &prop_name_tt, &type_val_inner, &env);
           (tt_ci : usize) = usize(0);
           while(tt_ci < tt_cands.len(), {
             tt_cand := match(
