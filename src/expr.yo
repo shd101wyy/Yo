@@ -3714,8 +3714,10 @@ projection_tail_is_read :: (fn(e : &AstExpr) -> bool)(
   )
 );
 /// The token a diagnostic about the projection result node `e` points at:
-/// for a result written as a bare name (`PROJECTION_*_READ_PATH`) the user's
-/// name, not the marker (whose module path is `auto-generated://...`).
+/// the user's, never the marker's (its module path is `auto-generated://...`
+/// and its value underlines the whole tail). For a result written as a bare
+/// name (`PROJECTION_*_READ_PATH`) the name; for one written as a call
+/// (`PROJECTION_*_CALL_PATH`) the call.
 projection_tail_diag_token :: (fn(e : &AstExpr) -> Token)(
   match(
     e,
@@ -3727,6 +3729,11 @@ projection_tail_diag_token :: (fn(e : &AstExpr) -> Token)(
           Rc(.FnCall(_, _, Rc(pd_dargs), _, _)) => match(pd_dargs.get(usize(0)).cloned(), .Some(pd_name) => ast_expr_token(&pd_name), .None => Rc.clone(pd_tok.*)),
           Rc(.Atom(_, _)) => Rc.clone(pd_tok.*)
         ),
+        .None => Rc.clone(pd_tok.*)
+      ),
+      projection_call_tail_mode(e).is_some() => match(
+        pd_args.get(usize(0)).cloned(),
+        .Some(pd_call) => ast_expr_token(&pd_call),
         .None => Rc.clone(pd_tok.*)
       ),
       true => Rc.clone(pd_tok.*)
