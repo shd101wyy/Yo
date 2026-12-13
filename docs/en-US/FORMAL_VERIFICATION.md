@@ -568,8 +568,28 @@ larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`)
 one that cannot run (a `forall`, `exists` or `logic` call), and one on a body
 that returns before its `gen` expression. So is a clause that reads a `&mut`
 parameter without `old(...)`, or a parameter the generator does not capture.
-The verifier does not prove a `yields` clause yet: its function is a
-`subset-error`, never a silent `ok`.
+
+In `verify` the clause is proved at both ends of the item:
+
+- **The producer** owes `P[e/v]` at each `yield(e)` — and at each `.Err` item
+  a `try` yields — as an obligation named `yields#K@row:col`, `K` being the
+  clause's index among the `ensures`. The item is a declared constant
+  `__yo_yield_item<n>` equal to `e`, so a counter-example names it. The
+  generator's body is walked in the function's state: a `yield` leaves the
+  verifier's state unchanged (see the `reads`/`modifies` note above), and a
+  `return` in the generator ends it and owes nothing.
+- **The consumer** assumes `P[x/v]` at the head of each iteration of
+  `for(f(args), x => …)` over a call to the generator (or over a name that
+  holds one) and in the `.Some(x)` arm of a `next`. A `for` over a generator
+  needs a leading `invariant(...)` — without one it is a `subset-error` —
+  because each iteration's item is a fresh constant: the loop is the havoc
+  rule over the iterator it desugared to, with an implicit `break` at the
+  head (the generator may run out at any item). `f(args).next()` is a fresh
+  value of the `Option` datatype, so `.None` stays reachable.
+
+A `yields` clause on a hand-written iterator's result, and one carried
+through an adapter or a `Dyn`, stays a `subset-error`; §7 of
+`plans/backlog/GENERATORS.md` lists the rest of that day-one boundary.
 
 ### Pure functions in specs
 
@@ -1165,7 +1185,7 @@ runtime assert).
 | `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
 | `for` over an `ArrayList` variable, with `produced(xs)` in a leading `invariant(...)` (§Verified `for` loops); `for` over other collections | ✅ verified (R2); others later phases |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
-| `yields(g, v => P)` on a generator (§A generator's items) | 🚧 checked at run time; a `subset-error` in `verify` |
+| `yields(g, v => P)` on a generator (§A generator's items) | ✅ verified (G15b) |
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |
