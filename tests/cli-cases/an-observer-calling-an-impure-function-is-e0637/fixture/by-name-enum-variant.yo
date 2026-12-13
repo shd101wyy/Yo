@@ -1,0 +1,30 @@
+// An observer's implementation calls a helper of another module that builds a
+// variant of a NON-generic enum with an argument (`Shape.Circle(r : ..)`): the
+// enum is a module-level `::` binding, and the walk resolves it by name.
+// (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md)
+{ ArrayList } :: import("std/collections");
+{ circle } :: import("./variant-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() == self.count()), ensures(self.count() == self.count())) -> unit)
+);
+
+Bag :: struct(xs : ArrayList(i64));
+impl(
+  Bag,
+  Counter(
+    count : (fn(self : &Self) -> i64)(circle(i64(1))),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag) = Bag(xs : xs);
+  b.tick();
+});
+export(main);

@@ -26,6 +26,23 @@ YO_TEST_Z3=1 yo test tests/internal/verifier-negative.test.yo --std-path ./std -
 
 With `-v`, the first test's report is three `Direct leak of 32 byte(s) in 1 object(s)` blocks and three `Indirect leak of 112 byte(s) in 2 object(s)` blocks; the batch binary is unsymbolized and removed after the run. Every trait-variance test that leaks has an `impl` member that declares its own clauses, so it registers an `impl-variance@…` task; the tests whose members inherit the trait's clauses do not leak. On `v0288/lh2` the same run also reports leaks in two `verifier-law.test.yo` tests (a proof block citing a lemma) and one `verifier-refine.test.yo` test; those were not run on the baseline.
 
+`tests/internal/verifier-ghost.test.yo` fails the same way without `YO_TEST_Z3` (found 2026-12-12 by the v0.2.88 lane
+`gen23`). A stage 1 of develop `6cb0c906f`, run on its own tree with the default leak verdict, fails five tests, each
+with `Memory leak detected:` and no failed assertion; the same five fail on `v0288/gen3`, and with
+`YO_TEST_LEAK_VERDICT=0` the file passes:
+
+```text
+  ✗ ghost(...) takes a binding or a lemma call — a push is E0929
+  ✗ a lemma body that panics is E0930 — a proof ends normally
+  ✗ a logic function with a panic arm is E0930 — a value on every path
+  ✗ a lemma without ensures is E0930 — a lemma must claim something
+  ✗ an assumed() lemma with a body is E0930 — an axiom has no proof
+```
+
+All five are negative cases: a ghost or erased-function form error stops the evaluation. A batch whose cases stop on an
+error may leak what the stopped evaluation built, as the registry-examples batch does
+(`issues/2026-12-12-try-match-generic-impls-scratch-environments-leak-in-the-registry-examples-batch.md`).
+
 ## Root cause
 
 Not located. The `impl-variance` pattern points at the variance task's construction (`register_impl_variance_task`, `src/evaluator/builtins/contracts.yo`) or its walk; a symbolized run (the batch binary kept and read with `addr2line`) is the next step.
