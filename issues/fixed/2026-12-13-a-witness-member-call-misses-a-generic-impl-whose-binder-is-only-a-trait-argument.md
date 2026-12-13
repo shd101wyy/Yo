@@ -10,6 +10,12 @@ serves would emit the broken C.
 - Reproduces on develop `cf636d473` (the matcher fix of
   `issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`
   included): `yo check` passes, `yo compile` fails at the C compiler.
+- Status: fixed 2026-12-13 by lane `v89/fx1b` (v0.2.89, in FX1-b's PR). The same build also
+  showed the seed consequence: with the six per-enum `AnyError` impls deleted, a builder
+  WITHOUT this fix (the v0.2.88 seed) cannot compile the tree — its own std conversion sites
+  (`fs/file.yo` and the HTTP/TLS stack) emit the undeclared identifier — so FX1-b lands the
+  blanket beside the six in v0.2.89 and the six are deleted only once the seed carries this
+  fix (v0.2.90, on the v0.2.89 seed).
 - No duplicate: the 2026-12-01 issue is the TRAIT-PREDICATE half (E0602/E0610 at the bound);
   this is the member-call half, which the fix left on the name-only scan path.
 
