@@ -58,7 +58,7 @@ The same lookup gave a parameter of the member a module-level binding's meaning 
 
 ## Status
 
-Fixed on `v0288/lh2rss` by `ca519980e`, which the branch carries: `generic-impl.yo` loads on `d6654ea35` (`check` rc=0), and it was E0637 on `913dfa6b2`. The doc stays at the issues root, not in `fixed/`, until the coordinator's follow-up branch (which fixes the generic-enum variant left by the same walk) lands and re-confirms it.
+Fixed on `v0288/lh2rss` by the lane's own `ca519980e` — the same change that made the ratchet fix (the on-demand observer verdict and its walk by name), not one of the coordinator's two later rounds. `ca519980e` added `_observer_names_a_type`: a name no binding holds that the evaluator resolves to a type is a value former. `generic-impl.yo` loads on `d6654ea35` (`check` rc=0; `fixtures-unfixed.txt`), and it was E0637 on develop `913dfa6b2` (`fixtures-develop.txt`). Fixed by the final head's FIXED binary — see the Tests table.
 
 ## Fix
 
@@ -69,5 +69,5 @@ A walk by name resolves what a name can tell (`ca519980e`):
 
 ## Tests
 
-- The cli case's `generic-impl.yo` converts with `i64(self.n)`. It is E0637 on `913dfa6b2` and loads after the fix.
-- `by-name-shadow.yo` and `by-name-function-value.yo` in the same case pin the two parameter rules for a callee of another module, which the same walk judges.
+- The cli case's `generic-impl.yo` converts with `i64(self.n)`. It is E0637 on `913dfa6b2` (`fixtures-develop.txt`) and rc=0 on `d6654ea35` and on the final head's FIXED binary (`fixtures-unfixed.txt`, `fixtures-after.txt`).
+- `by-name-shadow.yo` and `by-name-function-value.yo` pin the two parameter rules for a callee of another module, which the same walk judges.

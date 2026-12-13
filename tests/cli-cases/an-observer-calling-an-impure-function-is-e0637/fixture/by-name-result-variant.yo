@@ -1,0 +1,30 @@
+// An observer's implementation calls a helper of another module that builds a
+// variant of a generic enum while its own signature names no enum at all
+// (`Result(i64, i64).Ok(n)`): the walk resolves it by the head's binding.
+// (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md)
+{ ArrayList } :: import("std/collections");
+{ ok_int } :: import("./variant-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() == self.count()), ensures(self.count() == self.count())) -> unit)
+);
+
+Bag :: struct(xs : ArrayList(i64));
+impl(
+  Bag,
+  Counter(
+    count : (fn(self : &Self) -> i64)(ok_int(i64(1))),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : Bag) = Bag(xs : xs);
+  b.tick();
+});
+export(main);
