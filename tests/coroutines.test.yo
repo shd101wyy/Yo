@@ -602,6 +602,55 @@ test("a coroutine whose clauses read a borrowed argument stays Send (CV-1a)", {
   assert(match(c.resume(&b), .Yielded(v) => v, .Complete(_) => false), "150 is over");
   comptime_assert(Type.impls(type_of(c), Send), "the checks add no frame field");
 });
+/// A `yield` in an `if` condition is a resume point like any other: its
+/// `yields` check runs, and the resume that enters there binds the `a` the
+/// next check reads.
+cv_gate :: (
+  fn(ensures(accepts(c, a => (a >= i64(0))), yields(c, (a, v) => (v == a)))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+)(
+  coro((first : i64) => {
+    mut(x) := first;
+    while(true, {
+      if({
+        x = yield(x);
+        x
+      } >= i64(0), {
+        x = yield(x);
+      });
+    });
+  })
+);
+test("a yield in an if condition is checked where it resumes (CV-1a)", {
+  mut(c) := cv_gate();
+  assert(match(c.resume(i64(1)), .Yielded(v) => (v == i64(1)), .Complete(_) => false), "the condition's yield");
+  assert(match(c.resume(i64(2)), .Yielded(v) => (v == i64(2)), .Complete(_) => false), "the arm's yield reads the argument that entered at the condition");
+  assert(match(c.resume(i64(3)), .Yielded(v) => (v == i64(3)), .Complete(_) => false), "the condition's yield again");
+});
+/// A `_` binder names nothing: the predicate's wildcard patterns stay
+/// wildcards, whether the argument is `Copy` or owned.
+cv_some_copy :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(i64)(Yield := Option(i64), Return := unit))))(
+  coro((first : i64) => {
+    mut(n) := first;
+    while(true, {
+      n = yield(Option(i64).Some(n));
+    });
+  })
+);
+cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(ArrayList(u8))(Yield := Option(usize), Return := unit))))(
+  coro((first : ArrayList(u8)) => {
+    mut(n) := first.len();
+    while(true, {
+      next := yield(Option(usize).Some(n));
+      n = next.len();
+    });
+  })
+);
+test("a _ binder leaves the predicate's wildcards alone (CV-1a)", {
+  mut(c) := cv_some_copy();
+  assert(match(c.resume(i64(3)), .Yielded(v) => match(v, .Some(n) => (n == i64(3)), .None => false), .Complete(_) => false), "a Copy argument");
+  mut(d) := cv_some_owned();
+  assert(match(d.resume(ArrayList(u8).new()), .Yielded(v) => match(v, .Some(n) => (n == usize(0)), .None => false), .Complete(_) => false), "an owned argument");
+});
 test("a per-step clause no check reaches, or that reads what it may not, is E0948 (CV-1a)", {
   comptime_expect_error({
     _f :: (fn(ensures(yields(c, v => (v >= i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit))))(

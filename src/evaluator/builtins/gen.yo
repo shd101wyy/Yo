@@ -3123,6 +3123,9 @@ _clause_binders :: (fn(lhs : &AstExpr) -> Option(ArrayList(Token)))({
   );
   if(out.len() == usize(0), Option(ArrayList(Token)).None, Option(ArrayList(Token)).Some(out))
 });
+/// The name a clause binder binds: none for `_`, so a wildcard pattern in the
+/// predicate is never read as the binder.
+_binder_name :: (fn(t : &Token) -> String)(if(t.*.*.value.* == "_", String.new(), t.*.*.value.*.clone()));
 /// The shape a clause takes on an iterator result (`on_coro == false`) or a
 /// coroutine result.
 _clause_shape :: (fn(name : &String, g : &String, on_coro : bool) -> String)(
@@ -3274,7 +3277,7 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   // otherwise only inside `old(...)`, taken where the resume enters; in
   // `accepts`, directly, and never through `old(...)`.
   if(is_coro, {
-    a_name := binders(usize(0)).*.value.*.clone();
+    a_name := _binder_name(&binders(usize(0)));
     if(name == BF_ACCEPTS, {
       in_old := ArrayList(Token).new();
       _reads_by_old(&pred, false, true, &mut in_old);
@@ -3686,7 +3689,8 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
       if(_is_own_body(e), {
         return(Option(AstExpr).None);
       });
-      branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
+      is_cond := ast_expr_is_fn_call_of(e, "cond", Option(usize).None);
+      branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || is_cond);
       (changed : bool) = false;
       new_callee := match(
         recur(&callee.*, checks, item_ty, entry, argument_block),
@@ -3703,17 +3707,22 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
         if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
           match(
             &a,
-            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
-              recur(&arm(usize(1)), checks, item_ty, entry, argument_block),
-              .Some(nb) => {
+            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => {
+              // A `cond` arm's head is a condition, evaluated like any
+              // operand (`if(yield(x) < n, ...)`); a `match` arm's is a
+              // pattern.
+              head := if(is_cond, recur(&arm(usize(0)), checks, item_ty, entry, argument_block), Option(AstExpr).None);
+              body := recur(&arm(usize(1)), checks, item_ty, entry, argument_block);
+              if(head.is_some() || body.is_some(), {
                 changed = true;
                 arm2 := ArrayList(AstExpr).new();
-                arm2.push(Rc.clone(arm(usize(0))));
-                arm2.push(nb);
+                arm2.push(match(head, .Some(nh) => nh, .None => Rc.clone(arm(usize(0)))));
+                arm2.push(match(body, .Some(nb) => nb, .None => Rc.clone(arm(usize(1)))));
                 new_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
-              },
-              .None => new_args.push(Rc.clone(a))
-            ),
+              }, {
+                new_args.push(Rc.clone(a));
+              });
+            },
             Rc(.Atom(_, _)) => new_args.push(Rc.clone(a))
           );
         }, {
@@ -3912,7 +3921,8 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
       if(_is_own_body(e), {
         return(Option(AstExpr).None);
       });
-      branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
+      is_cond := ast_expr_is_fn_call_of(e, "cond", Option(usize).None);
+      branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || is_cond);
       (changed : bool) = false;
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
@@ -3921,17 +3931,22 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
         if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
           match(
             &a,
-            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
-              recur(&arm(usize(1)), checks, ret_ty),
-              .Some(nb) => {
+            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => {
+              // A `cond` arm's head is a condition, evaluated like any
+              // operand (`if(yield(x) < n, ...)`); a `match` arm's is a
+              // pattern.
+              head := if(is_cond, recur(&arm(usize(0)), checks, ret_ty), Option(AstExpr).None);
+              body := recur(&arm(usize(1)), checks, ret_ty);
+              if(head.is_some() || body.is_some(), {
                 changed = true;
                 arm2 := ArrayList(AstExpr).new();
-                arm2.push(Rc.clone(arm(usize(0))));
-                arm2.push(nb);
+                arm2.push(match(head, .Some(nh) => nh, .None => Rc.clone(arm(usize(0)))));
+                arm2.push(match(body, .Some(nb) => nb, .None => Rc.clone(arm(usize(1)))));
                 new_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
-              },
-              .None => new_args.push(Rc.clone(a))
-            ),
+              }, {
+                new_args.push(Rc.clone(a));
+              });
+            },
             Rc(.Atom(_, _)) => new_args.push(Rc.clone(a))
           );
         }, {
@@ -4104,7 +4119,7 @@ splice_yields_checks :: (
     lam_args := ast_call_args_unmarked(&cargs(usize(1)));
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
     bnames := ArrayList(String).new();
-    for(&binders, b => bnames.push(b.*.*.value.*.clone()));
+    for(&binders, b => bnames.push(_binder_name(b)));
     a_name := if(is_coro && (bnames.len() > usize(0)), bnames(usize(0)).clone(), String.new());
     pred := Rc.clone(lam_args(usize(1)));
     // A clause written inside another clause's predicate is checked by
@@ -4187,7 +4202,7 @@ splice_yields_checks :: (
     cl_lam := Rc.clone(ast_call_args_unmarked(&cl)(usize(1)));
     lam_args := ast_call_args_unmarked(&cl_lam);
     from := ArrayList(String).new();
-    from.push(match(_clause_binders(&lam_args(usize(0))), .Some(b) => b(usize(0)).*.value.*.clone(), .None => String.new()));
+    from.push(match(_clause_binders(&lam_args(usize(0))), .Some(b) => _binder_name(&b(usize(0))), .None => String.new()));
     to := ArrayList(String).new();
     to.push(String.from(_YIELDS_ITEM));
     hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env), &mut snapshots);
@@ -4311,7 +4326,7 @@ _splice_coro_checks :: (
     cl_lam := Rc.clone(ast_call_args_unmarked(&cl)(usize(1)));
     lam_args := ast_call_args_unmarked(&cl_lam);
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
-    a_name := match(binders.get(usize(0)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new());
+    a_name := match(binders.get(usize(0)).cloned(), .Some(b) => _binder_name(&b), .None => String.new());
     marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
     resumed := _hoist_resume_old(&marked, &a_name, &mut snap_names, &mut snap_values);
     made := contract_hoist_old(&resumed, &mut creation);
@@ -4328,7 +4343,7 @@ _splice_coro_checks :: (
       },
       (nm == BF_YIELDS) => {
         from := ArrayList(String).new();
-        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new()));
+        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_YIELDS_ITEM));
         yield_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed")));
@@ -4336,7 +4351,7 @@ _splice_coro_checks :: (
       },
       true => {
         from := ArrayList(String).new();
-        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => b.*.value.*.clone(), .None => String.new()));
+        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_CORO_RET));
         end_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed")));
