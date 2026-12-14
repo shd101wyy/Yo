@@ -461,6 +461,12 @@ with `--fuel N` defaulting to 2 and part of the cache key.
 **Verdict: adopt (i) and (ii), size S; (iii) on measurement.** Trigger:
 T4a's instantiation counts.
 
+*Measured 2026-12-15* ([`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md),
+DA2): a `logic` `fib` with `decreases(n)` is one symbol under an axiom that
+contains the symbol. `assert(fib(u32(0)) == u32(1))` is `unproven` at the 100M
+budget, about 27 s, where one unfolding refutes it; five definitions in the
+ports of Dafny's tutorial end the same way. (i) and (iii) are both DA2.
+
 ### F8 Default termination measure and structural ordering
 
 **F\*.** The default measure is "the lexicographic ordering of all the

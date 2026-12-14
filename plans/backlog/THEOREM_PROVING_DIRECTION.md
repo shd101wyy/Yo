@@ -25,6 +25,7 @@ The maintainer is right about the direction but has the wrong component in mind.
 | FSTAR | No tactic language (F12). Ambient SMTPat lemmas land with T1 (F3). Name the assumptions first (F4). | None landed | Yes. F3 contradicts LEAN §1. |
 | DEPENDENT_TYPES | No universes, Eq types or dependent matching | Stands | Yes |
 | ADA_SPARK | One user-facing solver; cvc5 only as a CI oracle. "364 of the 364 provable queries" proved, but the result "needs a harder corpus" (:21, :48). | None landed | Yes |
+| DAFNY_CANDIDATES (2026-12-15) | Partial correctness stays (D12), on Yo's own ground: Dafny proves termination by default. Measured against Dafny's tutorial: a `while` with no `invariant` is a subset error (DA1), and a recursive `logic` function unfolds with no bound, so five definitions there that have a counter-example end `unproven` (DA2, the measurement FSTAR F7(iii) waited for) | None of DA1 to DA7 landed | Yes |
 
 **What changed** (facts unless marked):
 
