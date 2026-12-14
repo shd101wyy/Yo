@@ -1,0 +1,24 @@
+//! A second free of a block that merged into the free block below it aborts
+//! with TlsfHeap's message: freeing `b` after `a` folds `b` into `a`'s free
+//! block, and the check must still see `b`'s own header as freed.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAllocator } :: import("std/allocator");
+{ Tlsf } :: import("std/heap/tlsf");
+registry :: import("std/heap/registry");
+_HEAP :: Array(u8, usize(65536)).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : false);
+main :: (fn() -> unit)({
+  a := unsafe(GlobalAllocator.malloc(usize(64)));
+  b := unsafe(GlobalAllocator.malloc(usize(64)));
+  c := unsafe(GlobalAllocator.malloc(usize(64)));
+  at_a := registry.address_of(a.unwrap());
+  at_b := registry.address_of(b.unwrap());
+  at_c := registry.address_of(c.unwrap());
+  println(`a, b, c side by side: ${(at_a < at_b) && ((at_b - at_a) == (at_c - at_b))}`);
+  unsafe(GlobalAllocator.free(a));
+  unsafe(GlobalAllocator.free(b));
+  unsafe(GlobalAllocator.free(b));
+  println("freed b twice");
+});
+export(main);

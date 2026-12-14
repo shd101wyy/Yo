@@ -408,7 +408,8 @@ export(main);
   as `FixedBufferAllocator`'s (E0911, E0912, E0909), and dropping the
   allocator while a block is live panics as it does.
 - **Exhaustion is `.None`** from the allocator; a placed `Box.new` then panics
-  with out of memory. A buffer above 4 GiB is used up to 4 GiB.
+  with out of memory. The classes reach 4 GiB less 17 bytes, so a larger
+  buffer is used up to that.
 - **A stale `Allocator` value panics**, as for `FixedBufferAllocator`.
 - **Thread-safe.** Every operation takes the allocator's lock.
 
@@ -744,7 +745,8 @@ export(main);
   in the program's zeroed data and needs no `malloc`, no mapping and no call at
   startup; the heap sets up its control block on the first allocation. Taking
   its address needs `pragma(Pragma.AllowUnsafe)`.
-- **The size is checked at compile time**: 64 KiB to 4 GiB, on every target.
+- **The size is checked at compile time**: 64 KiB (65,536 bytes) to 4 GiB less
+  17 bytes (4,294,967,279), on every target.
 - **Running out is an ordinary, reproducible event.** An allocation the region
   cannot serve fails with `out of memory: requested N bytes`, so a small region
   is a test of a program's behaviour at its limit.
@@ -755,8 +757,11 @@ export(main);
   `heap: peak 12.3 KiB of 256.0 KiB, 41 allocations, live at exit: 2 blocks / 96 bytes`.
   The line is printed by an `atexit` handler, which a `wasm32-unknown-emscripten`
   program does not run: there, call `report` at the end of `main`.
-- **Thread-safe**: every call takes the heap's lock. A double free, or a free of
-  a pointer outside the region, aborts with its message.
+- **Thread-safe**: every call takes the heap's lock. A free of a pointer outside
+  the region aborts with its message, and so does a double free, including one
+  of a block that merged with a free neighbour. The check reads the block's
+  header, so once a later allocation has reused that memory, a second free of
+  the old pointer cannot be told from a live block and is not detected.
 - **A large region costs compile time.** The compiler builds the array as a
   constant and writes it into the C: each MiB adds about 0.2 s and 34 MB to the
   compile and 1.7 s and 92 MB to an unoptimized C compile. Regions of a few MiB

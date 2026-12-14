@@ -555,7 +555,7 @@ from a larger one whose misaligned front goes back to the pool (or to the free b
 call (`ensure_ready`), so c0b-2's `heap.Tlsf` adds a `GlobalAlloc` impl and a lock over it without rewriting the
 algorithm. It takes no lock; the owner serializes. `TlsfAllocator` is the value face over a borrowed buffer, as
 `FixedBufferAllocator` is (a registry slot, the slot's lock, the drop check, the ticket). The region is trimmed to
-16-byte boundaries and to 4 GiB (the classes' range). "Over any backing allocator" above is a borrowed buffer, which
+16-byte boundaries and to 4 GiB less 17 bytes (the classes' range). "Over any backing allocator" above is a borrowed buffer, which
 any allocator's block can be lent as. Tests: `std/heap/tlsf.test.yo`, `tlsf-raw.test.yo` (whose stress harness runs
 20,000 random allocations, frees and reallocs over a 4 MiB page block, checks every byte of every live block, and
 ends with one block of 7/8 of the region), and the cli-case `heap-tlsf-dropped-with-a-live-block-panics`.
@@ -770,7 +770,7 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
        that is not null, a function or `addr_of` of a `::` constant); also a by-value use of `global_allocator`.
     3. A value whose type has no `GlobalAlloc` impl.
     4. `heap.Mimalloc` on wasm (`--allocator mimalloc` with a wasm target has been an error since 2026-10-24).
-    5. The `heap.Tlsf` constructor's compile-time check (a region under the minimum or over 4 GiB), on every target.
+    5. The `heap.Tlsf` constructor's compile-time check (a region under 64 KiB or over 4 GiB less 17 bytes), on every target.
     6. A `GlobalAlloc` method that allocates through the global allocator: a runtime abort under the debug wrapper
        now, a compile error once §7.6's `noalloc` exists (§7.3 C5).
   - Add a module-level link-source declaration, so that reaching `std/heap/mimalloc` links
@@ -903,7 +903,9 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   - **`heap.Tlsf` (`std/heap/tlsf.yo`).** `TlsfAlloc(N)` holds `region : *Array(u8, N)` and a `TlsfHeap` behind a
     compare-and-swap spin lock; the heap is laid over the region on the first call, which also registers the atexit
     report through a `::` atomic slot. `Tlsf(region : addr_of(_HEAP), report_at_exit : …)` checks 64 KiB ≤ N ≤
-    4 GiB at compile time. `TlsfHeap`'s two aborts are `__yo_panic` with literal messages (finding 3). Counts:
+    4 GiB − 17 bytes at compile time. `TlsfHeap`'s two aborts are `__yo_panic` with literal messages (finding 3); a
+    block that merges into its free lower neighbour has its own header marked freed, so its second free aborts too
+    (`issues/fixed/2026-12-14-a-tlsf-double-free-of-a-block-merged-into-its-lower-neighbour-is-not-detected.md`). Counts:
     `live_blocks`, `live_bytes`, `peak_bytes`, `allocations`, `capacity`; `report` prints the exit line on demand.
     A root that declares it needs `Pragma.AllowUnsafe` (`addr_of` is a raw pointer). The methods share code through
     free functions (finding 2, `issues/2026-12-12-a-sibling-call-in-a-value-generic-impl-checks-the-value-parameter-as-a-type.md`).
@@ -946,9 +948,11 @@ the rejected alternatives and §11.1, the placement allocator a user writes. Gen
   - **The debug wrapper over a user allocator.** `yo test --allocator debug` over that root reports a leak, and its
     report counts blocks that came through `LiveCount`'s `alloc`. A `GlobalAlloc` whose `alloc` builds a `String`
     aborts with "the global allocator allocated through itself" (error 6).
-  - **`heap.Tlsf` and `heap.Debug` (VERDICTS-115).** A double free under a `Tlsf` root aborts, and under a `Debug`
+  - **`heap.Tlsf` and `heap.Debug` (VERDICTS-115).** A double free under a `Tlsf` root aborts (one case frees a block
+    that merged into its free lower neighbour, `heap-tlsf-double-free-after-a-merge-aborts`), and under a `Debug`
     root; a threaded workload on a `Tlsf` root; a generic impl as the declared heap compiles and runs; a region
-    under 64 KiB fails to compile.
+    under 64 KiB fails to compile. *As built:* neither heap can check a second free once a later allocation has
+    reused the memory of the block's header; the manual says so.
   - **The hot path.** Under `--optimize 2`, the emitted C of a `heap.System` root calls `malloc` from
     `__yo_malloc` with no indirect call. `check src/main.yo` allocation counts and RSS stay within the
     ratchets. The before and after of `check ./src` on a stage-2 binary (wall, peak RSS, without `--emit-c`) are recorded

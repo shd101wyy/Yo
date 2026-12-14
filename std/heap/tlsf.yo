@@ -26,7 +26,8 @@
 //!   panics, and a stale `Allocator` value panics, as for
 //!   `FixedBufferAllocator`.
 //! - **Exhaustion is `.None`** from the allocator (a placed `Box.new` then
-//!   panics with out of memory). A buffer above 4 GiB is used up to 4 GiB.
+//!   panics with out of memory). The classes reach 4 GiB less 17 bytes, so a
+//!   larger buffer is used up to that (trimmed to 16-byte boundaries).
 //! - **Thread-safe.** Every operation takes the allocator's lock.
 //!
 //! The algorithm is `TlsfHeap`, whose state is a value with no heap block and
@@ -44,7 +45,8 @@
 //! export(main);
 //! ```
 //!
-//! - **The size is checked at compile time**: 64 KiB to 4 GiB.
+//! - **The size is checked at compile time**: 64 KiB (65,536 bytes) to 4 GiB
+//!   less 17 bytes (4,294,967,279).
 //! - **Thread-safe**: every call takes a spin lock; the heap is laid over the
 //!   region by the first call.
 //! - **Counts** (`live_blocks`, `live_bytes`, `peak_bytes`, `allocations`,
@@ -242,8 +244,8 @@ _setup :: (fn(h : *TlsfHeap) -> unit)({
 impl(
   TlsfHeap,
   /// A heap over `len` bytes at `base`, set up by its first call. The region
-  /// is trimmed to 16-byte boundaries and to 4 GiB; a region too small for the
-  /// control block serves nothing.
+  /// is trimmed to 16-byte boundaries and to 4 GiB less 17 bytes; a region
+  /// too small for the control block serves nothing.
   over : (fn(base : *u8, len : usize) -> Self)({
     addr := registry.address_of((*void)(base));
     skip := ((_GRAN - (addr % _GRAN)) % _GRAN);
@@ -459,6 +461,12 @@ _free_block :: (fn(h : *TlsfHeap, p : *void) -> unit)({
       prev := unsafe(b.*.prev_phys).unwrap();
       _remove(h, prev);
       unsafe(prev.*.size = ((prev.*.size & _FLAGS) | (_bsize(prev) + _bsize(b))));
+      // `b`'s header now lies inside `prev`'s free block, past its free-list
+      // links (`prev` holds at least `_MIN_BLOCK` bytes). Mark it free, so a
+      // second free of the same pointer meets the check above instead of
+      // merging `prev` again. A free block after `b`, absorbed above, keeps
+      // its own header's free bit.
+      unsafe(b.*.size = (b.*.size | _FREE));
       b = prev;
     },
     true => ()
@@ -830,14 +838,15 @@ impl(
 /// global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
 /// ```
 ///
-/// The region must hold 64 KiB to 4 GiB, checked at compile time.
+/// The region must hold 64 KiB (65,536 bytes) to 4 GiB less 17 bytes
+/// (4,294,967,279), checked at compile time.
 /// `report_at_exit` prints the report line when the process exits, with
 /// `live at exit:` for its counts.
 Tlsf :: (
   fn(generic(N : usize), comptime(region) : *Array(u8, N), comptime(report_at_exit) : bool) -> comptime(TlsfAlloc(N))
 )({
   comptime_assert(N >= _MIN_GLOBAL_REGION, "Tlsf: the region is smaller than 64 KiB");
-  comptime_assert(N <= _MAX_REGION, "Tlsf: the region is larger than 4 GiB");
+  comptime_assert(N <= _MAX_REGION, "Tlsf: the region is larger than 4294967279 bytes (4 GiB less 17)");
   TlsfAlloc(N)(
     region : region,
     global : _TlsfGlobal(

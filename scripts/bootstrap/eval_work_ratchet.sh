@@ -17,7 +17,7 @@
 # vendored mimalloc statically, so the job recompiles the stage-2 C with
 # `-I scripts/bootstrap/libc_mimalloc`, whose stand-in <mimalloc.h> maps the
 # mi_* calls onto malloc/free (the emitted C has no silent fallback: without a
-# <mimalloc.h> it stops at #error). The script refuses a binary that does not
+# <mimalloc.h> it fails at its #include). The script refuses a binary that does not
 # import malloc, and a count below a floor (a wrong binary measures ~nothing).
 #
 # Fails BOTH ways like memory_ratchet.sh: more than TOL_PCT above the baseline
