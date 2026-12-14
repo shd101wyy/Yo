@@ -1,15 +1,25 @@
 # GENERATORS.md §9.4 and COROUTINES.md §6: the contract fixtures, written by G-0c as plain
-# files and joined to tests/spec by G-3. G15a (v0.2.88) makes `yields` a spec form and checks
-# it at run time; the proofs are G15b. COROUTINES CV-1a (C-3, v0.2.89) adds `accepts` and
-# `completes` and checks the three at run time; the proofs are CV-1b (VERDICTS-118). The second
-# column is what the proofs expect, the third where each row is checked today.
-# fixture	expected (G-3, CV-1b)	checked by (G15a, CV-1a)
-yields-evens	proves	G15b; today `subset-error`
-yields-sum-below	proves (both functions)	G15b
-yields-off-by-one	refuted at the yield, counter-example an odd item	G15b
-yields-try-forbidden-err	refuted at the try	G15b; its run-time twin is tests/cli-cases/contracts-runtime-yields-checks-a-try-failure
+# files and joined to tests/spec by G-3. G15a (v0.2.88) made `yields` a spec form checked at
+# run time; G15b (v0.2.89) proves it. COROUTINES CV-1a (C-3, v0.2.89) adds `accepts` and
+# `completes` and checks the three at run time; their proofs are CV-1b (VERDICTS-118). The
+# proof fixtures live in tests/spec/fixtures (`valid` proves, `negative` is refuted or outside
+# the subset): tests/internal/verifier-negative.test.yo runs them, and
+# scripts/verify-both-modes.py sweeps `valid` in both modes. The third column says where each
+# row is checked.
+# fixture	expected (G-3, CV-1b)	checked by
+yields-evens	proves	tests/spec/fixtures/valid (G15b; `n` carries the bound the step needs)
+yields-sum-below	proves (both functions)	tests/spec/fixtures/valid (G15b; the consumer bounds its own count, §7 "As built")
+yields-off-by-one	refuted at the yield, counter-example an odd item	tests/spec/fixtures/negative (G15b)
+yields-try-forbidden-err	refuted at the try	tests/spec/fixtures/negative (G15b); its run-time twin is tests/cli-cases/contracts-runtime-yields-checks-a-try-failure
+yields-next-arm	proves: the `.Some(x)` arm of a `next`, on the call and on a name that holds the generator	tests/spec/fixtures/valid (G15b)
+yields-next-none-arm	refuted: the `.None` arm of a `next` is reachable	tests/spec/fixtures/negative (G15b)
+yields-sum-unbounded	refuted: §7's first `sum_below`, `invariant(acc >= i64(0))` alone	tests/spec/fixtures/negative (G15b)
+yields-for-without-invariant	subset-error: a generator `for` needs its leading `invariant(...)`	tests/spec/fixtures/negative (G15b; no solver)
+yields-old	proves: `old(n)` in the clause, at the producer's entry and at the consumer's call	tests/spec/fixtures/valid (G15b)
+yields-mut-param-generator	subset-error: a call to a generator function with a `&mut` parameter, whatever consumes the generator	tests/spec/fixtures/negative (G15b; no solver; issues/fixed/2026-12-14-a-generator-writes-its-mut-argument-after-the-call.md)
+yields-hand-written-consumer	subset-error: a `for` or a `next()` over a hand-written iterator's result assumes nothing	tests/spec/fixtures/negative (G15b; no solver; issues/fixed/2026-12-14-a-consumer-assumes-a-hand-written-iterators-yields-clause.md)
 yields-mut-param-without-old	form error: the clause reads a `&mut` parameter's referent without old	tests/cli-cases/check-a-yields-clause-reading-a-mut-parameter-is-e0948 (E0948)
-yields-hand-written	form error: no check reaches the clause; a hand-written iterator states its contract on `next`	tests/internal/verifier-assumed.test.yo (E0948)
+yields-hand-written	subset-error, not ok	tests/internal/verifier-assumed.test.yo
 yields-runtime-assert	runtime mode: the assert fires at the yield of the third item	tests/cli-cases/contracts-runtime-yields-fails-at-an-item
 coro-mean	proves	runs clean (tests/coroutines.test.yo); `subset-error` (tests/internal/verifier-assumed.test.yo)
 coro-exchange	proves	runs clean (tests/coroutines.test.yo)

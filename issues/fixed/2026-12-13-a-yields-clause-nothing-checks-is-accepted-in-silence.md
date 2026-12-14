@@ -7,8 +7,10 @@ violates its `yields` clause runs to the end with exit 0, and for one shape
 **Status: FIXED** (`v0288/yieldsfix`): the body may bind locals before its `gen`
 expression and is checked; a `yields` clause inside another expression is
 E0948. COROUTINES CV-1a generalizes the fix to the three per-step clauses
-(`yields`, `accepts`, `completes`) on a `gen` or a `coro` body, and makes the
-hand-written shape E0948 too.
+(`yields`, `accepts`, `completes`) on a `gen` or a `coro` body, and makes a
+clause on a hand-written coroutine E0948. A hand-written iterator's `yields`
+clause stays outside the verifier's subset (G15b: a consumer of its result
+assumes nothing).
 
 Found by Fable while probing for VERDICTS-118 (F14, probes `f1`, `f2` and `f3`).
 
@@ -52,7 +54,7 @@ over the same one-expression `gen` body, printed `1 0 -1` and exited 0 too.
 
 The third shape, `f1`, puts the clause on a function that returns a
 hand-written iterator. G15a accepted it by design and reported it outside the
-verifier's subset.
+verifier's subset; it still is (below).
 
 ## Root cause
 
@@ -82,10 +84,15 @@ the argument cannot run, and no `yield` saw it.
   `ensures` argument other than the whole argument, or inside another
   clause's predicate, is E0948, with the help
   `ensures(A, yields(g, v => P))`.
-- A clause on a function whose body does not end in a `gen` or `coro`
-  expression is E0948 (the hand-written shape, `f1`; VERDICTS-118 amendment 3):
-  its help says a hand-written iterator states its contract on its `next`, a
-  hand-written coroutine on its `resume`.
+- A coroutine clause on a function whose body does not end in a `coro`
+  expression is E0948 (VERDICTS-118 amendment 3): its help says a
+  hand-written coroutine states its contract on its `resume`.
+
+A hand-written iterator's result (probe `f1`) is unchanged: G15a's design
+reports it outside the verifier's subset, G15b makes a `for` or a `next()` over
+it assume nothing
+(`issues/fixed/2026-12-14-a-consumer-assumes-a-hand-written-iterators-yields-clause.md`),
+and SE Generation B (F4) makes it fail the build.
 
 A clause that cannot run is E0948 as well:
 `issues/fixed/2026-12-13-a-yields-clause-over-forall-is-an-uncoded-error.md`.
@@ -94,5 +101,6 @@ Tests: `tests/cli-cases/contracts-runtime-yields-checks-after-a-statement`,
 `tests/cli-cases/check-a-yields-clause-inside-a-conjunction-is-e0948`,
 `tests/generators.test.yo` ("a yields clause no check reaches is E0948;
 statements before the gen are checked"),
-`tests/internal/verifier-assumed.test.yo` (`yields-hand-written` is E0948) and
+`tests/internal/verifier-assumed.test.yo` (`yields-hand-written` is a
+`subset-error`) and
 `tests/coroutines.test.yo` for the coroutine forms.

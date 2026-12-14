@@ -1,6 +1,6 @@
 # A `yields` clause on a hand-written iterator is told it is on a coroutine
 
-**Severity:** S3 — the E0948 for a `yields` clause on a function that returns a hand-written iterator names the wrong construct and gives a repair that does not apply: "does not end in a `coro` expression" and "state a hand-written coroutine's contract on its `resume`", for a type that has a `next` and no `resume`.
+**Severity:** S2 — a `yields` clause on a function that returns a hand-written iterator was read as a coroutine clause: it is E0948 that names the wrong construct and gives a repair that does not apply ("does not end in a `coro` expression", "state a hand-written coroutine's contract on its `resume`", for a type that has a `next` and no `resume`). After the G15b merge a hand-written iterator's clause is accepted (a `subset-error` in `yo verify`, GENERATORS §7), so the misreading rejects a valid program. Found and fixed on the lane branch `v0289/coro3`, never released.
 
 ## Reproducer
 
@@ -12,7 +12,7 @@ error[E0948]: This `yields` clause is on a function whose body does not end in a
 help: state a hand-written coroutine's contract on its `resume`
 ```
 
-`tests/internal/verifier-assumed.test.yo`, "a per-step clause is a subset-error until its proof, and E0948 on a hand-written iterator", failed on it (exit 6).
+`tests/internal/verifier-assumed.test.yo` failed on it (exit 6).
 
 ## Root cause
 
@@ -20,8 +20,8 @@ help: state a hand-written coroutine's contract on its `resume`
 
 ## Fix
 
-`splice_yields_checks` receives the result's evaluated type and reads its kind as `evaluate_yields` does: a `coro` body's coroutine, or a type with a `Yield` and no `Item` (a hand-written coroutine), is a coroutine; anything else is an iterator. Both messages take that answer.
+`splice_yields_checks` receives the result's evaluated type and reads its kind as `evaluate_yields` does: a `coro` body's coroutine, or a type with a `Yield` and no `Item` (a hand-written coroutine), is a coroutine; anything else is an iterator. Both the E0948 for a hand-written coroutine and the nested-clause message take that answer; a hand-written iterator's clause is not an error (`splice_yields_checks` leaves its body unchanged).
 
 ## Tests
 
-`tests/internal/verifier-assumed.test.yo`, "a per-step clause is a subset-error until its proof, and E0948 on a hand-written iterator (no solver needed)": fails before (the message names `coro`), passes after. `tests/coroutines.test.yo`'s hand-written coroutine case keeps "does not end in a `coro` expression".
+`tests/internal/verifier-assumed.test.yo`, "a yields clause on a hand-written iterator's result is outside the subset, never ok (no solver needed)": fails before (E0948 naming `coro`), passes after. `tests/coroutines.test.yo`'s hand-written coroutine case keeps "does not end in a `coro` expression".

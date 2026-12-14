@@ -1,0 +1,42 @@
+// GENERATORS.md §9.4: `sum_below` relies on `evens`'s clause and proves. The consumer
+// assumes the clause for `v` at the head of each iteration of the `for`. A `yields`
+// clause says what each item satisfies and nothing about how many items a generator
+// yields, so a sum that grows bounds its own count: `count <= n` and
+// `acc <= (i64(count) << i64(31))` keep the `i64` addition from wrapping. §7's first
+// `sum_below`, `invariant(acc >= i64(0))` alone, is refuted
+// (`../negative/yields-sum-unbounded.yo`).
+pragma(Pragma.Verify);
+evens :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(2147483646)),
+    ensures(yields(g, v => ((v >= i32(0)) && ((v < n) && ((v % i32(2)) == i32(0))))))
+  ) -> (g : Impl(Iterator(Item := i32)))
+)(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, {
+      invariant((i >= i32(0)) && ((i % i32(2)) == i32(0)));
+      yield(i);
+      i = (i + i32(2));
+    });
+  })
+);
+sum_below :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(2147483646)),
+    ensures(r >= i64(0))
+  ) -> (r : i64)
+)({
+  mut(acc) := i64(0);
+  mut(count) := i32(0);
+  for(evens(n), v => {
+    invariant(acc >= i64(0), count >= i32(0), count <= n, acc <= (i64(count) << i64(31)));
+    if(count < n, {
+      acc = (acc + i64(v));
+      count = (count + i32(1));
+    });
+  });
+  acc
+});

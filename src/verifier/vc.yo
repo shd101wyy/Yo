@@ -34,6 +34,9 @@ pragma(Pragma.AllowUnsafe);
   BF_DECREASES,
   BF_CORO,
   BF_YO_CORO_RESUME,
+  BF_GEN,
+  BF_YIELD,
+  BF_YIELDS,
   ast_expr_id,
   ast_expr_token,
   ast_expr_text,
@@ -42,12 +45,15 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_atom,
   ast_expr_is_atom_of,
   ast_expr_to_string,
+  ast_call_args_unmarked,
+  ast_expr_is_capture_list_params,
+  ast_expr_is_capture_mode_entry,
   make_err_expr,
   for_desugar_site_of,
   ast_rewritten_node
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
-{ lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to } :: import("../expr-info.yo");
+{ lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref } :: import("../types/definitions.yo");
 { canonical_module_path } :: import("../utils.yo");
 { unique_box_payload_type } :: import("../types/guards.yo");
@@ -74,6 +80,10 @@ pragma(Pragma.AllowUnsafe);
   _is_contract_assert_call
 } :: import("../evaluator/builtins/contracts.yo");
 { trait_member_is_observer } :: import("../evaluator/values/type-trait-methods.yo");
+{ resolve_assoc_type_for_target } :: import("../evaluator/trait-checking.yo");
+/// GENERATORS G15b: the `gen` expression a function's body ends in, the
+/// generator whose `yield`s owe its `yields` clauses.
+{ yields_body_gen_call, gen_type_info_of } :: import("../evaluator/builtins/gen.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -99,6 +109,7 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 {
   get_func_requires_exprs,
   get_func_ensures_exprs,
+  has_func_gen_body,
   get_func_return_label,
   get_func_decreases_expr,
   get_func_refined_params,
@@ -933,6 +944,35 @@ VcBodyResult :: struct(
 /// index `idx_name` from 0 to `len(list)`, `x` is `list[idx]`, and
 /// `produced(<coll_name>)` is the list cut at the index.
 ForFrame :: struct(idx_name : String, coll_name : String, list : VcTerm, elem : VcSort, elem_name : String);
+/// GENERATORS G15b (plans/backlog/GENERATORS.md §7): a `yields(g, v => P)`
+/// clause of an `ensures`, as its two parts — the item's name `v` and `P`.
+YieldsClause :: struct(binder : AstExpr, pred : AstExpr);
+/// The generator a call returned (G15b): the FuncVal id of its function, its
+/// parameters bound to the call's argument terms, and the function's
+/// `yields` clauses. A consumer assumes each clause about every item it
+/// receives (`_gen_facts_term`); they are not facts about the call's result.
+/// `made_by_gen`: the function's body ends in a `gen` expression, whose
+/// `yield`s owe the clauses (`_yield_stmt_term`). A hand-written iterator's
+/// result owes them nowhere, so no consumer may assume them.
+GenSource :: struct(
+  fid : String,
+  params : ArrayList(String),
+  args : ArrayList(VcTerm),
+  clauses : ArrayList(AstExpr),
+  made_by_gen : bool
+);
+derive(GenSource, Clone);
+/// The result of `f(args).next()` (`_gen_next_term`): its fresh term, the
+/// `.Some` test over it, and the generator it came from. A `match` arm that
+/// binds the `.Some` payload assumes the generator's clauses about it
+/// (`_gen_item_facts`).
+GenItem :: struct(scrut : VcTerm, some : VcTerm, source : GenSource);
+derive(GenItem, Clone);
+/// A verified `for(f(args), x => body)` over a generator (G15b): the loop
+/// variable, the item's sort, and the generator whose clauses each item
+/// satisfies.
+GenLoop :: struct(elem_name : String, elem_sort : VcSort, source : GenSource);
+derive(GenLoop, Clone);
 VcCtx :: struct(
   table : ExprInfoTable,
   fn_name : String,
@@ -1090,7 +1130,26 @@ VcCtx :: struct(
   /// The verified function writes a `requires`, an `ensures` or a refined
   /// parameter (D6 of plans/backlog/DEFAULT_ON_VERIFICATION.md): none of its
   /// obligations is automatic (`VcObligation.automatic`).
-  (has_contract : bool) ?= false
+  (has_contract : bool) ?= false,
+  /// GENERATORS G15b: this function's `yields` clauses and, each, its index
+  /// among the `ensures` (its obligation at a `yield` is `yields#<index>`),
+  /// and the `gen` call its body ends in: the generator whose `yield`s owe
+  /// them (`_yield_stmt_term`). Empty, and `.None`, without a clause.
+  own_yields : ArrayList(AstExpr),
+  own_yields_idx : ArrayList(usize),
+  own_gen : Option(AstExpr),
+  /// > 0 inside that generator's body (`_gen_term`): a `yield` there owes
+  /// the clauses, and a `return` ends the generator, owing nothing.
+  gen_depth : usize,
+  /// Every generator a call returned, by the name of the call's fresh
+  /// result term: read through that term by the consumer that takes the
+  /// call's items at once (`_gen_source_of_call`) and by a NAME that still
+  /// holds the result (`mut(g) := f(args); g.next()`, `for(g, x => …)`). A
+  /// rebind of the name gives it another term, and the entry no longer
+  /// applies (`_gen_held`).
+  gen_values : HashMap(String, GenSource),
+  /// The items of the `f(args).next()` calls walked so far.
+  gen_items : ArrayList(GenItem)
 );
 derive(ForFrame, Clone);
 _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String) -> VcCtx)(
@@ -1140,7 +1199,13 @@ _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String)
     is_proof_task : false,
     own_ensures : ArrayList(AstExpr).new(),
     own_return_label : Option(String).None,
-    foreign_body_depth : usize(0)
+    foreign_body_depth : usize(0),
+    own_yields : ArrayList(AstExpr).new(),
+    own_yields_idx : ArrayList(usize).new(),
+    own_gen : Option(AstExpr).None,
+    gen_depth : usize(0),
+    gen_values : HashMap(String, GenSource).new(),
+    gen_items : ArrayList(GenItem).new()
   )
 );
 _next_fresh :: (fn(ctx : &mut VcCtx) -> usize)({
@@ -2261,6 +2326,22 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_atom_of(e, BK_RETURN), {
     return(_return_term(ctx, e));
   });
+  // GENERATORS G15b: a `yield(e)` owes the `yields` clauses at the site, and
+  // the `gen` expression they are about is walked for them. Both come before
+  // the typed-expression gate: the raw `yield` node is gone from the body
+  // the run-time splice checks (`splice_yields_checks`).
+  if(ast_expr_is_fn_call_of(e, BF_YIELD, Option(usize).Some(usize(1))), {
+    return(_yield_stmt_term(ctx, e));
+  });
+  if(ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).Some(usize(1))), {
+    match(
+      _gen_term(ctx, e),
+      .Some(gt) => {
+        return(gt);
+      },
+      .None => ()
+    );
+  });
   // `r.*` on a reference binding (decision 43 step 2 N1e-1) reads the
   // referent: the evaluator rewrote it to the name `r` itself.
   if(ast_expr_is_fn_call_of(e, ".", .Some(usize(2))), {
@@ -2458,6 +2539,13 @@ _return_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
     _fail_subset(ctx, String.from("return(...) in a body walked for its meaning (it leaves that body, which the walk does not model)"), e);
     return(Option(VcTerm).None);
   });
+  // GENERATORS G15b: a `return` in the generator's body ends the generator
+  // (its consumer's `next()` returns `.None`). It does not leave the
+  // function, which returns the generator itself, and owes nothing.
+  if(ctx.gen_depth > usize(0), {
+    ctx.path_dead = true;
+    return(Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true))));
+  });
   value := match(
     _fn_call_args(e).get(usize(0)).cloned(),
     .Some(a) => match(
@@ -2535,11 +2623,19 @@ _emit_exit_ensures :: (fn(ctx : &mut VcCtx, value : &VcTerm, at : Option(AstExpr
   enss := ctx.own_ensures.clone();
   (ei : usize) = usize(0);
   while(ei < enss.len(), {
+    // GENERATORS G15b: a `yields` clause is owed at each `yield` of the
+    // generator (`_yield_stmt_term`), not at an exit of the function.
     match(
-      _expr_term(ctx, enss.get(ei).cloned().unwrap()),
-      .Some(ett) => {
-        _emit(ctx, `ensures#${ei.to_string()}${suffix}`, ArrayList(VcTerm).new(), &ett);
-      },
+      enss.get(ei).cloned(),
+      .Some(ens) => if(!_is_yields_clause(&ens), {
+        match(
+          _expr_term(ctx, &ens),
+          .Some(ett) => {
+            _emit(ctx, `ensures#${ei.to_string()}${suffix}`, ArrayList(VcTerm).new(), &ett);
+          },
+          .None => ()
+        );
+      }),
       .None => ()
     );
     ei = (ei + usize(1));
@@ -3411,6 +3507,9 @@ _arm_ir_bind_into :: (
     .Wildcard => true,
     .Bind(name, _, _) => {
       _bind_one(name.clone(), scrut, ctx, saved_names, saved_vals);
+      // GENERATORS G15b: the payload of a `next()` result satisfies the
+      // generator's `yields` clauses, under this arm's own test.
+      _gen_item_facts(ctx, scrut, arm_expr_of(p), parts);
       true
     },
     .At(name, _, _, Box(sub)) => {
@@ -3590,6 +3689,503 @@ _variant_accessors :: (fn(e_ty : &TypeValue, variant : &String, count : usize) -
     i = (i + usize(1));
   });
   out
+});
+// ============================================================================
+// GENERATORS G15b (plans/backlog/GENERATORS.md §7): `yields(g, v => P)`
+// ============================================================================
+/// `e` is a whole `yields(g, v => P)` clause.
+_is_yields_clause :: (fn(e : &AstExpr) -> bool)(ast_expr_is_fn_call_of(e, BF_YIELDS, Option(usize).Some(usize(2))));
+/// The `v` and the `P` of the `yields(g, v => P)` clause `e`; `.None` for any
+/// other expression.
+_yields_parts :: (fn(e : &AstExpr) -> Option(YieldsClause))({
+  if(!_is_yields_clause(e), {
+    return(Option(YieldsClause).None);
+  });
+  args := ast_call_args_unmarked(e);
+  lam := match(
+    args.get(usize(1)).cloned(),
+    .Some(l) => l,
+    .None => {
+      return(Option(YieldsClause).None);
+    }
+  );
+  if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
+    return(Option(YieldsClause).None);
+  });
+  lam_args := ast_call_args_unmarked(&lam);
+  match(
+    (lam_args.get(usize(0)).cloned(), lam_args.get(usize(1)).cloned()),
+    (.Some(v), .Some(p)) => Option(YieldsClause).Some(YieldsClause(binder : v, pred : p)),
+    _ => Option(YieldsClause).None
+  )
+});
+/// The `yields` clauses among the `ensures` `enss`, in order.
+_yields_clauses_in :: (fn(enss : &ArrayList(AstExpr)) -> ArrayList(AstExpr))({
+  out := ArrayList(AstExpr).new();
+  for(enss, c => {
+    if(_is_yields_clause(c), {
+      out.push(Rc.clone(c.*));
+    });
+  });
+  out
+});
+/// The FuncVal id of the function the plain call `e` calls, when that
+/// function's `ensures` has a `yields` clause (GENERATORS §7's generator
+/// function); `.None` for any other call.
+_gen_call_fid :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(String))(
+  match(
+    e,
+    Rc(.FnCall(_, f, _, _, _)) => match(
+      expr_info_table_get(&ctx.table, ast_expr_id(&f.*)),
+      .Some(ci) => match(
+        ci.value(),
+        .Some(Rc(.FuncVal(fvd, _))) => cond(
+          (_yields_clauses_in(&get_func_ensures_exprs(fvd.*.func_id.clone())).len() > usize(0)) => Option(String).Some(fvd.*.func_id.clone()),
+          true => Option(String).None
+        ),
+        _ => Option(String).None
+      ),
+      .None => Option(String).None
+    ),
+    Rc(.Atom(_, _)) => Option(String).None
+  )
+);
+/// The generator the name `e` still holds (`mut(g) := f(args)`, then `g`
+/// unchanged): its term is still the call's result. `.None` for anything
+/// else, and after a rebind (a loop's havoc, a `&mut` call).
+_gen_held :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(GenSource))({
+  if(!ast_expr_is_atom(e), {
+    return(Option(GenSource).None);
+  });
+  term := match(
+    ctx.vars.get(ast_expr_text(e).*.clone()).cloned(),
+    .Some(t) => t,
+    .None => {
+      return(Option(GenSource).None);
+    }
+  );
+  match(
+    &term,
+    Rc(.Var(n, _)) => ctx.gen_values.get(n.clone()).cloned(),
+    _ => Option(GenSource).None
+  )
+});
+/// The generator the call `coll` to the generator function `gfid` returns:
+/// the call is walked here (it proves the `requires`), and the generator is
+/// the one recorded under the call's own fresh result term
+/// (`_callee_call_term`), so no other call's generator can stand for it.
+_gen_source_of_call :: (fn(ctx : &mut VcCtx, coll : &AstExpr, gfid : &String) -> Option(GenSource))({
+  term := match(
+    _expr_term(ctx, coll),
+    .Some(t) => t,
+    .None => {
+      return(Option(GenSource).None);
+    }
+  );
+  match(
+    &term,
+    Rc(.Var(n, _)) => match(
+      ctx.gen_values.get(n.clone()).cloned(),
+      .Some(gs) => cond(
+        (gs.fid == gfid.*) => Option(GenSource).Some(gs),
+        true => Option(GenSource).None
+      ),
+      .None => Option(GenSource).None
+    ),
+    _ => Option(GenSource).None
+  )
+});
+/// An `Option(Item)` type's enum id and the sort of the item its `Some`
+/// carries; `.None` for any other type, and for an item outside the subset.
+OptionParts :: struct(e_id : String, item_sort : VcSort);
+_option_parts :: (fn(t : &TypeValue) -> Option(OptionParts))({
+  inner := t_refine_inner(t);
+  match(
+    &inner,
+    Rc(.EnumT({ id : o_id, variant_names : o_names, variant_fields : o_fields, is_reference_semantics : o_ref })) => cond(
+      (o_ref.* || (o_id.len() == usize(0))) => Option(OptionParts).None,
+      true => {
+        vi := _variant_index_of(&o_names.*, &String.from("Some"));
+        match(
+          o_fields.get(vi),
+          .Some(vfs) => cond(
+            ((vi >= o_names.len()) || (vfs.len() != usize(1))) => Option(OptionParts).None,
+            true => match(
+              vfs.get(usize(0)),
+              .Some(ft) => match(
+                _type_sort(&ft),
+                .Some(fs) => Option(OptionParts).Some(OptionParts(e_id : o_id.clone(), item_sort : fs)),
+                .None => Option(OptionParts).None
+              ),
+              .None => Option(OptionParts).None
+            )
+          ),
+          .None => Option(OptionParts).None
+        )
+      }
+    ),
+    _ => Option(OptionParts).None
+  )
+});
+/// What the generator `src`'s clauses say about the item `item`: one term
+/// per clause, `P[v := item]`. GENERATORS §7: "`P` reads `v` and the
+/// function's parameters as they were at the call", so the function's
+/// parameters are bound to the call's arguments and `old(p)` reads one.
+/// `.None` when a clause is outside the subset (recorded at `at`).
+_gen_facts_term :: (fn(ctx : &mut VcCtx, src : &GenSource, item : &VcTerm, at : &AstExpr) -> Option(ArrayList(VcTerm)))({
+  saved_names := ArrayList(String).new();
+  saved_vals := ArrayList(Option(VcTerm)).new();
+  pre_map := HashMap(String, VcTerm).new();
+  (pi : usize) = usize(0);
+  while(pi < src.params.len(), {
+    match(
+      src.args.get(pi).cloned(),
+      .Some(a_term) => {
+        _bind_one(&src.params.get(pi).cloned().unwrap(), &a_term, ctx, &mut saved_names, &mut saved_vals);
+        pre_map.insert(src.params.get(pi).cloned().unwrap(), Rc.clone(a_term));
+        ()
+      },
+      .None => ()
+    );
+    pi = (pi + usize(1));
+  });
+  saved_pre := ctx.call_pre.clone();
+  ctx.call_pre = Option(HashMap(String, VcTerm)).Some(pre_map);
+  saved_label_depth := ctx.label_depth;
+  ctx.label_depth = (saved_label_depth + usize(1));
+  out := ArrayList(VcTerm).new();
+  (ok : bool) = true;
+  (ci : usize) = usize(0);
+  while((ci < src.clauses.len()) && ok, {
+    match(
+      _yields_parts(src.clauses.get(ci).cloned().unwrap()),
+      .Some(parts) => {
+        _bind_one(&ast_expr_text(&parts.binder).*.clone(), item, ctx, &mut saved_names, &mut saved_vals);
+        match(
+          _expr_term(ctx, &parts.pred),
+          .Some(pt) => out.push(Rc.clone(pt)),
+          .None => {
+            ok = false;
+          }
+        );
+      },
+      .None => {
+        _fail_subset(ctx, String.from("a `yields` clause that is not `yields(g, v => P)`"), at);
+        ok = false;
+      }
+    );
+    ci = (ci + usize(1));
+  });
+  ctx.call_pre = saved_pre;
+  ctx.label_depth = saved_label_depth;
+  _restore_vars(ctx, &saved_names, &saved_vals);
+  cond(
+    ok => Option(ArrayList(VcTerm)).Some(out),
+    true => Option(ArrayList(VcTerm)).None
+  )
+});
+/// The `yields` facts of the payload of a `next()` result, which a `match`
+/// arm's pattern binds (GENERATORS §7: "in the `.Some(x)` arm of a `next`"):
+/// each clause about the item, assumed under the arm's own `.Some` test, so
+/// the arm runs only where every clause holds. `scrut` is what the binder
+/// receives — the payload's projection of the result (`_gen_next_term`). A
+/// pattern over anything else adds nothing.
+_gen_item_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, at : &AstExpr, parts : &mut ArrayList(VcTerm)) -> unit)({
+  base := match(
+    scrut,
+    Rc(.Proj(_, _, t)) => Rc.clone(t.*),
+    _ => Rc.clone(scrut.*)
+  );
+  bname := match(&base, Rc(.Var(bn, _)) => bn.clone(), _ => String.new());
+  if(bname.len() == usize(0), {
+    return(());
+  });
+  (gi : usize) = usize(0);
+  while(gi < ctx.gen_items.len(), {
+    git := ctx.gen_items.get(gi).cloned().unwrap();
+    sname := match(&git.scrut, Rc(.Var(sn, _)) => sn.clone(), _ => String.new());
+    if(sname == bname, {
+      match(
+        _gen_facts_term(ctx, &git.source, scrut, at),
+        .Some(fs) => {
+          for(&fs, f => {
+            parts.push(_app2(VcOp.ImpOp, &git.some, f));
+          });
+        },
+        .None => ()
+      );
+    });
+    gi = (gi + usize(1));
+  });
+});
+/// GENERATORS G15b: `yield(e)` in the generator a `yields` clause is about
+/// owes each clause there (GENERATORS §7: "The producer owes `P[e/v]` at each
+/// `yield(e)`"). The item is a declared constant equal to `e`, so a
+/// counter-example names it; the obligation is `yields#<K>@row:col`, `K` the
+/// clause's index among the `ensures`. A `yield` anywhere else is outside
+/// the subset: only that generator's items are made at its own `yield`s
+/// (a `try` lowering's included). The statement has no value.
+_yield_stmt_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
+  if(ctx.gen_depth == usize(0), {
+    _fail_subset(
+      ctx,
+      String.from("a `yield` outside the generator a `yields` clause is about (the verifier proves the clauses of the `gen` expression a function's body ends in, at its own `yield`s)"),
+      e
+    );
+    return(Option(VcTerm).None);
+  });
+  made_arg := match(
+    _fn_call_args(e).get(usize(0)).cloned(),
+    .Some(a) => a,
+    .None => Rc.clone(e.*)
+  );
+  made := match(
+    _expr_term(ctx, &made_arg),
+    .Some(m) => m,
+    .None => {
+      return(Option(VcTerm).None);
+    }
+  );
+  // The item's sort: the yielded expression's type, else its term's.
+  item_sort := match(
+    expr_info_table_get(&ctx.table, ast_expr_id(&made_arg)),
+    .Some(mi) => match(
+      _type_sort(&mi.ty()),
+      .Some(s0) => s0,
+      .None => match(
+        _vc_term_sort(ctx, &made),
+        .Some(s1) => s1,
+        .None => _havoc_binding_sort(&made)
+      )
+    ),
+    .None => match(
+      _vc_term_sort(ctx, &made),
+      .Some(s2) => s2,
+      .None => _havoc_binding_sort(&made)
+    )
+  );
+  n := _next_fresh(ctx);
+  item := Rc.new(VcTermNode.Var(name : `__yo_yield_item${n.to_string()}`, sort : item_sort));
+  yt := ast_expr_token(e);
+  suffix := `@${(usize(yt.*.row) + usize(1)).to_string()}:${(usize(yt.*.column) + usize(1)).to_string()}`;
+  saved_names := ArrayList(String).new();
+  saved_vals := ArrayList(Option(VcTerm)).new();
+  // GENERATORS §7: "`P` reads `v` and the function's parameters as they
+  // were at the call", which is what a consumer binds them to (the call's
+  // arguments, `_gen_facts_term`). So `P` reads each parameter's ENTRY term
+  // here, never the name a capture of the generator binds in its body.
+  entry_names := ctx.entry_vars.keys().cloned().collect(ArrayList(String));
+  (eni : usize) = usize(0);
+  while(eni < entry_names.len(), {
+    en := entry_names.get(eni).cloned().unwrap();
+    match(
+      ctx.entry_vars.get(en.clone()).cloned(),
+      .Some(et) => _bind_one(&en, &et, ctx, &mut saved_names, &mut saved_vals),
+      .None => ()
+    );
+    eni = (eni + usize(1));
+  });
+  (ki : usize) = usize(0);
+  while(ki < ctx.own_yields.len(), {
+    match(
+      _yields_parts(ctx.own_yields.get(ki).cloned().unwrap()),
+      .Some(parts) => {
+        _bind_one(&ast_expr_text(&parts.binder).*.clone(), &item, ctx, &mut saved_names, &mut saved_vals);
+        match(
+          _expr_term(ctx, &parts.pred),
+          .Some(pt) => {
+            eq_args := ArrayList(VcTerm).new();
+            eq_args.push(vc_eq(&item, &made));
+            _emit(ctx, `yields#${ctx.own_yields_idx.get(ki).copied().unwrap_or(ki).to_string()}${suffix}`, &eq_args, &pt);
+          },
+          .None => ()
+        );
+      },
+      .None => {
+        _fail_subset(ctx, String.from("a `yields` clause that is not `yields(g, v => P)`"), e);
+      }
+    );
+    ki = (ki + usize(1));
+  });
+  _restore_vars(ctx, &saved_names, &saved_vals);
+  Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))
+});
+/// GENERATORS G15b: the `gen` expression a function with `yields` clauses
+/// ends in (`ctx.own_gen`) is walked for those clauses, in the function's own
+/// state (§7: "the verifier's state for the body is unchanged across a
+/// `yield`"): its `yield`s owe them (`_yield_stmt_term`). The generator runs
+/// when its consumer calls `next`, not here, so the walk of its body says
+/// nothing about the state at the function's own exit: every binding, path
+/// fact and item it touched is put back, and only what the body OWES (its
+/// loops' invariants, its `yield`s) stays. A capture reads an outer name:
+/// `{ x }` and `{ &x }` under `x`, `{ y : &x }` under the label `y`. The
+/// generator itself is a value the walk never reads. `.None`: not that `gen`
+/// (one that is not a function's whole body is outside the subset, §7, and
+/// goes on to the callee path's own report). `.Some(.None)`: failed.
+_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(Option(VcTerm)))({
+  is_own := match(
+    ctx.own_gen.clone(),
+    .Some(g) => (ast_expr_id(&g) == ast_expr_id(e)),
+    .None => false
+  );
+  if(!is_own, {
+    return(Option(Option(VcTerm)).None);
+  });
+  cargs := ast_call_args_unmarked(e);
+  closure := match(
+    cargs.get(usize(0)).cloned(),
+    .Some(c) => c,
+    .None => {
+      _fail_subset(ctx, String.from("a `gen` expression with other than one closure"), e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  if(!ast_expr_is_fn_call_of(&closure, "=>", Option(usize).Some(usize(2))), {
+    _fail_subset(ctx, String.from("a `gen` expression whose argument is not a closure literal `{ … }() => { … }`"), e);
+    return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+  });
+  parts := ast_call_args_unmarked(&closure);
+  saved_vars := ctx.vars.clone();
+  path_mark := ctx.path.len();
+  unenforced_mark := ctx.unenforced.len();
+  facts_mark := ctx.callee_facts.len();
+  items_mark := ctx.gen_items.len();
+  saved_dead := ctx.path_dead;
+  (ok : bool) = true;
+  match(
+    parts.get(usize(0)).cloned(),
+    .Some(lhs) => if(ast_expr_is_capture_list_params(&lhs), {
+      match(
+        &lhs,
+        Rc(.FnCall(_, cl, _, _, _)) => {
+          caps := ast_call_args_unmarked(&cl.*);
+          (ci : usize) = usize(0);
+          while((ci < caps.len()) && ok, {
+            cap0 := caps.get(ci).cloned().unwrap();
+            cap := cond(
+              ast_expr_is_capture_mode_entry(&cap0) => _fn_call_args(&cap0).get(usize(0)).cloned().unwrap(),
+              true => cap0
+            );
+            if(ast_expr_is_fn_call_of(&cap, ":", Option(usize).Some(usize(2))), {
+              cp := ast_call_args_unmarked(&cap);
+              inner := cp.get(usize(0)).cloned().unwrap();
+              rhs0 := cp.get(usize(1)).cloned().unwrap();
+              rhs := cond(
+                ast_expr_is_capture_mode_entry(&rhs0) => _fn_call_args(&rhs0).get(usize(0)).cloned().unwrap(),
+                true => rhs0
+              );
+              if(!ast_expr_is_atom(&inner) || !ast_expr_is_atom(&rhs), {
+                _fail_subset(ctx, String.from("a capture of the generator's closure that is not a name"), &cap);
+                ok = false;
+              }, {
+                match(
+                  ctx.vars.get(ast_expr_text(&rhs).*.clone()).cloned(),
+                  .Some(ot) => {
+                    ctx.vars.insert(ast_expr_text(&inner).*.clone(), Rc.clone(ot));
+                    ()
+                  },
+                  .None => {
+                    _fail_subset(ctx, `a capture of '${ast_expr_text(&rhs).*}' which has no value here`, &rhs);
+                    ok = false;
+                  }
+                );
+              });
+            }, {
+              if(!ast_expr_is_atom(&cap), {
+                _fail_subset(ctx, String.from("a capture of the generator's closure that is not a name"), &cap);
+                ok = false;
+              });
+            });
+            ci = (ci + usize(1));
+          });
+        },
+        Rc(.Atom(_, _)) => ()
+      );
+    }),
+    .None => ()
+  );
+  (bt : Option(VcTerm)) = Option(VcTerm).None;
+  if(ok, {
+    ctx.gen_depth = (ctx.gen_depth + usize(1));
+    bt = _expr_term(ctx, parts.get(usize(1)).cloned().unwrap());
+    ctx.gen_depth = (ctx.gen_depth - usize(1));
+  });
+  ctx.vars = saved_vars;
+  while(ctx.path.len() > path_mark, {
+    _ := ctx.path.pop();
+  });
+  while(ctx.unenforced.len() > unenforced_mark, {
+    _ := ctx.unenforced.pop();
+  });
+  while(ctx.callee_facts.len() > facts_mark, {
+    _ := ctx.callee_facts.pop();
+  });
+  while(ctx.gen_items.len() > items_mark, {
+    _ := ctx.gen_items.pop();
+  });
+  ctx.path_dead = saved_dead;
+  cond(
+    (ok && bt.is_some()) => Option(Option(VcTerm)).Some(Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))),
+    true => Option(Option(VcTerm)).Some(Option(VcTerm).None)
+  )
+});
+/// GENERATORS G15b: a `yields` clause as a fact about ONE unknown item of
+/// the labelled result's `Item` type — the `ensures-trivial` probe's goal
+/// (S2b): the clause holds for any item, so for any body. The item's type is
+/// read as `evaluate_yields` reads it. `.None` when it does not resolve or
+/// `P` is outside the subset (recorded at the clause).
+_yields_pred_term :: (fn(ctx : &mut VcCtx, clause : &AstExpr) -> Option(VcTerm))({
+  parts := match(
+    _yields_parts(clause),
+    .Some(p) => p,
+    .None => {
+      _fail_subset(ctx, String.from("a `yields` clause that is not `yields(g, v => P)`"), clause);
+      return(Option(VcTerm).None);
+    }
+  );
+  ginfo := match(
+    ast_call_args_unmarked(clause).get(usize(0)).cloned(),
+    .Some(g) => match(
+      expr_info_table_get(&ctx.table, ast_expr_id(&g)),
+      .Some(gi) => Option(ExprInfo).Some(gi),
+      .None => Option(ExprInfo).None
+    ),
+    .None => Option(ExprInfo).None
+  );
+  isort := match(
+    ginfo,
+    .Some(gi) => match(
+      resolve_assoc_type_for_target(&gi.ty(), &String.from("Item"), &expr_info_adopt_env(&gi)),
+      .Some(ity) => _type_sort(&ity),
+      .None => Option(VcSort).None
+    ),
+    .None => Option(VcSort).None
+  );
+  (ok : bool) = true;
+  item_sort := match(
+    isort,
+    .Some(s) => s,
+    .None => {
+      _fail_subset(
+        ctx,
+        String.from("a `yields` clause whose labelled result is not an iterator with an `Item` in the subset"),
+        clause
+      );
+      ok = false;
+      Rc.new(VcSortNode.BoolS)
+    }
+  );
+  n := _next_fresh(ctx);
+  item := Rc.new(VcTermNode.Var(name : `__yo_yield_item${n.to_string()}`, sort : item_sort));
+  saved_names := ArrayList(String).new();
+  saved_vals := ArrayList(Option(VcTerm)).new();
+  _bind_one(&ast_expr_text(&parts.binder).*.clone(), &item, ctx, &mut saved_names, &mut saved_vals);
+  (pt : Option(VcTerm)) = Option(VcTerm).None;
+  if(ok, {
+    pt = _expr_term(ctx, &parts.pred);
+  });
+  _restore_vars(ctx, &saved_names, &saved_vals);
+  pt
 });
 // ============================================================================
 // Loops (V4): the havoc-invariant rule
@@ -3986,6 +4582,7 @@ _loop_annotations :: (
   )
 );
 LoopAnnotations :: struct(invariants : ArrayList(AstExpr), decreases : Option(AstExpr), body : ArrayList(AstExpr));
+derive(LoopAnnotations, Clone);
 /// One `break` site (V4.2): the path condition at the break — the AND of
 /// `ctx.path` at the statement, which includes the iterate assumptions and
 /// every taken guard — and the full binding snapshot at that point. Terms
@@ -4240,11 +4837,22 @@ _fn_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   )
 );
-/// The loop inside a `for`'s value-form expansion: its hoisted invariant
-/// (if any) and the statements of the `.Some(x)` arm, which are the
-/// user's body. The borrowed forms (`for(&xs, x => …)`) lower to this same
-/// value form over `(&xs).into_iter()` (R-FOR).
-_for_expansion_loop :: (fn(xp : &AstExpr) -> Option(LoopAnnotations))({
+/// What a `for`'s value-form expansion holds for the walk: the loop — its
+/// hoisted invariant (if any) and the statements of the `.Some(x)` arm, which
+/// are the user's body — the head condition of its `while`, and the right-hand
+/// side of its iterator step (`tmp := it.next()`), `.None` when the statement
+/// before the `match` is not that step. The borrowed forms (`for(&xs, x => …)`)
+/// lower to this same value form over `(&xs).into_iter()` (R-FOR).
+ForExpansion :: struct(ann : LoopAnnotations, cond : AstExpr, next_call : Option(AstExpr));
+/// The loop inside a `for`'s value-form expansion (`ForExpansion.ann`).
+_for_expansion_loop :: (fn(xp : &AstExpr) -> Option(LoopAnnotations))(
+  match(
+    _for_expansion(xp),
+    .Some(fx) => Option(LoopAnnotations).Some(fx.ann.clone()),
+    .None => Option(LoopAnnotations).None
+  )
+);
+_for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
   // The block ends in a unit after the loop: find the `while` statement.
   outer := _fn_call_args(xp);
   (wl_opt : Option(AstExpr)) = Option(AstExpr).None;
@@ -4257,7 +4865,7 @@ _for_expansion_loop :: (fn(xp : &AstExpr) -> Option(LoopAnnotations))({
     oi = (oi + usize(1));
   });
   if(wl_opt.is_none(), {
-    return(Option(LoopAnnotations).None);
+    return(Option(ForExpansion).None);
   });
   wl := wl_opt.unwrap();
   wbody := _fn_call_args(&wl).get(usize(1)).cloned().unwrap();
@@ -4272,19 +4880,41 @@ _for_expansion_loop :: (fn(xp : &AstExpr) -> Option(LoopAnnotations))({
     .None => ()
   );
   if(stmts.len() == usize(0), {
-    return(Option(LoopAnnotations).None);
+    return(Option(ForExpansion).None);
+  });
+  // The head condition of the `while` (GENERATORS G15b reads it).
+  cond_ast := match(
+    _fn_call_args(&wl).get(usize(0)).cloned(),
+    .Some(c) => c,
+    .None => make_err_expr()
+  );
+  // The iterator step, `tmp := it.next()`: the statement before the `match`.
+  (next_call : Option(AstExpr)) = Option(AstExpr).None;
+  if(stmts.len() >= usize(2), {
+    step := stmts.get(stmts.len() - usize(2)).cloned().unwrap();
+    if(ast_expr_is_fn_call_of(&step, ":=", Option(usize).Some(usize(2))), {
+      rhs := _fn_call_args(&step).get(usize(1)).cloned().unwrap();
+      is_next := match(
+        _method_call_shape(&rhs),
+        .Some(ms) => ((ms.method == "next") && (_fn_call_args(&rhs).len() == usize(0))),
+        .None => false
+      );
+      if(is_next, {
+        next_call = Option(AstExpr).Some(rhs);
+      });
+    });
   });
   m := stmts.get(stmts.len() - usize(1)).cloned().unwrap();
   if(!ast_expr_is_fn_call_of(&m, "match", Option(usize).None), {
-    return(Option(LoopAnnotations).None);
+    return(Option(ForExpansion).None);
   });
   marms := _fn_call_args(&m);
   if(marms.len() < usize(2), {
-    return(Option(LoopAnnotations).None);
+    return(Option(ForExpansion).None);
   });
   some_arm := marms.get(usize(1)).cloned().unwrap();
   if(!ast_expr_is_fn_call_of(&some_arm, "=>", Option(usize).Some(usize(2))), {
-    return(Option(LoopAnnotations).None);
+    return(Option(ForExpansion).None);
   });
   arm_body := _fn_call_args(&some_arm).get(usize(1)).cloned().unwrap();
   body := ArrayList(AstExpr).new();
@@ -4298,7 +4928,9 @@ _for_expansion_loop :: (fn(xp : &AstExpr) -> Option(LoopAnnotations))({
   }, {
     body.push(arm_body.clone());
   });
-  Option(LoopAnnotations).Some(LoopAnnotations(invariants : invs, decreases : Option(AstExpr).None, body : body))
+  Option(ForExpansion).Some(
+    ForExpansion(ann : LoopAnnotations(invariants : invs, decreases : Option(AstExpr).None, body : body), cond : cond_ast, next_call : next_call)
+  )
 });
 /// The `for` call the block `e` was desugared from (macro plan B1), or
 /// `.None`: the desugar records the call by its token position, and the
@@ -4333,6 +4965,21 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   });
   coll := args.get(usize(0)).cloned().unwrap();
   lam := args.get(usize(1)).cloned().unwrap();
+  // GENERATORS G15b: `for(f(args), x => …)` over the generator a call
+  // returns (`_for_gen_term`).
+  match(
+    _gen_call_fid(ctx, &coll),
+    .Some(gfid) => {
+      return(_for_gen_term(ctx, e, args, Option(String).Some(gfid.clone())));
+    },
+    .None => match(
+      _gen_held(ctx, &coll),
+      .Some(_) => {
+        return(_for_gen_term(ctx, e, args, Option(String).None));
+      },
+      .None => ()
+    )
+  );
   if(!ast_expr_is_atom(&coll), {
     _fail_subset(ctx, String.from("for over something other than an ArrayList variable"), e);
     return(Option(VcTerm).None);
@@ -4391,6 +5038,212 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   _ := ctx.for_frames.pop();
   r
 });
+/// Put one binding back as it was before a loop (`_restore_vars` of a name:
+/// a missing binding goes back to missing).
+_restore_one :: (fn(ctx : &mut VcCtx, name : &String, saved : &Option(VcTerm)) -> unit)({
+  match(
+    saved.clone(),
+    .Some(sv) => {
+      ctx.vars.insert(name.clone(), Rc.clone(sv));
+      ()
+    },
+    .None => {
+      _ := ctx.vars.remove(name.clone());
+      ()
+    }
+  );
+});
+/// GENERATORS §7: the consumer `what` the result of a function whose body
+/// does not end in a `gen` expression (a hand-written iterator's result):
+/// no `yield` of that body owes its `yields` clauses, so nothing proves
+/// them and no item may be assumed to satisfy them.
+_hand_written_items_construct :: (fn(what : &String) -> String)(
+  `${what.*} a hand-written iterator's result (its function's body does not end in a \`gen\` expression, so nothing proves its \`yields\` clauses)`
+);
+/// GENERATORS G15b: `for(f(args), x => body)` over the generator `f` returns
+/// (`call_fid` names `f`: the call is walked here and proves its `requires`),
+/// or over a name that still holds one (`mut(g) := f(args); for(g, x => …)`,
+/// `call_fid` is `.None`). The generator's `yields` clauses say what each
+/// item satisfies (GENERATORS §7: "The consumer assumes `P[x/v]` at the head
+/// of each iteration of `for(f(args), x => …)`").
+/// The loop is the `while` rule over the iterator loop the `for` desugared
+/// to (`tmp := it.next(); match(tmp, .Some(x) => body, .None => break)`,
+/// which is not walked: `it.next()` is a state machine's step): the item is
+/// a fresh constant each iteration, of the type `next()` returns it as, and
+/// it satisfies every clause. As for a `while`, the leading `invariant(...)`
+/// is required — nothing else would be known after the loop, since a
+/// generator may run out at any item.
+_for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), call_fid : &Option(String)) -> Option(VcTerm))({
+  coll := args.get(usize(0)).cloned().unwrap();
+  lam := args.get(usize(1)).cloned().unwrap();
+  if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
+    _fail_subset(ctx, String.from("for with other than (collection, x => body)"), e);
+    return(Option(VcTerm).None);
+  });
+  lam_args := _fn_call_args(&lam);
+  var0 := lam_args.get(usize(0)).cloned().unwrap();
+  var := cond(
+    ast_expr_is_fn_call_of(&var0, BK_IMM, Option(usize).Some(usize(1))) => _fn_call_args(&var0).get(usize(0)).cloned().unwrap(),
+    true => var0
+  );
+  if(!ast_expr_is_atom(&var), {
+    _fail_subset(ctx, String.from("for binding other than a plain name (a mut element writes the list)"), e);
+    return(Option(VcTerm).None);
+  });
+  fx := match(
+    cond(
+      _desugared_for_call(e).is_some() => _for_expansion(e),
+      true => match(
+        expr_info_table_get(&ctx.table, ast_expr_id(e)),
+        .Some(ei) => match(expr_info_lowered_to(&ei), .Some(xp) => _for_expansion(&xp), .None => Option(ForExpansion).None),
+        .None => Option(ForExpansion).None
+      )
+    ),
+    .Some(f) => f,
+    .None => {
+      _fail_subset(ctx, String.from("for whose expansion is not the iterator loop"), e);
+      return(Option(VcTerm).None);
+    }
+  );
+  if(fx.ann.invariants.len() == usize(0), {
+    _fail_subset(
+      ctx,
+      String.from("a `for` over a generator without a leading `invariant(...)` (nothing would be known after the loop: a generator may run out at any item)"),
+      e
+    );
+    return(Option(VcTerm).None);
+  });
+  next_call := match(
+    fx.next_call.clone(),
+    .Some(nc) => nc,
+    .None => {
+      _fail_subset(ctx, String.from("a `for` over a generator whose expansion is not the iterator loop (`tmp := it.next()`)"), e);
+      return(Option(VcTerm).None);
+    }
+  );
+  esort := match(
+    expr_info_table_get(&ctx.table, ast_expr_id(&next_call)),
+    .Some(ni) => match(
+      _option_parts(&ni.ty()),
+      .Some(op) => Option(VcSort).Some(Rc.clone(op.item_sort)),
+      .None => Option(VcSort).None
+    ),
+    .None => Option(VcSort).None
+  );
+  elem_sort := match(
+    esort,
+    .Some(es) => es,
+    .None => {
+      _fail_subset(ctx, String.from("a `for` over a generator whose item is outside the integer/bool/enum subset"), e);
+      return(Option(VcTerm).None);
+    }
+  );
+  // The generator, and its clauses, which are what the items are known by.
+  src := match(
+    call_fid.clone(),
+    .Some(gfid) => match(
+      _gen_source_of_call(ctx, &coll, &gfid),
+      .Some(s1) => s1,
+      .None => {
+        _fail_subset(ctx, String.from("a call to a generator function that did not hand back its generator (a contract instance stashed for a generic callee is outside the subset)"), &coll);
+        return(Option(VcTerm).None);
+      }
+    ),
+    .None => match(
+      _gen_held(ctx, &coll),
+      .Some(s2) => s2,
+      .None => {
+        return(Option(VcTerm).None);
+      }
+    )
+  );
+  if(!src.made_by_gen, {
+    _fail_subset(ctx, _hand_written_items_construct(&String.from("a `for` over")), e);
+    return(Option(VcTerm).None);
+  });
+  x_name := ast_expr_text(&var).*.clone();
+  saved_x := ctx.vars.get(x_name.clone()).cloned();
+  r := _loop_core(
+    ctx,
+    e,
+    &fx.ann,
+    Option(AstExpr).Some(fx.cond.clone()),
+    Option(ForFrame).None,
+    Option(GenLoop).Some(GenLoop(elem_name : x_name.clone(), elem_sort : elem_sort, source : src))
+  );
+  // The loop variable is out of scope after the loop, as a list `for`'s is
+  // in the source: the exit's last havoc of it does not outlive the loop.
+  _restore_one(ctx, &x_name, &saved_x);
+  r
+});
+/// GENERATORS G15b: `.next()` on a generator the walk knows: a call to a
+/// generator function (walked here; it proves the `requires`), or a name
+/// that still holds one. The result is a fresh value of the `Option`
+/// datatype, `.Some` or `.None` as at run time, and its `.Some` payload
+/// satisfies every `yields` clause: a `match` arm that binds it assumes
+/// them (`_gen_item_facts`), and an arm that reads no item learns nothing.
+/// `.None`: not this shape. `.Some(.None)`: the walk failed (recorded).
+_gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Option(Option(VcTerm)))({
+  ms := match(
+    _method_call_shape(e),
+    .Some(sh) => sh,
+    .None => {
+      return(Option(Option(VcTerm)).None);
+    }
+  );
+  if((ms.method != "next") || (_fn_call_args(e).len() != usize(0)), {
+    return(Option(Option(VcTerm)).None);
+  });
+  gfid := _gen_call_fid(ctx, &ms.recv);
+  if(gfid.is_none() && _gen_held(ctx, &ms.recv).is_none(), {
+    return(Option(Option(VcTerm)).None);
+  });
+  op := match(
+    _option_parts(&info.ty()),
+    .Some(o) => o,
+    .None => {
+      _fail_subset(ctx, String.from("`next()` on a generator whose item is outside the integer/bool/enum subset"), e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  // The generator, and its clauses, which are what the item is known by.
+  source := match(
+    gfid.clone(),
+    .Some(g) => match(
+      _gen_source_of_call(ctx, &ms.recv, &g),
+      .Some(s1) => s1,
+      .None => {
+        _fail_subset(ctx, String.from("a call to a generator function that did not hand back its generator (a contract instance stashed for a generic callee is outside the subset)"), &ms.recv);
+        return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+      }
+    ),
+    .None => match(
+      _gen_held(ctx, &ms.recv),
+      .Some(s2) => s2,
+      .None => {
+        return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+      }
+    )
+  );
+  if(!source.made_by_gen, {
+    _fail_subset(ctx, _hand_written_items_construct(&String.from("`next()` on")), e);
+    return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+  });
+  rsort := match(
+    _type_sort(&info.ty()),
+    .Some(rs) => rs,
+    .None => {
+      _fail_subset(ctx, String.from("`next()` on a generator whose `Option` type is outside the subset"), e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  n := _next_fresh(ctx);
+  scrut := Rc.new(VcTermNode.Var(name : `__yo_next${n.to_string()}`, sort : rsort));
+  _note_enum_datatype(ctx, &info.ty());
+  some := Rc.new(VcTermNode.Test(ctor : _enum_ctor_name(op.e_id.clone(), String.from("Some")), t : Rc.clone(scrut)));
+  ctx.gen_items.push(GenItem(scrut : Rc.clone(scrut), some : some, source : source));
+  Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
+});
 _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
   if(args.len() != usize(2), {
     _fail_subset(ctx, String.from("while with unexpected arity"), e);
@@ -4446,9 +5299,17 @@ _loop_cond_term :: (fn(ctx : &mut VcCtx, cond_ast : &Option(AstExpr), frame : &O
     .None => _expr_term(ctx, cond_ast.clone().unwrap())
   )
 );
-/// The havoc-invariant rule shared by `while` and a verified `for`.
+/// The havoc-invariant rule shared by `while` and a verified `for` (over a
+/// list, `frame`; over a generator, `gen`, GENERATORS G15b).
 _loop_core :: (
-  fn(ctx : &mut VcCtx, e : &AstExpr, a : &LoopAnnotations, cond_ast : &Option(AstExpr), frame : &Option(ForFrame)) -> Option(VcTerm)
+  fn(
+    ctx : &mut VcCtx,
+    e : &AstExpr,
+    a : &LoopAnnotations,
+    cond_ast : &Option(AstExpr),
+    frame : &Option(ForFrame),
+    (gen_loop : Option(GenLoop)) ?= Option(GenLoop).None
+  ) -> Option(VcTerm)
 )({
   // 1. ENTRY: Inv over the current state.
   inv_entry_terms := match(
@@ -4480,6 +5341,26 @@ _loop_core :: (
         return(Option(VcTerm).None);
       });
       assigned.push(fr.idx_name.clone());
+    },
+    .None => ()
+  );
+  // GENERATORS G15b: a generator's item is a fresh constant each iteration,
+  // bound like a `for`'s element and of its own sort (the binding the havoc
+  // reads the sort from; no obligation sees it). What the name bound before
+  // is put back after the body, as a `for`'s element is.
+  (saved_gen_elem : Option(Option(VcTerm))) = Option(Option(VcTerm)).None;
+  match(
+    gen_loop.clone(),
+    .Some(gl) => {
+      if(!assigned.contains(gl.elem_name.clone()), {
+        assigned.push(gl.elem_name.clone());
+      });
+      saved_gen_elem = Option(Option(VcTerm)).Some(ctx.vars.get(gl.elem_name.clone()).cloned());
+      ctx.vars.insert(
+        gl.elem_name.clone(),
+        Rc.new(VcTermNode.Var(name : `__yo_gen_item${ctx.havoc.to_string()}_${gl.elem_name.clone()}`, sort : Rc.clone(gl.elem_sort)))
+      );
+      ()
     },
     .None => ()
   );
@@ -4546,6 +5427,32 @@ _loop_core :: (
     },
     .None => ()
   );
+  // GENERATORS G15b: a generator may run out at any head. The head's state,
+  // where nothing is yet known of the item, is an exit like a `break` there;
+  // and the item satisfies every `yields` clause of the generator's
+  // function, assumed at the head of the iteration (GENERATORS §7), as a
+  // callee's `ensures` is: on the path, unenforced, and that callee's fact.
+  match(
+    gen_loop.clone(),
+    .Some(gl) => {
+      _record_break_site(ctx);
+      facts_mark := ctx.path.len();
+      match(
+        _gen_facts_term(ctx, &gl.source, ctx.vars.get(gl.elem_name.clone()).cloned().unwrap(), e),
+        .Some(fs) => {
+          for(&fs, f => {
+            ctx.path.push(Rc.clone(f.*));
+            ctx.unenforced.push(Rc.clone(f.*));
+          });
+          _record_callee_fact(ctx, e, &gl.source.fid, &gl.source.fid, facts_mark);
+        },
+        .None => {
+          return(Option(VcTerm).None);
+        }
+      );
+    },
+    .None => ()
+  );
   bd := _begin_term(ctx, a.body.clone());
   // ... and moves to the next one.
   match(
@@ -4566,7 +5473,18 @@ _loop_core :: (
         }
       );
     },
-    .None => ()
+    .None => match(
+      gen_loop.clone(),
+      .Some(gl2) => match(
+        saved_gen_elem,
+        .Some(ge) => {
+          _restore_one(ctx, &gl2.elem_name, &ge);
+          ()
+        },
+        .None => ()
+      ),
+      .None => ()
+    )
   );
   sites := ctx.break_sites.clone();
   ctx.break_sites = saved_sites;
@@ -5952,6 +6870,16 @@ _call_term :: (
   // A method call parses as a call whose CALLEE is the dot-call
   // `.(xs, len)`; the receiver's type, not the call's, says it is a list.
   if(head.* == ".", {
+    // GENERATORS G15b: `f(args).next()` where `f` is a generator function
+    // (`_gen_next_term`), before the method call resolves to the step of a
+    // state machine.
+    match(
+      _gen_next_term(ctx, e, info),
+      .Some(gn) => {
+        return(gn);
+      },
+      .None => ()
+    );
     // `xs.get(i).copied()` / `xs.get(i).cloned()`: the owned read of a
     // lending `get` (STD_RUST_ALIGNMENT §3.4). The copy or clone happens in
     // the callee, invisible to the symbolic value, so the pair is the
@@ -6964,6 +7892,13 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
       result = Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)));
       break;
     });
+    // GENERATORS G15b: in `verify+` a lowering the walk follows carries the
+    // run-time check of a `yields` clause (a `try`'s `.Err` arm); the walk
+    // proves the clause itself at the `yield` (`_yield_stmt_term`).
+    if((ctx.gen_depth > usize(0)) && _is_contract_assert_call(&stmt, String.from("yields failed")), {
+      i = (i + usize(1));
+      continue;
+    });
     // Bindings: `name := value` and `name = value` / `(name : T) = value`.
     // A reassignment is an SSA REBIND of the same source name — sound for
     // straight-line code (the old term is simply shadowed); mutation-based
@@ -7742,6 +8677,24 @@ _callee_call_term :: (
     },
     .None => ()
   );
+  // GENERATORS G15b: a `yields` clause is not a fact about the call's
+  // result. It says what each item the generator yields satisfies, and a
+  // consumer assumes it per item (`_gen_facts_term`); the call assumes the
+  // other clauses, and remembers the generator for the consumer that reads
+  // its items right after it.
+  ens_yields := _yields_clauses_in(&enss);
+  enss_plain := ArrayList(AstExpr).new();
+  (yi : usize) = usize(0);
+  while(yi < enss.len(), {
+    match(
+      enss.get(yi).cloned(),
+      .Some(yn) => if(!_is_yields_clause(&yn), {
+        enss_plain.push(yn);
+      }),
+      .None => ()
+    );
+    yi = (yi + usize(1));
+  });
   // V6 task 3: a callee whose parameters carry `refine(T, p)` annotations
   // IS contracted — the refinements are its spec (the call site owes a
   // `refine#N` per refined argument below), so they satisfy the
@@ -7836,6 +8789,28 @@ _callee_call_term :: (
         _ => ArrayList(String).new()
       ),
       .None => ArrayList(String).new()
+    );
+  });
+  // GENERATORS §7: a function whose body ends in a `gen` expression (or
+  // whose result is a generator however it was made) hands back a generator
+  // that runs at its consumer's `next`, after this call returns. Through a `&mut` parameter it may write the caller's argument
+  // then, wherever the generator goes (a `for`, a `next`, another function
+  // it is passed to), while the call's havoc and `ensures` describe the
+  // argument at the function's exit only. The walk does not follow the
+  // generator, so such a call is outside the subset.
+  callee_gen := _callee_body_is_gen(&fid);
+  if(callee_gen || gen_type_info_of(&info.ty()).is_some(), {
+    match(
+      _first_mut_ref_param(&fid, &callee_params),
+      .Some(mp) => {
+        _fail_subset(
+          ctx,
+          `a call to a generator function with the \`&mut\` parameter '${mp}' (its generator may write the argument at each \`next\`, after the call returns, which the walk does not follow)`,
+          e
+        );
+        return(Option(VcTerm).None);
+      },
+      .None => ()
     );
   });
   // A METHOD call (`xs.push(v)`) parses with the receiver inside the
@@ -8106,9 +9081,9 @@ _callee_call_term :: (
   );
   path_mark := ctx.path.len();
   (ei : usize) = usize(0);
-  while(ei < enss.len(), {
+  while(ei < enss_plain.len(), {
     match(
-      enss.get(ei).cloned(),
+      enss_plain.get(ei).cloned(),
       .Some(ens) => {
         et := _expr_term(ctx, &ens);
         match(
@@ -8178,6 +9153,16 @@ _callee_call_term :: (
   });
   if(frame_open, {
     _frame_havoc_lists(ctx, &havoc_names);
+  });
+  // GENERATORS G15b: the generator this call returned, if its function has
+  // `yields` clauses, under the call's fresh result term (read at once by
+  // `_gen_source_of_call`, and by name while a name holds the result,
+  // `_gen_held`).
+  if(ens_yields.len() > usize(0), {
+    _ := ctx.gen_values.insert(
+      ret_name.clone(),
+      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields.clone(), made_by_gen : callee_gen)
+    );
   });
   Option(VcTerm).Some(ret_var)
 });
@@ -8964,13 +9949,18 @@ probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   while(ei < input.ensures_exprs.len(), {
     match(
       input.ensures_exprs.get(ei).cloned(),
-      .Some(ens) => match(
-        _expr_term(&mut ctx, &ens),
-        .Some(ett) => {
-          ctx.path.push(ett);
-        },
-        .None => _fail_subset(&mut ctx, String.from("an ensures clause outside the subset"), &ens)
-      ),
+      // GENERATORS G15b: a `yields` clause says what the items satisfy; some
+      // generator returns a result (the one that yields nothing), so the
+      // clause never makes the contract unsatisfiable.
+      .Some(ens) => if(!_is_yields_clause(&ens), {
+        match(
+          _expr_term(&mut ctx, &ens),
+          .Some(ett) => {
+            ctx.path.push(ett);
+          },
+          .None => _fail_subset(&mut ctx, String.from("an ensures clause outside the subset"), &ens)
+        );
+      }),
       .None => ()
     );
     ei = (ei + usize(1));
@@ -9060,7 +10050,12 @@ probe_ensures_trivial :: (fn(input : &VerifyFnInput) -> VcTrivialProbes)({
       input.ensures_exprs.get(ei).cloned(),
       .Some(ens) => {
         ctx.subset_error = Option(VcSubsetError).None;
-        term := _expr_term(&mut ctx, &ens);
+        // GENERATORS G15b: a `yields` clause is the goal over one unknown
+        // item (`_yields_pred_term`).
+        term := cond(
+          _is_yields_clause(&ens) => _yields_pred_term(&mut ctx, &ens),
+          true => _expr_term(&mut ctx, &ens)
+        );
         err := replace(&mut ctx.subset_error, Option(VcSubsetError).None);
         match(
           term,
@@ -9197,6 +10192,43 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   ctx.decreases = input.decreases_expr.clone();
   ctx.own_ensures = input.ensures_exprs.clone();
   ctx.own_return_label = input.return_label.clone();
+  // GENERATORS G15b: the `yields` clauses, each with its index among the
+  // `ensures`, and the generator that owes them at its `yield`s — the `gen`
+  // expression the body ends in (`_gen_term`). A generator's result is
+  // opaque to the walk, so an `ensures` that states something about the
+  // result itself says nothing it can check: outside the subset, loudly.
+  labels := ArrayList(String).new();
+  match(&input.return_label, .Some(l) => labels.push(l.clone()), .None => ());
+  (yi : usize) = usize(0);
+  while(yi < input.ensures_exprs.len(), {
+    match(
+      input.ensures_exprs.get(yi).cloned(),
+      .Some(yc) => if(_is_yields_clause(&yc), {
+        ctx.own_yields.push(yc);
+        ctx.own_yields_idx.push(yi);
+      }),
+      .None => ()
+    );
+    yi = (yi + usize(1));
+  });
+  if(ctx.own_yields.len() > usize(0), {
+    ctx.own_gen = yields_body_gen_call(&input.body);
+    (ni : usize) = usize(0);
+    while(ni < input.ensures_exprs.len(), {
+      match(
+        input.ensures_exprs.get(ni).cloned(),
+        .Some(nc) => if(!_is_yields_clause(&nc) && (labels.len() > usize(0)) && _names_any_atom(&nc, &labels), {
+          _fail_subset(
+            &mut ctx,
+            String.from("an `ensures` about the result of a generator function (its result is opaque to the verifier: state what its items satisfy, `yields(g, v => P)`)"),
+            &nc
+          );
+        }),
+        .None => ()
+      );
+      ni = (ni + usize(1));
+    });
+  });
   // A body whose ROOT has no ExprInfo was never evaluated as a node. A
   // definition-time trial that swallowed an error is reported by the driver
   // with the recorded message before the walk, so reaching this means no
@@ -9363,6 +10395,26 @@ _call_callee_value :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(EvalVa
     .Some(mv) => if(is_func_val(&mv), Option(EvalValue).Some(mv), Option(EvalValue).None),
     .None => Option(EvalValue).None
   )
+});
+/// GENERATORS §7: the callee `fid`'s body, as written, ends in a `gen`
+/// expression (`has_func_gen_body`, recorded at its definition: the body
+/// its FuncVal carries may be the contract wrapper around it), the
+/// generator whose `yield`s owe its `yields` clauses. False for any other
+/// callee, a hand-written iterator's included.
+_callee_body_is_gen :: (fn(fid : &String) -> bool)(
+  has_func_gen_body(fid) || match(specialized_base_of(fid), .Some(b) => has_func_gen_body(&b), .None => false)
+);
+/// The first of the callee `fid`'s parameters `params` that is a `&mut`
+/// reference, `.None` when it has none.
+_first_mut_ref_param :: (fn(fid : &String, params : &ArrayList(String)) -> Option(String))({
+  (i : usize) = usize(0);
+  while(i < params.len(), {
+    if(_callee_param_is_mut_ref(fid, i), {
+      return(params.get(i).cloned());
+    });
+    i = (i + usize(1));
+  });
+  Option(String).None
 });
 _func_val_id :: (fn(v : &EvalValue) -> String)(
   match(

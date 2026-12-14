@@ -39,6 +39,7 @@ json :: import("std/encoding/json");
 { available_parallelism } :: import("std/thread");
 { take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
+{ yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_call_args_unmarked, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
 {
   probe_solver,
@@ -1462,9 +1463,10 @@ verify_and_strip_tasks :: (
           ti = (ti + usize(1));
           continue;
         });
-        // GENERATORS G15a: a `yields` clause is not proved yet (G15b,
-        // v0.2.89), so its function is outside the subset, never a silent
-        // `ok`; a hand-written iterator's result stays outside it after G15b.
+        // GENERATORS §7: a `yields` clause on a function whose body does not
+        // end in a `gen` expression (a hand-written iterator's result) is
+        // outside the subset, never a silent `ok`. The generator a body ends
+        // in owes its clauses at each `yield` (G15b: `vc.yo` walks the body).
         match(
           _yields_clause_construct(&t),
           .Some(construct) => {
@@ -2352,9 +2354,12 @@ _unmangle_pairs :: (fn(fn_id : &String, ce : &ArrayList(String)) -> ArrayList(St
   out
 });
 /// The construct a task's per-step clause puts outside the verifier's
-/// subset (GENERATORS §7, COROUTINES §6), `.None` without one. Until their
-/// proofs (G15b, CV-1b) a function that states one is `subset-error`, never
-/// a silent `ok`.
+/// subset (GENERATORS §7, COROUTINES §6), `.None` without one and for a body
+/// that ends in a `gen` expression: that generator owes its clauses at each
+/// `yield`, which the walk checks (G15b). A `coro` body's clauses wait for
+/// their proofs (CV-1b), and a body that ends in anything else returns a
+/// hand-written iterator's result, whose items no `yield` of the body makes:
+/// each is `subset-error`, never a silent `ok`.
 _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
   (first : Option(AstExpr)) = Option(AstExpr).None;
   (i : usize) = usize(0);
@@ -2365,24 +2370,22 @@ _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
     });
   });
   clause := match(first, .Some(c) => c, .None => return(Option(String).None));
-  erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
-  checked := step_clause_checked_at_sites(&clause, erased);
-  Option(String).Some(
-    cond(
-      _tail_is_coro(&t.body) => if(
-        checked,
-        String.from("`accepts`, `yields` and `completes` are checked at run time; their proofs are COROUTINES CV-1b"),
-        String.from("`accepts`, `yields` and `completes`: their proofs are COROUTINES CV-1b, and this build does not check them")
-      ),
-      // A clause on a body that ends in neither is E0948 before the verifier
-      // runs.
-      true => if(
-        checked,
-        String.from("a `yields` clause: proving it is GENERATORS G15b (v0.2.89); it is an assert at each `yield`"),
-        String.from("a `yields` clause: proving it is GENERATORS G15b (v0.2.89), and this build does not check it")
+  if(_tail_is_coro(&t.body), {
+    erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+    return(
+      Option(String).Some(
+        if(
+          step_clause_checked_at_sites(&clause, erased),
+          String.from("`accepts`, `yields` and `completes` are checked at run time; their proofs are COROUTINES CV-1b"),
+          String.from("`accepts`, `yields` and `completes`: their proofs are COROUTINES CV-1b, and this build does not check them")
+        )
       )
-    )
-  )
+    );
+  });
+  if(yields_body_ends_in_gen(&t.body), {
+    return(Option(String).None);
+  });
+  Option(String).Some(String.from("a `yields` clause on a function whose body does not end in a `gen` expression (a hand-written iterator's result)"))
 });
 /// `e` ends in a `coro(...)` call: the call itself, or a block whose last
 /// statement does.
