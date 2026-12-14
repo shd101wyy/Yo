@@ -11657,6 +11657,13 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     },
     .None => ()
   );
+  // A `yield` at a resume type that holds borrows by value (a struct of
+  // borrows): its value holds the next argument's borrows, under the same
+  // rigid origin, so a field read of it (`f.world`) is never `static`.
+  if(yield_reference_decl(ast_expr_id(e)).is_some(), {
+    _origin_push(OriginRootPlace(place : yield_origin_place(e), is_mut : false), out);
+    return(());
+  });
   // R-LEND (marker form): `&place` / `&mut place` — the operand's place with
   // the marker's mode.
   if(ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
