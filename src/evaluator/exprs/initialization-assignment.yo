@@ -64,6 +64,7 @@
   note_chain_ref_binding,
   note_chain_ref_leaves,
   note_repoint_value_source,
+  note_reference_read_init,
   record_branch_init,
   mark_node_preevaluated,
   unmark_node_preevaluated,
@@ -206,7 +207,8 @@
   note_repoint_hidden,
   repoint_hidden_of,
   reject_repoint_to_derived_result,
-  variable_holds_reference_value
+  variable_holds_reference_value,
+  is_reference_read
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -1976,10 +1978,12 @@ is_reference_assign_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : 
 /// R-ASSIGN (VERDICTS-117; plans/reference/VALUES_AND_OWNERSHIP.md §4): in
 /// `r = e` the left side's type is the expectation. `e` is evaluated as a
 /// `:=` initializer is (a result chain whose every leaf is a reference reads
-/// each leaf as the reference, R-TAIL). A call that returns a reference (a
-/// projection call) or such a chain is a reference expression, and the store
-/// re-points `r`: it is evaluated as `{ t := e; r = t }` with a hidden `t`,
-/// so its verdict and its loans are those of the two statements (the
+/// each leaf as the reference, R-TAIL; a reference field's read is the
+/// reference it holds). A call that returns a reference (a projection call),
+/// such a chain, and any other expression of reference type (a generic
+/// call's result, a field read, P1b-1b) is a reference expression, and the
+/// store re-points `r`: it is evaluated as `{ t := e; r = t }` with a hidden
+/// `t`, so its verdict and its loans are those of the two statements (the
 /// binding's roots, then the re-point by move's KILL and GEN). Any other `e`
 /// is `=`'s own (`evaluate_assignment`, with `e` already evaluated): a value
 /// is E0926, whose `r.* = …` is the write through, and so is any `e` when `r`
@@ -2695,6 +2699,11 @@ evaluate_initialization_assignment :: (
   rhs_ev_res := evaluate_expression_raw(&rhs, &env, ctx);
   if(field_leaf, chain_ref_leaf_forget_node(field_leaf_id));
   rhs = try(rhs_ev_res);
+  // The read is the reference; its C is the place it refers to, whose
+  // address the binding takes.
+  if(field_leaf && is_reference_read(ast_expr_id(&rhs)) && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs)), .Some(fl_ri) => t_slot_is_borrow(&fl_ri.ty()), .None => false), {
+    note_reference_read_init(ast_expr_id(&rhs));
+  });
   (cl_j : usize) = usize(0);
   while(cl_j < match(&chain_leaves, .Some(cl_leaves) => cl_leaves.len(), .None => usize(0)), cl_j = (cl_j + usize(1)), {
     match(&chain_leaves, .Some(cl_leaves) => chain_ref_leaf_forget(ast_expr_token(&cl_leaves(cl_j))), .None => ());

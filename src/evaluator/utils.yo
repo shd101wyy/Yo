@@ -9371,11 +9371,12 @@ reject_reference_without_deref :: (fn(v : &Variable, tok : &Token, kind : u8, ct
   try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
 });
-/// E0926 at `r = e` whose `e` is a reference that no re-point takes: `r` is
-/// a reference parameter, which is not reassigned, or `e` is a reference-typed
-/// value that is neither a lend, a reference binding, a call returning a
-/// reference nor a result chain of those (R-ASSIGN, VERDICTS-117). Its help
-/// never offers `r.* = …`: that writes the referent, another program.
+/// E0926 at `r = e` whose `e` is a reference that no re-point takes: R-ASSIGN
+/// (VERDICTS-117) takes every reference expression, so the left side is the
+/// reason: `r` is a reference parameter, which is not reassigned, or another
+/// reference binding that is no local borrow (no loan of this function's
+/// own). Its help never offers `r.* = …`: that writes the referent, another
+/// program.
 reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(ctx.is_in_function_call_checking_phase, {
     return(.Ok(()));
@@ -9384,12 +9385,9 @@ reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &Eva
   ref_ty := `${cond(variable_is_mut_borrow(v) => "&mut ", true => "&")}${type_to_string_for_message(&variable_value_type(v))}`;
   msg := cond(
     v.*.*.is_parameter() => `Cannot re-point \`${name}\`: it is a reference parameter (\`${ref_ty}\`), and a parameter is not reassigned.`,
-    true => `\`${name}\` is a reference (\`${ref_ty}\`), so \`${name} = …\` re-points it, and this right side is a reference-typed value a re-point does not take: it takes a lend (\`&place\`), a reference binding, a call that returns a reference, or a \`cond\`, \`match\` or block whose every result is one of those.`
+    true => `Cannot re-point \`${name}\`: it is a reference (\`${ref_ty}\`) that is no local borrow of this function, and only a local borrow is re-pointed.`
   );
-  help := cond(
-    v.*.*.is_parameter() => `bind a mutable local to it and re-point that: \`mut(${name}_m) := ${name};\` then \`${name}_m = …\``,
-    true => `re-point \`${name}\` to the place itself: \`${name} = &place\``
-  );
+  help := `bind a mutable local to it and re-point that: \`mut(${name}_m) := ${name};\` then \`${name}_m = …\``;
   try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
 });

@@ -9,10 +9,10 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BK_COMPTIME, BK_BEGIN, BK_COND, BK_MATCH, BK_ARRAY_VAL, ast_expr_is_local_borrow_mode_call, ast_call_is_deref_read } :: import("../../expr.yo");
-{ RuntimeDestructuring, expr_info_converted_runtime_type, expr_info_runtime_destructurings, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, is_chain_ref_binding, is_repoint_value_source } :: import("../../expr-info.yo");
+{ RuntimeDestructuring, expr_info_converted_runtime_type, expr_info_runtime_destructurings, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, is_chain_ref_binding, is_repoint_value_source, is_reference_read_init } :: import("../../expr-info.yo");
 { Variable, Environment, variable_value_type } :: import("../../env.yo");
 { is_array_type, is_unit_type, is_struct_type, is_reference_struct_type, is_tuple_type, is_newtype_type } :: import("../../types/guards.yo");
-{ TypeValue, TypeValueNode, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
@@ -445,9 +445,13 @@ generate_local_borrow_repoint :: (fn(expr : &AstExpr, indent : &String, context 
   place_code := _call_generate_expr(&rhs, indent.clone(), context);
   (mut(addr) : String) = String.new();
   // `a = m` with `m` holding a reference value (R-ASSIGN P1b-1b): `m`'s C
-  // is the pointer.
+  // is the pointer, `const T*` for a `&` value, and the borrow's own type is
+  // `T*`, as a projection call's binding is (an unsized pointee's fat pair
+  // carries no qualifier).
   if(is_repoint_value_source(ast_expr_id(expr)), {
-    context.base.emitter.emit_string_line(`${indent}${ptr} = ${place_code};`);
+    rv_pointee := match(context.base.get_expr_info(&rhs), .Some(rv_ei) => t_slot_pointee(&rv_ei.ty()), .None => Rc.new(TypeValueNode.Unit));
+    rv_code := if(type_is_sized(&rv_pointee), `((${get_type_string(t_ptr(&rv_pointee), &mut context.base)})${place_code})`, place_code.clone());
+    context.base.emitter.emit_string_line(`${indent}${ptr} = ${rv_code};`);
     return(String.from(""));
   });
   if(place_code.starts_with("(*") && place_code.ends_with(")"), {
@@ -461,6 +465,20 @@ generate_local_borrow_repoint :: (fn(expr : &AstExpr, indent : &String, context 
   context.base.emitter.emit_string_line(`${indent}${ptr} = ${addr};`);
   String.from("")
 });
+/// The C of a `:=` initializer that reads a reference field as the
+/// reference it holds (`a := s.r`, `is_reference_read_init`): a reference
+/// field's read is the place it refers to (`(*p)`), and the binding holds the
+/// pointer, so `(*p)` folds back to `p`, as a typed `(a : &T) = s.r` does. A
+/// reference to an UNSIZED pointee (`&str`, `&[T]`, decision 49) reads as the
+/// fat pair itself.
+_reference_read_init_code :: (fn(rhs : &AstExpr, code : String, context : &FunctionGenerationContext) -> String)(
+  cond(
+    !is_reference_read_init(ast_expr_id(rhs)) => code,
+    match(context.base.get_expr_info(rhs), .Some(rr_ei) => !type_is_sized(&t_slot_pointee(&rr_ei.ty())), .None => false) => code,
+    (code.starts_with("(*") && code.ends_with(")")) => code.substring(usize(2), code.len() - usize(1)),
+    true => `(&(${code}))`
+  )
+);
 generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(Option(String).None));
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
@@ -671,8 +689,12 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
             temp_var_name := get_variable_name_for_codegen_at(ast_expr_id(&rhs), &tvn.*, Option(Environment).Some(rei.env()));
             // Same name as the binding, or a bare atom already named — no temp.
             rhs_is_same_atom := (ast_expr_is_atom(&rhs) && (temp_var_name == get_variable_name_for_codegen_at(ast_expr_id(&rhs), ast_expr_token(&rhs).*.value.*, Option(Environment).Some(rei.env()))));
-            if((temp_var_name == sanitized_var_name) || rhs_is_same_atom, _call_generate_expr(&rhs, indent.clone(), context), {
-              rhs_expr_code := _call_generate_expr(&rhs, indent.clone(), context);
+            if((temp_var_name == sanitized_var_name) || rhs_is_same_atom, {
+              sa_code := _call_generate_expr(&rhs, indent.clone(), context);
+              _reference_read_init_code(&rhs, sa_code, context)
+            }, {
+              rhs_raw_code := _call_generate_expr(&rhs, indent.clone(), context);
+              rhs_expr_code := _reference_read_init_code(&rhs, rhs_raw_code, context);
               effective_type := match(expr_info_converted_runtime_type(&rei), .Some(crt) => crt, .None => Rc.clone(rei.ty()));
               // A UNIT-typed RHS has no value to hold. `_call_generate_expr`
               // has already emitted the call as a STATEMENT (so the side effect
@@ -716,12 +738,14 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
           // No temp variable name on the RHS. This arm is unreachable for
           // state-machine bindings (those return early above).
           .None => {
-            nv_code := _call_generate_expr(&rhs, indent.clone(), context);
+            nv_raw := _call_generate_expr(&rhs, indent.clone(), context);
+            nv_code := _reference_read_init_code(&rhs, nv_raw, context);
             if(binds_no_value, _emit_unbound_rhs(nv_code, indent, context), nv_code)
           }
         ),
         .None => {
-          ne_code := _call_generate_expr(&rhs, indent.clone(), context);
+          ne_raw := _call_generate_expr(&rhs, indent.clone(), context);
+          ne_code := _reference_read_init_code(&rhs, ne_raw, context);
           if(binds_no_value, _emit_unbound_rhs(ne_code, indent, context), ne_code)
         }
       );
