@@ -175,7 +175,13 @@ There are three kinds of type:
   is E0901, and `a` inherits `m`'s loan. A reborrow is spelled `a := &mut m.*`. A shared reference is `Copy`.
 - **Re-pointing** (decision 25): `cur = &place` and `cur = &mut place` re-point a `mut(cur)` reference binding to any
   place of the pointee type. The binding's loans are the join over its reaching definitions, so both the old and the new
-  target stay frozen where either may be live. This is the cursor walk over a linked structure.
+  target stay frozen where either may be live. This is the cursor walk over a linked structure. The left side decides
+  (R-ASSIGN): `r = e` stores a reference into `r`, and `e` is any reference expression (a lend, a reference binding, a
+  call that returns one, a `cond` or `match` of those); `r.* = e` stores a value into what `r` refers to. Neither is
+  ever read as the other (VERDICTS-117). A value `e` is E0926, and `r = e` has the verdict and the loans of
+  `t := e; r = t;` for a fresh `t`. Admitted today: a lend, a reference binding, a call returning a reference and a
+  result chain of those (BORROW_CHECKER_COMPLETENESS P1b-1a); any other reference-typed value (a generic result, a field
+  read) is P1b-1b.
 - **Projections** (decision 24): a function whose result is `&T` is a read projection and one whose result is `&mut T` a
   mutable projection. The result is a reference value: a receiver, an argument, an operand, the left of `=`, a `for`
   source, bindable to a local, and returnable under the origin return rule. While a `&mut` projection is live, its base
