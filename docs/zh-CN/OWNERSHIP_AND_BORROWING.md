@@ -837,7 +837,7 @@ export(main);
 - `r.clone()` 是句柄自身的 `clone`，得到第二个句柄（`Rc.clone(&r)` 是同一个调用）；`r.*.clone()` 克隆载荷。
   `Box` 同理：`b.clone()` 是一个持有载荷克隆的新单元。
 - 由 `Rc` 句柄构成的环会泄漏，与 Rust 相同：在回边上放一个 `Weak`（[WEAK.md](./WEAK.md)）。
-  `--allocator debug` 会报告这种泄漏。
+  `yo test --allocator debug` 会报告这种泄漏。
 
 ### 通过 `Rc` 写入：`RefCell`、`Rc.get_mut`、`Rc.make_mut`
 

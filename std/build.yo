@@ -28,7 +28,7 @@
 //! are added.
 //!
 //! The declarative face — `Executable`, `StaticLibrary`, `SharedLibrary`,
-//! `TestSuite`, `BuildModule`, `target_host`, the `Optimize`/`AllocatorKind`/
+//! `TestSuite`, `BuildModule`, `target_host`, the `Optimize` and
 //! `Sanitize` enums — is what `yo init` scaffolds and what is expected to
 //! keep its names and meanings. Write build files against that.
 // ── Optimization levels ──────────────────────────────────────────────
@@ -49,30 +49,6 @@ Optimize :: enum(
 );
 derive(Optimize, Copy, Clone);
 export(Optimize);
-// ── Memory allocators ────────────────────────────────────────────────
-/// Memory allocator to use in the compiled artifact.
-AllocatorKind :: enum(
-  /// High-performance allocator (mimalloc).
-  Mimalloc,
-  /// The platform's system allocator (macOS malloc zones, Windows CRT heap,
-  /// glibc/musl malloc on Linux).
-  System,
-  /// A general-purpose TLSF allocator over ONE statically-sized region in
-  /// `.bss` (`heap_size`, default 16 MiB). No libc heap; running out of that
-  /// region is a panic with a diagnostic. The first building block of the
-  /// embedded/freestanding story, and on desktop a deterministic OOM oracle
-  /// (plans/reference/FIXED_REGION_ALLOCATOR.md).
-  Fixed,
-  /// A tracking allocator over the system one, for finding memory bugs:
-  /// a double free or a free of a pointer it never handed out aborts, a
-  /// freed block is poisoned and quarantined, and the exit report lists
-  /// every block still live. A run whose `main` returns with live blocks
-  /// exits with status 23 (`yo compile --allocator debug`,
-  /// plans/backlog/ZIG_ADOPTION_CANDIDATES.md Z11).
-  Debug
-);
-derive(AllocatorKind, Copy, Clone);
-export(AllocatorKind);
 // ── Sanitizers ───────────────────────────────────────────────────────
 /// Runtime sanitizer to enable.
 Sanitize :: enum(
@@ -114,7 +90,9 @@ export(CompilationTarget);
 target_host :: __yo_build_target_host();
 export(target_host);
 // ── Config struct types ──────────────────────────────────────────────
-/// Configuration for building an executable.
+/// Configuration for building an executable. Its heap is not a setting here:
+/// the root module declares it (`global_allocator`, `std/heap`), and without a
+/// declaration the program uses the C library's heap.
 Executable :: struct(
   /// Artifact name.
   name : comptime_str,
@@ -124,12 +102,6 @@ Executable :: struct(
   (target : comptime_str) ?= __yo_build_target_host(),
   /// Optimization level.
   (optimize : Optimize) ?= Optimize.Debug,
-  /// Memory allocator.
-  (allocator : AllocatorKind) ?= AllocatorKind.System,
-  /// Fixed-region heap size in bytes (`allocator : AllocatorKind.Fixed` only;
-  /// 64 KiB..4 GiB, rounded down to a 16-byte granule). Ignored by the other
-  /// allocators.
-  (heap_size : usize) ?= usize(16777216),
   /// Runtime sanitizer.
   (sanitize : Sanitize) ?= Sanitize.None,
   /// Write the single generated C file to this path instead of the default
@@ -303,19 +275,6 @@ executable :: (fn(comptime(config) : Executable) -> comptime(Step))({
     .ReleaseFast => "release-fast",
     .ReleaseSmall => "release-small"
   );
-  // This string is handed to whichever compiler binary runs the build. It
-  // spelled itself "libc" through the migration window, because seeds v0.2.9
-  // and older rejected "system" ("invalid --allocator"). SEED_VERSION reached
-  // v0.2.11 in #169 and v0.2.11 accepts "system", so the window is closed and
-  // the alias is gone. A pre-v0.2.10 `yo` can no longer build this tree — that
-  // is the intended consequence, and CI already requires v0.2.11.
-  alloc_str :: match(
-    config.allocator,
-    .Mimalloc => "mimalloc",
-    .System => "system",
-    .Fixed => "fixed",
-    .Debug => "debug"
-  );
   san_str :: match(
     config.sanitize,
     .None => "none",
@@ -323,7 +282,7 @@ executable :: (fn(comptime(config) : Executable) -> comptime(Step))({
     .Leak => "leak",
     .Thread => "thread"
   );
-  __yo_build_executable(config.name, config.root, config.target, opt_str, alloc_str, san_str, config.emit_c_to, config.emit_chunks, config.heap_size);
+  __yo_build_executable(config.name, config.root, config.target, opt_str, san_str, config.emit_c_to, config.emit_chunks);
   Step(name : config.name, kind : StepKind.Executable)
 });
 export(executable);

@@ -6,7 +6,7 @@
  *
  *   clang ... -I scripts/bootstrap/libc_mimalloc /tmp/stage2/yo-stage2.c ...
  *
- * The emitted C has no silent fallback (a missing <mimalloc.h> is an #error,
+ * The emitted C has no silent fallback (a missing <mimalloc.h> fails at its #include,
  * issues/retired/explicit-allocator-mimalloc-falls-back-to-malloc-when-vendor-is-missing.md),
  * so asking for the C library's heap is this explicit include path. */
 #ifndef YO_LIBC_MIMALLOC_SHIM_H
