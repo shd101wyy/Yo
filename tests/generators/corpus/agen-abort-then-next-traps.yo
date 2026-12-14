@@ -1,0 +1,19 @@
+// AG16: `timeout(s.next(io), d, io)` aborts its losing operand; a started
+// `next` aborted while the body is at an `await` puts `S` in the aborted
+// state, and a later `next` traps.
+{ Stream } :: import("std/async/stream");
+{ timeout } :: import("std/async");
+{ Duration } :: import("std/time/duration");
+pages :: (fn() -> Impl(Stream(Item := i32)))(
+  gen({}(io : Io) => {
+    io.await(io.async((io : Io) => i32(0)));
+    yield(i32(1));
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  mut(s) := pages();
+  r := io.await(timeout(s.next(io), Duration.from_millis(i64(1)), io));
+  match(r, .Ok(_) => (), .Err(_) => ());
+  io.await(s.next(io));
+});
+export(main);
