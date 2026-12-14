@@ -5,9 +5,35 @@
 # issues/fixed/2026-12-12-an-observer-that-calls-an-impure-function-gives-a-false-proof.md).
 # E0637 checks what the body calls, transitively (LEXICAL_HANDLERS §7.4 OB3),
 # across modules (`cross-module.yo` calls a helper of `widen.yo`) and in a
-# generic `impl` (`generic-impl.yo`), which both load.
+# generic `impl` (`generic-impl.yo`, whose `i64(self.n)` conversion was a false
+# E0637 on develop:
+# issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-conversion.md).
 check cross-module.yo
 check generic-impl.yo
+# A verdict is taken when E0637 reaches the function, never when its module is
+# summarized (issues/fixed/2026-12-13-the-observer-callee-memo-raised-check-rss-past-the-ratchet.md).
+# A body that was not evaluated into the table at hand (a callee of another
+# module under `check`; a generic `impl`'s member) is walked by its names,
+# which resolve a builtin type used as a conversion, the list model's reads, an
+# enum variant built with an argument, a type applied to its type arguments, a
+# parameter spelled like a module-level mutable, and a variant qualified by its
+# enum or by the type constructor of a generic enum
+# (issues/fixed/2026-12-13-a-callee-judged-by-its-names-is-e0637-for-a-type-qualified-variant.md).
+check by-name-list.yo
+check by-name-variant.yo
+check by-name-map-member.yo
+check by-name-shadow.yo
+check by-name-enum-variant.yo
+check by-name-type-application.yo
+check by-name-generic-variant.yo
+check by-name-result-variant.yo
+check by-name-prelude-member.yo
+check by-name-user-generic-variant.yo
+# A closure the helper hands to a generic method is judged, not skipped: a pure
+# one loads (its impure twin is
+# an-observer-callee-passing-an-impure-closure-to-a-generic-method-is-e0637).
+check by-name-pure-closure.yo
+# last: this one must fail, and the harness stops at the first non-zero rc.
 check impure-observer.yo
 # A verdict is taken when E0637 reaches the function, never when its module is
 # summarized (issues/fixed/2026-12-13-the-observer-callee-memo-raised-check-rss-past-the-ratchet.md).
