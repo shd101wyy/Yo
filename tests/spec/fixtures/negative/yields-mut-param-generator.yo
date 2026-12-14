@@ -1,0 +1,37 @@
+// GENERATORS §7 (issues/fixed/2026-12-14-a-generator-writes-its-mut-argument-after-the-call.md):
+// `f`'s generator writes the caller's `x` through `buf` at each `next`, after `f`
+// returns, and its `ensures(buf.* == 5)` holds only at `f`'s exit. Every caller below
+// returns -1, not 5: a call to a generator function with a `&mut` parameter is outside
+// the subset, whatever consumes the generator (a `for`, a `next`, another function).
+pragma(Pragma.Verify);
+f :: (
+  fn(buf : &mut i32, ensures(buf.* == i32(5), yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32)))
+)({
+  buf.* = i32(5);
+  gen({ buf }() => {
+    buf.* = i32(-1);
+    yield(i32(0));
+  })
+});
+use_for :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  for(f(&mut x), v => {
+    invariant(true);
+  });
+  x
+});
+use_next :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  _ := f(&mut x).next();
+  x
+});
+/// Runs the generator it is given; it promises nothing.
+drain :: (fn(it : Impl(Iterator(Item := i32)), ensures(true)) -> unit)({
+  mut(g) := it;
+  _ := g.next();
+});
+use_elsewhere :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  drain(f(&mut x));
+  x
+});
