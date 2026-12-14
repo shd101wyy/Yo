@@ -1,0 +1,21 @@
+// expect-elided: 0
+// expect-erased-ensures: 0
+// expect-kept-ensures: 1
+// expect-run-fails: ensures failed: r == i32(7)
+// D14 twin (probe A of
+// issues/fixed/2026-12-11-under-verify-plus-an-ensures-proved-from-a-false-assumed-clause-is-stripped.md):
+// `f`'s clause is proved only from `g`'s `assumed()` clause, which is false and
+// cannot run, so `--proved-checks erase` keeps `f`'s assert and the binary
+// stops (SAFE_MODE_5B §5.1 rule 3).
+pragma(Pragma.VerifyOrAssert);
+{ println } :: import("std/fmt");
+
+g :: (fn(x : i32, ensures((x > i32(0)) ==> (r == i32(7))), assumed()) -> (r : i32))(x);
+
+f :: (fn(x : i32, requires(x > i32(0)), ensures(r == i32(7))) -> (r : i32))(g(x));
+
+main :: (fn() -> unit)({
+  v := f(i32(1));
+  println(`f(1) = ${v}`);
+});
+export(main);

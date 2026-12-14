@@ -152,7 +152,7 @@ pragma(Pragma.AllowUnsafe);
   InheritedClauses,
   wrap_function_body_with_contracts,
   requires_is_runtime_checkable,
-  ensures_is_runtime_checkable
+  ensures_spliced_flags
 } :: import("../builtins/contracts.yo");
 { in_gen_body } :: import("../builtins/gen.yo");
 { get_all_some_types, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
@@ -2221,6 +2221,13 @@ evaluate_anonymous_function_implementation :: (
   );
   // The unwrapped body the inherited contract's verify task walks.
   (inherited_verify_body : Option(AstExpr)) = match(&inherited_clauses, .Some(_) => Option(AstExpr).Some(proj_body_raw.clone()), .None => Option(AstExpr).None);
+  // Which inherited `ensures` asserts the wrapper splices; the verify task
+  // registered below carries this same list, so the two cannot disagree.
+  (inherited_ensures_spliced : ArrayList(bool)) = match(
+    &inherited_clauses,
+    .Some(inh) => ensures_spliced_flags(&inh.ensures, in_ghost_context(ctx), &ctx.expr_info_table),
+    .None => ArrayList(bool).new()
+  );
   proj_body := match(
     &inherited_clauses,
     .Some(inh) => {
@@ -2229,12 +2236,6 @@ evaluate_anonymous_function_implementation :: (
       while(ihr < inh.requires.len(), {
         ih_req_ok.push(requires_is_runtime_checkable(&inh.requires(ihr), &ctx.expr_info_table));
         ihr = (ihr + usize(1));
-      });
-      ih_ens_ok := ArrayList(bool).new();
-      (ihe : usize) = usize(0);
-      while(ihe < inh.ensures.len(), {
-        ih_ens_ok.push(ensures_is_runtime_checkable(&inh.ensures(ihe), &ctx.expr_info_table));
-        ihe = (ihe + usize(1));
       });
       wrap_function_body_with_contracts(
         &proj_body_raw,
@@ -2246,8 +2247,7 @@ evaluate_anonymous_function_implementation :: (
         match(&function_type, Rc(.Func({ result : ih_res })) => is_unit_type(&t_slot_pointee(&ih_res.*)), _ => false),
         in_ghost_context(ctx),
         &ih_req_ok,
-        &ih_ens_ok,
-        false
+        &inherited_ensures_spliced
       )
     },
     .None => proj_body_raw
@@ -2969,7 +2969,7 @@ evaluate_anonymous_function_implementation :: (
         &inherited_clauses,
         .Some(inh) => match(
           &inherited_verify_body,
-          .Some(ivb) => try(register_inherited_literal_verify_task(&func_id, &tok, &ivb.*, &actual_param_labels, &corrected_func_type, &inh.*, &func_val, env, ctx)),
+          .Some(ivb) => try(register_inherited_literal_verify_task(&func_id, &tok, &ivb.*, &actual_param_labels, &corrected_func_type, &inh.*, &inherited_ensures_spliced, &func_val, env, ctx)),
           .None => ()
         ),
         .None => ()
