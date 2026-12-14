@@ -57,8 +57,8 @@ test("TcpListener local_addr returns bound address", {
 // TcpStream tests
 // ============================================================================
 test("TCP connect to listener and accept", {
-  addr := SocketAddr.loopback(u16(19900));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   unsafe(printf("  listener fd = %d\n", listener.fd()));
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   unsafe(printf("  client fd = %d\n", client.fd()));
@@ -70,8 +70,8 @@ test("TCP connect to listener and accept", {
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP echo with write_str and read", {
-  addr := SocketAddr.loopback(u16(19901));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Client sends
@@ -94,8 +94,8 @@ test("TCP echo with write_str and read", {
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP echo with write String", {
-  addr := SocketAddr.loopback(u16(19902));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Write using String
@@ -114,8 +114,8 @@ test("TCP echo with write String", {
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP write_bytes", {
-  addr := SocketAddr.loopback(u16(19903));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Write bytes
@@ -142,8 +142,8 @@ test("TCP write_bytes", {
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP set_nodelay and set_keepalive", {
-  addr := SocketAddr.loopback(u16(19904));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   io.await(client.set_nodelay(true, io)).expect("unexpected exception");
   unsafe(printf("  nodelay ok\n"));
@@ -153,8 +153,8 @@ test("TCP set_nodelay and set_keepalive", {
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP shutdown", {
-  addr := SocketAddr.loopback(u16(19905));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   io.await(client.shutdown(Shutdown.Both, io)).expect("unexpected exception");
@@ -164,19 +164,19 @@ test("TCP shutdown", {
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP peer_addr returns remote address", {
-  addr := SocketAddr.loopback(u16(19906));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   pa := client.peer_addr();
   unsafe(printf("  peer_addr = %s\n", pa.to_string().to_cstr().ptr().unwrap()));
   assert(pa.ip.is_loopback(), "peer should be loopback");
-  assert(pa.port == u16(19906), "peer port should be 19906");
+  assert(pa.port == addr.port, "peer port should be the listening port");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
 });
 test("TCP read_to_end gets all data", {
-  addr := SocketAddr.loopback(u16(19907));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Client sends data then closes write side
@@ -273,8 +273,8 @@ test("ephemeral bind reports the real port via local_addr", {
 test("accept reports the real peer address", {
   // plans/archive/STD_API_AUDIT.md C2: accept fabricated the peer as 0.0.0.0 (it read
   // only the port out of the sockaddr the kernel filled in).
-  addr := SocketAddr.loopback(u16(19910));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   pa := server_stream.peer_addr();
@@ -289,8 +289,8 @@ test("one listener accepts three sequential connections", {
   // http redirect test hangs on Windows while single-accept TCP passes there.
   // This is the first half of that shape in isolation — accept, exchange a
   // byte, close, and accept AGAIN on the same listener.
-  addr := SocketAddr.loopback(u16(19911));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   mut(round) := 0;
   while(round < 3, {
     unsafe(printf("  round %d: connect\n", round));
@@ -314,8 +314,8 @@ test("client reads to EOF after the server closes, twice on one listener", {
   // Second half of the redirect shape: the SERVER writes and closes first, the
   // client reads until EOF (how an http response without keep-alive ends),
   // then the client reconnects to the same listener for the next hop.
-  addr := SocketAddr.loopback(u16(19912));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   mut(round) := 0;
   while(round < 2, {
     client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
@@ -394,8 +394,8 @@ _d6_scripted_server :: (
   })
 );
 test("accept pending in a spawned task before the client connects", {
-  addr := SocketAddr.loopback(u16(19913));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_d6_scripted_server(listener, usize(1), Rc.clone(seen), io));
   eprintln(`  client: connecting while the server task's accept is pending`);
@@ -412,8 +412,8 @@ test("accept pending in a spawned task before the client connects", {
   assert(seen.*.with(xs => (xs(usize(0))).clone()).starts_with(`GET /one`), "the request line");
 });
 test("three request/response rounds against a spawned scripted server", {
-  addr := SocketAddr.loopback(u16(19914));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_d6_scripted_server(listener, usize(3), Rc.clone(seen), io));
   mut(round) := 0;
@@ -431,8 +431,8 @@ test("three request/response rounds against a spawned scripted server", {
   assert(seen.*.with(xs => xs.len()) == usize(3), "three requests seen");
 });
 test("TCP local_addr is this end, and it is the peer's peer_addr", {
-  addr := SocketAddr.loopback(u16(19934));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   cl := client.local_addr();
@@ -441,11 +441,11 @@ test("TCP local_addr is this end, and it is the peer's peer_addr", {
   // NOT be the port we connected to.
   assert(cl.ip.is_loopback(), "the client's local address is on loopback");
   assert(cl.port != u16(0), "the kernel assigned a source port");
-  assert(cl.port != u16(19934), "the source port is not the destination port");
+  assert(cl.port != addr.port, "the source port is not the destination port");
   // The two ends agree: what the client calls local, the server calls peer.
   assert(server_stream.peer_addr() == cl, "the server's peer_addr is the client's local_addr");
   // And the accepted socket's local address is the listener's.
-  assert(server_stream.local_addr().port == u16(19934), "the accepted socket is bound to the listening port");
+  assert(server_stream.local_addr().port == addr.port, "the accepted socket is bound to the listening port");
   io.await(server_stream.close(io)).expect("unexpected exception");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
