@@ -620,15 +620,25 @@ static bool __yo_wasi_is_regular(const __wasi_fdstat_t* st) {
   return st->fs_filetype == __WASI_FILETYPE_REGULAR_FILE || st->fs_filetype == __WASI_FILETYPE_BLOCK_DEVICE;
 }
 
+static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+  (void)dirfd; (void)path; (void)flags; (void)mode; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
-  (void)dirfd; (void)path; (void)flags; (void)mode; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_openat_op(future, dirfd, path, flags, mode);
+  return future;
 }
 
+static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
+  __yo_io_op_complete(future, -(int32_t)__wasi_fd_close((__wasi_fd_t)fd));
+}
 static __yo_io_future_t* __yo_async_close_start(int32_t fd) {
-  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_close((__wasi_fd_t)fd));
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_close_op(future, fd);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
+static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
   // A regular file reads at the offset; a pipe or stdin reads at its cursor.
   __wasi_iovec_t iov = { .buf = (uint8_t*)buffer, .buf_len = size };
   __wasi_size_t n = 0;
@@ -639,10 +649,15 @@ static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_
   } else {
     err = __wasi_fd_read((__wasi_fd_t)fd, &iov, 1, &n);
   }
-  return __yo_wasm_io_completed(err ? -(int32_t)err : (int32_t)n);
+  __yo_io_op_complete(future, err ? -(int32_t)err : (int32_t)n);
+}
+static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_read_op(future, fd, buffer, size, offset);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
+static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
   // A regular file not opened for append writes at the offset.
   __wasi_ciovec_t iov = { .buf = (const uint8_t*)buffer, .buf_len = size };
   __wasi_size_t n = 0;
@@ -653,64 +668,125 @@ static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, 
   } else {
     err = __wasi_fd_write((__wasi_fd_t)fd, &iov, 1, &n);
   }
-  return __yo_wasm_io_completed(err ? -(int32_t)err : (int32_t)n);
+  __yo_io_op_complete(future, err ? -(int32_t)err : (int32_t)n);
+}
+static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_write_op(future, fd, buffer, size, offset);
+  return future;
 }
 
+static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
+  (void)dirfd; (void)path; (void)flags; (void)mask; (void)statxbuf; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
-  (void)dirfd; (void)path; (void)flags; (void)mask; (void)statxbuf; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_statx_op(future, dirfd, path, flags, mask, statxbuf);
+  return future;
 }
 
+static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
+  __yo_io_op_complete(future, -(int32_t)__wasi_fd_sync((__wasi_fd_t)fd));
+}
 static __yo_io_future_t* __yo_async_fsync_start(int32_t fd) {
-  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_sync((__wasi_fd_t)fd));
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_fsync_op(future, fd);
+  return future;
 }
 
+static void __yo_async_fdatasync_op(__yo_io_future_t* future, int32_t fd) {
+  __yo_io_op_complete(future, -(int32_t)__wasi_fd_datasync((__wasi_fd_t)fd));
+}
 static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
-  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_datasync((__wasi_fd_t)fd));
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_fdatasync_op(future, fd);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
+static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_t length) {
   if (length < 0) {
-    return __yo_wasm_io_completed(-EINVAL);
+    __yo_io_op_complete(future, -EINVAL);
+    return;
   }
-  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_filestat_set_size((__wasi_fd_t)fd, (__wasi_filesize_t)length));
+  __yo_io_op_complete(future, -(int32_t)__wasi_fd_filestat_set_size((__wasi_fd_t)fd, (__wasi_filesize_t)length));
+}
+static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_ftruncate_op(future, fd, length);
+  return future;
 }
 
+static void __yo_async_mkdirat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t mode) {
+  (void)dirfd; (void)path; (void)mode; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
-  (void)dirfd; (void)path; (void)mode; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_mkdirat_op(future, dirfd, path, mode);
+  return future;
 }
 
+static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags) {
+  (void)dirfd; (void)path; (void)flags; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
-  (void)dirfd; (void)path; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_unlinkat_op(future, dirfd, path, flags);
+  return future;
 }
 
+static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
+  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
-  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_renameat_op(future, olddirfd, oldpath, newdirfd, newpath);
+  return future;
 }
 
+static void __yo_async_symlinkat_op(__yo_io_future_t* future, const char* target, int32_t newdirfd, const char* linkpath) {
+  (void)target; (void)newdirfd; (void)linkpath; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
-  (void)target; (void)newdirfd; (void)linkpath; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_symlinkat_op(future, target, newdirfd, linkpath);
+  return future;
 }
 
+static void __yo_async_linkat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
+  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; (void)flags; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
-  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_linkat_op(future, olddirfd, oldpath, newdirfd, newpath, flags);
+  return future;
 }
 #else
-static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
   int fd;
   if (dirfd == AT_FDCWD) {
     fd = open(path, flags, mode);
   } else {
     fd = openat(dirfd, path, flags, mode);
   }
-  return __yo_wasm_io_completed((fd < 0) ? -errno : fd);
+  __yo_io_op_complete(future, (fd < 0) ? -errno : fd);
+}
+static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_openat_op(future, dirfd, path, flags, mode);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_close_start(int32_t fd) {
+static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
   int result = close(fd);
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_close_start(int32_t fd) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_close_op(future, fd);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
+static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
   // For regular files use pread with offset; for pipes/stdin use read
   struct stat st;
   bool is_regular = false;
@@ -724,10 +800,15 @@ static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_
   } else {
     result = read(fd, buffer, size);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : (int32_t)result);
+  __yo_io_op_complete(future, (result < 0) ? -errno : (int32_t)result);
+}
+static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_read_op(future, fd, buffer, size, offset);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
+static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
   struct stat st;
   bool is_regular = false;
   if (fstat(fd, &st) == 0) {
@@ -745,10 +826,15 @@ static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, 
   } else {
     result = write(fd, buffer, size);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : (int32_t)result);
+  __yo_io_op_complete(future, (result < 0) ? -errno : (int32_t)result);
+}
+static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_write_op(future, fd, buffer, size, offset);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
+static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
   (void)mask;
   int at_flags = 0;
   if (flags & AT_SYMLINK_NOFOLLOW) {
@@ -765,35 +851,60 @@ static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path,
   } else {
     result = fstatat(dirfd, path, (struct stat*)statxbuf, at_flags);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_statx_op(future, dirfd, path, flags, mask, statxbuf);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_fsync_start(int32_t fd) {
+static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
   int result = fsync(fd);
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_fsync_start(int32_t fd) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_fsync_op(future, fd);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
+static void __yo_async_fdatasync_op(__yo_io_future_t* future, int32_t fd) {
   // Emscripten MEMFS: fdatasync is the same as fsync
-  return __yo_async_fsync_start(fd);
+  __yo_async_fsync_op(future, fd);
+}
+static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_fdatasync_op(future, fd);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
+static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_t length) {
   int result = ftruncate(fd, (off_t)length);
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_ftruncate_op(future, fd, length);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
+static void __yo_async_mkdirat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t mode) {
   int result;
   if (dirfd == AT_FDCWD) {
     result = mkdir(path, (mode_t)mode);
   } else {
     result = mkdirat(dirfd, path, (mode_t)mode);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_mkdirat_op(future, dirfd, path, mode);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
+static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags) {
   int result;
   if (dirfd == AT_FDCWD) {
     if (flags & AT_REMOVEDIR) {
@@ -804,83 +915,168 @@ static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* pa
   } else {
     result = unlinkat(dirfd, path, flags);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_unlinkat_op(future, dirfd, path, flags);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
+static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
   int result;
   if (olddirfd == AT_FDCWD && newdirfd == AT_FDCWD) {
     result = rename(oldpath, newpath);
   } else {
     result = renameat(olddirfd, oldpath, newdirfd, newpath);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_renameat_op(future, olddirfd, oldpath, newdirfd, newpath);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
+static void __yo_async_symlinkat_op(__yo_io_future_t* future, const char* target, int32_t newdirfd, const char* linkpath) {
   int result;
   if (newdirfd == AT_FDCWD) {
     result = symlink(target, linkpath);
   } else {
     result = symlinkat(target, newdirfd, linkpath);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_symlinkat_op(future, target, newdirfd, linkpath);
+  return future;
 }
 
-static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
+static void __yo_async_linkat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
   int result;
   if (olddirfd == AT_FDCWD && newdirfd == AT_FDCWD) {
     result = link(oldpath, newpath);
   } else {
     result = linkat(olddirfd, oldpath, newdirfd, newpath, flags);
   }
-  return __yo_wasm_io_completed((result < 0) ? -errno : 0);
+  __yo_io_op_complete(future, (result < 0) ? -errno : 0);
+}
+static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_linkat_op(future, olddirfd, oldpath, newdirfd, newpath, flags);
+  return future;
 }
 #endif
 
 // --- Socket operations (stub — no real sockets on WASM) ---
+static void __yo_async_socket_op(__yo_io_future_t* future, int32_t domain, int32_t type, int32_t protocol) {
+  (void)domain; (void)type; (void)protocol; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_socket_start(int32_t domain, int32_t type, int32_t protocol) {
-  (void)domain; (void)type; (void)protocol; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_socket_op(future, domain, type, protocol);
+  return future;
+}
+static void __yo_async_bind_op(__yo_io_future_t* future, int32_t sockfd, const void* addr, uint32_t addrlen) {
+  (void)sockfd; (void)addr; (void)addrlen; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_bind_start(int32_t sockfd, const void* addr, uint32_t addrlen) {
-  (void)sockfd; (void)addr; (void)addrlen; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_bind_op(future, sockfd, addr, addrlen);
+  return future;
+}
+static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32_t backlog) {
+  (void)sockfd; (void)backlog; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_listen_start(int32_t sockfd, int32_t backlog) {
-  (void)sockfd; (void)backlog; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_listen_op(future, sockfd, backlog);
+  return future;
+}
+static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void* addr, uint32_t* addrlen) {
+  (void)sockfd; (void)addr; (void)addrlen; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_accept_start(int32_t sockfd, void* addr, uint32_t* addrlen) {
-  (void)sockfd; (void)addr; (void)addrlen; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_accept_op(future, sockfd, addr, addrlen);
+  return future;
+}
+static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, const void* addr, uint32_t addrlen) {
+  (void)sockfd; (void)addr; (void)addrlen; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_connect_start(int32_t sockfd, const void* addr, uint32_t addrlen) {
-  (void)sockfd; (void)addr; (void)addrlen; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_connect_op(future, sockfd, addr, addrlen);
+  return future;
+}
+static void __yo_async_send_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len, int32_t flags) {
+  (void)sockfd; (void)buf; (void)len; (void)flags; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_send_start(int32_t sockfd, const void* buf, size_t len, int32_t flags) {
-  (void)sockfd; (void)buf; (void)len; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_send_op(future, sockfd, buf, len, flags);
+  return future;
+}
+static void __yo_async_stream_write_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len) {
+  (void)sockfd; (void)buf; (void)len; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_stream_write_start(int32_t sockfd, const void* buf, size_t len) {
-  (void)sockfd; (void)buf; (void)len; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_stream_write_op(future, sockfd, buf, len);
+  return future;
+}
+static void __yo_async_recv_op(__yo_io_future_t* future, int32_t sockfd, void* buf, size_t len, int32_t flags) {
+  (void)sockfd; (void)buf; (void)len; (void)flags; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_recv_start(int32_t sockfd, void* buf, size_t len, int32_t flags) {
-  (void)sockfd; (void)buf; (void)len; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_recv_op(future, sockfd, buf, len, flags);
+  return future;
 }
-static __yo_io_future_t* __yo_async_sendto_start(int32_t sockfd, const void* buf, size_t len, int32_t flags,
-                                                const void* dest_addr, uint32_t addrlen) {
-  (void)sockfd; (void)buf; (void)len; (void)flags; (void)dest_addr; (void)addrlen; return __yo_wasm_io_completed(-ENOSYS);
+static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len, int32_t flags,
+                                 const void* dest_addr, uint32_t addrlen) {
+  (void)sockfd; (void)buf; (void)len; (void)flags; (void)dest_addr; (void)addrlen; __yo_io_op_complete(future, -ENOSYS);
 }
-static __yo_io_future_t* __yo_async_recvfrom_start(int32_t sockfd, void* buf, size_t len, int32_t flags,
-                                                  void* src_addr, uint32_t* addrlen) {
-  (void)sockfd; (void)buf; (void)len; (void)flags; (void)src_addr; (void)addrlen; return __yo_wasm_io_completed(-ENOSYS);
+static __yo_io_future_t* __yo_async_sendto_start(int32_t sockfd, const void* buf, size_t len, int32_t flags, const void* dest_addr, uint32_t addrlen) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_sendto_op(future, sockfd, buf, len, flags, dest_addr, addrlen);
+  return future;
+}
+static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, void* buf, size_t len, int32_t flags,
+                                   void* src_addr, uint32_t* addrlen) {
+  (void)sockfd; (void)buf; (void)len; (void)flags; (void)src_addr; (void)addrlen; __yo_io_op_complete(future, -ENOSYS);
+}
+static __yo_io_future_t* __yo_async_recvfrom_start(int32_t sockfd, void* buf, size_t len, int32_t flags, void* src_addr, uint32_t* addrlen) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_recvfrom_op(future, sockfd, buf, len, flags, src_addr, addrlen);
+  return future;
+}
+static void __yo_async_shutdown_op(__yo_io_future_t* future, int32_t sockfd, int32_t how) {
+  (void)sockfd; (void)how; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_shutdown_start(int32_t sockfd, int32_t how) {
-  (void)sockfd; (void)how; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_shutdown_op(future, sockfd, how);
+  return future;
 }
-static __yo_io_future_t* __yo_async_setsockopt_start(int32_t sockfd, int32_t level, int32_t optname,
-                                                    const void* optval, uint32_t optlen) {
-  (void)sockfd; (void)level; (void)optname; (void)optval; (void)optlen; return __yo_wasm_io_completed(-ENOSYS);
+static void __yo_async_setsockopt_op(__yo_io_future_t* future, int32_t sockfd, int32_t level, int32_t optname,
+                                     const void* optval, uint32_t optlen) {
+  (void)sockfd; (void)level; (void)optname; (void)optval; (void)optlen; __yo_io_op_complete(future, -ENOSYS);
 }
-static __yo_io_future_t* __yo_async_getsockopt_start(int32_t sockfd, int32_t level, int32_t optname,
-                                                    void* optval, uint32_t* optlen) {
-  (void)sockfd; (void)level; (void)optname; (void)optval; (void)optlen; return __yo_wasm_io_completed(-ENOSYS);
+static __yo_io_future_t* __yo_async_setsockopt_start(int32_t sockfd, int32_t level, int32_t optname, const void* optval, uint32_t optlen) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_setsockopt_op(future, sockfd, level, optname, optval, optlen);
+  return future;
+}
+static void __yo_async_getsockopt_op(__yo_io_future_t* future, int32_t sockfd, int32_t level, int32_t optname,
+                                     void* optval, uint32_t* optlen) {
+  (void)sockfd; (void)level; (void)optname; (void)optval; (void)optlen; __yo_io_op_complete(future, -ENOSYS);
+}
+static __yo_io_future_t* __yo_async_getsockopt_start(int32_t sockfd, int32_t level, int32_t optname, void* optval, uint32_t* optlen) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getsockopt_op(future, sockfd, level, optname, optval, optlen);
+  return future;
 }
 
 // --- Timer ---
@@ -895,16 +1091,26 @@ static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds)
 }
 
 // --- DNS (stub — no real networking) ---
-static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const uint8_t* service,
-                                                     const uint8_t* hints, uint8_t** result) {
+static void __yo_async_getaddrinfo_op(__yo_io_future_t* future, const uint8_t* node, const uint8_t* service,
+                                      const uint8_t* hints, uint8_t** result) {
   // -(4096 + 5): the resolver's "other failure" code (DNS_ERR_OTHER in std/sys/dns.yo).
-  (void)node; (void)service; (void)hints; (void)result; return __yo_wasm_io_completed(-(4096 + 5));
+  (void)node; (void)service; (void)hints; (void)result; __yo_io_op_complete(future, -(4096 + 5));
 }
-static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint32_t addrlen,
-                                                     uint8_t* host, size_t hostlen,
-                                                     uint8_t* service, size_t servlen, int32_t flags) {
+static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const uint8_t* service, const uint8_t* hints, uint8_t** result) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getaddrinfo_op(future, node, service, hints, result);
+  return future;
+}
+static void __yo_async_getnameinfo_op(__yo_io_future_t* future, const uint8_t* addr, uint32_t addrlen,
+                                      uint8_t* host, size_t hostlen,
+                                      uint8_t* service, size_t servlen, int32_t flags) {
   (void)addr; (void)addrlen; (void)host; (void)hostlen; (void)service; (void)servlen; (void)flags;
-  return __yo_wasm_io_completed(-(4096 + 5));
+  __yo_io_op_complete(future, -(4096 + 5));
+}
+static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint32_t addrlen, uint8_t* host, size_t hostlen, uint8_t* service, size_t servlen, int32_t flags) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getnameinfo_op(future, addr, addrlen, host, hostlen, service, servlen, flags);
+  return future;
 }
 
 // --- Directory scanning ---
@@ -927,8 +1133,13 @@ static __yo_io_future_t* __yo_async_closedir_start(void* dir) {
   (void)dir; return __yo_wasm_io_completed(-ENOSYS);
 }
 
+static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* buf, uint32_t buf_size) {
+  (void)fd; (void)buf; (void)buf_size; __yo_io_op_complete(future, -ENOSYS);
+}
 static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
-  (void)fd; (void)buf; (void)buf_size; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getdents_op(future, fd, buf, buf_size);
+  return future;
 }
 #else
 static __yo_io_future_t* __yo_async_scandir_start(int32_t dirfd, const char* path) {
@@ -977,7 +1188,7 @@ typedef struct __yo_getdents_stream {
 } __yo_getdents_stream_t;
 static _Thread_local __yo_getdents_stream_t* __yo_getdents_streams = NULL;
 
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
+static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* buf, uint32_t buf_size) {
   __yo_getdents_stream_t* stream = __yo_getdents_streams;
   while (stream && stream->fd != fd) stream = stream->next;
   DIR* dir;
@@ -986,13 +1197,15 @@ static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32
   } else {
     int dup_fd = dup(fd);
     if (dup_fd < 0) {
-      return __yo_wasm_io_completed(-errno);
+      __yo_io_op_complete(future, -errno);
+      return;
     }
     dir = fdopendir(dup_fd);
     if (!dir) {
       int err = errno;
       close(dup_fd);
-      return __yo_wasm_io_completed(-err);
+      __yo_io_op_complete(future, -err);
+      return;
     }
     stream = (__yo_getdents_stream_t*)__yo_rc_alloc(sizeof(__yo_getdents_stream_t));
     stream->fd = fd;
@@ -1025,19 +1238,34 @@ static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32
     closedir(dir);  // also closes dup_fd
     __yo_free(stream);
   }
-  return __yo_wasm_io_completed((int32_t)total);
+  __yo_io_op_complete(future, (int32_t)total);
+}
+static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getdents_op(future, fd, buf, buf_size);
+  return future;
 }
 #endif
 
 // --- Process spawn/wait (stub — no process model on WASM) ---
-static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t** argv, uint8_t** envp,
-                                                  int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd,
-                                                  const uint8_t* cwd) {
+static void __yo_async_spawn_cwd_op(__yo_io_future_t* future, const uint8_t* file, uint8_t** argv, uint8_t** envp,
+                                    int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd,
+                                    const uint8_t* cwd) {
   (void)file; (void)argv; (void)envp; (void)stdin_fd; (void)stdout_fd; (void)stderr_fd; (void)cwd;
-  return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_op_complete(future, -ENOSYS);
+}
+static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t** argv, uint8_t** envp, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd, const uint8_t* cwd) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_spawn_cwd_op(future, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd);
+  return future;
+}
+static void __yo_async_waitpid_op(__yo_io_future_t* future, int32_t pid, int32_t options) {
+  (void)pid; (void)options; __yo_io_op_complete(future, -ENOSYS);
 }
 static __yo_io_future_t* __yo_async_waitpid_start(int32_t pid, int32_t options) {
-  (void)pid; (void)options; return __yo_wasm_io_completed(-ENOSYS);
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_waitpid_op(future, pid, options);
+  return future;
 }
 
 // --- Poll (stub — limited on WASM) ---

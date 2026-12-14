@@ -73,7 +73,10 @@ static inline void __yo_io_op_init(__yo_io_future_t* f) {
   f->backend_link = NULL;
 }
 // An operation as its own heap cell: what \`__yo_io_op_new()\` returns outside
-// an \`io.async\` body, and a wait on several tasks (\`__yo_join_wait_new\`).
+// an \`io.async\` body, a wait on several tasks (\`__yo_join_wait_new\`), and
+// the cell entry of a backend operation: \`__yo_async_<label>_start\` runs the
+// operation's in-place body \`__yo_async_<label>_op\` on one and returns it
+// (plans/verdicts/VERDICTS-119-afa9.md, AFA-9 Generation A).
 static inline __yo_io_future_t* __yo_io_cell_new(void) {
   __yo_io_future_t* f = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
   memset(f, 0, sizeof(__yo_io_future_t));
@@ -2089,8 +2092,12 @@ static uint64_t __yo_io_now_ns(void) {
 /// after `ctx` and no result (`sleep : (fn(ctx, op : *IoOp, ms : u64) -> unit)`,
 /// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The executor operations
 /// `sleep`, `park` and `yield_now` have that form ONLY, `__yo_async_<label>_op`
-/// (the cell entries were deleted in Generation C); the backend operations get
-/// theirs in AFA-9.
+/// (the cell entries were deleted in AFA-8 Generation C). Every live backend
+/// operation has it too, `__yo_async_<label>_op` (`__yo_async_spawn_cwd_op`),
+/// beside its cell entry, which is now a wrapper over it (AFA-9 Generation A,
+/// plans/verdicts/VERDICTS-119-afa9.md). The four entries no caller uses
+/// (`scandir`, `opendir`, `readdir`, `closedir`; VERDICTS-119 F12) keep only
+/// their cell entry, until their fields leave the prelude.
 ///
 /// The executor's yield is `yield_now`: `yield` is the `gen` body's builtin
 /// (plans/backlog/GENERATORS.md G-1).
@@ -2100,6 +2107,17 @@ native_io_entry_c_name :: (fn(label_in : &String, in_place : bool) -> Option(Str
     in_place => cond(
       ((label == "sleep") || (label == "park")) => Option(String).Some(`__yo_async_${label}_op`),
       (label == "yield_now") => Option(String).Some(String.from("__yo_async_yield_op")),
+      (label == "spawn_cwd") => Option(String).Some(String.from("__yo_async_spawn_cwd_op")),
+      (
+        (label == "read") || (label == "write") || (label == "openat") || (label == "close")
+        || (label == "statx") || (label == "mkdirat") || (label == "unlinkat") || (label == "renameat")
+        || (label == "symlinkat") || (label == "linkat") || (label == "fsync") || (label == "fdatasync")
+        || (label == "ftruncate") || (label == "getdents") || (label == "socket") || (label == "bind")
+        || (label == "listen") || (label == "accept") || (label == "connect") || (label == "send")
+        || (label == "stream_write") || (label == "recv") || (label == "sendto") || (label == "recvfrom")
+        || (label == "shutdown") || (label == "setsockopt") || (label == "getsockopt") || (label == "waitpid")
+        || (label == "getaddrinfo") || (label == "getnameinfo")
+      ) => Option(String).Some(`__yo_async_${label}_op`),
       true => Option(String).None
     ),
     (label == "spawn") => Option(String).Some(String.from("__yo_io_spawn_task")),

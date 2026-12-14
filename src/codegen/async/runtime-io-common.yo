@@ -793,23 +793,17 @@ static uint64_t __yo_dirent_ino(void* entry) {
       emitter.emit_string_line(
         `
 #include <sys/syscall.h>
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
+static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* buf, uint32_t buf_size) {
   __yo_io_init();
-  
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->state, 0);
-  future->result = 0;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
   
   // Use getdents64 syscall directly
   long nread = syscall(SYS_getdents64, fd, buf, buf_size);
   future->result = (nread < 0) ? -errno : (int32_t)nread;
-  atomic_init(&future->state, -1);
-  
+  atomic_store(&future->state, -1);
+}
+static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getdents_op(future, fd, buf, buf_size);
   return future;
 }
 `
@@ -833,14 +827,7 @@ typedef struct __yo_getdents_stream {
 } __yo_getdents_stream_t;
 static _Thread_local __yo_getdents_stream_t* __yo_getdents_streams = NULL;
 
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
+static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* buf, uint32_t buf_size) {
   __yo_getdents_stream_t* stream = __yo_getdents_streams;
   while (stream && stream->fd != fd) stream = stream->next;
   DIR* dir;
@@ -850,16 +837,16 @@ static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32
     int dup_fd = dup(fd);
     if (dup_fd < 0) {
       future->result = -errno;
-      atomic_init(&future->state, -1);
-      return future;
+      atomic_store(&future->state, -1);
+      return;
     }
     dir = fdopendir(dup_fd);
     if (!dir) {
       int err = errno;
       close(dup_fd);
       future->result = -err;
-      atomic_init(&future->state, -1);
-      return future;
+      atomic_store(&future->state, -1);
+      return;
     }
     stream = (__yo_getdents_stream_t*)__yo_rc_alloc(sizeof(__yo_getdents_stream_t));
     stream->fd = fd;
@@ -918,8 +905,11 @@ static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32
     __yo_free(stream);
   }
   future->result = (int32_t)total;
-  atomic_init(&future->state, -1);
-
+  atomic_store(&future->state, -1);
+}
+static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getdents_op(future, fd, buf, buf_size);
   return future;
 }
 `
@@ -958,15 +948,8 @@ static int32_t __yo_gai_to_result(int ret) {
   return -(4096 + kind);
 }
 
-static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const uint8_t* service,
-                                                     const uint8_t* hints, uint8_t** result) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
+static void __yo_async_getaddrinfo_op(__yo_io_future_t* future, const uint8_t* node, const uint8_t* service,
+                                      const uint8_t* hints, uint8_t** result) {
   struct addrinfo* res = NULL;
   int ret = getaddrinfo((const char*)node, (const char*)service, (const struct addrinfo*)hints, &res);
   
@@ -974,26 +957,25 @@ static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const
     *result = (uint8_t*)res;
   }
   future->result = __yo_gai_to_result(ret);
-  atomic_init(&future->state, -1);
-  
+  atomic_store(&future->state, -1);
+}
+static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const uint8_t* service, const uint8_t* hints, uint8_t** result) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getaddrinfo_op(future, node, service, hints, result);
   return future;
 }
 
-static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint32_t addrlen,
-                                                     uint8_t* host, size_t hostlen,
-                                                     uint8_t* service, size_t servlen, int32_t flags) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
+static void __yo_async_getnameinfo_op(__yo_io_future_t* future, const uint8_t* addr, uint32_t addrlen,
+                                      uint8_t* host, size_t hostlen,
+                                      uint8_t* service, size_t servlen, int32_t flags) {
   int ret = getnameinfo((const struct sockaddr*)addr, (socklen_t)addrlen,
                         (char*)host, (socklen_t)hostlen, (char*)service, (socklen_t)servlen, flags);
   future->result = __yo_gai_to_result(ret);
-  atomic_init(&future->state, -1);
-  
+  atomic_store(&future->state, -1);
+}
+static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint32_t addrlen, uint8_t* host, size_t hostlen, uint8_t* service, size_t servlen, int32_t flags) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_getnameinfo_op(future, addr, addrlen, host, hostlen, service, servlen, flags);
   return future;
 }
 
@@ -1063,16 +1045,9 @@ extern int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t*, con
 
 // The spawn shim, with a working directory for the child (NULL = inherit the
 // parent's). std/sys/process's  spawn  and  spawn_cwd  both call it.
-static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t** argv, uint8_t** envp,
-                                                  int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd,
-                                                  const uint8_t* cwd) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
+static void __yo_async_spawn_cwd_op(__yo_io_future_t* future, const uint8_t* file, uint8_t** argv, uint8_t** envp,
+                                    int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd,
+                                    const uint8_t* cwd) {
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
 
@@ -1081,16 +1056,16 @@ static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t
     if (!posix_spawn_file_actions_addchdir_np) {
       posix_spawn_file_actions_destroy(&actions);
       future->result = -ENOSYS;
-      atomic_init(&future->state, -1);
-      return future;
+      atomic_store(&future->state, -1);
+      return;
     }
 #endif
     int cd = posix_spawn_file_actions_addchdir_np(&actions, (const char*)cwd);
     if (cd != 0) {
       posix_spawn_file_actions_destroy(&actions);
       future->result = -cd;
-      atomic_init(&future->state, -1);
-      return future;
+      atomic_store(&future->state, -1);
+      return;
     }
   }
 
@@ -1117,19 +1092,15 @@ static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t
   } else {
     future->result = (int32_t)pid;
   }
-  atomic_init(&future->state, -1);
-
+  atomic_store(&future->state, -1);
+}
+static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t** argv, uint8_t** envp, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd, const uint8_t* cwd) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_spawn_cwd_op(future, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd);
   return future;
 }
 
-static __yo_io_future_t* __yo_async_waitpid_start(int32_t pid, int32_t options) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
+static void __yo_async_waitpid_op(__yo_io_future_t* future, int32_t pid, int32_t options) {
   int status = 0;
   pid_t result = waitpid((pid_t)pid, &status, options);
   if (result < 0) {
@@ -1140,8 +1111,11 @@ static __yo_io_future_t* __yo_async_waitpid_start(int32_t pid, int32_t options) 
   } else {
     future->result = status;
   }
-  atomic_init(&future->state, -1);
-
+  atomic_store(&future->state, -1);
+}
+static __yo_io_future_t* __yo_async_waitpid_start(int32_t pid, int32_t options) {
+  __yo_io_future_t* future = __yo_io_cell_new();
+  __yo_async_waitpid_op(future, pid, options);
   return future;
 }
 
