@@ -93,9 +93,10 @@ test("parse_request: request line, headers, body, and the error cases", {
 // so a second request pipelined into the SAME write became the first one's
 // body. That is request smuggling (RFC 9112 §11.2).
 test("bytes pipelined after a body-less request are not its body", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19983)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   task := io.spawn(server.clone().serve_once(_echo, io));
-  raw := io.await(_raw_exchange(u16(19983), `GET /first HTTP/1.1\r\nHost: h\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: h\r\n\r\n`, io));
+  raw := io.await(_raw_exchange(port, `GET /first HTTP/1.1\r\nHost: h\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: h\r\n\r\n`, io));
   assert(raw.contains(`body=[]`), `the pipelined bytes leaked into the body: ${raw}`);
   assert(!raw.contains(`/smuggled`), `the smuggled request line reached the handler: ${raw}`);
   task.await();
@@ -108,9 +109,10 @@ test("HttpResponse.to_string adds Content-Length and keeps explicit headers", {
   assert(t == "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "an explicit Content-Length is not duplicated");
 });
 test("serve_once answers a GET from fetch (method, path, header, empty body)", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19970)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   task := io.spawn(server.clone().serve_once(_echo, io));
-  resp := io.await(fetch("http://127.0.0.1:19970/hello?q=1", io)).expect("unexpected error");
+  resp := io.await(fetch(`http://127.0.0.1:${port}/hello?q=1`.as_str(), io)).expect("unexpected error");
   assert(resp.status == StatusCode.OK(), `status ${resp.status}`);
   assert(resp.body == "GET /hello?q=1 tag=- body=[]", `echo body: ${resp.body}`);
   assert(resp.get_header("X-Echo").unwrap() == "yes", "handler header survives");
@@ -120,18 +122,20 @@ test("serve_once answers a GET from fetch (method, path, header, empty body)", {
   io.await(server.close(io)).expect("unexpected exception");
 });
 test("serve_once reads a POST body and forwards request headers", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19971)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   task := io.spawn(server.clone().serve_once(_echo, io));
   opts := FetchOptions.new().with_method(HttpMethod.POST).with_body("payload — 3 bytes of dash").with_header("X-Tag", "t1");
-  resp := io.await(fetch_with("http://127.0.0.1:19971/post", &opts, io)).expect("unexpected error");
+  resp := io.await(fetch_with(`http://127.0.0.1:${port}/post`.as_str(), &opts, io)).expect("unexpected error");
   assert(resp.body == "POST /post tag=t1 body=[payload — 3 bytes of dash]", `echo body: ${resp.body}`);
   task.await();
   io.await(server.close(io)).expect("unexpected exception");
 });
 test("a chunked request body is decoded before the handler sees it", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19972)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   task := io.spawn(server.clone().serve_once(_echo, io));
-  s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19972)), io)).expect("unexpected error");
+  s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
   _w := io.await(s.write_string(`PUT /c HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n`, io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 200 OK\r\n`), `status line: ${raw}`);
@@ -141,7 +145,8 @@ test("a chunked request body is decoded before the handler sees it", {
   io.await(server.close(io)).expect("unexpected exception");
 });
 test("a request that does not parse gets 400 with the reason, handler not called", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19973)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   called := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   seen := Rc.clone(called);
   task := io.spawn(
@@ -150,7 +155,7 @@ test("a request that does not parse gets 400 with the reason, handler not called
       HttpResponse.with_status(StatusCode.OK())
     }, io)
   );
-  s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19973)), io)).expect("unexpected error");
+  s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
   _w := io.await(s.write_string(`BREW /pot HTTP/1.1\r\nHost: x\r\n\r\n`, io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
@@ -161,8 +166,11 @@ test("a request that does not parse gets 400 with the reason, handler not called
   io.await(server.close(io)).expect("unexpected exception");
 });
 test("serve loops until stop(); local_addr reports the bound port", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19974)), io)).expect("unexpected error");
-  assert(server.local_addr().port == u16(19974), `local_addr port ${server.local_addr().port}`);
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  // A port-0 bind: local_addr reports the kernel-assigned port, and the
+  // fetches below reach the server only through it.
+  port := server.local_addr().port;
+  assert(port != u16(0), `local_addr port ${port}`);
   hits := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   seen := Rc.clone(hits);
   stopper := server.clone();
@@ -178,9 +186,9 @@ test("serve loops until stop(); local_addr reports the bound port", {
       HttpResponse.with_status(StatusCode.OK()).with_body(`n=${seen.*.with(l => l.len())}`.as_str())
     }, io)
   );
-  r1 := io.await(fetch("http://127.0.0.1:19974/a", io)).expect("unexpected error");
-  r2 := io.await(fetch("http://127.0.0.1:19974/b", io)).expect("unexpected error");
-  r3 := io.await(fetch("http://127.0.0.1:19974/last", io)).expect("unexpected error");
+  r1 := io.await(fetch(`http://127.0.0.1:${port}/a`.as_str(), io)).expect("unexpected error");
+  r2 := io.await(fetch(`http://127.0.0.1:${port}/b`.as_str(), io)).expect("unexpected error");
+  r3 := io.await(fetch(`http://127.0.0.1:${port}/last`.as_str(), io)).expect("unexpected error");
   assert((r1.body == "n=1") && ((r2.body == "n=2") && (r3.body == "n=3")), `three sequential requests: ${r1.body} ${r2.body} ${r3.body}`);
   task.await();
   assert(hits.*.with(l => l.len()) == usize(3), "serve returned after stop()");
@@ -190,7 +198,8 @@ test("serve loops until stop(); local_addr reports the bound port", {
 // body at BYTE offsets without char-boundary checks — a body starting with a
 // UTF-8 continuation byte used to panic the boundary-checked substring.
 test("the server round-trips a binary request body byte-for-byte", {
-  srv := io.await(HttpServer.bind(SocketAddr.loopback(u16(19979)), io)).expect("unexpected error");
+  srv := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := srv.local_addr().port;
   task := io.spawn(
     srv.clone().serve_once(req => {
       resp := HttpResponse.with_status(StatusCode.OK()).with_body(req.body.as_str());
@@ -204,7 +213,7 @@ test("the server round-trips a binary request body byte-for-byte", {
   payload.push(u8(66));
   body := String.from_bytes(payload);
   opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(body.as_str());
-  r := io.await(fetch_with("http://127.0.0.1:19979/echo", &opts, io)).expect("unexpected error");
+  r := io.await(fetch_with(`http://127.0.0.1:${port}/echo`.as_str(), &opts, io)).expect("unexpected error");
   task.await();
   io.await(srv.close(io)).expect("unexpected exception");
   assert(r.status == StatusCode.OK(), "200");
@@ -226,7 +235,8 @@ test("the server round-trips a binary request body byte-for-byte", {
 // mis-parsed length stops the read early and the handler sees a SHORT body.
 // The handler reports the length and the last 8 bytes; both must survive.
 test("Content-Length framing: OWS after the colon is optional, and only a real field line counts", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19980)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -247,23 +257,23 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
   body := _big_body();
   want := `12000|23456789`;
   // No OWS at all — the shape that used to lose the value's first digit.
-  r1 := io.await(_raw_exchange(u16(19980), `POST /nows HTTP/1.1\r\nHost: x\r\nContent-Length:12000\r\n\r\n${body}`, io));
+  r1 := io.await(_raw_exchange(port, `POST /nows HTTP/1.1\r\nHost: x\r\nContent-Length:12000\r\n\r\n${body}`, io));
   assert(r1.ends_with(&want), `Content-Length:12000 (no OWS): ${r1}`);
   // More than one space.
-  r2 := io.await(_raw_exchange(u16(19980), `POST /spaces HTTP/1.1\r\nHost: x\r\nContent-Length:   12000\r\n\r\n${body}`, io));
+  r2 := io.await(_raw_exchange(port, `POST /spaces HTTP/1.1\r\nHost: x\r\nContent-Length:   12000\r\n\r\n${body}`, io));
   assert(r2.ends_with(&want), `Content-Length:   12000 (three spaces): ${r2}`);
   // A tab is OWS too.
-  r3 := io.await(_raw_exchange(u16(19980), `POST /tab HTTP/1.1\r\nHost: x\r\nContent-Length:\t12000\r\n\r\n${body}`, io));
+  r3 := io.await(_raw_exchange(port, `POST /tab HTTP/1.1\r\nHost: x\r\nContent-Length:\t12000\r\n\r\n${body}`, io));
   assert(r3.ends_with(&want), `Content-Length:<TAB>12000: ${r3}`);
   // Trailing OWS is not part of the value.
-  r4 := io.await(_raw_exchange(u16(19980), `POST /trailing HTTP/1.1\r\nHost: x\r\nContent-Length: 12000 \t \r\n\r\n${body}`, io));
+  r4 := io.await(_raw_exchange(port, `POST /trailing HTTP/1.1\r\nHost: x\r\nContent-Length: 12000 \t \r\n\r\n${body}`, io));
   assert(r4.ends_with(&want), `Content-Length: 12000<SP><TAB><SP>: ${r4}`);
   // A DIFFERENT field whose name ends in the one we want must not supply the
   // framing — a field name has to START its line.
-  r5 := io.await(_raw_exchange(u16(19980), `POST /hijack HTTP/1.1\r\nX-Content-Length: 3\r\nContent-Length: 12000\r\n\r\n${body}`, io));
+  r5 := io.await(_raw_exchange(port, `POST /hijack HTTP/1.1\r\nX-Content-Length: 3\r\nContent-Length: 12000\r\n\r\n${body}`, io));
   assert(r5.ends_with(&want), `X-Content-Length must not frame the body: ${r5}`);
   // The canonical spelling still works (baseline against over-rejection).
-  r6 := io.await(_raw_exchange(u16(19980), `POST /last HTTP/1.1\r\nHost: x\r\nContent-Length: 12000\r\n\r\n${body}`, io));
+  r6 := io.await(_raw_exchange(port, `POST /last HTTP/1.1\r\nHost: x\r\nContent-Length: 12000\r\n\r\n${body}`, io));
   assert(r6.ends_with(&want), `Content-Length: 12000 (canonical): ${r6}`);
   task.await();
   io.await(server.close(io)).expect("unexpected exception");
@@ -274,7 +284,8 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
 // typed MalformedChunkedBody instead of being served. The request TARGET is
 // part of the start-line and is not a field line either.
 test("only a real Transfer-Encoding field line turns on chunked decoding", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19981)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -287,9 +298,9 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
       HttpResponse.with_status(StatusCode.OK()).with_body(`${req.path} body=[${req.body}]`.as_str())
     }, io)
   );
-  r1 := io.await(_raw_exchange(u16(19981), `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io));
+  r1 := io.await(_raw_exchange(port, `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io));
   assert(r1.ends_with(`/transfer-encoding:chunked body=[zz]`), `a request target is not a header field: ${r1}`);
-  r2 := io.await(_raw_exchange(u16(19981), `POST /xte HTTP/1.1\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\nzz`, io));
+  r2 := io.await(_raw_exchange(port, `POST /xte HTTP/1.1\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\nzz`, io));
   assert(r2.ends_with(`/xte body=[zz]`), `X-Transfer-Encoding is a different field: ${r2}`);
   task.await();
   io.await(server.close(io)).expect("unexpected exception");
@@ -298,7 +309,8 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
 // defect used to THROW out of `serve` and end the server. It is the client's
 // error: answer it and take the next connection.
 test("a request with an unreadable Content-Length gets 400 and serve keeps serving", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19976)), io)).expect("unexpected error");
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := server.local_addr().port;
   hits := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   seen := Rc.clone(hits);
   stopper := server.clone();
@@ -314,7 +326,7 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
       HttpResponse.with_status(StatusCode.OK()).with_body("ok")
     }, io)
   );
-  s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19976)), io)).expect("unexpected error");
+  s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
   _w := io.await(s.write_string(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n`, io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
@@ -322,14 +334,15 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
   io.await(s.close(io)).expect("unexpected exception");
   assert(hits.*.with(l => l.len()) == usize(0), "handler must not run for a malformed frame");
   // The server is still there for the next client.
-  r := io.await(fetch("http://127.0.0.1:19976/last", io)).expect("unexpected error");
+  r := io.await(fetch(`http://127.0.0.1:${port}/last`.as_str(), io)).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await();
   assert(hits.*.with(l => l.len()) == usize(1), "exactly the good request reached the handler");
   io.await(server.close(io)).expect("unexpected exception");
 });
 test("a request over max_request_bytes gets 413 and serve keeps serving", {
-  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19977)), io)).expect("bind the test listener").with_max_request_bytes(usize(64));
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener").with_max_request_bytes(usize(64));
+  port := server.local_addr().port;
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -342,13 +355,13 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
       HttpResponse.with_status(StatusCode.OK()).with_body("ok")
     }, io)
   );
-  s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19977)), io)).expect("unexpected error");
+  s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
   big := `GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\nHost: x\r\n\r\n`;
   _w := io.await(s.write_string(&big, io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 413 `), `status line: ${raw}`);
   io.await(s.close(io)).expect("unexpected exception");
-  r := io.await(fetch("http://127.0.0.1:19977/last", io)).expect("unexpected error");
+  r := io.await(fetch(`http://127.0.0.1:${port}/last`.as_str(), io)).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await();
   io.await(server.close(io)).expect("unexpected exception");
