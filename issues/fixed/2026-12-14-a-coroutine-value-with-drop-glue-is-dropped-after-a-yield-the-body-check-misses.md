@@ -16,9 +16,14 @@ COROUTINES §3: "Drop is a use. A ρ-value with drop glue still owned at a `yiel
 { println } :: import("std/fmt");
 World :: struct(load : i64);
 Watcher :: struct(w : &World);
-impl(Watcher, Drop(drop : (fn(self : &mut Self) -> unit)({
-  println(`drop reads ${self.w.load}`);
-})));
+impl(
+  Watcher,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`drop reads ${self.w.load}`);
+    })
+  )
+);
 watch :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
   coro((first : Watcher) => {
     yield(i64(0));
