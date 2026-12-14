@@ -541,8 +541,8 @@ at runtime.
 
 `yields(g, v => P)` in an `ensures` states that every item the function's
 labelled result `g` returns satisfies `P`. `v` names one item; `P` reads it and
-the parameters the generator captures, and anything else through `old(...)`,
-which is taken once when the function is called:
+the parameters the generator captures as themselves, and anything else through
+`old(...)`, which is taken once when the function is called:
 
 ```yo
 below :: (
@@ -558,8 +558,9 @@ below :: (
 );
 ```
 
-Without a verify pragma the clause is an assert at each `yield`, and at the
-`.Err` item a `try` yields. The assert runs before the item is yielded, so a
+Where `ensures` run as asserts (no verify pragma, or `Pragma.VerifyOrAssert`)
+the clause is an assert at each `yield`, and at the `.Err` item a `try`
+yields. The assert runs before the item is yielded, so a
 clause over an item that is not `Copy` reads it through a borrow:
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. The
 clause is checked in the generator the function's body ends in, after any
@@ -567,17 +568,23 @@ statements before it. A clause that nothing would check is E0948: one inside a
 larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`),
 one that cannot run (a `forall`, `exists` or `logic` call), and one on a body
 that returns before its `gen` expression. So is a clause that reads a `&mut`
-parameter without `old(...)`, or a parameter the generator does not capture.
+parameter without `old(...)`, or a parameter the generator does not capture as
+itself: `{ n }`, `{ &n }` and `{ n : n }` capture the parameter `n`, while a
+capture named `n` that holds another value (`{ n : m }`) is not the parameter
+the clause is about.
 
-In `verify` the clause is proved at both ends of the item:
+Under a verify pragma the verifier proves the clause at both ends of the item:
 
 - **The producer** owes `P[e/v]` at each `yield(e)` — and at each `.Err` item
   a `try` yields — as an obligation named `yields#K@row:col`, `K` being the
   clause's index among the `ensures`. The item is a declared constant
   `__yo_yield_item<n>` equal to `e`, so a counter-example names it. The
   generator's body is walked in the function's state: a `yield` leaves the
-  verifier's state unchanged (see the `reads`/`modifies` note above), and a
-  `return` in the generator ends it and owes nothing.
+  verifier's state unchanged, because the places a generator borrows are
+  frozen while it lives and nothing else reaches its locals (so there is no
+  `yield requires`, `plans/backlog/GENERATORS.md` §7), and a `return` in the
+  generator ends it and owes nothing. `P` reads each parameter as the call
+  began with it, which is what the consumer binds it to.
 - **The consumer** assumes `P[x/v]` at the head of each iteration of
   `for(f(args), x => …)` over a call to the generator (or over a name that
   holds one) and in the `.Some(x)` arm of a `next`. A `for` over a generator
@@ -587,9 +594,18 @@ In `verify` the clause is proved at both ends of the item:
   head (the generator may run out at any item). `f(args).next()` is a fresh
   value of the `Option` datatype, so `.None` stays reachable.
 
-A `yields` clause on a hand-written iterator's result, and one carried
-through an adapter or a `Dyn`, stays a `subset-error`; §7 of
-`plans/backlog/GENERATORS.md` lists the rest of that day-one boundary.
+Each of these is a `subset-error`, never an assumption nothing proves:
+
+- a `yields` clause on a hand-written iterator's result (a body that does not
+  end in a `gen` expression), and a `for` or a `next()` over such a result: no
+  `yield` owes its clause;
+- a call to a generator function with a `&mut` parameter, such as `below`
+  above: its generator may write the argument at each `next`, after the call
+  returns, wherever it is consumed, and the call's `ensures` describes the
+  argument only at the function's exit;
+- a clause carried through an adapter or a `Dyn`.
+
+§7 of `plans/backlog/GENERATORS.md` lists the rest of that day-one boundary.
 
 ### Pure functions in specs
 
