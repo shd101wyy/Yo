@@ -270,42 +270,6 @@ static wchar_t* __yo_win_utf8_to_wide(const char* str) {
   return buf;
 }
 
-// The wide (UTF-16) copy of an operation's path, in a buffer this thread
-// keeps (plans/verdicts/VERDICTS-119-afa9.md Q9-4): a path-taking operation
-// (openat, statx, mkdirat, unlinkat, renameat, symlinkat, linkat) takes no
-// heap block per call. Two slots, for the calls that take two paths. A slot
-// grows to the longest path it has held and is released by __yo_io_cleanup.
-// The copy is valid until the next conversion into the same slot: every user
-// converts, makes its synchronous W call and is done with it before it
-// returns. NULL as __yo_win_utf8_to_wide's, with the reason in GetLastError.
-static __declspec(thread) wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };
-static __declspec(thread) size_t __yo_win_path_caps[2] = { 0, 0 };
-
-static wchar_t* __yo_win_path_wide(int slot, const char* str) {
-  if (!str) return NULL;
-  int len = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
-  if (len <= 0) return NULL;
-  if ((size_t)len > __yo_win_path_caps[slot]) {
-    wchar_t* buf = (wchar_t*)__yo_realloc(__yo_win_path_bufs[slot], (size_t)len * sizeof(wchar_t));
-    if (!buf) {
-      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-      return NULL;
-    }
-    __yo_win_path_bufs[slot] = buf;
-    __yo_win_path_caps[slot] = (size_t)len;
-  }
-  if (!MultiByteToWideChar(CP_UTF8, 0, str, -1, __yo_win_path_bufs[slot], len)) return NULL;
-  return __yo_win_path_bufs[slot];
-}
-
-static void __yo_win_path_bufs_release(void) {
-  for (int i = 0; i < 2; i++) {
-    __yo_free(__yo_win_path_bufs[i]);
-    __yo_win_path_bufs[i] = NULL;
-    __yo_win_path_caps[i] = 0;
-  }
-}
-
 static int __yo_win_wide_to_utf8(const wchar_t* wstr, char* out, size_t out_size) {
   if (!wstr || !out || out_size == 0) return -EINVAL;
   int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out, (int)out_size, NULL, NULL);
@@ -2324,6 +2288,42 @@ static __declspec(thread) HANDLE __yo_io_iocp = NULL;
 // The list itself stays process-global on purpose: a dir fd, like a socket,
 // is a plain value that can move to another thread.
 static SRWLOCK __yo_dir_state_mutex = SRWLOCK_INIT;
+
+// The wide (UTF-16) copy of an operation's path, in a buffer this thread
+// keeps (plans/verdicts/VERDICTS-119-afa9.md Q9-4): a path-taking operation
+// (openat, statx, mkdirat, unlinkat, renameat, symlinkat, linkat) takes no
+// heap block per call. Two slots, for the calls that take two paths. A slot
+// grows to the longest path it has held and is released by __yo_io_cleanup.
+// The copy is valid until the next conversion into the same slot: every user
+// converts, makes its synchronous W call and is done with it before it
+// returns. NULL as __yo_win_utf8_to_wide's, with the reason in GetLastError.
+static __declspec(thread) wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };
+static __declspec(thread) size_t __yo_win_path_caps[2] = { 0, 0 };
+
+static wchar_t* __yo_win_path_wide(int slot, const char* str) {
+  if (!str) return NULL;
+  int len = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
+  if (len <= 0) return NULL;
+  if ((size_t)len > __yo_win_path_caps[slot]) {
+    wchar_t* buf = (wchar_t*)__yo_realloc(__yo_win_path_bufs[slot], (size_t)len * sizeof(wchar_t));
+    if (!buf) {
+      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+      return NULL;
+    }
+    __yo_win_path_bufs[slot] = buf;
+    __yo_win_path_caps[slot] = (size_t)len;
+  }
+  if (!MultiByteToWideChar(CP_UTF8, 0, str, -1, __yo_win_path_bufs[slot], len)) return NULL;
+  return __yo_win_path_bufs[slot];
+}
+
+static void __yo_win_path_bufs_release(void) {
+  for (int i = 0; i < 2; i++) {
+    __yo_free(__yo_win_path_bufs[i]);
+    __yo_win_path_bufs[i] = NULL;
+    __yo_win_path_caps[i] = 0;
+  }
+}
 
 typedef struct __yo_win_timer_entry_t {
   uint64_t due_ms;
