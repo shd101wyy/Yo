@@ -932,7 +932,9 @@ static void __yo_waker_token_unref(__yo_waker_token_t* t) {
     return;
   }
   if (atomic_fetch_sub(&t->refs, 1) == 1) {
-    if (t->owner == __yo_loop_self()) {
+    // `__yo_this_loop_ready` first: a foreign thread that never ran a loop
+    // must not initialize one (its lock included) just to compare an address.
+    if (__yo_this_loop_ready && t->owner == &__yo_this_loop) {
       *(__yo_waker_token_t**)t = __yo_waker_token_free;
       __yo_waker_token_free = t;
     } else {

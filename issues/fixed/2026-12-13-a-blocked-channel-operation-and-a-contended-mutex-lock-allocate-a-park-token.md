@@ -6,15 +6,15 @@
 
 A park started in place is cell-free (AFA-8), yet the token that is the park's state came from the heap. `scripts/bench/async-chain.yo`'s malloc column at N = 100,000 before this fix read `pingpong` **2.00** and `mutex` **2.00** mallocs per iteration on io_uring and on epoll (`~/Workspace/Yo-wt/v89-afa9a-logs/mallocs-before.tsv`, labelled `measure.sh label=before`, 2026-12-13T10:58:39, base `b3b858fbd`); `timeout` read 1.00, which is the timer-node finding `issues/fixed/2026-12-13-an-in-place-sleep-allocates-a-timer-node-per-call.md`. The `-D YO_ASYNC_STATS` counter read `io_cells` 0.00 in both modes (`bench-before.txt`), because a token is a `__yo_rc_alloc`, not an I/O cell.
 
-The two reproducers isolate it. `probes/repro-park.yo` (N parks, each woken by its own waker before it waits) on the fixed-region heap with `--debug-heap`: 6 → **306** allocations at N = 0 → 300, and under the malloc shim 7 → **307**; both backends (`~/Workspace/Yo-wt/v89-afa9a-logs/repro-before.txt`). The predecessor's before-build of the cli case's fixture reads 12 → **312** (`~/Workspace/Yo-wt/v89-afa9a-logs/case-before.txt`).
+The two reproducers isolate it. `issues/repros/2026-12-13-afa9a-park-token-and-timer-node/repro-park.yo` (N parks, each woken by its own waker before it waits) on the fixed-region heap with `--debug-heap`: 6 → **306** allocations at N = 0 → 300, and under the malloc shim 7 → **307**; both backends (`~/Workspace/Yo-wt/v89-afa9a-logs/repro-before.txt`). The predecessor's before-build of the cli case's fixture reads 12 → **312** (`~/Workspace/Yo-wt/v89-afa9a-logs/case-before.txt`).
 
 ## Reproducer
 
-`scripts/bench/async-chain.yo` modes `pingpong` and `mutex` at N = 100,000 under the counting `malloc` shim (`probes/afa9-mallocs.c`), driven by `~/Workspace/Yo-wt/v89-afa9a-logs/measure.sh`. `probes/repro-park.yo` is the smaller shape:
+`scripts/bench/async-chain.yo` modes `pingpong` and `mutex` at N = 100,000 under the counting `malloc` shim (`issues/repros/2026-12-13-afa9a-park-token-and-timer-node/afa9-mallocs.c`), driven by `~/Workspace/Yo-wt/v89-afa9a-logs/measure.sh`. `issues/repros/2026-12-13-afa9a-park-token-and-timer-node/repro-park.yo` is the smaller shape:
 
 ```sh
 nix develop . --command bash -c '
-  <stage-1> compile probes/repro-park.yo --std-path ./std --optimize 2 --cc clang \
+  <stage-1> compile issues/repros/2026-12-13-afa9a-park-token-and-timer-node/repro-park.yo --std-path ./std --optimize 2 --cc clang \
       --allocator fixed --heap-size 4M --debug-heap -o repro-park
   YO_IO_BACKEND=uring N=300 ./repro-park    # exit report: "N allocations"'
 ```

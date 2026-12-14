@@ -6,16 +6,16 @@
 
 A `sleep` awaited inside an `io.async` body starts its operation in place (AFA-8: no I/O cell), and yet each call asks the heap for a timer node. `scripts/bench/async-chain.yo`'s malloc column at N = 100,000 read `timeout` **1.00** mallocs per iteration on io_uring and on epoll before this fix (`~/Workspace/Yo-wt/v89-afa9a-logs/mallocs-before.tsv`, labelled `measure.sh label=before`, 2026-12-13T10:58:39, base `b3b858fbd`); the other modes read `chain` 0.00, `select` 0.00, `spawn` 0.00, `pingpong` 2.00, `yield` 0.00, `mutex` 2.00. `pingpong` and `mutex` are the park-token finding, `issues/fixed/2026-12-13-a-blocked-channel-operation-and-a-contended-mutex-lock-allocate-a-park-token.md`.
 
-The `-D YO_ASYNC_STATS` counter never saw it: `io_cells` counts `__yo_io_cell_alloc` only, and the timer node is a `__yo_rc_alloc` of its own. 300 one-millisecond sleeps in a task (`probes/sl.yo`) read `io_cells=0`, `ops_in_place=300`, and mallocs **7 → 308**, on both backends (`~/Workspace/Yo-wt/v89-afa9a-logs/sl-before.txt`).
+The `-D YO_ASYNC_STATS` counter never saw it: `io_cells` counts `__yo_io_cell_alloc` only, and the timer node is a `__yo_rc_alloc` of its own. 300 one-millisecond sleeps in a task (`issues/repros/2026-12-13-afa9a-park-token-and-timer-node/sl.yo`) read `io_cells=0`, `ops_in_place=300`, and mallocs **7 → 308**, on both backends (`~/Workspace/Yo-wt/v89-afa9a-logs/sl-before.txt`).
 
 ## Reproducer
 
-`probes/sl.yo` (the design lane's, in `~/Workspace/Yo-wt/v89-afa9a-logs/probes/sl.yo`): N one-millisecond sleeps in one task, N from the environment. Compiled and run by `~/Workspace/Yo-wt/v89-afa9a-logs/measure.sh`:
+`issues/repros/2026-12-13-afa9a-park-token-and-timer-node/sl.yo` (in-tree: `issues/repros/2026-12-13-afa9a-park-token-and-timer-node/sl.yo`): N one-millisecond sleeps in one task, N from the environment. Compiled and run by `~/Workspace/Yo-wt/v89-afa9a-logs/measure.sh`:
 
 ```sh
 nix develop . --command bash -c '
-  <stage-1> compile probes/sl.yo --std-path ./std --optimize 2 --cc clang -D YO_ASYNC_STATS -o sl
-  clang -shared -fPIC -O2 -o afa9-mallocs.so probes/afa9-mallocs.c   # counts libc malloc/calloc/realloc/free
+  <stage-1> compile issues/repros/2026-12-13-afa9a-park-token-and-timer-node/sl.yo --std-path ./std --optimize 2 --cc clang -D YO_ASYNC_STATS -o sl
+  clang -shared -fPIC -O2 -o afa9-mallocs.so issues/repros/2026-12-13-afa9a-park-token-and-timer-node/afa9-mallocs.c   # counts libc malloc/calloc/realloc/free
   YO_ASYNC_STATS=1 YO_IO_BACKEND=uring N=300 LD_PRELOAD=./afa9-mallocs.so ./sl'
 ```
 
