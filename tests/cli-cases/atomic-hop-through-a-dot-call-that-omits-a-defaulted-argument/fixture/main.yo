@@ -1,0 +1,26 @@
+A :: struct(x : i64);
+
+H :: struct(n : i32);
+
+impl(
+  H,
+  bump : (fn(self : &mut Self, (loc : SourceLocation) ?= caller_location()) -> unit)({
+    self.n = (self.n + i32(1));
+  })
+);
+
+// `p` is never written: the only write is `h.bump()`, whose `self` is `h`.
+// While the omitted `loc` leaves `bump`'s caller mask `all`, the atomic-rooted
+// argument passed for `p` is refused.
+fill :: (fn(p : &mut A, h : &mut H) -> unit)({
+  h.bump();
+});
+
+S :: struct(a : A);
+
+main :: (fn() -> unit)({
+  arc := Arc.new(S(a : A(x : i64(7))));
+  mut(v) := H(n : i32(0));
+  fill(&mut arc.*.a, &mut v);
+});
+export(main);
