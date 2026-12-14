@@ -1,11 +1,11 @@
 # A field read through a `&T` value bound by `:=` from a deref or a call is an evaluator internal error
 
 **Severity:** S1. A compiler internal error on valid input. `c := pp.*` with `pp : &&_Foo` binds the `&_Foo` that
-
-**Target:** v0.2.90, with the read rule (decision 43, `plans/reference/VALUES_AND_OWNERSHIP.md`); v0.2.89 ships F1 with this open (coordinator ruling 2026-12-14 on the Fable model's advice).
 `pp` refers to, and `c.n` then fails with the evaluator internal
 "check_if_function_parameter_matches_argument: arg has no ExprInfo" instead of reading the field. The same read
 compiles when the `&_Foo` comes from a reference binding (`c := p`) or from a function's `-> &_Foo` result.
+
+**Target:** v0.2.90, with the read rule (decision 43, `plans/reference/VALUES_AND_OWNERSHIP.md`); v0.2.89 ships F1 with this open (coordinator ruling 2026-12-14 on the Fable model's advice).
 
 Found 2026-12-14 by the `v0289/rf1bfix` lane while checking that `rr.clone()` on a `&&T` receiver resolves the same
 way for every `T` (VERDICTS-116 F1). It reproduces on the v0.2.88 seed and on the `rf1bfix` stage 1 at `d375467cb`.
