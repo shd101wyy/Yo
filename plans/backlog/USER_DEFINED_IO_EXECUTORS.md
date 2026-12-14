@@ -76,7 +76,9 @@ executor of §7),
 
 - **`Io` is `{ ctx : ?*void, vtable : *IoVTable }`**, `Copy`, `!Send`, `!Sync`
   (`std/prelude.yo`). The executor entries of `IoVTable` are `spawn`,
-  `run_until`, `now`, `sleep`, `park` and `yield`; 43 operation and watch
+  `run_until`, `now`, `sleep`, `park` and `yield_now`; `sleep`, `park` and
+  `yield_now` start in the caller's `op : *IoOp` and return nothing (AFA-8;
+  the cell entries are deleted, Generation C). 43 operation and watch
   entries follow.
 - **The compiler calls the table in two lowerings**: `io.spawn` calls `spawn`,
   and a sync-context `io.await` or `JoinHandle.await` calls `run_until`
@@ -315,19 +317,21 @@ most of EX-3's runtime work.
 
 ```yo ignore
 IoVTable :: struct(
-  // Today (std/prelude.yo). Called on the owner thread only.
+  // Today (std/prelude.yo). Called on the owner thread only. The executor's
+  // operations start in the caller's `op` (AFA-8); the cell entries are
+  // deleted (Generation C), so a user-written `Io` implements only these.
   spawn : (fn(ctx : ?*void, fut : *void) -> unit),
   run_until : (fn(ctx : ?*void, fut : *void) -> unit),
   now : (fn(ctx : ?*void) -> u64),
-  sleep : (fn(ctx : ?*void, milliseconds : u64) -> IoFuture),
-  park : (fn(ctx : ?*void) -> IoFuture),
-  yield : (fn(ctx : ?*void) -> IoFuture),
+  sleep : (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit),
+  park : (fn(ctx : ?*void, op : *IoOp, token : *u8) -> unit),
+  yield_now : (fn(ctx : ?*void, op : *IoOp) -> unit),
   // EX-2. Called on the owner thread; the job may run on any thread.
   submit : (fn(ctx : ?*void, job : Box(Dyn(FnOnce(io : Io) -> unit, Send))) -> unit),
   // EX-3. `schedule` on the owner thread; `post` from ANY thread.
   schedule : (fn(ctx : ?*void, task : *void) -> unit),
   post : (fn(ctx : ?*void, token : *void) -> unit),
-  // The operations, unchanged. Their in-place shape, and the shape of an operation's cancel, are AFA-8's.
+  // The operations, unchanged. Their in-place shape, and the shape of an operation's cancel, are AFA-9's.
 );
 ```
 
@@ -335,8 +339,8 @@ IoVTable :: struct(
 | --- | --- |
 | `spawn` | Start the cold task on this thread, at once or at this loop's next turn, and keep one reference through its header until it is terminal. **Never hand it to another thread** (D3). `fut` may point inside another task's block (a scoped child), so it is never freed, sized or moved (guard rail 4). The compiler has written the receiver's `Io` into the frame before the call |
 | `run_until` | Start the task if it is cold, then run this loop until the task is terminal. Re-entrant: a plain function called from a task may await |
-| `now`, `sleep`, `yield` | As the native ones. A virtual-time executor overrides `now` and `sleep` together |
-| `park` | A pending operation that only a `Waker` completes. Every Yo-written wait is built on it |
+| `now`, `sleep`, `yield_now` | As the native ones. A virtual-time executor overrides `now` and `sleep` together |
+| `park` | A pending operation that only a `Waker` of the park `token` completes. Every Yo-written wait is built on it |
 | `submit` | Call `job` exactly once, on a thread of the executor's choosing, with an `Io` valid on that thread. An executor that shuts down first drops the job instead. The native table calls `job(io)` inline: a single loop is a legal one-worker executor |
 | `schedule` | Make a started task runnable: resume it later, on this thread. This is the executor's ready queue |
 | `post` | The **only** entry another thread may call. Deliver `token` to the owner thread, which resumes what it names. The executor owns the locking, the wake-up of a blocked owner (an eventfd, a condition variable, an interrupt), and the proof that `ctx` outlives every token (rule D7 of PARALLELISM_RULES is the native loop's version) |

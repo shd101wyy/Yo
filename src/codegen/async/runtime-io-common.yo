@@ -612,10 +612,9 @@ generate_async_runtime_io_common :: (
 // io_uring punted to an io-wq worker per tick
 // (issues/fixed/io-uring-sleep-punts-every-tick-to-a-worker-thread.md).
 // Completes with 8, the timer contract. The future owns no resource.
-// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`,
-// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8) starts the sleep in the
-// caller's operation; the cell shape (\`sleep(ctx, ms) -> IoFuture\`) in a
-// cell of its own.
+// The in-place IoVTable entry \`sleep(ctx, op, ms)\` starts the sleep in the
+// caller's operation (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8; the cell
+// entry was deleted in Generation C).
 static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
   __yo_io_op_init(future);
@@ -630,11 +629,6 @@ static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds)
 
   ASYNC_DEBUG("[TIMER] Started async sleep: %llu ms (pending=%zu)\\n",
               (unsigned long long)milliseconds, __yo_pending_io_count);
-}
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_sleep_op(future, milliseconds);
-  return future;
 }
 `
     );
@@ -652,8 +646,8 @@ static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
 // an EVFILT_TIMER knote — one kevent() to add it and one more to EV_DELETE it
 // when a std/async timeout's deadline lost the race. Completes with 8, the
 // timer contract. The future owns no resource.
-// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`, AFA-8) and the cell
-// shape, as on Linux.
+// The in-place IoVTable entry \`sleep(ctx, op, ms)\` starts the sleep in the
+// caller's operation (AFA-8), as on Linux.
 static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
   __yo_io_op_init(future);
@@ -662,11 +656,6 @@ static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds)
 
   ASYNC_DEBUG("[TIMER] Started async sleep: %llu ms (pending=%zu)\\n",
               (unsigned long long)milliseconds, __yo_pending_io_count);
-}
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_sleep_op(future, milliseconds);
-  return future;
 }
 `
       );
@@ -689,8 +678,8 @@ static void __yo_io_init(void);
 static void __yo_win_timer_add(__yo_io_future_t* future, uint64_t milliseconds);
 static bool __yo_win_timer_cancel(__yo_io_future_t* future);
 
-// The in-place IoVTable entry (\`sleep(ctx, op, ms)\`, AFA-8) and the cell
-// shape.
+// The in-place IoVTable entry \`sleep(ctx, op, ms)\` starts the sleep in the
+// caller's operation (AFA-8).
 static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds) {
   __yo_io_init();
   __yo_io_op_init(future);
@@ -699,11 +688,6 @@ static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds)
   __yo_win_timer_add(future, milliseconds);
 
   ASYNC_DEBUG("[TIMER] Started async sleep: %llu ms\\n", (unsigned long long)milliseconds);
-}
-static __yo_io_future_t* __yo_async_sleep_start(uint64_t milliseconds) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_sleep_op(future, milliseconds);
-  return future;
 }
 `
         );
