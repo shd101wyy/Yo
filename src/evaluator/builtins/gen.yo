@@ -1669,6 +1669,11 @@ _BodyCheck :: struct(
   /// `R` carries a borrow: the parameter and each `yield`'s value are
   /// ρ-values (COROUTINES §3).
   resume_borrows : bool,
+  /// `Y` and `T` hold a borrow: a value of a type that holds none (a copy
+  /// such as a projection call read as its place's value) carries nothing
+  /// out of the body (C2).
+  item_borrows : bool,
+  ret_borrows : bool,
   param_key : Option(String),
   rho : HashSet(String),
   /// Each ρ-binding's name and whether its type has drop glue (drop is a
@@ -1795,6 +1800,56 @@ _lends_rho :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> bool)(
     .None => false
   )
 );
+/// `e` is a projection call read as the value of its place where a `slot`
+/// that holds no borrow is expected (`(n : i64) = w.load_ref()`, an `i64`
+/// argument): decision 24 copies the place, and the copy holds no borrow.
+_projection_copied :: (fn(e : &AstExpr, slot : &TypeValue, ctx : &EvalContext) -> bool)(
+  projection_call_mode_of(e, ctx).is_some() && !_holds_borrow(slot)
+);
+/// The parameter slot the call `x` passes its argument `k` to (a method's
+/// receiver is its slot 0), when its callee's type is known here.
+_arg_slot :: (fn(x : &AstExpr, k : usize, ctx : &EvalContext) -> Option(TypeValue))(
+  match(
+    x,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee.*)),
+      .Some(ci) => match(
+        &ci.ty(),
+        Rc(.Func({ param_types : pts })) => cond(
+          (ast_expr_is_fn_call_of(&callee.*, ".", Option(usize).Some(usize(2))) && (pts.len() == (args.len() + usize(1)))) => pts.get(k + usize(1)).cloned(),
+          (pts.len() == args.len()) => pts.get(k).cloned(),
+          true => Option(TypeValue).None
+        ),
+        _ => Option(TypeValue).None
+      ),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.Atom(_, _)) => Option(TypeValue).None
+  )
+);
+/// The argument `k` of the call `x` is a projection call its parameter
+/// copies.
+_arg_copied :: (fn(x : &AstExpr, k : usize, ctx : &EvalContext) -> bool)(
+  match(x, Rc(.FnCall(_, _, Rc(args), _, _)) => ((k < args.len()) && match(_arg_slot(x, k, ctx), .Some(slot) => _projection_copied(&args(k), &slot, ctx), .None => false)), Rc(.Atom(_, _)) => false)
+);
+/// The type a declaration `(x : T) = e` spells, when it spells one.
+_declared_type :: (fn(stmt : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))(
+  match(
+    stmt,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(stmt, "=", Option(usize).Some(usize(2))) && ast_expr_is_fn_call_of(&args(usize(0)), ":", Option(usize).Some(usize(2))), {
+      match(
+        &args(usize(0)),
+        Rc(.FnCall(_, _, Rc(ba), _, _)) => match(
+          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ba(usize(1)))),
+          .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None),
+          .None => Option(TypeValue).None
+        ),
+        Rc(.Atom(_, _)) => Option(TypeValue).None
+      )
+    }, Option(TypeValue).None),
+    Rc(.Atom(_, _)) => Option(TypeValue).None
+  )
+);
 /// The binding a place expression is rooted at (`x`, `x.f.g`, `x.*`,
 /// `x(i)`), and whether the path reaches its place through a reference: the
 /// binding holds one, or a step reads a field of reference type.
@@ -1852,7 +1907,10 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
       // `p.f = v`, `p.* = v`: the place receives the value (a binding
       // written as a whole, `_assigned_binding`, is no store through it).
       if(ast_expr_is_fn_call_of(x, "=", Option(usize).Some(usize(2))), {
-        if(_assigned_binding(x, ctx).is_none(), {
+        // A projection call stored into a place that holds no borrow is a
+        // copy of its place.
+        copied := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&args(usize(0)))), .Some(ti) => _projection_copied(&args(usize(1)), &ti.ty(), ctx), .None => false);
+        if(_assigned_binding(x, ctx).is_none() && !copied, {
           out.push(_Store(target : Rc.clone(args(usize(0))), value : Rc.clone(args(usize(1))), tok : Rc.clone(ctok)));
         });
         return(out);
@@ -1862,7 +1920,9 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
         recv := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => Rc.clone(cargs(usize(0))), Rc(.Atom(_, _)) => make_err_expr());
         (i : usize) = usize(0);
         while(i < args.len(), i = (i + usize(1)), {
-          out.push(_Store(target : Rc.clone(recv), value : Rc.clone(args(i)), tok : Rc.clone(ctok)));
+          if(!_arg_copied(x, i, ctx), {
+            out.push(_Store(target : Rc.clone(recv), value : Rc.clone(args(i)), tok : Rc.clone(ctok)));
+          });
         });
         return(out);
       });
@@ -1872,7 +1932,7 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
         if(ast_expr_is_fn_call_of(&args(k), BK_BORROW_MUT, Option(usize).Some(usize(1))), {
           (j : usize) = usize(0);
           while(j < args.len(), j = (j + usize(1)), {
-            if(j != k, {
+            if((j != k) && !_arg_copied(x, j, ctx), {
               out.push(_Store(target : Rc.clone(args(k)), value : Rc.clone(args(j)), tok : Rc.clone(ctok)));
             });
           });
@@ -1986,7 +2046,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       match(
         _declaration(&x),
-        .Some(d) => if(_carries_rho(&d.1, c, ctx), {
+        .Some(d) => if(_carries_rho(&d.1, c, ctx) && !match(_declared_type(&x, ctx), .Some(dt) => _projection_copied(&d.1, &dt, ctx), .None => false), {
           nt := ast_expr_token(&d.0);
           drops := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&d.1)), .Some(di) => _drop_reads(&di.ty()), .None => false);
           _note_rho(c, _decl_key(&nt), nt.*.value.*.clone(), drops);
@@ -2008,7 +2068,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
       // `x = v`: the binding takes the value.
       match(
         _assigned_binding(&x, ctx),
-        .Some(v) => if(_carries_rho(&args(usize(1)), c, ctx), {
+        .Some(v) => if(_carries_rho(&args(usize(1)), c, ctx) && !_projection_copied(&args(usize(1)), &variable_slot_type(&v), ctx), {
           _note_rho(c, _decl_key(&v.*.token), v.*.name.clone(), _drop_reads(&variable_slot_type(&v)));
         }),
         .None => ()
@@ -2084,10 +2144,10 @@ _check_rho_exits :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Re
       // `yield(&p)` lends `p`: the item is a borrow of `p`'s place, so it
       // carries the origin when `p` is reached through the argument
       // (`_lends_rho`), or when the value `p` itself holds one.
-      if(ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).Some(usize(1))) && (_carries_rho(&args(usize(0)), c, ctx) || _carries_rho(&ast_expr_strip_borrow_marker(&args(usize(0))), c, ctx)), {
+      if(c.item_borrows && ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).Some(usize(1))) && (_carries_rho(&args(usize(0)), c, ctx) || _carries_rho(&ast_expr_strip_borrow_marker(&args(usize(0))), c, ctx)), {
         return(_raise_rho_out(ctok, "yielded", "yield an owned value or a copy (`x.*` for a `Copy` value, `x.clone()`)"));
       });
-      if(ast_expr_is_fn_call_of(&x, BK_RETURN, Option(usize).Some(usize(1))) && _carries_rho(&args(usize(0)), c, ctx), {
+      if(c.ret_borrows && ast_expr_is_fn_call_of(&x, BK_RETURN, Option(usize).Some(usize(1))) && _carries_rho(&args(usize(0)), c, ctx), {
         return(_raise_rho_out(ctok, "returned", "return an owned value or a copy (`x.*` for a `Copy` value, `x.clone()`)"));
       });
       stores := _stores_of(&x, ctx);
@@ -2687,7 +2747,7 @@ _check_crossing :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Res
                 ),
                 .None => ()
               );
-              if(_carries_rho(&o, c, ctx), {
+              if(_carries_rho(&o, c, ctx) && !_arg_copied(&x, k, ctx), {
                 return(_raise_rho_across(&ytok, &o));
               });
             });
@@ -2730,7 +2790,7 @@ _first_yield_token :: (fn(e : &AstExpr, ctx : &EvalContext) -> Token)({
 /// The body checks of a `coro` body (the only caller is `evaluate_coro`):
 /// C6's crossing values, and when its resume type borrows, C2's exits,
 /// C16's stores and C16's liveness, drops included (COROUTINES §2, §3).
-_check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue, param : Option(Token), ctx : &EvalContext) -> Result(unit, AnyError))({
+_check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue, item : &TypeValue, ret : &TypeValue, param : Option(Token), ctx : &EvalContext) -> Result(unit, AnyError))({
   first := ast_expr_first_token(closure);
   mp := first.*.module_path.*.clone();
   mut(c) := _BodyCheck(
@@ -2739,6 +2799,8 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     end : _max_char_in(closure, &mp, first.*.character),
     body_start : ast_expr_first_token(body).*.character,
     resume_borrows : _holds_borrow(resume),
+    item_borrows : (_holds_borrow(item) || type_contains_some_type(item)),
+    ret_borrows : (_holds_borrow(ret) || type_contains_some_type(ret)),
     param_key : match(&param, .Some(t) => Option(String).Some(_decl_key(t)), .None => Option(String).None),
     rho : HashSet(String).new(),
     rho_names : HashMap(String, String).new(),
@@ -3291,7 +3353,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     )
   );
   // C2, C6, C16: what the body hands out, keeps across a `yield` and stores.
-  try(_check_coro_body(&closure, &body, &resume, match(&param, .Some(p) => Option(Token).Some(Rc.clone(p.name)), .None => Option(Token).None), ctx));
+  try(_check_coro_body(&closure, &body, &resume, &item, &ret, match(&param, .Some(p) => Option(Token).Some(Rc.clone(p.name)), .None => Option(Token).None), ctx));
   shape := _BodyShape(is_coro : true, resume : Rc.clone(resume), item : Rc.clone(item), ret : Rc.clone(ret));
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
   key := `${pos}|${cap_key}|${_shape_identity(&shape)}`;
