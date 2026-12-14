@@ -3873,27 +3873,49 @@ _coro_arg_call :: (fn(at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_CORO_ARG), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)))
 );
 /// `e` with each read of `name` (not a member name) replaced by the
-/// argument of the resume in progress.
-_subst_coro_arg :: (fn(e : &AstExpr, name : &String) -> AstExpr)(
+/// argument of the resume in progress. `through_ref`: the argument's type
+/// `R` is a reference, so a field read `a.f` reads its referent, as `w.f` on
+/// a reference binding means `w.*.f`: the argument `__yo_cv_oarg.*` is a
+/// value of type `R`, not a binding, and a field read on a reference value
+/// is spelled through `.*`. A method call (`a.f` as a callee) takes the
+/// reference as its receiver. `is_callee`: `e` is the callee of a call.
+_subst_coro_arg :: (fn(e : &AstExpr, name : &String, through_ref : bool, is_callee : bool) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, t)) => if((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*), _coro_arg_read(&t.*), clone_expr_fresh_ids(e)),
     Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
       new_args := ArrayList(AstExpr).new();
       member := ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2)));
+      field_of_arg := (member && through_ref && !is_callee && match(&args(usize(0)), Rc(.Atom(_, t)) => ((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*)), Rc(.FnCall(_, _, _, _, _)) => false) && !ast_expr_is_atom_of(&args(usize(1)), "*"));
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(if(member && (i == usize(1)), clone_expr_fresh_ids(&args(i)), recur(&args(i), name)));
+        new_args.push(
+          cond(
+            (member && (i == usize(1))) => clone_expr_fresh_ids(&args(i)),
+            (field_of_arg && (i == usize(0))) => _coro_arg_referent(&ast_expr_token(&args(i))),
+            true => recur(&args(i), name, through_ref, false)
+          )
+        );
       });
-      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&callee.*, name), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&callee.*, name, through_ref, true), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
+/// `__yo_cv_oarg.*.*` at the binder token `at`: the referent of a reference
+/// argument. Its second star sits where the first does, just past the
+/// binder's name, where no name token starts.
+_coro_arg_referent :: (fn(at : &Token) -> AstExpr)({
+  dtok := _synth_tok(TokenKind.Dot, ".", at, u32(0));
+  dargs := ArrayList(AstExpr).new();
+  dargs.push(_coro_arg_read(at));
+  dargs.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_tok(TokenKind.Operator, "*", at, u32(at.*.*.value.*.len())))));
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), Rc.clone(dtok))), Rc.new(dargs), true, dtok))
+});
 /// The `old(...)` snapshots taken where each resume enters: every
 /// `old(e)` of a clause that reads the argument `a_name` becomes the local
 /// `__yo_cv_o<k>`, and `e` (its `a` read as the argument) is recorded.
 (mut(g_coro_snapshot_counter) : usize) = usize(0);
-_hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, names : &mut ArrayList(String), values : &mut ArrayList(AstExpr)) -> AstExpr)(
+_hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, through_ref : bool, names : &mut ArrayList(String), values : &mut ArrayList(AstExpr)) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, _)) => Rc.clone(e.*),
@@ -3906,7 +3928,7 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, names : &mut ArrayList(
           k := g_coro_snapshot_counter;
           n := `${CORO_ARG_SNAPSHOT_PREFIX}${k.to_string()}`;
           names.push(n.clone());
-          values.push(_subst_coro_arg(&args(usize(0)), a_name));
+          values.push(_subst_coro_arg(&args(usize(0)), a_name, through_ref, false));
           return(contract_synth_atom(&n, &tok.*));
         });
         return(Rc.clone(e.*));
@@ -3914,9 +3936,9 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, names : &mut ArrayList(
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), a_name, names, values));
+        new_args.push(recur(&args(i), a_name, through_ref, names, values));
       });
-      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&callee.*, a_name, names, values), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&callee.*, a_name, through_ref, names, values), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
@@ -4062,7 +4084,10 @@ splice_yields_checks :: (
     /// constant there binds nothing.
     env : &Environment,
     /// The evaluated clauses' info: whether a predicate can run.
-    table : &ExprInfoTable
+    table : &ExprInfoTable,
+    /// The result's evaluated type: a coroutine's resume type `R` is read
+    /// from it.
+    result_ty : &TypeValue
   ) -> Result(AstExpr, AnyError)
 )({
   clauses := ArrayList(AstExpr).new();
@@ -4205,7 +4230,14 @@ splice_yields_checks :: (
     return(.Ok(Rc.clone(body.*)));
   });
   if(is_coro, {
-    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env));
+    // Whether `R` is a reference: a field read on `a` then reads its
+    // referent (`_subst_coro_arg`).
+    arg_is_ref := match(
+      _coro_slot(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env)))),
+      .Some(sl) => match(&sl.resume, .Some(r) => t_slot_is_borrow(r), .None => false),
+      .None => false
+    );
+    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env, arg_is_ref));
   });
   // A generator: one assert per clause over `__yo_yields_item`, its
   // `old(...)` reads hoisted to bindings made before the generator.
@@ -4322,7 +4354,7 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
 /// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
 /// module), spliced where each runs.
 _splice_coro_checks :: (
-  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), env : &Environment) -> Result(AstExpr, AnyError)
+  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), env : &Environment, arg_is_ref : bool) -> Result(AstExpr, AnyError)
 )({
   c_tok := ast_expr_token(closure);
   site := _site_key(&c_tok);
@@ -4345,14 +4377,14 @@ _splice_coro_checks :: (
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
     a_name := match(binders.get(usize(0)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new());
     marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
-    resumed := _hoist_resume_old(&marked, &a_name, &mut snap_names, &mut snap_values);
+    resumed := _hoist_resume_old(&marked, &a_name, arg_is_ref, &mut snap_names, &mut snap_values);
     made := contract_hoist_old(&resumed, &mut creation);
     arg_reads := ArrayList(Token).new();
     _reads_outside_old(&made, &mut arg_reads);
     if(_read_of(&arg_reads, &a_name).is_some(), {
       reads_arg = true;
     });
-    read := _subst_coro_arg(&made, &a_name);
+    read := _subst_coro_arg(&made, &a_name, arg_is_ref, false);
     cond(
       (nm == BF_ACCEPTS) => {
         entry_checks.push(contract_assert_call(&read, &cl, &String.from("accepts failed")));

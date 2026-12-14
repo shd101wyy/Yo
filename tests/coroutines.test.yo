@@ -645,6 +645,26 @@ cv_some_owned :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .Non
     });
   })
 );
+/// A field read on a `&mut` argument, directly in `accepts` and inside
+/// `old(...)`, reads its referent as `w.load` does in the body.
+cv_load :: (
+  fn(ensures(accepts(c, w => (w.load >= i64(0))), yields(c, (w, v) => (v == old(w.load))))) -> (c : Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))
+)(
+  coro((first : &mut World) => {
+    mut(l) := first.load;
+    while(true, {
+      w := yield(l);
+      l = w.load;
+    });
+  })
+);
+test("a field read on a reference argument reads its referent (CV-1a)", {
+  mut(c) := cv_load();
+  mut(a) := World(tick : u64(0), load : i64(5));
+  mut(b) := World(tick : u64(1), load : i64(7));
+  assert(match(c.resume(&mut a), .Yielded(v) => (v == i64(5)), .Complete(_) => false), "the first argument's load");
+  assert(match(c.resume(&mut b), .Yielded(v) => (v == i64(7)), .Complete(_) => false), "the second argument's load");
+});
 test("a _ binder leaves the predicate's wildcards alone (CV-1a)", {
   mut(c) := cv_some_copy();
   assert(match(c.resume(i64(3)), .Yielded(v) => match(v, .Some(n) => (n == i64(3)), .None => false), .Complete(_) => false), "a Copy argument");
