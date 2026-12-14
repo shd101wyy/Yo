@@ -90,12 +90,12 @@ pragma(Pragma.AllowUnsafe);
   note_yield_origin,
   lookup_immediate_old_value_drop,
   note_discarded_yield,
-  is_discarded_yield,
-  yield_reference_mode
+  is_discarded_yield
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
-{ Environment, Variable, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env } :: import("../../env.yo");
+{ Environment, Variable, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_moved_at_cleanup_point } :: import("../../env.yo");
+{ _m3_last_comparable_token_in_expr } :: import("../exprs/begin.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
@@ -125,7 +125,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on, ensures_is_runtime_checkable } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -1741,9 +1741,11 @@ _holds_borrow :: (fn(t : &TypeValue) -> bool)(t_slot_is_borrow(t) || type_carrie
 /// The binding's own type holds a borrow (a `&T` binding reads as `T`).
 _var_holds_borrow :: (fn(v : &Variable) -> bool)(_holds_borrow(&variable_slot_type(v)));
 /// The value of `e` holds a borrow, by its type or, for a binding, by the
-/// binding's own type.
+/// binding's own type. A projection call (a call of a `-> &T` function, and
+/// a `yield` at a reference resume type) is typed as its pointee, with its
+/// mode in a side table: its value is a reference all the same.
 _expr_holds_borrow :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
-  yield_reference_mode(ast_expr_id(e)).is_some() || match(_var_of(e, ctx), .Some(v) => _var_holds_borrow(&v), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => _holds_borrow(&i.ty()), .None => false))
+  projection_call_mode_of(e, ctx).is_some() || match(_var_of(e, ctx), .Some(v) => _var_holds_borrow(&v), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => _holds_borrow(&i.ty()), .None => false))
 );
 /// `e` reads a ρ-binding, or a `yield` of this body when the resume type
 /// borrows, outside every nested literal but a closure's captures.
@@ -1953,6 +1955,26 @@ _pattern_atoms :: (fn(p : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
     }
   )
 );
+/// The binding the pattern atom `tok` makes, as the arm's body `arm_body`
+/// sees it (its declaration token is `tok`).
+_arm_binding :: (fn(arm_body : &AstExpr, tok : &Token, ctx : &EvalContext) -> Option(Variable))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(arm_body)),
+    .Some(bi) => {
+      key := _decl_key(tok);
+      vs := get_variables_from_env(&expr_info_adopt_env(&bi), &tok.*.*.value.*);
+      (i : usize) = vs.len();
+      while(i > usize(0), {
+        i = (i - usize(1));
+        if(_decl_key(&vs(i).*.token) == key, {
+          return(Option(Variable).Some(Rc.clone(vs(i))));
+        });
+      });
+      Option(Variable).None
+    },
+    .None => Option(Variable).None
+  )
+);
 /// One taint step over `e`: a binding becomes a ρ-binding when it is bound
 /// or assigned a ρ-value, when a ρ-value is stored into the value it owns
 /// (`seen.push(world)`), or when it is a pattern binding of a ρ scrutinee.
@@ -2018,7 +2040,9 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
           );
         });
       });
-      // A `match` whose scrutinee carries ρ: each arm's bindings do.
+      // A `match` whose scrutinee carries ρ: each arm's bindings do. A
+      // binding the arm owns (a consuming `match`) is dropped at the arm's
+      // end, and its drop reads it (drop is a use, §3).
       if(ast_expr_is_fn_call_of(&x, "match", Option(usize).None) && (args.len() > usize(0)) && _carries_rho(&args(usize(0)), c, ctx), {
         (ai : usize) = usize(1);
         while(ai < args.len(), ai = (ai + usize(1)), {
@@ -2029,7 +2053,8 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
               _pattern_atoms(&arm(usize(0)), &mut toks);
               (ti : usize) = usize(0);
               while(ti < toks.len(), ti = (ti + usize(1)), {
-                _note_rho(c, _decl_key(&toks(ti)), toks(ti).*.value.*.clone(), false);
+                drops := match(_arm_binding(&arm(usize(1)), &toks(ti), ctx), .Some(bv) => _drop_reads(&variable_slot_type(&bv)), .None => false);
+                _note_rho(c, _decl_key(&toks(ti)), toks(ti).*.value.*.clone(), drops);
               });
             }),
             Rc(.Atom(_, _)) => ()
@@ -2116,7 +2141,10 @@ _LiveLoop :: struct(after : HashSet(String), head : HashSet(String));
 derive(_LiveLoop, Clone);
 _Violation :: struct(tok : Token, key : String);
 derive(_Violation, Clone);
-_Liveness :: struct(loops : ArrayList(_LiveLoop), violation : Option(_Violation));
+/// `discarded`: the nodes whose value nothing reads (a block's statement
+/// but its last, a loop's body, the tail of a block or an arm whose own
+/// value is discarded); every other node's value is read by its parent.
+_Liveness :: struct(loops : ArrayList(_LiveLoop), violation : Option(_Violation), discarded : HashSet(usize));
 _set_union :: (fn(a : &HashSet(String), b : &HashSet(String)) -> HashSet(String))({
   out := a.clone();
   for(b, k => {
@@ -2133,10 +2161,20 @@ _set_without :: (fn(a : &HashSet(String), k : &String) -> HashSet(String))({
 /// after its right side (§3, "Rebinding keeps the post-RHS order"): live
 /// from where `k` was last bound or assigned to that assignment.
 _old_key :: (fn(k : &String) -> String)(`old|${k.*}`);
+/// The old value of the binding with key `k` as the value of an assignment
+/// that something reads (`prev := (x = yield(v))`; an assignment's value is
+/// the value it replaces): live from where `k` was last bound or assigned to
+/// the reader.
+_old_value_key :: (fn(k : &String) -> String)(`oldv|${k.*}`);
 /// `_set_without` for a binding the walk passes the definition of: its
 /// value and its old value are both born there.
 _set_without_binding :: (fn(a : &HashSet(String), k : &String) -> HashSet(String))(
-  _set_without(&_set_without(a, k), &_old_key(k))
+  _set_without(&_set_without(&_set_without(a, k), &_old_key(k)), &_old_value_key(k))
+);
+/// The value of `x` is `unit` (or the walk cannot tell it is not): nothing
+/// reads it.
+_unit_valued :: (fn(x : &AstExpr, ctx : &EvalContext) -> bool)(
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(x)), .Some(i) => (is_unit_type(&i.ty()) || is_never_type(&i.ty())), .None => false)
 );
 /// The ρ-value with drop glue the deferred drop `d` (`__yo_drop(x)`) drops.
 _drop_target_key :: (fn(d : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Option(String))(
@@ -2182,18 +2220,26 @@ _drops_after_node :: (fn(id : usize, c : &_BodyCheck, out : &mut HashSet(String)
     .None => ()
   )
 );
-/// The ρ-values with drop glue in scope at the exit `tok` (a `return`,
+/// The ρ-values with drop glue in scope at the exit `exit` (a `return`,
 /// `break` or `continue`) and still owned there: the exit drops them. A
-/// value moved before the exit (its `consumed_at_token` before `tok`) is
-/// not dropped again; one the body never reads is never moved.
-_drops_at_exit :: (fn(tok : &Token, c : &_BodyCheck) -> HashSet(String))({
+/// value moved before the exit's last token (its `consumed_at_token`, or a
+/// move the flow log undid for the path after its arm, which still ran on
+/// the way to this exit: `variable_moved_at_cleanup_point`, the predicate
+/// codegen's cleanup drops ask) is not dropped again; one the body never
+/// reads is never moved.
+_drops_at_exit :: (fn(exit : &AstExpr, c : &_BodyCheck) -> HashSet(String))({
   out := HashSet(String).new();
-  at := tok.*.*.character;
+  tok := ast_expr_token(exit);
+  at := tok.*.character;
+  last := _m3_last_comparable_token_in_expr(exit, &tok);
   for(&c.scope_start, (k, s0) => {
     in_scope := ((s0.* < at) && match(c.scope_end.get(k.clone()).copied(), .Some(s1) => (at <= s1), .None => false));
     owned := match(
       c.drop_vars.get(k.clone()),
-      .Some(v) => match(v.*.*.consumed_at_token(), .Some(ct) => ((ct.*.module_path.* != c.module_path) || (ct.*.character > at)), .None => true),
+      .Some(v) => (
+        match(v.*.*.consumed_at_token(), .Some(ct) => ((ct.*.module_path.* != c.module_path) || (ct.*.character > last.*.character)), .None => true)
+        && !variable_moved_at_cleanup_point(v, &last)
+      ),
       .None => true
     );
     if(in_scope && owned, {
@@ -2245,6 +2291,39 @@ _collect_drop_scopes :: (fn(e : &AstExpr, block_end : u32, c : &mut _BodyCheck, 
         },
         .None => ()
       );
+      // A consuming `match`'s binding: in scope in its arm, which drops it.
+      match(
+        &x,
+        Rc(.FnCall(_, _, Rc(margs), _, _)) => if(ast_expr_is_fn_call_of(&x, "match", Option(usize).None), {
+          (ai : usize) = usize(1);
+          while(ai < margs.len(), ai = (ai + usize(1)), {
+            match(
+              &margs(ai),
+              Rc(.FnCall(_, _, Rc(arm), _, _)) => if(ast_expr_is_fn_call_of(&margs(ai), "=>", Option(usize).Some(usize(2))), {
+                toks := ArrayList(Token).new();
+                _pattern_atoms(&arm(usize(0)), &mut toks);
+                (ti : usize) = usize(0);
+                while(ti < toks.len(), ti = (ti + usize(1)), {
+                  k := _decl_key(&toks(ti));
+                  if(c.rho_drops.contains(k.clone()), {
+                    match(
+                      _arm_binding(&arm(usize(1)), &toks(ti), ctx),
+                      .Some(bv) => {
+                        c.scope_start.insert(k.clone(), toks(ti).*.character);
+                        c.scope_end.insert(k.clone(), _max_char_in(&margs(ai), &c.module_path, toks(ti).*.character));
+                        c.drop_vars.insert(k, bv);
+                      },
+                      .None => ()
+                    );
+                  });
+                });
+              }),
+              Rc(.Atom(_, _)) => ()
+            );
+          });
+        }),
+        Rc(.Atom(_, _)) => ()
+      );
       inner_end := if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), _max_char_in(&x, &c.module_path, block_end), block_end);
       kids := _body_children(&x);
       (ki : usize) = usize(0);
@@ -2278,14 +2357,17 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
     },
     .None => ()
   );
+  // Something reads `e`'s value after it: its parent, or the temporary
+  // that holds it to its drop.
+  value_live := (temp_live || (!lv.discarded.contains(&ast_expr_id(e)) && !lv.discarded.contains(&ast_expr_id(&x)) && !_unit_valued(&x, ctx)));
   match(
     &x,
     Rc(.Atom(_, _)) => {
       if(ast_expr_is_atom_of(&x, BK_BREAK), {
-        return(_set_union(&match(lv.loops.last(), .Some(l) => l.after.clone(), .None => after), &_drops_at_exit(&ast_expr_token(&x), c)));
+        return(_set_union(&match(lv.loops.last(), .Some(l) => l.after.clone(), .None => after), &_drops_at_exit(&x, c)));
       });
       if(ast_expr_is_atom_of(&x, BK_CONTINUE), {
-        return(_set_union(&match(lv.loops.last(), .Some(l) => l.head.clone(), .None => after), &_drops_at_exit(&ast_expr_token(&x), c)));
+        return(_set_union(&match(lv.loops.last(), .Some(l) => l.head.clone(), .None => after), &_drops_at_exit(&x, c)));
       });
       if(g_debug_coro, {
         eprintln(`[coro-live] ${ast_expr_token(&x).*.value.*} -> ${match(_var_of(&x, ctx), .Some(v) => _decl_key(&v.*.token), .None => String.from("none"))}`);
@@ -2332,7 +2414,14 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
       });
       if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), {
         // A block: its statements from the last. Its scope-end drops are
-        // its deferred drops, added above.
+        // its deferred drops, added above. Its value is its last
+        // statement's; the others' values are discarded.
+        (si : usize) = usize(0);
+        while(si < args.len(), si = (si + usize(1)), {
+          if(((si + usize(1)) < args.len()) || !value_live, {
+            lv.discarded.insert(ast_expr_id(&args(si)));
+          });
+        });
         (live : HashSet(String)) = after.clone();
         (bi : usize) = args.len();
         while(bi > usize(0), {
@@ -2353,30 +2442,47 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
         .Some(v) => {
           // `x = v` drops the old value after `v` is evaluated: right after
           // the store (an explicit-copy value), or with the temporary the
-          // evaluator holds it in. A `yield` in `v` keeps the old value.
+          // evaluator holds it in. The assignment's value is that old value,
+          // so a reader of it reads the old value after `v`. A `yield` in `v`
+          // keeps the old value across it.
           k := _decl_key(&v.*.token);
           old_dropped := (c.rho_drops.contains(k.clone()) && (lookup_immediate_old_value_drop(ast_expr_id(&x)).is_some() || lookup_immediate_old_value_drop(ast_expr_id(e)).is_some() || temp_live));
           (base : HashSet(String)) = _set_without_binding(&after, &k);
-          if(old_dropped, {
-            base.insert(_old_key(&k));
-          });
+          cond(
+            old_dropped => {
+              base.insert(_old_key(&k));
+            },
+            (value_live && c.rho.contains(k.clone())) => {
+              base.insert(_old_value_key(&k));
+            },
+            true => ()
+          );
           return(recur(&args(usize(1)), base, c, lv, ctx));
         },
         .None => ()
       );
       if(ast_expr_is_fn_call_of(&x, BK_RETURN, Option(usize).None), {
-        exit_drops := _drops_at_exit(ctok, c);
+        exit_drops := _drops_at_exit(&x, c);
         return(if(args.len() > usize(0), recur(&args(usize(0)), exit_drops, c, lv, ctx), exit_drops));
       });
       if(ast_expr_is_fn_call_of(&x, BK_BREAK, Option(usize).None), {
-        return(_set_union(&match(lv.loops.last(), .Some(l) => l.after.clone(), .None => after), &_drops_at_exit(ctok, c)));
+        return(_set_union(&match(lv.loops.last(), .Some(l) => l.after.clone(), .None => after), &_drops_at_exit(&x, c)));
       });
       if(ast_expr_is_fn_call_of(&x, BK_CONTINUE, Option(usize).None), {
-        return(_set_union(&match(lv.loops.last(), .Some(l) => l.head.clone(), .None => after), &_drops_at_exit(ctok, c)));
+        return(_set_union(&match(lv.loops.last(), .Some(l) => l.head.clone(), .None => after), &_drops_at_exit(&x, c)));
       });
       if(ast_expr_is_fn_call_of(&x, "cond", Option(usize).None), {
         // Branches from the last: a condition is read before its branch,
-        // and a false one falls through to the next.
+        // and a false one falls through to the next. A branch's value is
+        // the `cond`'s.
+        if(!value_live, {
+          (di : usize) = usize(0);
+          while(di < args.len(), di = (di + usize(1)), {
+            match(&args(di), Rc(.FnCall(_, _, Rc(da), _, _)) => if(ast_expr_is_fn_call_of(&args(di), "=>", Option(usize).Some(usize(2))), {
+              lv.discarded.insert(ast_expr_id(&da(usize(1))));
+            }), Rc(.Atom(_, _)) => ());
+          });
+        });
         (live : HashSet(String)) = after.clone();
         (bi : usize) = args.len();
         while(bi > usize(0), {
@@ -2393,6 +2499,15 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
         return(live);
       });
       if(ast_expr_is_fn_call_of(&x, "match", Option(usize).None) && (args.len() > usize(0)), {
+        // An arm's value is the `match`'s.
+        if(!value_live, {
+          (di : usize) = usize(1);
+          while(di < args.len(), di = (di + usize(1)), {
+            match(&args(di), Rc(.FnCall(_, _, Rc(da), _, _)) => if(ast_expr_is_fn_call_of(&args(di), "=>", Option(usize).Some(usize(2))), {
+              lv.discarded.insert(ast_expr_id(&da(usize(1))));
+            }), Rc(.Atom(_, _)) => ());
+          });
+        });
         (arms_live : HashSet(String)) = HashSet(String).new();
         (ai : usize) = usize(1);
         while(ai < args.len(), ai = (ai + usize(1)), {
@@ -2423,6 +2538,11 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
       if(ast_expr_is_fn_call_of(&x, "while", Option(usize).None) && (args.len() >= usize(2)), {
         cond_e := Rc.clone(args(usize(0)));
         body_e := Rc.clone(args(args.len() - usize(1)));
+        // A loop's body and step are run for their effects.
+        lv.discarded.insert(ast_expr_id(&body_e));
+        if(args.len() == usize(3), {
+          lv.discarded.insert(ast_expr_id(&args(usize(1))));
+        });
         (head : HashSet(String)) = HashSet(String).new();
         (rounds : usize) = usize(0);
         (stable : bool) = false;
@@ -2687,20 +2807,30 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
   });
   try(_check_crossing(body, &c, ctx));
   if(c.resume_borrows, {
-    lv := _Liveness(loops : ArrayList(_LiveLoop).new(), violation : Option(_Violation).None);
+    lv := _Liveness(loops : ArrayList(_LiveLoop).new(), violation : Option(_Violation).None, discarded : HashSet(usize).new());
     _live := _live_before(body, initially_live, &c, &mut lv, ctx);
     match(
       &lv.violation,
       .Some(vi) => {
         ytok := Rc.clone(vi.tok);
         // `old|k`: the old value of `k`, which an assignment drops after
-        // this `yield` resumes.
+        // this `yield` resumes; `oldv|k`: that old value as the
+        // assignment's value, which its reader reads after it.
         is_old := vi.key.starts_with("old|");
-        k := if(is_old, vi.key.substring(usize(4), vi.key.len()), vi.key.clone());
+        is_old_value := vi.key.starts_with("oldv|");
+        k := cond(is_old => vi.key.substring(usize(4), vi.key.len()), is_old_value => vi.key.substring(usize(5), vi.key.len()), true => vi.key.clone());
         name := match(c.rho_names.get(k.clone()).cloned(), .Some(n) => n, .None => String.from("a value"));
         is_param := match(&c.param_key, .Some(pk) => (pk.* == k), .None => false);
         drops := c.rho_drops.contains(&k);
         cond(
+          is_old_value => try(
+            _raise(
+              &ytok,
+              `The value of this assignment to \`${name}\` is its old value, which carries the resume argument's origin and is used after this \`yield\` (read, or dropped with the value that holds it): the assignment takes it when it stores the new value, after the \`yield\` resumes, and a borrowed resume argument is lent for one resume.`,
+              Option(String).Some(`read what you need from \`${name}\` before the \`yield\` (\`drop(${name})\` it there if its drop reads it), and write the assignment as a statement whose value is not used: \`${name} = yield(...);\``),
+              E_LIVE_ACROSS_YIELD
+            )
+          ),
           is_old => try(
             _raise(
               &ytok,
