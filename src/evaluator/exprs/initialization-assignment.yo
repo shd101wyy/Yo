@@ -150,6 +150,9 @@
   variable_is_reference_binding,
   variable_is_mut_borrow,
   set_expr_as_consumed,
+  result_chain_leaves_into,
+  chain_leaf_moved_variable,
+  consume_moved_chain_leaf_list,
   is_reference_deref_site,
   deref_rule_applies,
   access_place,
@@ -851,7 +854,7 @@ _join_labels :: (fn(xs : &ArrayList(String)) -> String)({
 /// there, and not in the binding's environment once the block has ended.
 _chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), depth : u32) -> unit)({
   leaves := ArrayList(AstExpr).new();
-  _chain_leaves_into(e, &mut leaves, depth);
+  result_chain_leaves_into(e, &mut leaves, depth, deref_rule_applies(ast_expr_token(e), ctx), ctx);
   (i : usize) = usize(0);
   while(i < leaves.len(), i = (i + usize(1)), {
     leaf_roots := _chain_leaf_roots(&leaves(i), env, ctx);
@@ -860,34 +863,6 @@ _chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
       out.push(leaf_roots(li).clone());
     });
   });
-});
-/// The result-chain leaves of `e`: the tail of a `begin`, each arm value of
-/// a `cond`/`match`, recursively; `e` itself for any other node.
-_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), depth : u32) -> unit)({
-  if(depth > u32(16), {
-    return(());
-  });
-  match(
-    e,
-    Rc(.FnCall(_, _, Rc(c_args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_BEGIN, .None), {
-        match(c_args.last().cloned(), .Some(tail) => _chain_leaves_into(&tail, out, depth + u32(1)), .None => ());
-        return(());
-      });
-      if(ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None), {
-        (ai : usize) = usize(0);
-        while(ai < c_args.len(), ai = (ai + usize(1)), {
-          arm := c_args(ai).clone();
-          if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
-            match(arm, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(arm_args.get(usize(1)).cloned(), .Some(v) => _chain_leaves_into(&v, out, depth + u32(1)), .None => ()), Rc(.Atom(_, _)) => ());
-          });
-        });
-        return(());
-      });
-    },
-    Rc(.Atom(_, _)) => ()
-  );
-  out.push(e.clone());
 });
 /// The origin of one result-chain leaf, read in the environment its own
 /// evaluation recorded: a root declared inside the block is in scope there,
@@ -903,24 +878,6 @@ _chain_leaf_roots :: (fn(leaf : &AstExpr, env : &Environment, ctx : &EvalContext
 });
 _chain_leaf_env :: (fn(leaf : &AstExpr, env : &Environment, ctx : &EvalContext) -> Environment)(
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf)), .Some(li) => li.env(), .None => Rc.clone(env.*))
-);
-/// The result-chain leaf `leaf` is a `&mut` reference binding read as the
-/// reference itself (`m`, not `m.*`): binding it MOVES it (VERDICTS-76 Q1).
-/// The destination is the same reference, so it takes over the places `m`
-/// holds without borrowing them again, and `m` is consumed. A `&T` leaf is
-/// `Copy` and is not moved.
-_chain_leaf_moves_reference :: (fn(leaf : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)(
-  ast_expr_is_atom(leaf) && !is_reference_deref_site(ast_expr_token(leaf)) && match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf)),
-    .Some(li) => (
-      t_slot_is_mut_ref(&li.ty()) && match(
-        get_variables_from_env(&li.env(), ast_expr_token(leaf).*.value.*.clone()).last().cloned(),
-        .Some(lv) => variable_is_reference_binding(&lv),
-        .None => false
-      )
-    ),
-    .None => false
-  )
 );
 /// The byte offset of the last token under `e` (a block's extent).
 _expr_last_byte_offset :: (fn(e : &AstExpr) -> u32)({
@@ -1158,13 +1115,13 @@ _bind_projection_result :: (
   moved_leaves := ArrayList(AstExpr).new();
   if(chain, {
     chain_leaves := ArrayList(AstExpr).new();
-    _chain_leaves_into(rhs, &mut chain_leaves, u32(0));
+    result_chain_leaves_into(rhs, &mut chain_leaves, u32(0), deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
     chain_roots := ArrayList(OriginRootPlace).new();
     chain_held := ArrayList(bool).new();
     (cl_i : usize) = usize(0);
     while(cl_i < chain_leaves.len(), cl_i = (cl_i + usize(1)), {
       leaf := chain_leaves(cl_i).clone();
-      leaf_moves := _chain_leaf_moves_reference(&leaf, env, ctx);
+      leaf_moves := chain_leaf_moved_variable(&leaf, ctx).is_some();
       if(leaf_moves, {
         moved_leaves.push(leaf.clone());
       });
@@ -1190,14 +1147,8 @@ _bind_projection_result :: (
         held_places.push(match(chain_held.get(cr_i).copied(), .Some(h) => h, .None => false));
       });
     });
-    // The move itself: the ordinary consume path, so a later use, a move
-    // inside a loop and a move on one branch are judged as for any
-    // move-only value.
-    (ml_i : usize) = usize(0);
-    while(ml_i < moved_leaves.len(), ml_i = (ml_i + usize(1)), {
-      ml := moved_leaves(ml_i).clone();
-      try(set_expr_as_consumed(&ml, &_chain_leaf_env(&ml, env, ctx), false, ctx));
-    });
+    // The move itself (`consume_moved_chain_leaf_list`).
+    try(consume_moved_chain_leaf_list(rhs, &moved_leaves, env, ctx));
   });
   (ri : usize) = usize(0);
   while(ri < roots.len(), {

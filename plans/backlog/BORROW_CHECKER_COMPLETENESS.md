@@ -404,6 +404,20 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   Compiler-synthesized code keeps the old reading unless the slot takes a reference to a reference
   (`deref_rule_applies`, `is_self_lend_forced`), as for a binding
   (`issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md`).
+- 2026-12-13 (v0.2.89 lane `rf1b`, `armref`): P8b's projection-call half landed. A call in a `-> &T` / `-> &mut T`
+  result position is a result leaf when its head can reach a binding (a compiler form such as `dyn(&v)` is
+  evaluated as written, under its position's expected type): a projection call is lent on as `&f(x)` is, and any
+  other call is judged as written. The "write `&r.get()`" clause of the decision-24 message is deleted, and `rrb_forward_bare` is positive.
+  The field-read half and `through_cell` are open. P2's R-TAIL leaves now also cover a statement whose value is
+  discarded, a block whose tail names its own reference binding (the block's scope-closed origin), and a shape
+  form's lowering (marked by node). A `&mut` binding an arm yields moves, through the variable the leaf's read
+  resolved, not the arm block's temporary, whether the result is bound or a discarded block/`cond`/`match`; a bare
+  `m;` moves nothing, as `t;` (`issues/questions/2026-12-14-does-a-discarded-bare-place-statement-move.md`)
+  (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`,
+  `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`). Open neighbours:
+  `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`,
+  `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md` and
+  `issues/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`.
 - 2026-12-12 (v0.2.89 lane `p1b`, VERDICTS-117): P1b-1a landed. R-ASSIGN: `r = e` on a reference binding evaluates
   `e` as a `:=` initializer (R-TAIL's leaves registered for a result chain); a call that returns a reference or a
   chain whose every leaf is a reference re-points `r`, evaluated as `{ t := e; r = t }` with a hidden `t`

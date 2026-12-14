@@ -3624,6 +3624,15 @@ PROJECTION_MUT_READ_PATH :: "auto-generated://projection-mut-read";
 /// (`rewrite_value_reference_tails`): no projection, so no root rule.
 VALUE_REF_READ_PATH :: "auto-generated://value-ref-read";
 VALUE_MUT_READ_PATH :: "auto-generated://value-mut-read";
+/// The marker paths of a projection's result position written as a call
+/// (`f(x)`, `r.get()`; P8b, VERDICTS-45): `rewrite_projection_tails` turns it
+/// into `addr_of(call)` carrying one of these. A call of a projection is the
+/// reference it returns, lent on as `&f(x)` / `&mut f(x)` is
+/// (`PROJECTION_*_TAIL_PATH` from there on); any other call (a diverging
+/// one, a raw pointer's) is evaluated bare, as written
+/// (`evaluate_address_call`).
+PROJECTION_REF_CALL_PATH :: "auto-generated://projection-ref-call";
+PROJECTION_MUT_CALL_PATH :: "auto-generated://projection-mut-call";
 /// The marker module path of the callee token of an `addr_of(receiver)` the
 /// evaluator synthesizes for a method whose receiver is a raw pointer
 /// (`self : *Self`, `self : &*Self`) called on a value (`x.m()`): the pointer
@@ -3653,6 +3662,55 @@ projection_tail_mode :: (fn(e : &AstExpr) -> Option(bool))(
     Rc(.Atom(_, _)) => Option(bool).None
   )
 );
+/// The mode of a projection result written as a call
+/// (`PROJECTION_*_CALL_PATH`), before it is known to call a projection:
+/// `.Some(true)` for a `&mut T` result.
+projection_call_tail_mode :: (fn(e : &AstExpr) -> Option(bool))(
+  match(
+    e,
+    Rc(.FnCall(_, _, _, _, pct_tok)) => cond(
+      (pct_tok.*.*.module_path.* == PROJECTION_MUT_CALL_PATH) => Option(bool).Some(true),
+      (pct_tok.*.*.module_path.* == PROJECTION_REF_CALL_PATH) => Option(bool).Some(false),
+      true => Option(bool).None
+    ),
+    Rc(.Atom(_, _)) => Option(bool).None
+  )
+);
+/// `addr_of(call)` marked as a projection result written as a call
+/// (`PROJECTION_*_CALL_PATH`).
+_projection_call_tail :: (fn(call : &AstExpr, is_mut : bool) -> AstExpr)({
+  ct := ast_expr_token(call);
+  mut(mark_d) := _synth_desugar_tok_data(TokenKind.Identifier, intern_token_str(String.from(cond(is_mut => PROJECTION_MUT_CALL_PATH, true => PROJECTION_REF_CALL_PATH))), &ct);
+  mark_d.module_path = Rc.new(mark_d.value.*.clone());
+  mark := Rc.new(mark_d);
+  head := _synth_desugar_tok(TokenKind.Identifier, BF_ADDR_OF, &ct);
+  one := ArrayList(AstExpr).new();
+  one.push(Rc.clone(call.*));
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), head)), Rc.new(one), false, mark))
+});
+/// A result position written as a call that may call a projection: a
+/// prefix call or a method call whose head can reach a binding, so the
+/// callee may be a function value. Not an operator (infix or prefix), a
+/// field read, or a compiler form: a head the evaluator reaches by spelling before any
+/// binding (`is_builtin_call_head_name`, which E0407 keeps from being bound:
+/// `dyn`, `upcast`, `unsafe`, `return`, the unit `()` a `{ return(x); }`
+/// block ends with), the keyword form `comptime(...)`, or a name in the
+/// compiler's reserved `__yo_` namespace. A compiler form is evaluated as
+/// written, under its position's expected type (`dyn(&v)` names its Dyn
+/// from it).
+_is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.FnCall(_, pcl_callee, _, pcl_infix, _)) => (
+      !pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !ast_expr_is_fn_call_of(e, BK_COMPTIME, Option(usize).None) && match(
+        &pcl_callee.*,
+        Rc(.Atom(_, pcl_tok)) => !((pcl_tok.*.*.kind == TokenKind.Operator) || (is_builtin_call_head_name(&pcl_tok.*.*.value.*) || pcl_tok.*.*.value.*.starts_with("__yo_"))),
+        _ => true
+      )
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
 /// The mode of a by-value reference result's read node
 /// (`VALUE_*_READ_PATH`): `Some(true)` for `&mut`.
 value_tail_mode :: (fn(e : &AstExpr) -> Option(bool))(
@@ -3676,8 +3734,10 @@ projection_tail_is_read :: (fn(e : &AstExpr) -> bool)(
   )
 );
 /// The token a diagnostic about the projection result node `e` points at:
-/// for a result written as a bare name (`PROJECTION_*_READ_PATH`) the user's
-/// name, not the marker (whose module path is `auto-generated://...`).
+/// the user's, never the marker's (its module path is `auto-generated://...`
+/// and its value underlines the whole tail). For a result written as a bare
+/// name (`PROJECTION_*_READ_PATH`) the name; for one written as a call
+/// (`PROJECTION_*_CALL_PATH`) the call.
 projection_tail_diag_token :: (fn(e : &AstExpr) -> Token)(
   match(
     e,
@@ -3689,6 +3749,11 @@ projection_tail_diag_token :: (fn(e : &AstExpr) -> Token)(
           Rc(.FnCall(_, _, Rc(pd_dargs), _, _)) => match(pd_dargs.get(usize(0)).cloned(), .Some(pd_name) => ast_expr_token(&pd_name), .None => Rc.clone(pd_tok.*)),
           Rc(.Atom(_, _)) => Rc.clone(pd_tok.*)
         ),
+        .None => Rc.clone(pd_tok.*)
+      ),
+      projection_call_tail_mode(e).is_some() => match(
+        pd_args.get(usize(0)).cloned(),
+        .Some(pd_call) => ast_expr_token(&pd_call),
         .None => Rc.clone(pd_tok.*)
       ),
       true => Rc.clone(pd_tok.*)
@@ -3743,9 +3808,10 @@ _is_arm :: (fn(e : &AstExpr) -> bool)(
 /// marked `addr_of(place)`; a bare name becomes the marked `addr_of(name.*)`
 /// (`_projection_read_tail`: a reference binding read where the `&T` result
 /// expects a reference, R1); a block, `cond`, `match` or `return` passes the
-/// position to its own results; any other expression stays (a diverging
-/// call, or in a `pragma(AllowUnsafe)` file a raw `*(T)` to the place) and
-/// is searched for a nested `return(...)`. A sigil whose mode differs from
+/// position to its own results; a call becomes the marked `addr_of(call)`
+/// (`_projection_call_tail`, P8b); any other expression stays (in a
+/// `pragma(AllowUnsafe)` file a raw `*(T)` to the place) and is searched
+/// for a nested `return(...)`. A sigil whose mode differs from
 /// the declared result's is recorded in `mismatches`.
 _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : &mut ArrayList(Token)) -> AstExpr)(
   match(
@@ -3819,6 +3885,8 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
         _with_arg(e, usize(0), &new_ret)
       },
       match(e, Rc(.Atom(_, pa_tok)) => (pa_tok.*.*.kind == TokenKind.Identifier), _ => false) => _projection_read_tail(e, is_mut, value),
+      // A call (P8b): the reference a projection call returns is lent on.
+      (!value && _is_projection_call_leaf(e)) => _projection_call_tail(&match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*)), is_mut),
       true => match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*))
     )
   )
@@ -3888,6 +3956,7 @@ rewrite_value_reference_tails :: (fn(body : &AstExpr, is_mut : bool) -> AstExpr)
   mismatches := ArrayList(Token).new();
   _projection_tail(body, is_mut, true, &mut mismatches)
 });
+export(PROJECTION_REF_CALL_PATH, PROJECTION_MUT_CALL_PATH, projection_call_tail_mode);
 export(PROJECTION_REF_TAIL_PATH, PROJECTION_MUT_TAIL_PATH, PROJECTION_REF_READ_PATH, PROJECTION_MUT_READ_PATH, VALUE_REF_READ_PATH, VALUE_MUT_READ_PATH, projection_tail_mode, value_tail_mode, projection_tail_is_read, projection_tail_diag_token, rewrite_projection_tails, rewrite_value_reference_tails, AUTO_REF_RECEIVER_PATH, ast_expr_is_auto_ref_receiver);
 /// `?Sized` as written in a binder's kind slot (`generic(T : ?Sized)`,
 /// `comptime(V) : ?Sized`; plans/reference/VALUES_AND_OWNERSHIP.md decision 49): the
