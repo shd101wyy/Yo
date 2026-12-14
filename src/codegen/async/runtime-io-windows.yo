@@ -1483,7 +1483,7 @@ static int32_t __yo_file_open(const char* path, int32_t flags, int32_t mode) {
 // Per thread, like the cache: a thread that never initialized async I/O has
 // no cache to evict from, and its hook is NULL. The Linux runtime's
 // __yo_io_close_hook is the same arrangement.
-static __declspec(thread) void (*__yo_win_close_hook)(int32_t) = NULL;
+static _Thread_local void (*__yo_win_close_hook)(int32_t) = NULL;
 
 static void __yo_file_close(int32_t fd) {
   // Registry-driven, not closesocket-probed: see __yo_win_sock_fds above.
@@ -2278,8 +2278,8 @@ generate_async_runtime_io_windows :: (fn(emitter : &mut Emitter) -> unit)({
 // Async I/O Runtime (Windows - IOCP)
 // ============================================================================
 // __yo_io_initialized is defined in runtime-core
-static __declspec(thread) size_t __yo_pending_io_count = 0;
-static __declspec(thread) HANDLE __yo_io_iocp = NULL;
+static _Thread_local size_t __yo_pending_io_count = 0;
+static _Thread_local HANDLE __yo_io_iocp = NULL;
 // Guards the process-global __yo_dir_state_head list. SRWLOCK with the static
 // initializer — the previous CRITICAL_SECTION was initialized in __yo_io_init
 // and deleted in __yo_io_cleanup, which are PER-LOOP: two threads with event
@@ -2297,8 +2297,8 @@ static SRWLOCK __yo_dir_state_mutex = SRWLOCK_INIT;
 // The copy is valid until the next conversion into the same slot: every user
 // converts, makes its synchronous W call and is done with it before it
 // returns. NULL as __yo_win_utf8_to_wide's, with the reason in GetLastError.
-static __declspec(thread) wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };
-static __declspec(thread) size_t __yo_win_path_caps[2] = { 0, 0 };
+static _Thread_local wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };
+static _Thread_local size_t __yo_win_path_caps[2] = { 0, 0 };
 
 static wchar_t* __yo_win_path_wide(int slot, const char* str) {
   if (!str) return NULL;
@@ -2331,7 +2331,7 @@ typedef struct __yo_win_timer_entry_t {
   struct __yo_win_timer_entry_t* next;
 } __yo_win_timer_entry_t;
 
-static __declspec(thread) __yo_win_timer_entry_t* __yo_win_timer_head = NULL;
+static _Thread_local __yo_win_timer_entry_t* __yo_win_timer_head = NULL;
 
 // Pipe reads parked until data arrives. Anonymous pipes cannot use overlapped
 // I/O, and a blocking _read on the event-loop thread parks the WHOLE loop
@@ -2350,11 +2350,11 @@ typedef struct __yo_win_pipe_read_s {
   struct __yo_win_pipe_read_s* next;
 } __yo_win_pipe_read_t;
 
-static __declspec(thread) __yo_win_pipe_read_t* __yo_win_pipe_reads = NULL;
+static _Thread_local __yo_win_pipe_read_t* __yo_win_pipe_reads = NULL;
 // Retired pipe-read records, reused by the next park (VERDICTS-119 Q9-4: a
 // parked pipe read takes no heap block per park). Bounded by the most pipe
 // reads parked at once; released by __yo_io_cleanup.
-static __declspec(thread) __yo_win_pipe_read_t* __yo_win_pipe_read_free = NULL;
+static _Thread_local __yo_win_pipe_read_t* __yo_win_pipe_read_free = NULL;
 
 static __yo_win_pipe_read_t* __yo_win_pipe_read_take(void) {
   __yo_win_pipe_read_t* pr = __yo_win_pipe_read_free;
@@ -2461,31 +2461,31 @@ typedef struct __yo_win_pipe_writer_s {
   __yo_win_overlapped_t* tail;
   struct __yo_win_pipe_writer_s* next;
 } __yo_win_pipe_writer_t;
-static __declspec(thread) __yo_win_pipe_writer_t* __yo_win_pipe_writers = NULL;
+static _Thread_local __yo_win_pipe_writer_t* __yo_win_pipe_writers = NULL;
 // Retired FIFOs, reused by the next write to an idle pipe: a write that finds
 // no FIFO for its pipe takes no heap block (the AFA-9 Generation A rule of
 // VERDICTS-119 Q9-4: no per-call allocation on IOCP). Bounded by the most
 // pipes written at once; released by __yo_io_cleanup.
-static __declspec(thread) __yo_win_pipe_writer_t* __yo_win_pipe_writer_free = NULL;
+static _Thread_local __yo_win_pipe_writer_t* __yo_win_pipe_writer_free = NULL;
 // Writes on a worker right now. While any is, the port must outlive the loop's
 // cleanup: the worker posts to it when its WriteFile returns.
-static __declspec(thread) size_t __yo_win_pipe_writes_inflight = 0;
+static _Thread_local size_t __yo_win_pipe_writes_inflight = 0;
 // Blocking accepts on a worker right now (abandoned ones included), linked
 // through next_accept. While any is, the port must outlive the loop's cleanup
 // too: the worker posts to it when its accept() returns, which may be never.
-static __declspec(thread) void* __yo_win_blocking_accepts = NULL;
-static __declspec(thread) size_t __yo_win_blocking_accepts_inflight = 0;
+static _Thread_local void* __yo_win_blocking_accepts = NULL;
+static _Thread_local size_t __yo_win_blocking_accepts_inflight = 0;
 // Socket operations still pending on this loop, linked through next_sock.
 // Loop-thread state like the accept list above: submits and cancels both run
 // on the loop.
-static __declspec(thread) void* __yo_win_sock_ops = NULL;
+static _Thread_local void* __yo_win_sock_ops = NULL;
 
 // AcceptEx / GetAcceptExSockaddrs are Microsoft extensions fetched through
 // WSAIoctl at run time (no mswsock import library needed). Thread-local like
 // the rest of the loop state.
-static __declspec(thread) LPFN_ACCEPTEX __yo_win_acceptex = NULL;
-static __declspec(thread) LPFN_GETACCEPTEXSOCKADDRS __yo_win_getacceptexsockaddrs = NULL;
-static __declspec(thread) LPFN_CONNECTEX __yo_win_connectex = NULL;
+static _Thread_local LPFN_ACCEPTEX __yo_win_acceptex = NULL;
+static _Thread_local LPFN_GETACCEPTEXSOCKADDRS __yo_win_getacceptexsockaddrs = NULL;
+static _Thread_local LPFN_CONNECTEX __yo_win_connectex = NULL;
 
 static void __yo_win_load_acceptex(SOCKET s) {
   if (__yo_win_acceptex && __yo_win_getacceptexsockaddrs) return;
@@ -2559,7 +2559,7 @@ static void __yo_win_finish_accept(__yo_win_overlapped_t* ov, bool ok) {
 // per I/O op. The first sizeof(void*) bytes of an overlapped struct overlay
 // the 'next' pointer when the struct is on the free list (it is fully
 // re-initialized on alloc, so trampling OVERLAPPED.Internal is fine).
-static __declspec(thread) __yo_win_overlapped_t* __yo_win_ov_free_list = NULL;
+static _Thread_local __yo_win_overlapped_t* __yo_win_ov_free_list = NULL;
 
 
 static void __yo_io_init(void);
@@ -2616,9 +2616,9 @@ static void __yo_win_release_timer_resolution(void) {
 // openat error path after a successful association; a handle closed behind
 // the runtime's back was never associated through it either. Thread-local on
 // purpose: association binds a handle to THIS loop's port.
-static __declspec(thread) HANDLE* __yo_win_assoc_handles = NULL;
-static __declspec(thread) size_t __yo_win_assoc_cap = 0;   // power of two, or 0
-static __declspec(thread) size_t __yo_win_assoc_count = 0;
+static _Thread_local HANDLE* __yo_win_assoc_handles = NULL;
+static _Thread_local size_t __yo_win_assoc_cap = 0;   // power of two, or 0
+static _Thread_local size_t __yo_win_assoc_count = 0;
 
 static size_t __yo_win_assoc_hash(HANDLE h) {
   uintptr_t v = (uintptr_t)h;
@@ -2976,8 +2976,8 @@ static void __yo_io_wake_continuation(__yo_io_future_t* future) {
 // QPC is boot-relative and sub-microsecond; the multiply keeps ~290 years
 // of headroom in u64 at the usual 10 MHz frequency.
 static uint64_t __yo_win_now_ms(void) {
-  static __declspec(thread) LARGE_INTEGER qpc_freq = {0};
-  static __declspec(thread) BOOL freq_ok = FALSE;
+  static _Thread_local LARGE_INTEGER qpc_freq = {0};
+  static _Thread_local BOOL freq_ok = FALSE;
   if (!qpc_freq.QuadPart) {
     freq_ok = QueryPerformanceFrequency(&qpc_freq);
     if (!qpc_freq.QuadPart) return (uint64_t)GetTickCount64();
@@ -5481,7 +5481,7 @@ typedef struct __yo_fs_event_s {
   struct __yo_fs_event_s* next;
 } __yo_fs_event_t;
 
-static __declspec(thread) __yo_fs_event_t* __yo_active_fs_events = NULL;
+static _Thread_local __yo_fs_event_t* __yo_active_fs_events = NULL;
 
 // Deliver one ReadDirectoryChangesW batch and re-arm the same overlapped
 // struct. Runs from __yo_win_process_completion on the loop thread — the
@@ -5779,7 +5779,7 @@ typedef struct __yo_poll_s {
   struct __yo_poll_s* next;
 } __yo_poll_t;
 
-static __declspec(thread) __yo_poll_t* __yo_active_polls = NULL;
+static _Thread_local __yo_poll_t* __yo_active_polls = NULL;
 
 static void* __yo_poll_init(int32_t fd) {
   __yo_poll_t* handle = (__yo_poll_t*)__yo_rc_alloc(sizeof(__yo_poll_t));

@@ -17,7 +17,8 @@
 { generate_async_runtime_io_linux, generate_platform_sys_runtime_linux } :: import("../../src/codegen/async/runtime-io-linux.yo");
 { generate_async_runtime_io_macos, generate_platform_sys_runtime_macos } :: import("../../src/codegen/async/runtime-io-macos.yo");
 { generate_async_runtime_io_windows, generate_platform_sys_runtime_windows } :: import("../../src/codegen/async/runtime-io-windows.yo");
-{ generate_async_runtime_io_common, generate_sys_runtime } :: import("../../src/codegen/async/runtime-io-common.yo");
+{ generate_async_runtime_io_common, generate_sys_runtime, generate_tls_runtime } :: import("../../src/codegen/async/runtime-io-common.yo");
+{ generate_async_runtime_core } :: import("../../src/codegen/async/runtime-core.yo");
 { generate_async_runtime_io_wasm, generate_platform_sys_runtime_wasm } :: import("../../src/codegen/async/runtime-io-wasm.yo");
 { parse_target, host_target, is_target_linux, is_target_macos, is_target_wasm, is_target_windows } :: import("../../src/target.yo");
 { assert, panic } :: import("std/assert");
@@ -266,6 +267,31 @@ test("windows runtime: a pipe read, a pipe write, an operation's path and a sock
   mark := _win_op_body(&sys, &String.from("__yo_win_fd_mark_socket"));
   assert(sys.contains(String.from("static int32_t* __yo_win_sock_fds = NULL;")), String.from("the socket registry is not an array"));
   assert(!mark.contains(String.from("__yo_malloc")), String.from("registering a socket takes a node"));
+});
+// `__declspec(thread)` is honoured only by MSVC-compatible front ends; clang
+// and GCC targeting MinGW (`x86_64-pc-windows-gnu`) ignore it with a warning,
+// which left every per-thread list, buffer and queue of the Windows runtime one
+// process global (issues/fixed/2026-12-14-windows-gnu-ignores-the-runtimes-declspec-thread-so-its-thread-locals-are-process-globals.md).
+test("windows runtime: every thread-local is spelled _Thread_local, which the MinGW front ends honour", {
+  t := match(
+    parse_target(String.from("x86_64-pc-windows-gnu")),
+    .Ok(t) => t,
+    .Err(_) => host_target()
+  );
+  assert(is_target_windows(&t), String.from("gnu triple failed to parse as windows"));
+  mut(em) := Emitter.new();
+  generate_async_runtime_core(&mut em, &t);
+  generate_sys_runtime(&mut em, &t);
+  generate_tls_runtime(&mut em);
+  generate_async_runtime_io_common(&mut em, &t);
+  generate_async_runtime_io_windows(&mut em);
+  c := em.print();
+  assert(!c.contains(String.from("__declspec(thread)")), String.from("a Windows thread-local is still spelled __declspec(thread)"));
+  assert(c.contains(String.from("static _Thread_local __yo_async_task_queue_t __yo_thread_async_queue = {NULL, NULL, 0};")), String.from("the ready queue is not thread-local"));
+  assert(c.contains(String.from("static _Thread_local wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };")), String.from("the path buffers are not thread-local"));
+  assert(c.contains(String.from("static _Thread_local __yo_win_pipe_read_t* __yo_win_pipe_read_free = NULL;")), String.from("the pipe-read free list is not thread-local"));
+  assert(c.contains(String.from("static _Thread_local __yo_win_pipe_writer_t* __yo_win_pipe_writer_free = NULL;")), String.from("the pipe-writer free list is not thread-local"));
+  assert(c.contains(String.from("static _Thread_local char __yo_tls_errbuf[512];")), String.from("the TLS error slot is not thread-local"));
 });
 test("macos runtime: a parked op is cancellable, FIFO-safe and found by (ident, filter)", {
   // issues/fixed/macos-an-aborted-tasks-parked-recv-keeps-its-place-and-takes-the-next-bytes.md,

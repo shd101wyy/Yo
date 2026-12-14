@@ -10,10 +10,11 @@
 generate_async_runtime_core :: (
   fn(emitter : &mut Emitter, target_info : &TargetInfo) -> unit
 )({
-  thread_local := cond(
-    is_target_windows(target_info) => String.from("__declspec(thread)"),
-    true => String.from("_Thread_local")
-  );
+  // C11's spelling on every target. `__declspec(thread)` is honoured only by
+  // MSVC-compatible front ends: clang and GCC targeting MinGW
+  // (`x86_64-pc-windows-gnu`) ignore it with a warning and leave a process
+  // global (issues/fixed/2026-12-14-windows-gnu-ignores-the-runtimes-declspec-thread-so-its-thread-locals-are-process-globals.md).
+  thread_local := String.from("_Thread_local");
   // --- header + continuation/queue typedefs ---
   emitter.emit_string_line(
     `
@@ -42,8 +43,8 @@ typedef struct {
   // Thread-local queue + free-list.
   cond(
     is_target_windows(target_info) => emitter.emit_string_line(
-      `static __declspec(thread) __yo_async_task_queue_t __yo_thread_async_queue = {NULL, NULL, 0};
-static __declspec(thread) __yo_continuation_t* __yo_cont_free_list = NULL;`
+      `static _Thread_local __yo_async_task_queue_t __yo_thread_async_queue = {NULL, NULL, 0};
+static _Thread_local __yo_continuation_t* __yo_cont_free_list = NULL;`
     ),
     true => emitter.emit_string_line(
       `static __thread __yo_async_task_queue_t __yo_thread_async_queue = {NULL, NULL, 0};

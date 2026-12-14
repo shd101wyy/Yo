@@ -1306,7 +1306,9 @@ emit_module_level_variable_declarations :: (
                 //
                 // The storage class matches what the async runtime core
                 // already emits (src/codegen/async/runtime-core.yo):
-                // `__declspec(thread)` on Windows, `_Thread_local` elsewhere.
+                // `_Thread_local` on every target. (`__declspec(thread)`,
+                // the earlier Windows spelling, is ignored by the MinGW
+                // front ends.)
                 //
                 // NO wasm carve-out. An earlier revision dropped the storage
                 // class on every wasm target, reasoning that wasm is
@@ -1327,14 +1329,7 @@ emit_module_level_variable_declarations :: (
                 //
                 // (Note `get_uses_tls` in this file is TRANSPORT-layer
                 // security, an unrelated use of the same three letters.)
-                tl_storage := if(
-                  !mg_is_tl,
-                  String.new(),
-                  cond(
-                    is_target_windows(&context.base.target_info) => String.from("__declspec(thread) "),
-                    true => String.from("_Thread_local ")
-                  )
-                );
+                tl_storage := if(!mg_is_tl, String.new(), String.from("_Thread_local "));
                 if(context.base.chunk_mode, {
                   context.base.emitter.emit_declaration_string_line(
                     `extern ${tl_storage}${c_type_str} ${c_var_name}; // module-level mutable variable`
