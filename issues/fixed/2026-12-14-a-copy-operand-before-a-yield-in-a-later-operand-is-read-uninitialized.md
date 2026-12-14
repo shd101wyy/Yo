@@ -82,7 +82,7 @@ Two gaps in the operand holds that keep a value evaluated before a later operand
 ## Fix
 
 1. `sequence_operand` holds a settled temp in the frame slot `collect_operand_holds` laid out for it (every operand before a suspending one has one) when a later operand holds an `await` or a `yield` (`_hold_across_later_suspension`), as it already did for an unsettled operand. A literal or a compile-time value is still re-emitted.
-2. `_sm_arg_temp_read` stores the temp's C local into its slot where it reads the slot, when the C local is declared in the step (`declared_c_var_names`).
+2. `_sm_arg_temp_read` stores the temp's C local into its slot where it reads the slot, when the C local is in an open C scope (`scope_stack_contains` over `declared_scopes`). A generation that writes the temp straight into its slot declares no C local; the monotonic `declared_c_var_names` set still names it, and gating on that set emitted a read of an undeclared identifier in `tests/async-await.test.yo`.
 
 ## Tests
 
