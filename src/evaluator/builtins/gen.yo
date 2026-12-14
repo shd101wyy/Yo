@@ -3629,13 +3629,22 @@ _reads_outside_old :: (fn(e : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
 /// `accepts` checks, the argument's `old(...)` snapshots), the `yield` takes
 /// a fresh copy of it as a second argument, run where the next resume
 /// enters (`g_coro_entry_yields`). `.None` when `e` has no such `yield`.
-_check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr), entry : &Option(AstExpr)) -> Option(AstExpr))(
+///
+/// `argument_block` keeps the `yield` itself the initializer expression and
+/// moves the item's binding and the checks into its argument:
+/// `yield({ __yo_yields_item := x; <checks>; __yo_yields_item })`. A
+/// coroutine's `yield` at a reference resume type is a projection of the next
+/// resume's argument (COROUTINES §3), so `buf := yield(n)` binds that
+/// projection; wrapped in a block it reads as a plain value binding, and
+/// lending the value later is E0917. The wrapper is the generator's shape
+/// (G15a), where the item is a value either way.
+_check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr), entry : &Option(AstExpr), argument_block : bool) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
     Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BF_YIELD, Option(usize).Some(usize(1))), {
-        x := match(recur(&args(usize(0)), checks, item_ty, entry), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
+        x := match(recur(&args(usize(0)), checks, item_ty, entry, argument_block), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
         stmts := ArrayList(AstExpr).new();
         stmts.push(contract_typed_binding(&String.from(_YIELDS_ITEM), item_ty, &x, &tok.*));
         (ki : usize) = usize(0);
@@ -3643,6 +3652,20 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
           stmts.push(_fresh_check(&checks(ki)));
         });
         y_args := ArrayList(AstExpr).new();
+        if(argument_block, {
+          stmts.push(contract_synth_atom(&String.from(_YIELDS_ITEM), &tok.*));
+          y_args.push(_block_of(stmts, &tok.*));
+          match(
+            entry,
+            .Some(en) => {
+              y_args.push(_fresh_check(en));
+              g_coro_entry_yields.with_mut({ k : _site_key(&tok.*) }(m) => m.insert(k));
+              owned_keys_record(&g_gen_yields_owned, &_site_key(&tok.*));
+            },
+            .None => ()
+          );
+          return(Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(y_args), false, Rc.clone(tok.*)))));
+        });
         y_args.push(contract_synth_atom(&String.from(_YIELDS_ITEM), &tok.*));
         match(
           entry,
@@ -3662,7 +3685,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
       branching := (ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None));
       (changed : bool) = false;
       new_callee := match(
-        recur(&callee.*, checks, item_ty, entry),
+        recur(&callee.*, checks, item_ty, entry, argument_block),
         .Some(c) => {
           changed = true;
           c
@@ -3677,7 +3700,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
           match(
             &a,
             Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => match(
-              recur(&arm(usize(1)), checks, item_ty, entry),
+              recur(&arm(usize(1)), checks, item_ty, entry, argument_block),
               .Some(nb) => {
                 changed = true;
                 arm2 := ArrayList(AstExpr).new();
@@ -3691,7 +3714,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
           );
         }, {
           match(
-            recur(&a, checks, item_ty, entry),
+            recur(&a, checks, item_ty, entry, argument_block),
             .Some(na) => {
               changed = true;
               new_args.push(na);
@@ -4170,7 +4193,7 @@ splice_yields_checks :: (
   c_parts := ast_call_args_unmarked(&closure);
   c_body := Rc.clone(c_parts(usize(1)));
   item_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")), .None => Option(AstExpr).None);
-  new_body := match(_check_yields_in(&c_body, &checks, &item_ty, &Option(AstExpr).None), .Some(nb) => nb, .None => c_body);
+  new_body := match(_check_yields_in(&c_body, &checks, &item_ty, &Option(AstExpr).None, false), .Some(nb) => nb, .None => c_body);
   g_gen_yields_checks.with_mut({ k : site.clone(), checks }(m) => m.insert(k, checks));
   match(
     &item_ty,
@@ -4349,7 +4372,7 @@ _splice_coro_checks :: (
   });
   c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
   c_body_tok := ast_expr_token(&c_body);
-  b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry), .Some(nb) => nb, .None => c_body));
+  b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry, true), .Some(nb) => nb, .None => c_body));
   b2 := if(end_checks.len() == usize(0), b1, match(_check_returns_in(&b1, &end_checks, &ret_ty), .Some(nb) => nb, .None => b1));
   // The body's end completes through the same checks as a `return`.
   stmts := if(ast_expr_is_fn_call_of(&b2, BK_BEGIN, Option(usize).None), ast_call_args_unmarked(&b2), {
