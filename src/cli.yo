@@ -110,7 +110,6 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store, gc_verify_cache } :: import("./fetch.yo");
 {
-  verify_mode_of_string,
   default_verify_run_config,
   verify_cache_root_for,
   verify_cache_root_override,
@@ -2320,7 +2319,7 @@ run_fix :: (
 });
 /// May one of `check`'s target files run in verify mode? A file can only
 /// verify through its own `Pragma.Verify` / `Pragma.VerifyOrAssert` pragma
-/// (`check` takes no `--verify-mode`), so a target whose TOKENS never spell
+/// (`check` proves nothing without one), so a target whose TOKENS never spell
 /// `Pragma` `.` `Verify…` cannot verify. Tokens, not raw text: a comment or a
 /// string literal naming the pragma (this one does) must not switch the arms
 /// table on. A file that fails to lex answers `true`, the safe side.
@@ -2555,7 +2554,6 @@ run_verify_cmd :: (
 )({
   (target_path : String) = String.new();
   (solver_path : Option(String)) = Option(String).None;
-  (mode_str : String) = String.new();
   (rlimit_opt : Option(usize)) = Option(usize).None;
   (format_json : bool) = false;
   (no_cache : bool) = false;
@@ -2582,13 +2580,9 @@ run_verify_cmd :: (
       });
     });
     cond(
-      ((a_name == "--verify-mode") || (a_name == "--solver-path")) => {
+      (a_name == "--solver-path") => {
         v := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
-        if(a_name == "--verify-mode", {
-          mode_str = v;
-        }, {
-          solver_path = Option(String).Some(v);
-        });
+        solver_path = Option(String).Some(v);
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--rlimit") => {
@@ -2651,7 +2645,7 @@ run_verify_cmd :: (
         return(
           .Err(
             dyn(
-              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--verify-mode runtime|verify|verify+] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision]`)
+              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision]`)
             )
           )
         );
@@ -2665,24 +2659,6 @@ run_verify_cmd :: (
       }
     );
   });
-  // V3: the mode of a file with no verify pragma (a pragma always wins:
-  // `resolve_verify_mode`). It defaults to `verify+`, so zero-contract files
-  // still get their bounds/div-by-zero obligations, and a file with no pragma
-  // is never strict (DEFAULT_ON_VERIFICATION.md D13).
-  if(mode_str.len() == usize(0), {
-    mode_str = String.from("verify+");
-  });
-  match(
-    verify_mode_of_string(mode_str.clone()),
-    .Some(_) => (),
-    .None => {
-      return(
-        .Err(
-          dyn(Box.new(`verify: --verify-mode expects 'runtime', 'verify', or 'verify+', got '${mode_str}'`))
-        )
-      );
-    }
-  );
   // Validate the target path up front (fail fast on a typo).
   if(target_path.len() == usize(0), {
     return(.Err(dyn(Box.new(`verify: missing input file. Usage: yo verify <input.yo | dir> [options]`))));
@@ -2777,7 +2753,12 @@ run_verify_cmd :: (
     );
     fi = (fi + usize(1));
   });
-  set_verify_mode_override(Option(String).Some(mode_str.clone()));
+  // V3: the mode of a file with no verify pragma (a pragma always wins:
+  // `resolve_verify_mode`) is fixed at `verify+`: zero-contract files still
+  // get their bounds/div-by-zero obligations, and a file with no pragma is
+  // never strict (DEFAULT_ON_VERIFICATION.md D13; no invocation picks a
+  // module's mode, D14).
+  set_verify_mode_override(Option(String).Some(String.from("verify+")));
   set_verify_target_paths(abs_targets.clone());
   clear_module_cache();
   if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
@@ -2852,7 +2833,6 @@ run_verify_cmd :: (
     ks2 := ArrayList(String).new();
     ks2.push(String.from("solver"));
     ks2.push(String.from("z3_pin"));
-    ks2.push(String.from("mode"));
     ks2.push(String.from("harness_ok"));
     ks2.push(String.from("self_test"));
     ks2.push(String.from("summary"));
@@ -2860,7 +2840,6 @@ run_verify_cmd :: (
     vs2 := ArrayList(JsonValue).new();
     vs2.push(JsonValue.Str(binary.clone()));
     vs2.push(JsonValue.Str(String.from(Z3_VERSION)));
-    vs2.push(JsonValue.Str(mode_str.clone()));
     vs2.push(JsonValue.Bool(harness_ok));
     vs2.push(JsonValue.Array(_verify_self_test_json(&results)));
     vs2.push(
@@ -2871,7 +2850,7 @@ run_verify_cmd :: (
   }, {
     println(`verify: solver: ${binary} (z3 ${Z3_VERSION})`);
     println(
-      `verify: target: ${target_path} (${files.len().to_string()} .yo file(s), mode ${mode_str})`
+      `verify: target: ${target_path} (${files.len().to_string()} .yo file(s))`
     );
     for(&reports, rp => {
       _print_verify_fn_report(&rp.*, explain_fn.is_some());
@@ -2880,8 +2859,8 @@ run_verify_cmd :: (
     if(reports.len() == usize(0), {
       println(
         tr(
-          String.from("verify: no functions to verify (no verify/verify+ functions in the target set)"),
-          String.from("verify：没有可验证的函数（目标集合中没有 verify/verify+ 函数）")
+          String.from("verify: no functions to verify (the target set holds no function to verify)"),
+          String.from("verify：没有可验证的函数（目标集合中没有可验证的函数）")
         )
       );
     });
@@ -2916,10 +2895,7 @@ run_verify_cmd :: (
         .Err(
           dyn(
             Box.new(
-              cond(
-                (mode_str == "runtime") => `verify: --verify-mode runtime verifies nothing (contracts stay runtime asserts); no function was verified at ${target_path}. Use --verify-mode verify or verify+`,
-                true => `verify: no function was verified at ${target_path}: no function in the ${files.len().to_string()} .yo file(s) carries a verify or verify+ pragma`
-              )
+              `verify: no function was verified at ${target_path}: the ${files.len().to_string()} .yo file(s) hold no function to verify`
             )
           )
         )
@@ -11886,8 +11862,6 @@ solver cache (<yo cache>/solvers/), and is downloaded from this release's
 assets when neither exists.
 
 Options:
-  --verify-mode <mode>      runtime | verify | verify+ for a file with no
-                            verify pragma (default verify+); a pragma wins
   --solver-path <path>      Use this z3 binary (overrides discovery)
   --rlimit <n>              Solver resource budget (default 5000000)
   --format <text|json>      Output format (default text)
@@ -11921,8 +11895,6 @@ infeasible 也算失败）；verify+ 模块中 assumed 与 outside-subset 通过
 都不存在时从本版本的发布资产下载。
 
 选项：
-  --verify-mode <模式>     没有验证 pragma 的文件所用的模式：runtime |
-                           verify | verify+（默认 verify+）；pragma 优先
   --solver-path <路径>     使用指定的 z3 二进制（覆盖自动发现）
   --rlimit <n>             求解器资源预算（默认 5000000）
   --format <text|json>     输出格式（默认 text）

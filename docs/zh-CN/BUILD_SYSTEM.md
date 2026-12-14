@@ -893,9 +893,7 @@ members = ["packages/*", "examples/demo"]
 ```yo
 build :: import("std/build");
 
-// mode：build.VerifyMode.VerifyOrAssert（默认）或 build.VerifyMode.Verify，
-// 用于根目录下没有验证 pragma 的文件。
-proofs :: build.verify(.{ name : "proofs", root : "./src", mode : build.VerifyMode.VerifyOrAssert });
+proofs :: build.verify(.{ name : "proofs", root : "./src" });
 
 exe :: build.executable(.{ name : "app", root : "./src/main.yo" });
 
@@ -908,7 +906,7 @@ install.depend_on(proofs);
 在子编译器进程中运行，逐函数流式输出报告，并按 `yo verify` 非零退出的同一规
 则让构建失败：被驳倒的义务总是失败；在带 `pragma(Pragma.Verify);` 的模块中，
 除 `ok` 以外的每种结果都失败。根目录下的每个文件都会被验证：带验证 pragma 的
-文件按其 pragma 的模式，没有的文件按步骤的 `mode`。严格与否由模块的 pragma
+文件按其 pragma 的模式，没有的文件按 `verify+`。严格与否由模块的 pragma
 决定，从不由步骤决定（[FORMAL_VERIFICATION.md § 严格 pragma](FORMAL_VERIFICATION.md#严格-pragma不会悄悄变绿的门禁)）。
 
 ```bash

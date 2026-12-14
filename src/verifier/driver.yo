@@ -60,25 +60,6 @@ json :: import("std/encoding/json");
 // ============================================================================
 // Options & verdicts
 // ============================================================================
-/// Verification mode per the plan's pragma table (`runtime` default).
-VerifyMode :: enum(
-  /// Contracts lower to runtime asserts — today's behavior, no solver.
-  Runtime,
-  /// Proof obligations; refuted or unprovable ⇒ compile error.
-  Verify,
-  /// Flagship: prove when possible, fall back to runtime asserts.
-  VerifyOrAssert
-);
-derive(VerifyMode, Copy, Clone);
-/// Parse a `--verify-mode` spelling (`runtime` / `verify` / `verify+`).
-verify_mode_of_string :: (fn(s : &String) -> Option(VerifyMode))(
-  cond(
-    (s.* == "runtime") => Option(VerifyMode).Some(VerifyMode.Runtime),
-    (s.* == "verify") => Option(VerifyMode).Some(VerifyMode.Verify),
-    (s.* == "verify+") => Option(VerifyMode).Some(VerifyMode.VerifyOrAssert),
-    true => Option(VerifyMode).None
-  )
-);
 /// Run configuration: budgets and overrides. Part of the cache key.
 VerifyRunConfig :: struct(
   /// Solver binary override (`--solver-path`); `.None` = discover/install.
@@ -1143,9 +1124,8 @@ verify_covered_count :: (fn(sum : &VerifySummary) -> usize)(
 /// How a run covered less than its exit code could say (RV-6,
 /// plans/backlog/AGENT_ONLY_POSITION.md: no green without coverage).
 VerifyCoverageGap :: enum(
-  /// The target set held no function to verify: a mistyped path, a file with
-  /// no function, or `--verify-mode runtime` over files with no pragma (which
-  /// verifies nothing).
+  /// The target set held no function to verify: a mistyped path, or a file
+  /// with no function.
   NoFunction,
   /// The run verified functions of modules with the strict pragma, and every
   /// one of them that is `ok` is vacuous: not one obligation was discharged
@@ -2374,8 +2354,6 @@ _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
   )
 });
 export(
-  VerifyMode,
-  verify_mode_of_string,
   VerifyRunConfig,
   default_verify_run_config,
   VerifyVerdict,

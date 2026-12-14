@@ -52,8 +52,8 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 | the fixpoint gate | its verdict is computed from `/tmp/<P>_stage*.c`, which a previous run may have left behind |
 
 A run that covered nothing fails (RV-6): `yo test` that ran no test (no file, `--exclude` of everything,
-a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function (or
-`--verify-mode runtime`; also a run whose strict-pragma functions are all vacuous `ok`), `yo doc`, `yo fmt --check`,
+a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function (also a run
+whose strict-pragma functions are all vacuous `ok`), `yo doc`, `yo fmt --check`,
 `unsafe-report`, `public-safe-report` and `context --list` over a path with no `.yo` file all exit 1. The one
 empty run that exits 0 is `yo test --shard i/n` past the end of the file list. A CI step that can
 legitimately select nothing must test for that itself, before it calls the tool.

@@ -164,13 +164,12 @@ BuildDocConfig :: struct(
   version : String
 );
 derive(BuildDocConfig, Clone);
-/// A `build.verify(...)` step: `yo verify <root>`, with `mode` (`verify` or
-/// `verify+`) for the files that carry no verify pragma
+/// A `build.verify(...)` step: `yo verify <root>`; a file's verification
+/// mode is its own pragma, and a file with none verifies in `verify+`
 /// (issues/fixed/verify-by-default-for-a-project.md).
 BuildVerifyConfig :: struct(
   name : String,
-  root : String,
-  mode : String
+  root : String
 );
 derive(BuildVerifyConfig, Clone);
 /// A `-D<name>=<value>` option declared by `build.option(...)`.
@@ -1330,28 +1329,46 @@ evaluate_yo_build_functions :: (
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_VERIFY, Option(usize).None), {
-    try(_build_require_args(&args, usize(3), String.from("__yo_build_verify expects 3 arguments (name, root, mode)"), expr));
-    // A fourth argument is the seed's `strict`, which `std/build.yo` passes as
-    // `false` until the seed's builtin takes three (DEFAULT_ON_VERIFICATION.md
-    // D13, the SF row's Generation B). Strictness is the module's pragma.
-    if((args.len() > usize(3)) && _build_extract_bool(&args, usize(3), ctx), {
+    // Two arguments (name, root); a third, only the literal "verify+", is
+    // accepted because the v0.2.88 seed's builtin still requires it and
+    // `std/build.yo`'s `verify` keeps passing it (DEFAULT_ON_VERIFICATION.md
+    // D14, the SF row's Generation B; SE Generation B makes it exactly two).
+    // The mode is the file's pragma, never the invocation's.
+    try(_build_require_args(&args, usize(2), String.from("__yo_build_verify expects 2 or 3 arguments (name, root[, \"verify+\"])"), expr));
+    if(args.len() > usize(3), {
       return(
         .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(expr),
-                String.from("__yo_build_verify takes no strict argument: a module is strict when it carries pragma(Pragma.Verify);")
+                `__yo_build_verify takes at most 3 arguments (name, root[, "verify+"]), got ${args.len()}`
               )
             )
           )
         )
       );
     });
+    if(args.len() == usize(3), {
+      third := try(_build_extract_string(&args, usize(2), "mode", expr, ctx));
+      if(third != String.from("verify+"), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  String.from("__yo_build_verify takes no mode: a module is strict when it carries pragma(Pragma.Verify), and a file with no pragma verifies in verify+; pass (name, root)")
+                )
+              )
+            )
+          )
+        );
+      });
+    });
     new_entry := BuildVerifyConfig(
       name : try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
-      root : try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
-      mode : try(_build_extract_string(&args, usize(2), "mode", expr, ctx))
+      root : try(_build_extract_string(&args, usize(1), "root", expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_entry }(reg) => reg.register_verify(new_entry));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
