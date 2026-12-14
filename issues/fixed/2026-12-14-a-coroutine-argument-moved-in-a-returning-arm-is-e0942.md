@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a valid program is rejected, and the repair the diagnostic suggests (`drop(first)` before the `yield`) is the program rejected.
 
+**Status: FIXED** on `v0289/coro` (round 2 of the C-1 review fixes, 2026-12-14), before C-1 merged; verified on the round-2 stage 1 (`v89-coro-logs/r2-s1.yo`, built from `cc39cabc9`).
+
 Found by the second reader of `v0289/coro` (`824cfc4e3..48d51b027`, finding F-D); confirmed on the round-1 stage 1 (`v89-coro-logs/fx-s1.yo`, built from `53a7db573`).
 
 ## Symptom

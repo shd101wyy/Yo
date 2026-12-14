@@ -2,6 +2,8 @@
 
 **Severity:** S1 — accepted programs run a `Drop` against a world the consumer lent for an earlier resume (ASan: `stack-use-after-scope`).
 
+**Status: FIXED** on `v0289/coro` (round 2 of the C-1 review fixes, 2026-12-14), before C-1 merged; verified on the round-2 stage 1 (`v89-coro-logs/r2-s1.yo`, built from `cc39cabc9`).
+
 Found by the second reader of `v0289/coro` (`824cfc4e3..48d51b027`, finding F-C); confirmed on the round-1 stage 1 (`v89-coro-logs/fx-s1.yo`, built from `53a7db573`).
 
 ## Symptom

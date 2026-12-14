@@ -2,6 +2,8 @@
 
 **Severity:** S1 — accepted programs read a world the consumer lent for an earlier resume (ASan: SEGV; without ASan, garbage).
 
+**Status: FIXED** on `v0289/coro` (round 2 of the C-1 review fixes, 2026-12-14), before C-1 merged; verified on the round-2 stage 1 (`v89-coro-logs/r2-s1.yo`, built from `cc39cabc9`).
+
 Found by the second reader of `v0289/coro` (`824cfc4e3..48d51b027`, finding F-B); confirmed on the round-1 stage 1 (`v89-coro-logs/fx-s1.yo`, built from `53a7db573`). The `yield` form is a regression of round 1's `_is_frame_place` change (a `yield#` root is no frame place); the parameter form was open before it.
 
 ## Symptom
@@ -59,4 +61,4 @@ A call of a `-> &T` function is typed as its pointee, with its mode in a side ta
 
 ## Tests
 
-`tests/coroutines.test.yo`, "a reference a projection call returns from the argument lives for one resume (C16, E0942)" (the `&` parameter form, the `yield` form at `&` and at `&mut`, and the crossing operand; all accepted before the fix), and the positive "a projection call's result read before the next yield". Corpus rows `coro-arg-projection-across-yield`, `coro-arg-mut-projection-across-yield`, `coro-yield-arg-projection-across-yield`, `coro-yield-arg-mut-projection-across-yield`, with their model rows and C16 ablations (each reads a dangling reference with C16 off).
+`tests/coroutines.test.yo`, "a reference a projection call returns from the argument lives for one resume (C16, E0942)" (the `&` parameter form, the `yield` form and the crossing operand, all accepted before the fix; the `&mut` form, which C6 already rejected as a reborrow through a `&mut` binding of the frame), and the positive "a projection call's result read before the next yield". Corpus rows `coro-arg-projection-across-yield`, `coro-arg-mut-projection-across-yield`, `coro-yield-arg-projection-across-yield`, `coro-yield-arg-mut-projection-across-yield`, with their model rows and C16 ablations (each reads a dangling reference with C16 off). A projection call read as its place's value is a copy (decision 24) and carries nothing: `(n : i64) = first.load_ref()`, an `i64` parameter, an `i64` item (`_projection_copied`; the test "a projection call read as a value is a copy that may cross a yield").

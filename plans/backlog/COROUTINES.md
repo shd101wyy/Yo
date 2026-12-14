@@ -518,6 +518,7 @@ Negative rows:
 | `coro-yield-arg-to-static-param` | `keep(yield(v))` with `keep : fn(r : &(World, static))`; twin with `first` | E0923 | C16, O10 | — (VERDICTS-117). A test of `tests/coroutines.test.yo`, with the struct-of-borrows twin `keep(f.world)`, not a corpus row: the reference checker has no `static` origin |
 | `coro-arg-stored-in-global` | `G = .Some(first)` and `G = .Some(yield(v))` with a module-level `G : Option(&(World, static))` | E0923 | C16, O10; needs VERDICTS-117's F15 fix | — (VERDICTS-117) |
 | `coro-yield-arg-*` | A twin of each C16 and C2 negative row with the ρ-value taken from a `yield`, at `&T` and at `&mut T` | as the original | C16, C2 | — (VERDICTS-117) |
+| `coro-arg-projection-across-yield`, `coro-arg-mut-projection-across-yield`, `coro-yield-arg-projection-across-yield`, `coro-yield-arg-mut-projection-across-yield` | `r := first.load_ref()` (a `-> &T` / `-> &mut T` method), or the same through `w := yield(v)`; `yield(v)`; `r.*` | E0931 | C16 (the `&mut` twins are C6's too: a reborrow through a `&mut` binding of the frame) | — (the C-1 review's second reader, finding F-B) |
 | `gen-with-parameter` | `gen((x : i32) => …)` | E0932, the help names `coro` | G1 | — |
 | `gen-return-value` | `return(i32(1))` in a `gen` body | E0932, the help names `coro` | G3 | — |
 
