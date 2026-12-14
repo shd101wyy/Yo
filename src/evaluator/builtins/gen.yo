@@ -374,27 +374,6 @@ derive(GenTypeInfo, Clone);
 /// that enters after them as a second argument: the `accepts` checks and the
 /// `old(...)` snapshots of the argument (COROUTINES §6, CV-1).
 (g_coro_entry_yields : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-/// Where a per-step clause is checked (VERDICTS-118's hand-overs 2 and 3):
-/// the clause's index among the function's `ensures`, the kind of site
-/// (`entry`, `yield`, `return`, `end`, `try`), and whether a proof may erase
-/// it. An `accepts` check never may: it is the guard that makes `accepts` an
-/// enforced assumption of the body.
-StepCheckSite :: struct(clause_index : usize, kind : String, erasable : bool);
-derive(StepCheckSite, Clone);
-/// The sites of each body's checks, by the body's closure literal.
-(g_step_check_sites : RefCell(HashMap(String, ArrayList(StepCheckSite)))) = RefCell(HashMap(String, ArrayList(StepCheckSite))).new(HashMap(String, ArrayList(StepCheckSite)).new());
-/// The check sites recorded for the body at `site`.
-step_check_sites_of :: (fn(site : &String) -> ArrayList(StepCheckSite))(
-  g_step_check_sites.with({ k : site }(m) => match(m.get(k.clone()).cloned(), .Some(l) => l, .None => ArrayList(StepCheckSite).new()))
-);
-_note_step_check_site :: (fn(site : &String, clause_index : usize, kind : &str) -> unit)({
-  entry := StepCheckSite(clause_index : clause_index, kind : String.from(kind), erasable : (kind != "entry"));
-  g_step_check_sites.with_mut({ k : site.clone(), entry }(m) => {
-    l := match(m.get(k.clone()).cloned(), .Some(x) => x, .None => ArrayList(StepCheckSite).new());
-    l.push(entry);
-    m.insert(k, l);
-  });
-});
 /// Forget the generator types the module `owner` made.
 purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
   sites := owned_keys_take(&g_gen_yields_owned, owner);
@@ -405,7 +384,6 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
     _cc := g_coro_completes_checks.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
     _ct := g_coro_return_types.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
     _ce := g_coro_entry_yields.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
-    _cs := g_step_check_sites.with_mut({ k : sites(si).clone() }(m) => m.remove(&k));
   });
   keys := owned_keys_take(&g_gen_keys_owned, owner);
   for(&keys, k => {
@@ -859,12 +837,75 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
       eout := ArrayList(AstExpr).new();
       eerr := evaluate_expression_guarded(en, &cur_env, ctx, &mut eout);
       match(eerr, .Some(e) => return(.Err(e)), .None => ());
-      match(eout.get(usize(0)).cloned(), .Some(ee) => note_yield_entry_block(ast_expr_id(expr), &ee), .None => ());
+      match(
+        eout.get(usize(0)).cloned(),
+        .Some(ee) => {
+          note_yield_entry_block(ast_expr_id(expr), &ee);
+          // An `old(...)` of the argument is a step local set again here,
+          // where the resume enters, and never dropped (COROUTINES §6): its
+          // value is `Copy`.
+          match(
+            _snapshot_not_copy(&ee, &cur_env, ctx),
+            .Some(bad) => {
+              (at, sty) := bad;
+              try(_raise(&at, `This \`old(...)\` of the resume's argument is a \`${type_to_string(&sty)}\`, which is not \`Copy\`: it is taken again where each resume enters and is never dropped, so it holds a \`Copy\` value.`, Option(String).Some(String.from("read a `Copy` part of the argument inside `old(...)`, such as its length or a field")), E_YIELDS_FORM));
+            },
+            .None => ()
+          );
+        },
+        .None => ()
+      );
     },
     .None => ()
   );
   .Ok(Rc.clone(expr.*))
 });
+/// The first `old(...)` snapshot of a resume's argument that the evaluated
+/// entry block `e` sets to a value that is not `Copy`, with the value's
+/// token and type.
+_snapshot_not_copy :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option((Token, TypeValue)))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Option((Token, TypeValue)).None,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))) && ast_expr_is_atom(&args(usize(0))), {
+        n := ast_expr_text(&args(usize(0))).*.clone();
+        if(n.starts_with(CORO_ARG_SNAPSHOT_PREFIX) && (n != _CORO_ARG_LOCAL), {
+          return(
+            match(
+              expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&args(usize(0)))),
+              .Some(li) => if(_value_is_copy(li.ty(), env), Option((Token, TypeValue)).None, Option((Token, TypeValue)).Some((ast_expr_token(&args(usize(1))), Rc.clone(li.ty())))),
+              .None => Option((Token, TypeValue)).None
+            )
+          );
+        });
+      });
+      (found : Option((Token, TypeValue))) = Option((Token, TypeValue)).None;
+      (i : usize) = usize(0);
+      while(found.is_none() && (i < args.len()), i = (i + usize(1)), {
+        found = recur(&args(i), env, ctx);
+      });
+      found
+    }
+  )
+);
+/// `t` is `Copy` where it is judged: an open type parameter only under a
+/// `T <: Copy` bound, any other type by its own rules.
+_value_is_copy :: (fn(t : &TypeValue, env : &Environment) -> bool)(
+  cond(
+    _is_open_type_variable(t) => _implements_marker(t, "Copy", env),
+    true => !type_requires_explicit_copy(t)
+  )
+);
+/// `t` is a type parameter no call has resolved yet (`T` in a generic
+/// function's body as defined).
+_is_open_type_variable :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.SomeT({ resolution : r, kind_function_type : k })) => (r.is_none() && k.is_none()),
+    _ => false
+  )
+);
 // ---------------------------------------------------------------------------
 // G12: a frame that contains itself
 // ---------------------------------------------------------------------------
@@ -3791,7 +3832,9 @@ _step_clause_form :: (fn(expr : &AstExpr, g_ty : &TypeValue, env : &Environment)
         .Some(rt) => return(.Err(_yields_error(&rt, `This \`old(...)\` reads \`${a_name}\` in \`accepts\`: the clause is checked as the resume enters, so the argument has only that state.`, `read it directly, \`accepts(${g_name}, ${a_name} => P(${a_name}))\``))),
         .None => ()
       );
-    }, if(type_requires_explicit_copy(&resume), {
+    }, if(!_value_is_copy(&resume, env), {
+      // An open `T` is not `Copy` unless a `T <: Copy` bound says so: the
+      // splice runs once, for every `T` a call may bring.
       outside := ArrayList(Token).new();
       _reads_by_old(&pred, false, false, &mut outside);
       match(
@@ -4657,9 +4700,8 @@ _snapshot_stmt :: (fn(name : &String, value : &AstExpr, declare : bool, at : &To
 /// The argument `a` of the resume in progress is read through
 /// `__yo_coro_arg()`, and an `old(...)` of it is a local set where each
 /// resume enters, after its `accepts` checks: neither is a frame field.
-/// Under a verify pragma (`Pragma.Verify`, `Pragma.VerifyOrAssert`) the
-/// verifier also proves a generator's `yields` clauses at each of those sites
-/// (G15b, `src/verifier/vc.yo`).
+/// In a verified module the verifier also proves a generator's `yields`
+/// clauses at each of those sites (G15b, `src/verifier/vc.yo`).
 splice_yields_checks :: (
   fn(
     body : &AstExpr,
@@ -4876,7 +4918,6 @@ splice_yields_checks :: (
     to.push(String.from(_YIELDS_ITEM));
     hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env), &mut snapshots);
     checks.push(contract_assert_call(&contract_rename_names_fresh(&hoisted, &from, &to), &cl, &String.from("yields failed")));
-    _note_step_check_site(&site, checked_idx(cc), "yield");
   });
   c_parts := ast_call_args_unmarked(&closure);
   c_body := Rc.clone(c_parts(usize(1)));
@@ -5026,7 +5067,6 @@ _splice_coro_checks :: (
     cond(
       (nm == BF_ACCEPTS) => {
         entry_checks.push(contract_assert_call(&read, &cl, &String.from("accepts failed")));
-        _note_step_check_site(&site, indices(ci), "entry");
       },
       (nm == BF_YIELDS) => {
         from := ArrayList(String).new();
@@ -5034,7 +5074,6 @@ _splice_coro_checks :: (
         to := ArrayList(String).new();
         to.push(String.from(_YIELDS_ITEM));
         yield_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed")));
-        _note_step_check_site(&site, indices(ci), "yield");
       },
       true => {
         from := ArrayList(String).new();
@@ -5042,9 +5081,6 @@ _splice_coro_checks :: (
         to := ArrayList(String).new();
         to.push(String.from(_CORO_RET));
         end_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed")));
-        _note_step_check_site(&site, indices(ci), "return");
-        _note_step_check_site(&site, indices(ci), "end");
-        _note_step_check_site(&site, indices(ci), "try");
       }
     );
   });
@@ -5249,7 +5285,5 @@ export(
   fill_yields_checks,
   coro_body_completes_checks,
   coro_body_return_type,
-  is_coro_entry_yield,
-  step_check_sites_of,
-  StepCheckSite
+  is_coro_entry_yield
 );

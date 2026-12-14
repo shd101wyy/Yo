@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id,
   ast_rewritten_node
 } :: import("../../expr.yo");
-{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand } :: import("../../expr-info.yo");
+{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, CORO_ARG_SNAPSHOT_PREFIX } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -3735,7 +3735,13 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   //   store is a runtime effect, and a tuple holding a known `()` was folded
   //   to its value with the store and its right side deleted
   //   (issues/fixed/2026-11-20-a-side-effecting-builtin-is-deleted-when-its-unit-value-is-bound-or-folded.md).
-  if(!is_mutating_defined_variable || lhs_consumed_by_rhs, {
+  // - a coroutine's entry slot (COROUTINES §6, CV-1a: the resume's argument
+  //   and its `old(...)` snapshots) → unit info: the slot is a C local of the
+  //   step set where each resume enters, so a later resume's write finds it
+  //   unset in that step; it holds a reference or a `Copy` value
+  //   (`_snapshot_not_copy`), and there is no old value to save or drop
+  //   (issues/fixed/2026-12-15-a-coro-clauses-non-copy-old-snapshot-is-dropped-uninitialized-at-a-resume.md).
+  if(!is_mutating_defined_variable || (lhs_consumed_by_rhs || variable_name.starts_with(CORO_ARG_SNAPSHOT_PREFIX)), {
     expr_info := new_expr_info(&env, t_unit());
     if(variable.*.is_compile_time_only(), {
       expr_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));

@@ -827,6 +827,52 @@ test("a clause on a hand-written coroutine is E0948 (CV-1a)", {
     _c := _f();
   }, "does not end in a `coro` expression");
 });
+// --- review of 2026-12-15: what an `old(...)` of the argument holds; an open `T` (CV-1a)
+// issues/fixed/2026-12-15-a-coro-clauses-non-copy-old-snapshot-is-dropped-uninitialized-at-a-resume.md
+// issues/fixed/2026-12-15-a-generic-coro-clause-reads-an-open-resume-type-directly.md
+test("an old(...) of the resume's argument holds a Copy value (CV-1a, E0948)", {
+  comptime_expect_error({
+    _f :: (fn(ensures(yields(c, (a, v) => (v == old(a.clone()).len())))) -> (c : Impl(Coroutine(String)(Yield := usize, Return := unit))))(
+      coro((first : String) => {
+        mut(n) := first.len();
+        while(true, {
+          s := yield(n);
+          n = s.len();
+        });
+      })
+    );
+    _c := _f();
+  }, "which is not `Copy`");
+});
+test("a generic coroutine reads an open argument type only inside old(...) (CV-1a, E0948)", {
+  comptime_expect_error({
+    _f :: (fn(generic(T : Type), _k : &T, where(T <: Eq(T)), ensures(completes(c, (a, r) => (a == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T))))(
+      coro((first : T) => {
+        x := yield(());
+        drop(x);
+        first
+      })
+    );
+    k := String.from("k");
+    _c := _f(&k);
+  }, "a clause can read only its state when the resume began");
+});
+/// Under `T <: Copy` the argument is read directly, as at a concrete `Copy` type.
+cv_last_equals :: (
+  fn(generic(T : Type), _k : &T, where(T <: Copy, T <: Eq(T)), ensures(completes(c, (a, r) => (r == a)))) -> (c : Impl(Coroutine(T)(Yield := unit, Return := T)))
+)(
+  coro((first : T) => {
+    mut(last) := first;
+    last = yield(());
+    last
+  })
+);
+test("a generic coroutine under T <: Copy reads its argument directly (CV-1a)", {
+  k := i64(0);
+  mut(c) := cv_last_equals(&k);
+  assert(match(c.resume(i64(4)), .Yielded(_) => true, .Complete(_) => false), "first");
+  assert(match(c.resume(i64(9)), .Yielded(_) => false, .Complete(r) => (r == i64(9))), "the last argument is the result");
+});
 // --- review of 2026-12-14: drop is a use, lends, origins (C2, C16) -------------
 /// What every `Watcher`'s drop has read, through the world it borrows.
 (mut(g_watch_reads) : i64) = i64(0);

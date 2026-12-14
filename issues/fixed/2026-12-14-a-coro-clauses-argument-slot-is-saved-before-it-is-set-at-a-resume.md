@@ -1,6 +1,6 @@
 # A `coro` clause's argument slot is read uninitialized where a later resume enters
 
-**Severity:** S3. The emitted C copies the bytes of an uninitialized local, and clang warns: `variable '__yo_cv_oarg' is uninitialized when passed as a const pointer argument here [-Wuninitialized-const-pointer]`. The program behaves as designed: the copy is the old value an assignment saves, and a reference has nothing to drop.
+**Severity:** S3 (fixed 2026-12-15). The emitted C copies the bytes of an uninitialized local, and clang warns: `variable '__yo_cv_oarg' is uninitialized when passed as a const pointer argument here [-Wuninitialized-const-pointer]`. The program behaves as designed: the copy is the old value an assignment saves, and a reference has nothing to drop.
 
 Found 2026-12-14 on `v0289/coro3` at `7f219c11b` (stage 1 sha256 `758a6a1b…`), in the compile output of `tests/cli-cases/contracts-runtime-coro-accepts-fails-at-a-resume` (`first.yo`, `later.yo`, `generic.yo`, `cond.yo`).
 
@@ -19,4 +19,8 @@ CV-1a binds the resume's argument with `__yo_cv_oarg := __yo_coro_arg()` at the 
 
 ## Tests
 
-None yet: the fix declares the slot where each resume enters (a binding, not an assignment), and the accepts cli case's compile output then carries no such warning.
+`tests/cli-cases/contracts-runtime-coro-accepts-fails-at-a-resume`: its four programs compiled with the warning before and without it after (read from the kept sandbox; the golden keeps only the run lines).
+
+## Fix (2026-12-15)
+
+Fixed with its S1 twin, `issues/fixed/2026-12-15-a-coro-clauses-non-copy-old-snapshot-is-dropped-uninitialized-at-a-resume.md`: an assignment to a coroutine entry slot (`__yo_cv_oarg`, `__yo_cv_o<k>`, the `CORO_ARG_SNAPSHOT_PREFIX` names) has no old value, so `evaluate_assignment` attaches no old-value temp and codegen saves nothing. The accepts cli case's programs compile with no `-Wuninitialized-const-pointer` warning.
