@@ -23,6 +23,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_set_is_index_trait_address_of,
   expr_info_set_lowered_to,
   record_lowering,
+  clone_expr_info_for_shared_begin_result,
   allow_global_allocator_address,
   is_global_allocator_address,
   is_global_allocator_variable
@@ -665,11 +666,14 @@ evaluate_address_call :: (
   // expressions (e.g. a match arm's `et.ty` became the pointee, making
   // `.None => __yo_panic(...)` arms fail "Expected u8, Actual *(u8)").
   old_expected := ctx.expected_type.clone();
-  // A projection result written as a call is evaluated with no expectation:
-  // a projection call takes its binders from its arguments and is lent on,
-  // and any other call keeps its own type for the body check (a raw `*(T)`
-  // in an unsafe body; a value, decision 24's mismatch, never the internal
-  // `*(T)` the result position expects).
+  // A projection result written as a call is evaluated with no expectation.
+  // Its head reaches a binding (`_is_projection_call_leaf`: a compiler form
+  // such as `dyn(&v)`, which needs the position's expected type, is never
+  // marked), so it calls a function value or builds a value: a projection
+  // call takes its binders from its arguments and is lent on, and any other
+  // call keeps its own type for the body check (a raw `*(T)` in an unsafe
+  // body; a value, decision 24's mismatch, never the internal `*(T)` the
+  // result position expects).
   if(projection_call_tail_mode(expr).is_some(), {
     ctx.expected_type = Option(ExpectedTypeCtx).None;
   });
@@ -696,15 +700,15 @@ evaluate_address_call :: (
   // A projection result written as a call (`PROJECTION_*_CALL_PATH`, P8b):
   // a call of a projection is lent on as `&f(x)` is; any other call is the
   // node as written, and the body check judges it.
-  // The marker node stands for the call: it takes the call's type, value and
-  // control flow, and codegen emits the call it is lowered to.
+  // The marker node stands for the call: it takes the call's whole info, as
+  // a single-expression block shares its tail's
+  // (`clone_expr_info_for_shared_begin_result`), and codegen emits the call
+  // it is lowered to.
   if(projection_call_tail_mode(expr).is_some() && projection_call_mode_of(&eval_arg, ctx).is_none(), {
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
       .Some(ca_info) => {
-        lc_info := new_expr_info(&expr_info_adopt_env(&ca_info), &ca_info.ty());
-        lc_info.set_value(ca_info.value());
-        lc_info.set_control_flow(ca_info.control_flow());
+        lc_info := clone_expr_info_for_shared_begin_result(&ca_info, &expr_info_adopt_env(&ca_info), &ca_info.ty());
         record_lowering(ast_expr_id(expr), eval_arg.clone());
         expr_info_set_lowered_to(&lc_info, Option(AstExpr).Some(eval_arg.clone()));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &lc_info);

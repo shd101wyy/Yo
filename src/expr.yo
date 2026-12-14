@@ -3674,17 +3674,21 @@ _projection_call_tail :: (fn(call : &AstExpr, is_mut : bool) -> AstExpr)({
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), head)), Rc.new(one), false, mark))
 });
 /// A result position written as a call that may call a projection: a
-/// prefix call or a method call, not an operator, a field read, a tuple
-/// literal (the unit `()` a `{ return(x); }` block ends with included), an
-/// `unsafe(...)` block (its value is the raw step it writes) or another
-/// compiler form (`comptime(...)`, a `__yo_*` builtin).
+/// prefix call or a method call whose head can reach a binding, so the
+/// callee may be a function value. Not an operator (infix or prefix), a
+/// field read, or a compiler form: a head the evaluator reaches by spelling before any
+/// binding (`is_builtin_call_head_name`, which E0407 keeps from being bound:
+/// `dyn`, `upcast`, `unsafe`, `return`, the unit `()` a `{ return(x); }`
+/// block ends with) or a name in the compiler's reserved `__yo_` namespace.
+/// A compiler form is evaluated as written, under its position's expected
+/// type (`dyn(&v)` names its Dyn from it).
 _is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, pcl_callee, _, pcl_infix, _)) => (
-      !pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !ast_expr_is_fn_call_of(e, BF_ADDR_OF, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) && !ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_COMPTIME, Option(usize).None) && match(
+      !pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && match(
         &pcl_callee.*,
-        Rc(.Atom(_, pcl_tok)) => !pcl_tok.*.*.value.*.starts_with("__yo_"),
+        Rc(.Atom(_, pcl_tok)) => !((pcl_tok.*.*.kind == TokenKind.Operator) || (is_builtin_call_head_name(&pcl_tok.*.*.value.*) || pcl_tok.*.*.value.*.starts_with("__yo_"))),
         _ => true
       )
     ),

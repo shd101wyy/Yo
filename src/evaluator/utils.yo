@@ -4665,6 +4665,77 @@ require_capture_borrow_exclusivity :: (
   });
   .Ok(())
 });
+/// Consume the variable `v`, named `name`, at `expr`: the move half of
+/// `set_expr_as_consumed` once the variable is known. A move is checked as an
+/// access first, and a second move without `allow_consume_again` is E0901.
+_consume_variable :: (fn(var : &Variable, name : &String, expr : &AstExpr, env : &Environment, allow_consume_again : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
+  v := Rc.clone(var.*);
+  // A move is an access (decision 18 rule 2): E0910 against a live
+  // capture-list closure that borrows the place, E0911 against a live
+  // local borrow, which is live until its last use (a move of a place
+  // it freezes is free after it). Only a binding outside the
+  // local-borrow model (none in safe code) keeps the scope-wide
+  // `inout` gate below.
+  try(access_move(&v, ast_expr_token(expr), env, ctx));
+  // `inout` local bindings (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md §8 B2):
+  // a live binding aliases this variable's SLOT; moving the slot's
+  // count out (an `own` argument) would leave the alias reading a
+  // handle it does not own, and a later write through the alias
+  // would over-release it (§2.1). Reject while any borrower is live.
+  borrowers := _untracked_inout_borrowers(find_live_inout_borrowers(env, v.*.id()));
+  if(borrowers.len() > usize(0), {
+    b := match(borrowers.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_variable(env));
+    b_entries := ArrayList(TokenAndError).new();
+    b_entries.push(
+      TokenAndError(
+        token : ast_expr_token(expr),
+        error_message : `Cannot move "${name}" while the 'mut' binding "${b.*.name}" borrows it: the binding would keep a reference to storage whose value was moved out. Copy the value out, or end the binding's scope before moving.`
+      )
+    );
+    b_entries.push(
+      TokenAndError(
+        token : Rc.clone(b.*.token),
+        error_message : `"${b.*.name}" borrows "${name}" here:`
+      )
+    );
+    return(.Err(dyn(Box.new(format_error_messages(&b_entries)))));
+  });
+  match(
+    v.*.consumed_at_token(),
+    // Step 5: not yet consumed → mark now. `v` IS the env's Variable
+    // (refs from get_variables_from_env; Variable is reference-
+    // semantics) so the in-place write is the update — the former
+    // alias-then-update_existing_variable write-back was a no-op
+    // full-env scan on the hot consumed-marking path (see consume.yo).
+    .None => {
+      _log_user_move(&v, ast_expr_token(expr), env);
+      v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      lb_holder_moved(&v, ast_expr_token(expr));
+    },
+    .Some(consumed_tok) => cond(
+      // Allowed to re-consume — overwrite the consumption point.
+      allow_consume_again => {
+        _log_user_move(&v, ast_expr_token(expr), env);
+        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      },
+      // Step 4: throw `use of moved value`.
+      true => {
+        return(.Err(dyn(Box.new(use_of_moved_value_error(&name.*, &moved_value_type(&v), ast_expr_token(expr), variable_move_note(&v, &consumed_tok))))));
+      }
+    )
+  );
+  .Ok(())
+});
+/// Consume the variable a result-chain leaf names, the leaf being a bare
+/// `&mut` reference binding read as the reference (`m`, not `m.*`), which
+/// moves into the chain's destination (VERDICTS-76 Q1 rows 8 and 11). The
+/// variable is the one the leaf's identifier read resolved
+/// (`ExprInfo.source_variable`): a leaf that is the whole value of a `match`
+/// or `cond` arm shares its node with the arm's block, whose result names
+/// the block's temporary instead (`variable_name`).
+consume_reference_leaf :: (fn(leaf : &AstExpr, v : &Variable, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
+  _consume_variable(v, &v.*.*.name, leaf, env, false, ctx)
+);
 set_expr_as_consumed :: (
   fn(
     expr : &AstExpr,
@@ -4720,60 +4791,7 @@ set_expr_as_consumed :: (
           if(v.*.is_compile_time_only() && match(info.value(), .Some(cfv) => is_func_val(&cfv), .None => false), {
             return(.Ok(()));
           });
-          // A move is an access (decision 18 rule 2): E0910 against a live
-          // capture-list closure that borrows the place, E0911 against a live
-          // local borrow, which is live until its last use (a move of a place
-          // it freezes is free after it). Only a binding outside the
-          // local-borrow model (none in safe code) keeps the scope-wide
-          // `inout` gate below.
-          try(access_move(&v, ast_expr_token(expr), env, ctx));
-          // `inout` local bindings (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md §8 B2):
-          // a live binding aliases this variable's SLOT; moving the slot's
-          // count out (an `own` argument) would leave the alias reading a
-          // handle it does not own, and a later write through the alias
-          // would over-release it (§2.1). Reject while any borrower is live.
-          borrowers := _untracked_inout_borrowers(find_live_inout_borrowers(env, v.*.id()));
-          if(borrowers.len() > usize(0), {
-            b := match(borrowers.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_variable(env));
-            b_entries := ArrayList(TokenAndError).new();
-            b_entries.push(
-              TokenAndError(
-                token : ast_expr_token(expr),
-                error_message : `Cannot move "${name}" while the 'mut' binding "${b.*.name}" borrows it: the binding would keep a reference to storage whose value was moved out. Copy the value out, or end the binding's scope before moving.`
-              )
-            );
-            b_entries.push(
-              TokenAndError(
-                token : Rc.clone(b.*.token),
-                error_message : `"${b.*.name}" borrows "${name}" here:`
-              )
-            );
-            return(.Err(dyn(Box.new(format_error_messages(&b_entries)))));
-          });
-          match(
-            v.*.consumed_at_token(),
-            // Step 5: not yet consumed → mark now. `v` IS the env's Variable
-            // (refs from get_variables_from_env; Variable is reference-
-            // semantics) so the in-place write is the update — the former
-            // alias-then-update_existing_variable write-back was a no-op
-            // full-env scan on the hot consumed-marking path (see consume.yo).
-            .None => {
-              _log_user_move(&v, ast_expr_token(expr), env);
-              v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
-              lb_holder_moved(&v, ast_expr_token(expr));
-            },
-            .Some(consumed_tok) => cond(
-              // Allowed to re-consume — overwrite the consumption point.
-              allow_consume_again => {
-                _log_user_move(&v, ast_expr_token(expr), env);
-                v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
-              },
-              // Step 4: throw `use of moved value`.
-              true => {
-                return(.Err(dyn(Box.new(use_of_moved_value_error(&name.*, &moved_value_type(&v), ast_expr_token(expr), variable_move_note(&v, &consumed_tok))))));
-              }
-            )
-          );
+          try(_consume_variable(&v, &name.*, expr, env, allow_consume_again, ctx));
         }
       )
     )
@@ -8000,6 +8018,7 @@ export(
   find_rc_value_owner_relationship,
   is_valid_variable_name,
   set_expr_as_consumed,
+  consume_reference_leaf,
   expect_expr_to_have_been_evaluated,
   adopt_never_type
 );
@@ -17238,7 +17257,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_is, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding);
+export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside. The projection root rule

@@ -39,7 +39,8 @@ pragma(Pragma.AllowUnsafe);
   BK_FN_ONCE_TRAIT,
   BK_FN_MUT_TRAIT,
   ast_expr_is_fn_call,
-  BK_BORROW_MUT
+  BK_BORROW_MUT,
+  ast_rewritten_node
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -96,6 +97,7 @@ pragma(Pragma.AllowUnsafe);
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE } :: import("../../diagnostics.yo");
 { extract_future_trait_from_type } :: import("../trait-checking.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("./expr.yo");
+{ consume_moved_chain_leaves } :: import("./initialization-assignment.yo");
 {
   attach_temp_variable_to_expr,
   throw_expr_is_implicit_variable_error,
@@ -2429,6 +2431,11 @@ _evaluate_begin_expression_impl :: (
         evaluated_res := evaluate_expression_raw(&expr_to_eval, &env, ctx);
         _register_chain_leaves(&stmt_leaves, false);
         evaluated := try(evaluated_res);
+        // Each `&mut` reference binding among those leaves moves there, as
+        // into a `:=` binding (VERDICTS-76 Q1).
+        if(stmt_leaves.is_some(), {
+          try(consume_moved_chain_leaves(&ast_rewritten_node(&evaluated), &env, ctx));
+        });
         deref_exempt_clear();
         // N2b's return rule over composite results (decision 43, O3), the
         // body-tail form: judged AFTER the tail is evaluated (the check
