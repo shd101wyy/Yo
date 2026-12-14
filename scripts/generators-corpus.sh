@@ -88,8 +88,6 @@ declare -A DEFERRED=(
   [gen-sub-generator-borrows-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [gen-box-source-borrowed]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
-  [coro-arg-rebound-by-yield]="P1b-1a: R-ASSIGN for a call leaf (VERDICTS-117)"
-  [coro-arg-per-resume-places]="P1b-1a: R-ASSIGN for a call leaf (VERDICTS-117)"
   [coro-item-place-written-while-live]="C7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
 )
@@ -103,7 +101,6 @@ for id in agen-one-io-parameter agen-no-parameter agen-yield-in-body agen-yield-
   agen-two-at-one-slot agen-await-in-body agen-abort-then-next-traps agen-cold-next-dropped; do
   DEFERRED[$id]="AG-1: the one-Io-parameter form (plans/backlog/ASYNC_GENERATORS.md)"
 done
-DEFERRED[agen-await-in-coro-body]="C-1: the coro surface (the body is a coro; AG-1 adds the help naming the async form)"
 deferral() { echo "${DEFERRED[$1]-}"; }
 
 fail=0
