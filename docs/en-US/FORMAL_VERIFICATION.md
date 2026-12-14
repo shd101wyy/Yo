@@ -1298,7 +1298,8 @@ verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so 
 ```
 
 A `verify+` module then keeps every runtime check and the build passes. A
-`verify` module has no runtime `ensures` checks to fall back on, so `yo
+`verify` module keeps its runtime checks too, but it claims that every
+function is proved, and without a solver nothing checks that claim, so `yo
 compile` and `yo build` fail. `--require-solver` (on `check`, `compile` and
 `build`) or `YO_REQUIRE_SOLVER=1` turns the line into an error for every
 mode, so what CI proves is what ships. Whether a solver ran, and which one,

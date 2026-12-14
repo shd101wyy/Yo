@@ -1784,6 +1784,14 @@ export(optimize_level_for);
 /// stay lean.
 level_wants_debug_symbols :: (fn(level : &String) -> bool)(level.* == "debug");
 export(level_wants_debug_symbols);
+/// The child compile's `--proved-checks` value for an artifact: `erase` when
+/// its build file asked for it (`proved_checks`), else `keep`
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D14). Passed unconditionally, so
+/// the value is in the argv the stamp hashes.
+proved_checks_value_for :: (fn(artifact : &BuildArtifact) -> String)(
+  if(artifact.erase_proved_checks, String.from("erase"), String.from("keep"))
+);
+export(proved_checks_value_for);
 compile_artifact :: (
   fn(
     sink(artifact) : BuildArtifact,
@@ -2041,9 +2049,8 @@ compile_artifact :: (
     });
     cmd = cmd.arg("--allocator");
     cmd = cmd.arg(artifact.allocator.as_str());
-    // Passed unconditionally, so the value is in the argv the stamp hashes.
     cmd = cmd.arg("--proved-checks");
-    cmd = cmd.arg(if(artifact.erase_proved_checks, "erase", "keep"));
+    cmd = cmd.arg(proved_checks_value_for(&artifact).as_str());
     // Fixed-region heap: only under `fixed` (the child compile rejects the
     // pairing otherwise), mirroring plans/reference/FIXED_REGION_ALLOCATOR.md
     // §2.6. Non-fixed builds add nothing, so their child argv is unchanged.

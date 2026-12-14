@@ -1017,8 +1017,9 @@ havoc 状态（每个被赋值名都换成全新无约束常量）上假设
 verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
 ```
 
-此时 `verify+` 模块保留全部运行期检查，构建通过。`verify` 模块没有可退回的
-运行期 `ensures` 检查，所以 `yo compile` 与 `yo build` 失败。`--require-solver`
+此时 `verify+` 模块保留全部运行期检查，构建通过。`verify` 模块同样保留运行期
+检查，但它声明每个函数都已证明，没有求解器就无从检查这一声明，所以
+`yo compile` 与 `yo build` 失败。`--require-solver`
 （`check`、`compile`、`build` 均支持）或 `YO_REQUIRE_SOLVER=1` 让这一行在任何
 模式下都成为错误，使 CI 证明的就是发布的。求解器是否运行、运行的是哪一个，
 是每个 `yo build` 产物缓存戳的一部分：没有求解器时构建的产物，在安装求解器后会

@@ -13,7 +13,7 @@ import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { assert, panic } :: import("std/assert");
-{ DAGNode, DAGNodeKind, build_dag, detect_cycle, artifact_input_stamp, set_compiler_identity, optimize_level_for, level_wants_debug_symbols, _resolve_c_compiler } :: import("../../src/build-runner.yo");
+{ DAGNode, DAGNodeKind, build_dag, detect_cycle, artifact_input_stamp, set_compiler_identity, optimize_level_for, level_wants_debug_symbols, proved_checks_value_for, _resolve_c_compiler } :: import("../../src/build-runner.yo");
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { remove_dir_all } :: import("std/fs/walker");
@@ -132,6 +132,35 @@ test("child compile flags: Debug forwards --debug-symbols, the release levels do
   assert(!level_wants_debug_symbols(String.from("release-safe")), "release-safe stays lean");
   assert(!level_wants_debug_symbols(String.from("release-fast")), "release-fast stays lean");
   assert(!level_wants_debug_symbols(String.from("release-small")), "release-small stays lean");
+});
+test("child compile flags: an artifact's proved_checks reaches the child as --proved-checks", {
+  /// DEFAULT_ON_VERIFICATION D14: `proved_checks` rides the artifact from its
+  /// builtin to the child compile. Without a solver nothing is proved, so an
+  /// erased build and a kept one are the same program and no cli case can
+  /// tell them apart (build-executable-eight-arguments-takes-proved-checks
+  /// only shows the argument is accepted). This pins the rest of the path: a
+  /// missed copy in a register_* site, or a dropped value in the argv, would
+  /// build `erase` as `keep`.
+  mut(reg) := BuildRegistry.new();
+  mut(exe) := _mk_artifact(ArtifactKind.Executable, String.from("app"), String.from("./src/main.yo"));
+  exe.erase_proved_checks = true;
+  assert(reg.register_executable(&exe).is_none(), "unexpected registry error");
+  mut(st) := _mk_artifact(ArtifactKind.StaticLibrary, String.from("st"), String.from("./src/st.yo"));
+  st.erase_proved_checks = true;
+  assert(reg.register_static_library(&st).is_none(), "unexpected registry error");
+  mut(sh) := _mk_artifact(ArtifactKind.SharedLibrary, String.from("sh"), String.from("./src/sh.yo"));
+  sh.erase_proved_checks = true;
+  assert(reg.register_shared_library(&sh).is_none(), "unexpected registry error");
+  kept := _mk_artifact(ArtifactKind.Executable, String.from("kept"), String.from("./src/kept.yo"));
+  assert(reg.register_executable(&kept).is_none(), "unexpected registry error");
+  got0 := reg.artifacts(usize(0)).clone();
+  assert(proved_checks_value_for(&got0) == `erase`, "an executable's erase is copied on registration and passed");
+  got1 := reg.artifacts(usize(1)).clone();
+  assert(proved_checks_value_for(&got1) == `erase`, "a static library's erase is copied on registration and passed");
+  got2 := reg.artifacts(usize(2)).clone();
+  assert(proved_checks_value_for(&got2) == `erase`, "a shared library's erase is copied on registration and passed");
+  got3 := reg.artifacts(usize(3)).clone();
+  assert(proved_checks_value_for(&got3) == `keep`, "the default is keep");
 });
 test("build_dag: step with artifact dependencies", {
   mut(reg) := BuildRegistry.new();
