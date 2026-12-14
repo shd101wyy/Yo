@@ -847,8 +847,7 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
           match(
             _snapshot_not_copy(&ee, &cur_env, ctx),
             .Some(bad) => {
-              (at, sty) := bad;
-              try(_raise(&at, `This \`old(...)\` of the resume's argument is a \`${type_to_string(&sty)}\`, which is not \`Copy\`: it is taken again where each resume enters and is never dropped, so it holds a \`Copy\` value.`, Option(String).Some(String.from("read a `Copy` part of the argument inside `old(...)`, such as its length or a field")), E_YIELDS_FORM));
+              try(_raise(&bad.at, `This \`old(...)\` of the resume's argument is a \`${type_to_string(&bad.ty)}\`, which is not \`Copy\`: it is taken again where each resume enters and is never dropped, so it holds a \`Copy\` value.`, Option(String).Some(String.from("read a `Copy` part of the argument inside `old(...)`, such as its length or a field")), E_YIELDS_FORM));
             },
             .None => ()
           );
@@ -860,13 +859,15 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
   );
   .Ok(Rc.clone(expr.*))
 });
+/// An `old(...)` snapshot of a resume's argument whose value is not `Copy`:
+/// the value's token and type.
+_SnapshotNotCopy :: struct(at : Token, ty : TypeValue);
 /// The first `old(...)` snapshot of a resume's argument that the evaluated
-/// entry block `e` sets to a value that is not `Copy`, with the value's
-/// token and type.
-_snapshot_not_copy :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option((Token, TypeValue)))(
+/// entry block `e` sets to a value that is not `Copy`.
+_snapshot_not_copy :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(_SnapshotNotCopy))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option((Token, TypeValue)).None,
+    Rc(.Atom(_, _)) => Option(_SnapshotNotCopy).None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))) && ast_expr_is_atom(&args(usize(0))), {
         n := ast_expr_text(&args(usize(0))).*.clone();
@@ -874,13 +875,13 @@ _snapshot_not_copy :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) 
           return(
             match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&args(usize(0)))),
-              .Some(li) => if(_value_is_copy(li.ty(), env), Option((Token, TypeValue)).None, Option((Token, TypeValue)).Some((ast_expr_token(&args(usize(1))), Rc.clone(li.ty())))),
-              .None => Option((Token, TypeValue)).None
+              .Some(li) => if(_value_is_copy(&li.ty(), env), Option(_SnapshotNotCopy).None, Option(_SnapshotNotCopy).Some(_SnapshotNotCopy(at : ast_expr_token(&args(usize(1))), ty : li.ty()))),
+              .None => Option(_SnapshotNotCopy).None
             )
           );
         });
       });
-      (found : Option((Token, TypeValue))) = Option((Token, TypeValue)).None;
+      (found : Option(_SnapshotNotCopy)) = Option(_SnapshotNotCopy).None;
       (i : usize) = usize(0);
       while(found.is_none() && (i < args.len()), i = (i + usize(1)), {
         found = recur(&args(i), env, ctx);
