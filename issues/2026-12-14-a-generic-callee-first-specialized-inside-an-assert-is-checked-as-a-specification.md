@@ -70,6 +70,25 @@ callee's body that the evaluator specializes on the way is executable code of
 the callee, and is evaluated with the context it would have anywhere else
 (`Exec`, or the callee's own: a `logic` body is `Spec` by its own definition).
 
+## A second sighting, not yet explained
+
+`yo check tests/collections/array-list.test.yo` fails the same way on develop
+`8f192757d` (the unmodified file; `yo test` passes on it with this branch's
+six added tests, 163 of 163), at
+`_al_nan_list`'s `ArrayList(f64).from([...])`, which no `assert` encloses:
+
+```
+error[E0928]: '(Self.with_capacity)' has a contract, so its body is not its meaning, and a specification cannot call it: ...
+     --> tests/collections/array-list.test.yo:1853:17
+     --> std/collections/array-list.yo:223:21
+```
+
+`_evaluate_assert_ghost_args` restores `ctx.spec_context` only on success
+(`out := try(...)` returns early on an error), so an assert whose evaluation
+fails and is recovered from would leave every later evaluation in `Spec`. That
+is a candidate for this sighting; it was not confirmed. The fix's test should
+cover `yo check` of that file.
+
 ## Fix (not done here)
 
 Evaluate a callee's specialized body under the callee's own spec context
