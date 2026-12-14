@@ -2443,8 +2443,10 @@ inherited_contract_clauses :: (
 /// trial stamped; `env` is the literal's definition env. Inert unless the
 /// module is a verification target in `verify` or `verify+` mode. The id
 /// carries the column: two members written on one row are two tasks.
+/// `ensures_spliced` is the list the literal's contract wrapper spliced by
+/// (`ensures_spliced_flags`), carried into the task rather than recomputed.
 register_inherited_literal_verify_task :: (
-  fn(func_id : &String, tok : &Token, body : &AstExpr, param_labels : &ArrayList(String), fn_ty : &TypeValue, inh : &InheritedClauses, func_val : &EvalValue, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
+  fn(func_id : &String, tok : &Token, body : &AstExpr, param_labels : &ArrayList(String), fn_ty : &TypeValue, inh : &InheritedClauses, ensures_spliced : &ArrayList(bool), func_val : &EvalValue, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   if(!_is_verify_target(&tok.*.*.module_path.*), {
     return(.Ok(()));
@@ -2526,7 +2528,7 @@ register_inherited_literal_verify_task :: (
       mode : vmode,
       func_val : Rc.clone(func_val.*),
       requires_enforced : enforced,
-      ensures_spliced : ensures_spliced_flags(&inh.ensures, in_ghost_context(ctx), &ctx.expr_info_table)
+      ensures_spliced : ensures_spliced.clone()
     )
   );
   .Ok(())
@@ -4917,10 +4919,14 @@ requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_erased_fn : bool, 
   });
   out
 });
-/// `VerifyTask.ensures_spliced` for a task's ensures, mirroring what
-/// `wrap_function_body_with_contracts` splices: in every mode a
-/// runtime-checkable ensures is asserted after the body, and nothing in
-/// erased code (a `logic` function or a `lemma`).
+/// Per `ensures` entry: whether `wrap_function_body_with_contracts` splices
+/// its assert — in every mode a runtime-checkable ensures is asserted after
+/// the body, and nothing in erased code (a `logic` function or a `lemma`).
+/// Computed ONCE per function and handed to both the wrapper and the
+/// function's `VerifyTask.ensures_spliced`: two computations could disagree
+/// (a clause's ExprInfo can change between the splice and the task's
+/// registration), and then the strip pass would erase one clause's assert on
+/// another clause's proof.
 ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, table : &ExprInfoTable) -> ArrayList(bool))({
   out := ArrayList(bool).new();
   (i : usize) = usize(0);
@@ -5293,11 +5299,13 @@ wrap_function_body_with_contracts :: (
     /// Per `requires_exprs` entry: whether its predicate can run
     /// (`requires_is_runtime_checkable`). Only those are ever spliced.
     requires_checkable : &ArrayList(bool),
-    /// Per `ensures_exprs` entry: whether its predicate can run
-    /// (`ensures_is_runtime_checkable`). Only those are ever spliced: a
+    /// Per `ensures_exprs` entry: whether its assert is spliced
+    /// (`ensures_spliced_flags`: only a clause whose predicate can run; a
     /// quantified clause or one that calls a `logic` function is proof-only in
-    /// every mode.
-    ensures_checkable : &ArrayList(bool)
+    /// every mode). The caller hands the same list to the function's
+    /// `VerifyTask.ensures_spliced`, so the strip pass maps each proof onto
+    /// exactly the asserts spliced here.
+    ensures_spliced : &ArrayList(bool)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -5317,7 +5325,7 @@ wrap_function_body_with_contracts :: (
   (splice_ensures : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (sei : usize) = usize(0);
   while(sei < ensures_exprs.len(), {
-    if(match(ensures_checkable.get(sei).copied(), .Some(c) => c, .None => true), {
+    if(match(ensures_spliced.get(sei).copied(), .Some(c) => c, .None => true), {
       splice_ensures.push(Rc.clone(ensures_exprs(sei)));
     });
     sei = (sei + usize(1));
