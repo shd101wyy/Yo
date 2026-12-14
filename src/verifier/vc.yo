@@ -947,11 +947,15 @@ YieldsClause :: struct(binder : AstExpr, pred : AstExpr);
 /// parameters bound to the call's argument terms, and the function's
 /// `yields` clauses. A consumer assumes each clause about every item it
 /// receives (`_gen_facts_term`); they are not facts about the call's result.
+/// `made_by_gen`: the function's body ends in a `gen` expression, whose
+/// `yield`s owe the clauses (`_yield_stmt_term`). A hand-written iterator's
+/// result owes them nowhere, so no consumer may assume them.
 GenSource :: struct(
   fid : String,
   params : ArrayList(String),
   args : ArrayList(VcTerm),
-  clauses : ArrayList(AstExpr)
+  clauses : ArrayList(AstExpr),
+  made_by_gen : bool
 );
 derive(GenSource, Clone);
 /// The result of `f(args).next()` (`_gen_next_term`): its fresh term, the
@@ -1133,14 +1137,12 @@ VcCtx :: struct(
   /// > 0 inside that generator's body (`_gen_term`): a `yield` there owes
   /// the clauses, and a `return` ends the generator, owing nothing.
   gen_depth : usize,
-  /// The generator the last contracted call returned (`.None`: it returned
-  /// none). It is read by the consumer that takes that call's items at
-  /// once (`_gen_source_of_call`), before anything else walks.
-  gen_source : Option(GenSource),
-  /// Every generator a call returned that a NAME may still hold, by the
-  /// name of the call's result term (`mut(g) := f(args); g.next()`,
-  /// `for(g, x => …)`). A rebind of the source name gives it another term,
-  /// and the entry no longer applies (`_gen_held`).
+  /// Every generator a call returned, by the name of the call's fresh
+  /// result term: read through that term by the consumer that takes the
+  /// call's items at once (`_gen_source_of_call`) and by a NAME that still
+  /// holds the result (`mut(g) := f(args); g.next()`, `for(g, x => …)`). A
+  /// rebind of the name gives it another term, and the entry no longer
+  /// applies (`_gen_held`).
   gen_values : HashMap(String, GenSource),
   /// The items of the `f(args).next()` calls walked so far.
   gen_items : ArrayList(GenItem)
@@ -1198,7 +1200,6 @@ _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String)
     own_yields_idx : ArrayList(usize).new(),
     own_gen : Option(AstExpr).None,
     gen_depth : usize(0),
-    gen_source : Option(GenSource).None,
     gen_values : HashMap(String, GenSource).new(),
     gen_items : ArrayList(GenItem).new()
   )
@@ -3763,23 +3764,28 @@ _gen_held :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(GenSource))({
   )
 });
 /// The generator the call `coll` to the generator function `gfid` returns:
-/// the call is walked here (it proves the `requires`), and the generator it
-/// hands back is read at once, before anything else walks.
+/// the call is walked here (it proves the `requires`), and the generator is
+/// the one recorded under the call's own fresh result term
+/// (`_callee_call_term`), so no other call's generator can stand for it.
 _gen_source_of_call :: (fn(ctx : &mut VcCtx, coll : &AstExpr, gfid : &String) -> Option(GenSource))({
-  match(
+  term := match(
     _expr_term(ctx, coll),
-    .Some(_) => (),
+    .Some(t) => t,
     .None => {
       return(Option(GenSource).None);
     }
   );
   match(
-    ctx.gen_source.clone(),
-    .Some(gs) => cond(
-      (gs.fid == gfid.*) => Option(GenSource).Some(gs),
-      true => Option(GenSource).None
+    &term,
+    Rc(.Var(n, _)) => match(
+      ctx.gen_values.get(n.clone()).cloned(),
+      .Some(gs) => cond(
+        (gs.fid == gfid.*) => Option(GenSource).Some(gs),
+        true => Option(GenSource).None
+      ),
+      .None => Option(GenSource).None
     ),
-    .None => Option(GenSource).None
+    _ => Option(GenSource).None
   )
 });
 /// An `Option(Item)` type's enum id and the sort of the item its `Some`
@@ -3957,6 +3963,21 @@ _yield_stmt_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   suffix := `@${(usize(yt.*.row) + usize(1)).to_string()}:${(usize(yt.*.column) + usize(1)).to_string()}`;
   saved_names := ArrayList(String).new();
   saved_vals := ArrayList(Option(VcTerm)).new();
+  // GENERATORS §7: "`P` reads `v` and the function's parameters as they
+  // were at the call", which is what a consumer binds them to (the call's
+  // arguments, `_gen_facts_term`). So `P` reads each parameter's ENTRY term
+  // here, never the name a capture of the generator binds in its body.
+  entry_names := ctx.entry_vars.keys().cloned().collect(ArrayList(String));
+  (eni : usize) = usize(0);
+  while(eni < entry_names.len(), {
+    en := entry_names.get(eni).cloned().unwrap();
+    match(
+      ctx.entry_vars.get(en.clone()).cloned(),
+      .Some(et) => _bind_one(&en, &et, ctx, &mut saved_names, &mut saved_vals),
+      .None => ()
+    );
+    eni = (eni + usize(1));
+  });
   (ki : usize) = usize(0);
   while(ki < ctx.own_yields.len(), {
     match(
@@ -4023,7 +4044,6 @@ _gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(Option(VcTerm)))({
   facts_mark := ctx.callee_facts.len();
   items_mark := ctx.gen_items.len();
   saved_dead := ctx.path_dead;
-  saved_source := ctx.gen_source.clone();
   (ok : bool) = true;
   match(
     parts.get(usize(0)).cloned(),
@@ -4096,7 +4116,6 @@ _gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(Option(VcTerm)))({
   while(ctx.gen_items.len() > items_mark, {
     _ := ctx.gen_items.pop();
   });
-  ctx.gen_source = saved_source;
   ctx.path_dead = saved_dead;
   cond(
     (ok && bt.is_some()) => Option(Option(VcTerm)).Some(Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))),
@@ -5027,6 +5046,13 @@ _restore_one :: (fn(ctx : &mut VcCtx, name : &String, saved : &Option(VcTerm)) -
     }
   );
 });
+/// GENERATORS §7: the consumer `what` the result of a function whose body
+/// does not end in a `gen` expression (a hand-written iterator's result):
+/// no `yield` of that body owes its `yields` clauses, so nothing proves
+/// them and no item may be assumed to satisfy them.
+_hand_written_items_construct :: (fn(what : &String) -> String)(
+  `${what.*} a hand-written iterator's result (its function's body does not end in a \`gen\` expression, so nothing proves its \`yields\` clauses)`
+);
 /// GENERATORS G15b: `for(f(args), x => body)` over the generator `f` returns
 /// (`call_fid` names `f`: the call is walked here and proves its `requires`),
 /// or over a name that still holds one (`mut(g) := f(args); for(g, x => …)`,
@@ -5124,6 +5150,10 @@ _for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr),
       }
     )
   );
+  if(!src.made_by_gen, {
+    _fail_subset(ctx, _hand_written_items_construct(&String.from("a `for` over")), e);
+    return(Option(VcTerm).None);
+  });
   x_name := ast_expr_text(&var).*.clone();
   saved_x := ctx.vars.get(x_name.clone()).cloned();
   r := _loop_core(
@@ -5188,6 +5218,10 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
       }
     )
   );
+  if(!source.made_by_gen, {
+    _fail_subset(ctx, _hand_written_items_construct(&String.from("`next()` on")), e);
+    return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+  });
   rsort := match(
     _type_sort(&info.ty()),
     .Some(rs) => rs,
@@ -8739,6 +8773,28 @@ _callee_call_term :: (
       .None => ArrayList(String).new()
     );
   });
+  // GENERATORS §7: a function whose body ends in a `gen` expression hands
+  // back a generator that runs at its consumer's `next`, after this call
+  // returns. Through a `&mut` parameter it may write the caller's argument
+  // then, wherever the generator goes (a `for`, a `next`, another function
+  // it is passed to), while the call's havoc and `ensures` describe the
+  // argument at the function's exit only. The walk does not follow the
+  // generator, so such a call is outside the subset.
+  callee_gen := _call_callee_gen(&ctx.table, e);
+  if(callee_gen.is_some(), {
+    match(
+      _first_mut_ref_param(&fid, &callee_params),
+      .Some(mp) => {
+        _fail_subset(
+          ctx,
+          `a call to a generator function with the \`&mut\` parameter '${mp}' (its generator may write the argument at each \`next\`, after the call returns, which the walk does not follow)`,
+          e
+        );
+        return(Option(VcTerm).None);
+      },
+      .None => ()
+    );
+  });
   // A METHOD call (`xs.push(v)`) parses with the receiver inside the
   // dot-callee, not among the args; the callee's first param is `self`.
   // Align: the effective argument list is [receiver] ++ args (R1 slice 2).
@@ -9081,17 +9137,15 @@ _callee_call_term :: (
     _frame_havoc_lists(ctx, &havoc_names);
   });
   // GENERATORS G15b: the generator this call returned, if its function has
-  // `yields` clauses (read at once by `_gen_source_of_call`, and by name
-  // while a name holds the result, `_gen_held`); a call returning anything
-  // else forgets the last one.
-  ctx.gen_source = cond(
-    (ens_yields.len() > usize(0)) => {
-      src := GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields.clone());
-      _ := ctx.gen_values.insert(ret_name.clone(), src.clone());
-      Option(GenSource).Some(src)
-    },
-    true => Option(GenSource).None
-  );
+  // `yields` clauses, under the call's fresh result term (read at once by
+  // `_gen_source_of_call`, and by name while a name holds the result,
+  // `_gen_held`).
+  if(ens_yields.len() > usize(0), {
+    _ := ctx.gen_values.insert(
+      ret_name.clone(),
+      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields.clone(), made_by_gen : callee_gen.is_some())
+    );
+  });
   Option(VcTerm).Some(ret_var)
 });
 /// LEXICAL_HANDLERS §7.4 (OB2): the observer `bm` read through a bound or a
@@ -10323,6 +10377,28 @@ _call_callee_value :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(EvalVa
     .Some(mv) => if(is_func_val(&mv), Option(EvalValue).Some(mv), Option(EvalValue).None),
     .None => Option(EvalValue).None
   )
+});
+/// GENERATORS §7: the `gen` expression the body of the function the call
+/// `e` calls ends in (`yields_body_gen_call`), `.None` for any other callee
+/// (a hand-written iterator's included).
+_call_callee_gen :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(AstExpr))(
+  match(
+    _call_callee_value(table, e),
+    .Some(Rc(.FuncVal(fvd, _))) => yields_body_gen_call(&fvd.*.body),
+    _ => Option(AstExpr).None
+  )
+);
+/// The first of the callee `fid`'s parameters `params` that is a `&mut`
+/// reference, `.None` when it has none.
+_first_mut_ref_param :: (fn(fid : &String, params : &ArrayList(String)) -> Option(String))({
+  (i : usize) = usize(0);
+  while(i < params.len(), {
+    if(_callee_param_is_mut_ref(fid, i), {
+      return(params.get(i).cloned());
+    });
+    i = (i + usize(1));
+  });
+  Option(String).None
 });
 _func_val_id :: (fn(v : &EvalValue) -> String)(
   match(

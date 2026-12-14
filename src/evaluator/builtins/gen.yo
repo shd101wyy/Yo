@@ -42,6 +42,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_id,
   ast_expr_is_fn_call_of,
   ast_expr_is_capture_list_params,
+  ast_expr_is_capture_mode_entry,
   ast_call_args_unmarked,
   ast_expr_is_atom,
   ast_expr_text,
@@ -1632,10 +1633,13 @@ _part_that_cannot_run :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> Option(
     }
   )
 });
-/// The names a closure literal's capture list binds (`{ n, &xs, k : e }`).
-_capture_names :: (fn(closure : &AstExpr) -> ArrayList(String))({
-  out := ArrayList(String).new();
+/// How the closure `closure` captures the name `n`: `.None` when no capture
+/// is named `n`; `.Some(true)` when the capture named `n` is the outer `n`
+/// itself (`{ n }`, `{ &n }`, `{ n : n }`, `{ n : &n }`); `.Some(false)` when
+/// it holds something else under that name (`{ n : m }`).
+_capture_of :: (fn(closure : &AstExpr, n : &String) -> Option(bool))({
   decl := match(closure, Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  (found : Option(bool)) = Option(bool).None;
   match(
     decl,
     .Some(d) => if(ast_expr_is_capture_list_params(&d), {
@@ -1644,8 +1648,20 @@ _capture_names :: (fn(closure : &AstExpr) -> ArrayList(String))({
         Rc(.FnCall(_, cl, _, _, _)) => {
           caps := ast_call_args_unmarked(&cl.*);
           (ci : usize) = usize(0);
-          while(ci < caps.len(), ci = (ci + usize(1)), {
-            match(_first_atom(&caps(ci)), .Some(n) => out.push(n), .None => ());
+          while(found.is_none() && (ci < caps.len()), ci = (ci + usize(1)), {
+            cap := Rc.clone(caps(ci));
+            if(ast_expr_is_fn_call_of(&cap, BK_COLON, Option(usize).Some(usize(2))), {
+              lr := ast_call_args_unmarked(&cap);
+              if(ast_expr_is_atom(&lr(usize(0))) && (ast_expr_text(&lr(usize(0))).* == n.*), {
+                init0 := Rc.clone(lr(usize(1)));
+                init := if(ast_expr_is_capture_mode_entry(&init0), Rc.clone(ast_call_args_unmarked(&init0)(usize(0))), init0);
+                found = Option(bool).Some(ast_expr_is_atom(&init) && (ast_expr_text(&init).* == n.*));
+              });
+            }, {
+              if(match(_first_atom(&cap), .Some(cn) => (cn == n.*), .None => false), {
+                found = Option(bool).Some(true);
+              });
+            });
           });
         },
         Rc(.Atom(_, _)) => ()
@@ -1653,7 +1669,7 @@ _capture_names :: (fn(closure : &AstExpr) -> ArrayList(String))({
     }),
     .None => ()
   );
-  out
+  found
 });
 /// The first identifier of `e` in order: a capture's name.
 _first_atom :: (fn(e : &AstExpr) -> Option(String))(
@@ -2023,7 +2039,6 @@ splice_yields_checks :: (
   });
   gen_call := _body_gen_call(body);
   closure := match(&gen_call, .Some(gc) => Option(AstExpr).Some(Rc.clone(ast_call_args_unmarked(gc)(usize(0)))), .None => Option(AstExpr).None);
-  caps := match(&closure, .Some(c) => _capture_names(c), .None => ArrayList(String).new());
   (cj : usize) = usize(0);
   while(cj < clauses.len(), cj = (cj + usize(1)), {
     cl := Rc.clone(clauses(cj));
@@ -2046,9 +2061,26 @@ splice_yields_checks :: (
           if(match(param_slots.get(pi).cloned(), .Some(sl) => t_slot_is_mut_ref(&sl), .None => false), {
             try(_yields_err(&rt, `The \`yields\` clause reads \`${n}\`, a \`&mut\` parameter, outside \`old(...)\`: the consumer may change what it refers to between two items.`, `read the value the call began with, \`old(${n}.*)\``));
           });
-          if(closure.is_some() && !caps.contains(&n), {
-            try(_yields_err(&rt, `The \`yields\` clause reads \`${n}\`, which the generator does not capture: the clause is about the items, and it is checked where they are made.`, `capture it, \`gen({ ${n} }() => ...)\`, or read the value the call began with, \`old(${n})\``));
-          });
+          match(
+            &closure,
+            .Some(cc) => match(
+              _capture_of(cc, &n),
+              .None => {
+                try(_yields_err(&rt, `The \`yields\` clause reads \`${n}\`, which the generator does not capture: the clause is about the items, and it is checked where they are made.`, `capture it, \`gen({ ${n} }() => ...)\`, or read the value the call began with, \`old(${n})\``));
+              },
+              .Some(false) => {
+                try(
+                  _yields_err(
+                    &rt,
+                    `The \`yields\` clause reads the parameter \`${n}\`, but the generator's \`${n}\` is a capture of something else: the clause is about the parameter as the call began with it, and its check at a \`yield\` reads the capture.`,
+                    `capture the parameter itself, \`gen({ ${n} }() => ...)\`, and give the other value another name`
+                  )
+                );
+              },
+              .Some(true) => ()
+            ),
+            .None => ()
+          );
         });
       });
     });
