@@ -3719,6 +3719,9 @@ comptime(${variable_name}) : ${dgc_ty_str}`
       );
     });
   });
+  // A coroutine's entry slot (below): read before the name moves into the
+  // lhs info.
+  is_coro_entry_slot := variable_name.starts_with(CORO_ARG_SNAPSHOT_PREFIX);
   // Write ExprInfo for the lhs.
   lhs_info2 := new_expr_info(&env, &rhs_type);
   lhs_info2.set_path_collection(path_collection_of_name(&variable_name));
@@ -3741,7 +3744,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   //   unset in that step; it holds a reference or a `Copy` value
   //   (`_snapshot_not_copy`), and there is no old value to save or drop
   //   (issues/fixed/2026-12-15-a-coro-clauses-non-copy-old-snapshot-is-dropped-uninitialized-at-a-resume.md).
-  if(!is_mutating_defined_variable || (lhs_consumed_by_rhs || variable_name.starts_with(CORO_ARG_SNAPSHOT_PREFIX)), {
+  if(!is_mutating_defined_variable || (lhs_consumed_by_rhs || is_coro_entry_slot), {
     expr_info := new_expr_info(&env, t_unit());
     if(variable.*.is_compile_time_only(), {
       expr_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
