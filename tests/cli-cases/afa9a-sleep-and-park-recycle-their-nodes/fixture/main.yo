@@ -1,0 +1,59 @@
+//! AFA-9a (plans/backlog/ALLOCATION_FREE_ASYNC.md, "AFA-9, measured"): a sleep
+//! and a park allocate no node per call. Built on the fixed-region heap with
+//! `--debug-heap`, whose exit report counts the run's allocations, and run at
+//! N = 0 and at N = 300: the difference is what the loop allocated. `P` picks
+//! the loop.
+//!   P=sleep  N in-place `sleep`s in a task. The timer node is recycled, so
+//!            the loop costs the timer heap's array, its first node and the
+//!            continuation that resumes the task: 3 allocations, not 300.
+//!   P=park   N parks, each woken by its own waker before it waits. The park
+//!            token is recycled, so the loop costs its first token: 1
+//!            allocation, not 300. A blocked channel send or receive and a
+//!            contended `Mutex.lock` each make one park this way.
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ String } :: import("std/string");
+{ sleep } :: import("std/sys/timer");
+{ Park } :: import("std/async/waker");
+
+_env :: (fn(name : String, deflt : String) -> String)(
+  match(env.var(name.as_str()), .Ok(c) => c.to_string(), .Err(_) => deflt)
+);
+_count :: (fn(deflt : i32) -> i32)(
+  match(
+    env.var("N"),
+    .Ok(c) => match(c.parse(i32), .Ok(n) => n, .Err(_) => deflt),
+    .Err(_) => deflt
+  )
+);
+_sleeps :: (fn(count : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ count }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(acc) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      acc = (acc ^ io.await(sleep(u64(1), io)));
+    });
+    acc
+  })
+);
+_parks :: (fn(count : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ count }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      p := Park.new(io);
+      w := p.waker();
+      w.wake();
+      io.await(p.wait(io));
+    });
+    i
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  count := _count(i32(0));
+  h := cond(
+    (_env(String.from("P"), String.from("sleep")) == "park") => io.spawn(_parks(count, io)),
+    true => io.spawn(_sleeps(count, io))
+  );
+  println(`${match(h.await(io), .Some(v) => v, .None => i32(-1))}`)
+});
+export(main);

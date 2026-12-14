@@ -1318,9 +1318,10 @@ last line a release later.
 **EX-3's target.** EX-3 had no release. So that GI and XE have one, this
 amendment targets its Generation A at v0.3.2, B at v0.3.3 and C at v0.3.4,
 after AG-1 (v0.3.1), which builds on the same state-machine lowering that
-EX-3's wake routing edits. If AFA-9 is adopted, EX-3's Generation A follows
-AFA-9's last generation (§15.6: the operation members are written once). A
-target, not a gate.
+EX-3's wake routing edits. EX-3's Generation A follows AFA-9's Generation B
+([`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md)): the operation members are
+written once, and Generation C deletes C in the runtime only. A target, not a
+gate.
 
 ### 16.9 The migration count
 

@@ -1,0 +1,28 @@
+// repro-park — N parks in a task, each woken by its own waker before it waits,
+// awaited from main. Run at N = 0 and at N = 300: the difference between the
+// two runs is what one park costs
+// (issues/fixed/2026-12-13-a-blocked-channel-operation-and-a-contended-mutex-lock-allocate-a-park-token.md).
+// A blocked channel send or receive and a contended `Mutex.lock` each make one
+// park this way (`Park.new(io)`), and queue its waker where the wake will come from.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ Park } :: import("std/async/waker");
+_t :: (fn(count : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ count }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      p := Park.new(io);
+      w := p.waker();
+      w.wake();
+      io.await(p.wait(io));
+    });
+    i
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  count := match(env.var("N"), .Ok(c) => match(c.parse(i32), .Ok(n) => n, .Err(_) => i32(300)), .Err(_) => i32(300));
+  h := io.spawn(_t(count, io));
+  println(`${match(h.await(io), .Some(v) => v, .None => i32(-1))}`);
+});
+export(main);
