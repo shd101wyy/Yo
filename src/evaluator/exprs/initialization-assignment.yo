@@ -63,7 +63,6 @@
   expr_info_index_trait_ptr_type,
   note_chain_ref_binding,
   note_chain_ref_leaves,
-  expr_info_origin,
   record_branch_init,
   GlobalAllocatorDecl,
   global_allocator_entry,
@@ -148,7 +147,9 @@
   variable_is_reference_binding,
   variable_is_mut_borrow,
   set_expr_as_consumed,
-  consume_reference_leaf,
+  result_chain_leaves_into,
+  chain_leaf_moved_variable,
+  consume_moved_chain_leaf_list,
   is_reference_deref_site,
   deref_rule_applies,
   access_place,
@@ -174,7 +175,6 @@
   ORIGIN_LOST_ROOT,
   chain_ref_leaf_forget,
   ref_chain_leaves_of,
-  block_local_tail_binding,
   projection_call_root_args,
   ProjectionRootArg,
   is_temporary_operand,
@@ -846,7 +846,7 @@ _join_labels :: (fn(xs : &ArrayList(String)) -> String)({
 /// there, and not in the binding's environment once the block has ended.
 _chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), depth : u32) -> unit)({
   leaves := ArrayList(AstExpr).new();
-  _chain_leaves_into(e, &mut leaves, depth, deref_rule_applies(ast_expr_token(e), ctx), ctx);
+  result_chain_leaves_into(e, &mut leaves, depth, deref_rule_applies(ast_expr_token(e), ctx), ctx);
   (i : usize) = usize(0);
   while(i < leaves.len(), i = (i + usize(1)), {
     leaf_roots := _chain_leaf_roots(&leaves(i), env, ctx);
@@ -855,49 +855,6 @@ _chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext,
       out.push(leaf_roots(li).clone());
     });
   });
-});
-/// The result-chain leaves of `e`: the tail of a `begin`, each arm value of
-/// a `cond`/`match`, recursively; `e` itself for any other node. A block
-/// whose tail names one of its own bindings (`{ s := pick(..); s }`) is a
-/// leaf itself: its origin is the one `origin_scope_close` computed while
-/// the binding and its borrow entries still existed (the places a block-local
-/// reference binding borrows stand for it), which the tail read after the
-/// block has ended no longer finds. `atoms_ok` is `ref_chain_leaves_of`'s
-/// (`deref_rule_applies` at the chain): where a bare name is not read as a
-/// reference, a block's tail binding is no leaf either, as there.
-_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), depth : u32, atoms_ok : bool, ctx : &EvalContext) -> unit)({
-  if(depth > u32(16), {
-    return(());
-  });
-  match(
-    e,
-    Rc(.FnCall(_, _, Rc(c_args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_BEGIN, .None), {
-        match(
-          c_args.last().cloned(),
-          .Some(tail) => if(block_local_tail_binding(c_args, &tail, atoms_ok).is_some() && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(bi) => expr_info_origin(&bi).is_some(), .None => false), {
-            out.push(e.clone());
-          }, {
-            _chain_leaves_into(&tail, out, depth + u32(1), atoms_ok, ctx);
-          }),
-          .None => ()
-        );
-        return(());
-      });
-      if(ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None), {
-        (ai : usize) = usize(0);
-        while(ai < c_args.len(), ai = (ai + usize(1)), {
-          arm := c_args(ai).clone();
-          if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
-            match(arm, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(arm_args.get(usize(1)).cloned(), .Some(v) => _chain_leaves_into(&v, out, depth + u32(1), atoms_ok, ctx), .None => ()), Rc(.Atom(_, _)) => ());
-          });
-        });
-        return(());
-      });
-    },
-    Rc(.Atom(_, _)) => ()
-  );
-  out.push(e.clone());
 });
 /// The origin of one result-chain leaf, read in the environment its own
 /// evaluation recorded: a root declared inside the block is in scope there,
@@ -914,69 +871,6 @@ _chain_leaf_roots :: (fn(leaf : &AstExpr, env : &Environment, ctx : &EvalContext
 _chain_leaf_env :: (fn(leaf : &AstExpr, env : &Environment, ctx : &EvalContext) -> Environment)(
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf)), .Some(li) => li.env(), .None => Rc.clone(env.*))
 );
-/// The variable of the result-chain leaf `leaf` when it is a `&mut`
-/// reference binding read as the reference itself (`m`, not `m.*`): binding
-/// it MOVES it (VERDICTS-76 Q1). The destination is the same reference, so it
-/// takes over the places `m` holds without borrowing them again, and `m` is
-/// consumed. A `&T` leaf is `Copy` and is not moved. The variable is the one
-/// the identifier's read resolved (`source_variable`), which a single-value
-/// arm's block keeps on the node it shares with the leaf.
-_chain_leaf_moved_variable :: (fn(leaf : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
-  if(
-    !ast_expr_is_atom(leaf) || is_reference_deref_site(ast_expr_token(leaf)),
-    Option(Variable).None,
-    match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf)),
-      .Some(li) => if(
-        t_slot_is_mut_ref(&li.ty()),
-        match(
-          match(li.source_variable(), .Some(sv) => Option(Variable).Some(sv), .None => get_variables_from_env(&li.env(), ast_expr_token(leaf).*.value.*.clone()).last().cloned()),
-          .Some(lv) => if(variable_is_reference_binding(&lv), Option(Variable).Some(lv), Option(Variable).None),
-          .None => Option(Variable).None
-        ),
-        Option(Variable).None
-      ),
-      .None => Option(Variable).None
-    )
-  )
-);
-/// Consume each moved leaf of `leaves` (`_chain_leaf_moved_variable`): the
-/// ordinary consume path, so a later use, a move inside a loop and a move on
-/// one branch are judged as for any move-only value. A variable two arms
-/// yield (`cond(c => m, true => m)`) is moved once.
-_consume_moved_leaves :: (fn(leaves : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  moved_ids := ArrayList(usize).new();
-  (i : usize) = usize(0);
-  while(i < leaves.len(), i = (i + usize(1)), {
-    leaf := leaves(i).clone();
-    match(
-      _chain_leaf_moved_variable(&leaf, ctx),
-      .Some(mv) => {
-        mv_id := mv.*.id();
-        (seen : bool) = false;
-        (k : usize) = usize(0);
-        while((k < moved_ids.len()) && !seen, k = (k + usize(1)), {
-          seen = (moved_ids(k) == mv_id);
-        });
-        if(!seen, {
-          moved_ids.push(mv_id);
-          try(consume_reference_leaf(&leaf, &mv, &_chain_leaf_env(&leaf, env, ctx), ctx));
-        });
-      },
-      .None => ()
-    );
-  });
-  .Ok(())
-});
-/// A statement whose value is discarded and whose result-chain leaves read
-/// as references (`evaluate_begin_expression`): each `&mut` reference
-/// binding among them moves there, as it does into a `:=` binding (a
-/// discarded `cond(c => m, true => f(m));` moves `m`, as Rust's does).
-consume_moved_chain_leaves :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  leaves := ArrayList(AstExpr).new();
-  _chain_leaves_into(e, &mut leaves, u32(0), deref_rule_applies(ast_expr_token(e), ctx), ctx);
-  _consume_moved_leaves(&leaves, env, ctx)
-});
 /// The byte offset of the last token under `e` (a block's extent).
 _expr_last_byte_offset :: (fn(e : &AstExpr) -> u32)({
   (best : u32) = ast_expr_token(e).*.byte_offset;
@@ -1204,13 +1098,13 @@ _bind_projection_result :: (
   moved_leaves := ArrayList(AstExpr).new();
   if(chain, {
     chain_leaves := ArrayList(AstExpr).new();
-    _chain_leaves_into(rhs, &mut chain_leaves, u32(0), deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
+    result_chain_leaves_into(rhs, &mut chain_leaves, u32(0), deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
     chain_roots := ArrayList(OriginRootPlace).new();
     chain_held := ArrayList(bool).new();
     (cl_i : usize) = usize(0);
     while(cl_i < chain_leaves.len(), cl_i = (cl_i + usize(1)), {
       leaf := chain_leaves(cl_i).clone();
-      leaf_moves := _chain_leaf_moved_variable(&leaf, ctx).is_some();
+      leaf_moves := chain_leaf_moved_variable(&leaf, ctx).is_some();
       if(leaf_moves, {
         moved_leaves.push(leaf.clone());
       });
@@ -1236,8 +1130,8 @@ _bind_projection_result :: (
         held_places.push(match(chain_held.get(cr_i).copied(), .Some(h) => h, .None => false));
       });
     });
-    // The move itself (`_consume_moved_leaves`).
-    try(_consume_moved_leaves(&moved_leaves, env, ctx));
+    // The move itself (`consume_moved_chain_leaf_list`).
+    try(consume_moved_chain_leaf_list(&moved_leaves, env, ctx));
   });
   (ri : usize) = usize(0);
   while(ri < roots.len(), {
@@ -3380,4 +3274,4 @@ Use \`::\` for compile-time definitions inside impl.`
     .Ok(Rc.clone(expr.*))
   })
 });
-export(evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move, consume_moved_chain_leaves);
+export(evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move);
