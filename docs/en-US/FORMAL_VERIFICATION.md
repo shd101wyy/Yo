@@ -790,10 +790,9 @@ a function using it is proved the same way. Under `--proved-checks erase`, an
 `ensures` clause's asserts are left out only when every exit's obligation for
 it proved.
 
-`yo verify <path>` runs a file with no verify pragma in `verify+`, and
-`--verify-mode runtime|verify|verify+` picks another mode for such a file.
-A file's own pragma always wins, so no flag makes a module strict or
-lenient. Mode effects apply only to the files being verified — imported files
+`yo verify <path>` runs a file with no verify pragma in `verify+`. A file's
+own pragma always wins: no invocation makes a module strict or lenient. Mode
+effects apply only to the files being verified — imported files
 (the standard library, `std/`) keep their runtime behavior untouched.
 
 ## One kind of exit
@@ -992,12 +991,10 @@ passes in every module.
 functions covered)` counts instead (`covered` is `ok` and not vacuous).
 
 A run that covered nothing is not a pass. `yo verify` exits 1 when the target
-set holds no function to verify (a mistyped path, a file with no function),
-and for `--verify-mode runtime` over files with no pragma, which verifies
-nothing because every contract stays a runtime assert. It also exits 1 when
-the run verified functions of strict modules and every one of them is a
-vacuous `ok`, so a module that claims to be proved proved nothing. One vacuous
-function among proved ones stays a pass.
+set holds no function to verify (a mistyped path, a file with no function).
+It also exits 1 when the run verified functions of strict modules and every
+one of them is a vacuous `ok`, so a module that claims to be proved proved
+nothing. One vacuous function among proved ones stays a pass.
 
 `yo check` and `yo compile` print no line for a function that has no contract
 of its own and nothing the verifier checks in its body: an `outside-subset`

@@ -157,10 +157,16 @@ blocker for the v0.2.88 cut. Done by lane v88-gcm (`plans/backlog/GENERIC_CONTRA
 because the seed evaluates the tree's `std/build.yo` and the seed's builtin requires four: `std/build.yo`'s `verify`
 passes the literal `false` as the fourth argument.
 
-**Generation B (v0.2.89, once `SEED_VERSION` is v0.2.88):** `std/build.yo`'s `verify` passes three arguments (drop the
-`false` and its comment), and `src/evaluator/builtins/build.yo` takes exactly three: its `args.len() > usize(3)`
-arm becomes the arity error `__yo_build_verify expects 3 arguments (name, root, mode)`. `plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SF row and
-`plans/verdicts/VERDICTS-105.md` ("Release and seed split") are the record.
+**Generation B (built 2026-12-13, branch `v0289/sfb`, parked for v0.2.89; D14):** `build.verify` takes `name` and
+`root` (`VerifyConfig.mode` and `build.VerifyMode` deleted), and `std/build.yo`'s `verify` passes the literal
+`"verify+"` as a third argument — the v0.2.88 seed's builtin still requires three — while the tree's builtin accepts
+two or three (a third argument that is not `"verify+"`, and any fourth, are errors naming the pragma rule).
+`plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SF row and `plans/verdicts/VERDICTS-105.md` ("Release and seed split")
+are the record.
+
+**Parked for SE Generation B (v0.2.90, once `SEED_VERSION` is v0.2.89):** the wrapper passes exactly two arguments
+and the builtin takes exactly two; the arity error becomes `__yo_build_verify expects 2 arguments (name, root)`
+(`plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SE row).
 
 ## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
 

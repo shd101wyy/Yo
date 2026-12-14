@@ -8,15 +8,16 @@ functions. `verify+` is the mode the plan makes the default, so a function it
 fails to prove where `verify` proves it is a verifier bug, not a fixture bug.
 
 How a fixture is put under a mode: the directory is copied twice into OUT
-(default yo-out/verify-both-modes), the verify pragma of each copy is rewritten
-to the mode's pragma on its own line (rows, and so function ids, do not move),
-and each file is verified with `--verify-mode <mode>` as well, which is what a
-file without a verify pragma (a runtime twin) runs under. Each file runs in its
-own process. A fixture that diverges in that parallel pass is run again, one
-process at a time, and only a divergence that persists counts. One that is
-still only `unproven` against `ok`, with every UNPROVEN reason naming the
-wall-clock backstop, is reported as inconclusive and does not fail: a loaded
-machine can turn a proof into a wall-clock `unknown` in either mode.
+(default yo-out/verify-both-modes) and the verify pragma of each copy is
+rewritten to the mode's pragma (in place, on its own line, so rows — and so
+function ids — do not move; a file that carries none, a runtime twin, gets the
+mode's pragma inserted at its top, which shifts rows equally in both copies).
+Each file runs in its own process. A fixture that diverges in that parallel
+pass is run again, one process at a time, and only a divergence that persists
+counts. One that is still only `unproven` against `ok`, with every UNPROVEN
+reason naming the wall-clock backstop, is reported as inconclusive and does
+not fail: a loaded machine can turn a proof into a wall-clock `unknown` in
+either mode.
 
 A divergence fails the run unless the fixture is listed in KNOWN
 (default tests/spec/verify-both-modes-known.tsv: fixture, open issue doc); a
@@ -59,11 +60,17 @@ def copy_for_mode(src_dir, dst_dir, mode):
         with open(path, encoding="utf-8") as f:
             text = f.read()
         with open(path, "w", encoding="utf-8") as f:
-            f.write(PRAGMA_RE.sub(MODES[mode], text))
+            # In place when the file carries a pragma (rows do not move);
+            # inserted at the top when it carries none, which shifts rows by
+            # the same one line in both copies, so ids still compare.
+            if PRAGMA_RE.search(text):
+                f.write(PRAGMA_RE.sub(MODES[mode], text))
+            else:
+                f.write(MODES[mode] + "\n" + text)
 
 
-def verify_one(binary, std_path, path, mode, timeout):
-    cmd = [binary, "verify", path, "--format", "json", "--verify-mode", mode]
+def verify_one(binary, std_path, path, timeout):
+    cmd = [binary, "verify", path, "--format", "json"]
     if std_path:
         cmd += ["--std-path", std_path]
     try:
@@ -126,9 +133,9 @@ def compare(name, results):
     return problems, n_ok, unproven_modes
 
 
-def unproven_reasons(binary, std_path, path, mode, timeout):
+def unproven_reasons(binary, std_path, path, timeout):
     """The UNPROVEN reasons of a text-format run (the JSON report omits them)."""
-    cmd = [binary, "verify", path, "--verify-mode", mode]
+    cmd = [binary, "verify", path]
     if std_path:
         cmd += ["--std-path", std_path]
     try:
@@ -166,7 +173,7 @@ def main():
         return path if os.path.isabs(path) else "./" + path
 
     def run(name, mode):
-        return verify_one(args.bin, args.std_path, path_of(name, mode), mode, args.timeout)
+        return verify_one(args.bin, args.std_path, path_of(name, mode), args.timeout)
 
     jobs = [(name, mode) for name in fixtures for mode in MODES]
     results = {}
@@ -195,7 +202,7 @@ def main():
         if problems and None not in unproven_modes:
             reasons = []
             for mode in sorted(unproven_modes):
-                reasons += unproven_reasons(args.bin, args.std_path, path_of(name, mode), mode, args.timeout)
+                reasons += unproven_reasons(args.bin, args.std_path, path_of(name, mode), args.timeout)
             if all("wall-clock timeout" in r for r in reasons):
                 inconclusive[name] = (problems, reasons)
 

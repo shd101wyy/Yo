@@ -2263,8 +2263,8 @@ verify_task_def_eval_failure :: (fn(fn_id : &String) -> Option(String))(
 /// paths — matched by equality against `Token.module_path`). Empty = no
 /// verification is recording (plain `yo check`/`compile`), so registry
 /// effects are inert.
-/// The CLI override (`--verify-mode`); the file pragma is source of truth
-/// when present, this decides otherwise.
+/// The no-pragma mode override `yo verify` arms (`verify+`); the file pragma
+/// is source of truth when present, this decides otherwise.
 // A RefCell, not a mut binding: the Option's String is move-only since the
 // flip, and a mutable module-level binding cannot lend itself to `.clone()`
 // (E0911/E0916).
@@ -2277,7 +2277,8 @@ set_verify_mode_override :: (fn(m : &Option(String)) -> unit)({
 /// The verification mode for a module: `"runtime"` | `"verify"` |
 /// `"verify+"`. The FILE's pragma is the source of truth when present
 /// (plans/backlog/FORMAL_VERIFICATION.md §"Verification modes"); otherwise
-/// the CLI override decides; the default is today's `runtime`.
+/// the `yo verify` override decides (`verify+`); outside `yo verify` the
+/// default is `runtime`.
 resolve_verify_mode :: (fn(module_path : &String) -> String)(
   cond(
     file_has_pragma(Option(String).Some(module_path.clone()), Pragma.Verify) => String.from("verify"),
@@ -5710,8 +5711,8 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   });
   // Validation above runs in EVERY mode, and so does the proof block's
   // evaluation (its call rules are evaluator errors); registration only for
-  // a verify target. `--verify-mode` is global, so resolve_verify_mode alone
-  // would arm every law in std/ and in every dependency.
+  // a verify target. The mode override is global, so resolve_verify_mode
+  // alone would arm every law in std/ and in every dependency.
   law_mode := resolve_verify_mode(&law_tok.*.module_path.*);
   is_registered := (_is_verify_target(&law_tok.*.module_path.*) && ((law_mode == "verify") || (law_mode == "verify+")));
   if(!is_registered && proof_block.is_none(), {
