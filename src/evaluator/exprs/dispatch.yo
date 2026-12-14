@@ -218,7 +218,7 @@ import("std/fmt");
   BF_COMPTIME_ARRAY_INDEX,
   ast_expr_is_local_borrow_mode_call
 } :: import("../../expr.yo");
-{ projection_tail_mode, ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
+{ projection_tail_mode, projection_call_tail_mode, ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
 { is_never_type } :: import("../../types/guards.yo");
 { TokenKind } :: import("../../token.yo");
 { Environment, Variable } :: import("../../env.yo");
@@ -226,7 +226,7 @@ import("std/fmt");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error, format_eval_failure } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, chain_ref_leaf_is } :: import("../utils.yo");
+{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -989,7 +989,7 @@ _evaluate_expression :: (
           });
           // A lend at a leaf of a `:=` initializer's result chain is a
           // reference value (R-TAIL, VERDICTS-41 Q1).
-          if(chain_ref_leaf_is(ast_expr_token(expr)), {
+          if(chain_ref_leaf_at(ast_expr_token(expr), ast_expr_id(expr)), {
             return(.Ok(try(evaluate_chain_lend(expr, false, env, ctx))));
           });
           return(
@@ -1035,7 +1035,7 @@ _evaluate_expression :: (
           if(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx), {
             return(.Ok(try(evaluate_reference_type(expr, env, ctx, true))));
           });
-          if(chain_ref_leaf_is(ast_expr_token(expr)), {
+          if(chain_ref_leaf_at(ast_expr_token(expr), ast_expr_id(expr)), {
             return(.Ok(try(evaluate_chain_lend(expr, true, env, ctx))));
           });
           return(
@@ -1422,7 +1422,7 @@ _surfaces_raw_pointer :: (fn(ty : &TypeValue) -> bool)({
 /// safe-code raw-pointer gate passes it.
 _is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
   cond(
-    projection_tail_mode(e).is_some() => true,
+    (projection_tail_mode(e).is_some() || projection_call_tail_mode(e).is_some()) => true,
     ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
       e,
       Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => _is_projection_result_value(&t, ctx), .None => false),
@@ -1467,7 +1467,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   });
   at_binder := binder_read_take(expr);
   note_reference_read(ast_expr_id(result), false);
-  if(!reference_read_wanted(ast_expr_token(result), at_binder, ctx), {
+  if(!reference_read_wanted(ast_expr_token(result), ast_expr_id(expr), at_binder, ctx) && !chain_ref_leaf_at(ast_expr_token(result), ast_expr_id(result)), {
     return(());
   });
   // A reference field's read (`self.r`, N1e-2) is its field's reference

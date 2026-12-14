@@ -70,7 +70,7 @@
 { is_thread_local } :: import("../../expr-info.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { type_identity_slot, type_identity_slot_holds, type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
-{ ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME, projection_tail_mode } :: import("../../expr.yo");
+{ ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME, projection_tail_mode, projection_call_tail_mode } :: import("../../expr.yo");
 { eprintln } :: import("std/fmt");
 {
   is_io_async_call,
@@ -1104,7 +1104,7 @@ _msp_is_borrow_marker :: (fn(head : &String, n_args : usize) -> bool)(
 /// counted as mutating its receiver, and the borrowed `for`'s own call to
 /// `walk_elem` was rejected
 /// (issues/fixed/2026-10-18-a-projection-forwarded-through-a-ref-receiver-leaves-its-borrow-flag-set.md).
-_msp_is_projection_tail :: (fn(e : &AstExpr) -> bool)(projection_tail_mode(e).is_some());
+_msp_is_projection_tail :: (fn(e : &AstExpr) -> bool)(projection_tail_mode(e).is_some() || projection_call_tail_mode(e).is_some());
 _msp_pass_through_head :: (fn(h : &String) -> bool)(
   (h.* == "unsafe") || (h.* == "the") || (h.* == "runtime") || (h.* == "consume") || (h.* == "clone") || (h.* == "dyn") || (h.* == "as") || (h.* == "recur")
 );
@@ -2662,7 +2662,7 @@ impl(
           args.get(usize(0)).cloned(),
           .Some(mo) => {
             inner := _MsP.walk(&mo, ctx);
-            if(match(projection_tail_mode(e), .Some(pm) => pm, .None => false), {
+            if(match(projection_tail_mode(e), .Some(pm) => pm, .None => match(projection_call_tail_mode(e), .Some(cm) => cm, .None => false)), {
               match(
                 _msp_inout_param_of_place(&mo, ctx),
                 .Some(wpi) => {

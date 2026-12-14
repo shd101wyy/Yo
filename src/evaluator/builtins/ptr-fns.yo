@@ -5,7 +5,7 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, AstExprNode, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_to_string, ast_place_text, BF_DOT, projection_tail_mode, value_tail_mode, projection_tail_is_read, ast_expr_is_auto_ref_receiver, ast_rewritten_node, ast_expr_strip_borrow_marker } :: import("../../expr.yo");
+{ AstExpr, AstExprNode, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_to_string, ast_place_text, BF_DOT, projection_tail_mode, projection_call_tail_mode, value_tail_mode, projection_tail_is_read, ast_expr_is_auto_ref_receiver, ast_rewritten_node, ast_expr_strip_borrow_marker } :: import("../../expr.yo");
 { is_array_type, is_struct_type, is_tuple_type, is_union_type, is_reference_struct_type } :: import("../../types/guards.yo");
 { fn_param_is_ptr_borrow, type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -21,6 +21,9 @@ pragma(Pragma.AllowUnsafe);
   expr_info_index_trait_ptr_type,
   expr_info_set_comptime_ref,
   expr_info_set_is_index_trait_address_of,
+  expr_info_set_lowered_to,
+  record_lowering,
+  clone_expr_info_for_shared_begin_result,
   allow_global_allocator_address,
   is_global_allocator_address,
   is_global_allocator_variable
@@ -557,6 +560,11 @@ _by_value_borrow_param_root :: (fn(place : &AstExpr, env : &Environment, ctx : &
     )
   )
 });
+/// The sigil mode of a projection result node, a call's included
+/// (`PROJECTION_*_CALL_PATH`, once its call is known to be a projection's).
+_tail_mode :: (fn(e : &AstExpr) -> Option(bool))(
+  match(projection_tail_mode(e), .Some(m) => Option(bool).Some(m), .None => projection_call_tail_mode(e))
+);
 evaluate_address_call :: (
   fn(
     expr : &AstExpr,
@@ -660,6 +668,17 @@ evaluate_address_call :: (
   // expressions (e.g. a match arm's `et.ty` became the pointee, making
   // `.None => __yo_panic(...)` arms fail "Expected u8, Actual *(u8)").
   old_expected := ctx.expected_type.clone();
+  // A projection result written as a call is evaluated with no expectation.
+  // Its head reaches a binding (`_is_projection_call_leaf`: a compiler form
+  // such as `dyn(&v)`, which needs the position's expected type, is never
+  // marked), so it calls a function value or builds a value: a projection
+  // call takes its binders from its arguments and is lent on, and any other
+  // call keeps its own type for the body check (a raw `*(T)` in an unsafe
+  // body; a value, decision 24's mismatch, never the internal `*(T)` the
+  // result position expects).
+  if(projection_call_tail_mode(expr).is_some(), {
+    ctx.expected_type = Option(ExpectedTypeCtx).None;
+  });
   match(
     ctx.expected_type.clone(),
     .Some(ectx) => {
@@ -680,6 +699,26 @@ evaluate_address_call :: (
   ctx.expected_type = old_expected;
   match(eval_arg_gerr, .Some(eval_arg_ge) => return(.Err(eval_arg_ge)), .None => ());
   eval_arg := match(eval_arg_gout.get(usize(0)).cloned(), .Some(eval_arg_g) => eval_arg_g, .None => make_err_expr());
+  // A projection result written as a call (`PROJECTION_*_CALL_PATH`, P8b):
+  // a call of a projection is lent on as `&f(x)` is; any other call is the
+  // node as written, and the body check judges it.
+  // The marker node stands for the call: it takes the call's whole info, as
+  // a single-expression block shares its tail's
+  // (`clone_expr_info_for_shared_begin_result`), and codegen emits the call
+  // it is lowered to.
+  if(projection_call_tail_mode(expr).is_some() && projection_call_mode_of(&eval_arg, ctx).is_none(), {
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
+      .Some(ca_info) => {
+        lc_info := clone_expr_info_for_shared_begin_result(&ca_info, &expr_info_adopt_env(&ca_info), &ca_info.ty());
+        record_lowering(ast_expr_id(expr), eval_arg.clone());
+        expr_info_set_lowered_to(&lc_info, Option(AstExpr).Some(eval_arg.clone()));
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &lc_info);
+        return(.Ok(Rc.clone(expr.*)));
+      },
+      .None => return(.Ok(eval_arg))
+    );
+  });
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg));
   match(
     &arg_info_opt,
@@ -725,13 +764,13 @@ evaluate_address_call :: (
   // A raw pointer and a `&mut` projection's result write the place, so its
   // element accesses dispatch `IndexMut` (decision 34, V2b); a `&`
   // projection's result only reads it.
-  if(match(projection_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => true)), {
+  if(match(_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => true)), {
     try(call_promote_index_places_for_write(&eval_arg, env, ctx, is_addr_of : true));
   });
   // A projection's result (`rewrite_projection_tails`): the place must be
   // rooted at the projection's own borrow parameters.
   match(
-    projection_tail_mode(expr),
+    _tail_mode(expr),
     .Some(pt_mut) => match(
       _projection_root_error(&eval_arg, pt_mut, env, ctx),
       .Some(pt_err) => {
@@ -748,7 +787,7 @@ evaluate_address_call :: (
   // node (its `&T` parameters are pointers, and it yields a borrow), and the
   // `addr_of(receiver)` synthesized for a pointer-receiver method call, whose
   // pointer lives for the call.
-  if(projection_tail_mode(expr).is_none() && (!projection_tail_is_read(expr) && !ast_expr_is_auto_ref_receiver(expr)), {
+  if(_tail_mode(expr).is_none() && (!projection_tail_is_read(expr) && !ast_expr_is_auto_ref_receiver(expr)), {
     match(
       _by_value_borrow_param_root(&eval_arg, env, ctx),
       .Some(bp) => {
