@@ -1,8 +1,8 @@
 //! AFA-9a (plans/backlog/ALLOCATION_FREE_ASYNC.md, "AFA-9, measured"): a sleep
-//! and a park allocate no node per call. Built on the fixed-region heap with
-//! `--debug-heap`, whose exit report counts the run's allocations, and run at
-//! N = 0 and at N = 300: the difference is what the loop allocated. `P` picks
-//! the loop.
+//! and a park allocate no node per call. The root declares a TLSF heap over a
+//! 4 MiB static region whose exit report counts the run's allocations, and the
+//! program runs at N = 0 and at N = 300: the difference is what the loop
+//! allocated. `P` picks the loop.
 //!   P=sleep  N in-place `sleep`s in a task. The timer node is recycled, so
 //!            the loop costs the timer heap's array, its first node and the
 //!            continuation that resumes the task: 3 allocations, not 300.
@@ -10,12 +10,16 @@
 //!            token is recycled, so the loop costs its first token: 1
 //!            allocation, not 300. A blocked channel send or receive and a
 //!            contended `Mutex.lock` each make one park this way.
+pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
+{ Tlsf } :: import("std/heap/tlsf");
 { env } :: import("std/env");
 { String } :: import("std/string");
 { sleep } :: import("std/sys/timer");
 { Park } :: import("std/async/waker");
 
+_HEAP :: Array(u8, usize(4194304)).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
 _env :: (fn(name : String, deflt : String) -> String)(
   match(env.var(name.as_str()), .Ok(c) => c.to_string(), .Err(_) => deflt)
 );
@@ -54,6 +58,6 @@ main :: (fn(io : Io) -> unit)({
     (_env(String.from("P"), String.from("sleep")) == "park") => io.spawn(_parks(count, io)),
     true => io.spawn(_sleeps(count, io))
   );
-  println(`${match(h.await(io), .Some(v) => v, .None => i32(-1))}`)
+  println(`${match(h.await(), .Some(v) => v, .None => i32(-1))}`)
 });
 export(main);
