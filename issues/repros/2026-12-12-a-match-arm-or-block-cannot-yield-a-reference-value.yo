@@ -1,0 +1,35 @@
+{ assert } :: import("std/assert");
+{ DefaultHasher } :: import("std/hash");
+hash_field :: (fn(generic(H : Type, F : Type), acc : &mut H, name : &str, f : &F, where(H <: Hasher, F <: Hash)) -> &mut H)({
+  f.hash(acc);
+  acc
+});
+_SNone :: struct();
+_SSh :: enum(Dot, Seg(a : i32, b : i32));
+impl(
+  _SNone,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      _ := Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+impl(
+  _SSh,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      hasher.write_u64(u64(Type.variant_index(self)));
+      _ := Type.fold_fields(self, hasher, hash_field);
+    })
+  )
+);
+_s_hash :: (fn(generic(T : Type), v : &T, where(T <: Hash)) -> u64)({
+  mut(h) := DefaultHasher.new();
+  v.hash(&mut h);
+  h.finish()
+});
+main :: (fn() -> unit)({
+  assert(_s_hash(&_SNone()) == _s_hash(&_SNone()), "none");
+  assert(_s_hash(&_SSh.Dot) != _s_hash(&_SSh.Seg(a : i32(1), b : i32(2))), "sh");
+});
+export(main);

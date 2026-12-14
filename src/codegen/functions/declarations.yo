@@ -332,16 +332,20 @@ _func_has_generic_params :: (fn(ft : &TypeValue) -> bool)(
   )
 );
 /// True when the return type is a plain `Impl(...)` existential (SomeType at top
-/// level with at least one required trait).
+/// level with at least one required trait). A generic binder with bounds
+/// (`T` of `impl(generic(T : Type), where(T <: Default), …)`) is not one: an
+/// instance returning it is a definition-time trial's, minted before `T`
+/// resolves, and has no C rendering
+/// (issues/fixed/2026-12-12-an-explicit-generic-argument-naming-an-impl-binder-emits-an-instance-at-the-unresolved-binder.md).
 _returns_plain_impl :: (fn(ret : &TypeValue) -> bool)(
   if(
     !is_some_type(ret),
     false,
     match(
       ret,
-      Rc(.SomeT({ bounds : rts_bnd })) => {
+      Rc(.SomeT({ name : rts_nm, bounds : rts_bnd })) => {
         rts := rts_bnd.required();
-        rts.len() > usize(0)
+        (rts_nm.* == "Impl") && (rts.len() > usize(0))
       },
       _ => false
     )
