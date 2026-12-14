@@ -524,6 +524,72 @@ test("an aborted task's frame outlives the recvfrom it was suspended in (epoll f
     _aborted_recvfrom_frame_outlives_the_op(io);
   });
 });
+// On io_uring a parked recvfrom keeps its msghdr in a datagram record taken
+// from a per-thread free list, and its completion returns the record (AFA-9
+// Generation A; the record replaced room in the operation's cell). An aborted
+// recvfrom's record must come back exactly once, through the cancelled
+// operation's completion, and here it is the record the next recvfrom takes.
+// Returned twice, the two recvfroms parked below would share it: the first
+// completion would write its address length through the second's pointer
+// (the first length would keep its 128), and teardown would free the record
+// twice. Never returned, the leak verdict reports it.
+_recvfrom_one_byte :: (fn(fd : i32, want : u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    mut(b_uninit) := MaybeUninit(Array(u8, usize(16))).new();
+    mut(sa_uninit) := MaybeUninit(Array(u8, usize(128))).new();
+    mut(len_uninit) := MaybeUninit(Array(u32, usize(1))).new();
+    b := (*u8)(b_uninit.as_ptr());
+    sa := (*u8)(sa_uninit.as_ptr());
+    len := (*u32)(len_uninit.as_ptr());
+    len.* = u32(128);
+    r := e.await(udp_io.recvfrom(fd, b, usize(16), i32(0), sa, len, e));
+    assert(r == i32(1), "one byte received");
+    assert(b.* == want, "the byte sent to this socket");
+    i32(len.*)
+  })
+);
+_aborted_recvfrom_record_is_recycled_once :: (fn(io : Io) -> unit)({
+  mut(sa_uninit) := MaybeUninit(Array(i32, usize(2))).new();
+  pa := (*i32)(sa_uninit.as_ptr());
+  assert(socketpair_io.socketpair(AF_UNIX, SOCK_DGRAM, i32(0), pa) == i32(0), "socketpair a");
+  mut(sb_uninit) := MaybeUninit(Array(i32, usize(2))).new();
+  pb := (*i32)(sb_uninit.as_ptr());
+  assert(socketpair_io.socketpair(AF_UNIX, SOCK_DGRAM, i32(0), pb) == i32(0), "socketpair b");
+  a0 := (pa.add(usize(0))).*;
+  a1 := (pa.add(usize(1))).*;
+  b0 := (pb.add(usize(0))).*;
+  b1 := (pb.add(usize(1))).*;
+  assert(fcntl.setfl(a0, fcntl.getfl(a0) | O_NONBLOCK) == i32(0), "a0 nonblocking");
+  assert(fcntl.setfl(b0, fcntl.getfl(b0) | O_NONBLOCK) == i32(0), "b0 nonblocking");
+  _spawn_recvfrom_and_abort(a0, io);
+  // The cancelled operation's completion returns its record.
+  io.await(sleep(u64(10), io));
+  ha := io.spawn(_recvfrom_one_byte(a0, u8(65), io));
+  hb := io.spawn(_recvfrom_one_byte(b0, u8(66), io));
+  io.await(yield_now(io));
+  assert(!ha.is_finished() && !hb.is_finished(), "both recvfroms are parked");
+  assert(io.await(tcp.send(a1, (*u8)("A"), usize(1), i32(0), io)) == i32(1), "send to a");
+  assert(io.await(tcp.send(b1, (*u8)("B"), usize(1), i32(0), io)) == i32(1), "send to b");
+  la := ha.await(io);
+  lb := hb.await(io);
+  assert(match(la, .Some(l) => (l < i32(128)), .None => false), "the first recvfrom's address length was written back to it");
+  assert(match(lb, .Some(l) => (l < i32(128)), .None => false), "the second recvfrom's address length was written back to it");
+  io.await(tcp.close(a0, io));
+  io.await(tcp.close(a1, io));
+  io.await(tcp.close(b0, io));
+  io.await(tcp.close(b1, io));
+});
+test("an aborted parked recvfrom's datagram record is recycled exactly once", {
+  if(platform != Platform.Windows, {
+    _aborted_recvfrom_record_is_recycled_once(io);
+  });
+});
+test("an aborted parked recvfrom's datagram record is recycled exactly once (epoll fallback)", {
+  if(platform == Platform.Linux, {
+    env.set_var("YO_IO_BACKEND", "epoll");
+    _aborted_recvfrom_record_is_recycled_once(io);
+  });
+});
 // A pending operation held in a LOCAL is in flight like the one in the await
 // slot: the abort walk aborts it, and the task lingers until it has retired
 // (VERDICTS-83 §3 part 5). The task starts a recv into its own buffer as a
