@@ -29,7 +29,8 @@
 #                sandbox project dir with the sandbox HOME — the edit between
 #                two builds that an argv cannot make (a source file, `yo.toml`,
 #                a store tree). Its output and rc are recorded like a
-#                command's; keep it portable (no `sed -i`).
+#                command's; keep it portable (no `sed -i`). `$REPO_ROOT`
+#                names the checkout under test.
 #     fixture/   OPTIONAL. Copied into the sandbox project dir before running.
 #                Files named `*.fixture` are copied with that suffix STRIPPED
 #                (`messy.yo.fixture` → `messy.yo`) — for fixtures that must be
@@ -520,7 +521,7 @@ run_case() {
       local shcmd="${line#\!}"
       {
         echo "\$ !${shcmd}"
-        ( cd "$proj" && HOME="$home" bash -c "$shcmd" 2>&1 < /dev/null )
+        ( cd "$proj" && HOME="$home" REPO_ROOT="$REPO_ROOT" bash -c "$shcmd" 2>&1 < /dev/null )
         rc=$?
         echo "rc=$rc"
       } >> "$sand/stdout.raw"

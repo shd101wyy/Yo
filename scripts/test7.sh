@@ -70,7 +70,7 @@ one() {
     return 0
   fi
   if ! timeout 600 "$T7_YO" compile "$src" --std-path "$T7_STD" --optimize 1 --sanitize address \
-    --allocator system --cc "$T7_CC" -o "$wd/p.bin" >"$wd/compile.log" 2>&1; then
+    --cc "$T7_CC" -o "$wd/p.bin" >"$wd/compile.log" 2>&1; then
     emit COMPILE-FAIL - "$(grep -m1 -iE 'error' "$wd/compile.log" | cut -c1-160 | tr '\t' ' ')"
     return 0
   fi

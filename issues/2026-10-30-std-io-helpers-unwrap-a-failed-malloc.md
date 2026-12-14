@@ -22,4 +22,4 @@ Replace each `.unwrap()` with `.expect("<fn>: out of memory")`, as `Channel.new`
 
 ## Test
 
-For each changed site that can be driven under `--allocator fixed`, add a shape to `tests/cli-cases/compile-allocator-fixed-oom-shapes`. For example, `cwd()` after the heap has been filled.
+For each changed site that can be driven out of a root's `Tlsf` heap, add a shape to `tests/cli-cases/global-allocator-tlsf-oom-shapes`. For example, `cwd()` after the heap has been filled.

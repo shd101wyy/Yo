@@ -66,5 +66,5 @@ heap; (c) is not portable enough to be the default.
 library keeps its own entry points, and its blocks come from the C library's heap, always: a library has no `allocator`
 field in `std/build.yo`, cannot declare `global_allocator` (E0960, whose message now says this), and after C0 Generation
 B part 3 has no flag. The one unsound combination, a program on another heap freeing a library's block, is filed as
-`issues/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`; its `yo build` error
+`issues/fixed/2026-12-12-a-program-on-a-declared-heap-frees-a-yo-librarys-blocks-into-that-heap.md`; its `yo build` error
 lands no later than C0 Generation B part 3. No opt-in shared heap is planned until a user needs one.

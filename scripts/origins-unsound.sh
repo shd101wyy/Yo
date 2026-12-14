@@ -5,7 +5,7 @@
 # same shape with the invalidating event after the last use).
 #
 # A negative program must FAIL `yo check` with exactly that code. When it does
-# not, the program is compiled with --sanitize address --allocator system and
+# not, the program is compiled with --sanitize address and
 # RUN: the use-after-free (or ICE) the missing rejection would ship is printed
 # beside the missing rejection, so a regression is never silent. A positive
 # control is compiled and run under ASan too and must exit 0.
@@ -52,7 +52,7 @@ asan_run() { # <program> <log>
   local prog=$1 log=$2 bin
   bin="$OUT/$(basename "$prog" .yo)"
   if ! "$YO" compile "$prog" --std-path "$ROOT/std" --optimize 1 \
-      --sanitize address --allocator system --cc "${YO_CC:-clang}" -o "$bin" >"$log" 2>&1; then
+      --sanitize address --cc "${YO_CC:-clang}" -o "$bin" >"$log" 2>&1; then
     echo "COMPILE-FAIL"
     return
   fi

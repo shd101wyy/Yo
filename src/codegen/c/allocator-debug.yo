@@ -1,4 +1,4 @@
-//! Debug allocator — the `--allocator debug` arm
+//! Debug allocator — the `yo test --allocator debug` arm
 //! (plans/backlog/ZIG_ADOPTION_CANDIDATES.md Z11,
 //! plans/backlog/ZIG_STYLE_ALLOCATORS.md §3.5 A2).
 //!
@@ -13,10 +13,9 @@
 //! before they read anything around it, so a pointer the allocator never
 //! handed out (or whose block already went back to the system) is rejected
 //! without touching memory the allocator does not own. At exit the report
-//! splits the live blocks into those still reachable from a module global or
-//! a registered runtime static (a conservative scan whose roots
-//! `__yo_main_module_init` and the runtime register; module globals are never
-//! dropped) and the leaked rest, which it lists. When `main` returned normally
+//! splits the live blocks into those still reachable from a module global (a
+//! conservative scan whose roots `__yo_main_module_init` registers; module
+//! globals are never dropped) and the leaked rest, which it lists. When `main` returned normally
 //! a leaked block fails the process with exit status 23 (`yo test --allocator
 //! debug` fails a test that leaks). It is decision 48's leak oracle (W6
 //! precondition 2) and works on every platform, unlike LeakSanitizer.
@@ -29,10 +28,9 @@
 //! has told idle workers to stop by then). A thread still running after that
 //! leaves the live blocks listed but not judged, like an `exit()`.
 //!
-//! Emission split: the same as the fixed arm (`allocator-fixed.yo`). The
-//! `#define` family and the external prototypes go to the HEADER section, the
-//! implementation is defined ONCE in the CODE section, so chunked emission
-//! links every chunk against one copy.
+//! Emission split: the `#define` family and the external prototypes go to the
+//! HEADER section, the implementation is defined ONCE in the CODE section, so
+//! chunked emission links every chunk against one copy.
 //!
 //! Not built yet: the size-mismatch abort needs the allocator interface's
 //! sized `free` (version 2), allocation sites need Z4's `source_location`,
@@ -44,7 +42,6 @@
 { Emitter } :: import("../../emitter.yo");
 { CodeGenContext } :: import("../utils/index.yo");
 { is_target_wasm, is_target_windows } :: import("../../target.yo");
-{ emit_heap_format_size } :: import("./allocator-fixed.yo");
 /// Emit the `#define __yo_malloc __yo_debug_malloc` family and the external
 /// prototypes into the header section. The main wrapper calls the
 /// `__yo_debug_alloc_*` hooks (`functions/generation.yo`), the parallelism
@@ -54,7 +51,7 @@
 emit_debug_allocator_defines :: (fn(emitter : &mut Emitter, over_declared : bool) -> unit)({
   emitter.emit_header_string_line(
     `
-// Debug allocator (--allocator debug): a tracking allocator over the system
+// Debug allocator (yo test --allocator debug): a tracking allocator over the system
 // heap. The implementation lives in the code section; ONE family only,
 // __yo_aligned_free IS __yo_debug_free.
 #define __yo_malloc __yo_debug_malloc
@@ -530,7 +527,7 @@ void* __yo_debug_realloc(void* ptr, size_t size) {
 }
 `
   );
-  context.emitter.emit_string_line(emit_heap_format_size("__yo_dbg_format_size"));
+  context.emitter.emit_string_line(_emit_heap_format_size("__yo_dbg_format_size"));
   context.emitter.emit_string_line(
     `
 // The exit report's reachability scan: every live block, sorted by address,
@@ -693,4 +690,16 @@ static void __yo_dbg_atexit(void) {
 `
   );
 });
+/// The C helper the leak report uses to print a byte count ("1.5 KiB").
+_emit_heap_format_size :: (fn(name : &(str, static)) -> String)(
+  `
+static void ${name}(char* buf, size_t n, size_t bytes) {
+  double v = (double)bytes;
+  const char* unit = "B";
+  if (v >= 1073741824.0) { v /= 1073741824.0; unit = "GiB"; }
+  else if (v >= 1048576.0) { v /= 1048576.0; unit = "MiB"; }
+  else if (v >= 1024.0) { v /= 1024.0; unit = "KiB"; }
+  snprintf(buf, n, "%.1f %s", v, unit);
+}`
+);
 export(emit_debug_allocator_defines, emit_debug_allocator_impl);

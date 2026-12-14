@@ -222,7 +222,7 @@ yo version pin
     └── LICENSE.md
 ```
 
-`vendor/` 必须与 `std/` 保持同级 —— 二进制文件通过从可执行文件向上查找来定位标准库，并按 `<std>/../vendor` 定位 mimalloc。缺少它时，`--allocator mimalloc` 会报错并给出缺失的路径。
+`vendor/` 必须与 `std/` 保持同级 —— 二进制文件通过从可执行文件向上查找来定位标准库，并按 `<std>/../vendor` 定位 mimalloc。缺少它时，声明了 `Mimalloc` 的根模块会构建失败，并给出缺失的路径。
 
 缓存位置可通过环境变量自定义：
 

@@ -1,0 +1,31 @@
+//! `Debug(System)` as the heap: its counts read through the static, and a
+//! double free that aborts with its message. The abort runs no `atexit`
+//! handler, so the exit report never prints here; `build-heap-debug-root`
+//! covers the report.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ GlobalAllocator } :: import("std/allocator");
+{ ArrayList } :: import("std/collections/array-list");
+{ Debug, DebugAlloc } :: import("std/heap/debug");
+{ System, SystemAlloc } :: import("std/heap/system");
+global_allocator :: Debug(System, report_at_exit : true);
+_live :: (fn() -> usize)(DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator)));
+main :: (fn() -> unit)({
+  // The first `println` sets up stdout's buffer, which lives to the end.
+  println("counts:");
+  before := _live();
+  {
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    inside := (_live() > before);
+    println(`inside: ${inside}`);
+  };
+  // Read before the line is built: an interpolation's buffer is a block.
+  balanced := (_live() == before);
+  println(`after: ${balanced}`);
+  p := unsafe(GlobalAllocator.malloc(usize(64)));
+  unsafe(GlobalAllocator.free(p));
+  unsafe(GlobalAllocator.free(p));
+  println("freed twice");
+});
+export(main);
