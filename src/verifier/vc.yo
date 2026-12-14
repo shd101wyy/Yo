@@ -32,6 +32,8 @@ pragma(Pragma.AllowUnsafe);
   BK_DYN_LOWER,
   BK_IMM,
   BF_DECREASES,
+  BF_CORO,
+  BF_YO_CORO_RESUME,
   ast_expr_id,
   ast_expr_token,
   ast_expr_text,
@@ -7597,6 +7599,17 @@ _callee_call_term :: (
   fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo)
   -> Option(VcTerm)
 )({
+  // COROUTINES CV-0: a `coro` body is outside the subset (its contracts are
+  // CV-1), and a coroutine's `resume` is an opaque step that may change the
+  // coroutine and what it was lent.
+  if(ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
+    _fail_subset(ctx, String.from("a `coro` body (its contracts are COROUTINES CV-1)"), e);
+    return(Option(VcTerm).None);
+  });
+  if(ast_expr_is_fn_call_of(e, BF_YO_CORO_RESUME, Option(usize).None), {
+    _fail_subset(ctx, String.from("a coroutine's `resume`, an opaque step"), e);
+    return(Option(VcTerm).None);
+  });
   // The callee's FuncVal rides the callee atom's ExprInfo.
   callee_atom := match(
     e,

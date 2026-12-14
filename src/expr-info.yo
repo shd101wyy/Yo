@@ -2808,6 +2808,47 @@ note_unsize_reference :: (fn(id : usize, is_mut : bool) -> unit)({
 unsize_reference_mode :: (fn(id : usize) -> Option(bool))(
   if(g_unsize_reference_modes.with(_vh_unsize_modes_len) == usize(0), Option(bool).None, g_unsize_reference_modes.with({ id }(m) => m.get(&id).copied()))
 );
+/// The `yield(v)` calls of a coroutine body whose resume type is a
+/// reference, by node id, with its mode (`true` for `&mut`;
+/// plans/backlog/COROUTINES.md C3, C16). Such a `yield` is a projection of
+/// the next resume's argument: its ExprInfo type is the argument's pointee
+/// (the place it refers to), its mode lives here, and its result's origin
+/// is the rigid root `yield#<id>`, fresh per `yield` and no place of the
+/// body (`yield_origin_place`; `projection_call_mode_of`, codegen's
+/// `call_projection_mode`; VERDICTS-117).
+(g_yield_reference_modes : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
+_vh_yield_modes_len :: (fn(m : &HashMap(usize, bool)) -> usize)(m.len());
+/// Where the origin of each `yield` whose value carries the resume
+/// argument's borrows is declared (a reference `R`, or a struct of borrows
+/// such as `Feed :: struct(world : &World, n : i64)`): the coroutine body's
+/// literal, outside every block and loop of the body, as a parameter is.
+(g_yield_reference_decls : RefCell(HashMap(usize, Token))) = RefCell(HashMap(usize, Token)).new(HashMap(usize, Token).new());
+note_yield_reference :: (fn(id : usize, is_mut : bool, decl : &Token) -> unit)({
+  _m := g_yield_reference_modes.with_mut({ id, is_mut }(m) => m.insert(id, is_mut));
+  note_yield_origin(id, decl);
+});
+/// A `yield` whose value carries the resume argument's borrows without
+/// being a reference (a struct of borrows): its value's origin is the
+/// rigid root `yield#<id>`, as a reference `yield`'s is, never the empty
+/// origin, which is `static` (COROUTINES §3, VERDICTS-117).
+note_yield_origin :: (fn(id : usize, decl : &Token) -> unit)({
+  _d := g_yield_reference_decls.with_mut({ id, d : Rc.clone(decl) }(m) => m.insert(id, d));
+});
+yield_reference_decl :: (fn(id : usize) -> Option(Token))(g_yield_reference_decls.with({ id }(m) => m.get(&id).cloned()));
+yield_reference_mode :: (fn(id : usize) -> Option(bool))(
+  if(g_yield_reference_modes.with(_vh_yield_modes_len) == usize(0), Option(bool).None, g_yield_reference_modes.with({ id }(m) => m.get(&id).copied()))
+);
+/// The `yield(v)` calls of a coroutine body written as a statement, whose
+/// value nothing reads, by node id: the resumed argument is dropped at the
+/// resumption label, never kept in a temporary to its scope's end
+/// (plans/backlog/COROUTINES.md C9).
+(g_discarded_yields : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
+note_discarded_yield :: (fn(id : usize) -> unit)({
+  g_discarded_yields.with_mut({ id }(s) => {
+    s.insert(id);
+  });
+});
+is_discarded_yield :: (fn(id : usize) -> bool)(g_discarded_yields.with({ id }(s) => s.contains(&id)));
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
 /// `Option(&mut V)`, a view of the payload that copies nothing
@@ -3288,6 +3329,12 @@ export(
   note_dyn_clone_into_witness,
   is_dyn_clone_into_witness,
   unsize_reference_mode,
+  note_yield_reference,
+  note_yield_origin,
+  yield_reference_mode,
+  yield_reference_decl,
+  note_discarded_yield,
+  is_discarded_yield,
   lookup_struct_ctor_value,
   record_branch_init,
   record_branch_consume,
@@ -3574,6 +3621,9 @@ _purge_expr_side_tables_at :: (fn(id : usize) -> unit)({
   _s := g_skipped_operand_drops.with_mut(m => m.remove(&id));
   _c := g_consume_releases.with_mut(s => s.remove(&id));
   _l := g_mut_lend_values.with_mut(s => s.remove(&id));
+  _y := g_yield_reference_modes.with_mut(m => m.remove(&id));
+  _o := g_yield_reference_decls.with_mut(m => m.remove(&id));
+  _q := g_discarded_yields.with_mut(s => s.remove(&id));
 });
 /// Drop the metadata an EXECUTED fresh-id clone left behind: every node of
 /// `root`'s tree whose id lies in `[lo, hi)` (the ids the clone minted, see

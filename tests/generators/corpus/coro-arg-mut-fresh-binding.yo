@@ -1,0 +1,23 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117): a fresh binding of a `yield`'s `&mut` value, written
+// before the next `yield`.
+watch :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))(
+  coro((first : &mut World) => {
+    w := yield(first.load);
+    w.load = (w.load + i64(1));
+    yield(w.load);
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  mut(u) := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&mut u);
+  {
+    mut(w) := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&mut w);
+  };
+  mut(v) := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&mut v);
+});
+export(main);
