@@ -2110,9 +2110,18 @@ check_program :: (fn(text : &String, ablate : u64) -> Ck)({
     last := sx_at(&d, sx_len(&d) - usize(1));
     tail := sx_at(&last, usize(1));
     cond(
-      (sx_head_is(&last, "tail") && (sx_head_is(&tail, "gen") || sx_head_is(&tail, "coro"))) => {
-        id := new_gen(&mut ck, cond(sx_head_is(&tail, "coro") => GKIND_CORO, true => GKIND_GEN));
-        if(is_con(&res, "impl-iter"), {
+      (sx_head_is(&last, "tail") && (sx_head_is(&tail, "gen") || (sx_head_is(&tail, "coro") || sx_head_is(&tail, "agen")))) => {
+        want := cond(sx_head_is(&tail, "coro") => GKIND_CORO, sx_head_is(&tail, "agen") => GKIND_AGEN, true => GKIND_GEN);
+        id := new_gen(&mut ck, want);
+        // AG1: the expression's form must be the slot's: a `gen` with no
+        // parameter is G1's synchronous generator, so a `Stream` slot (and a
+        // `Coroutine` slot for a `gen`, an `Iterator` slot for a `coro`) is a
+        // wrong body shape.
+        sv := view(&ck, &res);
+        if(sv.ok && ((sv.kind != want) && (ck.err.len() == usize(0))), {
+          fail(&mut ck, "BODY_FORM", "the slot's trait is not the one this expression implements: a `gen` with no parameter is an `Iterator`, one with `(io : Io)` a `Stream`, a `coro` a `Coroutine` (G1, AG1, C1)");
+        });
+        if(is_con(&res, "impl-iter") || is_con(&res, "impl-stream"), {
           ck.g_item(id) = con_arg(&res, usize(0));
         });
         if(is_con(&res, "impl-coro"), {
