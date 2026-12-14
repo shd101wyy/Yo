@@ -1,0 +1,36 @@
+// GENERATORS.md §7 wrote `sum_below` with `invariant(acc >= i64(0))` alone. That is not
+// inductive: a `yields` clause says what each item satisfies and nothing about how many
+// items a generator yields, so `acc + i64(v)` wraps in `i64`. The consumer is refuted at
+// its iterate, with the wrapped accumulator as the counter-example; the producer proves.
+// The consumer with a count of its own is `../valid/yields-sum-below.yo`.
+pragma(Pragma.Verify);
+evens :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(2147483646)),
+    ensures(yields(g, v => ((v >= i32(0)) && ((v < n) && ((v % i32(2)) == i32(0))))))
+  ) -> (g : Impl(Iterator(Item := i32)))
+)(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, {
+      invariant((i >= i32(0)) && ((i % i32(2)) == i32(0)));
+      yield(i);
+      i = (i + i32(2));
+    });
+  })
+);
+sum_below :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(2147483646)),
+    ensures(r >= i64(0))
+  ) -> (r : i64)
+)({
+  mut(acc) := i64(0);
+  for(evens(n), v => {
+    invariant(acc >= i64(0));
+    acc = (acc + i64(v));
+  });
+  acc
+});

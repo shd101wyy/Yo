@@ -237,17 +237,21 @@ while IFS=$'\t' read -r id rule kind expect anchor twin today; do
 done < <(grep -v '^#' "$MANIFEST")
 
 # --- §9.4's contract fixtures (tests/generators/spec.tsv) ---------------------
-# G-3 joins them to tests/spec, where the verifier runs them; until then each parses.
+# G-3 joined them to tests/spec: the proof fixtures are in tests/spec/fixtures (valid
+# proves, negative is refuted or outside the subset) and the run-time ones stay here.
 SPEC=tests/generators/spec
+SPECS="$SPEC tests/spec/fixtures/valid tests/spec/fixtures/negative"
 sids=$(grep -v '^#' tests/generators/spec.tsv | awk -F'\t' 'NF && $1 != "fixture" { print $1 }')
 for f in "$SPEC"/*.yo; do
   grep -qx "$(basename "$f" .yo)" <<<"$sids" || problem "$(basename "$f" .yo): fixture has no row in spec.tsv"
 done
 for id in $sids; do
-  if [ ! -f "$SPEC/$id.yo" ]; then
-    problem "$id: no fixture $SPEC/$id.yo"
+  fx=""
+  for d in $SPECS; do [ -f "$d/$id.yo" ] && fx="$d/$id.yo"; done
+  if [ -z "$fx" ]; then
+    problem "$id: no fixture $id.yo in $SPECS"
   elif [ "$MODE" = today ]; then
-    if "$YO" fmt --check "$SPEC/$id.yo" > "$OUT/spec-$id.fmt" 2>&1; then pass=$((pass + 1)); else problem "$id: fixture does not parse or is not formatted: $(head -1 "$OUT/spec-$id.fmt")"; fi
+    if "$YO" fmt --check "$fx" > "$OUT/spec-$id.fmt" 2>&1; then pass=$((pass + 1)); else problem "$id: fixture does not parse or is not formatted: $(head -1 "$OUT/spec-$id.fmt")"; fi
   fi
 done
 
