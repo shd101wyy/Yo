@@ -2857,6 +2857,46 @@ static void __yo_io_cleanup(void) {
     __yo_win_sock_ops = NULL;
     __yo_win_blocking_accepts_inflight = 0;
   }
+  // The same for each task parked on a pipe read: abort it while it can still
+  // be released, then mark each read done, release the reference it holds and
+  // retire its record. A parked pipe read is retried by the tick, not
+  // performed by the kernel, so nothing writes into its buffer once it is off
+  // the list. Left on the list, a loop re-initialized on this thread would
+  // retry a stale read and decrement the pending count zeroed below.
+  {
+    size_t abortable = 0;
+    for (__yo_win_pipe_read_t* pr = __yo_win_pipe_reads; pr; pr = pr->next) {
+      abortable++;
+    }
+    if (abortable > 0) {
+      __yo_io_future_t** snapshot = (__yo_io_future_t**)__yo_malloc(abortable * sizeof(__yo_io_future_t*));
+      if (snapshot) {
+        size_t i = 0;
+        for (__yo_win_pipe_read_t* pr = __yo_win_pipe_reads; pr; pr = pr->next) {
+          snapshot[i++] = pr->future;
+        }
+        for (i = 0; i < abortable; i++) {
+          __yo_io_teardown_abort_waiters(snapshot[i]);
+        }
+        __yo_free(snapshot);
+      }
+    }
+    while (__yo_win_pipe_reads) {
+      __yo_win_pipe_read_t* pr = __yo_win_pipe_reads;
+      __yo_win_pipe_reads = pr->next;
+      { if (atomic_load(&pr->future->state) != -2) atomic_store(&pr->future->state, -1); }
+      __yo_decr_rc((void*)pr->future);
+      __yo_win_pipe_read_give(pr);
+    }
+  }
+  // The overlapped pool holds retired records only: an overlapped a pool
+  // worker still writes into (a stuck pipe write, an abandoned blocking
+  // accept) or a socket operation that died with the port is not on it.
+  while (__yo_win_ov_free_list) {
+    __yo_win_overlapped_t* next = *(__yo_win_overlapped_t**)__yo_win_ov_free_list;
+    __yo_free(__yo_win_ov_free_list);
+    __yo_win_ov_free_list = next;
+  }
   while (__yo_win_pipe_writer_free) {
     __yo_win_pipe_writer_t* next = __yo_win_pipe_writer_free->next;
     __yo_free(__yo_win_pipe_writer_free);

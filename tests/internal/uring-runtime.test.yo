@@ -268,6 +268,21 @@ test("windows runtime: a pipe read, a pipe write, an operation's path and a sock
   assert(sys.contains(String.from("static int32_t* __yo_win_sock_fds = NULL;")), String.from("the socket registry is not an array"));
   assert(!mark.contains(String.from("__yo_malloc")), String.from("registering a socket takes a node"));
 });
+// The IOCP cleanup, which is also the thread-exit path, releases every pool
+// the backend keeps: the overlapped pool and the parked pipe reads were left
+// allocated, and a parked read left on its list was retried by a loop
+// re-initialized on the thread, decrementing the pending count the cleanup had
+// zeroed (issues/fixed/2026-12-14-iocp-overlapped-pool-and-parked-pipe-reads-are-not-released-at-loop-cleanup.md).
+test("windows runtime: the cleanup releases the overlapped pool and every parked pipe read", {
+  mut(wem) := Emitter.new();
+  generate_async_runtime_io_windows(&mut wem);
+  c := wem.print();
+  cleanup := _win_op_body(&c, &String.from("__yo_io_cleanup"));
+  assert(cleanup.contains(String.from("for (__yo_win_pipe_read_t* pr = __yo_win_pipe_reads; pr; pr = pr->next) {\n          snapshot[i++] = pr->future;")), String.from("a task parked on a pipe read is not aborted at cleanup"));
+  assert(cleanup.contains(String.from("      __yo_win_pipe_reads = pr->next;")), String.from("the parked pipe reads stay on their list"));
+  assert(cleanup.contains(String.from("      __yo_decr_rc((void*)pr->future);\n      __yo_win_pipe_read_give(pr);")), String.from("a parked pipe read keeps its reference and its record"));
+  assert(cleanup.contains(String.from("    __yo_free(__yo_win_ov_free_list);")), String.from("the overlapped pool is not freed"));
+});
 // `__declspec(thread)` is honoured only by MSVC-compatible front ends; clang
 // and GCC targeting MinGW (`x86_64-pc-windows-gnu`) ignore it with a warning,
 // which left every per-thread list, buffer and queue of the Windows runtime one
