@@ -14,7 +14,7 @@ not matter: the program is rejected with and without it, and by develop.
 last_mut :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)(
   cond(
     ((i + usize(1)) >= xs.len()) => xs.index_mut(i),
-    true => recur(xs, (i + usize(1)))
+    true => recur(xs, i + usize(1))
   )
 );
 main :: (fn() -> unit)({
