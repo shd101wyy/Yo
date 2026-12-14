@@ -48,6 +48,11 @@ error: check_if_function_parameter_matches_argument: arg has no ExprInfo
 
 On an `i32` or a `String` referent, `c.*` and a method call `c.len()` compile and run.
 
+*2026-12-15:* since BORROW_CHECKER_COMPLETENESS P1b-1b (lane `v0290/p1b1b`) two more spellings bind such a value and
+reach the same internal error at a later `.` read: a reference field copied bare (`c := h.r`, which was E0926 before)
+and a generic call's reference result (`c := ident(&f)`, as before). `c.*.n` reads in both; a re-point `r = c` takes
+the value.
+
 ## Root cause (partial)
 
 A binding made from a reference binding or from a reference-returning call is marked as a reference binding
