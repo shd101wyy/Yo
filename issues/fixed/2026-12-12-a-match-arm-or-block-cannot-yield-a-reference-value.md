@@ -105,22 +105,29 @@ each position the family lists. It carries the union of its leaves' origins thro
 machinery.
 
 - **A function result** (P8b, VERDICTS-45). `rewrite_projection_tails` (`src/expr.yo`) marks a result leaf
-  written as a call with `PROJECTION_*_CALL_PATH`, wrapped as `addr_of(call)`. Operators, field reads, tuple
-  literals, `unsafe(...)`, `comptime(...)` and `__yo_*` builtins are not marked.
+  written as a call with `PROJECTION_*_CALL_PATH`, wrapped as `addr_of(call)`, when the call's head can reach a
+  binding. Operators, field reads and compiler forms are not marked: a head the evaluator reaches by spelling
+  (`is_builtin_call_head_name`: `dyn`, `upcast`, `unsafe`, `return`, the unit `()`) or a `__yo_` name keeps its
+  position's expected type
+  (`issues/fixed/2026-12-14-a-dyn-lend-as-a-projection-result-loses-its-expected-type.md`).
   - `evaluate_address_call` (`src/evaluator/builtins/ptr-fns.yo`) lends a projection call on as `&f(x)` is.
   - Any other call lowers to the call as written, which the body check judges. The decision-24 mismatch
     message drops its "write `&mut f(x)`" clause.
   - `rrb_forward_bare` and the cli case `projection-body-value-call-tail` cover this.
 - **A statement whose value is discarded.** `evaluate_begin_expression` registers a statement's result-chain
   leaves (`ref_chain_leaves_of`), as a `:=` initializer's are. So `h;`, `cond(c => h, true => h);` and
-  `{ bump(h) };` read each leaf as the reference.
+  `{ bump(h) };` read each leaf as the reference, and a `&mut` binding leaf (`h`) moves there, as into a `:=`
+  binding (`consume_moved_chain_leaves`).
 - **A block whose tail names its own reference binding** (`{ r := bump(h); r }`, `{ m := &mut x; m }`).
   - `ref_chain_leaves_of` takes the tail as a leaf when the binding is a local borrow or its initializer is a
     reference chain (`block_local_tail_binding`, `src/evaluator/utils.yo`).
   - The binding's roots are the block's own origin, which `origin_scope_close` computed while the binding's
     borrow entries still existed (`_chain_leaves_into`). A root that is a local of the block stays E0911.
-- **An arm that yields a `&mut` reference binding** (`match(c, true => h, false => bump(h))`). That arm's result
-  transfer already moved `h`, so the `:=` binding does not consume it a second time.
+- **An arm that yields a `&mut` reference binding** (`match(c, true => h, false => bump(h))`). The binding
+  moves `h` (VERDICTS-76 Q1 row 11): the consume reads the variable the leaf's identifier resolved
+  (`source_variable`), not the arm block's temporary that shares the leaf's node, once per variable. (A first
+  version skipped this consume on the false premise that the arm's own transfer had moved `h`:
+  `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`.)
 - **A generic projection in a later arm.** That arm's expected type is the earlier arms' reference.
   `resolve_param_types_from_expected` (`src/evaluator/calls/helper.yo`) and Step 10's adoption now synthesize a
   reference-returning callee's binders from the expected reference's pointee. So `-> &mut H` at `&mut S` binds
@@ -144,6 +151,6 @@ Two neighbours were found while writing the tests. Both reproduce before this fi
   before the fix.
 - `tests/origins/reference-read-rule.test.yo`. Five run tests cover the family's rows: a call as the body, the
   mixed `match`, the `cond` with a nested call, the nested block, the block-local binding, the discarded
-  statements, the mixed `:=` chains, and a generic projection in a later arm. Three expected errors cover the
-  mode mismatch, a block-local root and the move of the arm's `h`.
+  statements, the mixed `:=` chains, and a generic projection in a later arm. Expected errors cover the
+  mode mismatch, a block-local root, and the moves of an arm's and a discarded statement's `&mut` binding.
 - `tests/ref-return-ban.test.yo`, `rrb_forward_bare`, is now positive.

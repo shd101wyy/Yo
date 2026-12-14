@@ -403,12 +403,15 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   (`deref_rule_applies`, `is_self_lend_forced`), as for a binding
   (`issues/fixed/2026-12-08-a-lending-getter-over-a-list-of-references-collapses-its-result-type.md`).
 - 2026-12-13 (v0.2.89 lane `rf1b`, `armref`): P8b's projection-call half landed. A call in a `-> &T` / `-> &mut T`
-  result position is a result leaf: a projection call is lent on as `&f(x)` is, and any other call is judged as
-  written. The "write `&r.get()`" clause of the decision-24 message is deleted, and `rrb_forward_bare` is positive.
+  result position is a result leaf when its head can reach a binding (a compiler form such as `dyn(&v)` is
+  evaluated as written, under its position's expected type): a projection call is lent on as `&f(x)` is, and any
+  other call is judged as written. The "write `&r.get()`" clause of the decision-24 message is deleted, and `rrb_forward_bare` is positive.
   The field-read half and `through_cell` are open. P2's R-TAIL leaves now also cover a statement whose value is
   discarded, a block whose tail names its own reference binding (the block's scope-closed origin), and a shape
-  form's lowering (marked by node). An arm that yields a moved `&mut` binding is not moved twice
-  (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`). Open neighbours:
+  form's lowering (marked by node). A `&mut` binding an arm yields or a discarded statement reads moves, through the
+  variable the leaf's read resolved, not the arm block's temporary
+  (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`,
+  `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`). Open neighbours:
   `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`
   and `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
 - 2026-11-09: R3 landed (VERDICTS-23: a specialization keeps the declared shape of its slots). A by-value slot whose

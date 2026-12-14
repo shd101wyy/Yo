@@ -998,11 +998,12 @@ _rr_local_tail :: (fn(h : &mut _RrS) -> &mut _RrS)({
   s := _rr_bump(h);
   s
 });
+// A discarded `&mut` binding leaf moves, as into a `:=` binding
+// (VERDICTS-76 Q1): `h` is read last.
 _rr_statements :: (fn(h : &mut _RrS, c : bool) -> unit)({
   match(c, true => _rr_bump(h), false => _rr_bump(h));
-  cond(c => h, true => _rr_bump(h));
   { _rr_bump(h) };
-  h;
+  cond(c => h, true => _rr_bump(h));
 });
 test("A projection call is a reference result leaf, in an arm and in a block", {
   mut(s) := _RrS(n : i32(0));
@@ -1026,7 +1027,7 @@ test("A projection call is a reference result leaf, in an arm and in a block", {
 test("A discarded chain of references reads each leaf as the reference", {
   mut(s) := _RrS(n : i32(0));
   _rr_statements(&mut s, true);
-  assert(s.n == i32(2), "the match arm and the block ran, the cond arm read `h`");
+  assert(s.n == i32(2), "the match arm and the block ran, the cond arm moved `h`");
   _rr_statements(&mut s, false);
   assert(s.n == i32(5), "the other arms");
 });
@@ -1100,12 +1101,59 @@ comptime_expect_error(
   }),
   "Cannot end this block while its result borrows `w`"
 );
-// The binding holds what an arm yields: `h` is reached only through `t`.
+// The binding holds what an arm yields: an arm's `&mut` binding moves into
+// it (VERDICTS-76 Q1 row 11), so `h` is used after its move
+// (issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md).
 comptime_expect_error(
   _rr_arm_moves :: (fn(h : &mut _RrS, c : bool) -> unit)({
     t := match(c, true => h, false => _rr_bump(h));
     h.n = i32(1);
     t.n = i32(2);
   }),
-  "`t` borrows `h` with `&mut` and is still live"
+  "use of moved value: `h`"
 );
+comptime_expect_error(
+  _rr_arm_moves_both :: (fn(m1 : &mut _RrS, m2 : &mut _RrS, c : bool) -> unit)({
+    a := cond(c => m1, true => m2);
+    a.n = i32(1);
+    m2.n = i32(2);
+  }),
+  "use of moved value: `m2`"
+);
+// Two arms yielding one binding move it once.
+_rr_same_arms :: (fn(h : &mut _RrS, c : bool) -> unit)({
+  t := cond(c => h, true => h);
+  t.n = (t.n + i32(1));
+});
+test("Arms yielding &mut bindings move them into the binding", {
+  mut(x) := _RrS(n : i32(0));
+  mut(y) := _RrS(n : i32(0));
+  _rr_mixed_cond(&mut x, true);
+  _rr_same_arms(&mut y, false);
+  assert((x.n == i32(1)) && (y.n == i32(1)), "written through the moved reference");
+});
+// A discarded statement moves its `&mut` binding leaves too.
+comptime_expect_error(
+  _rr_stmt_moves :: (fn(h : &mut _RrS, c : bool) -> unit)({
+    cond(c => h, true => _rr_bump(h));
+    h.n = i32(1);
+  }),
+  "use of moved value: `h`"
+);
+comptime_expect_error(
+  _rr_bare_stmt_moves :: (fn(h : &mut _RrS) -> unit)({
+    h;
+    h.n = i32(1);
+  }),
+  "use of moved value: `h`"
+);
+// A `&mut` result forwarded from a generic impl's projection method (P8b).
+_RrBag :: struct(items : ArrayList(i32));
+impl(_RrBag, at_mut : (fn(self : &mut Self, i : usize) -> &mut i32)(self.items.index_mut(i)));
+test("A projection forwarding a generic impl's &mut projection writes through", {
+  (mut(bag) : _RrBag) = _RrBag(items : ArrayList(i32).new());
+  bag.items.push(i32(1));
+  x := bag.at_mut(usize(0));
+  x.* = i32(10);
+  assert(bag.items(usize(0)) == i32(10), "written through the forwarded place");
+});
