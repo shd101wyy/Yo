@@ -89,6 +89,17 @@ declare -A DEFERRED=(
   [gen-box-source-borrowed]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
 )
+# The `agen-` rows are AG-0b's (ASYNC_GENERATORS.md §8): `gen` with one `Io` parameter is
+# AG-1's (v0.3.1), so today's check stops at E0943 (a `gen` body takes no parameter) before
+# the rule each row tests. The rows whose verdict a landed rule already gives hold and are
+# not listed (`agen-await-in-gen-body`: E0945).
+for id in agen-one-io-parameter agen-no-parameter agen-yield-in-body agen-yield-in-async-block \
+  agen-yield-in-closure agen-borrow-across-yield agen-borrow-across-await agen-scoped-handle-across-yield \
+  agen-two-next-while-live agen-move-between-nexts agen-drop-suspended-owned-local agen-dyn-stream \
+  agen-two-at-one-slot agen-await-in-body agen-abort-then-next-traps agen-cold-next-dropped; do
+  DEFERRED[$id]="AG-1: the one-Io-parameter form (plans/backlog/ASYNC_GENERATORS.md)"
+done
+DEFERRED[agen-await-in-coro-body]="C-1: the coro surface (the body is a coro; AG-1 adds the help naming the async form)"
 deferral() {
   case "$1" in coro-*) echo "C-1: the coro surface" ;; *) echo "${DEFERRED[$1]-}" ;; esac
 }
