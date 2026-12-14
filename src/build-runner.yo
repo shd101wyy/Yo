@@ -717,7 +717,8 @@ _evaluate_dependency_builds :: (
             linked_artifacts : ArrayList(String).new(),
             linked_system_libs : art.linked_system_libs.clone(),
             package_dir : dir.clone(),
-            package_name : r.dependency_name.clone()
+            package_name : r.dependency_name.clone(),
+            erase_proved_checks : art.erase_proved_checks
           )
         );
         match(link_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1812,6 +1813,14 @@ export(optimize_level_for);
 /// stay lean.
 level_wants_debug_symbols :: (fn(level : &String) -> bool)(level.* == "debug");
 export(level_wants_debug_symbols);
+/// The child compile's `--proved-checks` value for an artifact: `erase` when
+/// its build file asked for it (`proved_checks`), else `keep`
+/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D14). Passed unconditionally, so
+/// the value is in the argv the stamp hashes.
+proved_checks_value_for :: (fn(artifact : &BuildArtifact) -> String)(
+  if(artifact.erase_proved_checks, String.from("erase"), String.from("keep"))
+);
+export(proved_checks_value_for);
 compile_artifact :: (
   fn(
     sink(artifact) : BuildArtifact,
@@ -2072,6 +2081,8 @@ compile_artifact :: (
     if(level_wants_debug_symbols(artifact.optimize.clone()), {
       cmd = cmd.arg("--debug-symbols");
     });
+    cmd = cmd.arg("--proved-checks");
+    cmd = cmd.arg(proved_checks_value_for(&artifact).as_str());
     // `emit_c_to` redirects the generated C file. "" means unset (comptime_str
     // has no None). Resolved against the project dir, matching how `root` is
     // resolved: a path in build.yo means "relative to the project", not to

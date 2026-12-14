@@ -113,7 +113,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_runtime_ensures_on, ensures_is_runtime_checkable } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, ensures_is_runtime_checkable } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -2077,10 +2077,10 @@ splice_yields_checks :: (
     .None => ()
   );
   match(&closure, .Some(_) => (), .None => return(.Ok(Rc.clone(body.*))));
+  // Every mode asserts the clause, as it asserts an `ensures`: only a proof
+  // under `--proved-checks erase` removes a check, and the verifier does not
+  // prove a `yields` clause yet (G15b).
   body_tok := ast_expr_token(body);
-  if(!contract_runtime_ensures_on(&body_tok.*.module_path.*), {
-    return(.Ok(Rc.clone(body.*)));
-  });
   c := closure.unwrap();
   // The checks: one assert per clause over `__yo_yields_item`, its
   // `old(...)` reads hoisted to bindings made before the generator.
