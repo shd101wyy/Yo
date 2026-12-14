@@ -1,6 +1,8 @@
 // GENERATORS.md §9.4: a `try` that yields an `.Err` the clause forbids is a yield site
 // (G14), so the clause is refuted at the `try`: `parse_digit` fails on any byte that is
-// not a digit. The loop carries the invariant every verified `while` needs.
+// not a digit. The loop carries the invariant every verified `while` needs. The clause
+// reads the item through a borrow (`match(&r, …)`): every mode asserts it at each
+// yield site, before the item is yielded, so a by-value `match` would move it first.
 pragma(Pragma.Verify);
 { String } :: import("std/string");
 ParseError :: enum(Empty, Bad);
@@ -17,8 +19,8 @@ digits :: (
       yields(
         g,
         r => match(
-          r,
-          .Ok(d) => ((d >= i32(0)) && (d <= i32(9))),
+          &r,
+          .Ok(d) => ((d.* >= i32(0)) && (d.* <= i32(9))),
           .Err(_) => false
         )
       )
