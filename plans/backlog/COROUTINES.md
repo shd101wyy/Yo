@@ -515,7 +515,7 @@ Negative rows:
 | `coro-impl-in-fn-type` | A bare `fn` type whose result is `Impl(Coroutine(unit)(…))` | IMPL_POSITION | C11 | — (audit #2215) |
 | `coro-impl-in-dyn-method` | A `Dyn` trait method whose result is `Impl(Coroutine(unit)(…))` | IMPL_POSITION | C11 | — (audit #2215) |
 | `coro-yield-arg-in-static-holder` | `S.r = .Some(yield(v))` with `S.r : Option(&(World, static))`; twin with `first` | E0923 | C16, O10 | — (VERDICTS-117) |
-| `coro-yield-arg-to-static-param` | `keep(yield(v))` with `keep : fn(r : &(World, static))`; twin with `first` | E0923 | C16, O10 | — (VERDICTS-117) |
+| `coro-yield-arg-to-static-param` | `keep(yield(v))` with `keep : fn(r : &(World, static))`; twin with `first` | E0923 | C16, O10 | — (VERDICTS-117). A test of `tests/coroutines.test.yo`, with the struct-of-borrows twin `keep(f.world)`, not a corpus row: the reference checker has no `static` origin |
 | `coro-arg-stored-in-global` | `G = .Some(first)` and `G = .Some(yield(v))` with a module-level `G : Option(&(World, static))` | E0923 | C16, O10; needs VERDICTS-117's F15 fix | — (VERDICTS-117) |
 | `coro-yield-arg-*` | A twin of each C16 and C2 negative row with the ρ-value taken from a `yield`, at `&T` and at `&mut T` | as the original | C16, C2 | — (VERDICTS-117) |
 | `gen-with-parameter` | `gen((x : i32) => …)` | E0932, the help names `coro` | G1 | — |
