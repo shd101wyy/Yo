@@ -2,7 +2,8 @@
 // `f`'s generator writes the caller's `x` through `buf` at each `next`, after `f`
 // returns, and its `ensures(buf.* == 5)` holds only at `f`'s exit. Every caller below
 // returns -1, not 5: a call to a generator function with a `&mut` parameter is outside
-// the subset, whatever consumes the generator (a `for`, a `next`, another function).
+// the subset, whatever consumes the generator (a `for`, a `next`, another function),
+// and so is a call to `h`, whose body binds the generator before returning it.
 pragma(Pragma.Verify);
 f :: (
   fn(buf : &mut i32, ensures(buf.* == i32(5), yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32)))
@@ -33,5 +34,20 @@ drain :: (fn(it : Impl(Iterator(Item := i32)), ensures(true)) -> unit)({
 use_elsewhere :: (fn(ensures(r == i32(5))) -> (r : i32))({
   mut(x) := i32(0);
   drain(f(&mut x));
+  x
+});
+/// The same generator, bound before it is returned: the body does not end in the
+/// `gen` expression, and the result is still a generator that writes `buf`.
+h :: (fn(buf : &mut i32, ensures(buf.* == i32(5))) -> Impl(Iterator(Item := i32)))({
+  buf.* = i32(5);
+  g := gen({ buf }() => {
+    buf.* = i32(-1);
+    yield(i32(0));
+  });
+  g
+});
+use_bound :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  drain(h(&mut x));
   x
 });

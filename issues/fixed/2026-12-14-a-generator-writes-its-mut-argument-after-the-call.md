@@ -58,7 +58,9 @@ $ yo verify tests/spec/fixtures/negative/yields-mut-param-generator.yo --std-pat
   ok       fn@tests/spec/fixtures/negative/yields-mut-param-generator.yo:32 [verify] — 1 obligation(s) proved
 ```
 
-`use_for`, `use_next` and `use_elsewhere` are `ok`. The last shape is not G15b's
+`use_for`, `use_next` and `use_elsewhere` are `ok`. The fixture adds `h`, whose
+body binds the same generator before returning it, and `use_bound`, also `ok` at
+`630789675`. The last shape is not G15b's
 own: with no `yields` clause on `f`, the v0.2.88 seed proves `use_elsewhere` too.
 
 ## Root cause
