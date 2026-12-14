@@ -1053,3 +1053,252 @@ test("io.await in a coro body (C13, E0945)", {
     });
   }, "passing what it awaited as the resume argument");
 });
+// --- second review of 2026-12-14: an assignment's value, projection calls,
+// a consuming match, a move in a returning arm (C9, C16) ----------------------
+impl(
+  World,
+  load_ref : (fn(self : &World) -> &i64)(&self.load),
+  load_mut : (fn(self : &mut World) -> &mut i64)(&mut self.load),
+  load_val : (fn(self : &World) -> i64)(self.load)
+);
+test("an assignment's value is the old value, live across a yield in its right side (C16, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : Probe) => {
+      mut(f) := first;
+      prev := (f = yield(i64(1)));
+      prev.world.load
+    });
+  }, "is its old value");
+  comptime_expect_error({
+    _c := coro((first : Watcher) => {
+      mut(h) := first;
+      {
+        _k := i64(0);
+        h = yield(i64(0))
+      };
+      ()
+    });
+  }, "is its old value");
+});
+test("a reference a projection call returns from the argument lives for one resume (C16, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      r := first.load_ref();
+      yield(i64(0));
+      yield(r.*);
+    });
+  }, "is live across this `yield`");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      w := yield(i64(0));
+      r := w.load_ref();
+      yield(i64(1));
+      yield(r.*);
+    });
+  }, "is live across this `yield`");
+  // A reborrow through a `&mut` binding is a place of the frame too (C6),
+  // which G6 reports first.
+  comptime_expect_error({
+    _c := coro((first : &mut World) => {
+      w := yield(i64(0));
+      r := w.load_mut();
+      yield(i64(1));
+      r.* = i64(9);
+    });
+  }, "is borrowed across this `yield`");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      combine_ref(first.load_ref(), yield(i64(0)))
+    });
+  }, "carries the resume argument's origin and is evaluated before this `yield`");
+});
+/// Both operands read.
+combine_ref :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);
+/// A projection call's result read before the next `yield`.
+load_reader :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+  coro((first : &World) => {
+    r := first.load_ref();
+    w := yield(r.*);
+    s := w.load_ref();
+    s.*
+  })
+);
+test("a projection call's result read before the next yield", {
+  mut(c) := load_reader();
+  {
+    a := World(tick : u64(0), load : i64(4));
+    assert(match(c.resume(&a), .Yielded(v) => (v == i64(4)), .Complete(_) => false), "4");
+  };
+  b := World(tick : u64(1), load : i64(6));
+  assert(match(c.resume(&b), .Yielded(_) => false, .Complete(n) => (n == i64(6))), "6");
+});
+/// Both by value.
+add_copy :: (fn(a : i64, b : i64) -> i64)(a + b);
+/// A projection call read as its place's value is a copy (decision 24): it
+/// may be bound by value, yielded as a value and passed by value before a
+/// `yield` in a later argument.
+load_copier :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+  coro((first : &World) => {
+    (n : i64) = first.load_ref();
+    w := yield(first.load_ref());
+    m := add_copy(w.load_ref(), yield(n).load);
+    m + n
+  })
+);
+test("a projection call read as a value is a copy that may cross a yield", {
+  mut(c) := load_copier();
+  a := World(tick : u64(0), load : i64(2));
+  assert(match(c.resume(&a), .Yielded(v) => (v == i64(2)), .Complete(_) => false), "2");
+  {
+    b := World(tick : u64(1), load : i64(3));
+    assert(match(c.resume(&b), .Yielded(v) => (v == i64(2)), .Complete(_) => false), "n again");
+  };
+  d := World(tick : u64(2), load : i64(5));
+  assert(match(c.resume(&d), .Yielded(_) => false, .Complete(r) => (r == i64(10))), "3 + 5 + 2");
+});
+/// A copy evaluated before a `yield` in a later operand: a field, a method
+/// call, a projection call; the body's value and a binding's.
+field_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    w := World(tick : u64(0), load : first);
+    add_copy(w.load, yield(i64(0)))
+  })
+);
+call_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    w := World(tick : u64(0), load : first);
+    m := add_copy(w.load_val(), yield(i64(0)));
+    m
+  })
+);
+projection_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    w := World(tick : u64(0), load : first);
+    add_copy(w.load_ref(), yield(i64(0)))
+  })
+);
+test("a copy before a yield in a later operand is held across it", {
+  mut(a) := field_operand();
+  a.resume(i64(3));
+  assert(match(a.resume(i64(4)), .Yielded(_) => false, .Complete(r) => (r == i64(7))), "a field");
+  mut(b) := call_operand();
+  b.resume(i64(3));
+  assert(match(b.resume(i64(4)), .Yielded(_) => false, .Complete(r) => (r == i64(7))), "a method call");
+  mut(c) := projection_operand();
+  c.resume(i64(3));
+  assert(match(c.resume(i64(4)), .Yielded(_) => false, .Complete(r) => (r == i64(7))), "a projection call");
+});
+test("a binding a consuming match owns is dropped at its arm's end (C16, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : Option(Watcher)) => {
+      match(
+        first,
+        .Some(h) => {
+          yield(i64(0));
+          ()
+        },
+        .None => ()
+      );
+    });
+  }, "is live across this `yield`");
+  comptime_expect_error({
+    _c := coro((first : Option(Watcher)) => {
+      drop(first);
+      match(
+        yield(i64(0)),
+        .Some(h) => {
+          yield(i64(1));
+          ()
+        },
+        .None => ()
+      );
+    });
+  }, "is live across this `yield`");
+});
+/// A consuming `match` whose arm drops its binding before the `yield`.
+watch_some :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield := i64, Return := unit)))(
+  coro((first : Option(Watcher)) => {
+    match(
+      first,
+      .Some(h) => {
+        drop(h);
+        yield(i64(0));
+        ()
+      },
+      .None => ()
+    );
+  })
+);
+/// The argument dropped in an arm that then returns; the other path drops
+/// it at the body's end.
+watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+  coro({ done }(first : Watcher) => {
+    cond(
+      done => {
+        drop(first);
+        yield(i64(0));
+        return(());
+      },
+      true => ()
+    );
+    ()
+  })
+);
+/// A `yield` written as a statement in each arm drops its argument where it
+/// resumes (C9).
+watch_arms :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+  coro((first : Watcher) => {
+    drop(first);
+    k := i64(1);
+    cond(
+      (k > i64(0)) => {
+        yield(i64(10));
+      },
+      true => {
+        yield(i64(11));
+      }
+    );
+    yield(i64(12));
+  })
+);
+test("a match binding, an arm's move before a return, and a yield statement in an arm", {
+  g_watch_reads = i64(0);
+  mut(c) := watch_some();
+  {
+    w := World(tick : u64(0), load : i64(5));
+    c.resume(.Some(Watcher(w : &w)));
+  };
+  v := World(tick : u64(1), load : i64(7));
+  c.resume(.Some(Watcher(w : &v)));
+  assert(g_watch_reads == i64(12), "each argument is read by its drop while its world lives: 5 + 7");
+  g_watch_reads = i64(0);
+  mut(d) := watch_once(true);
+  {
+    w := World(tick : u64(0), load : i64(5));
+    d.resume(Watcher(w : &w));
+  };
+  assert(match(d.resume(Watcher(w : &v)), .Yielded(_) => false, .Complete(_) => true), "the arm returns");
+  assert(g_watch_reads == i64(12), "5 + 7");
+  g_watch_reads = i64(0);
+  mut(e) := watch_once(false);
+  {
+    w := World(tick : u64(0), load : i64(5));
+    assert(match(e.resume(Watcher(w : &w)), .Yielded(_) => false, .Complete(_) => true), "no yield on this path");
+  };
+  assert(g_watch_reads == i64(5), "dropped at the body's end");
+  g_watch_reads = i64(0);
+  mut(f) := watch_arms();
+  {
+    w := World(tick : u64(0), load : i64(1));
+    f.resume(Watcher(w : &w));
+  };
+  {
+    w := World(tick : u64(1), load : i64(2));
+    f.resume(Watcher(w : &w));
+  };
+  {
+    w := World(tick : u64(2), load : i64(4));
+    f.resume(Watcher(w : &w));
+  };
+  assert(g_watch_reads == i64(7), "1 + 2 + 4");
+});

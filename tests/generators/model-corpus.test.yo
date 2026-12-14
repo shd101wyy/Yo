@@ -2211,6 +2211,24 @@ test("coro-yield-arg-mut-reborrow-across-yield", {
       (use (resume c (&mut v))))`,
     "LIVE_ACROSS_YIELD"
   );
+  // A reborrow through a `&mut` names the local holding the reference, a
+  // place of the frame, so G6 rejects the row too: both rules off, it reads
+  // the dangling argument.
+  ablation(
+    "coro-yield-arg-mut-reborrow-across-yield",
+    `(fn watch () (impl-coro (mut World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let w (yield (lit i64))) (let r (&. w)) (yield (lit i64)) (read r) (yield (lit i64)))))
+    (fn main () unit
+      (let c (call watch))
+      (let u (lit World))
+      (use (resume c (&mut u)))
+      (block (let w (lit World)) (use (resume c (&mut w))))
+      (let v (lit World))
+      (use (resume c (&mut v))))`,
+    ABLATE_C16 | ABLATE_G6,
+    "ACCEPT",
+    "DANGLING"
+  );
 });
 test("coro-yield-arg-mut-yielded", {
   verdict(
@@ -2652,5 +2670,125 @@ test("coro-arg-moved-before-yield", {
       (let v (lit World))
       (use (resume c (holder (& v)))))`,
     "OK"
+  );
+});
+test("coro-arg-projection-across-yield", {
+  verdict(
+    "coro-arg-projection-across-yield",
+    `(fn load_ref ((w (ref World _))) (ref World _) (tail w))
+    (fn watch () (impl-coro (ref World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let r (call load_ref first)) (yield (lit i64)) (read r) (yield (lit i64)))))
+    (fn main () unit
+      (let c (call watch))
+      (block (let w (lit World)) (use (resume c (& w))))
+      (let v (lit World))
+      (use (resume c (& v))))`,
+    "LIVE_ACROSS_YIELD"
+  );
+  ablation(
+    "coro-arg-projection-across-yield",
+    `(fn load_ref ((w (ref World _))) (ref World _) (tail w))
+    (fn watch () (impl-coro (ref World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let r (call load_ref first)) (yield (lit i64)) (read r) (yield (lit i64)))))
+    (fn main () unit
+      (let c (call watch))
+      (block (let w (lit World)) (use (resume c (& w))))
+      (let v (lit World))
+      (use (resume c (& v))))`,
+    ABLATE_C16,
+    "ACCEPT",
+    "DANGLING"
+  );
+});
+test("coro-arg-mut-projection-across-yield", {
+  verdict(
+    "coro-arg-mut-projection-across-yield",
+    `(fn load_mut ((w (mut World _))) (mut World _) (tail w))
+    (fn watch () (impl-coro (mut World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let r (call load_mut first)) (yield (lit i64)) (write r))))
+    (fn main () unit
+      (let c (call watch))
+      (block (let w (lit World)) (use (resume c (&mut w))))
+      (let v (lit World))
+      (use (resume c (&mut v))))`,
+    "LIVE_ACROSS_YIELD"
+  );
+  ablation(
+    "coro-arg-mut-projection-across-yield",
+    `(fn load_mut ((w (mut World _))) (mut World _) (tail w))
+    (fn watch () (impl-coro (mut World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let r (call load_mut first)) (yield (lit i64)) (write r))))
+    (fn main () unit
+      (let c (call watch))
+      (block (let w (lit World)) (use (resume c (&mut w))))
+      (let v (lit World))
+      (use (resume c (&mut v))))`,
+    ABLATE_C16,
+    "ACCEPT",
+    "DANGLING"
+  );
+});
+test("coro-yield-arg-projection-across-yield", {
+  verdict(
+    "coro-yield-arg-projection-across-yield",
+    `(fn load_ref ((w (ref World _))) (ref World _) (tail w))
+    (fn watch () (impl-coro (ref World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let w (yield (lit i64))) (let r (call load_ref w)) (yield (lit i64)) (read r) (yield (lit i64)))))
+    (fn main () unit
+      (let c (call watch))
+      (let u (lit World))
+      (use (resume c (& u)))
+      (block (let w (lit World)) (use (resume c (& w))))
+      (let v (lit World))
+      (use (resume c (& v))))`,
+    "LIVE_ACROSS_YIELD"
+  );
+  ablation(
+    "coro-yield-arg-projection-across-yield",
+    `(fn load_ref ((w (ref World _))) (ref World _) (tail w))
+    (fn watch () (impl-coro (ref World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let w (yield (lit i64))) (let r (call load_ref w)) (yield (lit i64)) (read r) (yield (lit i64)))))
+    (fn main () unit
+      (let c (call watch))
+      (let u (lit World))
+      (use (resume c (& u)))
+      (block (let w (lit World)) (use (resume c (& w))))
+      (let v (lit World))
+      (use (resume c (& v))))`,
+    ABLATE_C16,
+    "ACCEPT",
+    "DANGLING"
+  );
+});
+test("coro-yield-arg-mut-projection-across-yield", {
+  verdict(
+    "coro-yield-arg-mut-projection-across-yield",
+    `(fn load_mut ((w (mut World _))) (mut World _) (tail w))
+    (fn watch () (impl-coro (mut World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let w (yield (lit i64))) (let r (call load_mut w)) (yield (lit i64)) (write r))))
+    (fn main () unit
+      (let c (call watch))
+      (let u (lit World))
+      (use (resume c (&mut u)))
+      (block (let w (lit World)) (use (resume c (&mut w))))
+      (let v (lit World))
+      (use (resume c (&mut v))))`,
+    "LIVE_ACROSS_YIELD"
+  );
+  ablation(
+    "coro-yield-arg-mut-projection-across-yield",
+    `(fn load_mut ((w (mut World _))) (mut World _) (tail w))
+    (fn watch () (impl-coro (mut World _) i64 unit)
+      (tail (coro (caps) ((first _)) (let w (yield (lit i64))) (let r (call load_mut w)) (yield (lit i64)) (write r))))
+    (fn main () unit
+      (let c (call watch))
+      (let u (lit World))
+      (use (resume c (&mut u)))
+      (block (let w (lit World)) (use (resume c (&mut w))))
+      (let v (lit World))
+      (use (resume c (&mut v))))`,
+    ABLATE_C16,
+    "ACCEPT",
+    "DANGLING"
   );
 });
