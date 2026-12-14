@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 { resolve_assoc_type_for_target } :: import("../evaluator/trait-checking.yo");
 /// GENERATORS G15b: the `gen` expression a function's body ends in, the
 /// generator whose `yield`s owe its `yields` clauses.
-{ yields_body_gen_call } :: import("../evaluator/builtins/gen.yo");
+{ yields_body_gen_call, gen_type_info_of } :: import("../evaluator/builtins/gen.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -107,6 +107,7 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 {
   get_func_requires_exprs,
   get_func_ensures_exprs,
+  has_func_gen_body,
   get_func_return_label,
   get_func_decreases_expr,
   get_func_refined_params,
@@ -8773,15 +8774,15 @@ _callee_call_term :: (
       .None => ArrayList(String).new()
     );
   });
-  // GENERATORS §7: a function whose body ends in a `gen` expression hands
-  // back a generator that runs at its consumer's `next`, after this call
-  // returns. Through a `&mut` parameter it may write the caller's argument
+  // GENERATORS §7: a function whose body ends in a `gen` expression (or
+  // whose result is a generator however it was made) hands back a generator
+  // that runs at its consumer's `next`, after this call returns. Through a `&mut` parameter it may write the caller's argument
   // then, wherever the generator goes (a `for`, a `next`, another function
   // it is passed to), while the call's havoc and `ensures` describe the
   // argument at the function's exit only. The walk does not follow the
   // generator, so such a call is outside the subset.
-  callee_gen := _call_callee_gen(&ctx.table, e);
-  if(callee_gen.is_some(), {
+  callee_gen := _callee_body_is_gen(&fid);
+  if(callee_gen || gen_type_info_of(&info.ty()).is_some(), {
     match(
       _first_mut_ref_param(&fid, &callee_params),
       .Some(mp) => {
@@ -9143,7 +9144,7 @@ _callee_call_term :: (
   if(ens_yields.len() > usize(0), {
     _ := ctx.gen_values.insert(
       ret_name.clone(),
-      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields.clone(), made_by_gen : callee_gen.is_some())
+      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields.clone(), made_by_gen : callee_gen)
     );
   });
   Option(VcTerm).Some(ret_var)
@@ -10378,15 +10379,13 @@ _call_callee_value :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(EvalVa
     .None => Option(EvalValue).None
   )
 });
-/// GENERATORS §7: the `gen` expression the body of the function the call
-/// `e` calls ends in (`yields_body_gen_call`), `.None` for any other callee
-/// (a hand-written iterator's included).
-_call_callee_gen :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(AstExpr))(
-  match(
-    _call_callee_value(table, e),
-    .Some(Rc(.FuncVal(fvd, _))) => yields_body_gen_call(&fvd.*.body),
-    _ => Option(AstExpr).None
-  )
+/// GENERATORS §7: the callee `fid`'s body, as written, ends in a `gen`
+/// expression (`has_func_gen_body`, recorded at its definition: the body
+/// its FuncVal carries may be the contract wrapper around it), the
+/// generator whose `yield`s owe its `yields` clauses. False for any other
+/// callee, a hand-written iterator's included.
+_callee_body_is_gen :: (fn(fid : &String) -> bool)(
+  has_func_gen_body(fid) || match(specialized_base_of(fid), .Some(b) => has_func_gen_body(&b), .None => false)
 );
 /// The first of the callee `fid`'s parameters `params` that is a `&mut`
 /// reference, `.None` when it has none.

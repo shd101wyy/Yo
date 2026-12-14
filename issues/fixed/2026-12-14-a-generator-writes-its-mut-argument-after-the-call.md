@@ -75,8 +75,12 @@ caller keeps the term the call's `ensures` pinned.
 
 ## Fix
 
-A call to a function whose body ends in a `gen` expression (`_call_callee_gen`)
-and that has a `&mut` parameter (`_first_mut_ref_param`) is outside the subset:
+A call to a function whose body, as written, ends in a `gen` expression
+(`_callee_body_is_gen`, over `has_func_gen_body`: the body a FuncVal carries is
+the contract wrapper around it whenever an `ensures` is spliced as an assert, as
+`f`'s is under `verify+`, so the definition records it), or whose result is a
+generator however it was made (`gen_type_info_of` of the call's type), and that
+has a `&mut` parameter (`_first_mut_ref_param`), is outside the subset:
 `a call to a generator function with the `&mut` parameter 'buf' (its generator
 may write the argument at each `next`, after the call returns, which the walk
 does not follow)`. A havoc at each `for` head and `next` would not be enough:

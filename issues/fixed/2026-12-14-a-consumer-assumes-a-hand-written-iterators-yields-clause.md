@@ -80,8 +80,11 @@ task, or its run-time assert, answers for it; here neither does.
 
 ## Fix
 
-`GenSource.made_by_gen` records whether the callee's body ends in a `gen`
-expression (`_call_callee_gen`, the producer's own predicate), and `_for_gen_term`
+`GenSource.made_by_gen` records whether the callee's body, as written, ends in
+a `gen` expression (`_callee_body_is_gen`: the producer's own predicate,
+`yields_body_ends_in_gen`, recorded at the function's definition by
+`register_func_gen_body`, since the body a FuncVal carries may be the contract
+wrapper around it), and `_for_gen_term`
 and `_gen_next_term` report `a `for` over` / `` `next()` on `` `a hand-written
 iterator's result (its function's body does not end in a `gen` expression, so
 nothing proves its `yields` clauses)` as a `subset-error` instead of assuming
