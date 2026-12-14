@@ -6,13 +6,17 @@ violates its `yields` clause runs to the end with exit 0, and for one shape
 
 **Status: FIXED** (`v0288/yieldsfix`): the body may bind locals before its `gen`
 expression and is checked; a `yields` clause inside another expression is
-E0948.
+E0948. COROUTINES CV-1a generalizes the fix to the three per-step clauses
+(`yields`, `accepts`, `completes`) on a `gen` or a `coro` body, and makes a
+clause on a hand-written coroutine E0948. A hand-written iterator's `yields`
+clause stays outside the verifier's subset (G15b: a consumer of its result
+assumes nothing).
 
-Found by Fable while probing for VERDICTS-118 (F14, probes `f2` and `f3`).
+Found by Fable while probing for VERDICTS-118 (F14, probes `f1`, `f2` and `f3`).
 
 ## Symptom
 
-Two shapes of G15a's `yields(g, v => P)` (#2454) were accepted, and no check
+Three shapes of G15a's `yields(g, v => P)` (#2454) were accepted, and no check
 reached the clause.
 
 A body that binds a local before its `gen` expression (`tmp/fixme.yo`):
@@ -48,6 +52,10 @@ $ yo verify tmp/fixme.yo
 A clause inside a conjunction, `ensures((n >= i32(0)) && yields(g, v => (v >= i32(0))))`
 over the same one-expression `gen` body, printed `1 0 -1` and exited 0 too.
 
+The third shape, `f1`, puts the clause on a function that returns a
+hand-written iterator. G15a accepted it by design and reported it outside the
+verifier's subset; it still is (below).
+
 ## Root cause
 
 `splice_yields_checks` (`src/evaluator/builtins/gen.yo`) found the generator
@@ -64,21 +72,35 @@ the argument cannot run, and no `yield` saw it.
 
 ## Fix
 
-- `_body_gen_call` finds the `gen` call the body ends in, through the last
-  statement of a block at any depth, and the splice rebuilds that tail
-  (`_with_tail_gen`). The `old(...)` snapshots are bound on entry, before the
-  body's first statement. The verifier asks the same predicate,
-  `yields_body_ends_in_gen`.
-- A body that `return`s before its `gen` expression would hand out a
-  generator no check reaches: E0948.
-- A `yields(...)` anywhere inside an `ensures` argument other than the whole
-  argument is E0948, with the help `ensures(A, yields(g, v => P))`.
+- `_body_suspendable_tail` (`_body_gen_call` in the first fix) finds the `gen`
+  or `coro` call the body ends in, through the last statement of a block at
+  any depth, and the statements before it; the splice rebuilds that tail
+  (`_rebuilt_tail`). The `old(...)` snapshots are bound on entry, before the
+  body's first statement. The verifier asks the same question (`_tail_is` in
+  `src/verifier/driver.yo`).
+- A body that `return`s before its `gen` or `coro` expression would hand out
+  a result no check reaches: E0948.
+- A per-step clause (`yields`, `accepts`, `completes`) anywhere inside an
+  `ensures` argument other than the whole argument, or inside another
+  clause's predicate, is E0948, with the help
+  `ensures(A, yields(g, v => P))`.
+- A coroutine clause on a function whose body does not end in a `coro`
+  expression is E0948 (VERDICTS-118 amendment 3): its help says a
+  hand-written coroutine states its contract on its `resume`.
 
 A hand-written iterator's result (probe `f1`) is unchanged: G15a's design
-reports it outside the verifier's subset, and SE Generation B (F4) makes it
-fail the build.
+reports it outside the verifier's subset, G15b makes a `for` or a `next()` over
+it assume nothing
+(`issues/fixed/2026-12-14-a-consumer-assumes-a-hand-written-iterators-yields-clause.md`),
+and SE Generation B (F4) makes it fail the build.
+
+A clause that cannot run is E0948 as well:
+`issues/fixed/2026-12-13-a-yields-clause-over-forall-is-an-uncoded-error.md`.
 
 Tests: `tests/cli-cases/contracts-runtime-yields-checks-after-a-statement`,
-`tests/cli-cases/check-a-yields-clause-inside-a-conjunction-is-e0948`, and
+`tests/cli-cases/check-a-yields-clause-inside-a-conjunction-is-e0948`,
 `tests/generators.test.yo` ("a yields clause no check reaches is E0948;
-statements before the gen are checked").
+statements before the gen are checked"),
+`tests/internal/verifier-assumed.test.yo` (`yields-hand-written` is a
+`subset-error`) and
+`tests/coroutines.test.yo` for the coroutine forms.

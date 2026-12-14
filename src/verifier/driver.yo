@@ -37,10 +37,10 @@ json :: import("std/encoding/json");
 } :: import("./encode.yo");
 { VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
-{ take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn } :: import("../evaluator/builtins/contracts.yo");
+{ take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
-{ ast_expr_is_fn_call_of, BF_YIELDS } :: import("../expr.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
+{ AstExpr, ast_expr_is_fn_call_of, ast_call_args_unmarked, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
 {
   probe_solver,
   run_z3_script,
@@ -2333,24 +2333,49 @@ _unmangle_pairs :: (fn(fn_id : &String, ce : &ArrayList(String)) -> ArrayList(St
   });
   out
 });
-/// The construct a task's `yields` clause puts outside the verifier's
-/// subset (GENERATORS §7), `.None` without one and for a body that ends in a
-/// `gen` expression: that generator owes its clauses at each `yield`, which
-/// the walk checks (G15b). A body that ends in anything else returns a
-/// hand-written iterator's result, whose items no `yield` of the body makes.
+/// The construct a task's per-step clause puts outside the verifier's
+/// subset (GENERATORS §7, COROUTINES §6), `.None` without one and for a body
+/// that ends in a `gen` expression: that generator owes its clauses at each
+/// `yield`, which the walk checks (G15b). A `coro` body's clauses wait for
+/// their proofs (CV-1b), and a body that ends in anything else returns a
+/// hand-written iterator's result, whose items no `yield` of the body makes:
+/// each is `subset-error`, never a silent `ok`.
 _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
-  (has : bool) = false;
+  (first : Option(AstExpr)) = Option(AstExpr).None;
   (i : usize) = usize(0);
-  while(i < t.ensures_exprs.len(), i = (i + usize(1)), {
-    if(ast_expr_is_fn_call_of(&t.ensures_exprs(i), BF_YIELDS, Option(usize).None), {
-      has = true;
+  while((i < t.ensures_exprs.len()) && first.is_none(), i = (i + usize(1)), {
+    e := t.ensures_exprs(i).clone();
+    if(ast_expr_is_fn_call_of(&e, BF_YIELDS, Option(usize).None) || ast_expr_is_fn_call_of(&e, BF_ACCEPTS, Option(usize).None) || ast_expr_is_fn_call_of(&e, BF_COMPLETES, Option(usize).None), {
+      first = Option(AstExpr).Some(e);
     });
   });
-  if(!has || yields_body_ends_in_gen(&t.body), {
+  clause := match(first, .Some(c) => c, .None => return(Option(String).None));
+  if(_tail_is_coro(&t.body), {
+    erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+    return(
+      Option(String).Some(
+        if(
+          step_clause_checked_at_sites(&clause, erased),
+          String.from("`accepts`, `yields` and `completes` are checked at run time; their proofs are COROUTINES CV-1b"),
+          String.from("`accepts`, `yields` and `completes`: their proofs are COROUTINES CV-1b, and this build does not check them")
+        )
+      )
+    );
+  });
+  if(yields_body_ends_in_gen(&t.body), {
     return(Option(String).None);
   });
   Option(String).Some(String.from("a `yields` clause on a function whose body does not end in a `gen` expression (a hand-written iterator's result)"))
 });
+/// `e` ends in a `coro(...)` call: the call itself, or a block whose last
+/// statement does.
+_tail_is_coro :: (fn(e : &AstExpr) -> bool)(
+  cond(
+    ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None) => true,
+    ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(ast_call_args_unmarked(e).last().cloned(), .Some(l) => recur(&l), .None => false),
+    true => false
+  )
+);
 export(
   VerifyRunConfig,
   default_verify_run_config,

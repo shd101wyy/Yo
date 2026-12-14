@@ -1,0 +1,21 @@
+// GENERATORS §7 (issues/fixed/2026-12-14-a-try-in-a-generator-body-drops-its-yields-obligations-under-yo-verify.md):
+// a `try` is a yield site even when it comes before every `yield` of the body. Every
+// mode asserts the clause at run time, so the `try`'s `.Err` arm carries that check;
+// the walk still owes the clause at the `try` (refuted: `pd` fails on any byte that is
+// not a digit) and at the `yield` after it (proved).
+pragma(Pragma.Verify);
+E :: enum(Bad);
+pd :: (fn(b : u8) -> Result(i32, E))(
+  cond(
+    ((b >= u8(48)) && (b <= u8(57))) => .Ok(i32(b) - i32(48)),
+    true => .Err(.Bad)
+  )
+);
+one :: (
+  fn(b : u8, ensures(yields(g, r => r.is_ok()))) -> (g : Impl(Iterator(Item := Result(i32, E))))
+)(
+  gen({ b }() => {
+    d := try(pd(b));
+    yield(.Ok(d));
+  })
+);

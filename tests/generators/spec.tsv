@@ -1,14 +1,18 @@
-# GENERATORS.md §9.4: the contract fixtures, written by G-0c as plain files and joined to
-# tests/spec by G-3. G15a (v0.2.88) made `yields` a spec form checked at run time; G15b
-# (v0.2.89) proves it. The proof fixtures live in tests/spec/fixtures (`valid` proves,
-# `negative` is refuted or outside the subset): tests/internal/verifier-negative.test.yo
-# runs them, and scripts/verify-both-modes.py sweeps `valid` in both modes. The third
-# column says where each row is checked.
-# fixture	expected (G-3)	checked by
+# GENERATORS.md §9.4 and COROUTINES.md §6: the contract fixtures, written by G-0c as plain
+# files and joined to tests/spec by G-3. G15a (v0.2.88) made `yields` a spec form checked at
+# run time; G15b (v0.2.89) proves it. COROUTINES CV-1a (C-3, v0.2.89) adds `accepts` and
+# `completes` and checks the three at run time; their proofs are CV-1b (VERDICTS-118). The
+# proof fixtures live in tests/spec/fixtures (`valid` proves, `negative` is refuted or outside
+# the subset): tests/internal/verifier-negative.test.yo runs them, and
+# scripts/verify-both-modes.py sweeps `valid` in both modes. The third column says where each
+# row is checked.
+# fixture	expected (G-3, CV-1b)	checked by
 yields-evens	proves	tests/spec/fixtures/valid (G15b; `n` carries the bound the step needs)
 yields-sum-below	proves (both functions)	tests/spec/fixtures/valid (G15b; the consumer bounds its own count, §7 "As built")
 yields-off-by-one	refuted at the yield, counter-example an odd item	tests/spec/fixtures/negative (G15b)
 yields-try-forbidden-err	refuted at the try	tests/spec/fixtures/negative (G15b); its run-time twin is tests/cli-cases/contracts-runtime-yields-checks-a-try-failure
+yields-try-before-any-yield	refuted at the try, proved at the yield after it	tests/spec/fixtures/negative (G15b; issues/fixed/2026-12-14-a-try-in-a-generator-body-drops-its-yields-obligations-under-yo-verify.md)
+yields-try-allowed-err	proves: the try, the yield after it and the function's plain `ensures`	tests/spec/fixtures/valid (G15b; the twin of yields-try-before-any-yield)
 yields-next-arm	proves: the `.Some(x)` arm of a `next`, on the call and on a name that holds the generator	tests/spec/fixtures/valid (G15b)
 yields-next-none-arm	refuted: the `.None` arm of a `next` is reachable	tests/spec/fixtures/negative (G15b)
 yields-sum-unbounded	refuted: §7's first `sum_below`, `invariant(acc >= i64(0))` alone	tests/spec/fixtures/negative (G15b)
@@ -19,3 +23,19 @@ yields-hand-written-consumer	subset-error: a `for` or a `next()` over a hand-wri
 yields-mut-param-without-old	form error: the clause reads a `&mut` parameter's referent without old	tests/cli-cases/check-a-yields-clause-reading-a-mut-parameter-is-e0948 (E0948)
 yields-hand-written	subset-error, not ok	tests/internal/verifier-assumed.test.yo
 yields-runtime-assert	runtime mode: the assert fires at the yield of the third item	tests/cli-cases/contracts-runtime-yields-fails-at-an-item
+coro-mean	proves	runs clean (tests/coroutines.test.yo); `subset-error` (tests/internal/verifier-assumed.test.yo)
+coro-exchange	proves	runs clean (tests/coroutines.test.yo)
+coro-fill-old-mut-arg	proves	runs clean (tests/coroutines.test.yo)
+coro-yields-violated	refuted at the yield	`yields failed` at that resume: tests/cli-cases/contracts-runtime-coro-yields-fails-at-a-resume
+coro-completes-violated	refuted at each exit: a return, the body's end, a try's failure	`completes failed`, one run each: tests/cli-cases/contracts-runtime-coro-completes-fails-at-each-exit
+coro-accepts-violated	the consumer's resume refuted	`accepts failed` at the first resume and at a later one: tests/cli-cases/contracts-runtime-coro-accepts-fails-at-a-resume
+coro-accepts-generic-consumer	refuted where `a` flows to the generic consumer (ruling 2)	`accepts failed` inside the generic consumer: tests/cli-cases/contracts-runtime-coro-accepts-fails-at-a-resume
+coro-accepts-kept-under-erase	the guard stays under `--proved-checks erase`	not executed: compiling it under its verify pragma needs Z3, which the cli sandbox does not install. By construction: `accepts` is spliced in every mode outside erased code (`step_clause_checked_at_sites`), and `--proved-checks erase` strips only proved `ensures` asserts
+coro-clause-mut-arg-plain-read	form error (E0948), until Q15	tests/coroutines.test.yo (E0948)
+coro-clause-owned-arg-plain-read	form error (E0948)	tests/coroutines.test.yo (E0948)
+coro-clause-uncaptured-param	form error (E0948, G15's rule)	tests/coroutines.test.yo (E0948)
+coro-clause-mut-param-without-old	form error (E0948, G15's rule)	tests/coroutines.test.yo (E0948)
+coro-clause-wrong-binders	form error (E0948)	tests/coroutines.test.yo (E0948)
+coro-clause-unattached	form error (E0948): a hand-written coroutine states its contract on `resume`	tests/coroutines.test.yo (E0948)
+coro-clause-cannot-run	proves, or fails by D14	E0948 until CV-1b: tests/coroutines.test.yo
+coro-clause-keeps-send	—	tests/coroutines.test.yo: still `Send` with clauses that read `a`

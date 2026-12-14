@@ -38,6 +38,8 @@
   BF_EXISTS,
   BF_IMPLIES,
   BF_YIELDS,
+  BF_ACCEPTS,
+  BF_COMPLETES,
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
@@ -4857,7 +4859,7 @@ ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> 
 /// The ghost-only builtins (FORMAL_VERIFICATION.md §6): each one's evaluator
 /// rejects a use outside ghost context (`_reject_not_ghost_context`).
 _is_ghost_only_builtin :: (fn(name : &String) -> bool)(
-  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
+  (name.* == BF_FORALL) || (name.* == BF_EXISTS) || (name.* == BF_YIELDS) || (name.* == BF_ACCEPTS) || (name.* == BF_COMPLETES) || (name.* == BF_IMPLIES) || (name.* == BF_SEQ_UNIT) || (name.* == BF_SEQ_APPEND) || (name.* == BF_SEQ_LEN) || (name.* == BF_SEQ_NTH) || (name.* == BF_SEQ_OF) || (name.* == BF_PRODUCED) || (name.* == BF_DISTINCT) || (name.* == BF_STR_BYTES) || (name.* == BF_MS_SINGLE) || (name.* == BF_MS_ADD) || (name.* == BF_MS_COUNT) || (name.* == BF_MS_OF) || (name.* == BF_SET_SINGLE) || (name.* == BF_SET_ADD) || (name.* == BF_SET_CONTAINS)
 );
 _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old : bool) -> bool)(
   match(
@@ -4922,6 +4924,9 @@ requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_erased_fn : bool, 
 /// Per `ensures` entry: whether `wrap_function_body_with_contracts` splices
 /// its assert — in every mode a runtime-checkable ensures is asserted after
 /// the body, and nothing in erased code (a `logic` function or a `lemma`).
+/// A per-step clause has no assert after the body: it is checked at the
+/// steps of the `gen` or `coro` body (`step_clause_checked_at_sites`), so it
+/// is not in this list.
 /// Computed ONCE per function and handed to both the wrapper and the
 /// function's `VerifyTask.ensures_spliced`: two computations could disagree
 /// (a clause's ExprInfo can change between the splice and the task's
@@ -4934,7 +4939,15 @@ ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, ta
     out.push(
       cond(
         in_erased_fn => false,
-        true => match(enss.get(i).cloned(), .Some(p) => ensures_is_runtime_checkable(&p, table), .None => false)
+        true => match(
+          enss.get(i).cloned(),
+          // A per-step clause is not runtime-checkable as a whole: its
+          // checks are spliced at the steps of the body it is about, never
+          // after the body, so the strip's k-th assert stays the k-th clause
+          // marked here.
+          .Some(p) => ensures_is_runtime_checkable(&p, table),
+          .None => false
+        )
       )
     );
     i = (i + usize(1));
@@ -5916,4 +5929,19 @@ contract_hoist_old :: (fn(e : &AstExpr, snapshots : &mut ArrayList(AstExpr)) -> 
 contract_synth_atom :: (fn(value : &String, src_tok : &Token) -> AstExpr)(_synth_atom(value, TokenKind.Identifier, src_tok));
 contract_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(_rename_names_fresh(e, from, to));
 contract_typed_binding :: (fn(name : &String, ty : &Option(AstExpr), value : &AstExpr, src_tok : &Token) -> AstExpr)(_build_result_binding(name, ty, value, src_tok, &String.from(":=")));
-export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding);
+/// A per-step clause written as a whole `ensures(...)` argument:
+/// `yields(g, ...)`, `accepts(c, ...)` or `completes(c, ...)`.
+contract_is_step_clause :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, BF_YIELDS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_ACCEPTS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_COMPLETES, Option(usize).Some(usize(2)))
+);
+/// Whether the per-step clause `clause` is checked at its sites
+/// (VERDICTS-118's hand-over 1): `yields` and `completes` wherever an
+/// `ensures` is asserted, `accepts` wherever a `requires` entry guard is.
+/// Both are every mode outside erased code (a `logic` function or a
+/// `lemma`). The splice (`splice_yields_checks`) and the verifier's report
+/// read this one predicate; `ensures_spliced_flags` leaves such a clause out
+/// (it has no assert after the body).
+step_clause_checked_at_sites :: (fn(clause : &AstExpr, in_erased_fn : bool) -> bool)(
+  !in_erased_fn && contract_is_step_clause(clause)
+);
+export(contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites);

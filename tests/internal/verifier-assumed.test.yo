@@ -512,9 +512,11 @@ test("a contract on a c_include declaration is E0947 (no solver needed)", {
   assert(rendered.contains(String.from("E0947")), `the diagnostic carries E0947, got: ${rendered}`);
   assert(rendered.contains(String.from("a contract on a declared function")), `the diagnostic names the rule, got: ${rendered}`);
 });
-// GENERATORS §7, §9.4: a `yields` clause is never a silent `ok`. On a
-// hand-written iterator's result it is outside the subset; on a `gen` body it
-// is proved (G15b: tests/internal/verifier-negative.test.yo).
+// GENERATORS §7, §9.4 and COROUTINES CV-1a (§6): a per-step clause is never
+// a silent `ok`. On a hand-written iterator's result it is outside the
+// subset; on a `gen` body it is proved (G15b:
+// tests/internal/verifier-negative.test.yo); on a `coro` body it waits for
+// CV-1b's proof.
 /// The report whose subset construct names a `yields` clause.
 _yields_report :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyFnReport)({
   (mut(found) : Option(VerifyFnReport)) = Option(VerifyFnReport).None;
@@ -537,4 +539,25 @@ test("a yields clause on a hand-written iterator's result is outside the subset,
   hand := _yields_report(&counts);
   assert(hand.outcome == "subset-error", `count is a subset-error, got ${hand.outcome}`);
   assert(hand.subset_construct.contains(String.from("hand-written")), `the construct names the hand-written iterator: ${hand.subset_construct}`);
+});
+test("a `coro` body's per-step clause is a subset-error until CV-1b (no solver needed)", {
+  mean := _load_reports(String.from("./tests/generators/spec/coro-mean.yo"), io, true);
+  on_coro := _yields_report(&mean);
+  assert(on_coro.outcome == "subset-error", `running_mean is a subset-error, got ${on_coro.outcome}`);
+  assert(on_coro.subset_construct.contains(String.from("CV-1b")), `the construct names CV-1b: ${on_coro.subset_construct}`);
+});
+// A clause's binder at a reference `R` is a reference binding to the
+// argument's referent, as a reference parameter is in the function's own
+// clause: `w.load` through `w : &World` and `old(buf.len())` through
+// `buf : &mut ArrayList(u8)` type-check where `yo verify` evaluates the
+// predicate (issues/fixed/2026-12-14-a-coro-clauses-reference-binder-is-a-reference-to-a-reference.md).
+test("a per-step clause's reference binder reads the argument's referent (CV-1a, no solver needed)", {
+  shared := _load_reports(String.from("./tests/generators/spec/coro-clause-keeps-send.yo"), io, true);
+  on_shared := _yields_report(&shared);
+  assert(on_shared.outcome == "subset-error", `controller (R = &World) is a subset-error, got ${on_shared.outcome}`);
+  assert(on_shared.subset_construct.contains(String.from("CV-1b")), `the construct names CV-1b: ${on_shared.subset_construct}`);
+  exclusive := _load_reports(String.from("./tests/generators/spec/coro-fill-old-mut-arg.yo"), io, true);
+  on_exclusive := _yields_report(&exclusive);
+  assert(on_exclusive.outcome == "subset-error", `fill (R = &mut ArrayList(u8)) is a subset-error, got ${on_exclusive.outcome}`);
+  assert(on_exclusive.subset_construct.contains(String.from("CV-1b")), `the construct names CV-1b: ${on_exclusive.subset_construct}`);
 });

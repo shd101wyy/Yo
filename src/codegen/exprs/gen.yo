@@ -47,7 +47,7 @@
 { get_gen_yield_analysis } :: import("../../evaluator/async/await-analysis.yo");
 { GenTypeInfo, gen_type_info_of, all_gen_type_infos, all_gen_closure_fids } :: import("../../evaluator/builtins/gen.yo");
 { get_closure_capture_info, mark_io_async_sm_closure } :: import("../../function-value.yo");
-{ CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type, yield_reference_mode, is_discarded_yield } :: import("../../expr-info.yo");
+{ CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type, yield_reference_mode, is_discarded_yield, yield_entry_block, CORO_ARG_SNAPSHOT_PREFIX } :: import("../../expr-info.yo");
 {
   declare_c_var_name,
   push_declared_scope,
@@ -257,6 +257,17 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   entry_locals := ArrayList(CapturedVariable).new();
   match(&param_local, .Some(pl) => entry_locals.push(pl.clone()), .None => ());
   cbr := frame_cross_boundary(&info.body, &kinded, &param_slots, &entry_locals, &struct_id, context);
+  // The `old(...)` snapshots of a resume's argument (CV-1a) are set again
+  // where each resume enters, before anything reads them: they are the
+  // step's C locals, never frame fields, so a coroutine's size does not
+  // depend on whether its checks are emitted (VERDICTS-118's hand-over 5).
+  (si : usize) = usize(0);
+  while(si < kinded.captured_variables.len(), si = (si + usize(1)), {
+    sv := kinded.captured_variables(si).clone();
+    if(match(sv.kind, .Local => true, .Outer => false) && sv.base.name.starts_with(CORO_ARG_SNAPSHOT_PREFIX), {
+      _dropped := cbr.cross_boundary_ids.remove(&sv.base.id.to_string());
+    });
+  });
   // The parameter's local is a frame field when it crosses a `yield`, as any
   // local is (one with drop glue lives to the body's end); otherwise the
   // step's own C local.
@@ -710,6 +721,18 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.*}return __YO_STEP_PENDING;`);
   context.base.emitter.emit_string_line(`${indent.*}__yo_resume_${ks}: ;`);
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : false, is_io : false));
+  // Where the resume enters: its `accepts` checks and its argument's
+  // snapshots (CV-1a), before the argument is bound.
+  match(
+    yield_entry_block(ast_expr_id(expr)),
+    .Some(eb) => {
+      ecode := _call_generate_expr(&eb, indent.clone(), context);
+      if(ecode.len() > usize(0), {
+        context.base.emitter.emit_string_line(`${indent.*}(void)(${ecode});`);
+      });
+    },
+    .None => ()
+  );
   // A coroutine's `yield` is the resume's argument (COROUTINES C3).
   resumed := match(context.base.get_expr_info(expr), .Some(yi) => Rc.clone(yi.ty()), .None => return(codegen_fatal_expr(String.from("a `yield` has no type"))));
   cond(
@@ -734,6 +757,15 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
 generate_gen_next :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
   _generate_member_call(expr, "next", indent, context)
 );
+/// `__yo_coro_arg()` in a coroutine's step: the address of the step's
+/// argument, the argument of the resume in progress (CV-1a).
+generate_coro_arg :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  if(current_gen_step().is_none() || !_in_coro_step(), {
+    return(codegen_fatal_expr(String.from("`__yo_coro_arg()` reached codegen outside a coroutine's step")));
+  });
+  ty := match(context.base.get_expr_info(expr), .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("`__yo_coro_arg()` has no type"))));
+  `((${get_type_string(&ty, &mut context.base)})&__yo_arg)`
+});
 /// `__yo_coro_resume(self, arg)`: the `Coroutine` member's body.
 generate_coro_resume :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   rargs := match(context.base.get_expr_info(expr), .Some(ei) => match(&ei.runtime_arg_exprs_in_order(), .Some(r) => r.clone(), .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
@@ -852,7 +884,26 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     },
     .None => ()
   );
-  saved_sm_vars := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(sm_var_map));
+  saved_sm_vars := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).Some(sm_var_map.clone()));
+  // The parameter slot's entry must survive `emit_frame_step_body`, which
+  // builds the step's own map from the analysis (the parameter is no captured
+  // local there).
+  entry_param_vars := Option(HashMap(String, CapturedVariable)).None;
+  match(
+    &frame.param,
+    .Some(_) => {
+      only := HashMap(String, CapturedVariable).new();
+      match(
+        sm_var_map.get(String.from("__closure_param_0")).cloned(),
+        .Some(v) => {
+          _none := only.insert(String.from("__closure_param_0"), v);
+        },
+        .None => ()
+      );
+      entry_param_vars = Option(HashMap(String, CapturedVariable)).Some(only);
+    },
+    .None => ()
+  );
   saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(field_aliases));
   hold_ids := HashSet(usize).new();
   holds := collect_operand_holds(&frame.info.body, context);
@@ -918,7 +969,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   p_late := replace(&mut context.late_frame_entries, frame.late_entries.clone());
   p_held := replace(&mut context.late_frame_held, HashMap(String, CapturedVariable).new());
   // A coroutine's body's value is its result; a generator's has none.
-  _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, !frame.info.is_coro || is_unit_type(&frame.info.ret), "__YO_STEP_READY", context);
+  _end_drops := emit_frame_step_body(&frame.info.body, &frame.struct_id, &c, &String.new(), &frame.analysis, &frame.info.ty, &frame.capture_type, !frame.info.is_coro || is_unit_type(&frame.info.ret), "__YO_STEP_READY", &entry_param_vars, context);
   context.late_frame_entries = p_late;
   context.late_frame_held = p_held;
   gen_step_leave();
@@ -984,6 +1035,7 @@ export(
   generate_yield,
   generate_gen_next,
   generate_coro_resume,
+  generate_coro_arg,
   generate_gen_drop,
   generate_deferred_gen_steps,
   emit_gen_function_declarations

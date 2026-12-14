@@ -1,12 +1,14 @@
 // GENERATORS §7 (issues/fixed/2026-12-14-a-generator-writes-its-mut-argument-after-the-call.md):
 // `f`'s generator writes the caller's `x` through `buf` at each `next`, after `f`
-// returns, and its `ensures(buf.* == 5)` holds only at `f`'s exit. Every caller below
-// returns -1, not 5: a call to a generator function with a `&mut` parameter is outside
-// the subset, whatever consumes the generator (a `for`, a `next`, another function),
-// and so is a call to `h`, whose body binds the generator before returning it.
+// returns. Every caller below returns -1, not 5: a call to a generator function with a
+// `&mut` parameter is outside the subset, whatever consumes the generator (a `for`, a
+// `next`, another function), and so is a call to `h`, whose body binds the generator
+// before returning it. Neither states an exit `ensures` over `buf`: every mode asserts
+// one after the body, where the generator's capture has moved `buf` (E0901,
+// issues/fixed/2026-12-14-two-g15b-fixtures-are-e0901-once-every-mode-asserts-the-clauses.md).
 pragma(Pragma.Verify);
 f :: (
-  fn(buf : &mut i32, ensures(buf.* == i32(5), yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32)))
+  fn(buf : &mut i32, ensures(yields(g, v => (v >= i32(0))))) -> (g : Impl(Iterator(Item := i32)))
 )({
   buf.* = i32(5);
   gen({ buf }() => {
@@ -38,7 +40,7 @@ use_elsewhere :: (fn(ensures(r == i32(5))) -> (r : i32))({
 });
 /// The same generator, bound before it is returned: the body does not end in the
 /// `gen` expression, and the result is still a generator that writes `buf`.
-h :: (fn(buf : &mut i32, ensures(buf.* == i32(5))) -> Impl(Iterator(Item := i32)))({
+h :: (fn(buf : &mut i32, ensures(true)) -> Impl(Iterator(Item := i32)))({
   buf.* = i32(5);
   g := gen({ buf }() => {
     buf.* = i32(-1);

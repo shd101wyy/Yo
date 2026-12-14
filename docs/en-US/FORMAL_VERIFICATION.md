@@ -559,9 +559,8 @@ below :: (
 ```
 
 In every mode the clause is an assert at each `yield`, and at the `.Err`
-item a `try` yields; a proof removes no `yields` assert (`--proved-checks
-erase` removes only proved `ensures` asserts). The assert runs before the item
-is yielded, so a
+item a `try` yields; `--proved-checks erase` removes only a proved `ensures`
+assert, never a `yields` one. The assert runs before the item is yielded, so a
 clause over an item that is not `Copy` reads it through a borrow:
 `yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`. The
 clause is checked in the generator the function's body ends in, after any
