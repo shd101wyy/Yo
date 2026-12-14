@@ -435,7 +435,7 @@ append_all :: (
 
 ### 生成器的项：`yields`
 
-`ensures` 中的 `yields(g, v => P)` 表示函数带标签的结果 `g` 返回的每一项都满足 `P`。`v` 指代其中一项；`P` 读取该项以及生成器捕获的参数，其他值要通过 `old(...)` 读取，它在调用函数时取一次：
+`ensures` 中的 `yields(g, v => P)` 表示函数带标签的结果 `g` 返回的每一项都满足 `P`。`v` 指代其中一项；`P` 读取该项以及生成器按原样捕获的参数，其他值要通过 `old(...)` 读取，它在调用函数时取一次：
 
 ```yo
 below :: (
@@ -451,7 +451,20 @@ below :: (
 );
 ```
 
-在任何模式下，该子句都是每个 `yield` 处的断言，`try` 交出的 `.Err` 项处也是；目前没有证明会移除它。断言在交出该项之前运行，所以针对非 `Copy` 项的子句要通过借用读取它：`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`。该子句在函数体末尾的生成器中检查，函数体在它之前可以有其他语句。没有任何检查会到达的子句是 E0948：位于更大表达式之中的子句（`ensures(A && yields(...))`；应写作 `ensures(A, yields(...))`），无法运行的子句（含 `forall`、`exists` 或 `logic` 调用），以及函数体在其 `gen` 表达式之前就返回的子句。子句在 `old(...)` 之外读取 `&mut` 参数，或读取生成器没有捕获的参数，也是 E0948。验证器目前还不证明 `yields` 子句：它所在的函数是 `subset-error`，绝不会悄悄地成为 `ok`。
+在任何模式下，该子句都是每个 `yield` 处的断言，`try` 交出的 `.Err` 项处也是；证明不会移除任何 `yields` 断言（`--proved-checks erase` 只移除已证明的 `ensures` 断言）。断言在交出该项之前运行，所以针对非 `Copy` 项的子句要通过借用读取它：`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`。该子句在函数体末尾的生成器中检查，函数体在它之前可以有其他语句。没有任何检查会到达的子句是 E0948：位于更大表达式之中的子句（`ensures(A && yields(...))`；应写作 `ensures(A, yields(...))`），无法运行的子句（含 `forall`、`exists` 或 `logic` 调用），以及函数体在其 `gen` 表达式之前就返回的子句。子句在 `old(...)` 之外读取 `&mut` 参数，或读取生成器没有按原样捕获的参数，也是 E0948：`{ n }`、`{ &n }` 和 `{ n : n }` 捕获的是参数 `n`，而名为 `n` 却持有其他值的捕获（`{ n : m }`）不是子句所说的那个参数。
+
+有验证 pragma 时，验证器在项的两端证明该子句：
+
+- **生产者**在每个 `yield(e)` 处 —— 以及 `try` 交出的每个 `.Err` 项处 —— 欠下 `P[e/v]`，义务名为 `yields#K@row:col`，`K` 是该子句在 `ensures` 中的序号。项是一个声明常量 `__yo_yield_item<n>`，等于 `e`，所以反例会指出它。生成器函数体在函数的状态中遍历：`yield` 不改变验证器的状态，因为生成器借用的位置在它存活期间被冻结，其他代码也触及不到它的局部变量（所以没有 `yield requires`，见 `plans/backlog/GENERATORS.md` §7），生成器中的 `return` 结束生成器，不欠任何义务。`P` 读取的每个参数都是调用开始时的值，也就是消费者绑定给它的值。
+- **消费者**在对该生成器的调用（或持有生成器的名字）之上的 `for(f(args), x => …)` 每次迭代的开头，以及 `next` 的 `.Some(x)` 分支中，假定 `P[x/v]`。对生成器的 `for` 需要一个开头的 `invariant(...)` —— 没有就是 `subset-error` —— 因为每次迭代的项都是新的常量：循环就是对其脱糖后的迭代器应用 havoc 规则，开头有一个隐式的 `break`（生成器可能在任意一项处结束）。`f(args).next()` 是 `Option` 数据类型的一个新值，因此 `.None` 仍然可达。
+
+以下每一种都是 `subset-error`，绝不会成为无人证明的假设：
+
+- 手写迭代器结果上的 `yields` 子句（函数体不以 `gen` 表达式结尾），以及对这种结果的 `for` 或 `next()`：没有任何 `yield` 欠下它的子句；
+- 对带 `&mut` 参数的生成器函数的调用，例如上面的 `below`：它的生成器可能在调用返回之后、在每次 `next` 时写入该实参，无论在哪里被消费，而调用的 `ensures` 只描述函数退出时的实参；
+- 经适配器或 `Dyn` 传递的子句。
+
+第一天边界中的其余部分见 `plans/backlog/GENERATORS.md` §7。
 
 ### 规约中的纯函数
 
@@ -919,7 +932,7 @@ refuted  fn@src/math.yo:8 [verify]
 | `Box(Dyn(...))` 值（`AnyError`）：不透明，可以传递、被 `match` 绕过，但从不被读取或比较；`dyn(Box.new(e))` 在检查 `e` 之后构造一个 | ✅ 已支持 |
 | 对 `ArrayList` 变量的 `for`，开头的 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对其他集合的 `for` | ✅ 已支持（R2）；其他为后续阶段 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
-| 生成器上的 `yields(g, v => P)`（§生成器的项） | 🚧 在运行时检查；在 `verify` 中是 `subset-error` |
+| 生成器上的 `yields(g, v => P)`（§生成器的项） | ✅ 已支持（G15b） |
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |

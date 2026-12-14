@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_token, ast_expr_id, make_err_expr, clone_expr_fresh_ids, rewrite_projection_tails, projection_tail_diag_token } :: import("../../expr.yo");
-{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle } :: import("../types/function.yo");
+{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle, register_func_gen_body } :: import("../types/function.yo");
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, has_any_control_flow, unsize_reference_mode, push_active_where_trait_ids, pop_active_where_trait_ids, some_resolution, trial_body_site, record_generic_trial_error, clear_generic_trial_error } :: import("../../expr-info.yo");
 {
   Environment,
@@ -74,7 +74,7 @@ pragma(Pragma.AllowUnsafe);
   resolve_verify_mode,
   erased_fn_report_head
 } :: import("../builtins/contracts.yo");
-{ splice_yields_checks } :: import("../builtins/gen.yo");
+{ splice_yields_checks, yields_body_ends_in_gen } :: import("../builtins/gen.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, is_unknown_val, no_values, shared_values } :: import("../../value.yo");
 { type_contains_some_type_for_codegen_param, impl_param_unmet_trait, judge_function_argument_markers } :: import("../trait-checking.yo");
 {
@@ -1442,6 +1442,12 @@ try_to_implement_function_by_function_type :: (
           &ctx.expr_info_table
         )
       );
+      // GENERATORS §7 (G15b): whether the body as written ends in a `gen`
+      // expression, which the wrapped body below no longer shows; the
+      // verifier reads it at each call (`has_func_gen_body`).
+      if((contract_key.len() > usize(0)) && yields_body_ends_in_gen(&body_expr_raw), {
+        register_func_gen_body(&contract_key);
+      });
       body_expr := wrap_function_body_with_contracts(
         &body_expr_yields,
         &ck_requires,

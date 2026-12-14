@@ -354,7 +354,7 @@ G-0c re-measured this table with the drop glue a compiler would emit and two wor
 evens :: (
   fn(
     n : i32,
-    requires(n >= i32(0)),
+    requires(n >= i32(0), n <= i32(2147483646)),
     ensures(yields(g, v => ((v >= i32(0)) && (v < n) && ((v % i32(2)) == i32(0)))))
   ) -> (g : Impl(Iterator(Item := i32)))
 )(
@@ -368,15 +368,23 @@ evens :: (
   })
 );
 
-sum_below :: (fn(n : i32, requires(n >= i32(0)), ensures(r >= i64(0))) -> (r : i64))({
+sum_below :: (
+  fn(n : i32, requires(n >= i32(0), n <= i32(2147483646)), ensures(r >= i64(0))) -> (r : i64)
+)({
   mut(acc) := i64(0);
+  mut(count) := i32(0);
   for(evens(n), v => {
-    invariant(acc >= i64(0));
-    acc = (acc + i64(v));
+    invariant(acc >= i64(0), count >= i32(0), count <= n, acc <= (i64(count) << i64(31)));
+    if(count < n, {
+      acc = (acc + i64(v));
+      count = (count + i32(1));
+    });
   });
   acc
 });
 ```
+
+Both are the proof fixtures (`tests/spec/fixtures/valid/yields-evens.yo`, `yields-sum-below.yo`), corrected by G15b from this section's first text (lane `v0289/g15b`, its DESIGN QUESTIONs 1 and 2). `evens` needs `n <= i32(2147483646)`: at `n == i32(2147483647)` the last `i + i32(2)` wraps and `i >= i32(0)` breaks. `sum_below` bounds its own count: a clause says what each item satisfies and nothing about how many come, so the first text's `invariant(acc >= i64(0))` alone is not inductive (`acc + i64(v)` can wrap) and is refuted (`tests/spec/fixtures/negative/yields-sum-unbounded.yo`).
 
 - **`yields(g, v => P)`** is a specification form, legal in an `ensures` whose labelled result `g` is an iterator: every `g.next()` that returns `.Some(v)` satisfies `P`.
 - **It is written on the function**, because a caller verifies against the signature. The function's `Impl(Iterator(...))` result is one `gen` expression (G11), so the clause names that expression's `yield` sites.
@@ -408,11 +416,11 @@ copy_of :: (
 - `seq_of(g)` is the sequence a generator produces: a function of its initial captures. `yielded()` in the body is the ghost sequence of the items so far, and `produced(g)` in a consumer's `invariant` works as it does for a list.
 - A clause naming `seq_of(g)` is assumed by a caller that may never run the generator to its end, so the body must be total: every loop needs `decreases`, as in a `lemma` ([`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) §4.3). Stage 1 needs no such rule: a `yields` fact is used only at an item that was received.
 
-**As built (G-3's G15a, v0.2.88; split from G15b by the coordinator, 2026-12-12).** `yields` is a spec form (`BF_YIELDS`, `evaluate_yields`): ghost-only, `v` bound to an item of the labelled result's `Item`. Its form rules are E0948: two arguments, an `ensures` argument of its own (not inside `&&` or any other expression), the function's labelled result, a `P` that can run at a `yield` (no `forall`, `exists` or `logic` call until G15b proves one), no `return` before the `gen` expression the body ends in, and `P` reading a `&mut` parameter or a parameter the generator does not capture only through `old(...)` (`splice_yields_checks`; a clause no check reaches is an error, never silence: VERDICTS-118 amendment 3, `issues/fixed/2026-12-13-a-yields-clause-nothing-checks-is-accepted-in-silence.md`). Where `ensures` runs as asserts, each `yield(x)` of the generator the body ends in (after any statements before it) becomes `{ __yo_yields_item := x; assert(P'); yield(__yo_yields_item) }`, each `old(e)` is bound on entry, before the body's first statement, and captured by the generator, and a `try`'s `.Err` item runs the same asserts (`gen_body_yields_checks`). The verifier reports every function with a `yields` clause as a `subset-error` (a hand-written iterator's result says so), never `ok`. **G15b (v0.2.89)** is the proof: the producer's obligation at each `yield` and `try`, the consumer's assumption in a `for` over a call, and §9.4's four proof fixtures (`yields-evens`, `yields-sum-below`, `yields-off-by-one`, `yields-try-forbidden-err`).
+**As built (G-3's G15a, v0.2.88; split from G15b by the coordinator, 2026-12-12).** `yields` is a spec form (`BF_YIELDS`, `evaluate_yields`): ghost-only, `v` bound to an item of the labelled result's `Item`. Its form rules are E0948: two arguments, an `ensures` argument of its own (not inside `&&` or any other expression), the function's labelled result, a `P` that can run at a `yield` (no `forall`, `exists` or `logic` call until G15b proves one), no `return` before the `gen` expression the body ends in, and `P` reading a `&mut` parameter or a parameter the generator does not capture only through `old(...)` (`splice_yields_checks`; a clause no check reaches is an error, never silence: VERDICTS-118 amendment 3, `issues/fixed/2026-12-13-a-yields-clause-nothing-checks-is-accepted-in-silence.md`). Where `ensures` runs as asserts, each `yield(x)` of the generator the body ends in (after any statements before it) becomes `{ __yo_yields_item := x; assert(P'); yield(__yo_yields_item) }`, each `old(e)` is bound on entry, before the body's first statement, and captured by the generator, and a `try`'s `.Err` item runs the same asserts (`gen_body_yields_checks`). G15a reported every function with a `yields` clause as a `subset-error`, never `ok`. **As built (G-3's G15b, v0.2.89).** The verifier proves the clause at both ends of the item: the producer owes `P[e/v]` at each `yield(e)` and each `.Err` item a `try` yields (`yields#K@row:col`, the item a declared constant `__yo_yield_item<n>`), and the consumer assumes `P[x/v]` at the head of each iteration of a `for` over a call to the generator (or a name that holds one) and in the `.Some(x)` arm of a `next`. A generator `for` needs a leading `invariant(...)` (the havoc rule over the iterator it desugared to, an implicit `break` at the head) and a `next()` result's `.None` stays reachable. `P` reads each parameter at its entry term in the producer and at the call's argument in the consumer, and E0948 accepts a parameter `P` reads only when the generator captures it as itself (`{ n }`, `{ &n }`, `{ n : n }`), so the run-time assert reads the same value (`issues/fixed/2026-12-14-a-yields-clause-reads-a-capture-named-for-another-parameter.md`). The assert at each `yield` stays in every mode: `--proved-checks erase` strips only proved `ensures` asserts (`v0289/se`). Two soundness rules came with the second reader: a `for` or a `next()` over a hand-written iterator's result assumes nothing (a `subset-error`: no `yield` owes its clause, `issues/fixed/2026-12-14-a-consumer-assumes-a-hand-written-iterators-yields-clause.md`), and a call to a function whose body ends in a `gen` expression and that has a `&mut` parameter is a `subset-error` (its generator may write the argument after the call returns, wherever it is consumed, `issues/fixed/2026-12-14-a-generator-writes-its-mut-argument-after-the-call.md`). The proof fixtures are §9.4's four (`valid/yields-evens`, `valid/yields-sum-below`, `negative/yields-off-by-one`, `negative/yields-try-forbidden-err`) plus `valid/yields-next-arm`, `valid/yields-old`, `negative/yields-next-none-arm`, `negative/yields-sum-unbounded`, `negative/yields-for-without-invariant`, `negative/yields-mut-param-generator` and `negative/yields-hand-written-consumer`; `tests/internal/verifier-negative.test.yo` runs them.
 
 **In the verifier's subset on day one (G-3):** a function whose body is exactly one `gen` expression, with `yields` clauses; `while` with invariants, `cond`, `match`, contracted calls and `try` in its body; a `for` over a call to such a function, with a leading `invariant`.
 
-**Outside it on day one**, each a `subset-error` or `outside-subset` and never a silent `ok`: `seq_of(g)`, `yielded()` and `produced(g)`; a `gen` expression that is not a function's whole body; a `yields` clause on a hand-written iterator's result; a contract carried through an adapter or a `Dyn`; termination of the consumer's loop.
+**Outside it on day one**, each a `subset-error` or `outside-subset` and never a silent `ok`: `seq_of(g)`, `yielded()` and `produced(g)`; a `gen` expression that is not a function's whole body; a `yields` clause on a hand-written iterator's result, and a `for` or `next()` over one; a call to a generator function with a `&mut` parameter; a contract carried through an adapter or a `Dyn`; termination of the consumer's loop.
 
 ## 8. std
 
@@ -510,12 +518,12 @@ A six-program pilot ran for VERDICTS-97 (Haiku, Sonnet and Opus; one sample per 
 
 | Fixture | Expected |
 | --- | --- |
-| `evens` with its `yields` clause | proves |
-| `sum_below`, which relies on it | proves |
+| `evens` with its `yields` clause (§7's text, with the bound its step needs) | proves (`valid/yields-evens`) |
+| `sum_below`, which relies on it (§7's text, bounding its own count) | proves (`valid/yields-sum-below`); the first text's unbounded sum is refuted (`negative/yields-sum-unbounded`) |
 | a generator that yields `i + i32(1)` under the same clause | refuted, with the item as the counter-example |
 | a `try` that yields an `.Err` the clause forbids | refuted at the `try` |
 | a clause that reads a `&mut` parameter's referent without `old` | a form error |
-| a `yields` clause on a function that returns a hand-written iterator | `subset-error`, not `ok` |
+| a `yields` clause on a function that returns a hand-written iterator | `subset-error`, not `ok`; so is a `for` or a `next()` over its result (`negative/yields-hand-written-consumer`) |
 | the clause in `runtime` mode with a violating generator | the assert fires at the `yield` |
 
 ### 9.5 G-0c as built
@@ -702,7 +710,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | **G-1a** | v0.2.87 | A | **Built** (branch `v0287/g1a`). The suspension-kind parameter of the shared lowering, no language change. The kind is a field of each suspension point, one walk returns both kinds under one numbering, liveness answers per kind, body facts are independent fields, and the checker keeps one stack of suspendable bodies (ASYNC_GENERATORS §5, K1–K3 and K8; K4–K7 not foreclosed) | M | the empty emit-diff of `src/main.yo`; an internal test with a two-kind detector |
 | **G-1b** | v0.2.87 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo`. Reserving `yield` also renames every place that still spells it after G-0b: the `IoVTable` executor entry (the prelude's `yield :` field, used by `std/sys/future.yo`), the effect operation `yield : Yield` in `tests/algebraic-effects.test.yo` and in `tests/internal/formatter_fixtures/` 13 and 14, and the native I/O entry label `yield` in `tests/internal/io-native-runtime.test.yo` (below) | L | `target` mode; ASan; M1 (§9.2) and M2 (§9.3); written as a draft from the v0.2.86 cut, stacked on E-6c-2 |
 | **G-2** | v0.2.88 (the borrowing recursive generator: v0.2.89, waits for N2d) | A | **Built** (branch `v0288/gen2`, with G-3's G14; §4 "As built", §9.2's W8). G12's `yo fix` repair; `Box(I) <: Iterator`; the boxed-recursion row of §9.2 (the benchmarks themselves moved to G-1b). Beside it, the generic-impl matcher fix for `Box(C) <: Coroutine(R)` (COROUTINES §10, audit #2215 finding 5) | M | §9.2's boxed-recursion row |
-| **G-3** | v0.2.88 (G15b: v0.2.89) | A | G14 (`try`) **built with G-2** (§5 "As built"); **G15a built** (§7 "As built": `yields`, E0948, the run-time asserts); G15b, the verifier's proofs, in v0.2.89 | M | §9.4's fixtures (three in G15a, four in G15b) |
+| **G-3** | v0.2.88 (G15b: v0.2.89) | A | G14 (`try`) **built with G-2** (§5 "As built"); **G15a built** (§7 "As built": `yields`, E0948, the run-time asserts); **G15b built** (§7 "As built": the verifier's producer and consumer proofs) | M | §9.4's fixtures (three in G15a, four in G15b) |
 | **G-4** | v0.2.89 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
 | **G-5** | on demand | A, B | Stage 2 contracts: `seq_of`, `yielded`, `produced` | M–L | — |
 | **G-6** | on demand | A, B | Leaf-direct recursion; overlapped frame fields. Async generators left this row on 2026-12-08: ASYNC_GENERATORS AG-0b…AG-3 | L each | — |
