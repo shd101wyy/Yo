@@ -12,17 +12,24 @@ Found by the second reader of `v0289/coro` (`824cfc4e3..48d51b027`, finding F-C)
 { println } :: import("std/fmt");
 World :: struct(load : i64);
 Watcher :: struct(w : &World);
-impl(Watcher, Drop(
-  drop : (fn(self : &mut Self) -> unit)({
-    println(`drop reads ${self.w.load}`);
-  })
-));
+impl(
+  Watcher,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`drop reads ${self.w.load}`);
+    })
+  )
+);
 watch :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield := i64, Return := unit)))(
   coro((first : Option(Watcher)) => {
-    match(first, .Some(h) => {
-      yield(i64(0));
-      ()
-    }, .None => ());
+    match(
+      first,
+      .Some(h) => {
+        yield(i64(0));
+        ()
+      },
+      .None => ()
+    );
   })
 );
 main :: (fn() -> unit)({
