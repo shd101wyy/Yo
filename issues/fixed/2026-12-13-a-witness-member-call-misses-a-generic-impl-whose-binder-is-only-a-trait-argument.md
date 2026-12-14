@@ -9,7 +9,13 @@ serves would emit the broken C.
 - Filed: 2026-12-13 by lane `v89/fx1b`, from the FX1-b probe `p6b` re-run on the matcher fix.
 - Reproduces on develop `cf636d473` (the matcher fix of
   `issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`
-  included) and on `48856db8d`: `yo check` passes, `yo compile` fails at the C compiler.
+  included): `yo check` passes, `yo compile` fails at the C compiler.
+- Status: fixed 2026-12-13 by lane `v89/fx1b` (v0.2.89, in FX1-b's PR). The same build also
+  showed the seed consequence: with the six per-enum `AnyError` impls deleted, a builder
+  WITHOUT this fix (the v0.2.88 seed) cannot compile the tree — its own std conversion sites
+  (`fs/file.yo` and the HTTP/TLS stack) emit the undeclared identifier — so FX1-b lands the
+  blanket beside the six in v0.2.89 and the six are deleted only once the seed carries this
+  fix (v0.2.90, on the v0.2.89 seed).
 - No duplicate: the 2026-12-01 issue is the TRAIT-PREDICATE half (E0602/E0610 at the bound);
   this is the member-call half, which the fix left on the name-only scan path.
 
@@ -53,9 +59,7 @@ A receiver-bound generic impl (`impl(generic(E), Wrap(E), From(E)(…))`) matche
 scan (the receiver binds `E`), which is why the control probe compiles: only the
 trait-argument-bound shape is affected.
 
-## Fix direction (not done)
-
-Written on the branch of lane `fx1b` (v0.2.89, FX1-b); not on develop.
+## Fix
 
 `find_trait_methods_from_generic_impls(concrete_type, method_name, wanted_trait, env)`
 (`src/evaluator/values/impl.yo`): the trait-aware twin of `find_methods_from_generic_impls`,
@@ -68,7 +72,6 @@ unaffected: the recovery reads `wanted` only when the impl's own trait has the a
 base key. The witness path in `src/evaluator/exprs/property-access.yo` calls the twin with
 the full trait application it holds (`From(S)` with its `is_concrete` receiver).
 
-The fix's test, on that branch: `tests/impl.test.yo`, "a witness member call binds the trait
-argument the receiver does not name" — the blanket `From(E)` on a concrete receiver, resolved
-as a member value (the regression compiles and runs; before the fix it emitted the undeclared
-identifier).
+Test: `tests/impl.test.yo`, "a witness member call binds the trait argument the receiver
+does not name" — the blanket `From(E)` on a concrete receiver, resolved as a member value
+(the regression compiles and runs; before the fix it emitted the undeclared identifier).
