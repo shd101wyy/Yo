@@ -3774,11 +3774,11 @@ _assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
 /// What a per-step clause states a fact about, for its messages: `item` for
 /// `yields` on an iterator, `value` for `yields` on a coroutine, `argument`
 /// for `accepts`, `result` for `completes`.
-_clause_is_about :: (fn(clause : &AstExpr, result_type : &Option(AstExpr)) -> String)(
+_clause_is_about :: (fn(clause : &AstExpr, on_coro : bool) -> String)(
   cond(
     ast_expr_is_fn_call_of(clause, BF_ACCEPTS, Option(usize).None) => String.from("argument"),
     ast_expr_is_fn_call_of(clause, BF_COMPLETES, Option(usize).None) => String.from("result"),
-    match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")).is_some(), .None => false) => String.from("item"),
+    !on_coro => String.from("item"),
     true => String.from("value")
   )
 );
@@ -3806,11 +3806,11 @@ _clause_form :: (fn(clause : &AstExpr) -> String)({
 });
 /// E0948 for the per-step clause `n` written inside a larger expression: no
 /// step checks a clause that is not a whole `ensures(...)` argument.
-_nested_clause_err :: (fn(n : &AstExpr, result_type : &Option(AstExpr)) -> Result(AstExpr, AnyError))({
+_nested_clause_err :: (fn(n : &AstExpr, on_coro : bool) -> Result(AstExpr, AnyError))({
   nm := _step_clause_name(n);
   _yields_err(
     &ast_expr_token(n),
-    `This \`${nm}\` clause is part of a larger expression: a \`${nm}\` clause is a whole \`ensures(...)\` argument, checked at each ${_clause_is_about(n, result_type)} the result returns, and nothing checks one inside another expression.`,
+    `This \`${nm}\` clause is part of a larger expression: a \`${nm}\` clause is a whole \`ensures(...)\` argument, checked at each ${_clause_is_about(n, on_coro)} the result returns, and nothing checks one inside another expression.`,
     `make it an \`ensures\` argument of its own: \`ensures(A, ${_clause_form(n)})\`, not \`ensures(A && ${_clause_form(n)})\``
   )
 });
@@ -4085,11 +4085,16 @@ splice_yields_checks :: (
     env : &Environment,
     /// The evaluated clauses' info: whether a predicate can run.
     table : &ExprInfoTable,
-    /// The result's evaluated type: a coroutine's resume type `R` is read
-    /// from it.
+    /// The result's evaluated type: whether it is a coroutine, and its
+    /// resume type `R`, are read from it.
     result_ty : &TypeValue
   ) -> Result(AstExpr, AnyError)
 )({
+  // The result's kind, as `evaluate_yields` reads it: a `coro` body's
+  // coroutine, or a hand-written one (a `Yield` and no `Item`); otherwise an
+  // iterator.
+  result_slot := _coro_slot(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env))));
+  on_coro := (result_slot.is_some() || (resolve_assoc_type_for_target(result_ty, &String.from("Item"), env).is_none() && resolve_assoc_type_for_target(result_ty, &String.from("Yield"), env).is_some()));
   clauses := ArrayList(AstExpr).new();
   indices := ArrayList(usize).new();
   (ei : usize) = usize(0);
@@ -4102,7 +4107,7 @@ splice_yields_checks :: (
       match(
         _nested_step_clause(&e),
         .Some(n) => {
-          try(_nested_clause_err(&n, result_type));
+          try(_nested_clause_err(&n, on_coro));
         },
         .None => ()
       );
@@ -4117,7 +4122,7 @@ splice_yields_checks :: (
     .None => {
       first := Rc.clone(clauses(usize(0)));
       nm := _step_clause_name(&first);
-      iter := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")).is_some(), .None => false);
+      iter := !on_coro;
       try(
         _yields_err(
           &ast_expr_token(&first),
@@ -4169,7 +4174,7 @@ splice_yields_checks :: (
     match(
       _nested_step_clause(&pred),
       .Some(n) => {
-        try(_nested_clause_err(&n, result_type));
+        try(_nested_clause_err(&n, on_coro));
       },
       .None => ()
     );
@@ -4232,11 +4237,7 @@ splice_yields_checks :: (
   if(is_coro, {
     // Whether `R` is a reference: a field read on `a` then reads its
     // referent (`_subst_coro_arg`).
-    arg_is_ref := match(
-      _coro_slot(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env)))),
-      .Some(sl) => match(&sl.resume, .Some(r) => t_slot_is_borrow(r), .None => false),
-      .None => false
-    );
+    arg_is_ref := match(&result_slot, .Some(sl) => match(&sl.resume, .Some(r) => t_slot_is_borrow(r), .None => false), .None => false);
     return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env, arg_is_ref));
   });
   // A generator: one assert per clause over `__yo_yields_item`, its
