@@ -1,0 +1,38 @@
+// The hand-written twin of `agen-await-in-body`: a `Stream` whose `next` awaits
+// a child operation before it yields its one item. This is the shape an async
+// generator replaces; today it is a struct and an `io.async` body.
+{ Stream } :: import("std/async/stream");
+{ println } :: import("std/fmt");
+
+Once :: struct(done : bool);
+impl(
+  Once,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        if(self.done, {
+          return(Option(i32).None);
+        });
+        // The body's `io.await`: an async generator would suspend here.
+        io.await(io.async((io : Io) => i32(0)));
+        self.done = true;
+        Option(i32).Some(i32(1))
+      })
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(s) := Once(done : false);
+  while(true, {
+    match(
+      io.await(s.next(io)),
+      .Some(v) => println(`${v}`),
+      .None => {
+        break;
+      }
+    );
+  });
+});
+export(main);

@@ -1,0 +1,31 @@
+// The hand-written twin of `agen-cold-next-dropped`: a cold `next` future that
+// is dropped changes nothing; the stream still runs.
+{ Stream } :: import("std/async/stream");
+{ println } :: import("std/fmt");
+
+Once :: struct(done : bool);
+impl(
+  Once,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          self.done => Option(i32).None,
+          true => {
+            self.done = true;
+            Option(i32).Some(i32(1))
+          }
+        ))
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(s) := Once(done : false);
+  {
+    a := s.next(io);
+  };
+  match(io.await(s.next(io)), .Some(v) => println(`${v}`), .None => ());
+});
+export(main);
