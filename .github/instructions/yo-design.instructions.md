@@ -260,7 +260,7 @@ Stream :: trait(
 
 ```yo
 handle := io.spawn(task); // → JoinHandle(T); the receiver `io` is the task's `Io`
-result := handle.await(io); // → Option(T), blocking: main / plain fns only
+result := handle.await(); // → Option(T), blocking: main / plain fns only; runs on the Io the task was started under
 result := io.await(handle.join(io)); // → Option(T), suspending: the form inside a task (std/async)
 handle.state();
 handle.is_finished();
@@ -274,9 +274,8 @@ handle.abort();
   - Also E0909: lending it a place through an `Rc`/`Arc` deref (pass the handle, `h : &Rc(S)`, and read `h.*.f` inside), or a place rooted in a `mut(G)` / `thread_local(mut(x))` binding (another task can reassign it during the await; lend a local copy). Unmarked globals and `::` constants are fine. The `Rc` rule is checked at the call that makes the future, so arms and block tails do not hide it, and it covers index places (`&mut xs(i)`).
   - A `&T` parameter reaches C by value, so the future keeps its own copy of a lent `&` parameter (`__yo_lent_<label>`) and borrows the parameter whole: `{ &p.f }` on a `&` parameter is an error in a capture list, and a returned future reaching a `&T` parameter only through a captured closure is E0909.
   - A call through a function value is assumed to borrow every place it lends; a match-arm binding and `_ := ...` are bindings. With a borrowing future, `io.await`'s receiver must be a place (`io`, `self.io`; E0910), and a later argument of the call that makes it may not move, assign or `&mut`-lend (also as a `&mut self` receiver) a place an earlier argument lends (E0910). `dyn(v)` is E0909 when a vtable method of `v` returns a borrowing future.
-- `handle.await(io)` returns `.Some(result)` on completion, `.None` when the task was aborted (`handle.abort()`). **A `JoinHandle` is move-only (§3.13 A3): awaiting or `join` CONSUMES it** (a second is E0901); `state()`, `is_finished()`, `abort()` and `as_ptr()` borrow it.
-  - `handle.await()` is the same wait on the `Io` the task was started under (the receiver of its `io.spawn`); a terminal task is read without a call. `yo fix --handle-await` drops the argument.
-  - `handle.await(io)` is a BLOCKING poll loop in every context; inside an `io.async` body it nests the event loop (`YO_ASYNC_STRICT=1` panics there). Inside a task use `io.await(handle.join(io))`; a body that joins a captured handle moves it in (`io.async({ h }(io : Io) => io.await(h.join(io)))`).
+- `handle.await()` returns `.Some(result)` on completion, `.None` when the task was aborted (`handle.abort()`): the wait runs on the `Io` the task was started under (the receiver of its `io.spawn`), and a terminal task is read without a call. **A `JoinHandle` is move-only (§3.13 A3): awaiting or `join` CONSUMES it** (a second is E0901); `state()`, `is_finished()`, `abort()` and `as_ptr()` borrow it.
+  - `handle.await()` is a BLOCKING wait in every context; inside an `io.async` body it nests the event loop (`YO_ASYNC_STRICT=1` panics there). Inside a task use `io.await(handle.join(io))`; a body that joins a captured handle moves it in (`io.async({ h }(io : Io) => io.await(h.join(io)))`).
   - The `std/async` combinators (`join_all`, `race`, `race_first`, `any`, `any_first`, `timeout`) are futures of the same kind and take their handles BY VALUE: `io.await(join_all(handles, io))` in `main` and in a task alike. `join_all`/`race_first`/`any_first` drain the list and `timeout` consumes its handle; `race`/`any` hand the list back (`(w, rest) := io.await(race(handles, io))`) so the losers can still be aborted. Walk a handle list by borrowing in place (`hs(i).abort()`), own one with `pop()`/`remove(i)`; `get(i)` lends one (`Option(&T)`).
 - Dropping the handle without awaiting DETACHES the task (it keeps running and frees itself), which makes a fire-and-forget `io.spawn(task);` correct. Abort-on-drop is deliberately NOT the semantics.
 - `JoinHandle(T)` and `Io` are `!Send` and `!Sync` (the task lives on the spawner's loop thread).

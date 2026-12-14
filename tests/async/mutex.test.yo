@@ -66,9 +66,9 @@ test("Test mutex excludes across awaits", {
   h1 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io));
   h2 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io));
   h3 := io.spawn(worker(Arc.clone(m), &in_section, &overlaps, io));
-  _r1 := h1.await(io);
-  _r2 := h2.await(io);
-  _r3 := h3.await(io);
+  _r1 := h1.await();
+  _r2 := h2.await();
+  _r3 := h3.await();
   assert(overlaps.*.with(n => n.*) == i64(0), "no task may enter the section while another holds the lock");
   assert(m.*.get() == i64(3), "read-modify-write across an await must not lose updates");
   assert(!m.*.is_locked(), "all sections released");
@@ -90,7 +90,7 @@ test("Test mutex lock waits", {
   io.await(m.*.lock(io));
   assert(m.*.get() == i64(1), "lock should only be acquired after the releaser ran");
   m.*.unlock();
-  _done := h.await(io);
+  _done := h.await();
 });
 // ---------------------------------------------------------------------------
 // 4. WAKER-BASED acquisition: FIFO, and every waiter runs
@@ -128,11 +128,11 @@ test("Test mutex acquisition is FIFO and no waiter is lost", {
   io.await(sleep(u64(5), io));
   assert(m.*.waiter_count() == usize(5), `all five queued, got ${m.*.waiter_count().to_string()}`);
   m.*.unlock();
-  _r1 := h1.await(io);
-  _r2 := h2.await(io);
-  _r3 := h3.await(io);
-  _r4 := h4.await(io);
-  _r5 := h5.await(io);
+  _r1 := h1.await();
+  _r2 := h2.await();
+  _r3 := h3.await();
+  _r4 := h4.await();
+  _r5 := h5.await();
   ran := order.*.with(o => o.len());
   assert(ran == usize(5), `all five ran, got ${ran.to_string()}`);
   // FIFO: the queue is drained from the front, so the arrival order is the
@@ -165,7 +165,7 @@ test("Test an uncontended lock still costs no suspension", {
     return(());
   });
   h := io.spawn(body);
-  _d := h.await(io);
+  _d := h.await();
   assert(m.*.get() == i64(100), `a hundred uncontended round trips, got ${m.*.get().to_string()}`);
   assert(m.*.waiter_count() == usize(0), "and nothing ever queued");
 });
@@ -234,8 +234,8 @@ test("Test tasks contend through Arc handles, and lock borrows through them acro
   assert(m.*.waiter_count() == usize(2), "both tasks queued on the one lock");
   m.*.set(i64(1));
   m.*.unlock();
-  _a := ha.await(io);
-  rb := match(hb.await(io), .Some(v) => v, .None => i64(-1));
+  _a := ha.await();
+  rb := match(hb.await(), .Some(v) => v, .None => i64(-1));
   assert(rb == i64(111), `the with_lock task ran second, got ${rb.to_string()}`);
   assert(m.*.get() == i64(111), "both sections ran under the lock, in arrival order");
   assert(!m.*.is_locked(), "and released it");
@@ -270,7 +270,7 @@ test("Test a waiter cancelled after the lock was handed to it passes the lock on
   // The lock is handed to a, which is cancelled before it ever runs again.
   m.*.unlock();
   ha.abort();
-  assert(ha.await(io).is_none(), "a was cancelled");
+  assert(ha.await().is_none(), "a was cancelled");
   rb := io.await(timeout(hb.join(io), Duration.from_millis(i64(500)), io));
   assert(match(rb, .Ok(v) => (v == .Some(i32(2))), .Err(_) => false), "b got the lock a was handed");
   assert(m.*.get() == i64(2), "b's section ran");
@@ -302,7 +302,7 @@ test("Test tasks contend through Rc handles, and lock borrows through them acros
   assert(r.*.waiter_count() == usize(1), "the task queued on the lock through its own Rc handle");
   r.*.set(i64(1));
   r.*.unlock();
-  _a := ha.await(io);
+  _a := ha.await();
   assert(r.*.get() == i64(11), "the task's section ran under the lock");
   io.await(r.*.lock(io));
   r.*.unlock();

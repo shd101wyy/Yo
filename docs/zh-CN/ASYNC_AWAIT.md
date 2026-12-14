@@ -23,8 +23,8 @@ main :: (fn(io : Io) -> unit)({
   handle1 := io.spawn(task1);
   handle2 := io.spawn(task2);
   // 通过 handle 等待并提取结果（Option(T)）
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
+  result1 := handle1.await();
+  result2 := handle2.await();
 });
 export(main);
 ```
@@ -45,8 +45,8 @@ main :: (fn(io : Io) -> unit)({
   b := io.async((io : Io) => { /* ... */ });
   ha := io.spawn(a); // 启动 a 但不等待（消耗 a，返回它的 JoinHandle）
   hb := io.spawn(b); // 启动 b 但不等待
-  _ra := ha.await(io);
-  _rb := hb.await(io);
+  _ra := ha.await();
+  _rb := hb.await();
 });
 
 // 并行：不同线程，真正的同时执行
@@ -99,8 +99,8 @@ main :: (fn(io : Io) -> unit)({
   // handle.await 等待完成并返回 Option(T)：
   // 3. task1 恢复：counter=11→12
   // 4. task2 恢复：counter=12→22
-  handle1.await(io);
-  handle2.await(io);
+  handle1.await();
+  handle2.await();
 
   assert(counter.*.with(v => v.*) == i32(22), "both tasks interleaved and completed");
 });
@@ -155,9 +155,9 @@ handle2 := io.spawn(task2);
 handle3 := io.spawn(task3);
 
 // 然后通过 handle.await 提取结果，类型为 Option(T)
-r1 := handle1.await(io);
-r2 := handle2.await(io);
-r3 := handle3.await(io);
+r1 := handle1.await();
+r2 := handle2.await();
+r3 := handle3.await();
 ```
 
 ### Io 效应与 Using
@@ -214,8 +214,7 @@ io.await(future)          // 消耗 Future：若为冷任务则启动，等待�
 io.state(&future)             // 查询 Future 的当前状态（返回 FutureState）；借用它
 io.spawn(future)          // 消耗冷 Future 并启动但不等待，返回 JoinHandle(T)
 io.spawn(future, alloc : .Some(a)) // 同上，任务块从分配器 `a`（一个 `Allocator`）分配
-handle.await(io)              // 消耗句柄：等待已 spawn 的任务，返回 Option(T)（中止时返回 .None）；阻塞等待，用于 main / 普通 fn
-handle.await()                // 同样的等待，由任务启动时所用的 Io 驱动
+handle.await()              // 消耗句柄：在任务启动时所用的 Io 上等待该任务，返回 Option(T)（中止时返回 .None）；阻塞等待，用于 main / 普通 fn
 handle.join(io)        // 消耗句柄，得到同样 Option(T) 的 Future（std/async）：任务内部用这个
 handle.state()         // 借用句柄：任务的 FutureState（is_finished()、abort()、as_ptr() 同样借用）
 yield_now()                   // （std/async/waker）创建预完成的 Future（将控制权让给事件循环）
@@ -227,7 +226,7 @@ yield_now()                   // （std/async/waker）创建预完成的 Future�
 2. `io.await(future)` 启动冷 Future 并顺序运行至完成
 3. `io.state(&future)` 返回当前 `FutureState`，不会阻塞或启动 Future
 4. `io.spawn(future)` 消耗冷 Future 并启动但不等待——返回 `JoinHandle(T)` 以便后续 await
-5. `handle.await(io)` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。`handle.await()` 是同样的等待，运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
+5. `handle.await()` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。等待运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
 6. Future 是**只可移动**的值：`io.await` 和 `io.spawn` 消耗它，因此已中止的任务只能通过它的 `JoinHandle` 访问，读出 `.None`
 7. 所有异步代码运行在**同一线程**上——不会创建新线程
 8. `yield_now()` 挂起当前任务，将控制权让给事件循环中其他就绪的任务
@@ -256,9 +255,9 @@ main :: (fn(io : Io) -> unit)({
 
   // handle.await 等待完成并返回 Option(T)：
   // - 事件循环以轮询方式恢复 t1、t2、t3
-  r1 := h1.await(io);
-  r2 := h2.await(io);
-  r3 := h3.await(io);
+  r1 := h1.await();
+  r2 := h2.await();
+  r3 := h3.await();
 });
 ```
 
@@ -492,7 +491,7 @@ main :: (fn(io : Io) -> unit)({
   handle := io.spawn(task);
   handle.abort();
   // result 是 Option(i32).None：任务已被中止
-  result := handle.await(io);
+  result := handle.await();
   assert(result.is_none(), "an aborted task returns .None");
 });
 export(main);
@@ -545,7 +544,7 @@ ha := io.spawn(a);
 io.await(yield_now(io));
 ha.abort();
 // 中止等待方，也中止了它正在 await 的 Future。
-assert(ha.await(io).is_none(), "the aborted task reads .None");
+assert(ha.await().is_none(), "the aborted task reads .None");
 ```
 
 `std/async` 的 `timeout(fut, d, io)` 建立在 `abort` 之上：它把 Future 作为一个有作用域的
@@ -600,7 +599,7 @@ main :: (fn(io : Io) -> unit)({
   // 任务结束后：Completed
   io.await(yield_now(io));
   assert(h.state() == FutureState.Completed, "done task is Completed");
-  r := h.await(io);
+  r := h.await();
   assert(r == .Some(i32(42)), "the handle yields the result");
 });
 export(main);
@@ -767,7 +766,7 @@ export(main);
 
 ### 在任务内部等待 spawn 出来的任务
 
-`handle.await(io)` 是**阻塞等待**：它会反复驱动事件循环，直到对应的 handle 完成。
+`handle.await()` 是**阻塞等待**：它会反复驱动事件循环，直到对应的 handle 完成。
 在 `main` 或任何普通 `fn` 里这正是你想要的。但在 `io.async` 体内部，它会**嵌套事件循环**：
 正在等待的任务仍留在 C 栈上，由内层循环去运行其他任务；栈上位于它下面的任务在这次等待返回
 之前都无法恢复执行，如果被等待的工作恰好依赖其中某个任务，程序就会死锁。设置
@@ -1128,7 +1127,7 @@ main :: (fn(io : Io) -> unit)({
   h := io.spawn(task);
   // spawn 消耗 `task`：它的引用移入 JoinHandle，运行中的任务（事件循环）
   // 再 +1（refcount=2）
-  _r := h.await(io);
+  _r := h.await();
   // 等待完成，读出结果
   // 任务完成，事件循环释放引用（refcount=1）
   // h 离开作用域（refcount=0，被释放）
@@ -1149,7 +1148,7 @@ export(main);
 
 **`JoinHandle(T)` 持有一个引用。** `io.spawn` 返回一个只可移动的值结构体，它持有
 任务 Future 的一个引用：`io.spawn` 消耗了 Future，它的引用移入句柄。句柄没有 `Clone`，
-因此一个任务只有一个句柄。await 它（`h.await(io)`，或 `io.await(h.join(io))`）会
+因此一个任务只有一个句柄。await 它（`h.await()`，或 `io.await(h.join(io))`）会
 消耗它：结果从任务中移出，句柄的引用被释放。一个未被 await 就被丢弃的句柄会**分离**
 任务：它的 `Drop` 释放引用，任务继续运行，并在结束时释放自己，因此一句即发即弃的
 `io.spawn(task);` 不会泄漏任何东西。
@@ -1472,8 +1471,8 @@ result := io.await(task);
 handle1 := io.spawn(task1);
 handle2 := io.spawn(task2);
 // spawn 后任务正在运行——handle.await 返回 Option(T)
-r1 := handle1.await(io);
-r2 := handle2.await(io);
+r1 := handle1.await();
+r2 := handle2.await();
 ```
 
 ### 示例：使用 Spawn 的并发任务
@@ -1503,8 +1502,8 @@ main :: (fn(io : Io) -> unit)({
   handle1 := io.spawn(task1);
   handle2 := io.spawn(task2);
   // 两者通过交替执行运行：counter = 22
-  result1 := handle1.await(io);
-  result2 := handle2.await(io);
+  result1 := handle1.await();
+  result2 := handle2.await();
 });
 export(main);
 ```
@@ -1617,7 +1616,7 @@ main :: (fn(io : Io) -> unit)({
   io.await(m.*.lock(io));
   m.*.set(m.*.get() + i64(1));
   m.*.unlock();
-  h.await(io);
+  h.await();
   assert(m.*.get() == i64(2), "both sections ran under the lock");
 });
 export(main);
@@ -1684,8 +1683,8 @@ result := io.await(task);
 // 并发：启动任务但不等待，然后 await handle
 handle1 := io.spawn(task1);
 handle2 := io.spawn(task2);
-r1 := handle1.await(io); // Option(T)
-r2 := handle2.await(io); // Option(T)
+r1 := handle1.await(); // Option(T)
+r2 := handle2.await(); // Option(T)
 ```
 
 ### 核心原则
@@ -1693,7 +1692,7 @@ r2 := handle2.await(io); // Option(T)
 1. **惰性执行** — `io.async(fn)` 创建冷 Future
 2. **`io.await(task)`** — 启动冷任务，顺序运行至完成
 3. **`io.spawn(task)`** — 启动冷任务但不等待，返回 `JoinHandle(T)`
-4. **`handle.await(io)`** — 等待已 spawn 的任务，返回 `Option(T)`（中止时返回 `.None`）
+4. **`handle.await()`** — 等待已 spawn 的任务，返回 `Option(T)`（中止时返回 `.None`）
 5. **单线程** — 所有异步代码运行在调用线程上
 6. **`yield_now()` 让出** — 挂起任务，将控制权交给其他就绪任务
 7. **状态机** — 编译器将每个 `io.await` 变换为状态转换
