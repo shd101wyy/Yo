@@ -1132,7 +1132,61 @@ test("Arms yielding &mut bindings move them into the binding", {
   _rr_same_arms(&mut y, false);
   assert((x.n == i32(1)) && (y.n == i32(1)), "written through the moved reference");
 });
-// A discarded statement moves its `&mut` binding leaves too.
+// An arm yielding `h` beside an arm that moves it: `h` moves once on each
+// path, and is moved after the chain.
+_rr_arm_beside_move :: (fn(h : &mut _RrS, c : bool) -> unit)({
+  t := cond(c => h, true => {
+    a := h;
+    a
+  });
+  t.n = (t.n + i32(1));
+});
+_RrAB :: enum(A, B);
+_rr_arm_beside_move_match :: (fn(h : &mut _RrS, x : _RrAB) -> unit)({
+  t := match(
+    x,
+    .A => h,
+    .B => {
+      r := h;
+      r.n = i32(0);
+      r
+    }
+  );
+  t.n = (t.n + i32(1));
+});
+_rr_arm_beside_move_stmt :: (fn(h : &mut _RrS, c : bool) -> unit)({
+  cond(c => h, true => {
+    a := h;
+    a
+  });
+});
+comptime_expect_error(
+  _rr_arm_beside_move_then_use :: (fn(h : &mut _RrS, c : bool) -> unit)({
+    t := cond(c => h, true => {
+      a := h;
+      a
+    });
+    t.n = i32(1);
+    h.n = i32(2);
+  }),
+  "use of moved value: `h`"
+);
+test("An arm yielding a &mut binding beside an arm that moves it", {
+  mut(s) := _RrS(n : i32(3));
+  _rr_arm_beside_move(&mut s, true);
+  assert(s.n == i32(4), "the yielding arm");
+  _rr_arm_beside_move(&mut s, false);
+  assert(s.n == i32(5), "the moving arm");
+  _rr_arm_beside_move_match(&mut s, _RrAB.A);
+  assert(s.n == i32(6), "a match's yielding arm");
+  _rr_arm_beside_move_match(&mut s, _RrAB.B);
+  assert(s.n == i32(1), "a match's moving arm");
+  _rr_arm_beside_move_stmt(&mut s, true);
+  assert(s.n == i32(1), "a discarded chain");
+});
+// A leaf a discarded block, `cond` or `match` yields moves, as an owned
+// move-only leaf does; a bare `h;` moves nothing, as `t;`
+// (issues/questions/2026-12-14-does-a-discarded-bare-place-statement-move.md).
 comptime_expect_error(
   _rr_stmt_moves :: (fn(h : &mut _RrS, c : bool) -> unit)({
     cond(c => h, true => _rr_bump(h));
@@ -1141,12 +1195,83 @@ comptime_expect_error(
   "use of moved value: `h`"
 );
 comptime_expect_error(
-  _rr_bare_stmt_moves :: (fn(h : &mut _RrS) -> unit)({
-    h;
+  _rr_block_stmt_moves :: (fn(h : &mut _RrS) -> unit)({
+    {
+      h
+    };
     h.n = i32(1);
   }),
   "use of moved value: `h`"
 );
+_rr_bare_stmt_keeps :: (fn(h : &mut _RrS, k : i32) -> unit)({
+  h;
+  mut(i) := i32(0);
+  while(i < k, i = (i + i32(1)), {
+    h;
+  });
+  h.n = (h.n + i32(1));
+});
+_RrTok :: struct(n : i32);
+impl(_RrTok, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+_rr_use_tok :: (fn(t : _RrTok) -> i32)(t.n);
+_rr_bare_owned_keeps :: (fn() -> i32)({
+  t := _RrTok(n : i32(9));
+  t;
+  _rr_use_tok(t)
+});
+comptime_expect_error(
+  _rr_block_owned_moves :: (fn() -> i32)({
+    t := _RrTok(n : i32(9));
+    {
+      t
+    };
+    _rr_use_tok(t)
+  }),
+  "use of moved value: `t`"
+);
+test("A bare binding statement moves nothing", {
+  mut(s) := _RrS(n : i32(0));
+  _rr_bare_stmt_keeps(&mut s, i32(3));
+  assert(s.n == i32(1), "`h;` leaves `h` usable");
+  assert(_rr_bare_owned_keeps() == i32(9), "`t;` leaves `t` usable");
+});
+// A typed declaration of a reference reborrows what its chain's leaves hold
+// until its last use, and codegen emits each binding leaf as its pointer
+// (issues/fixed/2026-12-14-a-typed-reference-declaration-of-a-result-chain-emits-the-leaves-as-values.md).
+_rr_typed_chain :: (fn(m1 : &mut _RrS, m2 : &mut _RrS, c : bool) -> unit)({
+  (a : &mut _RrS) = cond(c => m1, true => m2);
+  a.n = (a.n + i32(1));
+  m1.n = (m1.n + i32(10));
+});
+_rr_typed_block :: (fn(m : &mut _RrS) -> unit)({
+  (a : &mut _RrS) = {
+    m
+  };
+  a.n = (a.n + i32(5));
+});
+_rr_typed_shared :: (fn(r1 : &_RrS, r2 : &_RrS, c : bool) -> i32)({
+  (a : &_RrS) = cond(c => r1, true => r2);
+  (a.n + r1.n)
+});
+comptime_expect_error(
+  _rr_typed_chain_alias :: (fn(m1 : &mut _RrS, m2 : &mut _RrS, c : bool) -> unit)({
+    (a : &mut _RrS) = cond(c => m1, true => m2);
+    m2.n = i32(2);
+    a.n = i32(1);
+  }),
+  "`a` borrows `m2`"
+);
+test("A typed reference declaration of a result chain reborrows its leaves", {
+  mut(x) := _RrS(n : i32(0));
+  mut(y) := _RrS(n : i32(0));
+  _rr_typed_chain(&mut x, &mut y, true);
+  assert((x.n == i32(11)) && (y.n == i32(0)), "the first arm");
+  _rr_typed_chain(&mut x, &mut y, false);
+  assert((x.n == i32(21)) && (y.n == i32(1)), "the second arm");
+  _rr_typed_block(&mut y);
+  assert(y.n == i32(6), "a block");
+  assert(_rr_typed_shared(&x, &y, false) == i32(27), "a shared chain");
+});
 // A `&mut` result forwarded from a generic impl's projection method (P8b).
 _RrBag :: struct(items : ArrayList(i32));
 impl(_RrBag, at_mut : (fn(self : &mut Self, i : usize) -> &mut i32)(self.items.index_mut(i)));

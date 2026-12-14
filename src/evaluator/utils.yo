@@ -8907,11 +8907,23 @@ chain_leaf_moved_variable :: (fn(leaf : &AstExpr, ctx : &EvalContext) -> Option(
     )
   )
 );
-/// Consume each moved leaf of `leaves` (`chain_leaf_moved_variable`): the
-/// ordinary consume path, so a later use, a move inside a loop and a move on
-/// one branch are judged as for any move-only value. A variable two arms
-/// yield (`cond(c => m, true => m)`) is moved once.
-consume_moved_chain_leaf_list :: (fn(leaves : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+/// `tok` lies inside `e`: in its module, between its first and last token.
+_token_within_expr :: (fn(tok : &Token, e : &AstExpr) -> bool)({
+  root := ast_expr_token(e);
+  (tok.*.*.module_path == root.*.module_path) && (_first_token_of(e, &root).*.character <= tok.*.*.character) && (tok.*.*.character <= _last_token_of(e, &root).*.character)
+});
+/// Consume each moved leaf of `leaves` (`chain_leaf_moved_variable`), the
+/// result-chain leaves of `chain`: the ordinary consume path, so a later use,
+/// a move inside a loop and a move on one branch are judged as for any
+/// move-only value. A variable two arms yield (`cond(c => m, true => m)`) is
+/// moved once.
+/// A variable already moved inside `chain` was moved on another arm's path
+/// (`cond(c => m, true => { a := m; a })`): reading it as this arm's leaf
+/// after a move on the arm's own path is E0901 at the read, so the move in
+/// the chain is another path's. The arms' join marked it moved where the
+/// chain ends, as for an owned value one arm moves; the leaf moves it on its
+/// own path, which is checked as an access here, and it stays moved.
+consume_moved_chain_leaf_list :: (fn(chain : &AstExpr, leaves : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   moved_ids := ArrayList(usize).new();
   (i : usize) = usize(0);
   while(i < leaves.len(), i = (i + usize(1)), {
@@ -8927,7 +8939,13 @@ consume_moved_chain_leaf_list :: (fn(leaves : &ArrayList(AstExpr), env : &Enviro
         });
         if(!seen, {
           moved_ids.push(mv_id);
-          try(_consume_reference_leaf(&leaf, &mv, &match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf)), .Some(li) => li.env(), .None => Rc.clone(env.*)), ctx));
+          leaf_env := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf)), .Some(li) => li.env(), .None => Rc.clone(env.*));
+          moved_in_chain := match(mv.*.consumed_at_token(), .Some(ct) => _token_within_expr(&ct, chain), .None => false);
+          if(moved_in_chain, {
+            try(access_move(&mv, ast_expr_token(&leaf), &leaf_env, ctx));
+          }, {
+            try(_consume_reference_leaf(&leaf, &mv, &leaf_env, ctx));
+          });
         });
       },
       .None => ()
@@ -8936,13 +8954,13 @@ consume_moved_chain_leaf_list :: (fn(leaves : &ArrayList(AstExpr), env : &Enviro
   .Ok(())
 });
 /// A statement whose value is discarded and whose result-chain leaves read
-/// as references (`evaluate_begin_expression`): each `&mut` reference
-/// binding among them moves there, as it does into a `:=` binding (a
-/// discarded `cond(c => m, true => f(m));` moves `m`, as Rust's does).
+/// as references (`evaluate_begin_expression`): a leaf a discarded block,
+/// `cond` or `match` yields moves, as an owned move-only leaf does; a bare
+/// `m;` moves nothing, as `t;` (the caller does not reach here for it).
 consume_moved_chain_leaves :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   leaves := ArrayList(AstExpr).new();
   result_chain_leaves_into(e, &mut leaves, u32(0), deref_rule_applies(ast_expr_token(e), ctx), ctx);
-  consume_moved_chain_leaf_list(&leaves, env, ctx)
+  consume_moved_chain_leaf_list(e, &leaves, env, ctx)
 });
 /// An arm value that leaves the chain instead of yielding to it.
 _ref_chain_leaves_the_chain :: (fn(e : &AstExpr) -> bool)(

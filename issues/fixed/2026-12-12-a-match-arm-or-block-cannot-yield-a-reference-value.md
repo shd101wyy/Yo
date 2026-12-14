@@ -107,7 +107,8 @@ machinery.
 - **A function result** (P8b, VERDICTS-45). `rewrite_projection_tails` (`src/expr.yo`) marks a result leaf
   written as a call with `PROJECTION_*_CALL_PATH`, wrapped as `addr_of(call)`, when the call's head can reach a
   binding. Operators, field reads and compiler forms are not marked: a head the evaluator reaches by spelling
-  (`is_builtin_call_head_name`: `dyn`, `upcast`, `unsafe`, `return`, the unit `()`) or a `__yo_` name keeps its
+  (`is_builtin_call_head_name`: `dyn`, `upcast`, `unsafe`, `return`, the unit `()`), `comptime(...)` or a
+  `__yo_` name keeps its
   position's expected type
   (`issues/fixed/2026-12-14-a-dyn-lend-as-a-projection-result-loses-its-expected-type.md`).
   - `evaluate_address_call` (`src/evaluator/builtins/ptr-fns.yo`) lends a projection call on as `&f(x)` is.
@@ -116,13 +117,14 @@ machinery.
   - `rrb_forward_bare` and the cli case `projection-body-value-call-tail` cover this.
 - **A statement whose value is discarded.** `evaluate_begin_expression` registers a statement's result-chain
   leaves (`ref_chain_leaves_of`), as a `:=` initializer's are. So `h;`, `cond(c => h, true => h);` and
-  `{ bump(h) };` read each leaf as the reference, and a `&mut` binding leaf (`h`) moves there, as into a `:=`
-  binding (`consume_moved_chain_leaves`).
+  `{ bump(h) };` read each leaf as the reference. A `&mut` binding leaf (`h`) a discarded block, `cond` or
+  `match` yields moves there, as into a `:=` binding (`consume_moved_chain_leaves`); a bare `h;` moves nothing,
+  as `t;` of an owned value does not.
 - **A block whose tail names its own reference binding** (`{ r := bump(h); r }`, `{ m := &mut x; m }`).
   - `ref_chain_leaves_of` takes the tail as a leaf when the binding is a local borrow or its initializer is a
     reference chain (`block_local_tail_binding`, `src/evaluator/utils.yo`).
   - The binding's roots are the block's own origin, which `origin_scope_close` computed while the binding's
-    borrow entries still existed (`_chain_leaves_into`). A root that is a local of the block stays E0911.
+    borrow entries still existed (`result_chain_leaves_into`). A root that is a local of the block stays E0911.
 - **An arm that yields a `&mut` reference binding** (`match(c, true => h, false => bump(h))`). The binding
   moves `h` (VERDICTS-76 Q1 row 11): the consume reads the variable the leaf's identifier resolved
   (`source_variable`), not the arm block's temporary that shares the leaf's node, once per variable. (A first

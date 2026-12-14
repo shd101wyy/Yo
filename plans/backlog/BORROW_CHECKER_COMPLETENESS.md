@@ -408,12 +408,14 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   other call is judged as written. The "write `&r.get()`" clause of the decision-24 message is deleted, and `rrb_forward_bare` is positive.
   The field-read half and `through_cell` are open. P2's R-TAIL leaves now also cover a statement whose value is
   discarded, a block whose tail names its own reference binding (the block's scope-closed origin), and a shape
-  form's lowering (marked by node). A `&mut` binding an arm yields or a discarded statement reads moves, through the
-  variable the leaf's read resolved, not the arm block's temporary
+  form's lowering (marked by node). A `&mut` binding an arm yields moves, through the variable the leaf's read
+  resolved, not the arm block's temporary, whether the result is bound or a discarded block/`cond`/`match`; a bare
+  `m;` moves nothing, as `t;` (`issues/questions/2026-12-14-does-a-discarded-bare-place-statement-move.md`)
   (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`,
   `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`). Open neighbours:
-  `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`
-  and `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
+  `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`,
+  `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md` and
+  `issues/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`.
 - 2026-11-09: R3 landed (VERDICTS-23: a specialization keeps the declared shape of its slots). A by-value slot whose
   type becomes a reference at a specialization (`-> T` / `v : T` at `T := &U`) is `ValueSlot(&U)`, a node of its own
   next to the borrow `Reference` slot, so `-> T` is a reference VALUE (a pointer), no longer lowered as a projection,

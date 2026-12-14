@@ -2431,9 +2431,11 @@ _evaluate_begin_expression_impl :: (
         evaluated_res := evaluate_expression_raw(&expr_to_eval, &env, ctx);
         _register_chain_leaves(&stmt_leaves, false);
         evaluated := try(evaluated_res);
-        // Each `&mut` reference binding among those leaves moves there, as
-        // into a `:=` binding (VERDICTS-76 Q1).
-        if(stmt_leaves.is_some(), {
+        // A `&mut` reference binding among those leaves moves there
+        // (VERDICTS-76 Q1): a leaf a discarded block, `cond` or `match`
+        // yields moves, as an owned move-only leaf does; a bare `m;` moves
+        // nothing, as `t;`.
+        if(stmt_leaves.is_some() && !ast_expr_is_atom(&expr_to_eval), {
           try(consume_moved_chain_leaves(&ast_rewritten_node(&evaluated), &env, ctx));
         });
         deref_exempt_clear();

@@ -53,15 +53,28 @@ lane reads as references, were never moved at all.
 
 Fixed 2026-12-14 on `v0289/armref`. A moved leaf consumes its OWN variable: the one the identifier read
 resolved (`ExprInfo.source_variable`, which the shared block keeps), through the ordinary consume path
-(`consume_reference_leaf`, `src/evaluator/utils.yo`), once per variable (`cond(c => h, true => h)` moves `h`
-once). A discarded statement whose leaves read as references moves its `&mut` binding leaves the same way
-(`consume_moved_chain_leaves`, called from `evaluate_begin_expression`), as Rust's does.
+(`consume_moved_chain_leaf_list`, `src/evaluator/utils.yo`, which calls `_consume_reference_leaf`), once per
+variable (`cond(c => h, true => h)` moves `h` once). So a later use, a move inside a loop and a move on one
+branch are judged as for any move-only value. A variable another arm of the same chain moved
+(`cond(c => h, true => { a := h; a })`) is marked moved where the arms meet, as an owned value one arm moves is;
+the leaf moves it on its own path, checked as an access, and it stays moved after the chain.
+
+A statement whose value is discarded moves its `&mut` binding leaves the same way when it is a block, `cond` or
+`match` (`consume_moved_chain_leaves`, called from `evaluate_begin_expression`): `{ h };` and
+`cond(c => h, true => bump(h));` move `h`, as `{ t };` moves an owned move-only `t`. A bare `h;` (or `(h);`)
+moves nothing, as `t;` moves nothing
+(`issues/questions/2026-12-14-does-a-discarded-bare-place-statement-move.md`).
 
 ## Test
 
 - `tests/origins/unsound/v76-mut-ref-move-cond-leaves.yo` (E0901 again) and the new positive control
   `tests/origins/unsound/v76-mut-ref-move-cond-leaves-pos.yo` (rejected by develop, accepted and run under ASan
   after): `scripts/origins-unsound.sh`.
-- `tests/origins/reference-read-rule.test.yo`: `_rr_arm_moves`, `_rr_arm_moves_both`, `_rr_stmt_moves`,
-  `_rr_bare_stmt_moves` (E0901 on the moved binding), `_rr_same_arms` (two arms, one move), and `_rr_statements`
-  rewritten so `h` is read last.
+- `tests/origins/reference-read-rule.test.yo`:
+  - E0901 on the moved binding: `_rr_arm_moves`, `_rr_arm_moves_both`, `_rr_stmt_moves`, `_rr_block_stmt_moves`
+    (`{ h };`) and `_rr_arm_beside_move_then_use`.
+  - `_rr_same_arms` (two arms, one move), and `_rr_statements` rewritten so `h` is read last.
+  - An arm yielding `h` beside an arm that moves it is accepted and runs: `_rr_arm_beside_move` (`cond`),
+    `_rr_arm_beside_move_match` (`match`) and `_rr_arm_beside_move_stmt` (discarded).
+  - A bare statement moves nothing: `_rr_bare_stmt_keeps` (`h;`, also in a `while` body) and
+    `_rr_bare_owned_keeps` (`t;`); `_rr_block_owned_moves` (`{ t };`, E0901) is the owned parity row.

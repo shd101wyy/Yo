@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id,
   ast_rewritten_node
 } :: import("../../expr.yo");
-{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand } :: import("../../expr-info.yo");
+{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, note_chain_ref_leaves } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -194,6 +194,10 @@ pragma(Pragma.AllowUnsafe);
   _static_origin_reject,
   OriginRootPlace,
   deref_rule_applies,
+  ref_chain_leaves_of,
+  chain_ref_leaf_register,
+  chain_ref_leaf_forget,
+  is_result_chain_node,
   reject_reference_without_deref,
   ref_payload_source,
   is_reference_read,
@@ -3170,7 +3174,31 @@ evaluate_assignment :: (
   // (`_evaluate_reference_field_store_lend`, VERDICTS-78 Q1).
   dw_lend_is_mut := ast_expr_is_fn_call_of(&rhs, BK_BORROW_MUT, Option(usize).Some(usize(1)));
   dw_lend := (is_deref_write && t_slot_is_borrow(&variable_value_type(&variable)) && (dw_lend_is_mut || ast_expr_is_fn_call_of(&rhs, BF_ADDRESS_OF, Option(usize).Some(usize(1)))));
-  (rhs_evaled : AstExpr) = if(dw_lend, try(_evaluate_reference_field_store_lend(&rhs, dw_lend_is_mut, &lhs_resolved, &env, ctx)), try(evaluate_expression_raw(&rhs, &env, ctx)));
+  // R-TAIL at a typed declaration of a reference (`(a : &mut T) =
+  // cond(c => m1, true => m2)`): each leaf of a result chain whose leaves are
+  // all references reads as the reference, as for `:=`, and codegen emits a
+  // reference-binding leaf as the pointer it holds. The declaration
+  // reborrows what the leaves hold (`bind` below), so no leaf moves.
+  typed_chain_leaves := if(is_typed_binding_lhs && t_slot_is_borrow(&variable_value_type(&variable)) && is_result_chain_node(&rhs) && ctx.is_evaluating_function_body_or_async_block.is_some(), ref_chain_leaves_of(&rhs, &env, deref_rule_applies(ast_expr_token(&rhs), ctx)), Option(ArrayList(AstExpr)).None);
+  match(
+    &typed_chain_leaves,
+    .Some(tcl) => {
+      (tcl_i : usize) = usize(0);
+      while(tcl_i < tcl.len(), tcl_i = (tcl_i + usize(1)), chain_ref_leaf_register(ast_expr_token(&tcl(tcl_i))));
+      note_chain_ref_leaves(tcl);
+    },
+    .None => ()
+  );
+  rhs_evaled_res := if(dw_lend, _evaluate_reference_field_store_lend(&rhs, dw_lend_is_mut, &lhs_resolved, &env, ctx), evaluate_expression_raw(&rhs, &env, ctx));
+  match(
+    &typed_chain_leaves,
+    .Some(tcl) => {
+      (tcf_i : usize) = usize(0);
+      while(tcf_i < tcl.len(), tcf_i = (tcf_i + usize(1)), chain_ref_leaf_forget(ast_expr_token(&tcl(tcf_i))));
+    },
+    .None => ()
+  );
+  (rhs_evaled : AstExpr) = try(rhs_evaled_res);
   ctx.expected_type = old_expected;
   rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_evaled));
   if(rhs_info_opt.is_none(), {
