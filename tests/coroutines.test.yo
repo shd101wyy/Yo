@@ -7,6 +7,7 @@
 { String } :: import("std/string");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
+{ sleep } :: import("std/sys/timer");
 // --- the shapes of COROUTINES.md §1 -------------------------------------------
 /// The running mean of the values it is resumed with, until a negative one.
 running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
@@ -820,4 +821,230 @@ test("a clause on a hand-written coroutine is E0948 (CV-1a)", {
     _f :: (fn(ensures(yields(c, (a, v) => (v >= i64(0))))) -> (c : CvCounter))(CvCounter(n : i64(0)));
     _c := _f();
   }, "does not end in a `coro` expression");
+});
+// --- review of 2026-12-14: drop is a use, lends, origins (C2, C16) -------------
+/// What every `Watcher`'s drop has read, through the world it borrows.
+(mut(g_watch_reads) : i64) = i64(0);
+/// A struct of one borrow whose `Drop` reads through it: a value with drop
+/// glue that carries the resume argument's origin.
+Watcher :: struct(w : &World);
+impl(
+  Watcher,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_watch_reads = (g_watch_reads + self.w.load);
+    })
+  )
+);
+test("a resume argument with drop glue is live until its drop (C16, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : Watcher) => {
+      yield(i64(0));
+      yield(i64(1));
+    });
+  }, "its drop reads it");
+  comptime_expect_error({
+    _c := coro((first : Watcher) => {
+      mut(h) := first;
+      h = yield(i64(0));
+      h = yield(i64(1));
+    });
+  }, "The old value of `h` carries the resume argument's origin");
+  comptime_expect_error({
+    _c := coro((first : Watcher) => {
+      drop(first);
+      k := i64(1);
+      cond((k > i64(0)) => yield(i64(10)), true => yield(i64(11)));
+      yield(i64(12));
+    });
+  }, "a temporary kept to the end of its block");
+});
+/// The argument dropped before the first `yield`, and each later one
+/// dropped where it resumes.
+watch_and_drop :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
+  coro((first : Watcher) => {
+    h := first;
+    drop(h);
+    yield(i64(0));
+    yield(i64(1));
+  })
+);
+test("a resume argument with drop glue moved before the yield", {
+  g_watch_reads = i64(0);
+  mut(c) := watch_and_drop();
+  {
+    w := World(tick : u64(0), load : i64(5));
+    c.resume(Watcher(w : &w));
+  };
+  v := World(tick : u64(1), load : i64(7));
+  c.resume(Watcher(w : &v));
+  c.resume(Watcher(w : &v));
+  r := g_watch_reads;
+  assert(r == i64(19), "each argument is read by its drop while its world lives: 5 + 7 + 7");
+});
+test("a lend through the resume argument does not leave the body (C2, E0923)", {
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      yield(&first.load);
+    });
+  }, "carries the resume argument's origin and cannot be yielded");
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      w := yield(&g_static_world.load);
+      yield(&w.load);
+    });
+  }, "carries the resume argument's origin and cannot be yielded");
+});
+(g_static_world : World) = World(tick : u64(0), load : i64(3));
+test("a struct of borrows a yield returns is never static (C16, O10, E0923)", {
+  comptime_expect_error({
+    _c := coro((first : Probe) => {
+      a := first.n;
+      f := yield(a > i64(0));
+      keep_static(f.world);
+    });
+  }, "static");
+  comptime_expect_error({
+    _c := coro((first : Probe) => {
+      keep_static(first.world);
+      yield(true);
+    });
+  }, "static");
+});
+test("a borrowed argument a yield returns lives for one resume (C16, E0942)", {
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      a := first.load;
+      w := yield(a);
+      yield(i64(1));
+      yield(w.load);
+    });
+  }, "is live across this `yield`");
+  comptime_expect_error({
+    _c := coro((first : &mut World) => {
+      a := first.load;
+      w := yield(a);
+      yield(i64(1));
+      w.load = i64(0);
+    });
+  }, "is live across this `yield`");
+});
+/// Each argument bound afresh in one scope, read before the next `yield`
+/// (VERDICTS-117's `coro-arg-two-fresh-in-one-scope` at `&World`).
+two_fresh :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+  coro((first : &World) => {
+    a := first.load;
+    w1 := yield(a);
+    b := w1.load;
+    w2 := yield(b);
+    w2.load
+  })
+);
+test("two arguments bound afresh in one scope", {
+  mut(c) := two_fresh();
+  x := World(tick : u64(0), load : i64(1));
+  assert(match(c.resume(&x), .Yielded(v) => (v == i64(1)), .Complete(_) => false), "1");
+  {
+    y := World(tick : u64(1), load : i64(2));
+    assert(match(c.resume(&y), .Yielded(v) => (v == i64(2)), .Complete(_) => false), "2");
+  };
+  z := World(tick : u64(2), load : i64(4));
+  assert(match(c.resume(&z), .Yielded(_) => false, .Complete(n) => (n == i64(4))), "4");
+});
+/// `w := yield(v); world = w;` in straight-line code (VERDICTS-117's
+/// `coro-arg-fresh-then-repoint`), and `w := yield(v)` at `&mut World`.
+repointed :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    mut(world) := first;
+    w := yield(world.load);
+    world = w;
+    yield(world.load);
+  })
+);
+bumper :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))(
+  coro((first : &mut World) => {
+    first.load = (first.load + i64(1));
+    w := yield(first.load);
+    w.load = (w.load + i64(1));
+    yield(w.load);
+  })
+);
+test("a fresh argument re-points a binding, and a fresh `&mut` argument is written", {
+  mut(c) := repointed();
+  a := World(tick : u64(0), load : i64(3));
+  assert(match(c.resume(&a), .Yielded(v) => (v == i64(3)), .Complete(_) => false), "3");
+  {
+    b := World(tick : u64(1), load : i64(9));
+    assert(match(c.resume(&b), .Yielded(v) => (v == i64(9)), .Complete(_) => false), "9");
+  };
+  mut(d) := bumper();
+  mut(x) := World(tick : u64(0), load : i64(1));
+  assert(match(d.resume(&mut x), .Yielded(v) => (v == i64(2)), .Complete(_) => false), "2");
+  {
+    mut(y) := World(tick : u64(1), load : i64(10));
+    assert(match(d.resume(&mut y), .Yielded(v) => (v == i64(11)), .Complete(_) => false), "11");
+    assert(y.load == i64(11), "written through the second argument");
+  };
+  assert(x.load == i64(2), "written through the first");
+});
+/// A recursive coroutine resumed in a nested block that holds no `yield`, so
+/// its frame keeps no field of its own type: its step calls its own
+/// `resume` (review F3: gcc rejected the `always_inline` cycle at -O0).
+depth_coro :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    (mut(below) : i64) = i64(0);
+    if(n > i64(0), {
+      mut(c) := depth_coro(n - i64(1));
+      below = match(c.resume(first), .Yielded(v) => v, .Complete(r) => r);
+    });
+    x := yield(below + first);
+    x + n
+  })
+);
+/// The same recursion through E0944's repair, a boxed recursive call.
+boxed_depth :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    cond(
+      (n <= i64(0)) => {
+        x := yield(first);
+        x
+      },
+      true => {
+        mut(c) := Box.new(boxed_depth(n - i64(1)));
+        mut(arg) := first;
+        mut(out) := i64(0);
+        while(true, {
+          match(
+            c.*.resume(arg),
+            .Yielded(v) => {
+              arg = yield(v + i64(1));
+            },
+            .Complete(r) => {
+              out = r;
+              break;
+            }
+          );
+        });
+        out
+      }
+    )
+  })
+);
+test("a recursive coroutine resumes its own recursive call", {
+  mut(c) := depth_coro(i64(3));
+  assert(match(c.resume(i64(1)), .Yielded(v) => (v == i64(4)), .Complete(_) => false), "1 + 1 + 1 + 1");
+  assert(match(c.resume(i64(5)), .Yielded(_) => false, .Complete(r) => (r == i64(8))), "5 + 3");
+  mut(b) := boxed_depth(i64(3));
+  assert(match(b.resume(i64(1)), .Yielded(v) => (v == i64(4)), .Complete(_) => false), "1 + 3");
+  assert(match(b.resume(i64(5)), .Yielded(_) => false, .Complete(r) => (r == i64(5))), "the innermost result");
+});
+test("io.await in a coro body (C13, E0945)", {
+  comptime_expect_error({
+    _f := (fn(io : Io) -> unit)({
+      _c := coro({ io }() => {
+        io.await(sleep(u64(1), io));
+        yield(i64(1));
+      });
+    });
+  }, "passing what it awaited as the resume argument");
 });

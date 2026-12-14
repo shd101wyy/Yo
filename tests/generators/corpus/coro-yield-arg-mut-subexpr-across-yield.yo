@@ -1,0 +1,24 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117, #2215 finding 3): `w`, a `&mut` resume argument taken
+// from a `yield`, is moved into a temporary before the next `yield` and passed
+// to `use_two` after it.
+use_two :: (fn(a : &mut World, b : &mut World) -> i64)(a.load + b.load);
+watch :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))(
+  coro((first : &mut World) => {
+    w := yield(i64(0));
+    use_two(w, yield(i64(0)));
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  mut(u) := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&mut u);
+  {
+    mut(w) := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&mut w);
+  };
+  mut(v) := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&mut v);
+});
+export(main);

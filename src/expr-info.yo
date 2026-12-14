@@ -2812,16 +2812,26 @@ unsize_reference_mode :: (fn(id : usize) -> Option(bool))(
 /// reference, by node id, with its mode (`true` for `&mut`;
 /// plans/backlog/COROUTINES.md C3, C16). Such a `yield` is a projection of
 /// the next resume's argument: its ExprInfo type is the argument's pointee
-/// (the place it refers to), its mode lives here, and its result has no
-/// root in the body, as a reference parameter's has none
-/// (`projection_call_mode_of`, codegen's `call_projection_mode`).
+/// (the place it refers to), its mode lives here, and its result's origin
+/// is the rigid root `yield#<id>`, fresh per `yield` and no place of the
+/// body (`yield_origin_place`; `projection_call_mode_of`, codegen's
+/// `call_projection_mode`; VERDICTS-117).
 (g_yield_reference_modes : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
 _vh_yield_modes_len :: (fn(m : &HashMap(usize, bool)) -> usize)(m.len());
-/// Where each such `yield`'s origin is declared: the coroutine body's
+/// Where the origin of each `yield` whose value carries the resume
+/// argument's borrows is declared (a reference `R`, or a struct of borrows
+/// such as `Feed :: struct(world : &World, n : i64)`): the coroutine body's
 /// literal, outside every block and loop of the body, as a parameter is.
 (g_yield_reference_decls : RefCell(HashMap(usize, Token))) = RefCell(HashMap(usize, Token)).new(HashMap(usize, Token).new());
 note_yield_reference :: (fn(id : usize, is_mut : bool, decl : &Token) -> unit)({
   _m := g_yield_reference_modes.with_mut({ id, is_mut }(m) => m.insert(id, is_mut));
+  note_yield_origin(id, decl);
+});
+/// A `yield` whose value carries the resume argument's borrows without
+/// being a reference (a struct of borrows): its value's origin is the
+/// rigid root `yield#<id>`, as a reference `yield`'s is, never the empty
+/// origin, which is `static` (COROUTINES §3, VERDICTS-117).
+note_yield_origin :: (fn(id : usize, decl : &Token) -> unit)({
   _d := g_yield_reference_decls.with_mut({ id, d : Rc.clone(decl) }(m) => m.insert(id, d));
 });
 yield_reference_decl :: (fn(id : usize) -> Option(Token))(g_yield_reference_decls.with({ id }(m) => m.get(&id).cloned()));
@@ -3334,6 +3344,7 @@ export(
   is_dyn_clone_into_witness,
   unsize_reference_mode,
   note_yield_reference,
+  note_yield_origin,
   yield_reference_mode,
   yield_reference_decl,
   note_discarded_yield,

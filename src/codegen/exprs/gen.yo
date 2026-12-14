@@ -35,7 +35,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
-{ AstExpr, ast_expr_id, ast_call_args_unmarked, ast_expr_is_fn_call_of, BK_BORROW_MUT, BF_YO_GEN_NEXT } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_call_args_unmarked, ast_expr_is_fn_call_of, BK_BORROW_MUT, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME } :: import("../../expr.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { t_i8, t_i16, t_i32, t_u8 } :: import("../../types/creators.yo");
 { get_func_type } :: import("../../function-value.yo");
@@ -512,15 +512,17 @@ _note_step_callee :: (fn(callee : String) -> unit)(
   )
 );
 /// The generator whose `next` the function `fid` calls when `fid` is a
-/// generator's `Iterator` method (its body `__yo_gen_next(self)`, always
-/// inlined like the step).
+/// generator's `Iterator` method (its body `__yo_gen_next(self)`), or the
+/// coroutine whose `resume` it calls when `fid` is a coroutine's
+/// `Coroutine` method (`__yo_coro_resume(self, arg)`); each is always
+/// inlined like the step.
 _gen_next_callee_of :: (fn(fid : &String, context : &FunctionGenerationContext) -> Option(String))({
   body := match(
     context.base.get_function_entry(fid),
     .Some(e) => match(&e.value, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => return(Option(String).None)),
     .None => return(Option(String).None)
   );
-  if(!ast_expr_is_fn_call_of(&body, BF_YO_GEN_NEXT, Option(usize).Some(usize(1))), {
+  if(!ast_expr_is_fn_call_of(&body, BF_YO_GEN_NEXT, Option(usize).Some(usize(1))) && !ast_expr_is_fn_call_of(&body, BF_YO_CORO_RESUME, Option(usize).Some(usize(2))), {
     return(Option(String).None);
   });
   arg := match(_only_arg(&body, context), .Some(a) => a, .None => return(Option(String).None));
@@ -773,6 +775,10 @@ generate_coro_resume :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
   self_arg := Rc.clone(rargs(usize(0)));
   self_ty := match(context.base.get_expr_info(&self_arg), .Some(ai) => Rc.clone(ai.ty()), .None => return(codegen_fatal_expr(String.from("a coroutine's resume: its `self` has no type"))));
   frame := match(_requested_frame(&self_ty, context), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("a coroutine's resume on a type whose frame was not laid out"))));
+  // A step that resumes a coroutine calls its `resume`: an edge of the step
+  // graph, so a recursive coroutine's step leaves the `always_inline` cycle
+  // (`_recursive_gen_steps`).
+  _note_step_callee(frame.struct_id.clone());
   self_code := _pointer_arg_code(&self_arg, indent, context);
   arg := Rc.clone(rargs(usize(1)));
   arg_code := if(t_slot_is_borrow(&frame.info.resume), _pointer_arg_code(&arg, indent, context), _call_generate_expr(&arg, indent.clone(), context));

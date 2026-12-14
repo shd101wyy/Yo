@@ -1,0 +1,22 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C2 (VERDICTS-117): an item may not name the per-resume origin of a `&mut`
+// resume argument taken from a `yield`; the first item, the captured `cfg`,
+// may.
+watch :: (fn(cfg : &mut World) -> Impl(Coroutine(&mut World)(Yield := &mut World, Return := unit)))(
+  coro({ cfg }(first : &mut World) => {
+    w := yield(cfg);
+    yield(w);
+  })
+);
+main :: (fn() -> unit)({
+  mut(cfg) := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  mut(c) := watch(&mut cfg);
+  mut(u) := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+  c.resume(&mut u);
+  {
+    mut(w) := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+    c.resume(&mut w);
+  };
+});
+export(main);

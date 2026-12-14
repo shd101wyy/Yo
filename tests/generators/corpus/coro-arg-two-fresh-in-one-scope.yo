@@ -1,0 +1,28 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117): two successive fresh bindings of `yield` values in the
+// body's top scope, each read before the next `yield`.
+watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    w1 := yield(first.load);
+    a := w1.load;
+    w2 := yield(a);
+    yield(w2.load);
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  u := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&u);
+  {
+    w := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+  {
+    x := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+    c.resume(&x);
+  };
+  v := World(tick : u64(3), load : i64(3), items : ArrayList(i64).new());
+  c.resume(&v);
+});
+export(main);

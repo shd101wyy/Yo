@@ -1,0 +1,30 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117): `seen` gains the origin of a resume argument taken from a
+// `yield` by flow and is used after the next `yield`. A collection holds no
+// reference (E0909), so the holder is a struct field.
+Seen :: struct(last : Option(&World), count : i64);
+watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    mut(seen) := Seen(last : .None, count : i64(0));
+    mut(world) := yield(first.load);
+    while(true, {
+      seen.last = .Some(world);
+      seen.count = (seen.count + i64(1));
+      w := yield(seen.count);
+      world = w;
+    });
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  u := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&u);
+  {
+    w := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+  v := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&v);
+});
+export(main);
