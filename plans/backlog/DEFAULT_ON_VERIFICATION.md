@@ -346,7 +346,7 @@ What `yo 0.2.77` does with `~/.cache/yo/solvers/` empty and `YO_Z3_PATH` unset:
 | | `yo check` | `yo compile` |
 | --- | --- | --- |
 | `verify+` module | passes, one `verify: no Z3 solver found …` line | passes, same line; every contract stays a runtime assert |
-| `verify` module | passes, with the hint | fails: its runtime asserts are suppressed, so it cannot ship unproved |
+| `verify` module | passes, with the hint | fails: it claims every function is proved, and nothing checks that claim (in 0.2.77 its runtime asserts were also suppressed; since SE every mode keeps them) |
 
 Only `yo verify` downloads the solver. Three facts that matter once `verify+`
 is the default:

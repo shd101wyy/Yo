@@ -923,7 +923,8 @@ _run_contract_verification :: (
   cfg.erase_proved_checks = erase_proved_checks;
   // S4-2: the solver pool is as wide as the command's `--jobs`.
   cfg.jobs = jobs;
-  // Only a `verify`-mode task depends on its proofs for soundness.
+  // Only a `verify`-mode task's module claims its proofs: without a solver
+  // that claim is unchecked (its runtime asserts stay in every mode).
   (needs_proofs : bool) = false;
   (ti : usize) = usize(0);
   while(ti < tasks.len(), {
@@ -964,7 +965,7 @@ _run_contract_verification :: (
       n_kept = (n_kept + rp.ensures_kept);
     });
     if((n_erased > usize(0)) || (n_kept > usize(0)), {
-      kept_note := if(n_kept > usize(0), `; ${n_kept.to_string()} proved but kept (its function is not ok, or the proof rests on an assumption nothing checks at run time)`, String.new());
+      kept_note := if(n_kept > usize(0), `; ${n_kept.to_string()} proved but kept (its function is not ok, its generic body was verified abstractly, or the proof rests on an assumption nothing checks at run time)`, String.new());
       eprintln(`verify: ${n_erased.to_string()} ensures assert(s) erased (proved)${kept_note}`);
     });
   });
@@ -1002,9 +1003,9 @@ check_single_file :: (
 )({
   // V3: arm this file as THE verification target (both path spellings —
   // Token.module_path is the path exactly as passed in, imported modules'
-  // tokens carry the resolved absolute form). Registration (and the
-  // assert-splice suppression) only fire for files whose own pragma — or
-  // the absence of one — resolves to verify/verify+.
+  // tokens carry the resolved absolute form). Registration only fires for
+  // files whose own pragma — or the absence of one — resolves to
+  // verify/verify+.
   targets := ArrayList(String).new();
   targets.push(input_path.clone());
   targets.push(mm_resolve_entry_abs(input_path.clone(), std_path.clone()));
@@ -8355,8 +8356,9 @@ run_test :: (
         // The test runner is a RUNTIME harness: verification is a static
         // gate (yo check / yo compile / yo verify), and legs without Z3
         // could not run verify-pragma fixtures at all if the batch compile
-        // armed their targets (the splice suppression would leave the
-        // binary unasserted AND unsolvable). Opt the batch out.
+        // armed their targets (a `verify`-mode module's claim would go
+        // unchecked without a solver, which fails the compile). Opt the
+        // batch out.
         cargv.push(String.from("--no-verify"));
         // WASI batch binaries embed the whole evaluator, whose `evaluate()`
         // has 693+ locals; emcc's defaults (64 KB stack, 16 MB initial

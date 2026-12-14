@@ -61,7 +61,6 @@ pragma(Pragma.AllowUnsafe);
   inherited_contract_of,
   inherited_contract_clauses,
   requires_is_runtime_checkable,
-  ensures_is_runtime_checkable,
   requires_enforced_flags,
   ensures_spliced_flags,
   VerifyTask,
@@ -1425,12 +1424,9 @@ try_to_implement_function_by_function_type :: (
         ckr_i = (ckr_i + usize(1));
       });
       ck_ensures := get_func_ensures_exprs(contract_key.clone());
-      ck_ensures_checkable := ArrayList(bool).new();
-      (cke_i : usize) = usize(0);
-      while(cke_i < ck_ensures.len(), {
-        ck_ensures_checkable.push(ensures_is_runtime_checkable(&ck_ensures(cke_i), &ctx.expr_info_table));
-        cke_i = (cke_i + usize(1));
-      });
+      // Which `ensures` asserts the wrapper splices; the verify task below
+      // carries this same list, so the two cannot disagree.
+      ck_ensures_spliced := ensures_spliced_flags(&ck_ensures, in_ghost_context(ctx), &ctx.expr_info_table);
       // GENERATORS G15a: a `yields` clause is checked at each `yield` of a
       // `gen` body, not after the body (its form rules hold in every mode).
       body_expr_yields := try(
@@ -1458,7 +1454,7 @@ try_to_implement_function_by_function_type :: (
         is_unit_type(&result_box),
         in_ghost_context(ctx),
         &ck_requires_checkable,
-        &ck_ensures_checkable
+        &ck_ensures_spliced
       );
       // Build param_type_names: for each param type, use the SomeT name (for generic
       // binding at call time) if the param type is a generic type variable, else "".
@@ -1711,7 +1707,7 @@ try_to_implement_function_by_function_type :: (
       );
       // V3 (plans/backlog/FORMAL_VERIFICATION.md §Architecture): RECORD a
       // pending verification task when this module is a verification target
-      // and the file's mode says proofs replace asserts. Registration is
+      // and the file's mode is `verify` or `verify+`. Registration is
       // inert otherwise (plain check/compile/test never set targets). The
       // task carries the UNWRAPPED body — the verifier walks the real body,
       // not the spliced one. Deferred (generic) bodies have no ExprInfo to
@@ -1916,7 +1912,7 @@ try_to_implement_function_by_function_type :: (
               body_duck : (should_defer_ft && _signature_has_duck(expr)),
               clause_failure : if(pred_clause_failure.is_empty(), Option(String).None, Option(String).Some(pred_clause_failure)),
               requires_enforced : requires_enforced_flags(get_func_requires_exprs(fn_val_id.clone()), in_ghost_context(ctx), &ctx.expr_info_table),
-              ensures_spliced : ensures_spliced_flags(&raw_enss, in_ghost_context(ctx), &ctx.expr_info_table)
+              ensures_spliced : ck_ensures_spliced.clone()
             )
           );
           ()
