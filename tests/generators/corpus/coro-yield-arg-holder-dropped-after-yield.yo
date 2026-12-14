@@ -1,0 +1,32 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117): drop is a use; `h`'s `Drop` reads a resume argument taken
+// from a `yield` at the end of the body, after the next `yield`.
+Watcher :: struct(w : &World);
+impl(
+  Watcher,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.w.load;
+    })
+  )
+);
+watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    w := yield(i64(0));
+    h := Watcher(w : w);
+    yield(i64(1));
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  u := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&u);
+  {
+    w := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+  v := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&v);
+});
+export(main);

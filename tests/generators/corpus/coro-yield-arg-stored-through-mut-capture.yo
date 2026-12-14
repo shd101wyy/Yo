@@ -1,0 +1,23 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117): a resume argument taken from a `yield`, stored through the
+// `&mut` capture, would outlive its resume (O3-3). A collection holds no
+// reference (E0909), so the holder is an `Option`.
+watch :: (fn(out : &mut Option(&World)) -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro({ out }(first : &World) => {
+    w := yield(i64(0));
+    out.* = .Some(w);
+    yield(i64(1));
+  })
+);
+main :: (fn() -> unit)({
+  mut(out) := Option(&World).None;
+  mut(c) := watch(&mut out);
+  u := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&u);
+  {
+    w := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+});
+export(main);

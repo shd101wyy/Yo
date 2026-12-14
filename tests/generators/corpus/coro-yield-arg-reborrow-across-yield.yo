@@ -1,0 +1,24 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16 (VERDICTS-117): a reborrow of a resume argument taken from a `yield` is
+// live across the next `yield`.
+watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    w := yield(i64(0));
+    r := &w.items;
+    yield(i64(1));
+    yield(i64(r.len()));
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  u := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&u);
+  {
+    w := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+  v := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&v);
+});
+export(main);

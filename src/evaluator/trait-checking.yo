@@ -87,9 +87,10 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
 { force_pending_impls_for_type_name, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
-{ Environment, get_where_clause_constraints_for_some_type, new_environment } :: import("../env.yo");
+{ Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
+{ lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { YoError, format_error_message, format_error_message_with_help, with_code, with_code_carried } :: import("../error.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_expr_strip_borrow_marker } :: import("../expr.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
@@ -2820,6 +2821,62 @@ _is_prelude_marker_trait :: (fn(trait_type : &TypeValue, name : &(str, static), 
 is_sized_trait :: (fn(trait_type : &TypeValue, env : &Environment) -> bool)(_is_prelude_marker_trait(trait_type, "Sized", env));
 /// `trait_type` is the prelude's `Escapable` marker (decision 43, O10).
 is_escapable_trait :: (fn(trait_type : &TypeValue, env : &Environment) -> bool)(_is_prelude_marker_trait(trait_type, "Escapable", env));
+/// `trait_type` applies the prelude's `Coroutine(R)` constructor
+/// (plans/backlog/COROUTINES.md §1). A parameterized trait's mint has no
+/// name of its own, so its constructor's function id says which it is.
+is_coroutine_trait :: (fn(trait_type : &TypeValue) -> bool)({
+  tid := _trait_type_id(trait_type);
+  if(tid.is_empty(), {
+    return(false);
+  });
+  ctor := match(lookup_trait_ctor_fid(&tid), .Some(f) => f, .None => return(false));
+  match(
+    g_flip_env.clone(),
+    .Some(pe) => match(
+      get_variables_from_env(&pe, &String.from("Coroutine")).last().cloned(),
+      .Some(v) => {
+        bound := v.*.value().get(usize(0));
+        match(&bound, .Some(Rc(.FuncVal(fvd, _))) => (fvd.*.*.func_id == ctor), _ => false)
+      },
+      .None => false
+    ),
+    .None => false
+  )
+});
+/// A `Coroutine(R)` bound as it is written:
+/// `Coroutine(R)(Yield := Y, Return := T)`, with the bindings it has.
+coroutine_bound_text :: (fn(trait_type : &TypeValue) -> String)({
+  r := match(
+    trait_type,
+    Rc(.TraitT({ id : tid })) => match(lookup_trait_type_args(tid), .Some(args) => match(args.get(usize(0)).cloned(), .Some(a) => type_to_string(&a), .None => String.from("R")), .None => String.from("R")),
+    _ => String.from("R")
+  );
+  (bindings : String) = String.new();
+  match(
+    trait_type,
+    Rc(.TraitT({ assoc_constraint_labels : ls, assoc_constraint_types : ts })) => {
+      (i : usize) = usize(0);
+      while(i < ls.len(), i = (i + usize(1)), {
+        match(
+          ls.get(i),
+          .Some(l) => match(
+            ts.get(i),
+            .Some(t) => {
+              if(bindings.len() > usize(0), {
+                bindings.push_str(", ");
+              });
+              bindings.push_str(`${l} := ${type_to_string(&t)}`.as_str());
+            },
+            .None => ()
+          ),
+          .None => ()
+        );
+      });
+    },
+    _ => ()
+  );
+  if(bindings.len() > usize(0), `Coroutine(${r})(${bindings})`, `Coroutine(${r})`)
+});
 // ---------------------------------------------------------------------------
 // deref_target_type
 // ---------------------------------------------------------------------------
@@ -3897,6 +3954,7 @@ export(begin_send_derivation, end_send_derivation);
 export(type_implements_send, type_implements_sync, type_implements_dispose, is_escapable_trait, is_sized_trait);
 export(deref_target_type, is_deref_handle, deref_owner_target, implements_deref_mut_without_deref, copy_structural_parts);
 export(set_flip_prelude_env, flip_prelude_env, push_copy_pending, clear_copy_pending);
+export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
 export(resolve_assoc_type_for_target);
 export(extract_fn_trait_from_type);

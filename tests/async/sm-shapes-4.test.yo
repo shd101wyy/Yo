@@ -1743,6 +1743,46 @@ test("an operand before an await in a later operand is read before the await", {
   );
   assert(t == i32(2), "operator: z is read before the await that writes it");
 });
+// A copy before an `await` in a later operand, from a field, a method call and
+// a projection call (a `-> &T` call read as its place's value): the value is
+// held in a task slot, never read from the C local it was evaluated into
+// (issues/fixed/2026-12-14-a-copy-operand-before-a-yield-in-a-later-operand-is-read-uninitialized.md).
+_CoW :: struct(load : i32);
+impl(
+  _CoW,
+  load_val : (fn(self : &Self) -> i32)(self.load),
+  load_ref : (fn(self : &Self) -> &i32)(&self.load)
+);
+_co_four :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    i32(4)
+  })
+);
+_co_add :: (fn(a : i32, b : i32) -> i32)(a + b);
+test("a copy before an await in a later operand is held across it", {
+  f := io.await(
+    io.async((io : Io) => {
+      w := _CoW(load : i32(3));
+      _co_add(w.load, io.await(_co_four(io)))
+    })
+  );
+  assert(f == i32(7), "a field");
+  c := io.await(
+    io.async((io : Io) => {
+      w := _CoW(load : i32(3));
+      _co_add(w.load_val(), io.await(_co_four(io)))
+    })
+  );
+  assert(c == i32(7), "a method call");
+  p := io.await(
+    io.async((io : Io) => {
+      w := _CoW(load : i32(3));
+      _co_add(w.load_ref(), io.await(_co_four(io)))
+    })
+  );
+  assert(p == i32(7), "a projection call");
+});
 // A temporary lent before an await in a later operand: by a `&T` argument, as
 // a `self : &Self` receiver, and as a `&` match scrutinee whose arm awaits.
 // Each is read from the temporary's task slot after the resume, never from

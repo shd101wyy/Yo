@@ -74,8 +74,9 @@ derive(StepWrapper, Copy, Clone);
 /// How a body completes: the arm after completion and the completion
 /// constructor (GENERATORS §6, "The general body", item 4). A future's: the
 /// output stored and the step answers ready. A `gen` body's: `next` answers
-/// `.None`, and every later `next` too (G10).
-BodyCompletion :: enum(FutureReady, IteratorNone);
+/// `.None`, and every later `next` too (G10). A `coro` body's: `resume`
+/// answers `.Complete(result)`, and a later `resume` traps (COROUTINES C10).
+BodyCompletion :: enum(FutureReady, IteratorNone, CoroutineComplete);
 derive(BodyCompletion, Copy, Clone);
 /// A suspendable body's facts, each an independent field: no path derives
 /// `value`, `wrapper` or `completion` from `kinds` (ASYNC_GENERATORS §5, K2).
@@ -109,6 +110,16 @@ gen_body_facts :: (fn() -> SuspendableBodyFacts)(
     value : BodyValue.Frame,
     wrapper : StepWrapper.Bare,
     completion : BodyCompletion.IteratorNone
+  )
+);
+/// The facts of a `coro` body (COROUTINES §4, §5): a `gen` body's, except
+/// that it completes as a coroutine. Its type parameters are `(R, Y, T)`.
+coro_body_facts :: (fn() -> SuspendableBodyFacts)(
+  SuspendableBodyFacts(
+    kinds : SuspensionKindSet.of(SuspensionKind.Yield),
+    value : BodyValue.Frame,
+    wrapper : StepWrapper.Bare,
+    completion : BodyCompletion.CoroutineComplete
   )
 );
 // ---------------------------------------------------------------------------
@@ -236,6 +247,7 @@ export(
   SuspendableBodyFacts,
   io_async_body_facts,
   gen_body_facts,
+  coro_body_facts,
   SuspensionPoint,
   SuspensionCapturedVariable,
   SuspensionAnalysisResult,
