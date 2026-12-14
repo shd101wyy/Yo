@@ -39,13 +39,22 @@ note: in `dup` with F = &i32, instantiated here
 ## Root cause
 
 `&T` is `Clone` (and `Copy`). `type_implements_trait` answers so structurally
-(`src/evaluator/trait-checking.yo`), and no impl declares a `clone` member for a reference type. A reference
-binding's receiver read goes through one reference (the read rule), so `rr.clone()` on a `&&i32`, and `f.clone()`
-on `f : &F` at `F = &i32`, have the receiver type `&i32`. R-PROBE finds no slot for it, because `i32`'s `clone` has
-the slot `&i32` and the receiver IS a `&i32`. So the lookup misses. On a miss,
-`_try_structural_copy_clone` (`src/evaluator/calls/function.yo`) lowers `.clone()` on a structurally `Copy`
-receiver to the receiver itself, and on a `&str` view as well. It returned early for a reference receiver:
-`copy_structural_parts` has no case for `Reference`.
+(`src/evaluator/trait-checking.yo`), and no impl declares a `clone` member for a reference type.
+
+The lookup misses because of where R-PROBE looks (`src/evaluator/calls/function.yo`). Its candidates are the
+methods registered on the receiver's PLACE type, and on that type's `&` and `&mut`. A reference binding's read
+goes through the binding's own reference, so for `rr : &&i32`, and for `f : &F` at `F = &i32`, the place is
+`&i32` (`_receiver_own_reference_type`). The candidates are therefore the methods registered on `&i32`, `&&i32`
+and `&mut &i32`, and no impl registers any. The five "probed" slots in the message are the ranks those candidates
+would take. The `&i32` in that list is the by-value slot of a method registered on `&i32` itself. It is not the
+`self : &Self` slot of `i32`'s `clone`, which is registered on `i32`, one read-through further. Only the deref step
+reaches `i32`'s methods, and a bare `rr.m()` on a `&&T` binding does not resolve through it (FUNCTIONS.md: "a bare
+`rr.m()` on a `&&T` binding is not resolved"; measured: `rr.clone()` is E0610 on the RF-1b stage 1). A written `rr.*.clone()` does take that step and calls `i32`'s `clone`: it
+compiles on the same binary and gives an `i32`. So nothing answers `rr.clone()`.
+
+On a miss, `_try_structural_copy_clone` (`src/evaluator/calls/function.yo`) lowers `.clone()` on a structurally
+`Copy` receiver to the receiver itself, and on a `&str` view as well. It returned early for a reference receiver,
+because `copy_structural_parts` has no case for `Reference`.
 
 ## Fix
 
@@ -53,6 +62,13 @@ receiver to the receiver itself, and on a `&str` view as well. It returned early
 `Copy`, and its clone is the copy, as Rust's `<&T as Clone>::clone` is: the call lowers to the receiver, typed
 `&U`. It runs only after the lookup missed, so `r.clone()` on an `&i32` still calls `i32`'s `clone`. A `&mut T` is
 not `Copy` and is not affected.
+
+Re-checked 2026-12-14 on the `rf1bfix` stage 1 (`d375467cb`): `&&i32`, `&&String` and `&&_Foo` (a struct with a
+written `Clone`) receivers all resolve the same way, each `rr.clone()` to the `&T` that `rr` refers to (a typed
+binding `(b : String) = qq.clone()` is E0601). That is Rust's `<&T as Clone>::clone`. `rr.*.clone()` still clones
+the referent. One pre-existing defect shows on that `&T` value: bound by `:=`, `c := pp.clone()`, a field read
+`c.n` is an evaluator internal error. `c := pp.*` gives the same error on the v0.2.88 seed, so it is not this fix's.
+It is filed as `issues/2026-12-14-a-field-read-through-a-reference-value-bound-by-value-is-an-internal-error.md`.
 
 ## Test
 

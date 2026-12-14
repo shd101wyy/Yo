@@ -3427,6 +3427,18 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &St
     .None => Option(TypeValue).None
   )
 );
+/// A reference VALUE passed to a borrow slot whose declared pointee names no
+/// binder and is not itself a reference (`name : &str` given a `&str` or a
+/// string literal) is the reference itself, not a place lent to the slot:
+/// the parameter's type is the declared pointee, or the slot would be one
+/// reference deeper than the prototype it fills
+/// (issues/fixed/2026-12-12-a-str-argument-of-a-generic-call-that-returns-a-reference-is-cast-to-a-pointer.md).
+/// Under a pointee that is a reference (`self : &Self` at `Self = &str`)
+/// the argument is a place of that type, lent. Both the mint and the
+/// in-progress signature of a recursive call read it.
+_ref_value_arg_takes_declared_pointee :: (fn(arg_ty : &TypeValue, declared_pt : &TypeValue) -> bool)(
+  (is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)
+);
 /// The signature of a specialization whose body is still being evaluated:
 /// `func_type` with its binders dropped, each parameter slot over the
 /// argument type the specialization is keyed on, and the in-progress return
@@ -3443,7 +3455,15 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
         match(
           ip_pts.get(ip_i),
           .Some(ip_slot) => {
-            ip_arg := match(runtime_param_tys.get(ip_i).cloned(), .Some(ip_t) => ip_t, .None => t_slot_pointee(&ip_slot));
+            ip_decl := t_slot_pointee(&ip_slot);
+            // The same parameter type the mint gives the slot: a reference
+            // value at a borrow slot of a concrete pointee is the reference
+            // itself (issues/fixed/2026-12-14-a-recursive-generic-call-passing-a-str-literal-is-cast-to-a-pointer.md).
+            ip_arg := match(
+              runtime_param_tys.get(ip_i).cloned(),
+              .Some(ip_t) => cond((t_slot_is_borrow(&ip_slot) && _ref_value_arg_takes_declared_pointee(&ip_t, &ip_decl)) => ip_decl, true => ip_t),
+              .None => ip_decl
+            );
             ip_slots.push(t_slot_with_pointee(&ip_slot, &ip_arg));
           },
           .None => ()
@@ -6120,17 +6140,10 @@ create_specialized_function_inline :: (
                   ),
                   .None => ()
                 );
-                // A reference VALUE passed to a borrow slot whose declared
-                // pointee names no binder and is not itself a reference
-                // (`name : &str` given a `&str` or a string literal) is the
-                // reference itself, not a place lent to the slot: the
-                // parameter's type is the declared pointee, or the slot would
-                // be one reference deeper than the prototype it fills
-                // (issues/fixed/2026-12-12-a-str-argument-of-a-generic-call-that-returns-a-reference-is-cast-to-a-pointer.md).
-                // Under a pointee that is a reference (`self : &Self` at
-                // `Self = &str`) the argument is a place of that type, lent.
+                // A reference VALUE at a borrow slot of a concrete pointee
+                // takes the declared pointee (`_ref_value_arg_takes_declared_pointee`).
                 ref_value_arg := (
-                  match(sp_pt.get(spi), .Some(rv_slot) => t_slot_is_borrow(&rv_slot), .None => false) && (is_comptime_string_type(&rpt) || match(t_refine_inner(&rpt), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(&declared_pt) && !match(t_refine_inner(&declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)
+                  match(sp_pt.get(spi), .Some(rv_slot) => t_slot_is_borrow(&rv_slot), .None => false) && _ref_value_arg_takes_declared_pointee(&rpt, &declared_pt)
                 );
                 use_ty := match(
                   closure_cap_ty,

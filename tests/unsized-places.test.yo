@@ -452,3 +452,25 @@ test("a generic call returning a reference takes a &str argument as the view", {
   r2.* = i32(6);
   assert((x == i32(6)) && (n == usize(2)), "a bound view");
 });
+// The recursive call reaches the instance still being minted, whose
+// signature types its `&str` slot by the same rule
+// (issues/fixed/2026-12-14-a-recursive-generic-call-passing-a-str-literal-is-cast-to-a-pointer.md).
+_up_walk :: (fn(generic(H : Type), h : &mut H, name : &str, n : &mut usize, depth : usize) -> &mut H)({
+  n.* = (n.* + name.len());
+  if(depth > usize(0), {
+    _up_walk(h, "lit", n, depth - usize(1));
+  });
+  h
+});
+test("a recursive generic call returning a reference takes a &str literal as the view", {
+  mut(x) := i32(1);
+  (mut(n) : usize) = usize(0);
+  r := _up_walk(&mut x, "ab", &mut n, usize(2));
+  r.* = i32(7);
+  assert((x == i32(7)) && (n == usize(8)), "2 + 3 + 3");
+  (s : &(str, static)) = "abcd";
+  n = usize(0);
+  r2 := _up_walk(&mut x, s, &mut n, usize(1));
+  r2.* = i32(8);
+  assert((x == i32(8)) && (n == usize(7)), "4 + 3");
+});

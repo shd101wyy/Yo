@@ -51,11 +51,28 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+`yo compile` with the `rf1bfix` stage 1 (`d375467cb`, sha256 `23073643…e852a`), re-run 2026-12-14:
+
 ```text
 error[E0926]: `hasher` is a reference (`&mut SipHasher13`): reading the value it refers to is spelled `hasher.*`
-   --> issues/repros/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.yo:10:31
+   --> issues/repros/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.yo:13:35
    |
-10 |   _ := Type.fold_fields(self, hasher, hash_field);
+13 |       _ := Type.fold_fields(self, hasher, hash_field);
+   |                                   ^^^^^^
+help: write `hasher.*`; `hasher.field`, `hasher.method()` and `hasher(i)` read through it, and `f(hasher)` passes it to a reference parameter
+help: run `yo explain E0926` for more information
+
+note: in `(v.hash)` with H = SipHasher13, instantiated here
+   --> issues/repros/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.yo:28:4
+   |
+28 |   v.hash(&mut h);
+   |    ^
+
+note: in `_s_hash` with T = _SNone, instantiated here
+   --> issues/repros/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.yo:32:10
+   |
+32 |   assert(_s_hash(&_SNone()) == _s_hash(&_SNone()), "none");
+   |          ^^^^^^^
 ```
 
 Over `_SNone` the fold's value is `init` itself: the bare `hasher`. Over `_SSh` the `.Dot` arm yields `hasher`, and

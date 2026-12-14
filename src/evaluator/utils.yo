@@ -4778,6 +4778,50 @@ set_expr_as_consumed :: (
   );
   .Ok(())
 });
+/// The move states `save_move_states` recorded: every binding of an
+/// environment with its `consumed_at_token`.
+SavedMoveStates :: struct(vars : ArrayList(Variable), moves : ArrayList(Option(Token)));
+/// Record every binding of `env` with its move state, for
+/// `restore_move_states` to put back after an evaluation whose moves do not
+/// happen: a probe or a trial whose expression the real call evaluates again,
+/// or an operand that is checked and never emitted.
+save_move_states :: (fn(env : &Environment) -> SavedMoveStates)({
+  mut(saved) := SavedMoveStates(vars : ArrayList(Variable).new(), moves : ArrayList(Option(Token)).new());
+  (fi : usize) = usize(0);
+  while(fi < env.frames_len(), fi = (fi + usize(1)), {
+    match(
+      env.frame_at(fi),
+      .Some(fr) => {
+        (vi : usize) = usize(0);
+        while(vi < fr.variables_len(), vi = (vi + usize(1)), {
+          match(
+            fr.variable_at(vi),
+            .Some(v) => {
+              saved.moves.push(v.*.consumed_at_token());
+              saved.vars.push(v);
+            },
+            .None => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  saved
+});
+restore_move_states :: (fn(saved : &SavedMoveStates) -> unit)({
+  (ri : usize) = usize(0);
+  while(ri < saved.vars.len(), ri = (ri + usize(1)), {
+    match(
+      saved.vars.get(ri).cloned(),
+      .Some(v) => {
+        v.*.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
+      },
+      .None => ()
+    );
+  });
+});
+export(SavedMoveStates, save_move_states, restore_move_states);
 // ---------------------------------------------------------------------------
 // YO_AUDIT_GLOBAL_LEND (plans/reference/VALUES_AND_OWNERSHIP.md decision 18 rule 3)
 // ---------------------------------------------------------------------------

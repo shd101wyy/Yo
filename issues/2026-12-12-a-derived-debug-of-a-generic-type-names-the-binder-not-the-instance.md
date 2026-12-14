@@ -1,6 +1,8 @@
 # A derived `Debug` of a generic type names the impl head's binder, not the instance
 
-**Severity:** S3. The output is wrong but harmless. `derive(generic(T : Type), where(T <: Debug), _DBox(T), Debug)`
+**Severity:** S2 (re-rated 2026-12-14 from S3). A builtin derivation returns a wrong value at run time, with a
+workaround (write the `Debug` impl by hand): `issues/README.md` puts wrong runtime behavior with a workaround and
+std APIs returning wrong values under S2, not with S3's cosmetics. `derive(generic(T : Type), where(T <: Debug), _DBox(T), Debug)`
 renders `_DBox(i32)(value : i32(6), tag : i32(2))` as `_DBox(T)(6, 2)`. That is the type the impl was declared
 over, with its binder `T`, not the instance `_DBox(i32)` that was printed. The fields are right.
 
