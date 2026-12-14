@@ -315,15 +315,73 @@ comptime_expect_error(
   }),
   "writing the value it refers to is spelled `r.* = …`"
 );
+// P1b-1b: any expression of reference type re-points too, as its two-statement
+// spelling `t := e; r = t;` does.
+BsRaHolder :: struct(r : &Point, n : i32);
+test("`r = t` re-points to a binding that holds a reference value (R-ASSIGN, P1b-1b)", {
+  p := Point(x : i32(1), y : i32(10));
+  q := Point(x : i32(2), y : i32(20));
+  mut(r) := &p;
+  t := bs_ra_ident(&q);
+  r = t;
+  assert(r.y == i32(20), "r points at q through t");
+  r = bs_ra_ident(&p);
+  assert(r.y == i32(10), "a generic call's reference result");
+  (s : &Point) = bs_ra_pick(&q, &q);
+  r = s;
+  assert(r.y == i32(20), "an annotated reference local");
+});
+test("`r = h.r` re-points to the reference a field holds, and `a := h.r` copies it (P1b-1b)", {
+  p := Point(x : i32(1), y : i32(10));
+  q := Point(x : i32(2), y : i32(20));
+  h := BsRaHolder(r : &q, n : i32(0));
+  mut(r) := &p;
+  r = h.r;
+  assert(r.y == i32(20), "the field's reference");
+  a := h.r;
+  r = &p;
+  r = a;
+  assert(r.x == i32(2), "the copied field reference");
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    r = &p;
+    r = h.r;
+    i = (i + i32(1));
+  });
+  assert(r.y == i32(20), "re-pointed around a loop");
+});
+test("`r = t` with `t` holding a `&mut` moves it into `r` (P1b-1b)", {
+  mut(p) := Point(x : i32(1), y : i32(10));
+  mut(q) := Point(x : i32(2), y : i32(20));
+  mut(m) := &mut p;
+  t := bs_ra_ident(&mut q);
+  m = t;
+  m.y = i32(21);
+  assert(q.y == i32(21), "the write through m landed in q");
+  assert(p.y == i32(10), "p was not written");
+});
 comptime_expect_error(
-  bs_repoint_generic_result :: (fn() -> unit)({
+  bs_repoint_value_mut_moved :: (fn() -> unit)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    mut(q) := Point(x : i32(2), y : i32(20));
+    mut(m) := &mut p;
+    t := bs_ra_ident(&mut q);
+    m = t;
+    t.*.y = i32(1);
+  }),
+  "moved"
+);
+comptime_expect_error(
+  bs_repoint_value_inner_local :: (fn() -> unit)({
     p := Point(x : i32(1), y : i32(10));
-    q := Point(x : i32(2), y : i32(20));
     mut(r) := &p;
-    r = bs_ra_ident(&q);
+    {
+      q := Point(x : i32(2), y : i32(20));
+      r = bs_ra_ident(&q);
+    };
     _n := r.y;
   }),
-  "a reference-typed value a re-point does not take"
+  "E0911"
 );
 comptime_expect_error(
   bs_repoint_mode_mismatch :: (fn() -> unit)({
