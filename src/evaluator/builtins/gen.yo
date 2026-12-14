@@ -3303,13 +3303,17 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   (bi : usize) = usize(0);
   while(bi < binders.len(), bi = (bi + usize(1)), {
     bt := Rc.clone(types(bi));
-    new_binder := add_variable_to_env(&cur_env, binders(bi).*.value.*.clone(), Rc.clone(bt), Option(EvalValue).Some(create_unknown_val(&bt)), false, false, false, false, tok.clone());
-    // A reference binder stays one in the predicate, as a reference
-    // parameter does in the function's own clause (`function-type.yo`):
-    // `w.load` through a `w : &World` reads its referent, and `.*` means
-    // what it means in the body. `nb` is the match arm's borrow of the
-    // `Option`, a `&Variable` already: `&nb` would lend the reference
-    // itself to the setter (E0601).
+    // A reference binder is a reference binding, as a reference parameter
+    // is in the function's own clause (`function-type.yo`): `w.load`
+    // through a `w : &World` reads its referent, and `.*` means what it
+    // means in the body. The binder is bound at the POINTEE and the flag
+    // makes it the reference, as that site binds `slot_pointee_at`: the
+    // setters store `&pointee`, so binding the reference itself would store
+    // `&mut &mut T`. `nb` is the match arm's borrow of the `Option`, a
+    // `&Variable` already: `&nb` would lend the reference itself to the
+    // setter (E0601).
+    bind_ty := if(t_slot_is_borrow(&bt), t_slot_pointee(&bt), Rc.clone(bt));
+    new_binder := add_variable_to_env(&cur_env, binders(bi).*.value.*.clone(), Rc.clone(bind_ty), Option(EvalValue).Some(create_unknown_val(&bind_ty)), false, false, false, false, tok.clone());
     if(t_slot_is_borrow(&bt), {
       match(
         &new_binder,
