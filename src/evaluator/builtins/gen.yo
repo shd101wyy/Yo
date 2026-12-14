@@ -2016,25 +2016,50 @@ _pattern_atoms :: (fn(p : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
   )
 );
 /// The binding the pattern atom `tok` makes, as the arm's body `arm_body`
-/// sees it (its declaration token is `tok`).
+/// reads or drops it (the arm's recorded env is trimmed to the `match`'s
+/// own depth, so the binding is found through a node that names it: a read,
+/// or the drop the arm schedules at its end).
 _arm_binding :: (fn(arm_body : &AstExpr, tok : &Token, ctx : &EvalContext) -> Option(Variable))(
+  _binding_in(arm_body, &_decl_key(tok), ctx)
+);
+/// The binding with declaration key `key` that `e` reads or drops.
+_binding_in :: (fn(e : &AstExpr, key : &String, ctx : &EvalContext) -> Option(Variable))({
   match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(arm_body)),
-    .Some(bi) => {
-      key := _decl_key(tok);
-      vs := get_variables_from_env(&expr_info_adopt_env(&bi), &tok.*.*.value.*);
-      (i : usize) = vs.len();
-      while(i > usize(0), {
-        i = (i - usize(1));
-        if(_decl_key(&vs(i).*.token) == key, {
-          return(Option(Variable).Some(Rc.clone(vs(i))));
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(i) => match(
+      i.deferred_drop_expressions(),
+      .Some(ds) => {
+        (di : usize) = usize(0);
+        while(di < ds.len(), di = (di + usize(1)), {
+          match(
+            &ds(di),
+            Rc(.FnCall(_, _, Rc(da), _, _)) => if(da.len() == usize(1), {
+              match(_var_of(&da(usize(0)), ctx), .Some(v) => if(_decl_key(&v.*.token) == key.*, {
+                return(Option(Variable).Some(v));
+              }), .None => ());
+            }),
+            Rc(.Atom(_, _)) => ()
+          );
         });
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  x := _expanded(e, ctx);
+  match(
+    &x,
+    Rc(.Atom(_, _)) => match(_var_of(&x, ctx), .Some(v) => if(_decl_key(&v.*.token) == key.*, Option(Variable).Some(v), Option(Variable).None), .None => Option(Variable).None),
+    Rc(.FnCall(_, _, _, _, _)) => {
+      kids := _body_children(&x);
+      (k : usize) = usize(0);
+      while(k < kids.len(), k = (k + usize(1)), {
+        match(recur(&kids(k), key, ctx), .Some(v) => return(Option(Variable).Some(v)), .None => ());
       });
       Option(Variable).None
-    },
-    .None => Option(Variable).None
+    }
   )
-);
+});
 /// One taint step over `e`: a binding becomes a ρ-binding when it is bound
 /// or assigned a ρ-value, when a ρ-value is stored into the value it owns
 /// (`seen.push(world)`), or when it is a pattern binding of a ρ scrutinee.
