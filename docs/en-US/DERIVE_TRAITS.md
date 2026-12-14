@@ -189,7 +189,7 @@ The requirement above applies to the container as well. `ArrayList` implements `
 
 `derive` with any trait outside the seven is error E0635, which says to write the `impl`. The `impl` goes beside the type, and its body is the code that runs.
 
-When the body is the same step for every field, such as summing or visiting each one, write it once as a bounded generic helper and give each type a one-line `impl` whose body is `Type.fold_fields(self, init, helper)`: the form calls the helper once per field, so the `impl` follows the type as fields are added. See [Shape Forms](./TYPE_REFLECTION.md#shape-forms).
+When the body is the same step for every field, such as summing or visiting each one, write it once as a bounded generic helper and give each type a one-line `impl` whose body is `Type.fold_fields(self, init, helper)`: the form calls the helper once per field, so the `impl` follows the type as fields are added. Two values read together (the shape of `Eq` and `Ord`) are `Type.fold_fields2(lhs, rhs, init, helper, mismatch)`, a value made field by field from a value (`Clone`) is `Type.map_fields(self, ctx, helper)`, and one made from its type (`Default`) is `Type.build(Self, ctx, helper)`, or `Type.try_build` when a field can fail. See [Shape Forms](./TYPE_REFLECTION.md#shape-forms).
 
 ### Error
 
