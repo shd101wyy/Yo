@@ -1,0 +1,27 @@
+// expect: accept
+// R-ASSIGN (P1b-1b) carried around a loop: `r` is read at each iteration, then re-pointed to
+// a generic result and to a reference field; every root outlives the loop.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+World :: struct(name : String, load : i64);
+mk :: (fn(load : i64) -> World)(World(name : String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"), load : load));
+ident :: (fn(generic(T : Type), v : T) -> T)(v);
+H :: struct(r : &World, n : i64);
+main :: (fn() -> unit)({
+  x := mk(i64(1));
+  mut(y) := mk(i64(2));
+  mut(r) := &x;
+  mut(i) := i64(0);
+  while(i < i64(4), {
+    println(`OUT: ${r.load} ${r.name.len()}`);
+    h := H(r : &x, n : i);
+    r = cond(((i % i64(2)) == i64(0)) => &y, true => &x);
+    r = ident(r);
+    r = h.r;
+    i = (i + i64(1));
+  });
+  println(`OUT: ${r.load}`);
+  y.load = i64(5);
+  println(`OUT: ${y.load}`);
+});
+export(main);

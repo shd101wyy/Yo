@@ -63,6 +63,7 @@
   expr_info_index_trait_ptr_type,
   note_chain_ref_binding,
   note_chain_ref_leaves,
+  note_repoint_value_source,
   record_branch_init,
   mark_node_preevaluated,
   unmark_node_preevaluated,
@@ -173,6 +174,9 @@
   projection_call_mode_of,
   yield_origin_place,
   chain_ref_leaf_register,
+  chain_ref_leaf_register_node,
+  chain_ref_leaf_forget_node,
+  field_read_binds_reference,
   is_result_chain_node,
   ORIGIN_TEMPORARY_ROOT,
   ORIGIN_SCOPED_ROOT,
@@ -1795,7 +1799,10 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
 });
 /// `a = m` with `a` a local borrow and `m` a reference binding, both read
 /// bare in user code: a re-point of `a` to the reference `m` holds
-/// (VERDICTS-76 row 10), not a write of `a`'s referent (E0926).
+/// (VERDICTS-76 row 10), not a write of `a`'s referent (E0926). `m` may also
+/// be a binding whose value is a reference (`t := ident(&y)`, `(s : &T) =
+/// f(..)`, `t := h.r`): R-ASSIGN takes any reference-typed value
+/// (VERDICTS-117, BORROW_CHECKER_COMPLETENESS P1b-1b).
 is_reference_repoint_by_move :: (fn(expr : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false));
@@ -1819,10 +1826,16 @@ is_reference_repoint_by_move :: (fn(expr : &AstExpr, env : &Environment, ctx : &
   );
   lhs_ok && match(
     get_variables_from_env(env, ast_expr_token(&rhs).*.value.*.clone()).last().cloned(),
-    .Some(rv) => variable_is_reference_binding(&rv),
+    .Some(rv) => (variable_is_reference_binding(&rv) || variable_holds_reference_value(&rv)),
     .None => false
   )
 });
+/// `v` is a run-time binding whose VALUE is a reference (`t := ident(&y)`:
+/// its type is `&T`), not a reference binding: R-ASSIGN re-points to the
+/// reference it holds (P1b-1b).
+variable_holds_reference_value :: (fn(v : &Variable) -> bool)(
+  !v.*.*.is_compile_time_only() && !variable_is_reference_binding(v) && t_slot_is_borrow(&variable_value_type(v))
+);
 /// `a = m`, a re-point by move (VERDICTS-76 row 10): `a`'s old loan ends and
 /// `a` takes over the places `m` borrows (no new loan is minted, as for
 /// `a := m`); a `&mut` `m` is consumed (a later use is E0901), a `&` one is
@@ -1862,14 +1875,17 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
       )
     );
   });
-  if(!are_types_compatible(&variable_value_type(&src_var), &variable_value_type(&cur_var)), {
+  // The place `m` refers to: a reference binding's value type, the pointee
+  // of a binding that holds a reference value.
+  src_place_ty := if(variable_holds_reference_value(&src_var), t_slot_pointee(&variable_value_type(&src_var)), variable_value_type(&src_var));
+  if(!are_types_compatible(&src_place_ty, &variable_value_type(&cur_var)), {
     return(
       .Err(
         dyn(
           Box.new(
             format_error_message(
               &rhs_tok,
-              `Cannot re-point \`${name}\` to \`${src}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${src}\` refers to ${type_to_string(&variable_value_type(&src_var))}.`
+              `Cannot re-point \`${name}\` to \`${src}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${src}\` refers to ${type_to_string(&src_place_ty)}.`
             )
           )
         )
@@ -1922,6 +1938,8 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
   mode_info := new_expr_info(&env, t_unit());
   mode_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&mode_call), &mode_info);
+  // A source that holds a reference value is stored as its pointer.
+  if(variable_holds_reference_value(&src_var), note_repoint_value_source(ast_expr_id(&rp)));
   rp_info := new_expr_info(&env, t_unit());
   rp_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_set_is_compile_time_only_assignment(&rp_info, Option(bool).Some(false));
@@ -1988,10 +2006,14 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   // generic call's binder is solved from its arguments (`ident(&y)` is a
   // `&T`), never from the referent's type. A bare `.Variant(…)` takes the
   // referent's type as its hint, so a value there reaches E0926.
+  // A reference field's read is the reference it holds, as `:=` binds it.
+  ra_field_leaf := (chain_leaves.is_none() && field_read_binds_reference(&rhs, ctx));
+  if(ra_field_leaf, chain_ref_leaf_register_node(ast_expr_id(&rhs)));
   ra_saved_expected := ctx.expected_type.clone();
   ctx.expected_type = if(_rhs_is_bare_variant_literal(&rhs), Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : variable_value_type(&cur_var), env : Rc.clone(&env))), Option(ExpectedTypeCtx).None);
   ra_evaluated := evaluate_expression_raw(&rhs, &env, ctx);
   ctx.expected_type = ra_saved_expected;
+  if(ra_field_leaf, chain_ref_leaf_forget_node(ast_expr_id(&rhs)));
   (ra_j : usize) = usize(0);
   while(ra_j < match(&chain_leaves, .Some(ra_leaves) => ra_leaves.len(), .None => usize(0)), ra_j = (ra_j + usize(1)), {
     match(&chain_leaves, .Some(ra_leaves) => chain_ref_leaf_forget(ast_expr_token(&ra_leaves(ra_j))), .None => ());
@@ -2000,7 +2022,11 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   rhs_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_ev)), .Some(ri) => Rc.clone(ri.ty()), .None => t_unit());
   proj_mode := projection_call_mode_of(&rhs_ev, ctx);
   is_chain := (chain_leaves.is_some() && t_slot_is_borrow(&rhs_ty));
-  if((proj_mode.is_none() && !is_chain) || info_opt.is_none(), {
+  // Any other expression of reference type is a reference value (P1b-1b):
+  // a generic call's result at `T := &U`, a reference field's read, a
+  // payload. Its place is its type's pointee.
+  is_value := (proj_mode.is_none() && !is_chain && t_slot_is_borrow(&rhs_ty));
+  if((proj_mode.is_none() && !is_chain && !is_value) || info_opt.is_none(), {
     // Not a reference expression R-ASSIGN takes, or `r` is no local borrow
     // (a reference parameter is not reassigned): `=`'s own path judges it,
     // reading the right side it was given (E0926 for a value).
@@ -2011,7 +2037,7 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   });
   rhs_text := ast_expr_to_string(&rhs);
   rhs_tok := ast_expr_token(&rhs);
-  rhs_is_mut := if(is_chain, t_slot_is_mut_ref(&rhs_ty), match(proj_mode, .Some(m) => m, .None => false));
+  rhs_is_mut := if(is_chain || is_value, t_slot_is_mut_ref(&rhs_ty), match(proj_mode, .Some(m) => m, .None => false));
   if(info.is_mut != rhs_is_mut, {
     return(
       .Err(
@@ -2029,7 +2055,7 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
       )
     );
   });
-  place_ty := if(is_chain, t_slot_pointee(&rhs_ty), Rc.clone(rhs_ty));
+  place_ty := if(is_chain || is_value, t_slot_pointee(&rhs_ty), Rc.clone(rhs_ty));
   if(!are_types_compatible(&place_ty, &variable_value_type(&cur_var)), {
     return(.Err(dyn(Box.new(format_error_message(&rhs_tok, `Cannot re-point \`${name}\` to \`${rhs_text}\`: \`${name}\` borrows a place of type ${type_to_string(&variable_value_type(&cur_var))}, and \`${rhs_text}\` refers to ${type_to_string(&place_ty)}.`)))));
   });
@@ -2666,7 +2692,13 @@ evaluate_initialization_assignment :: (
   while(cl_i < match(&chain_leaves, .Some(cl_leaves) => cl_leaves.len(), .None => usize(0)), cl_i = (cl_i + usize(1)), {
     match(&chain_leaves, .Some(cl_leaves) => chain_ref_leaf_register(ast_expr_token(&cl_leaves(cl_i))), .None => ());
   });
-  rhs = try(evaluate_expression_raw(&rhs, &env, ctx));
+  // A reference field's read binds the reference it holds (`a := s.r`).
+  field_leaf := (chain_leaves.is_none() && ast_expr_is_atom(&actual_lhs) && !is_const && !is_implicit && !ctx.force_compile_time_bindings && ctx.is_evaluating_function_body_or_async_block.is_some() && field_read_binds_reference(&rhs, ctx));
+  field_leaf_id := ast_expr_id(&rhs);
+  if(field_leaf, chain_ref_leaf_register_node(field_leaf_id));
+  rhs_ev_res := evaluate_expression_raw(&rhs, &env, ctx);
+  if(field_leaf, chain_ref_leaf_forget_node(field_leaf_id));
+  rhs = try(rhs_ev_res);
   (cl_j : usize) = usize(0);
   while(cl_j < match(&chain_leaves, .Some(cl_leaves) => cl_leaves.len(), .None => usize(0)), cl_j = (cl_j + usize(1)), {
     match(&chain_leaves, .Some(cl_leaves) => chain_ref_leaf_forget(ast_expr_token(&cl_leaves(cl_j))), .None => ());

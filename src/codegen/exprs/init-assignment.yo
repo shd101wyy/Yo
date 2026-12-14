@@ -9,7 +9,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BK_COMPTIME, BK_BEGIN, BK_COND, BK_MATCH, BK_ARRAY_VAL, ast_expr_is_local_borrow_mode_call, ast_call_is_deref_read } :: import("../../expr.yo");
-{ RuntimeDestructuring, expr_info_converted_runtime_type, expr_info_runtime_destructurings, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, is_chain_ref_binding } :: import("../../expr-info.yo");
+{ RuntimeDestructuring, expr_info_converted_runtime_type, expr_info_runtime_destructurings, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, is_chain_ref_binding, is_repoint_value_source } :: import("../../expr-info.yo");
 { Variable, Environment, variable_value_type } :: import("../../env.yo");
 { is_array_type, is_unit_type, is_struct_type, is_reference_struct_type, is_tuple_type, is_newtype_type } :: import("../../types/guards.yo");
 { TypeValue, TypeValueNode, t_slot_is_borrow } :: import("../../types/definitions.yo");
@@ -444,6 +444,12 @@ generate_local_borrow_repoint :: (fn(expr : &AstExpr, indent : &String, context 
   ptr := name_code.substring(usize(2), name_code.len() - usize(1));
   place_code := _call_generate_expr(&rhs, indent.clone(), context);
   (mut(addr) : String) = String.new();
+  // `a = m` with `m` holding a reference value (R-ASSIGN P1b-1b): `m`'s C
+  // is the pointer.
+  if(is_repoint_value_source(ast_expr_id(expr)), {
+    context.base.emitter.emit_string_line(`${indent}${ptr} = ${place_code};`);
+    return(String.from(""));
+  });
   if(place_code.starts_with("(*") && place_code.ends_with(")"), {
     addr = place_code.substring(usize(2), place_code.len() - usize(1));
   }, {
