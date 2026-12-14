@@ -1,0 +1,27 @@
+// An observer's implementation calls a helper of another module that calls a
+// function value: still E0637. The walk judges the helper's parameter by its
+// declared slot, a function type, as it judges the record of an evaluated one.
+{ apply } :: import("./names-helpers.yo");
+
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+inc :: (fn(y : i64) -> i64)(y + i64(1));
+
+impl(
+  i64,
+  Counter(
+    count : (fn(self : &Self) -> i64)(apply(inc, self.*)),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  (mut(x) : i64) = i64(1);
+  x.tick();
+});
+export(main);
