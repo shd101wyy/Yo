@@ -179,7 +179,9 @@ note: raised here, inside the standard library
 
 - `yo check`、`yo compile`、`yo build`、`yo test`、`yo install` —— 每个 CLI 出口都按所选格式、且只打印一次每条诊断。
 - `yo lsp` —— 语言服务器通过结构化通道接收诊断（精确区间，无需重新解析文本），即使错误源于被导入的文件，编辑器也能得到精确的波浪线。
-- 运行时 panic 携带调用点位置后缀：`panic: <message> (at file://…/app.yo:3:17)`。
+- 运行时 panic 携带位置后缀：`message (at app.yo:5:3)`，路径相对于文件所在包的根目录。经由标准库的 `panic`、`assert`
+  系列以及 `Option`/`Result` 的 `unwrap`/`expect` 时，位置是调用方的 —— 它们都接受
+  `(loc : SourceLocation) ?= caller_location()`。
 
 ## C 编译器诊断（`--line-directives`）
 

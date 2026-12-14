@@ -1,0 +1,26 @@
+# C6 Generation B (VERDICTS-108 §4, #2403): std's `panic`, the `assert`
+# family and `Option`/`Result` `unwrap`/`expect` report the CALLER's site
+# (each takes `(loc : SourceLocation) ?= caller_location()`), so a failure
+# names the user's line, not a line of std/assert.yo
+# (issues/fixed/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md).
+# repro.yo is that issue's reproducer, golden `(at repro.yo:5:3)`;
+# panic-direct.yo calls `panic` itself; helper-no-loc.yo's helper takes no
+# `loc`, so its failing assert names the helper's own line; helper-forwards.yo
+# forwards its caller's site; unwrap.yo and expect.yo (AllowUnsafe: E0611 bans the vocabulary in
+# plain files) are std methods that
+# panic on their caller's behalf. Every program panics at run time; the panic
+# rides stderr with the compile chatter, so only the panic lines and the exit
+# codes are kept.
+! mkdir -p out
+compile repro.yo -o out/repro
+! ./out/repro; echo "exit $?"
+compile panic-direct.yo -o out/panic-direct
+! ./out/panic-direct; echo "exit $?"
+compile helper-no-loc.yo -o out/helper-no-loc
+! ./out/helper-no-loc; echo "exit $?"
+compile helper-forwards.yo -o out/helper-forwards
+! ./out/helper-forwards; echo "exit $?"
+compile unwrap.yo -o out/unwrap
+! ./out/unwrap; echo "exit $?"
+compile expect.yo -o out/expect
+! ./out/expect; echo "exit $?"
