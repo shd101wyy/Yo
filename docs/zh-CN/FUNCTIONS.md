@@ -214,6 +214,8 @@ check_positive :: (fn(n : i32, (loc : SourceLocation) ?= caller_location()) -> u
 
 位置是普通的运行时参数，因此泛型辅助函数不会按调用点特化。通过函数值、`Fn` 参数或 `Dyn` 的调用要显式传入该参数，因为函数类型不携带默认值。在其他任何位置（函数体、常量、`comptime` 参数的默认值、包裹它的默认值）使用 `caller_location()` 都是错误 E1108。
 
+标准库的 `panic`、`assert` 系列以及 `Option`/`Result` 的 `unwrap`/`expect` 接受的正是这个参数，因此它们的失败指向你的调用点；你自己的辅助函数把自己的 `loc` 传下去，即可同样报告它的调用方。
+
 ## 泛型函数
 
 你可以使用 `generic` 来定义泛型函数：

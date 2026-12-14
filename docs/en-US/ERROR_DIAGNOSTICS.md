@@ -351,8 +351,10 @@ note: raised here, inside the standard library
 - `yo lsp` — the language server receives diagnostics through a structured
   channel (exact ranges, no text re-parsing), so editors get precise squiggles
   even when the error originates in an imported file.
-- Runtime panics carry a call-site location suffix:
-  `panic: <message> (at file://…/app.yo:3:17)`.
+- Runtime panics carry a location suffix: `message (at app.yo:5:3)`, the path
+  relative to the file's package root. Through std's `panic`, the `assert`
+  family and `Option`/`Result` `unwrap`/`expect` the site is the caller's —
+  each takes `(loc : SourceLocation) ?= caller_location()`.
 
 ## C-compiler diagnostics (`--line-directives`)
 

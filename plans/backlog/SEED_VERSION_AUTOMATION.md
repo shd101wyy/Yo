@@ -115,10 +115,17 @@ prelude declares `SourceLocation` (a plain struct, which the v0.2.86 seed reads)
   `(loc : SourceLocation) ?= caller_location()` and forward it; `panic` ends in `__yo_panic(p, loc)`. The prelude's
   `Option` and `Result` `unwrap`/`expect` and their `_err` forms the same way; `std/testing` and `std/log` where
   they print a site.
-- The cli-case `issues/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md` specifies (golden
+- The cli-case `issues/fixed/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md` specifies (golden
   `(at <repro>:5:3)`) and a forwarding case; every `scripts/cli-diff-test.sh` golden that quotes a panic site is
   re-read, since each one changes.
 - That issue moves to `issues/fixed/`.
+
+**Done in v0.2.89 (lane `v0289/c6b`):** all of the above. The five `std/assert.yo` functions, the prelude's
+`Option`/`Result` `unwrap`/`expect` (`unwrap_err`, `expect_err` included) and `std/testing`'s `bench`/`bench_auto`
+take and forward `(loc : SourceLocation) ?= caller_location()`; `std/log` prints no site, so it is unchanged. The
+S3 is `issues/fixed/2026-10-24-a-std-panic-reports-the-assert-site-not-the-callers.md`; the cli-case is
+`tests/cli-cases/std-panics-report-the-callers-site` (its repro program is the issue's reproducer, golden
+`(at repro.yo:5:3)`).
 
 ## Seed-gated follow-up (2026-12-10): the prelude's identity impls take their bounds (GENERIC_CONTRACT_MODEL GCM-3)
 
