@@ -6,14 +6,14 @@
 `src/evaluator/exprs/assignment.yo` can refuse a valid program because the callee never writes the parameter
 the caller passes (valid program wrongly rejected, bounded to that diagnostic).
 
-**Status:** open. Found 2026-12-13 while gating lane `v0289/c6b` (C6 Generation B, #2403): its prelude edit
-gives `Option.unwrap`/`Result.unwrap` a trailing `(loc : SourceLocation) ?= caller_location()` parameter, and
-`std/collections/deque.yo`'s `push_back` dot-calls `self._buf.unwrap()`, which turned
+**Status:** open. Found 2026-12-13 while gating lane `v0289/c6b` (C6 Generation B): its standard-library
+edit gives `Option.unwrap` and `Result.unwrap` a trailing `(loc : SourceLocation) ?= caller_location()`
+parameter, and `std/collections/deque.yo`'s `push_back` dot-calls `self._buf.unwrap()`, which turned
 `[inout-borrow] main.yo:15:3` into `[inout-borrow-unresolved] main.yo:15:3` in
-`tests/cli-cases/audit-inout-borrow-lists-collection-writes`. It is NOT a defect of that lane: the reproducer
-below reproduces on develop's own stage-2 binary (`913dfa6b2`), and a defaulted parameter on a user type's
-own method is enough. The lane does not fix it (its brief forbids `src/` edits); the red case is reported to
-the coordinator, not re-recorded.
+`tests/cli-cases/audit-inout-borrow-lists-collection-writes`. It is not that lane's defect: the reproducer
+below reproduces on develop's own stage-2 compiler (`913dfa6b2`) with develop's own standard library, and a
+defaulted parameter on a user type's own method is enough. No fix is written; the lane reports the red case
+and does not re-record its golden.
 
 ## Repro
 
@@ -53,22 +53,19 @@ restores `[inout-borrow]`.
 
 ## Output (verbatim)
 
-Develop's own stage-2, `~/Workspace/Yo-wt/lh2rss-bins/r48997670963/yo-stage2-bin` (stage 2 of `913dfa6b2`),
-`--std-path` at a tree whose std is this lane's — the reproducer depends on no std code, so the std tree does
-not matter here:
+Save the program as `repro.yo` and run `YO_AUDIT_INOUT_BORROW=1 yo check repro.yo --std-path ./std`. On
+develop's own stage-2 compiler (the CI stage-2 of `913dfa6b2`, checked again by the coordinator on
+2026-12-13 against develop's standard library, which has no `unwrap` change):
 
 ```
-$ YO_AUDIT_INOUT_BORROW=1 /home/yiyiwang/Workspace/Yo-wt/lh2rss-bins/r48997670963/yo-stage2-bin check repro.yo --std-path /home/yiyiwang/Workspace/Yo-wt/v89-c6b/std
-[inout-borrow-unresolved] repro.yo:18:3 h -> yo_id_1409688527801055748000000 (h: a `&T` parameter, H)
-check: …
-check: repro.yo — evaluator OK
-rc=0
+[inout-borrow-unresolved] repro.yo:16:3 h -> yo_id_952144876012057237000000 (h: a `&T` parameter, H)
 ```
 
-The lane's stage-1 (`yo-s1b`, built from `f52c3da98`) prints the same line, rc=0.
+rc=0, `check: … — evaluator OK`: the audit listing is the only thing that differs.
 
-The control: with `add`'s signature `(fn(self : &mut Self) -> unit)` and the same body, develop's stage-2
-prints `[inout-borrow] …:18:3 h -> … (h: a `&T` parameter, H)`, rc=0.
+The controls, same compiler: with `add`'s signature `(fn(self : &mut Self) -> unit)` and the same body the
+line is `[inout-borrow] repro.yo:16:3 h -> … (h: a `&T` parameter, H)`; with the argument supplied
+(`self.add(source_location())`) it is `[inout-borrow]` as well.
 
 ## Root cause
 
