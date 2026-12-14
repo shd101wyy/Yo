@@ -1898,7 +1898,7 @@ _note_rho :: (fn(c : &mut _BodyCheck, key : String, name : String, drops : bool)
 });
 /// Note the temporary `tv`, which holds the ρ-value of `x`.
 _note_rho_temp :: (fn(c : &mut _BodyCheck, tv : &Variable, x : &AstExpr) -> unit)({
-  key := _decl_key(&tv.*.token);
+  key := _decl_key(&tv.*.*.token);
   if(!c.rho_temps.contains(key.clone()), {
     c.rho_temps.insert(key.clone());
   });
@@ -2633,7 +2633,7 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
   match(
     &param_var,
     .Some(pv) => {
-      c.param_key = Option(String).Some(_decl_key(&pv.*.token));
+      c.param_key = Option(String).Some(_decl_key(&pv.*.*.token));
     },
     .None => ()
   );
@@ -2657,11 +2657,12 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
     // The parameter is in scope through the whole body; codegen drops it at
     // the body's end and at each `return` unless it was moved (drop is a
     // use, §3).
+    body_end := c.end;
     match(
-      &c.param_key,
+      c.param_key.clone(),
       .Some(pk) => if(c.rho_drops.contains(pk.clone()), {
         c.scope_start.insert(pk.clone(), u32(0));
-        c.scope_end.insert(pk.clone(), c.end);
+        c.scope_end.insert(pk.clone(), body_end);
         match(
           &param_var,
           .Some(pv) => {
@@ -2676,7 +2677,7 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
       }),
       .None => ()
     );
-    _collect_drop_scopes(body, c.end, &mut c, ctx);
+    _collect_drop_scopes(body, body_end, &mut c, ctx);
     try(_check_rho_exits(body, &c, ctx));
     // The body's value leaves through `.Complete`.
     body_holds := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(bi) => _holds_borrow(&bi.ty()), .None => false);
