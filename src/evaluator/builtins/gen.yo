@@ -3107,6 +3107,11 @@ _clause_binders :: (fn(lhs : &AstExpr) -> Option(ArrayList(Token)))({
       return(Option(ArrayList(Token)).None);
     }),
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      // `(a, v)`: a call or a capture list (`f(a, v)`, `{ n }(a, v)`)
+      // would bind names the clause never sees.
+      if(!ast_expr_is_fn_call_of(lhs, BK_TUPLE, Option(usize).None), {
+        return(Option(ArrayList(Token)).None);
+      });
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         match(
@@ -3125,7 +3130,7 @@ _clause_binders :: (fn(lhs : &AstExpr) -> Option(ArrayList(Token)))({
 });
 /// The name a clause binder binds: none for `_`, so a wildcard pattern in the
 /// predicate is never read as the binder.
-_binder_name :: (fn(t : &Token) -> String)(if(t.*.*.value.* == "_", String.new(), t.*.*.value.*.clone()));
+_clause_binder_name :: (fn(t : &Token) -> String)(if(t.*.*.value.* == "_", String.new(), t.*.*.value.*.clone()));
 /// The shape a clause takes on an iterator result (`on_coro == false`) or a
 /// coroutine result.
 _clause_shape :: (fn(name : &String, g : &String, on_coro : bool) -> String)(
@@ -3258,6 +3263,13 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
       )
     );
   });
+  (di : usize) = usize(1);
+  while(di < binders.len(), di = (di + usize(1)), {
+    dn := _clause_binder_name(&binders(di));
+    if((dn.len() > usize(0)) && (dn == _clause_binder_name(&binders(usize(0)))), {
+      return(_yields_err(&binders(di), `This \`${name}\` closure binds \`${dn}\` twice.`, _clause_shape(&name, &g_name, is_coro)));
+    });
+  });
   // Each binder's type, in order.
   types := ArrayList(TypeValue).new();
   resume := match(&slot, .Some(sl) => match(&sl.resume, .Some(r) => Rc.clone(r), .None => t_unit()), .None => t_unit());
@@ -3277,7 +3289,7 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
   // otherwise only inside `old(...)`, taken where the resume enters; in
   // `accepts`, directly, and never through `old(...)`.
   if(is_coro, {
-    a_name := _binder_name(&binders(usize(0)));
+    a_name := _clause_binder_name(&binders(usize(0)));
     if(name == BF_ACCEPTS, {
       in_old := ArrayList(Token).new();
       _reads_by_old(&pred, false, true, &mut in_old);
@@ -3850,8 +3862,10 @@ _coro_arg_read :: (fn(at : &Token) -> AstExpr)({
   dtok := _synth_tok(TokenKind.Dot, ".", at, u32(0));
   dargs := ArrayList(AstExpr).new();
   dargs.push(local);
-  // The star sits just past the name: a deref site is keyed by its star.
-  dargs.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_tok(TokenKind.Operator, "*", at, u32(_CORO_ARG_LOCAL.len())))));
+  // A deref site is keyed by its star's offset. The star sits just past
+  // the binder's name in the source: no name token starts there, so the
+  // key marks no source name as a rewritten receiver.
+  dargs.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_tok(TokenKind.Operator, "*", at, u32(at.*.*.value.*.len())))));
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), Rc.clone(dtok))), Rc.new(dargs), true, dtok))
 });
 /// `__yo_coro_arg()`, the call the entry binding is set from.
@@ -3964,6 +3978,9 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
     }
   )
 );
+/// The last statement of the block `e`; `.None` when `e` is not a block or
+/// is empty.
+_last_stmt_of :: (fn(e : &AstExpr) -> Option(AstExpr))(if(ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None), ast_call_args_unmarked(e).last().cloned(), Option(AstExpr).None));
 /// `()` at `at`.
 _unit_expr :: (fn(at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_TUPLE), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)))
@@ -4119,7 +4136,7 @@ splice_yields_checks :: (
     lam_args := ast_call_args_unmarked(&cargs(usize(1)));
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
     bnames := ArrayList(String).new();
-    for(&binders, b => bnames.push(_binder_name(b)));
+    for(&binders, b => bnames.push(_clause_binder_name(b)));
     a_name := if(is_coro && (bnames.len() > usize(0)), bnames(usize(0)).clone(), String.new());
     pred := Rc.clone(lam_args(usize(1)));
     // A clause written inside another clause's predicate is checked by
@@ -4202,7 +4219,7 @@ splice_yields_checks :: (
     cl_lam := Rc.clone(ast_call_args_unmarked(&cl)(usize(1)));
     lam_args := ast_call_args_unmarked(&cl_lam);
     from := ArrayList(String).new();
-    from.push(match(_clause_binders(&lam_args(usize(0))), .Some(b) => _binder_name(&b(usize(0))), .None => String.new()));
+    from.push(match(_clause_binders(&lam_args(usize(0))), .Some(b) => _clause_binder_name(&b(usize(0))), .None => String.new()));
     to := ArrayList(String).new();
     to.push(String.from(_YIELDS_ITEM));
     hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env), &mut snapshots);
@@ -4326,7 +4343,7 @@ _splice_coro_checks :: (
     cl_lam := Rc.clone(ast_call_args_unmarked(&cl)(usize(1)));
     lam_args := ast_call_args_unmarked(&cl_lam);
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
-    a_name := match(binders.get(usize(0)).cloned(), .Some(b) => _binder_name(&b), .None => String.new());
+    a_name := match(binders.get(usize(0)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new());
     marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
     resumed := _hoist_resume_old(&marked, &a_name, &mut snap_names, &mut snap_values);
     made := contract_hoist_old(&resumed, &mut creation);
@@ -4343,7 +4360,7 @@ _splice_coro_checks :: (
       },
       (nm == BF_YIELDS) => {
         from := ArrayList(String).new();
-        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _binder_name(&b), .None => String.new()));
+        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_YIELDS_ITEM));
         yield_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed")));
@@ -4351,7 +4368,7 @@ _splice_coro_checks :: (
       },
       true => {
         from := ArrayList(String).new();
-        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _binder_name(&b), .None => String.new()));
+        from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_CORO_RET));
         end_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed")));
@@ -4392,6 +4409,9 @@ _splice_coro_checks :: (
   c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
   c_body_tok := ast_expr_token(&c_body);
   b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry, true), .Some(nb) => nb, .None => c_body));
+  // Whether the body ends in a `return`, read before `_check_returns_in`
+  // rewrites that `return` into its checked completion.
+  ends_in_return := ast_expr_is_fn_call_of(&match(_last_stmt_of(&b1), .Some(l) => l, .None => Rc.clone(b1)), BK_RETURN, Option(usize).None);
   b2 := if(end_checks.len() == usize(0), b1, match(_check_returns_in(&b1, &end_checks, &ret_ty), .Some(nb) => nb, .None => b1));
   // The body's end completes through the same checks as a `return`.
   stmts := if(ast_expr_is_fn_call_of(&b2, BK_BEGIN, Option(usize).None), ast_call_args_unmarked(&b2), {
@@ -4401,7 +4421,7 @@ _splice_coro_checks :: (
   });
   if(end_checks.len() > usize(0), {
     last := match(stmts.last().cloned(), .Some(l) => l, .None => _unit_expr(&c_tok));
-    if(!ast_expr_is_fn_call_of(&last, BK_RETURN, Option(usize).None), {
+    if(!ends_in_return, {
       _popped := stmts.pop();
       stmts.extend(_completion_stmts(&last, &end_checks, &ret_ty, &ast_expr_token(&last)));
     });
