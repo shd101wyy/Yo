@@ -1115,6 +1115,9 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
       con1(cond(sx_head_is(e, "rc") => "rc", true => "box"), t)
     },
     sx_head_is(e, "holder") => con1("holder", eval(ck, &sx_at(e, usize(1)), live)),
+    // AG6's scoped handle: its child's block is a field of the frame; its type
+    // is `scoped(...)` and `check_yield` rejects it live across a `yield`.
+    sx_head_is(e, "scoped") => con1("scoped", eval(ck, &sx_at(e, usize(1)), live)),
     sx_head_is(e, "pair") => {
       pmark := ck.pending.len();
       a := eval_operand(ck, &sx_at(e, usize(1)), live, uses(ck, &sx_at(e, usize(2))));
@@ -2642,12 +2645,13 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
       v := rt_eval(rt, j, &sx_at(e, usize(1)));
       Rc.new(ValE.BoxV(new_cell(rt, v)))
     },
-    // AG6's scoped handle: its child's block is a cell of the current frame,
-    // so a move of the frame relocates it and a read through the old cell
-    // dangles.
+    // AG6's scoped handle: its child's block is a field of the current frame,
+    // so it is a slot of the instance's scope: a move of the frame relocates
+    // it (the old cell dies) and a read through the handle then dangles.
     sx_head_is(e, "scoped") => {
       v := rt_eval(rt, j, &sx_at(e, usize(1)));
       c := new_cell(rt, v);
+      rt.i_scope(j).push(Bind(name : usize(0), place : c, body : j));
       Rc.new(ValE.ScopedH(c, u64(0)))
     },
     (sx_head_is(e, "rc") || (sx_head_is(e, "dyn") || (sx_head_is(e, "await") || sx_head_is(e, "try")))) => rt_eval(rt, j, &sx_at(e, usize(1))),
