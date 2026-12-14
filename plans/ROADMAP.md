@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-13.** One line per item. The linked doc holds the detail,
+**Updated 2026-12-14.** One line per item. The linked doc holds the detail,
 the status and the history. A PR that lands, starts, slips or adds an item
 updates its line here in the same PR.
 
@@ -14,7 +14,7 @@ built-in verifier.
 
 ## Now: v0.2.89 to v0.3.0
 
-Last published: v0.2.88 (2026-12-13), release notes:
+Last published: v0.2.88 (2026-12-14), release notes:
 <https://github.com/shd101wyy/Yo/releases/tag/v0.2.88>.
 
 Approved by the maintainer 2026-12-01; the per-release lane table, the
