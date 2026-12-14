@@ -12,6 +12,7 @@
 //! The port of `tests/internal/gc-runtime-atomics.test.yo`'s technique: call
 //! the emitter functions directly and pin the emitted C text.
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../src/emitter.yo");
 { generate_async_runtime_io_linux, generate_platform_sys_runtime_linux } :: import("../../src/codegen/async/runtime-io-linux.yo");
 { generate_async_runtime_io_macos, generate_platform_sys_runtime_macos } :: import("../../src/codegen/async/runtime-io-macos.yo");
@@ -123,7 +124,7 @@ test("linux runtime: a full SQ is flushed, not reported as EAGAIN", {
 });
 test("linux runtime: what the kernel always punts to io-wq runs inline", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("return __yo_inline_statx_start(dirfd, path, flags, mask, statxbuf);")), String.from("statx is not inline"));
+  assert(c.contains(String.from("__yo_inline_statx_op(future, dirfd, path, flags, mask, statxbuf);")), String.from("statx is not inline"));
   assert(!c.contains(String.from("__YO_IORING_OP_STATX")), String.from("a ring statx is back"));
   assert(c.contains(String.from("__yo_pwrite_nowait(fd, buffer, size, offset)")), String.from("nowait write attempt missing"));
   assert(c.contains(String.from("recv(sockfd, buf, len, flags | MSG_DONTWAIT)")), String.from("inline recv attempt missing"));
@@ -155,10 +156,30 @@ test("linux runtime: the epoll fallback backend and the selection ladder are emi
 });
 test("linux runtime: every ring op start carries the backend dispatch", {
   c := emit_linux_runtime();
-  assert(c.contains(String.from("return __yo_epoll_read_start(fd, buffer, size, offset);")), String.from("read dispatch missing"));
-  assert(c.contains(String.from("return __yo_epoll_accept_start(sockfd, addr, addrlen);")), String.from("accept dispatch missing"));
-  assert(c.contains(String.from("return __yo_epoll_sendto_park(sockfd, buf, len, flags, dest_addr, addrlen, future);")), String.from("sendto dispatch missing"));
-  assert(c.contains(String.from("return __yo_io_done_future(-__yo_backend_errno);")), String.from("degraded dispatch missing"));
+  assert(c.contains(String.from("    __yo_epoll_read_op(future, fd, buffer, size, offset);\n    return;")), String.from("read dispatch missing"));
+  assert(c.contains(String.from("    __yo_epoll_accept_op(future, sockfd, addr, addrlen);\n    return;")), String.from("accept dispatch missing"));
+  assert(c.contains(String.from("    __yo_epoll_sendto_park(sockfd, buf, len, flags, dest_addr, addrlen, future);\n    return;")), String.from("sendto dispatch missing"));
+  assert(c.contains(String.from("    __yo_io_op_complete(future, -__yo_backend_errno);\n    return;")), String.from("degraded dispatch missing"));
+});
+// AFA-9 Generation A (plans/verdicts/VERDICTS-119-afa9.md Q9-3): the ring's
+// SENDMSG/RECVMSG keep the msghdr, the iovec and sendto's address copy in a
+// free-listed datagram record that is the operation's fd tracking node, not in
+// a larger cell, so the operation itself can be a frame's field. The record
+// goes back to its free list when the completion unlinks the node, after the
+// length RECVMSG wrote is handed to the caller.
+test("linux runtime: a ring datagram op keeps its msghdr in a free-listed record, not in its cell", {
+  c := emit_linux_runtime();
+  assert(!c.contains(String.from("__yo_dgram_future_t")), String.from("the larger datagram cell is back"));
+  assert(c.contains(String.from("static _Thread_local __yo_ring_dgram_t* __yo_ring_dgram_free = NULL;")), String.from("the datagram record has no free list"));
+  assert(c.contains(String.from("__yo_uring_prep_sendmsg(sqe, sockfd, &dg->msg, (unsigned)flags);")), String.from("sendto's msghdr is not the record's"));
+  assert(c.contains(String.from("__yo_uring_prep_recvmsg(sqe, sockfd, &dg->msg, (unsigned)flags);")), String.from("recvfrom's msghdr is not the record's"));
+  assert(c.contains(String.from("__yo_ring_link_node(&dg->node, future, sockfd, 0);")), String.from("the record is not the op's tracking node"));
+  assert(c.contains(String.from("  if (node->dgram) {\n    __yo_ring_dgram_give((__yo_ring_dgram_t*)node);")), String.from("an unlinked record does not go back to its free list"));
+  // The length is read before the untrack recycles the record.
+  wb := c.find(String.from("*dg->addrlen_out = (uint32_t)dg->msg.msg_namelen;")).unwrap_or(usize(0));
+  untrack := c.find(String.from("bool fd_closed = __yo_ring_untrack_fd(future, cqe->res);")).unwrap_or(usize(0));
+  assert((wb != usize(0)) && (wb < untrack), String.from("the address length is read after the record is recycled"));
+  assert(c.contains(String.from("  while (__yo_ring_dgram_free) {")), String.from("the teardown keeps the datagram records"));
 });
 test("macos runtime: the epoll backend is not emitted", {
   c := emit_macos_runtime();
@@ -187,15 +208,64 @@ test("windows runtime: an accept AcceptEx cannot serve runs on a pool worker, ne
   mut(wem) := Emitter.new();
   generate_async_runtime_io_windows(&mut wem);
   c := wem.print();
-  start := c.find(String.from("static __yo_io_future_t* __yo_async_accept_start(")).unwrap_or(usize(0));
-  end := c.find(String.from("static __yo_io_future_t* __yo_async_connect_start(")).unwrap_or(usize(0));
-  assert((start != usize(0)) && (start < end), String.from("the accept start is not emitted before the connect start"));
+  start := c.find(String.from("static void __yo_async_accept_op(")).unwrap_or(usize(0));
+  end := c.find(String.from("static void __yo_async_connect_op(")).unwrap_or(usize(0));
+  assert((start != usize(0)) && (start < end), String.from("the accept op is not emitted before the connect op"));
   body := c.substring(start, end);
-  assert(!body.contains(String.from("= accept(")), String.from("the accept start still calls a blocking accept() on the loop thread"));
-  assert(body.contains(String.from("return __yo_win_blocking_accept_start(future, ls, addr, addrlen);")), String.from("the non-AcceptEx accept is not handed to the worker path"));
+  assert(!body.contains(String.from("= accept(")), String.from("the accept op still calls a blocking accept() on the loop thread"));
+  assert(body.contains(String.from("__yo_win_blocking_accept_op(future, ls, addr, addrlen);")), String.from("the non-AcceptEx accept is not handed to the worker path"));
   assert(c.contains(String.from("TrySubmitThreadpoolCallback(__yo_win_blocking_accept_work, ov, NULL)")), String.from("the blocking accept is not submitted to a pool worker"));
   assert(c.contains(String.from("future->cancel_fn = __yo_win_blocking_accept_cancel;")), String.from("a worker accept has no cancel path"));
   assert(c.contains(String.from("__yo_win_pipe_writes_inflight == 0 && __yo_win_blocking_accepts_inflight == 0")), String.from("the cleanup closes the port under a worker that will still post to it"));
+});
+// AFA-9 Generation A (plans/verdicts/VERDICTS-119-afa9.md Q9-4): besides the
+// cell, IOCP took a heap block per parked pipe read, per write to an idle
+// pipe (its FIFO), per path an operation converts to UTF-16, and per socket
+// (its registry node). The records are on free lists, the path is in a
+// buffer the thread keeps, and the registry is an array.
+/// The emitted C function `name` returning `void`, up to its closing brace.
+_win_op_body :: (fn(c : &String, name : &String) -> String)({
+  start := c.find(`static void ${name.*}(`).unwrap_or(usize(0));
+  assert(start != usize(0), `${name.*} is emitted`);
+  rest := c.substring(start, c.len());
+  end := rest.find(String.from("\n}\n")).unwrap_or(rest.len());
+  rest.substring(usize(0), end)
+});
+test("windows runtime: a pipe read, a pipe write, an operation's path and a socket take no heap block of their own", {
+  mut(wem) := Emitter.new();
+  generate_async_runtime_io_windows(&mut wem);
+  c := wem.print();
+  read := _win_op_body(&c, &String.from("__yo_async_read_op"));
+  assert(read.contains(String.from("__yo_win_pipe_read_t* pr = __yo_win_pipe_read_take();")), String.from("a parked pipe read does not take a pooled record"));
+  assert(!read.contains(String.from("__yo_malloc")), String.from("the read op allocates"));
+  assert(c.contains(String.from("        __yo_win_pipe_read_give(pr);")), String.from("a completed pipe read does not return its record"));
+  pw := _win_op_body(&c, &String.from("__yo_win_pipe_write_op"));
+  assert(pw.contains(String.from("w = __yo_win_pipe_writer_free;")), String.from("a write to an idle pipe does not reuse a FIFO"));
+  assert(c.contains(String.from("  w->next = __yo_win_pipe_writer_free;\n  __yo_win_pipe_writer_free = w;")), String.from("an emptied FIFO is freed, not retired"));
+  // Every path-taking operation converts into the thread's buffers.
+  mut(path_ops) := ArrayList(String).new();
+  path_ops.push(String.from("__yo_async_openat_op"));
+  path_ops.push(String.from("__yo_async_statx_op"));
+  path_ops.push(String.from("__yo_async_mkdirat_op"));
+  path_ops.push(String.from("__yo_async_unlinkat_op"));
+  path_ops.push(String.from("__yo_async_renameat_op"));
+  path_ops.push(String.from("__yo_async_symlinkat_op"));
+  path_ops.push(String.from("__yo_async_linkat_op"));
+  (mut(i) : usize) = usize(0);
+  while(i < path_ops.len(), {
+    name := path_ops(i).clone();
+    body := _win_op_body(&c, &name);
+    assert(body.contains(String.from("__yo_win_path_wide(0, ")), `${name} does not convert into the thread's buffer`);
+    assert(!body.contains(String.from("__yo_win_utf8_to_wide(")), `${name} allocates its wide path`);
+    i = (i + usize(1));
+  });
+  assert(c.contains(String.from("  __yo_win_path_bufs_release();\n  if (!__yo_io_initialized) return;")), String.from("the cleanup keeps the path buffers"));
+  mut(sem) := Emitter.new();
+  generate_platform_sys_runtime_windows(&mut sem);
+  sys := sem.print();
+  mark := _win_op_body(&sys, &String.from("__yo_win_fd_mark_socket"));
+  assert(sys.contains(String.from("static int32_t* __yo_win_sock_fds = NULL;")), String.from("the socket registry is not an array"));
+  assert(!mark.contains(String.from("__yo_malloc")), String.from("registering a socket takes a node"));
 });
 test("macos runtime: a parked op is cancellable, FIFO-safe and found by (ident, filter)", {
   // issues/fixed/macos-an-aborted-tasks-parked-recv-keeps-its-place-and-takes-the-next-bytes.md,
@@ -250,11 +320,11 @@ test("the stream-write op: write(2) on macOS, send(MSG_NOSIGNAL) on Linux", {
   // std/net's own sockets (non-blocking, SO_NOSIGPIPE on Apple) take the
   // cheaper write(2) entry point; plans/reference/MACOS_ASYNC_IO_PERFORMANCE.md.
   m := emit_macos_runtime();
-  assert(m.contains(String.from("static __yo_io_future_t* __yo_async_stream_write_start(int32_t sockfd, const void* buf, size_t len) {")), String.from("the macOS stream-write op is missing"));
+  assert(m.contains(String.from("static void __yo_async_stream_write_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len) {")), String.from("the macOS stream-write op is missing"));
   assert(m.contains(String.from("    ssize_t r = write(sockfd, buf, (size_t)size);")), String.from("the macOS stream write does not use write(2)"));
   assert(m.contains(String.from("__yo_kq_park_or_fail(__YO_IO_OP_WRITE, future, sockfd, EVFILT_WRITE);")), String.from("a would-block stream write does not park as a WRITE"));
   l := emit_linux_runtime();
-  assert(l.contains(String.from("  return __yo_async_send_start(sockfd, buf, len, MSG_NOSIGNAL);")), String.from("the Linux stream write lost its MSG_NOSIGNAL"));
+  assert(l.contains(String.from("  __yo_async_send_op(future, sockfd, buf, len, MSG_NOSIGNAL);")), String.from("the Linux stream write lost its MSG_NOSIGNAL"));
 });
 test("the read_dir stream list is per-thread on wasm and on macOS", {
   // issues/fixed/emscripten-concurrent-directory-iteration-intermittently-faults.md
