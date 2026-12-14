@@ -4077,6 +4077,14 @@ static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const
   // tracking node, returned to its free list by the CQE that unlinks it. The
   // bucket is made before the SQE is taken, so linking cannot fail once the
   // operation is on the ring.
+  //
+  // If either allocation fails (the fd's bucket, or a record when the free
+  // list is empty) the operation fails with -ENOMEM and never reaches the
+  // ring. A stream op in the same spot goes on the ring untracked instead
+  // (__yo_ring_track_fd); a datagram op cannot. Without a record it has
+  // nowhere to keep the msghdr the kernel reads at completion, and without
+  // the link the CQE could not hand the record back. Before the record, the
+  // msghdr lived in the operation's cell and only the tracking was dropped.
   __yo_ring_dgram_t* dg = __yo_ring_fd_slot_grow(sockfd) ? __yo_ring_dgram_take() : NULL;
   if (!dg) {
     future->result = -ENOMEM;
@@ -4150,7 +4158,8 @@ static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, voi
     return;
   }
   // Quiet socket — arm RECVMSG and let the task park, its msghdr in the
-  // operation's datagram record (see __yo_async_sendto_op).
+  // operation's datagram record (see __yo_async_sendto_op, which also says
+  // why a failed allocation here is -ENOMEM rather than an untracked op).
   __yo_ring_dgram_t* dg = __yo_ring_fd_slot_grow(sockfd) ? __yo_ring_dgram_take() : NULL;
   if (!dg) {
     future->result = -ENOMEM;
