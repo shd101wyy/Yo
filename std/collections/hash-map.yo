@@ -928,6 +928,42 @@ impl(
     });
     self.size = usize(0);
     self._set_tombstones(usize(0));
+  }),
+  /// Remove every entry and return them as `(key, value)` pairs, in the
+  /// bucket order `iter()` walks — Rust's `drain`, collected eagerly as
+  /// `ArrayList.drain` is (Yo has no borrowing iterator to hold the map
+  /// open). The map is left empty and KEEPS its bucket array, as after
+  /// `clear`; the entries move out, so nothing is cloned or dropped.
+  ///
+  /// ```yo
+  /// mut(m) := HashMap(String, i32).new();
+  /// m.insert(`a`, i32(1));
+  /// m.insert(`b`, i32(2));
+  /// pairs := m.drain();
+  /// assert((pairs.len() == usize(2)) && m.is_empty(), "every entry moved out");
+  /// ```
+  drain : (fn(self : &mut Self) -> ArrayList(Tuple(K, V)))({
+    mut(out) := ArrayList(Tuple(K, V)).with_capacity(self.size);
+    // An unallocated map holds nothing (and has no ctrl bytes to reset).
+    if(self.capacity == usize(0), {
+      return(out);
+    });
+    ctrl_ptr := Self._ctrl_ptr(self);
+    data_ptr := Self._data_ptr(self);
+    mut(i) := usize(0);
+    while(i < self.capacity, i = (i + usize(1)), {
+      ctrl_byte := (ctrl_ptr.add(i)).*;
+      if((ctrl_byte != CTRL_EMPTY) && (ctrl_byte != CTRL_DELETED), {
+        // SAFETY: the bucket is occupied, so it holds a live entry; it moves
+        // out bitwise and its control byte is reset to `EMPTY` below, so the
+        // map neither reads nor drops it again.
+        out.push(__yo_ptr_read(data_ptr.add(i)));
+      });
+      (ctrl_ptr.add(i)).* = CTRL_EMPTY;
+    });
+    self.size = usize(0);
+    self._set_tombstones(usize(0));
+    out
   })
 );
 /// The entry API. `entry(key, body)` resolves the key's slot in ONE probe and
