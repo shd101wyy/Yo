@@ -77,6 +77,12 @@ Found while settling the second reader's Q3 on `v0289/armref`; develop (seed `yo
   moves both. Sound, but not the manual's rule. (Its C did not compile:
   `issues/fixed/2026-12-14-a-typed-reference-declaration-of-a-result-chain-emits-the-leaves-as-values.md`.)
 
+- **A field through the declared reference** fails to evaluate: after `(a : &mut S) = cond(c => m1, true => m2)` or
+  `(a : &mut S) = { m1 }`, `a.n = i32(1)` is `error: Failed to evaluate left-hand side of assignment: (a.n)` and
+  `_x := a.n` is `error: Failed to evaluate, got (a.n)`; `a.*.n` works. The declared `a` is a variable of type
+  `&mut S`, not a reference binding, so the field read does not go through the reference. And
+  `(a : &S) = cond(c => m1, true => m2)` over `&mut S` leaves is E0601 (no `&mut` to `&` at the arms).
+
 ## Fix direction
 
 An annotated binding whose initializer is a projection call, a bare reference binding or a chain of

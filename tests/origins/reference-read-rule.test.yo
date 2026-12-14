@@ -1247,26 +1247,28 @@ test("A bare binding statement moves nothing", {
 // A typed declaration of a reference reborrows what its chain's leaves hold
 // until its last use, and codegen emits each binding leaf as its pointer
 // (issues/fixed/2026-12-14-a-typed-reference-declaration-of-a-result-chain-emits-the-leaves-as-values.md).
+// Its field is read through `a.*`: `a.n` fails to evaluate
+// (issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md).
 _rr_typed_chain :: (fn(m1 : &mut _RrS, m2 : &mut _RrS, c : bool) -> unit)({
   (a : &mut _RrS) = cond(c => m1, true => m2);
-  a.n = (a.n + i32(1));
+  a.*.n = (a.*.n + i32(1));
   m1.n = (m1.n + i32(10));
 });
 _rr_typed_block :: (fn(m : &mut _RrS) -> unit)({
   (a : &mut _RrS) = {
     m
   };
-  a.n = (a.n + i32(5));
+  a.*.n = (a.*.n + i32(5));
 });
 _rr_typed_shared :: (fn(r1 : &_RrS, r2 : &_RrS, c : bool) -> i32)({
   (a : &_RrS) = cond(c => r1, true => r2);
-  a.n + r1.n
+  a.*.n + r1.n
 });
 comptime_expect_error(
   _rr_typed_chain_alias :: (fn(m1 : &mut _RrS, m2 : &mut _RrS, c : bool) -> unit)({
     (a : &mut _RrS) = cond(c => m1, true => m2);
     m2.n = i32(2);
-    a.n = i32(1);
+    a.*.n = i32(1);
   }),
   "`a` borrows `m2`"
 );
