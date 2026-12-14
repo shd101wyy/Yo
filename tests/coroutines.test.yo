@@ -697,7 +697,8 @@ test("io.await in a coro body (C13, E0945)", {
 impl(
   World,
   load_ref : (fn(self : &World) -> &i64)(&self.load),
-  load_mut : (fn(self : &mut World) -> &mut i64)(&mut self.load)
+  load_mut : (fn(self : &mut World) -> &mut i64)(&mut self.load),
+  load_val : (fn(self : &World) -> i64)(self.load)
 );
 test("an assignment's value is the old value, live across a yield in its right side (C16, E0942)", {
   comptime_expect_error({
@@ -770,15 +771,17 @@ test("a projection call's result read before the next yield", {
   b := World(tick : u64(1), load : i64(6));
   assert(match(c.resume(&b), .Yielded(_) => false, .Complete(n) => (n == i64(6))), "6");
 });
+/// Both by value.
+add_copy :: (fn(a : i64, b : i64) -> i64)(a + b);
 /// A projection call read as its place's value is a copy (decision 24): it
-/// may be bound by value and kept across a `yield`, and yielded as a value.
+/// may be bound by value, yielded as a value and passed by value before a
+/// `yield` in a later argument.
 load_copier :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
   coro((first : &World) => {
     (n : i64) = first.load_ref();
     w := yield(first.load_ref());
-    (k : i64) = w.load_ref();
-    x := yield(n);
-    k + x.load + n
+    m := add_copy(w.load_ref(), yield(n).load);
+    m + n
   })
 );
 test("a projection call read as a value is a copy that may cross a yield", {
@@ -791,6 +794,38 @@ test("a projection call read as a value is a copy that may cross a yield", {
   };
   d := World(tick : u64(2), load : i64(5));
   assert(match(c.resume(&d), .Yielded(_) => false, .Complete(r) => (r == i64(10))), "3 + 5 + 2");
+});
+/// A copy evaluated before a `yield` in a later operand: a field, a method
+/// call, a projection call; the body's value and a binding's.
+field_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    w := World(tick : u64(0), load : first);
+    add_copy(w.load, yield(i64(0)))
+  })
+);
+call_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    w := World(tick : u64(0), load : first);
+    m := add_copy(w.load_val(), yield(i64(0)));
+    m
+  })
+);
+projection_operand :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    w := World(tick : u64(0), load : first);
+    add_copy(w.load_ref(), yield(i64(0)))
+  })
+);
+test("a copy before a yield in a later operand is held across it", {
+  mut(a) := field_operand();
+  a.resume(i64(3));
+  assert(match(a.resume(i64(4)), .Yielded(_) => false, .Complete(r) => (r == i64(7))), "a field");
+  mut(b) := call_operand();
+  b.resume(i64(3));
+  assert(match(b.resume(i64(4)), .Yielded(_) => false, .Complete(r) => (r == i64(7))), "a method call");
+  mut(c) := projection_operand();
+  c.resume(i64(3));
+  assert(match(c.resume(i64(4)), .Yielded(_) => false, .Complete(r) => (r == i64(7))), "a projection call");
 });
 test("a binding a consuming match owns is dropped at its arm's end (C16, E0942)", {
   comptime_expect_error({

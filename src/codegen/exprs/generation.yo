@@ -1292,7 +1292,7 @@ _generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
             .None => String.new()
           )
         },
-        true => _sm_arg_temp_read(expr, code, context)
+        true => _sm_arg_temp_read(expr, code, indent, context)
       )
     },
     // A bare `return` outside a state machine is the unit return
@@ -1312,12 +1312,29 @@ _generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
 /// enclosing call suspends: the enclosing call reads it after the task
 /// resumed, when the C local no longer holds it, so the read is the temp's
 /// task slot (issues/fixed/an-earlier-argument-read-after-an-await-in-a-later-argument-is-stale.md).
-_sm_arg_temp_read :: (fn(expr : &AstExpr, code : String, context : &FunctionGenerationContext) -> String)({
+_sm_arg_temp_read :: (fn(expr : &AstExpr, code : String, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   if(context.in_async_state_machine.is_none(), return(code));
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(code));
   tn := match(&ei.variable_name(), .Some(n) => n.clone(), .None => return(code));
   if(!is_arg_temp_across_suspension(tn.clone()) || !(code == tn), return(code));
-  match(&context.state_machine_variables, .Some(smv) => match(sm_temp_slot_of(&tn, &smv.*), .Some(slot) => slot, .None => code), .None => code)
+  match(
+    &context.state_machine_variables,
+    .Some(smv) => match(
+      sm_temp_slot_of(&tn, &smv.*),
+      .Some(slot) => {
+        // The slot holds the value the temp's C local was just given: not
+        // every generation that declares a temp stores it (a projection
+        // call's place read, decision 24, does not), and the read after the
+        // resume is the slot's.
+        if(context.base.declared_c_var_names.*.with({ &tn }(dn) => dn.contains(&tn.*)), {
+          context.base.emitter.emit_string_line(`${indent.*}${slot} = ${tn};`);
+        });
+        slot
+      },
+      .None => code
+    ),
+    .None => code
+  )
 });
 /// Register `_generate_expr` as the `_call_generate_expr` indirection target.
 /// The driver calls this once before walking function bodies.

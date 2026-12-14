@@ -614,6 +614,15 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   });
   ei := match(context.base.get_expr_info(arg), .Some(e) => e, .None => return(code));
   if(_operand_code_is_settled(arg, &code, &ei) || _operand_is_constant_enum_ctor(arg, &ei, context), {
+    // A settled code is safe to read after the later operands, except a
+    // temp the operand's own generation declared inside a state machine: a
+    // C local, which a later operand's `await` or `yield` does not let
+    // survive (the step returns and resumes past its initialization). It is
+    // held in the frame's slot (`collect_operand_holds` lays one out for
+    // every operand before a suspending one).
+    if(context.in_async_state_machine.is_some() && _operand_code_is_c_temp(&code), {
+      match(_hold_across_later_suspension(arg, &code, operands, index, indent, context), .Some(slot) => return(slot), .None => ());
+    });
     return(code);
   });
   root := _operand_local_root(arg, &code, context);
@@ -637,23 +646,8 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   // struct (`collect_operand_holds`, exprs/async.yo): the value read before the
   // suspension is the value used after the resume.
   hold_ty := operand_hold_type(arg, context);
-  if(context.in_async_state_machine.is_some(), {
-    (mut(k) : usize) = (index + usize(1));
-    while(k < n, {
-      match(
-        operands.get(k).cloned(),
-        .Some(later) => if(expr_contains_await(&later) || expr_contains_yield(&later), {
-          if(hold_ty.is_none() || !match(&context.sm_operand_holds, .Some(h) => h.contains(ast_expr_id(arg)), .None => false), {
-            return(code);
-          });
-          slot := `sm->${operand_hold_field(ast_expr_id(arg))}`;
-          context.base.emitter.emit_string_line(`${indent}${slot} = ${code};`);
-          return(slot);
-        }),
-        .None => ()
-      );
-      k = (k + usize(1));
-    });
+  if(context.in_async_state_machine.is_some() && _later_operand_suspends(operands, index), {
+    return(match(_hold_across_later_suspension(arg, &code, operands, index, indent, context), .Some(slot) => slot, .None => code));
   });
   ty := match(hold_ty, .Some(t) => Rc.clone(t), .None => return(code));
   tmp := fresh_local_name(String.from("__yo_seq_"), &context.base.current_function_name);
@@ -661,6 +655,33 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   context.base.emitter.emit_string_line(&emit_text2);
   tmp
 });
+/// A later operand than `index` holds an `await` or a `yield`.
+_later_operand_suspends :: (fn(operands : &ArrayList(AstExpr), index : usize) -> bool)({
+  (k : usize) = (index + usize(1));
+  while(k < operands.len(), k = (k + usize(1)), {
+    if(expr_contains_await(&operands(k)) || expr_contains_yield(&operands(k)), {
+      return(true);
+    });
+  });
+  false
+});
+/// Inside a state machine, hold operand `arg`'s value `code` in its frame
+/// slot when a later operand suspends: the slot `collect_operand_holds` laid
+/// out for it. `.None` when no later operand suspends or no slot was laid
+/// out.
+_hold_across_later_suspension :: (fn(arg : &AstExpr, code : &String, operands : &ArrayList(AstExpr), index : usize, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
+  if(!_later_operand_suspends(operands, index) || operand_hold_type(arg, context).is_none() || !match(&context.sm_operand_holds, .Some(h) => h.contains(ast_expr_id(arg)), .None => false), {
+    return(Option(String).None);
+  });
+  slot := `sm->${operand_hold_field(ast_expr_id(arg))}`;
+  context.base.emitter.emit_string_line(`${indent.*}${slot} = ${code.*};`);
+  Option(String).Some(slot)
+});
+/// `code` names a temp a generation declared as a C local (the last clause
+/// of `_operand_code_is_settled`).
+_operand_code_is_c_temp :: (fn(code : &String) -> bool)(
+  _is_c_identifier(code) && (_looks_like_minted_temp(code) || is_any_temp_variable_name(code) || code.starts_with("__yo_seq_"))
+);
 /// The type under which operand `arg` is copied by `sequence_operand`, or
 /// `.None` when it is never copied (a unit or never value, or a type with no C
 /// spelling here, an unresolved `SomeType`). The one place the copy's type is
@@ -723,7 +744,7 @@ _operand_code_is_settled :: (fn(arg : &AstExpr, code : &String, ei : &ExprInfo) 
       .None => ()
     );
   });
-  _is_c_identifier(code) && (_looks_like_minted_temp(code) || is_any_temp_variable_name(code) || code.starts_with("__yo_seq_"))
+  _operand_code_is_c_temp(code)
 });
 /// Whether `arg` constructs a compile-time-constant enum value with no
 /// runtime payload operands, so its rendering reads nothing a later sibling
