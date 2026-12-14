@@ -734,6 +734,8 @@ test("a reference a projection call returns from the argument lives for one resu
       yield(r.*);
     });
   }, "is live across this `yield`");
+  // A reborrow through a `&mut` binding is a place of the frame too (C6),
+  // which G6 reports first.
   comptime_expect_error({
     _c := coro((first : &mut World) => {
       w := yield(i64(0));
@@ -741,15 +743,15 @@ test("a reference a projection call returns from the argument lives for one resu
       yield(i64(1));
       r.* = i64(9);
     });
-  }, "is live across this `yield`");
+  }, "is borrowed across this `yield`");
   comptime_expect_error({
     _c := coro((first : &World) => {
-      combine(first.load_ref(), yield(i64(0)))
+      combine_ref(first.load_ref(), yield(i64(0)))
     });
   }, "carries the resume argument's origin and is evaluated before this `yield`");
 });
 /// Both operands read.
-combine :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);
+combine_ref :: (fn(a : &i64, b : &World) -> i64)(a.* + b.load);
 /// A projection call's result read before the next `yield`.
 load_reader :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
   coro((first : &World) => {
@@ -768,17 +770,15 @@ test("a projection call's result read before the next yield", {
   b := World(tick : u64(1), load : i64(6));
   assert(match(c.resume(&b), .Yielded(_) => false, .Complete(n) => (n == i64(6))), "6");
 });
-/// Both by value.
-add_copy :: (fn(a : i64, b : i64) -> i64)(a + b);
 /// A projection call read as its place's value is a copy (decision 24): it
-/// may be bound by value, yielded as a value and passed by value before a
-/// `yield` in a later argument.
+/// may be bound by value and kept across a `yield`, and yielded as a value.
 load_copier :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
   coro((first : &World) => {
     (n : i64) = first.load_ref();
     w := yield(first.load_ref());
-    m := add_copy(w.load_ref(), yield(n).load);
-    m + n
+    (k : i64) = w.load_ref();
+    x := yield(n);
+    k + x.load + n
   })
 );
 test("a projection call read as a value is a copy that may cross a yield", {
