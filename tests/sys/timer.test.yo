@@ -153,10 +153,13 @@ test("timers fire in deadline order around an aborted one (epoll fallback)", {
 // heap now holds its own reference until the timer fires or is cancelled, as
 // Linux's backends and Windows' timer list do
 // (issues/fixed/pending-io-future-local-drop-uaf.md).
-// The runtime's timer cell arms it at the call (`sleep` is cold, and the
-// table's entry starts in place since AFA-8 Generation B).
+// The timer cell this fixture used is gone (AFA-8 Generation C deleted the
+// cell entries), so an armed operation outside a frame is `__yo_io_op_new()`'s
+// own cell, started through the table's in-place `sleep` entry.
 _drop_an_armed_sleep :: (fn(io : Io) -> bool)({
-  deadline := unsafe(_externs.__yo_async_sleep_start(u64(5)));
+  op := unsafe(_externs.__yo_io_op_new());
+  io.vtable.*.sleep(io.ctx, op, u64(5));
+  deadline := unsafe(_externs.__yo_io_op_future(op));
   s := io.state(&deadline);
   s == FutureState.Completed
 });
