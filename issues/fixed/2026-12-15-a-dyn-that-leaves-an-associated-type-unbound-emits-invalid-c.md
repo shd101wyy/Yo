@@ -30,8 +30,11 @@ A `Dyn` erases its concrete type, and with it every associated type it does not 
 `dyn_member_unsafe_reason` takes the listed trait as well as the member, and also rejects a member that names an associated type at `Self`'s level that the listed trait does not bind (`_member_unbound_assoc_type`). Every reader of the rule passes the trait: the vtable typedef (`src/codegen/types/generation.yo`), the wrappers (`src/codegen/functions/dyn.yo`), the slot readers (`src/types/utils.yo`), the slot names and the by-value receiver check (`src/evaluator/types/dyn.yo`, `src/evaluator/values/dyn.yo`), and the call check, which reports E0614:
 
 ```text
-error[E0614]: Method "next" of trait Iterator cannot be called through a Dyn receiver (…): its signature names the associated type Item, which the Dyn does not bind, so each impl gives it a different type. …
+error[E0614]: Method "resume" cannot be called through a Dyn receiver (Dyn(Coroutine(i64))): its signature names the associated types Yield and Return, which the Dyn does not bind, so each impl gives them their own types.
+help: bind them in the Dyn: write Dyn(Coroutine(i64)(Yield := …, Return := …))
 ```
+
+The diagnostic names every unbound type the member uses, prints the receiver as written, and its help is only the binding; the trait needs no change (pinned by `tests/cli-cases/check-a-dyn-that-binds-no-yield-names-each-unbound-type`).
 
 As for the other two reasons, forming the `Dyn` and calling its other methods is fine; the bound form (`Dyn(Iterator(Item := i32))`) is unchanged. `yo explain E0614` says so.
 

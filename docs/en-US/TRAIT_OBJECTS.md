@@ -125,6 +125,10 @@ The reasons:
 - An associated type the `Dyn` leaves unbound is erased with the concrete type: each impl gives
   `Item` its own type, so `next`'s `Option(Self.Item)` has no single C type either. The bound is
   spelled in the `Dyn`, `Dyn(Iterator(Item := i32))`, `Dyn(Coroutine(i64)(Yield := i64, Return := i64))`.
+  The rule is per member: a `Dyn(Iterator)` can still be formed, and a trait's members that name no
+  unbound associated type stay callable through it. (Rust rejects the `dyn` type itself, E0191; Yo
+  does not.) The error names every unbound associated type the member uses, and its help is the
+  binding to write: `Dyn(Coroutine(i64)(Yield := …, Return := …))`.
 - A by-value `self` would move the payload out of the pointer that owns it, and an unsized payload
   has no value form to move.
 
