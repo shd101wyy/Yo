@@ -995,18 +995,16 @@ check_single_file :: (
   fn(
     input_path : &String,
     std_path : &String,
+    targets : &ArrayList(String),
     io : Io
   ) -> Result(bool, AnyError)
 )({
-  // V3: arm this file as THE verification target (both path spellings —
-  // Token.module_path is the path exactly as passed in, imported modules'
-  // tokens carry the resolved absolute form). Registration only fires for
-  // files whose own pragma — or the absence of one — resolves to
-  // verify/verify+.
-  targets := ArrayList(String).new();
-  targets.push(input_path.clone());
-  targets.push(mm_resolve_entry_abs(input_path.clone(), std_path.clone()));
-  set_verify_target_paths(&targets);
+  // V3: `targets` (`check_verify_targets`) arms every file of the run, not
+  // only this one: a target that an earlier target imports is evaluated
+  // there, once, and its functions register then; its own turn finds it in
+  // the module cache. Registration only fires for files whose own pragma —
+  // or the absence of one — resolves to verify/verify+.
+  set_verify_target_paths(targets);
   outcome := try(mm_load_file(input_path, std_path, true, io));
   if(!outcome.ok, {
     // The loader's handlers only stash the rendered diagnostic (the P1
@@ -1022,6 +1020,21 @@ check_single_file :: (
   // check measures evaluator coverage — solver-less environments pass the
   // verify-mode files with the loud hint (see the header comment).
   .Ok(_run_contract_verification(io, false, false, available_parallelism(), input_path))
+});
+/// The verification targets of a `check` run: every file it checks, in both
+/// path spellings (Token.module_path is the path exactly as passed in,
+/// imported modules' tokens carry the resolved absolute form). A run arms
+/// them all before it loads anything, the prelude included, so a target is
+/// proved wherever it is first evaluated (DEFAULT_ON_VERIFICATION D10: `yo
+/// check <file>` proves that file;
+/// issues/fixed/2026-12-16-check-does-not-prove-a-target-that-an-earlier-target-imports.md).
+check_verify_targets :: (fn(files : &ArrayList(String), std_path : &String) -> ArrayList(String))({
+  targets := ArrayList(String).new();
+  for(files, f => {
+    targets.push(f.clone());
+    targets.push(mm_resolve_entry_abs(f.clone(), std_path.clone()));
+  });
+  targets
 });
 /// The argv entry following index `i` (the value of a `--flag value` pair), or
 /// "" if `i` is the last argument. Used by the `compile` flag parser.
@@ -2373,6 +2386,11 @@ run_check :: (
   // paths, so cache entries are valid for the whole run (a module
   // imported by several files is evaluated once).
   clear_module_cache();
+  // Every file of the run is a verification target from the start: a
+  // module is evaluated once, by the first file (or the prelude) that
+  // reaches it, and registers its functions only if it is armed then.
+  check_targets := check_verify_targets(&files, &std_path);
+  set_verify_target_paths(&check_targets);
   // Pre-load the prelude so the cached prelude env is a clean prelude-only
   // environment before any file is checked. (mm_load_file also self-bootstraps
   // the prelude, but doing it once here keeps the cached env free of the first
@@ -2392,7 +2410,7 @@ run_check :: (
       files.get(fi).cloned(),
       .None => (),
       .Some(file_path) => {
-        if(!try(check_single_file(&file_path, std_path.clone(), io)), {
+        if(!try(check_single_file(&file_path, std_path.clone(), &check_targets, io)), {
           failed = (failed + usize(1));
         });
       }
