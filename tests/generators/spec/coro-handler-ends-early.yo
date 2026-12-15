@@ -1,0 +1,34 @@
+// LEXICAL_HANDLERS §7.6 and LH-4, `t01`: VERDICTS-96's v01 written as a driver over a `coro`. The
+// computation clamps `x` by the limit it is resumed with and asks its handler what to use instead
+// of a value past it. `clamp_answered` answers the request and is proved from `completes`;
+// `clamp`'s handler arm ends the computation early with 99, where v01 did `unwind(i32(99))`, and is
+// refuted against its own `ensures`: no handler can make a function exit, so the value reaches the
+// installer's `return` like any other. At run time `clamp(i32(50))` stops with `ensures failed`
+// (tests/cli-cases/contracts-runtime-coro-handler-ends-early).
+pragma(Pragma.Verify);
+clamp_body :: (
+  fn(
+    x : i32,
+    ensures(accepts(c, a => (a <= i32(10))), yields(c, (a, v) => (v > a)), completes(c, (a, r) => (r <= i32(10))))
+  ) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))
+)(
+  coro({ x }(limit : i32) => cond((x <= limit) => x, true => yield(x)))
+);
+// The handler answers: the second resume completes, and `completes` bounds its value.
+clamp_answered :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+  mut(c) := clamp_body(x);
+  match(
+    c.resume(i32(10)),
+    .Yielded(_) => match(c.resume(i32(10)), .Yielded(_) => i32(0), .Complete(r) => r),
+    .Complete(r) => r
+  )
+});
+// The handler ends the computation with its own value, past the installer's `ensures`.
+clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+  mut(c) := clamp_body(x);
+  match(
+    c.resume(i32(10)),
+    .Yielded(_) => i32(99),
+    .Complete(r) => r
+  )
+});

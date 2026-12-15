@@ -2793,6 +2793,108 @@ test("coro-yield-arg-mut-projection-across-yield", {
   );
 });
 // ---------------------------------------------------------------------------
+// LEXICAL_HANDLERS LH-4: the resuming tier's driver patterns. The model has no
+// `match` and no `Option` constructor: a driver's arm is the value `resume`
+// returns, and parking the continuation in an `Option(C)` is a move into a
+// `box`, which `resume` reaches through.
+// ---------------------------------------------------------------------------
+test("coro-driver-answers-in-a-loop", {
+  verdict(
+    "coro-driver-answers-in-a-loop",
+    `(fn read_message ((lines int)) (impl-coro str int (pair str (list str)))
+      (tail (coro (caps lines) ((first str))
+        (let body (new-list))
+        (loop 2 (let line (yield (lit int))) (push body line))
+        (tail (pair first body)))))
+    (fn receive () unit (let c (call read_message (lit int))) (loop 3 (use (resume c (lit str)))))
+    (fn main () unit (use (call receive)))`,
+    "ACCEPT"
+  );
+  runs(
+    "coro-driver-answers-in-a-loop",
+    `(fn read_message ((lines int)) (impl-coro str int (pair str (list str)))
+      (tail (coro (caps lines) ((first str))
+        (let body (new-list))
+        (loop 2 (let line (yield (lit int))) (push body line))
+        (tail (pair first body)))))
+    (fn receive () unit (let c (call read_message (lit int))) (loop 3 (use (resume c (lit str)))))
+    (fn main () unit (use (call receive)))`,
+    "OK"
+  );
+});
+test("coro-driver-finishes-early", {
+  verdict(
+    "coro-driver-finishes-early",
+    `(fn collect () (impl-coro str int int)
+      (tail (coro (caps) ((first str))
+        (let t (holder (lit int)))
+        (let seen (new-list))
+        (push seen first)
+        (loop 5 (let line (yield (lit int))) (push seen line))
+        (tail (lit int)))))
+    (fn first_three () int (let c (call collect)) (loop 3 (use (resume c (lit str)))) (tail (lit int)))
+    (fn main () unit (use (call first_three)))`,
+    "ACCEPT"
+  );
+  runs(
+    "coro-driver-finishes-early",
+    `(fn collect () (impl-coro str int int)
+      (tail (coro (caps) ((first str))
+        (let t (holder (lit int)))
+        (let seen (new-list))
+        (push seen first)
+        (loop 5 (let line (yield (lit int))) (push seen line))
+        (tail (lit int)))))
+    (fn first_three () int (let c (call collect)) (loop 3 (use (resume c (lit str)))) (tail (lit int)))
+    (fn main () unit (use (call first_three)))`,
+    "OK"
+  );
+});
+test("coro-driver-resumes-from-option", {
+  verdict(
+    "coro-driver-resumes-from-option",
+    `(fn greet () (impl-coro str int str)
+      (tail (coro (caps) ((greeting str)) (let name (yield (lit int))) (tail name))))
+    (fn main () unit (let c (call greet)) (use (resume c (lit str))) (let parked (box c)) (use (resume parked (lit str))))`,
+    "ACCEPT"
+  );
+  runs(
+    "coro-driver-resumes-from-option",
+    `(fn greet () (impl-coro str int str)
+      (tail (coro (caps) ((greeting str)) (let name (yield (lit int))) (tail name))))
+    (fn main () unit (let c (call greet)) (use (resume c (lit str))) (let parked (box c)) (use (resume parked (lit str))))`,
+    "OK"
+  );
+});
+test("coro-driver-awaits-between-resumes", {
+  verdict(
+    "coro-driver-awaits-between-resumes",
+    `(fn read_message ((lines int)) (impl-coro str int (list str))
+      (tail (coro (caps lines) ((first str))
+        (let body (new-list))
+        (push body first)
+        (loop 2 (let line (yield (lit int))) (push body line))
+        (tail body))))
+    (fn main () unit
+      (let a (async (caps) (let c (call read_message (lit int))) (loop 3 (await (lit unit)) (use (resume c (lit str))))))
+      (use (call-closure a)))`,
+    "ACCEPT"
+  );
+  runs(
+    "coro-driver-awaits-between-resumes",
+    `(fn read_message ((lines int)) (impl-coro str int (list str))
+      (tail (coro (caps lines) ((first str))
+        (let body (new-list))
+        (push body first)
+        (loop 2 (let line (yield (lit int))) (push body line))
+        (tail body))))
+    (fn main () unit
+      (let a (async (caps) (let c (call read_message (lit int))) (loop 3 (await (lit unit)) (use (resume c (lit str))))))
+      (use (call-closure a)))`,
+    "OK"
+  );
+});
+// ---------------------------------------------------------------------------
 // ASYNC_GENERATORS AG-0b: the async generator (`gen` with an `Io` parameter,
 // a value that implements `Stream`). Each row's Yo spelling is
 // tests/generators/corpus/agen-<id>.yo. AG2, AG3, AG5, AG7, AG10, AG12, AG14

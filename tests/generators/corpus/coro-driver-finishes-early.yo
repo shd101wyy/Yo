@@ -1,0 +1,51 @@
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+// LEXICAL_HANDLERS LH-4, the resuming tier: the handler finishes early. It answers three requests,
+// then returns its own value with the coroutine suspended; dropping it drops what the body owns
+// (the `Tok` and the lines it kept), and no code of the body runs.
+mut(g_drops) := i32(0);
+Tok :: struct(id : i32);
+impl(
+  Tok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + i32(1));
+    })
+  )
+);
+Need :: enum(Line);
+collect :: (fn() -> Impl(Coroutine(String)(Yield := Need, Return := usize)))(
+  coro((first : String) => {
+    t := Tok(id : i32(1));
+    mut(seen) := ArrayList(String).new();
+    seen.push(first);
+    while(true, {
+      line := yield(.Line);
+      seen.push(line);
+    });
+    seen.len() + usize(t.id)
+  })
+);
+first_three :: (fn() -> i32)({
+  mut(c) := collect();
+  mut(answered) := i32(0);
+  while(answered < i32(3), {
+    match(
+      c.resume(`line ${answered}`),
+      .Yielded(_) => {
+        answered = (answered + i32(1));
+      },
+      .Complete(_) => {
+        return(i32(-1));
+      }
+    );
+  });
+  answered
+});
+main :: (fn() -> unit)({
+  r := first_three();
+  d := g_drops;
+  println(`answered ${r} drops ${d}`);
+});
+export(main);
