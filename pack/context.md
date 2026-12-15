@@ -143,7 +143,7 @@ export(main);
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
   `debug_string()` come with `Display` and `Debug`. Per-field code:
-  `Type.fold_fields` (`--doc TYPE_REFLECTION`).
+  `Type.fold_fields`, `build`, … (`--doc TYPE_REFLECTION`).
 - `impl(...)` statements end with `;`. A generic impl:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
