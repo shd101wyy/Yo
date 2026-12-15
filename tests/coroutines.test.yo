@@ -1348,3 +1348,20 @@ test("a match binding, an arm's move before a return, and a yield statement in a
   };
   assert(g_watch_reads == i64(7), "1 + 2 + 4");
 });
+// A fat reference captured by a coroutine is stored as the pair it is
+// (issues/fixed/2026-12-15-a-gen-body-that-captures-a-str-reference-emits-invalid-c.md).
+_coro_prefix_len :: (fn(prefix : &str) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+  coro({ prefix }(first : usize) => {
+    mut(x) := first;
+    while(x > usize(0), {
+      x = yield(prefix.len() + x);
+    });
+    prefix.len()
+  })
+);
+test("a coroutine captures a &str parameter as the fat reference", {
+  mut(c) := _coro_prefix_len("abcd");
+  match(c.resume(usize(1)), .Yielded(n) => assert(n == usize(5), "4 + 1"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(usize(2)), .Yielded(n) => assert(n == usize(6), "4 + 2"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(usize(0)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == usize(4), "the prefix's length"));
+});

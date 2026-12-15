@@ -78,7 +78,9 @@
   ScopedSlot,
   SmStructText,
   future_value_info,
-  register_future_value
+  register_future_value,
+  unsized_place_fat_code,
+  borrow_capture_place_is_fat
 } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
 {
@@ -1790,7 +1792,11 @@ _build_async_capture_struct_literal :: (
           .Some(cfi) => {
             init_code := _call_generate_expr(&cfi.init, indent.clone(), context);
             if(cfi.is_borrow, {
-              parts.push(`.${label_c} = (&(${init_code}))`);
+              // A borrow of an unsized place (`{ s : &s.* }` or `{ s }` of a
+              // `&str` parameter) stores the fat pair the place was read
+              // through, the field's own C type, never its C address.
+              fat := match(context.base.get_expr_info(&cfi.init), .Some(bi) => borrow_capture_place_is_fat(&bi.ty()), .None => false);
+              parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&init_code)}`, `.${label_c} = (&(${init_code}))`));
             }, {
               // A by-value entry, under its own name or a new one
               // (`{ m : k }`, which has no variable of the field's name to
