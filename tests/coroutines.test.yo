@@ -1402,8 +1402,11 @@ test("Box(Dyn(Coroutine(R)(...))) holds two coroutine types at one slot", {
   assert(_resume_dyn(dyn(&mut c), i64(3)) == i64(3), "a borrowed erased coroutine");
   assert(_mean_step(c.resume(i64(5))) == i64(4), "the lent one kept its state");
 });
-test("a Dyn(Coroutine(R)) that binds no Yield cannot resume (E0614)", {
+test("a Dyn(Coroutine(R)) that binds no Yield and no Return cannot resume (E0614, both named)", {
   comptime_expect_error({
     _f := (fn(c : &mut Dyn(Coroutine(i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
-  }, "names the associated type Yield");
+  }, "(Dyn(Coroutine(i64))): its signature names the associated types Yield and Return, which the Dyn does not bind");
+  comptime_expect_error({
+    _g := (fn(c : &mut Dyn(Coroutine(i64)(Yield := i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
+  }, "names the associated type Return, which the Dyn does not bind");
 });
