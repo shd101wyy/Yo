@@ -29,10 +29,12 @@
 #   today   the verdict of `yo check` on the program with today's compiler:
 #           `E0401` (the check stops at the first name G-1 and C-1 add, `gen`,
 #           `coro`, `yield`, `Coroutine` or `CoroutineState`: everything before
-#           it evaluated), or the path of an OPEN issue doc, `issues/<doc>.md`,
-#           for a row a known bug stops first. A marked row is reported as
-#           KNOWN with its doc, never skipped; once it reaches E0401 the marker
-#           is a failure to drop.
+#           it evaluated); an `E<code>` a landed rule now gives (E0941–E0946
+#           for the generator body, or any real code); `ACCEPT` where the
+#           program checks clean; or the path of an OPEN issue doc,
+#           `issues/<doc>.md`, for a row a known bug stops first. A marked row
+#           is reported as KNOWN with its doc, never skipped; once it reaches
+#           E0401 the marker is a failure to drop.
 #
 # Modes:
 #   today   (default; the G-0c/C-0b gate) every corpus program parses and is
@@ -91,6 +93,17 @@ declare -A DEFERRED=(
   [coro-item-place-written-while-live]="C7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
 )
+# The `agen-` rows are AG-0b's (ASYNC_GENERATORS.md §8): `gen` with one `Io` parameter is
+# AG-1's (v0.3.1), so today's check stops at E0943 (a `gen` body takes no parameter) before
+# the rule each row tests. The rows whose verdict a landed rule already gives hold and are
+# not listed (`agen-await-in-gen-body`: E0945).
+for id in agen-one-io-parameter agen-no-parameter agen-yield-in-body agen-yield-in-async-block \
+  agen-yield-in-closure agen-borrow-across-yield agen-borrow-across-await agen-scoped-handle-across-yield \
+  agen-two-next-while-live agen-move-between-nexts agen-drop-suspended-owned-local agen-dyn-stream \
+  agen-two-at-one-slot agen-await-in-body agen-abort-then-next-traps agen-cold-next-dropped; do
+  DEFERRED[$id]="AG-1: the one-Io-parameter form (plans/backlog/ASYNC_GENERATORS.md)"
+done
+DEFERRED[agen-await-in-coro-body]="C-1: the coro surface (the body is a coro; AG-1 adds the help naming the async form)"
 deferral() { echo "${DEFERRED[$1]-}"; }
 
 fail=0
@@ -114,8 +127,10 @@ while IFS=$'\t' read -r id rule kind expect anchor twin today; do
   [ -f "$CORPUS/$id.yo" ] || problem "$id: no program $CORPUS/$id.yo"
   case "$today" in
     E0401) ;;
+    E[0-9]*) ;;
+    ACCEPT) ;;
     issues/*.md) [ -f "$today" ] || problem "$id: the today marker names $today, which is not an open issue doc" ;;
-    *) problem "$id: today '$today' (E0401 or an open issues/<doc>.md)" ;;
+    *) problem "$id: today '$today' (E0401, an E-code, ACCEPT, or an open issues/<doc>.md)" ;;
   esac
   got=$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' <<<"$model")
   [ "$got" = "$expect" ] || problem "$id: the model test expects '${got:-nothing}', the manifest '$expect'"
@@ -151,14 +166,29 @@ while IFS=$'\t' read -r id rule kind expect anchor twin today; do
     else
       problem "$id: does not parse or is not formatted: $(head -1 "$OUT/$id.fmt")"
     fi
-    # Today's verdict: the check reaches the first name G-1/C-1 add.
+    # Today's verdict: the check reaches the first name G-1/C-1 add, or a
+    # recorded code a rule that has landed gives (E0401 is the pre-landing
+    # form; E0941–E0946 and the real codes are what a landed rule prints).
     crc=$(cat "$OUT/$id.rc" 2>/dev/null || echo none)
     cfirst=$(grep -m1 '^error' "$OUT/$id.check")
+    ccode=$(grep -m1 -oE '^error\[E[0-9]+\]' "$OUT/$id.check" | sed -E 's/^error\[(E[0-9]+)\]/\1/')
     reached=no
     [ "$crc" != 0 ] && grep -qE "^error\[E0401\]: Variable \"($NEW_NAMES)\" not found" <<<"$cfirst" && reached=yes
     case "$today" in
       E0401)
         if [ "$reached" = yes ]; then pass=$((pass + 1)); else problem "$id: today's check stops before the new syntax (rc=$crc): ${cfirst:-no error}"; fi ;;
+      E[0-9]*)
+        # A code a landed rule gives: the check's first error must be it.
+        if [ "$reached" = yes ]; then
+          problem "$id: recorded today=$today, but the check stops at the new syntax (E0401)"
+        elif [ "$ccode" = "$today" ]; then
+          pass=$((pass + 1))
+        else
+          problem "$id: recorded today=$today, the check's first error is '${ccode:-none}' (rc=$crc): ${cfirst:-no error}"
+        fi ;;
+      ACCEPT)
+        # A row a landed rule accepts: `yo check` must succeed.
+        if [ "$crc" = 0 ]; then pass=$((pass + 1)); else problem "$id: recorded today=ACCEPT, check rc=$crc: ${cfirst:-no error}"; fi ;;
       issues/*.md)
         if [ "$reached" = yes ]; then
           problem "$id: marked with $today, but the check now reaches the new syntax: drop the marker"

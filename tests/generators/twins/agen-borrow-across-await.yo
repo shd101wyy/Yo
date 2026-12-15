@@ -1,0 +1,32 @@
+// The hand-written twin of `agen-borrow-across-await`: a borrow of a state
+// field crosses an `io.await` with no `yield` in its live range.
+{ Stream } :: import("std/async/stream");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+Parts :: struct(items : ArrayList(i32), n : i32);
+impl(
+  Parts,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        if(self.n <= i32(0), {
+          return(Option(i32).None);
+        });
+        // The borrow of the frame's `items` crosses this await: legal, the
+        // frame cannot move during a `next`.
+        r := &self.items;
+        io.await(io.async((io : Io) => i32(0)));
+        self.n = (self.n - i32(1));
+        Option(i32).Some(i32(r.len()))
+      })
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(p) := Parts(items : ArrayList(i32).new(), n : i32(1));
+  match(io.await(p.next(io)), .Some(v) => println(`${v}`), .None => ());
+});
+export(main);

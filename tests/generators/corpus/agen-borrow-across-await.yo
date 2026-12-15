@@ -1,0 +1,25 @@
+// AG6 second half (positive): a borrow of a body local crosses an `io.await`
+// with no `yield` in its live range: the frame cannot move during a `next`.
+{ Stream } :: import("std/async/stream");
+{ ArrayList } :: import("std/collections/array-list");
+pages :: (fn() -> Impl(Stream(Item := i32)))(
+  gen({}(io : Io) => {
+    parts := ArrayList(i32).new();
+    r := &parts;
+    io.await(io.async((io : Io) => i32(0)));
+    yield(i32(r.len()));
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  mut(s) := pages();
+  while(true, {
+    match(
+      io.await(s.next(io)),
+      .Some(_) => (),
+      .None => {
+        break;
+      }
+    );
+  });
+});
+export(main);

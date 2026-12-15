@@ -1,0 +1,29 @@
+// The hand-written twin of `agen-drop-suspended-owned-local`: dropped while
+// suspended, with an owned local live in the state machine.
+{ Stream } :: import("std/async/stream");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+
+Greet :: struct(s : String, n : i32);
+impl(
+  Greet,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self.n <= i32(0)) => Option(i32).None,
+          true => {
+            self.n = (self.n - i32(1));
+            Option(i32).Some(i32(self.s.len()))
+          }
+        ))
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(g) := Greet(s : String.from("hello"), n : i32(1));
+  match(io.await(g.next(io)), .Some(v) => println(`${v}`), .None => ());
+});
+export(main);
