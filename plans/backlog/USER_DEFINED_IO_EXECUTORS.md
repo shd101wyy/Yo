@@ -35,7 +35,9 @@ becomes reachable by name (with EX-3, target v0.3.3). (3) Under
 its own panics (with EX-3). D10, three statements of §5, one of §10 and one
 of §13 are marked where they stand. JH-A is built (v0.2.88): `h.await()`
 compiles against the prelude's two-parameter declaration, and `yo fix
---handle-await` drops the argument. The rest of §16 is not built.
+--handle-await` drops the argument. JH-B is built (v0.2.89): the two builtins
+take no `io`, the tree, docs and pack are swept, and the pass-`io` lowering
+and the fix rule are deleted. The rest of §16 is not built.
 
 The maintainer asked, on 2026-12-02:
 
@@ -595,7 +597,7 @@ Sizes are rough and count compiler, runtime C, std and tests together.
 | --- | --- | --- | --- | --- | --- |
 | **EX-0** | v0.2.84 | no | This plan. §10's three requests, carried by the AFA and E-6 lanes | docs, plus about 30 lines in those lanes | The `spawn` doc comment states D3; `BoxFuture`'s markers are explicit; `io_offset` survives E-6c |
 | **JH-A** (§16.8) | v0.2.88, after E-6c-2 | A | The compiler accepts `h.await()` beside `h.await(io)`: with no `io`, a wait on a task that is not terminal runs on the task's own `Io`. `yo fix --handle-await` | about 250 lines | `h.await()` passes in `tests/async/join-handle.test.yo` against the unchanged prelude; a handle spawned through a counting decorator is waited through that decorator; no emit-diff at a `h.await(io)` site |
-| **JH-B** (§16.8) | v0.2.89, on the seed that carries JH-A | B | The prelude's two builtins drop `io`; std, tests, benches, both doc languages, the pack and the instruction files are swept (333 sites, §16.9); the `h.await(io)` lowering and the fix rule are deleted; `yo effects` reports a handle parameter as kind `io`; EX-0's request 3 | about 100 lines of compiler and std, plus the sweep | `git grep -E '\.await\(io\)' -- std src tests docs pack scripts` finds only the user-method test and the note's own cli-case (§16.9); `h.await(io)` is E0603 with a note; develop's battery |
+| **JH-B** (§16.8) | v0.2.89, built (on the seed that carries JH-A) | B | The prelude's two builtins drop `io`; std, tests, benches, both doc languages, the pack and the instruction files are swept (333 sites, §16.9); the `h.await(io)` lowering and the fix rule are deleted; `yo effects` reports a handle parameter as kind `io`; EX-0's request 3 | about 100 lines of compiler and std, plus the sweep | `git grep -E '\.await\(io\)' -- std src tests docs pack scripts` finds only the user-method test and the note's own cli-case (§16.9); `h.await(io)` is E0603 with a note; develop's battery |
 | **EX-1** | after AFA-7 and E-6c (one lowering, no row) | A | A cold future's `Send` and `Sync` derived from its capture struct; `Impl(Future(T), Send)` as a bound; E0602 names the capture | about 300 lines | §0's program type-checks and runs under TSan; a future capturing an `Rc`, an `Io` or a borrow is rejected with the capture named |
 | **EX-2** | after EX-1 | A, then B | `submit` in the native table (A), then in the prelude with `io.spawn_send` and `pool.io` (B); the worker loop interleaves; `join_all` counts tasks; both doc languages | about 1,000 lines, two releases | A `spawn_send` fan-out on a pool of 4 uses 4 threads and joins every result; the same program on the native `Io` runs on one. Abort of a proxy aborts the worker's task. `tests/thread-pool*.test.yo` and the TSan leg stay green. `async-chain`'s `spawn` row is no worse |
 | **EX-3** | after AFA-8 | A, B, C | `std/async/executor` (`Task`; `IoOps`, `Io.from` and `Io.from_raw`, §15), `schedule` and `post`, operation completion on `IoOp`, wake routing with the native fast path, the reactor linked on demand, guard rail 5 amended. Two in-tree executors as the proof: a deterministic simulation executor in `std/io/sim` (virtual time, a seeded schedule) and a blocking `Io`. From §16: the `executor` entry beside `schedule` and `post`, and in Generation B the root `global_io` declaration (GI) and the strict check (XE) | 2,000 to 3,000 lines, three releases; GI and XE add about 600 | The async suites pass unchanged on the simulation executor. A program with a sync `main` and the blocking `Io` links no reactor (checked on the emitted C). `async-chain` rows are within noise of their AFA-8 numbers on the native `Io` |
@@ -866,8 +868,8 @@ sleeps : Cell(i32))`.
 ## 16. Amendment: a task's wait runs on its own `Io`, the root declares `global_io`, and a task waits only on its own executor
 
 **Status: amendment, designed 2026-12-10 (Fable 5.2) and adopted by the
-maintainer that day. JH-A is built (v0.2.88, §16.8); JH-B, GI and XE are
-not. The fact base is `origin/develop`
+maintainer that day. JH-A and JH-B are built (v0.2.88, v0.2.89, §16.8); GI
+and XE are not. The fact base is `origin/develop`
 `3882a2ec3`; "measured" means a program compiled that day with the v0.2.86
 seed against this tree's `std/`.**
 
@@ -1060,6 +1062,12 @@ accepts the omitted argument for `__yo_join_handle_await` only; codegen
 lowers either builtin without one (the lowering keys on the argument's
 absence), which is what JH-B's std, with the one-parameter declarations,
 needs from a JH-A seed.
+
+*As built in JH-B:* the two declarations in `std/prelude.yo` lose the `io`,
+`__yo_task_io` is emitted for every program with a handle's wait, the
+omitted-argument rule and `yo fix --handle-await` are deleted
+(`AGENTS.no-compat-shims`), and `h.await(io)` is E0603 with the note of
+"The old spelling" above.
 
 **Representation and size.** `JoinHandle(T)` stays `struct(__future : *T)`:
 8 bytes in a local, in a frame that holds a handle across an `await` and in
@@ -1298,7 +1306,7 @@ that does so would then answer for both, and the rule is revisited there.
 | Stage | Release | Seed | Content | Acceptance |
 | --- | --- | --- | --- | --- |
 | **JH-A** | v0.2.88, branched after E-6c-2 merges | A | Compiler only. Against the prelude's two-parameter declaration the `io` argument of `h.await` may be left out, and codegen then emits §16.4's lowering; a call that passes `io` lowers as today. `__yo_task_io`. `yo fix --handle-await` drops the argument of a call resolved to the builtin (`AGENTS.no-compat-shims`). About 250 lines | `tests/async/join-handle.test.yo`: `h.await()` in `main`, in a plain function and as a `join` tail; a task spawned through a counting decorator and still suspended is waited through that decorator's `run_until`; a finished one calls no entry; an operation cell's handle still waits. No emit-diff at a `h.await(io)` site. A cli-case for the fix |
-| **JH-B** | v0.2.89, once `SEED_VERSION` carries JH-A | B | The prelude's two builtins lose `io`. `std/async`'s two lines. The sweep of §16.9 by the seed's `yo fix`. The compiler's pass-`io` lowering and the fix rule are deleted; E0603 gets §16.4's note. `yo effects`' handle kind. EX-0's request 3 (the `spawn` entry's doc comment and the IO plan's §3 state D3). The documents of §16.10 | The grep of §11's row finds only its two exceptions. `tests/async/io-interface.test.yo`'s second decorator test asserts the opposite of today's: a natively spawned handle's wait does not reach the decorator. `scripts/check-embedded-yo.sh`, `scripts/check-docs.py`, develop's battery |
+| **JH-B** | v0.2.89, built (once `SEED_VERSION` carries JH-A) | B | The prelude's two builtins lose `io`. `std/async`'s two lines. The sweep of §16.9 by the seed's `yo fix`. The compiler's pass-`io` lowering and the fix rule are deleted; E0603 gets §16.4's note. `yo effects`' handle kind. EX-0's request 3 (the `spawn` entry's doc comment and the IO plan's §3 state D3). The documents of §16.10 | The grep of §11's row finds only its two exceptions. `tests/async/io-interface.test.yo`'s second decorator test asserts the opposite of today's: a natively spawned handle's wait does not reach the decorator. `scripts/check-embedded-yo.sh`, `scripts/check-docs.py`, develop's battery |
 | **GI** | EX-3's Generation B; target v0.3.3 | A | The `global_io` declaration, `GlobalIo` and `Native` in `std/async/executor`, E0966 to E0970, the entry and thread-exit calls, `yo test --io sim`, `spawn_blocking`'s bracket behind the park's token. One generation: std gains a trait and no use of a new builtin. About 400 lines | A root declaring the simulation executor runs `main`, a `Thread` and a pool task on it. A `main(io : Io)` under a root that declares the blocking `Io` links no reactor (checked on the emitted C). The five errors have cli goldens. The async suites pass under `yo test --io sim` (EX-3's acceptance) |
 | **XE** | EX-3's Generation B; target v0.3.3 | A, B | The `executor` entry, in the pair that carries `schedule` and `post`; the three checks of §16.6; E0971. About 200 lines | Each of the three crossings panics with its message under `yo test`, and the same programs on one executor pass. Unarmed, `async-chain` and the channel ping-pong are within noise |
 

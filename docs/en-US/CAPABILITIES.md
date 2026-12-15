@@ -82,7 +82,8 @@ type arguments (`Box`, `Rc`, `Option`, `ArrayList`), references and pointers,
 and array, slice and tuple elements. What the walk finds gives the parameter
 its kinds:
 
-- `io`: the prelude `Io`.
+- `io`: the prelude `Io`, or a `JoinHandle`/`ScopedJoinHandle` (waiting on a
+  handle may drive the loop of the `Io` its task was started under).
 - `alloc`: the prelude `Allocator`.
 - `handler`: a value whose code the caller supplies, with its traits named.
   It is a type variable or an `Impl(...)` bounded by a trait that declares a

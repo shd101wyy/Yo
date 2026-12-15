@@ -47,8 +47,8 @@ test("Test Io timer", {
   });
   h1 := io.spawn(task1);
   h2 := io.spawn(task2);
-  _r1 := h1.await(io);
-  _r2 := h2.await(io);
+  _r1 := h1.await();
+  _r2 := h2.await();
 });
 test("Test zero-length sleep completes", {
   // sleep(0) must complete on the next loop turn on every runtime. Linux's
@@ -66,7 +66,7 @@ test("Test zero-length sleep completes", {
     });
   });
   h := io.spawn(t);
-  _r := h.await(io);
+  _r := h.await();
   assert(inner.*.with(cur => cur.*), "the zero-sleep task body should have run to completion");
 });
 // io_uring submission is deferred to the loop's next poll, so a single tick
@@ -90,7 +90,7 @@ _many_sleeps_in_one_tick :: (fn(io : Io) -> unit)({
   (mut(ok) : usize) = usize(0);
   // Awaiting a handle consumes it: pop each one off the list.
   while(hs.len() > usize(0), {
-    r := match(hs.pop(), .Some(h) => match(h.await(io), .Some(v) => v, .None => i32(-1)), .None => i32(-1));
+    r := match(hs.pop(), .Some(h) => match(h.await(), .Some(v) => v, .None => i32(-1)), .None => i32(-1));
     if(r > i32(0), {
       ok = (ok + usize(1));
     });
@@ -128,10 +128,10 @@ _timer_order :: (fn(io : Io) -> unit)({
   h40 := io.spawn(_sleeper(i32(40), &order, io));
   io.await(yield_now(io));
   h30.abort();
-  _a := h60.await(io);
-  _b := h20.await(io);
-  assert(match(h30.await(io), .Some(_) => false, .None => true), "the aborted sleeper never finished");
-  _d := h40.await(io);
+  _a := h60.await();
+  _b := h20.await();
+  assert(match(h30.await(), .Some(_) => false, .None => true), "the aborted sleeper never finished");
+  _d := h40.await();
   assert(order.*.with(xs => xs.len()) == usize(3), "three sleepers finished");
   assert(order.*.with(xs => xs(usize(0))) == i32(20), "20 ms first");
   assert(order.*.with(xs => xs(usize(1))) == i32(40), "then 40 ms");

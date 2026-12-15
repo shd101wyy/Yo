@@ -154,8 +154,8 @@ test("two concurrent async reads on one pipe end both complete", {
       // other reader its EOF so BOTH complete.
       cw := io.await(file.close(write_fd, io));
       assert(cw == i32(0));
-      ra := handle_a.await(io);
-      rb := handle_b.await(io);
+      ra := handle_a.await();
+      rb := handle_b.await();
       unsafe(printf("  concurrent reads: a=%d b=%d\n", read_a.*.with(cur => cur.*), read_b.*.with(cur => cur.*)));
       assert((read_a.*.with(cur => cur.*) >= i32(0)) && (read_b.*.with(cur => cur.*) >= i32(0)));
       assert((read_a.*.with(cur => cur.*) + read_b.*.with(cur => cur.*)) == i32(4));
@@ -341,7 +341,7 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
       true => io.spawn(_timeout_holder(rfd, b, io))
     );
     h.abort();
-    _hr := h.await(io);
+    _hr := h.await();
     // The aborted holder was joined: the buffer is ours again.
     (mut(i) : usize) = usize(0);
     while(i < usize(256), i = (i + usize(1)), {
@@ -427,7 +427,7 @@ _locals_dropped_at_the_abort :: (fn(io : Io) -> unit)({
   h.abort();
   assert(hits.*.with(x => x.*) == i32(1), "the aborted task's local was dropped at the abort");
   io.await(yield_now(io));
-  _r := h.await(io);
+  _r := h.await();
   assert(hits.*.with(x => x.*) == i32(1), "and only once");
 });
 test("an aborted task's locals are dropped at the abort", {
@@ -459,7 +459,7 @@ _select_operands_stop_at_the_abort :: (fn(io : Io) -> unit)({
   at_abort := ticks.*.with(t => t.*);
   io.await(sleep(u64(20), io));
   assert(ticks.*.with(t => t.*) == at_abort, "no operand ran after the select task was aborted");
-  _r := h.await(io);
+  _r := h.await();
 });
 test("aborting a task that is a select stops its operands at the abort", {
   _select_operands_stop_at_the_abort(io);
