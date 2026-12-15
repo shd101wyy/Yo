@@ -400,6 +400,12 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
     - `spawn`, `run_until`, `now`, `sleep`, `park` and `yield_now`;
     - every `__yo_async_<op>_start` as `<op>` (`openat`, `read`, …,
       `getnameinfo`), with `__yo_async_spawn_start_cwd` as `spawn_cwd`;
+    - for a field of the in-place shape (`op : *IoOp` after `ctx`, no
+      result), every live backend operation's in-place body
+      `__yo_async_<op>_op` (`__yo_async_spawn_cwd_op`), which the cell entry
+      above wraps (AFA-9 Generation A,
+      [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md)); `scandir`,
+      `opendir`, `readdir` and `closedir`, which nothing calls, have none;
     - the watch registrations `poll_init`/`poll_start`/`poll_stop`/
       `poll_close` and `fs_event_init`/`fs_event_start`/`fs_event_stop`/
       `fs_event_close`.
