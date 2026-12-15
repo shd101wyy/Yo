@@ -137,8 +137,10 @@ impl(
   ),
   Error()
 );
-// `try` passes a MathError on from a body whose error type is AnyError:
-impl(AnyError, From(MathError)(from : (e -> dyn(Box.new(e)))));
+derive(MathError, Clone);
+// `try` passes a MathError on from a body whose error type is AnyError with
+// nothing written here: every error implementing `Error` and `Clone`
+// converts into `AnyError` (std/error's one blanket `From` impl).
 
 checked_div :: (fn(a : i32, b : i32) -> Result(i32, MathError))(
   cond((b == i32(0)) => .Err(.DivisionByZero), true => .Ok(a / b))
@@ -163,9 +165,10 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-Every error enum the standard library returns has its `From` impl into
-`AnyError`, so `try` passes it on from an `AnyError` body. `source()` lends an
-error's cause as an `Option(&Dyn(Error))`; `root_cause(&err.*)` and
+Every error implementing `Error` and `Clone` converts into `AnyError` — one
+blanket `From` impl in `std/error` boxes it — so `try` passes any such error
+on from an `AnyError` body and no per-type impl is written. `source()` lends
+an error's cause as an `Option(&Dyn(Error))`; `root_cause(&err.*)` and
 `error_chain(&err.*)` (`std/error`) walk that chain without copying, and
 `Context` wraps an error with a message.
 

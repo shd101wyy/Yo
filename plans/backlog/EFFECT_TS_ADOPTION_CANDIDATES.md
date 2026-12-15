@@ -1,6 +1,6 @@
 # What to take from Effect: adoption candidates checked against the tree
 
-**Status:** BACKLOG — research (Fable, 2026-12-03). **FX1 and FX6 adopted by the maintainer 2026-12-09** (Q1 and Q7 as recommended). FX1's form was re-decided by [VERDICTS-103](../verdicts/VERDICTS-103.md): the written one-statement `impl` and a complete E0935 line, no `derive` (FX1-a in v0.2.87; FX1-b, the blanket `AnyError` impl, in v0.2.89). FX6 step 1 lands in v0.2.87; FX6 step 2 (the `yo effects` ambient report) is scheduled after v0.3.0. Every other item is undecided.
+**Status:** BACKLOG — research (Fable, 2026-12-03). **FX1 and FX6 adopted by the maintainer 2026-12-09** (Q1 and Q7 as recommended). FX1's form was re-decided by [VERDICTS-103](../verdicts/VERDICTS-103.md): the written one-statement `impl` and a complete E0935 line, no `derive` (FX1-a in v0.2.87; FX1-b, the blanket `AnyError` impl, landed in v0.2.89 beside the six per-enum ones, which are deleted in v0.2.90 once the seed carries the witness-member fix). FX6 step 1 lands in v0.2.87; FX6 step 2 (the `yo effects` ambient report) is scheduled after v0.3.0. Every other item is undecided.
 
 Written at the maintainer's request for an audit of [Effect](https://effect.website)
 (Effect-TS), the TypeScript library for typed effects. It is the Effect member
@@ -496,8 +496,10 @@ suggests adding a variant to an enum with none, and prints the boxing line
 for `AnyError`. `yo explain E0935` leads with the wrapper and the one
 statement. `docs/*/ERROR_HANDLING.md` gains "One error enum over several",
 the pack one line, `tests/try.test.yo` a two-source case. FX1-b (v0.2.89, on
-the seed that carries the generic-impl matcher fix of v0.2.88): the blanket
-`AnyError` impl replaces the six per-enum ones and E0935's boxing line.
+the v0.2.88 seed that carries the generic-impl matcher fix): the blanket
+`AnyError` impl lands beside the six per-enum ones, with the `<:` witness
+member call fix it needs, and E0935's boxing line goes; the six are deleted
+in v0.2.90, on the seed that carries the witness-member fix.
 
 **Cost.** S: about 40 lines of diagnostics, docs and a test (VERDICTS-103 §5).
 

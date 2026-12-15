@@ -3993,11 +3993,15 @@ _check_self_pattern_substitution :: (fn(spec_s : &Substitution, pattern : &TypeV
 /// bucket, the name prefilter, `try_match_generic_impl`, visibility judged
 /// among the MATCHING candidates, per-field specialization and the
 /// where-clause tie-break. `resolved` is the receiver with its SomeT already
-/// resolved by the cached entry point.
+/// resolved by the cached entry point. `wanted_trait` is the trait a `<:`
+/// witness member call named (`find_trait_methods_from_generic_impls`); it is
+/// handed to every match so a binder only the impl's trait arguments name
+/// (`From(E)` on a concrete receiver) is bound from it.
 _find_methods_from_generic_impls_scan :: (
   fn(
     resolved : &TypeValue,
     method_name : &String,
+    wanted_trait : &Option(TypeValue),
     env : &Environment
   ) -> ArrayList(MethodCandidate)
 )({
@@ -4072,6 +4076,12 @@ _find_methods_from_generic_impls_scan :: (
           (ki < xs.len()) => match(xs(ki).get(ei).cloned(), .Some(o) => o, .None => String.new()),
           true => String.new()
         ));
+        // The trait a `<:` witness member call named, when the entry point was
+        // trait-aware: set per entry (the match takes and clears it), exactly
+        // as `find_matching_generic_impl` does at the trait predicate. Entries
+        // of other traits are unaffected — the recovery only reads `wanted`
+        // when the impl's own trait has the asked trait's base key.
+        g_tmgi_wanted_trait = wanted_trait.clone();
         mb_opt := try_match_generic_impl(resolved, &entry, env, false);
         if(in_def_time_trial() && debug_knob(`YO_DEBUG_DISPATCH`).is_some() && (method_name.* == "add"), {
           eprintln(`[fmg-try] name=${method_name} recv=${type_to_string(resolved)} pat=${type_to_string(&entry.receiver_type_pattern)} matched=${mb_opt.is_some().to_string()}`);
@@ -4433,9 +4443,58 @@ find_methods_from_generic_impls :: (
       .None => ()
     );
   });
-  results := _find_methods_from_generic_impls_scan(&resolved, method_name, env);
+  results := _find_methods_from_generic_impls_scan(&resolved, method_name, &Option(TypeValue).None, env);
   if(_fmg_cache_usable(), {
     _fmg_cache_put(&resolved, method_name, &owner, epoch, results.clone());
+  });
+  results
+});
+/// The trait-aware twin of `find_methods_from_generic_impls`, for a `<:`
+/// WITNESS member call — `(D <: From(S)).from(value)`, `try`'s conversion —
+/// where the caller knows the whole trait application it asked about. The
+/// scan hands that trait to every `try_match_generic_impl` call, so a generic
+/// impl whose binder occurs only as a trait argument (the blanket
+/// `impl(generic(E), where(E <: (Error, Clone)), AnyError, From(E)(…))`) is
+/// matched from the wanted trait's arguments, as `find_matching_generic_impl`
+/// does at the trait predicate. Without it the scan matched nothing, the
+/// member fell to the trait's declared FIELD with no value, and codegen
+/// emitted a call through the witness's TYPE C name — an undeclared
+/// identifier (issues/fixed/2026-12-13-a-witness-member-call-misses-a-generic-impl-whose-binder-is-only-a-trait-argument.md).
+///
+/// The cache name carries the wanted trait's key beside the method name, so a
+/// trait-aware lookup never shares a name-only entry: the two scans can
+/// disagree (the trait-aware one matches MORE impls).
+find_trait_methods_from_generic_impls :: (
+  fn(
+    concrete_type : &TypeValue,
+    method_name : &String,
+    wanted_trait : &TypeValue,
+    env : &Environment
+  ) -> ArrayList(MethodCandidate)
+)({
+  // Resolve SomeT.
+  (resolved : TypeValue) = Rc.clone(concrete_type);
+  if(is_some_type(concrete_type), {
+    r := get_value_of_some_type_from_env(env, concrete_type);
+    if(!is_some_type(&r), {
+      resolved = r;
+    });
+  });
+  cache_name := method_name.clone();
+  cache_name.push_byte(u8(1));
+  cache_name.push_str(type_key(wanted_trait).as_str());
+  epoch := trait_impl_epoch();
+  owner := registration_owner();
+  if(_fmg_cache_usable(), {
+    match(
+      _fmg_cache_get(&resolved, &cache_name, &owner, epoch),
+      .Some(cached) => return(cached),
+      .None => ()
+    );
+  });
+  results := _find_methods_from_generic_impls_scan(&resolved, method_name, &Option(TypeValue).Some(Rc.clone(wanted_trait.*)), env);
+  if(_fmg_cache_usable(), {
+    _fmg_cache_put(&resolved, &cache_name, &owner, epoch, results.clone());
   });
   results
 });
@@ -9130,7 +9189,7 @@ export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl);
 export(get_base_trait_key);
-export(find_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
+export(find_methods_from_generic_impls, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
 export(find_associated_type_from_generic_impls);
 export(is_concrete_impl_being_registered);
 export(mark_concrete_impl_being_registered);
