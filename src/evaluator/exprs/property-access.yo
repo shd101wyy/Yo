@@ -538,6 +538,18 @@ member_behind_deref_error :: (
     E_MEMBER_BEHIND_DEREF
   )
 });
+/// The type of the object `obj` as written, for E0623's message: the stars
+/// a read-through synthesized around it (`_read_through_reference_value`)
+/// are spelled by the message, so it names the written object's own type
+/// (`&Box(P)`), not the type below them. `obj_ty` when nothing was
+/// synthesized.
+_written_object_type :: (fn(obj : &AstExpr, obj_ty : &TypeValue, ctx : &EvalContext) -> TypeValue)({
+  (written, synth) := strip_synthesized_stars(obj);
+  cond(
+    (synth == usize(0)) => Rc.clone(obj_ty),
+    true => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&written)), .Some(wi) => Rc.clone(wi.ty()), .None => Rc.clone(obj_ty))
+  )
+});
 /// Build the path_collection for a field-access node.
 ///
 /// If the object already has a non-empty path_collection, each path is
@@ -744,6 +756,65 @@ evaluate_property_access :: (
     })
   )
 );
+/// `r.x` on an object whose VALUE is a reference (`c := pp.*` with
+/// `pp : & &T`, `pp.*.x`, a `& &T` parameter's `pp.x`, a call's `&T` result
+/// at `T := &U`): `.` reads through a `&` or `&mut` reference, which has no
+/// members of its own (plans/reference/VALUES_AND_OWNERSHIP.md §4,
+/// VERDICTS-73), so the read is `r.*.x`. The node is recorded rewritten to
+/// that chain under its own id (`note_rewritten_node`), the star synthesized
+/// (`make_deref_expr`), and evaluated as it: the `.*` arm reads the referent
+/// one layer per star, and a member the referent lacks is the referent's
+/// diagnostic. The object was evaluated already and is reused
+/// (`mark_node_preevaluated`). In callee position a method is the call's to
+/// resolve (R-PROBE reads through the reference itself), so only a field is
+/// read through there. `.None` when the object's value is no reference.
+_read_through_reference_value :: (
+  fn(expr : &AstExpr, object : &AstExpr, property : &AstExpr, lb_is_receiver : bool, deref_exempt : bool, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
+)({
+  if(!ast_expr_is_atom(property) || ast_expr_is_atom_of(property, "*"), {
+    return(.Ok(.None));
+  });
+  obj_ty := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(object)),
+    .Some(oi) => if(is_type_value(&oi.value()), return(.Ok(.None)), Rc.clone(oi.ty())),
+    .None => return(.Ok(.None))
+  );
+  if(!t_slot_is_borrow(&obj_ty), {
+    return(.Ok(.None));
+  });
+  if(is_dot_callee(ast_expr_id(expr)) && (ast_expr_token(property).*.kind != TokenKind.Integer), {
+    (referent : TypeValue) = obj_ty;
+    while(t_slot_is_borrow(&referent), {
+      referent = resolve_struct_shell(&t_slot_pointee(&referent));
+    });
+    if(is_some_type(&referent), {
+      resolved := get_value_of_some_type_from_env(env, &referent);
+      if(!is_some_type(&resolved), {
+        referent = resolve_struct_shell(&resolved);
+      });
+    });
+    if(find_first_field_index(&_field_labels_of(&referent).*.items, ast_expr_token(property).*.value.*.clone()).is_none(), {
+      return(.Ok(.None));
+    });
+  });
+  args := ArrayList(AstExpr).new();
+  args.push(make_deref_expr(object, &ast_expr_token(expr), &ast_expr_token(property)));
+  args.push(Rc.clone(property.*));
+  read := match(
+    expr,
+    Rc(.FnCall(rt_id, rt_f, _, rt_infix, rt_tok)) => Rc.new(AstExprNode.FnCall(rt_id.*, Rc.clone(rt_f.*), Rc.new(args), rt_infix.*, Rc.clone(rt_tok.*))),
+    Rc(.Atom(_, _)) => return(.Ok(.None))
+  );
+  note_rewritten_node(&read);
+  // The marks the node's own evaluation took at its entry.
+  if(lb_is_receiver, local_borrow_mark_receiver(&read));
+  if(deref_exempt, deref_exempt_mark(&read));
+  obj_id := ast_expr_id(object);
+  mark_node_preevaluated(obj_id);
+  out := _evaluate_property_access_node(&read, env, ctx);
+  unmark_node_preevaluated(obj_id);
+  .Ok(.Some(try(out)))
+});
 /// `deref` (`f(x).*`) reads the place the evaluated projection call `call`
 /// names: it is recorded rewritten to the call and carries the call's info.
 note_projection_call_deref :: (fn(deref : &AstExpr, call : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> unit)({
@@ -1049,6 +1120,11 @@ _evaluate_property_access_node :: (
   deref_exempt_clear();
   local_borrow_clear_receiver();
   ctx.expected_type = old_expected_type;
+  match(
+    try(_read_through_reference_value(expr, &object_expr, &property_expr, lb_is_receiver, pa_deref_exempt, &env, ctx)),
+    .Some(rt_read) => return(.Ok(rt_read)),
+    .None => ()
+  );
   // The outermost node of a place chain reads the whole place: E0911 while a
   // `mut` borrow of an overlapping place is live (decision 18; siblings stay
   // free).
@@ -1264,12 +1340,14 @@ _evaluate_property_access_node :: (
     // read out of a reference field. The object names the reference's own
     // storage (a binding's read, the reference deref the rewrite above
     // produced, a field read), so the place is its pointee, reached through
-    // the pointer in C (`(*p)`). A call's result is excluded: its C is the
-    // place it yields already.
-    // R-PROBE's deref step on a reference-valued receiver synthesizes the
-    // outer star of `r.*.*` (`_find_receiver_method_of`): a deref of a deref.
-    rr_deref_of_deref := (ast_expr_is_fn_call_of(&object_expr, BF_DOT, Option(usize).Some(usize(2))) && match(&object_expr, Rc(.FnCall(_, _, Rc(dd_args), _, _)) => match(dd_args.get(usize(1)).cloned(), .Some(dd_p) => ast_expr_is_atom_of(&dd_p, "*"), .None => false), Rc(.Atom(_, _)) => false));
-    if((_is_written_star(&property_expr) || rr_deref_of_deref) && (ast_expr_is_atom(&object_expr) || ast_expr_is_fn_call_of(&object_expr, BF_DOT, Option(usize).Some(usize(2)))), {
+    // the pointer in C (`(*p)`). A written `.*` on a call's result is
+    // excluded: it is the projection call's deref above, the place the call
+    // yields.
+    // A synthesized `.*` reads through a reference VALUE of any shape: R-PROBE's
+    // deref step on a reference-valued receiver (`_find_receiver_method_of`,
+    // the outer star of `r.*.*`) and the read-through of a member read
+    // (`r.x` on `r : &T`, `_read_through_reference_value`).
+    if(!_is_written_star(&property_expr) || (ast_expr_is_atom(&object_expr) || ast_expr_is_fn_call_of(&object_expr, BF_DOT, Option(usize).Some(usize(2)))), {
       match(
         &obj_ty_deref,
         .Some(Rc(.Reference(rr_pointee, _, _))) => {
@@ -2611,7 +2689,7 @@ Raw pointer operations may dereference invalid memory.`
               match(
                 _deref_chain_has_field(&base_ty, label_str.clone(), &env),
                 .Ok((pa_stars, pa_landed)) => if(!pa_is_callee || (get_receiver_methods_by_name_from_env(&env, label_str.clone(), &base_ty, false).len() == usize(0)), {
-                  return(.Err(dyn(Box.new(member_behind_deref_error(&object_expr, &original_obj_ty, &ast_expr_token(&property_expr), pa_stars, &pa_landed, pa_is_callee, false, &env)))))
+                  return(.Err(dyn(Box.new(member_behind_deref_error(&object_expr, &_written_object_type(&object_expr, &original_obj_ty, ctx), &ast_expr_token(&property_expr), pa_stars, &pa_landed, pa_is_callee, false, &env)))))
                 }),
                 .Err(innermost) => if(!pa_is_callee, {
                   return(
@@ -2702,7 +2780,7 @@ Raw pointer operations may dereference invalid memory.`
                 pp_cur = match(Rc.clone(pp_cur), Rc(.Pointer(pt)) => Rc.clone(pt), _ => t_unit());
                 pp_stars = (pp_stars + usize(1));
               });
-              return(.Err(dyn(Box.new(member_behind_deref_error(&object_expr, &original_obj_ty, &ast_expr_token(&property_expr), pp_stars, &base_ty, is_dot_callee(ast_expr_id(expr)), false, &env)))))
+              return(.Err(dyn(Box.new(member_behind_deref_error(&object_expr, &_written_object_type(&object_expr, &original_obj_ty, ctx), &ast_expr_token(&property_expr), pp_stars, &base_ty, is_dot_callee(ast_expr_id(expr)), false, &env)))))
             });
             ft_lbl := try(_reference_field_read_type(&match(fields_types.get(fi_lbl), .Some(t) => t, .None => t_unit()), expr, &property_expr, pa_deref_exempt, ctx));
             field_origin_lbl := match(
