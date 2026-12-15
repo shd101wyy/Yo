@@ -2,29 +2,29 @@
 // compiler does with the same program written as a state machine. From VERDICTS-98's probes.
 { println } :: import("std/fmt");
 
-CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+TwinState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
   enum(
     Yielded(value : Y),
     Complete(value : T)
   )
 );
 
-Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+TwinCoroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
   trait(
     Yield : Type,
     Return : Type,
-    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+    resume : (fn(self : &mut Self, arg : R) -> TwinState(Self.Yield, Self.Return))
   )
 );
 
-// P03a: a blanket Iterator impl over every Coroutine(unit) whose Return is unit.
+// P03a: a blanket Iterator impl over every TwinCoroutine(unit) whose Return is unit.
 Count :: struct(state : u32, i : i32, n : i32);
 impl(
   Count,
-  Coroutine(unit)(
+  TwinCoroutine(unit)(
     Yield : i32,
     Return : unit,
-    resume : (fn(self : &mut Self, arg : unit) -> CoroutineState(i32, unit))(
+    resume : (fn(self : &mut Self, arg : unit) -> TwinState(i32, unit))(
       cond(
         (self.state == u32(2)) => __yo_panic("coroutine resumed after completion"),
         (self.i >= self.n) => {
@@ -44,7 +44,7 @@ impl(
 
 impl(
   generic(C : Type, Y : Type),
-  where(C <: Coroutine(unit)(Yield := Y, Return := unit)),
+  where(C <: TwinCoroutine(unit)(Yield := Y, Return := unit)),
   C,
   Iterator(
     Item : Y,
