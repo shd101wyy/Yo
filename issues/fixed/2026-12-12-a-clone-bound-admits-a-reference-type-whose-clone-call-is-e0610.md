@@ -68,7 +68,7 @@ written `Clone`) receivers all resolve the same way, each `rr.clone()` to the `&
 binding `(b : String) = qq.clone()` is E0601). That is Rust's `<&T as Clone>::clone`. `rr.*.clone()` still clones
 the referent. One pre-existing defect shows on that `&T` value: bound by `:=`, `c := pp.clone()`, a field read
 `c.n` is an evaluator internal error. `c := pp.*` gives the same error on the v0.2.88 seed, so it is not this fix's.
-It is filed as `issues/2026-12-14-a-field-read-through-a-reference-value-bound-by-value-is-an-internal-error.md`.
+It is filed as `issues/fixed/2026-12-14-a-field-read-through-a-reference-value-bound-by-value-is-an-internal-error.md`.
 
 ## Test
 
