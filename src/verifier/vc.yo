@@ -7892,10 +7892,15 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
       result = Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)));
       break;
     });
-    // GENERATORS G15b: in `verify+` a lowering the walk follows carries the
-    // run-time check of a `yields` clause (a `try`'s `.Err` arm); the walk
-    // proves the clause itself at the `yield` (`_yield_stmt_term`).
+    // GENERATORS G15b: a lowering the walk follows carries the run-time
+    // check of a `yields` clause (a `try`'s `.Err` arm, in every mode); the
+    // walk proves the clause itself at the `yield` (`_yield_stmt_term`). The
+    // check is a `unit` statement: a block that holds only checks (the
+    // `try` lowering's filled placeholder, `fill_yields_checks`) has the
+    // value `()`, never no value, which would end the walk with nothing
+    // recorded.
     if((ctx.gen_depth > usize(0)) && _is_contract_assert_call(&stmt, String.from("yields failed")), {
+      result = Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)));
       i = (i + usize(1));
       continue;
     });
@@ -8538,7 +8543,7 @@ _callee_call_term :: (
   // CV-1), and a coroutine's `resume` is an opaque step that may change the
   // coroutine and what it was lent.
   if(ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
-    _fail_subset(ctx, String.from("a `coro` body (its contracts are COROUTINES CV-1)"), e);
+    _fail_subset(ctx, String.from("a `coro` body (its proofs are COROUTINES CV-1b)"), e);
     return(Option(VcTerm).None);
   });
   if(ast_expr_is_fn_call_of(e, BF_YO_CORO_RESUME, Option(usize).None), {
@@ -10328,6 +10333,18 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
       });
       api = (api + usize(1));
     });
+  });
+  // A walk that ends with no value, on a live path, and records no reason
+  // has skipped the rest of the body: whatever it did not reach (a `yield`,
+  // an exit's `ensures`) owes nothing in the report. That is a defect of
+  // the walk, never `ok`
+  // (issues/fixed/2026-12-14-a-try-in-a-generator-body-drops-its-yields-obligations-under-yo-verify.md).
+  if(root_typed && body_val.is_none() && !ctx.path_dead && ctx.subset_error.is_none(), {
+    _fail_subset(
+      &mut ctx,
+      String.from("the walk of the body ended without a value and recorded no reason (a compiler defect: what it did not reach would owe nothing)"),
+      &input.body
+    );
   });
   // The body's value owes the `ensures` (each `return` owed them where it
   // left); a body no path reaches the end of (every path returned or

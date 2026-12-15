@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: adopted 2026-11-29 (VERDICTS-98); C-1 built in v0.2.89: `coro`, the prelude's `Coroutine` and `CoroutineState`, C1–C13 and C16, `tests/coroutines.test.yo`, the corpus in `target` mode. The two rebinding rows wait for P1b-1a, C14 for C-3, the `Dyn` rows for C-2.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. `gen` was adopted on 2026-12-08 behind two gates on G-1's merge (GENERATORS §9). C-1 builds on G-1's general body. `gen` and `coro` ship in 0.3, before v0.3.0 (maintainer, 2026-12-08, amending VERDICTS-100): a gate miss on G-1 is more repair rounds, and if G-1 or C-1 slips the 0.3 freeze and v0.3.0 move with it; nothing moves to v0.3.x. Audited 2026-12-01 ([#2215](https://github.com/shd101wyy/Yo/issues/2215)); the rulings are folded into §1–§11, and each finding's status is in "Audit #2215" at the end.
+**Status: adopted 2026-11-29 (VERDICTS-98); C-1 built in v0.2.89: `coro`, the prelude's `Coroutine` and `CoroutineState`, C1–C13 and C16, `tests/coroutines.test.yo`, the corpus in `target` mode. C-3 built in v0.2.89: C14, and CV-1a (§6, [VERDICTS-118](../verdicts/VERDICTS-118-cv1-coroutine-contracts.md)): `accepts`, `yields` and `completes` checked at run time, their proofs CV-1b after G15b. The two rebinding rows wait for P1b-1a, the `Dyn` rows for C-2.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. `gen` was adopted on 2026-12-08 behind two gates on G-1's merge (GENERATORS §9). C-1 builds on G-1's general body. `gen` and `coro` ship in 0.3, before v0.3.0 (maintainer, 2026-12-08, amending VERDICTS-100): a gate miss on G-1 is more repair rounds, and if G-1 or C-1 slips the 0.3 freeze and v0.3.0 move with it; nothing moves to v0.3.x. Audited 2026-12-01 ([#2215](https://github.com/shd101wyy/Yo/issues/2215)); the rulings are folded into §1–§11, and each finding's status is in "Audit #2215" at the end.
 
 **Amended 2026-12-10 ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md), adopted by the maintainer):** `gen` and `coro` stay two heads of one suspendable body (§4, §11); `coro` ships in 0.3 as planned; two eval arms are added to §9 row 3; no std adapter to `Iterator` in 0.3 (Q12).
 
@@ -97,7 +97,7 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 | Asking whether it is done | `Coroutine(R)` has no `is_complete`; the last resume result is the completion signal. A holder that may be asked again stores `Option(C)` and sets it to `.None` on `.Complete`. CV-2's `completed(c)` is a ghost predicate | Audit #2215, ruling 9: the trait keeps two members, and the idiom already exists |
 | `self` | `&mut Self`, no `Pin` | A coroutine never borrows from itself (C6): an ordinary movable value (O5) |
 | The trait's shape | `R` a trait parameter; `Yield`, `Return` associated types; two state variants | Rust's shape and names, which is the prior a model has |
-| Reserved names | `coro` joins `gen` and `yield`. `Coroutine`, `CoroutineState` are prelude exports; `resume` is a method name | `coro`, `coroutine`, `Coroutine`, `CoroutineState` occur 0 times as words in `.yo` files under `src/`, `std/`, `tests/` |
+| Reserved names | `coro` joins `gen` and `yield`. `Coroutine`, `CoroutineState` are prelude exports; `resume` is a method name. `accepts` and `completes` join `yields` as spec forms: a binding of either name is E0407 | `coro`, `coroutine`, `Coroutine`, `CoroutineState` occur 0 times as words in `.yo` files under `src/`, `std/`, `tests/` |
 
 **The bound is spelled apply, then bind**: `Coroutine(i64)(Yield := Y, Return := T)`. It works today in a `where` bound and in an `Impl(...)` parameter, as `Add(T)(Output := T)` does (`p02f`, `p02g`, `p02h`). The one-application form `Coroutine(i64, Yield := Y, Return := T)` is E0603, and that diagnostic should name the working form (Q2).
 
@@ -397,22 +397,20 @@ Adopted 2026-11-29 (option (b), §11) and moved to [`GENERATORS`](GENERATORS.md)
 
 ## 6. Contracts
 
-The contract sits where G15's does: in the `ensures` of the function that returns the coroutine. Three per-step forms, each a predicate over one resume; `a` is that resume's argument as it was on entry.
+The contract sits where G15's does: in the `ensures` of the function that returns the coroutine. Three per-step forms, each a predicate over one resume; `a` is that resume's argument.
 
 ```yo ignore
 running_mean :: (
   fn(
-    ensures(accepts(c, a => (a < i64(1000000)))),
-    ensures(yields(c, (a, v) => (v >= i64(0)))),
-    ensures(completes(c, (a, n) => ((a < i64(0)) && (n >= i64(0)))))
+    ensures(accepts(c, a => (a < i64(1000000))), yields(c, (a, v) => (v >= i64(0))), completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
   ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
 )(
   coro((first : i64) => {
     mut(sum) := i64(0);
     mut(n) := i64(0);
     mut(x) := first;
-    while(x >= i64(0), {
-      invariant((sum >= i64(0)) && (n >= i64(0)));
+    while((x >= i64(0)) && (n < i64(1000000)), {
+      invariant((n >= i64(0)) && (n <= i64(1000000)) && (sum >= i64(0)) && (sum <= (n * i64(1000000))) && (x < i64(1000000)));
       sum = (sum + x);
       n = (n + i64(1));
       x = yield(sum / n);
@@ -420,22 +418,72 @@ running_mean :: (
     n
   })
 );
+
+// A script: each clause relates a value that leaves to the argument of the same resume.
+exchange :: (
+  fn(
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+)(
+  coro((first : i64) => {
+    second := yield(first * i64(2));
+    first + second
+  })
+);
+
+// A `&mut` argument: `old(...)` is its value when the resume began.
+fill :: (
+  fn(
+    ensures(accepts(c, buf => (buf.len() < usize(4096))), yields(c, (buf, n) => (n == (old(buf.len()) + usize(1)))))
+  ) -> (c : Impl(Coroutine(&mut ArrayList(u8))(Yield := usize, Return := unit)))
+)(
+  coro((first : &mut ArrayList(u8)) => {
+    first.push(u8(0));
+    mut(n) := first.len();
+    while(true, {
+      buf := yield(n);
+      buf.push(u8(0));
+      n = buf.len();
+    });
+  })
+);
 ```
 
-| Form | Meaning | Body side | Consumer side |
-| --- | --- | --- | --- |
-| `accepts(c, a => P)` | A `requires` of `resume` | Assumed for the parameter and for each `yield`'s value | Proved at each verified `c.resume(a)`; its run-time entry check is emitted in every build and never elided, like C10's trap |
-| `yields(c, (a, v) => P)` | An `ensures` of `resume` on the `.Yielded(v)` arm: G15 with the argument in scope | Proved at each `yield` | Assumed in the `.Yielded(v)` arm |
-| `completes(c, (a, r) => P)` | An `ensures` on the `.Complete(r)` arm | Proved at each `return` and at the body's end | Assumed in the `.Complete(r)` arm |
+`running_mean` stops after a million items because nothing else bounds `sum`: `accepts` bounds one argument, not how many arrive (VERDICTS-118 `d1`, `d2`).
 
-**`accepts` where the creating function is no longer named** (audit #2215, ruling 2). Under a verify pragma, where a coroutine with `accepts(c, a => P)` flows to a static type that no longer names its creating function (a generic `C`, an `Impl(Coroutine(R))` parameter, a `Dyn` coercion), the verifier proves `∀ a : R. P(a)`, refuting with a counter-example, and the `yields` and `completes` facts are dropped there. A consumer-side `requires(accepts(c, a => Q))` with `Q ⇒ P` is CV-2.
+| Form | Meaning | Run-time check (CV-1a) | Body side (CV-1b) | Consumer side (CV-1b) |
+| --- | --- | --- | --- | --- |
+| `accepts(c, a => P)` | A `requires` of `resume` | Where a resume enters: at the body's start for the parameter, where each `yield` resumes for its value. Kept as every `requires` entry guard is, under both values of `--proved-checks` | Assumed there | Proved at each verified `c.resume(a)` |
+| `yields(c, (a, v) => P)` | An `ensures` of `resume` on the `.Yielded(v)` arm: G15 with the argument in scope | Before each `yield`, after its operand | Proved at each `yield` | Assumed in the `.Yielded(v)` arm |
+| `completes(c, (a, r) => P)` | An `ensures` on the `.Complete(r)` arm | Before each `return(r)`, at the body's end, at a `try`'s failure exit (C14) | Proved at each | Assumed in the `.Complete(r)` arm |
+
+**What a clause reads.**
+
+- `v` or `r`: the value about to leave. One that is not `Copy` is read through a borrow, as in G15.
+- The function's parameters, by G15's rule (GENERATORS §7): one the coroutine captures is read directly; a `&mut` parameter, or one it does not capture, only through `old(...)`, taken once when the coroutine is made.
+- `a`, as a parameter of `resume` is read in a contract:
+
+  | | `R <: Copy` (a value, a shared `&T`) | Any other `R` (`&mut T`, an owned type that is not `Copy`) |
+  | --- | --- | --- |
+  | `accepts` | read directly | read directly: the check runs before the body owns the argument |
+  | `yields`, `completes` | read directly | only inside `old(...)`: `old(e)` is `e` evaluated where the resume enters, after the `accepts` check; its value is `Copy` |
+
+  An owned argument is moved into the body, so its state on entry is the only one a clause can state. Through a `&mut` there is a second state, the referent when the resume returns: a plain read of `a` is reserved for it, as `x.*` beside `old(x.*)` in an `ensures` (Q15), and is E0948 in CV-1a. One `old(...)` reads `a` or the function's parameters, not both. An `old(...)` that reads `a` in `accepts` is E0948.
+- `yields` takes one binder on an `Iterator` result and two on a `Coroutine` result; `_` names a binder the clause does not read.
+
+**Where the checks are.** `yields` and `completes` are checked wherever an `ensures` is asserted, `accepts` wherever a `requires` entry guard is: every module once DEFAULT_ON_VERIFICATION SE has landed. `--proved-checks erase` removes a `yields` or `completes` check only when CV-1b has proved it, by SAFE_MODE_5B §5.1. It never removes an `accepts` check: that guard is what makes `accepts` an enforced assumption for the body's proofs, and its callers reach it through `Impl`, a generic or a `Dyn` that names no creating function. The slot that holds `a` and the `old(...)` snapshots are set where a resume enters and are never frame fields.
+
+**E0948**, the form error G15a introduced, covers the three forms: a wrong binder count (the help gives the shape for that result); a first argument that is not the function's labelled coroutine result; a clause that is not a whole `ensures(...)` argument; a function whose body does not end in the `coro` expression (a hand-written coroutine states its contract on `resume`); a parameter or `a` read outside the rules above; a predicate that cannot run, until CV-1b proves such a clause.
+
+**`accepts` where the creating function is no longer named** (audit #2215, ruling 2). Where the verifier walks a function in which a coroutine with `accepts(c, a => P)` flows to a static type that no longer names its creating function (a generic `C`, an `Impl(Coroutine(R))` parameter, a `Dyn` coercion), the verifier proves `∀ a : R. P(a)`, refuting with a counter-example, and the `yields` and `completes` facts are dropped there. A consumer-side `requires(accepts(c, a => Q))` with `Q ⇒ P` is CV-2.
 
 **A `coro` body is easier to verify than the state machine it replaces.** The body is a sequential program: an invariant that holds across resumes is a loop invariant, stated once, and ownership gives the frame rule (nothing outside the coroutine changes a crossing local between two resumes). In a hand-written machine the same invariant is a predicate over the state tag and the fields, proved again by every arm of the `resume` match.
 
 | Stage | With | Content |
 | --- | --- | --- |
 | **CV-0** | C-1 | A `coro` body is outside the subset and is reported so, never as a silent `ok`. A consumer's `c.resume(a)` is an opaque call that may change `c` and what it was lent. The trap after completion is a run-time check that is never elided |
-| **CV-1** | C-3, lane E | `accepts`, `yields`, `completes`: stage 1 of G15 with one more binder, and the run-time asserts in a build without a verify pragma |
+| **CV-1a** | C-3 (v0.2.89) | `accepts`, `yields`, `completes` as spec forms; E0948; the run-time checks above; a function that states one is `subset-error` in the verifier, never `ok`. §6's fixtures in `tests/generators/spec/` (VERDICTS-118) |
+| **CV-1b** | after G15b, lane E (target v0.2.90) | The proofs: stage 1 of G15 with one more binder. The body owes `yields` and `completes` at their sites and assumes `accepts` where a resume enters; a consumer owes `accepts` at `c.resume(a)` and assumes the arm's clause; a proved check is erased by SAFE_MODE_5B §5.1. Needs Q14 |
 | **CV-2** | on demand | Histories: ghost sequences of the arguments sent and the values yielded, a ghost `completed(c)` predicate that turns the trap into a proof obligation, trace contracts; a consumer-side `requires(accepts(c, a => Q))` |
 
 **What [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) loses: nothing relative to today.** `yo verify` on a hand-written `resume` with an `ensures`, and on its consumer, reports both as outside the subset (`p10a`): a `&mut` struct receiver is not in it now. Relative to the planned struct subset there is an ordering cost: a hand-written machine becomes provable when structs enter the subset, and a `coro` body waits for CV-1. *Judgment*: for protocol code that window has to be short, so CV-1 belongs with or right after C-1.
@@ -601,7 +649,8 @@ The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The
 | **Matcher fix** | v0.2.88, beside G-2's `Box(I) <: Iterator` | no | **Landed with G-2** (`tests/impl.test.yo`). A generic impl whose trait argument the receiver does not bind (audit #2215, finding 5): general S2 work in `src/evaluator/values/impl.yo`, tested on the hand-written twin | M | the issue's reproducers as tests |
 | **C-1** | after G-3, v0.2.89 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo`; the coroutine benchmarks on the C-1 build; the `yield`'s rigid origin and the `static`-exit rows (VERDICTS-117) | M | §9's gates; the corpus in `target` mode; §5's table on the C-1 build; ASan; an emit-diff of `src/main.yo` with no change |
 | **C-2** | v0.2.90 | A | The `Box(C) <: Coroutine(R)` prelude impl (`C : ?Sized`); the `Dyn` rows; C12's `yo fix` repair | M | the `Dyn` rows run |
-| **C-3** | v0.2.89 | A | C14; CV-1 (lane E) | M | contract fixtures |
+| **C-3** | v0.2.89 | A | C14; CV-1a (§6): the three forms, E0948, the run-time checks at every exit kind including a `try` failure; VERDICTS-118's hand-overs 1, 4, 5 and 6 (2 and 3, a registry of check sites, had no reader and were removed: CV-1b records the sites its proofs need) | M | §6's fixtures (`tests/generators/spec.tsv`); the three violation cli-cases; `tests/generators/model.yo` renames its `accepts` |
+| **CV-1b** | v0.2.90, after G15b | A | The proofs (§6) | M | the fixtures' CV-1b column |
 | **P1b-1a** | v0.2.89 | no | R-ASSIGN for call and chain leaves (BORROW_CHECKER_COMPLETENESS §7); flips the two pending rows and C-1's E0942 help | S–M | its rows in both spellings; G-B negatives under ASan |
 | **C-4** | v0.2.90, after P1b-1a | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo`. Limited to the C-1/C-3 surface: no `Box(C)` forwarding, no `Dyn`; the docs' erased-form section merges after C-2 or in v0.3.0's docs pass; the docs are a section of `GENERATORS.md`; the pack entry is completed, not added | M | develop's battery |
 | **C-5** | on demand | A, B | CV-2; delegation; lending yields; the fixed-origin argument | L each | — |
@@ -655,6 +704,8 @@ Open questions:
 | **Q11** | C16's "drop is a use" for a type whose drop never reads through the origin (`ArrayList(&T)`) | Strict in v1: such a value is live until its drop. Relaxing it needs a per-type fact the checker does not have |
 | **Q12** | The iterator adapter over `Coroutine(unit)(Yield := Y, Return := unit)` | Not in 0.3 ([VERDICTS-106](../verdicts/VERDICTS-106-gen-and-coro.md)): an iterator from a body is written `gen`. The eval's arm B carries an adapter in its head file. Written when a program needs to turn a coroutine it does not own into an iterator |
 | **Q13** | Infinite coroutines (`Return := never`) | Not in 0.3 (audit #2215, ruling 10). Infinite coroutines use `Return := unit` and a `.Complete(_) => ()` arm in v1; loop divergence plus uninhabited-variant exhaustiveness is one additive post-0.3 change. Today `while(true, …)` with no `break` types `unit` (E0604 against `-> never`), and a `never` payload does not make a variant uninhabited (E0607: the arm is still required) |
+| **Q14** | A name, in the body, for the argument of the resume in progress. Without one a clause that reads `a` proves only where no loop head lies between the argument's binding and the exit ([VERDICTS-118](../verdicts/VERDICTS-118-cv1-coroutine-contracts.md) `d3`–`d5`) | Open; decided before the freeze. Either the verifier proves `l == a` itself for a local a loop assigns from a `yield`, or a ghost form is added, whose name is then reserved (E0407) |
+| **Q15** | A plain read of `a` at a `&mut` argument in `yields` and `completes`: the referent when the resume returns | Reserved, E0948 in CV-1a. With CV-1b it is either run (the entry pointer kept for the resume) or a clause that must be proved (D14) |
 
 ## Audit #2215
 
@@ -667,7 +718,7 @@ Open questions:
 | 3 | Values evaluated before a `yield` and used after it were unchecked | Ruling 8: crossing values, no two-phase receiver (E0931 with a help). `tests/generators/model.yo` tracks them; four rows | §2 C6, §3, §5, §8 |
 | 4 | `Item := &T`, `Yield := &T`, `Return := &T` failed `yo check` | Fixed in v0.2.83: [`issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md`](../../issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md) | §7, §10 |
 | 5 | `Box(C) <: Coroutine(R)` cannot match | Filed S2: [`issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`](../../issues/fixed/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md); the matcher fix at v0.2.88, C-2 keeps the prelude impl | §7, §10 |
-| 6 | §6's contracts | 6.1 decided (ruling 2). Open: 6.2, `running_mean`'s `completes` is unprovable from its invariant (nothing relates `x` to the resume argument) and `sum + x` can overflow; 6.3, a run-time `yields`/`completes` assert reading `a` as on entry when `R` is move-only or `&mut`; 6.4, GENERATORS §7's `&`-parameter freeze rule is not inherited, and §6 has no fixtures under `tests/generators/spec/`. All before CV-1 | §6 |
+| 6 | §6's contracts | 6.1 decided (ruling 2). 6.2–6.4 decided by [VERDICTS-118](../verdicts/VERDICTS-118-cv1-coroutine-contracts.md): the example is rewritten with a bounded count and a script twin (6.2; the body-side name is Q14); `a` is read directly iff `R` is `Copy`, otherwise through `old(...)` taken where the resume enters (6.3); G15's parameter rule is inherited as built and §6's fixtures are in `tests/generators/spec/` (6.4). | §6 |
 | 7 | Lowering and drop | Ruling 3 (G9/C9), ruling 4 (`x = yield(e)`, a discarded `yield(e);`); the `R = unit` ABI note and the mid-loop `return` requirement | §2 C9, §3, §5; GENERATORS §2 G9, §6 |
 | 8 | Rule and model gaps | Ruling 5 (slot origin, E0932), ruling 6 (E0613), ruling 7 (`Sync`); the three C11 rows and `coro-zero-param-non-unit-slot`; the N2f note | §2 C2, C7, C11, C16, §8 |
 | 9 | Eval, census and schedule | `guide-C.md` fixed; the census's blind spots noted; ruling 11 (gate 4 names E-b, row 3 a C-1 build, C-4 limited to C-1/C-3, the matcher at v0.2.88, the benchmarks at v0.2.89) | §8, §9, §10 |

@@ -1,0 +1,15 @@
+// COROUTINES.md §6 (VERDICTS-118): `completes` is refuted at each of the three exits, a
+// `return`, the body's end and a `try`'s failure; at run time each stops with
+// `completes failed` (tests/cli-cases/contracts-runtime-coro-completes-fails-at-each-exit).
+pragma(Pragma.Verify);
+_check :: (fn(x : i64) -> Result(i64, i64))(cond((x >= i64(0)) => .Ok(x), true => .Err(x)));
+exits :: (
+  fn(ensures(completes(c, (a, r) => match(&r, .Ok(v) => (v.* >= i64(10)), .Err(_) => false)))) -> (c : Impl(Coroutine(i64)(Yield := unit, Return := Result(i64, i64))))
+)(
+  coro((first : i64) => {
+    cond((first == i64(0)) => return(.Ok(i64(0))), true => ());
+    x := try(_check(first));
+    yield(());
+    .Ok(x)
+  })
+);
