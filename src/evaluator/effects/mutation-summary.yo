@@ -70,7 +70,7 @@
 { is_thread_local } :: import("../../expr-info.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { type_identity_slot, type_identity_slot_holds, type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
-{ ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, projection_tail_mode } :: import("../../expr.yo");
+{ ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME, projection_tail_mode } :: import("../../expr.yo");
 { eprintln } :: import("std/fmt");
 {
   is_io_async_call,
@@ -4328,9 +4328,10 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
           );
         });
       });
-      // `__yo_gen_next(self)`: stepping a generator runs its body, which is
-      // judged as a closure's body is (GENERATORS G7).
-      if((head == BF_YO_GEN_NEXT) && (args.len() == usize(1)), {
+      // `__yo_gen_next(self)` and `__yo_coro_resume(self, arg)`: stepping a
+      // generator or a coroutine runs its body, which is judged as a
+      // closure's body is (GENERATORS G7, COROUTINES C7).
+      if(((head == BF_YO_GEN_NEXT) && (args.len() == usize(1))) || ((head == BF_YO_CORO_RESUME) && (args.len() == usize(2))), {
         match(
           match(args.get(usize(0)).cloned(), .Some(a) => _gr_gen_of(&a, ctx), .None => Option(GenStepBody).None),
           .Some(gb) => {

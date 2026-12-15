@@ -46,7 +46,7 @@
 #           column says under `yo check`, the plan-named rules by the codes
 #           G-1b numbered them (RULE_CODES; a `|` separates the codes one rule
 #           may take). A row whose verdict a later PR lands is DEFERRED to it
-#           (DEFERRED; every `coro-` row is C-1's): it is reported, not failed,
+#           (DEFERRED): it is reported, not failed,
 #           and a deferred row that already holds is a failure to drop its entry.
 # Both modes first cross-check the manifest against the programs and against the
 # model test's `verdict("<id>", …, "<expect>")` calls, and tests/generators/spec.tsv
@@ -75,8 +75,8 @@ case "$MODE" in today | target) ;; *) echo "mode is today or target, got $MODE" 
 # The codes G-1b assigned to the rules the plans name (GENERATORS.md §2's
 # diagnostics). Empty means "any rejection".
 declare -A RULE_CODES=([YIELD_PLACEMENT]="E0941" [LIVE_ACROSS_YIELD]="E0942" [BODY_FORM]="E0943" [FRAME_CYCLE]="E0944" [AWAIT_IN_BODY]="E0945" [TRY_ITEM]="E0946" [IMPL_POSITION]="E0631|E0632")
-# The rows whose verdict a later PR lands (GENERATORS.md §10), by id; every
-# `coro-` row is C-1's (COROUTINES.md §10).
+# The rows whose verdict a later PR lands (GENERATORS.md §10 and COROUTINES.md
+# §10), by id.
 declare -A DEFERRED=(
   [gen-boxed-recursion]="cells that carry origins (N2d): issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md"
   [gen-returns-borrow-of-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
@@ -86,10 +86,12 @@ declare -A DEFERRED=(
   [gen-sub-generator-borrows-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [gen-box-source-borrowed]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
+  [coro-arg-rebound-by-yield]="P1b-1a: R-ASSIGN for a call leaf (VERDICTS-117)"
+  [coro-arg-per-resume-places]="P1b-1a: R-ASSIGN for a call leaf (VERDICTS-117)"
+  [coro-item-place-written-while-live]="C7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
 )
-deferral() {
-  case "$1" in coro-*) echo "C-1: the coro surface" ;; *) echo "${DEFERRED[$1]-}" ;; esac
-}
+deferral() { echo "${DEFERRED[$1]-}"; }
 
 fail=0
 deferred=0

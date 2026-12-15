@@ -1,0 +1,24 @@
+World :: struct(tick : u64, load : i64);
+impl(World, load_mut : (fn(self : &mut World) -> &mut i64)(&mut self.load));
+// C16 (VERDICTS-117): a reference a `-> &mut T` call returns from a `&mut`
+// resume argument taken from a `yield` is live across the next `yield`.
+watch :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := unit)))(
+  coro((first : &mut World) => {
+    w := yield(i64(0));
+    r := w.load_mut();
+    yield(i64(1));
+    r.* = i64(9);
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  mut(u) := World(tick : u64(0), load : i64(0));
+  c.resume(&mut u);
+  {
+    mut(w) := World(tick : u64(1), load : i64(1));
+    c.resume(&mut w);
+  };
+  mut(v) := World(tick : u64(2), load : i64(2));
+  c.resume(&mut v);
+});
+export(main);

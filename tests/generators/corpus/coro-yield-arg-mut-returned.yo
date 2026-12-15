@@ -1,0 +1,20 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C2 (VERDICTS-117): the result may not name the per-resume origin of a `&mut`
+// resume argument taken from a `yield`.
+last :: (fn() -> Impl(Coroutine(&mut World)(Yield := i64, Return := &mut World)))(
+  coro((first : &mut World) => {
+    w := yield(i64(0));
+    w
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := last();
+  mut(u) := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
+  c.resume(&mut u);
+  {
+    mut(w) := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&mut w);
+  };
+});
+export(main);
