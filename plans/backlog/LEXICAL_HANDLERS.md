@@ -1,6 +1,6 @@
 # Lexical handlers: a handler is a value, an operation is a trait call, resumption is a coroutine
 
-**Status: Adopted 2026-12-05 (maintainer: M1–M8 as recommended in §12). LH-0b landed (v0.2.85); LH-1 landed with GCM-4 and LH-2 after it (v0.2.88, §8).** The maintainer chose the direction on 2026-12-05: lexically passed, capability-passing-style, one-shot handlers, with the constraint that they must not weaken formal verification. This document is the design (Fable 5.2); §12 records the decisions. LH-0b landed in v0.2.85; LH-5a is built (branch `v0287/lh5a`); LH-2 landed in v0.2.88 (observers on a concrete receiver and OB3 in #2450; OB2 and VERDICTS-114's F2 after GCM-4); nothing else is. The inherited-contract defect of §7.5 (M3, LH-0b) is S1; LH-0b fixes it in v0.2.85 (`issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`), ahead of this plan.
+**Status: Adopted 2026-12-05 (maintainer: M1–M8 as recommended in §12). LH-0b landed (v0.2.85); LH-1 landed with GCM-4 and LH-2 after it (v0.2.88, §8). LH-3 did not land in v0.2.89 (LH-E has not run), so it is v0.3.1 by M2.** The maintainer chose the direction on 2026-12-05: lexically passed, capability-passing-style, one-shot handlers, with the constraint that they must not weaken formal verification. This document is the design (Fable 5.2); §12 records the decisions. LH-0b landed in v0.2.85; LH-5a is built (branch `v0287/lh5a`); LH-2 landed in v0.2.88 (observers on a concrete receiver and OB3 in #2450; OB2 and VERDICTS-114's F2 after GCM-4); nothing else is. The inherited-contract defect of §7.5 (M3, LH-0b) is S1; LH-0b fixes it in v0.2.85 (`issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`), ahead of this plan.
 
 The fact base is `origin/develop` `8dcba322d` and 26 probe files run on a develop-built v0.2.83 binary (`yo-afa4c-cdbf3f881`) with the tree's `std` and Z3 5.1.0. Each probe named below (`p01`, `v02`, `f2`, …) is a file in the author's scratch directory `lexh-probes/`; the probe sources are not in the tree, and LH-0a's corpus (§8) is where they land. Evidence labels: **measured** (I ran it), **read** (from a plan or the source), **recalled** (another language, from memory, not re-checked today). *Judgment* marks an assessment.
 
@@ -665,7 +665,7 @@ Against the roadmap of 2026-12-04. A row is a target, not a gate.
 | v0.2.86 | LH-5b's first part, inside E-5's `CAPABILITIES.md`: tier 1 as it exists | E-5, E-6c-1; the generators decision (taken: adopted) |
 | v0.2.87 | LH-3 written as a draft PR; LH-E runs on it; LH-5a (after E-6c-2) | GCM-3; G-1 |
 | v0.2.88 | LH-1 (inside GCM-4); LH-2 | GCM-4; G-2, G-3 |
-| v0.2.89 | LH-3 merges if LH-E shows a gain and lane A has room; otherwise v0.3.1 | C-1, C-3 |
+| v0.2.89 | LH-3 merges if LH-E shows a gain and lane A has room; otherwise v0.3.1 (it did not: v0.3.1) | C-1, C-3 |
 | v0.2.90 | LH-4; LH-5b, with C-4's docs | the 0.3 freeze |
 | v0.3.x | LH-6 on demand; LH-3 if it slipped | — |
 
