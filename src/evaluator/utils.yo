@@ -10339,12 +10339,26 @@ local_borrow_result_borrow_of :: (fn(e : &AstExpr, env : &Environment, ctx : &Ev
       local_borrow_place_of(e, env, ctx),
       .Some(p) => match(
         local_borrow_info_of(p.root_name.clone(), &p.root_decl),
-        .Some(lbi) => if(_lb_places_are_str_parameter_referents(&lbi, env), Option(LocalBorrowInfo).None, Option(LocalBorrowInfo).Some(lbi)),
+        .Some(lbi) => if(_lb_places_are_str_parameter_referents(&lbi, env) || _lb_root_is_bound_holder(&p, env), Option(LocalBorrowInfo).None, Option(LocalBorrowInfo).Some(lbi)),
         .None => Option(LocalBorrowInfo).None
       ),
       .None => Option(LocalBorrowInfo).None
     ),
     true => Option(LocalBorrowInfo).None
+  )
+);
+/// The place `p` is rooted at a holder `bind` registered (a value whose type
+/// carries an origin, `h := H(r : &mut xs.*)`, `g := gen({ &xs }() => ...)`),
+/// not a reference binding: the holder is a value, and the return rule
+/// judges the places its origin names (`return_check`: a reference
+/// parameter's forwards, a local's is E0912), as for the same value written
+/// as the result
+/// (issues/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md).
+_lb_root_is_bound_holder :: (fn(p : &LocalBorrowPlace, env : &Environment) -> bool)(
+  match(
+    get_variables_from_env(env, p.root_name.clone()).last().cloned(),
+    .Some(hv) => (_lb_same_decl(hv.*.name.clone(), &hv.*.token, p.root_name.clone(), &p.root_decl) && (_is_bound_holder(hv.*.id()) && !variable_is_reference_binding(&hv))),
+    .None => false
   )
 );
 /// Every place the borrow `info` names is the referent of a shared `&str`
