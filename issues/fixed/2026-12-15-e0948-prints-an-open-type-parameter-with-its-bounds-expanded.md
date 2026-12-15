@@ -44,3 +44,9 @@ help: read it inside `old(...)`, `old(a.len())`, a value taken when the resume b
 ## Fix direction
 
 Print an open parameter by its declared name (as the other generic diagnostics do). Make the help's example independent of the type, for example `old(a.clone())` under a `Clone` bound, or only `old(...)`. Test: a cli golden or a `tests/coroutines.test.yo` compile-error case that pins the message text.
+
+## Fix
+
+Fixed in v0.2.90 (lane `diag`). `src/evaluator/builtins/gen.yo` names the resume's type through `_resume_type_name`, which prints an open type parameter by its declared name (`T`) and every other type as `type_to_string` does. The help no longer carries `old(a.len())`: it reads "read it inside `old(...)`, a value taken when the resume began", for every type. The `yo explain E0948` example is unchanged (it reads a `&mut` parameter, not a resume argument).
+
+Tests: the cli case `tests/cli-cases/check-a-yields-clause-reading-an-open-type-parameter-is-e0948` records the message and the help; `tests/coroutines.test.yo` ("a generic coroutine reads an open argument type only inside old(...)") pins the text with `` a `T` ``.
