@@ -61,3 +61,20 @@ through.
 To add with the fix: the reproducer and `t := bump(bump(h))` as run tests in
 `tests/origins/reference-read-rule.test.yo`, next to "A chain mixing a reference binding and a projection call
 binds the reference", whose functions take `h` as a parameter until then.
+
+## Fix
+
+`_bind_projection_result` (`src/evaluator/exprs/initialization-assignment.yo`) walks a nested projection call, and a
+result-chain leaf that is a projection call, as it walks the direct call: the inner call's root arguments
+(`projection_call_root_args`) join the binding's roots (`_push_projection_call_roots`), so a reference binding passed on
+is borrowed itself, a reborrow through it, as `t := bump(h)` borrows `h`. A later use of `h` while the result lives is
+E0911 against the result's borrow of `h`, as for the direct call.
+
+The walk applies when every argument the inner call is rooted at is a place of the binding's scope or another
+projection call (`_projection_call_walkable`). A call through a block-local reference binding (`t := { h2 := &mut s;
+bump(h2) }`), or one rooted at a temporary or at no argument, keeps R-CALL's `origin_of`, which looks through the
+bindings it passes: there the binding outlives the reference binding, so it takes over what that binding borrows.
+R-TEMP's check on the inner call's origin runs first, unchanged.
+
+Test: "A nested or an arm's projection call through a local &mut borrow reborrows through it" and
+`_rr_nested_freezes` (E0911) in `tests/origins/reference-read-rule.test.yo`.

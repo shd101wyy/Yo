@@ -1114,9 +1114,6 @@ test("A block whose tail is a checked reference binding is the value of := and o
   assert(w.load == i64(2), "bound to y");
   assert(q.load == i64(2), "re-pointed to y");
 });
-// `h` is a parameter: through a local `&mut` borrow, an arm's projection call
-// is E0911
-// (issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md).
 _rr_mixed_match :: (fn(h : &mut _RrS, c : bool) -> unit)({
   t := match(c, true => h, false => _rr_bump(h));
   t.n = (t.n + i32(4));
@@ -1145,6 +1142,40 @@ test("A chain mixing a reference binding and a projection call binds the referen
   _rr_generic_arms(&mut s, true);
   assert(s.n == i32(16), "the first arm");
 });
+// Through a live local `&mut` borrow `h`, a nested projection call and an
+// arm's reborrow through `h`, as `t := _rr_bump(h)` does
+// (issues/fixed/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md).
+test("A nested or an arm's projection call through a local &mut borrow reborrows through it", {
+  mut(s) := _RrS(n : i32(0));
+  c := (s.n == i32(0));
+  h := &mut s;
+  t := cond(c => _rr_bump(h), true => _rr_bump(_rr_bump(h)));
+  t.n = (t.n + i32(5));
+  assert(s.n == i32(6), "the first arm, through h");
+  mut(u) := _RrS(n : i32(0));
+  g := &mut u;
+  v := _rr_bump(_rr_bump(g));
+  v.n = (v.n + i32(5));
+  assert(u.n == i32(7), "a nested call, through g");
+  mut(w) := _RrS(n : i32(0));
+  d := (w.n == i32(1));
+  k := &mut w;
+  x := match(d, true => _rr_bump(k), false => _rr_bump(_rr_bump(k)));
+  x.n = (x.n + i32(1));
+  k.n = (k.n + i32(10));
+  assert(w.n == i32(13), "the other arm, then `k` after the result's last use");
+});
+// The result borrows through `h`: `h` is frozen while it lives.
+comptime_expect_error(
+  _rr_nested_freezes :: (fn() -> unit)({
+    mut(s) := _RrS(n : i32(0));
+    h := &mut s;
+    t := _rr_bump(_rr_bump(h));
+    h.n = i32(1);
+    t.n = i32(2);
+  }),
+  "`t` borrows `h`"
+);
 // A projection call of the other mode is no `&mut` result.
 _rr_shared :: (fn(s : &_RrS) -> &_RrS)(s);
 comptime_expect_error(_rr_mode_mismatch :: (fn(h : &mut _RrS) -> &mut _RrS)(_rr_shared(h)), "`_rr_shared` is a read projection (`-> &T`)");

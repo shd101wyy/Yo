@@ -415,7 +415,7 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   `m;` moves nothing, as `t;` (`issues/questions/2026-12-14-does-a-discarded-bare-place-statement-move.md`)
   (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`,
   `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`). Open neighbours:
-  `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`,
+  `issues/fixed/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`,
   `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md` and
   `issues/fixed/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`.
 - 2026-12-12 (v0.2.89 lane `p1b`, VERDICTS-117): P1b-1a landed. R-ASSIGN: `r = e` on a reference binding evaluates
