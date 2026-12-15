@@ -1,0 +1,25 @@
+// COROUTINES.md §6, ruling 2 (VERDICTS-118): `accepts` is a `requires` of `resume`. A coroutine
+// handed to a generic consumer reaches a parameter whose type no longer names its function, so
+// the consumer may resume it with any argument (`drive` passes its `n`, here -1). `main`, where
+// the coroutine flows to `drive`, owes `accepts` of every argument and is refuted with one as
+// the counter-example. At run time the check stops the resume inside the consumer
+// (tests/cli-cases/contracts-runtime-coro-accepts-fails-at-a-resume).
+pragma(Pragma.Verify);
+positive :: (
+  fn(ensures(accepts(c, a => (a > i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+)(
+  coro((first : i64) => {
+    mut(x) := first;
+    while(true, {
+      invariant(true);
+      x = yield(x);
+    });
+  })
+);
+drive :: (fn(generic(C : Type), c : &mut C, n : i64, where(C <: Coroutine(i64)), requires(n < i64(0))) -> unit)({
+  _r := c.resume(n);
+});
+main :: (fn() -> unit)({
+  mut(c) := positive();
+  drive(&mut c, i64(-1));
+});

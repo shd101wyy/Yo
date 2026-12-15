@@ -2,7 +2,12 @@
 // `return`, the body's end and a `try`'s failure; at run time each stops with
 // `completes failed` (tests/cli-cases/contracts-runtime-coro-completes-fails-at-each-exit).
 pragma(Pragma.Verify);
-_check :: (fn(x : i64) -> Result(i64, i64))(cond((x >= i64(0)) => .Ok(x), true => .Err(x)));
+// `_check` states what it returns: an uncontracted callee is read through a quantified
+// definition, and a false property through one comes out unproven, not refuted
+// (issues/2026-12-15-a-false-property-through-a-transparent-callee-is-unproven-never-refuted.md).
+_check :: (
+  fn(x : i64, ensures(match(&r, .Ok(v) => ((x >= i64(0)) && (v.* == x)), .Err(e) => ((x < i64(0)) && (e.* == x))))) -> (r : Result(i64, i64))
+)(cond((x >= i64(0)) => .Ok(x), true => .Err(x)));
 exits :: (
   fn(ensures(completes(c, (a, r) => match(&r, .Ok(v) => (v.* >= i64(10)), .Err(_) => false)))) -> (c : Impl(Coroutine(i64)(Yield := unit, Return := Result(i64, i64))))
 )(
