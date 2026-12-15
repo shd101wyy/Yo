@@ -105,7 +105,7 @@ d := (Config <: Default).default();
 
 ### Debug
 
-生成结构化渲染：结构体为 `TypeName(field1, field2, …)`，枚举为 `TypeName.Variant` 或 `TypeName.Variant(field1, …)`。派生出的 `debug_fmt` 把每一部分写入 `Formatter`，每个字段通过它自己的 `Debug` 写入；`debug_string()` 返回文本。于是一个类型可以同时拥有面向**开发者**的渲染和面向**用户**的 `Display`。
+生成结构化渲染：结构体为 `TypeName(field1, field2, …)`，枚举为 `TypeName.Variant` 或 `TypeName.Variant(field1, …)`。派生出的 `debug_fmt` 把每一部分写入 `Formatter`，每个字段通过它自己的 `Debug` 写入；`debug_string()` 返回文本。类型名不带参数列表：泛型类型的派生 `Debug` 为实例 `Box(i32)(value : 6, tag : 2)` 写出 `Box(6, 2)`，所有实例共用同一个函数体。于是一个类型可以同时拥有面向**开发者**的渲染和面向**用户**的 `Display`。
 
 ```yo
 derive(Point, Debug);
