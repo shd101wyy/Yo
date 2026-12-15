@@ -2,15 +2,15 @@
 { String } :: import("std/string");
 { AstExpr, ast_expr_id } :: import("../../expr.yo");
 { record_declared_temp_var, FunctionGenerationContext } :: import("../functions/context.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
-{ get_variable_name_for_codegen_at, get_type_string, fresh_local_name } :: import("../utils/index.yo");
+{ _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
+{ get_variable_name_for_codegen_at, get_type_string, fresh_local_name, thin_deref_code } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
 { is_unit_type, is_some_type } :: import("../../types/guards.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _apply_ref_amp } :: import("./other-fn-call.yo");
-{ fn_abi_param_is_ptr, resolution_chain_end } :: import("../../types/utils.yo");
-{ TypeValue, fn_param_slots, no_types } :: import("../../types/definitions.yo");
+{ fn_abi_param_is_ptr, resolution_chain_end, type_is_sized } :: import("../../types/utils.yo");
+{ TypeValue, fn_param_slots, no_types, t_refine_inner } :: import("../../types/definitions.yo");
 { ArrayList } :: import("std/collections/array-list");
 /// The C type of a `recur`'s result temp. A result the site holds as an
 /// UNRESOLVED SomeT is the current function's own `Impl(...)` result, typed
@@ -79,6 +79,12 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       });
       call_code.push_str(args_list.as_str());
       call_code.push_str(")");
+      // A projection's `recur` (decision 24) is the place `(*f(args))`, as a
+      // call by the function's name is: never a `T` temp. An unsized
+      // pointee's result is the fat pair itself (decision 49).
+      if(call_projection_mode(expr, context).is_some(), {
+        return(if(!type_is_sized(&t_refine_inner(&ei.ty())), call_code, thin_deref_code(&call_code, &ei.ty())));
+      });
       // Result-temp: emit `<cType> <temp> = <call>;` then return the temp.
       match(
         &ei.variable_name(),

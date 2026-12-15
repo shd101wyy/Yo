@@ -41,7 +41,7 @@ operator, and not a compiler form — a head the evaluator reaches by spelling b
 unit `()`), the keyword form `comptime(...)` (not in that list, so excluded by name as before), or a name in the
 reserved `__yo_` namespace. The fixed list is replaced by that rule; `recur`, being in the list, is no call leaf
 either: a recursive projection written with `recur` is rejected before and after
-(`issues/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`). A compiler form is evaluated as written under its
+(`issues/fixed/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`). A compiler form is evaluated as written under its
 position's expected type, and the body check sees the `dyn` node itself.
 
 ## Test

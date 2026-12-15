@@ -238,7 +238,7 @@ import("std/fmt");
 { set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
 { BindingResult, evaluate_binding } :: import("./binding.yo");
 { register_rerun_pending_def_evals } :: import("../calls/function-type.yo");
-{ evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move, is_reference_assign_candidate, evaluate_reference_assign } :: import("./initialization-assignment.yo");
+{ evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move, is_reference_assign_candidate, evaluate_reference_assign, is_annotated_reference_binding_candidate, evaluate_annotated_reference_binding } :: import("./initialization-assignment.yo");
 { evaluate_assignment } :: import("./assignment.yo");
 { evaluate_recur } :: import("./recur.yo");
 { evaluate_runtime } :: import("./runtime.yo");
@@ -676,6 +676,9 @@ _evaluate_expression :: (
           is_reference_repoint_by_move(expr, env, ctx) => .Ok(try(evaluate_reference_repoint_by_move(expr, env, ctx))),
           // `r = e`, `r` a local borrow: R-ASSIGN, by `e`'s type (VERDICTS-117).
           is_reference_assign_candidate(expr, env, ctx) => .Ok(try(evaluate_reference_assign(expr, env, ctx))),
+          // `(t : &U) = e`, `e` a reference expression: bound as `t := e` is
+          // (VERDICTS-76 Q1).
+          is_annotated_reference_binding_candidate(expr, env, ctx) => .Ok(try(evaluate_annotated_reference_binding(expr, env, ctx))),
           true => .Ok(try(evaluate_assignment(expr, env, ctx)))
         ),
         ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, "->", .Some(usize(2)))) => {
