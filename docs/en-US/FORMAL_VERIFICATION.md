@@ -816,7 +816,10 @@ function or closure literal leaves that literal and is not one of them).
 A `return(...)` that `try(...)` puts in the body counts as written there.
 These are all of a function's exits ([One kind of exit](#one-kind-of-exit)).
 A body whose every path returns never reaches its end, so it has no value to
-check: its `return`s are its only exits.
+check: its `return`s are its only exits. A function that returns a reference
+(`-> (r : &T)`, `-> (r : &mut T)`) is checked the same way: `r` is the
+reference it returns, so a clause reads the value through it (`r.* > 0`), and
+a clause may read the parameters the result points into.
 
 The verifier proves the `ensures` at the same exits: at the body's value
 (obligation `ensures#N`) and at each `return(v)` with `v` as the result

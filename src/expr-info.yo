@@ -2032,7 +2032,9 @@ note_lent_temporary :: (fn(lent_in : &AstExpr) -> unit)({
   ()
 });
 /// The `:=` bindings R-TAIL bound as references (VERDICTS-41 Q1; the
-/// evaluator's `_bind_projection_result` chain path), by the bound name's
+/// evaluator's `_bind_projection_result` chain path) and the run-time
+/// `ensures` check's bindings of a projection's result
+/// (`_bind_contract_exit_reference`), by the bound name's
 /// token, and the reference-binding-read leaves of their result chains, by
 /// the leaf's. Codegen reads them (`init_assignment`, `chain_leaf_pointer_code`):
 /// a reference-typed initializer is not a bound chain by its type alone —
@@ -2865,9 +2867,21 @@ yield_entry_block :: (fn(id : usize) -> Option(AstExpr))(g_yield_entry_blocks.wi
 CORO_ARG_SNAPSHOT_PREFIX :: "__yo_cv_o";
 /// The name prefix of the binding the run-time `ensures` check threads an
 /// exit's value under (`__yo_contract_ret_K`, `_checked_exit` in
-/// src/evaluator/builtins/contracts.yo); `lower_unreached_contract_exit`
-/// (src/evaluator/exprs/assignment.yo) recognizes the binding by it.
+/// src/evaluator/builtins/contracts.yo); `is_contract_exit_name` recognizes
+/// the binding by it.
 CONTRACT_RET_PREFIX :: "__yo_contract_ret_";
+/// Whether `tok` names the binding the run-time `ensures` check threads an
+/// exit's value under: the prefix on a token the lexer did not make
+/// (`TokenData.written` is false), so no name a person wrote matches. The
+/// binding is the function's result on its way out, the value written at the
+/// exit, which the result rules judge where it is written: the exit that
+/// stands for its value (`lower_unreached_contract_exit`,
+/// src/evaluator/exprs/assignment.yo), a projection's result bound as a
+/// reference (`_bind_contract_exit_reference`,
+/// src/evaluator/exprs/initialization-assignment.yo), and the projection
+/// root rule, which does not judge the binding again
+/// (`_projection_root_name_error`, src/evaluator/builtins/ptr-fns.yo).
+is_contract_exit_name :: (fn(tok : &Token) -> bool)(!tok.*.*.written && tok.*.*.value.*.starts_with(CONTRACT_RET_PREFIX));
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
 /// `Option(&mut V)`, a view of the payload that copies nothing
@@ -3358,6 +3372,7 @@ export(
   yield_entry_block,
   CORO_ARG_SNAPSHOT_PREFIX,
   CONTRACT_RET_PREFIX,
+  is_contract_exit_name,
   lookup_struct_ctor_value,
   record_branch_init,
   record_branch_consume,

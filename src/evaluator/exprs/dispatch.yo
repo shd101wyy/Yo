@@ -221,15 +221,14 @@ import("std/fmt");
   BF_COMPTIME_ARRAY_INDEX,
   ast_expr_is_local_borrow_mode_call
 } :: import("../../expr.yo");
-{ projection_tail_mode, projection_call_tail_mode, ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
-{ is_never_type } :: import("../../types/guards.yo");
+{ ast_expr_is_infix_op_fn_call } :: import("../../expr.yo");
 { TokenKind } :: import("../../token.yo");
 { Environment, Variable } :: import("../../env.yo");
 { EvalContext, is_dot_callee, in_ghost_context, SpecContext } :: import("../context.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error, format_eval_failure } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, chain_ref_leaf_at } :: import("../utils.yo");
+{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, chain_ref_leaf_at, is_projection_result_value } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -1424,44 +1423,6 @@ _surfaces_raw_pointer :: (fn(ty : &TypeValue) -> bool)({
     _ => false
   )
 });
-/// A projection's result spine (decision 24): the marked `addr_of(place)` of
-/// a sigil result (`rewrite_projection_tails`), or a block, `cond` or `match`
-/// whose every result position is one (or never returns). Its `*(T)` is the
-/// projection's `T*` return, never a raw pointer the program holds, so the
-/// safe-code raw-pointer gate passes it.
-_is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
-  cond(
-    (projection_tail_mode(e).is_some() || projection_call_tail_mode(e).is_some()) => true,
-    ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
-      e,
-      Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => _is_projection_result_value(&t, ctx), .None => false),
-      Rc(.Atom(_, _)) => false
-    ),
-    (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)) => match(
-      e,
-      Rc(.FnCall(_, _, Rc(pr_args), _, _)) => {
-        (all_arms : bool) = true;
-        (any_arm : bool) = false;
-        (k : usize) = usize(0);
-        while(k < pr_args.len(), {
-          a := Rc.clone(pr_args(k));
-          if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
-            any_arm = true;
-            arm_body := match(Rc.clone(a), Rc(.FnCall(_, _, Rc(ab_args), _, _)) => match(ab_args.get(usize(1)).cloned(), .Some(b) => b, .None => Rc.clone(a)), Rc(.Atom(_, _)) => Rc.clone(a));
-            arm_never := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arm_body)), .Some(ai) => is_never_type(&ai.ty()), .None => false);
-            if(!arm_never && !_is_projection_result_value(&arm_body, ctx), {
-              all_arms = false;
-            });
-          });
-          k = (k + usize(1));
-        });
-        any_arm && all_arms
-      },
-      Rc(.Atom(_, _)) => false
-    ),
-    true => false
-  )
-);
 /// The read rule for a projection's result (decision 43 step 2 N1e-2b,
 /// VERDICTS-23 R1): where the call's position expects a reference
 /// (`reference_read_wanted`: a `&T` slot, payload, field or element, or a
@@ -1537,7 +1498,7 @@ _evaluate_expression_raw_wrapper :: (
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result)),
       .Some(ri) => {
         is_runtime := match(ri.value(), .Some(v) => is_unknown_val(&v), .None => true);
-        if(is_runtime && _surfaces_raw_pointer(&ri.ty()) && !_is_projection_result_value(&result, ctx), {
+        if(is_runtime && _surfaces_raw_pointer(&ri.ty()) && !is_projection_result_value(&result, ctx), {
           tok := ast_expr_token(&result);
           if(!is_pointer_value_capable_file(Option(String).Some(tok.*.module_path.*.clone()), ctx.std_path.clone()), {
             return(

@@ -54,6 +54,8 @@ pragma(Pragma.AllowUnsafe);
   ast_rewritten_node,
   for_desugar_site_of,
   value_tail_mode,
+  projection_tail_mode,
+  projection_call_tail_mode,
   BK_DYN_LOWER,
   BF_UPCAST,
   is_try_return
@@ -61,6 +63,8 @@ pragma(Pragma.AllowUnsafe);
 {
   ExprInfo,
   ExprInfoTable,
+  is_contract_exit_name,
+  has_any_control_flow,
   expr_info_table_get,
   expr_info_origin_type,
   expr_info_set_origin_type,
@@ -272,8 +276,13 @@ derive(BorrowMatchSourceDecl, Clone);
 (mut(g_binder_read_id) : usize) = usize(0);
 (mut(g_binder_read_armed) : bool) = false;
 /// The receivers `r` of the `r.*` reference derefs rewritten to `r` itself
-/// (N1e-1, `property-access.yo`), by source position: the name there is the
-/// deref, never a whole-value read, in this node and in every clone of it.
+/// (N1e-1, `property-access.yo`), by source position and name: the name there
+/// is the deref, never a whole-value read, in this node and in every clone of
+/// it. The name is part of the key because a compiler-made name sits at the
+/// position of a token the program wrote, so its rewritten receiver (placed
+/// just past the name, `_projection_read_tail` in src/expr.yo) can share an
+/// offset with another name: the exit binding of a projection's result
+/// (`__yo_contract_ret_K`, at a `return`) ends where a later `return` starts.
 (g_reference_deref_sites : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// Reference bindings read as their referent at a binder argument, by source
 /// position (`note_binder_value_read`).
@@ -9192,7 +9201,7 @@ is_reference_field_store_target :: (fn(tok : &Token) -> bool)(
 deref_exempt_clear :: (fn() -> unit)({
   g_deref_exempt_armed = false;
 });
-_reference_deref_site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.byte_offset.to_string()}`);
+_reference_deref_site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.byte_offset.to_string()}:${tok.*.*.value.*}`);
 /// `tok` is the receiver of an `r.*` rewritten to `r` (N1e-1).
 note_reference_deref_site :: (fn(tok : &Token) -> unit)({
   rd_key := _reference_deref_site_key(tok);
@@ -10328,6 +10337,56 @@ local_borrow_result_is_place :: (fn(e : &AstExpr) -> bool)({
     true => false
   )
 });
+/// A projection's result spine (decision 24): the marked `addr_of(place)` of
+/// a sigil result (`rewrite_projection_tails`), or a block, `cond` or `match`
+/// whose every result position is one (or never returns), or a node that
+/// carries control flow (`has_any_control_flow`, which a `return`, `break` or
+/// `continue` anywhere in it sets). Its `*(T)` is the projection's `T*`
+/// return, never a raw pointer
+/// the program holds, so the safe-code raw-pointer gate passes it
+/// (`_evaluate_expression_raw_wrapper`, exprs/dispatch.yo), and the run-time
+/// `ensures` check binds it as the reference it is
+/// (`_bind_contract_exit_reference`, exprs/initialization-assignment.yo).
+is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
+  cond(
+    (projection_tail_mode(e).is_some() || projection_call_tail_mode(e).is_some()) => true,
+    // A node that carries control flow: one that never completes (a block
+    // whose every path returns) yields no value and takes its type from its
+    // context, and each value one that may leave yields, a `return`'s
+    // included, was judged where it was evaluated. The run-time `ensures`
+    // check's binding never reaches here with such a value: the exit
+    // standing for it is lowered first (`lower_unreached_contract_exit`).
+    match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(cf_info) => has_any_control_flow(cf_info.control_flow()), .None => false) => true,
+    ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
+      e,
+      Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => is_projection_result_value(&t, ctx), .None => false),
+      Rc(.Atom(_, _)) => false
+    ),
+    (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)) => match(
+      e,
+      Rc(.FnCall(_, _, Rc(pr_args), _, _)) => {
+        (all_arms : bool) = true;
+        (any_arm : bool) = false;
+        (k : usize) = usize(0);
+        while(k < pr_args.len(), {
+          a := Rc.clone(pr_args(k));
+          if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+            any_arm = true;
+            arm_body := match(Rc.clone(a), Rc(.FnCall(_, _, Rc(ab_args), _, _)) => match(ab_args.get(usize(1)).cloned(), .Some(b) => b, .None => Rc.clone(a)), Rc(.Atom(_, _)) => Rc.clone(a));
+            arm_never := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arm_body)), .Some(ai) => is_never_type(&ai.ty()), .None => false);
+            if(!arm_never && !is_projection_result_value(&arm_body, ctx), {
+              all_arms = false;
+            });
+          });
+          k = (k + usize(1));
+        });
+        any_arm && all_arms
+      },
+      Rc(.Atom(_, _)) => false
+    ),
+    true => false
+  )
+);
 /// The function-result escape check (decision 18 rule 1, decision 38 A):
 /// `e` is a place expression rooted at a local borrow — the borrow itself
 /// (`y`) or a place reached from it through the field steps the place model
@@ -10931,12 +10990,34 @@ local_borrow_register :: (
     },
     .None => ()
   );
+  // The run-time `ensures` check's binding of an exit's value
+  // (`is_contract_exit_name`) holds the result while the clauses are
+  // asserted, and the clauses are written in the signature, before the
+  // binding: the range starts at the module's start so their accesses are
+  // judged. The borrow is read-only there whatever the result's mode: a
+  // clause reads the places the result points into and never writes them (a
+  // write could move what the result points at).
+  (exit_binding : bool) = is_contract_exit_name(decl);
+  if(exit_binding, {
+    start = Rc.new(
+      TokenData(
+        kind : decl.*.*.kind,
+        value : Rc.clone(decl.*.*.value),
+        row : u32(0),
+        column : u32(0),
+        character : u32(0),
+        byte_offset : u32(0),
+        module_path : Rc.clone(decl.*.*.module_path),
+        input : Rc.clone(decl.*.*.input)
+      )
+    );
+  });
   info := LocalBorrowInfo(
     name : name.clone(),
     decl : Rc.clone(decl.*),
     start : start,
     desugar_site : desugar_site,
-    is_mut : is_mut,
+    is_mut : (is_mut && !exit_binding),
     places : places,
     last_use : Rc.clone(last_use),
     end : Rc.clone(end),
@@ -17734,7 +17815,8 @@ export(
   local_borrow_require_no_live_derived,
   local_borrow_result_is_place,
   local_borrow_result_borrow_of,
-  local_borrow_reject_result_borrow
+  local_borrow_reject_result_borrow,
+  is_projection_result_value
 );
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);

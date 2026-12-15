@@ -26,7 +26,8 @@ pragma(Pragma.AllowUnsafe);
   clone_expr_info_for_shared_begin_result,
   allow_global_allocator_address,
   is_global_allocator_address,
-  is_global_allocator_variable
+  is_global_allocator_variable,
+  is_contract_exit_name
 } :: import("../../expr-info.yo");
 { note_rewritten_node } :: import("../../expr.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
@@ -240,6 +241,10 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
         `A closure's reference result is reached from one of its own \`&\`/\`&mut\` parameters (its origin is per-call), and \`${name}\` is a binding of the enclosing function, which the closure captures.`,
         Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
       ),
+      // The run-time `ensures` check's binding of this projection's result
+      // (`_bind_contract_exit_reference`): its value is the result spine,
+      // each of whose places this rule judged where it was written.
+      (!v.*.is_parameter() && (is_contract_exit_name(&v.*.token) && variable_is_reference_binding(&v))) => Option(_ProjRootError).None,
       // A `match` binding of a reference payload (decision 43 step 3):
       // the place is wherever the scrutinee's reference points.
       (!v.*.is_parameter() && (!v.*.is_compile_time_only() && ref_payload_source(v.*.id()).is_some())) => _ref_payload_root_error(name, &v, is_mut, env, ctx),
