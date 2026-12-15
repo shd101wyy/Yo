@@ -5,7 +5,7 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, AstExprNode, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_to_string, ast_place_text, BF_DOT, projection_tail_mode, projection_call_tail_mode, value_tail_mode, projection_tail_is_read, ast_expr_is_auto_ref_receiver, ast_rewritten_node, ast_expr_strip_borrow_marker } :: import("../../expr.yo");
+{ AstExpr, AstExprNode, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_to_string, ast_place_text, BF_DOT, projection_tail_mode, projection_call_tail_mode, value_tail_mode, projection_tail_is_read, ast_expr_is_auto_ref_receiver, ast_rewritten_node, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe } :: import("../../expr.yo");
 { is_array_type, is_struct_type, is_tuple_type, is_union_type, is_reference_struct_type } :: import("../../types/guards.yo");
 { fn_param_is_ptr_borrow, type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -746,6 +746,10 @@ evaluate_address_call :: (
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&arg_info);
+  // The place the address is of: `unsafe(...)` around it lifts the gates
+  // and shares its operand's info, so `addr_of(unsafe(p.*.f))` is the place
+  // `p.*.f` (`ast_expr_strip_unsafe`), not a value spilled to a copy.
+  place_arg := ast_expr_strip_unsafe(&eval_arg);
   // Error if the argument is a type value — use * for pointer-to-type.
   if(is_type_value(&arg_info.value()), {
     return(
@@ -765,7 +769,7 @@ evaluate_address_call :: (
   // element accesses dispatch `IndexMut` (decision 34, V2b); a `&`
   // projection's result only reads it.
   if(match(_tail_mode(expr), .Some(ptm) => ptm, .None => match(value_tail_mode(expr), .Some(vtm) => vtm, .None => true)), {
-    try(call_promote_index_places_for_write(&eval_arg, env, ctx, is_addr_of : true));
+    try(call_promote_index_places_for_write(&place_arg, env, ctx, is_addr_of : true));
   });
   // A projection's result (`rewrite_projection_tails`): the place must be
   // rooted at the projection's own borrow parameters.
@@ -789,11 +793,11 @@ evaluate_address_call :: (
   // pointer lives for the call.
   if(_tail_mode(expr).is_none() && (!projection_tail_is_read(expr) && !ast_expr_is_auto_ref_receiver(expr)), {
     match(
-      _by_value_borrow_param_root(&eval_arg, env, ctx),
+      _by_value_borrow_param_root(&place_arg, env, ctx),
       .Some(bp) => {
-        bp_place := ast_place_text(&arg_expr);
+        bp_place := ast_place_text(&ast_expr_strip_unsafe(&arg_expr));
         bp_ty := type_to_string(&variable_value_type(&bp));
-        bp_what := if(match(Rc.clone(eval_arg), Rc(.Atom(_, _)) => true, _ => false), `\`${bp.*.name}\`, a \`&${bp_ty}\` parameter`, `a place inside \`${bp.*.name}\`, a \`&${bp_ty}\` parameter`);
+        bp_what := if(match(Rc.clone(place_arg), Rc(.Atom(_, _)) => true, _ => false), `\`${bp.*.name}\`, a \`&${bp_ty}\` parameter`, `a place inside \`${bp.*.name}\`, a \`&${bp_ty}\` parameter`);
         return(
           .Err(
             dyn(
@@ -823,7 +827,7 @@ evaluate_address_call :: (
   // Each arm wraps the AGGREGATE value in a FRESH single-element cell;
   // aliasing is preserved through the aggregate's SHARED inner
   // elements list, and `target_index` selects the element within it.
-  agg_ty := _aggregate_type_of(&eval_arg, ctx);
+  agg_ty := _aggregate_type_of(&place_arg, ctx);
   ptr_val_from_comptime_ref := match(
     &comptime_ref_opt,
     .Some(cref) => Option(EvalValue).Some(
