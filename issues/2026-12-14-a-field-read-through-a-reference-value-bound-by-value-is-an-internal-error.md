@@ -71,4 +71,9 @@ is the read rule's decision (decision 43), and the fix belongs with it.
 ## Test
 
 When fixed: a run test with the table's rows in a `tests/` file, each reading `c.n`; it fails to compile before the
-fix.
+fix. Beside the reproducer table's rows, two more spellings bind the value since P1b-1b and get the same rows:
+
+| Binding of the `&_Foo` | `c.n` |
+| --- | --- |
+| `c := h.r`, `h.r : &_Foo` a reference field | the internal error (E0926 at the binding before P1b-1b) |
+| `c := ident(&f)`, `ident :: (fn(generic(T : Type), x : T) -> T)(x)` | the internal error |
