@@ -8,7 +8,8 @@ and runs. So does `mk(generic(i32))` in the impl, and a call that infers `F` fro
 
 Found 2026-12-12 by the v0.2.89 lane `rf1b`. RF-1b's `Type.try_build` passes each field's type to its
 helper as `generic(<field type>)` (VERDICTS-116 §3). Over a generic type in its own impl that type is the
-impl's binder, so the form hits this bug there. `Type.build` lets the constructor infer `F` and does not.
+impl's binder, so the form hits this bug there. `Type.build` lowers the same way, and the lane had made it infer
+`F` from the constructor to avoid this bug.
 It reproduces on a develop build at `8a5f6c08a` (the `v0289/rf1b` stage 1).
 
 ## Reproducer
@@ -43,15 +44,26 @@ static inline void* yo_id_7517322487335802049000000_T____Default__id_5030_ret_50
 | `Self(default_field((), "value"), …)`, where `F` is inferred from the field | compiles and runs |
 | `mk(generic(T))` in a generic function `(fn(generic(T : Type), x : T, …) -> T)` | compiles and runs |
 
-## Root cause (partial)
+## Root cause
 
 The emitted instance's key is `…_T____Default__…`: `mk` specialized at the impl's binder `T`, which still
-carries only its bound. A generic function's body is checked at each call. A generic impl's method body
-is also tried once at its definition (the generic-bounds trial). The explicit `generic(T)` argument
-creates a specialization during that trial, and codegen then emits it. An inferred `F` creates none
-there. Where the trial's specializations should be kept out of codegen has not been located.
+carries only its bound. A generic impl's method body is evaluated once at its definition with `T` unresolved, and
+the explicit `generic(T)` argument mints a specialization there. An inferred `F` mints none. Codegen skips a
+function whose return type is generic (`should_skip_function_codegen`, `src/codegen/functions/declarations.yo`),
+except a "plain `Impl(...)` existential": a top-level `SomeT` with a required trait (`_returns_plain_impl`). The
+binder `T` with its `Default` bound has that shape, so the instance was kept and emitted. Its `T` has no C type
+(`void*`).
+
+## Fix
+
+`_returns_plain_impl` holds only for an `Impl(...)` existential, the `SomeT` that `Impl(...)` builds (named
+`Impl`, as `evaluate_impl_constraint` builds it). A bounded binder is not one, so an instance returning an
+unresolved binder is skipped like any other generic return. A resolved `SomeT` was already not generic for
+codegen.
 
 ## Test
 
-When it is fixed: `Type.try_build` over `_SBox(T)` in its own impl, added to `tests/shape-forms.test.yo`.
-It fails before the fix.
+`tests/shape-forms.test.yo`, "try_build over a generic type in its own impl": a `Take` impl for `_SBox(T)` whose
+body is `Type.try_build(Self, c, take_field)`. The form passes `generic(<field type>)`, which is the binder `T`
+for `value : T`. The batch fails to compile before the fix and passes after it. `Type.build` passes each field's
+type the same way again (VERDICTS-116 §3), and "build is Default" covers it over `_SBox(T)`.

@@ -43,7 +43,7 @@ tmp/h4.c:2446:149: error: operand of type '__yo_str' where arithmetic or pointer
 | the generic `pick` with the name bound first, `(n : &(str, static)) = "a"; pick(&mut x, n)` | the same C error |
 | the generic `pick` with a spelled result origin, `-> &mut(H, h)` | the same C error |
 
-## Root cause (partial)
+## Root cause
 
 It is not about the literal. Binding the name first, `(n : &(str, static)) = "a"; pick(&mut x, n)`, gives
 the same C error. The instance is then declared
@@ -54,15 +54,23 @@ A function whose result may point into its parameters has the pointer ABI for it
 (`fn_param_is_ptr_borrow`, `src/types/utils.yo`). For a `&str` slot that pointer is the fat pair itself:
 `pointer_c_type_string(str)` is `__yo_str`. A non-generic `pick` is declared that way and compiles.
 
-A generic function's instance takes its run-time parameter types from the arguments' types (the
-`rtparam<i>` segments, `src/evaluator/calls/helper.yo`). The instance's `name` parameter is spelled one
-reference deeper than the slot it fills: `__yo_str*` (a pointer to the pair), from the argument's own type
-`&str` or `comptime_str`, where the prototype needs the pair. The call site casts each argument to that
-type (`_per_arg_cast`, `src/codegen/exprs/other-fn-call.yo`), and C rejects the cast of a `__yo_str` value
-to `__yo_str*`. A generic function whose result is not a reference passes `&str` by value, so the extra
-level never shows there.
+A generic function's instance takes each run-time parameter's type from its argument
+(`spec_param_types`, `src/evaluator/calls/helper.yo`) and puts it in the declared slot's mode. A `&mut x` argument's
+type is the lent place's, `i32`. A `&str` view (a binding read, or a string literal's `comptime_str`) is a reference
+VALUE, and its type is the reference itself. The `&str` slot then became `&&str`, one reference deeper than
+declared. Its pointee `&str` is spelled `__yo_str*` under the pointer ABI, and the call site casts the argument to
+it (`_per_arg_cast`, `src/codegen/exprs/other-fn-call.yo`). A generic function whose result is not a reference
+passes the `&&str` by value as `__yo_str`, so the extra level never showed there.
+
+## Fix
+
+A borrow slot whose declared pointee names no binder (`name : &str`) takes the declared pointee as the instance's
+parameter type when the argument is a reference value or a string literal. The argument is the reference itself,
+not a place lent to the slot, and the instance's parameter is the `str` view, as a non-generic function's is. A
+slot whose pointee names a binder (`f : &F`) still takes the argument's type.
 
 ## Test
 
-None yet. The fix lands with a case in `tests/unsized-places.test.yo` (a generic reference-returning call
-with a literal `&str` argument), which fails before the fix.
+`tests/unsized-places.test.yo`, "a generic call returning a reference takes a &str argument as the view". It passes a
+literal and a bound `&(str, static)` to a generic `-> &mut H` function, which writes `name.len()` through a
+`&mut usize`. The batch fails to compile before the fix and passes after it.
