@@ -9,7 +9,23 @@ import("std/string");
 { platform, Platform } :: import("std/process");
 udp :: import("std/sys/udp");
 tcp :: import("std/sys/tcp");
-{ AF_INET, SOCK_DGRAM, SOL_SOCKET, SO_REUSEADDR } :: import("std/sys/socket");
+sockinfo :: import("std/sys/sockinfo");
+{ AF_INET, SOCK_DGRAM, SOL_SOCKET, SO_REUSEADDR, sockaddr_storage_size } :: import("std/sys/socket");
+// Every socket here binds port 0 and is addressed by the port the kernel chose,
+// read back with getsockname: a fixed port collides with a concurrent run of
+// this file on the same machine (bind = -98, EADDRINUSE).
+_local_port :: (fn(fd : i32) -> u16)({
+  size := sockaddr_storage_size();
+  buf := (*u8)(malloc(size).unwrap());
+  len := (*u32)(malloc(usize(4)).unwrap());
+  len.* = u32(size);
+  assert(sockinfo.getsockname(fd, buf, len) == i32(0), "getsockname on a bound socket");
+  port := tcp.get_port_in(buf);
+  free(.Some((*void)(buf)));
+  free(.Some((*void)(len)));
+  assert(port != u16(0), "the kernel assigned a port");
+  port
+});
 test("UDP socket creation and close", {
   sockfd := io.await(udp.socket(AF_INET, i32(0), io));
   unsafe(printf("  socket fd = %d\n", sockfd));
@@ -21,7 +37,7 @@ test("UDP socket creation and close", {
 test("UDP socket bind to loopback", {
   sockfd := io.await(udp.socket(AF_INET, i32(0), io));
   assert(sockfd >= i32(0));
-  addr := tcp.make_sockaddr_in_loopback(u16(19880));
+  addr := tcp.make_sockaddr_in_loopback(u16(0));
   bind_result := io.await(udp.bind(sockfd, addr.buf, addr.len, io));
   unsafe(printf("  bind = %d\n", bind_result));
   assert(bind_result == i32(0));
@@ -46,17 +62,17 @@ test("UDP sendto and recvfrom", {
   // Create server socket
   server_fd := io.await(udp.socket(AF_INET, i32(0), io));
   assert(server_fd >= i32(0));
-  server_addr := tcp.make_sockaddr_in_loopback(u16(19881));
+  server_addr := tcp.make_sockaddr_in_loopback(u16(0));
   bind_result := io.await(udp.bind(server_fd, server_addr.buf, server_addr.len, io));
   assert(bind_result == i32(0));
   // Create client socket and bind
   client_fd := io.await(udp.socket(AF_INET, i32(0), io));
   assert(client_fd >= i32(0));
-  client_addr := tcp.make_sockaddr_in_loopback(u16(19882));
+  client_addr := tcp.make_sockaddr_in_loopback(u16(0));
   bind2 := io.await(udp.bind(client_fd, client_addr.buf, client_addr.len, io));
   assert(bind2 == i32(0));
   // Client sends to server
-  dest_addr := tcp.make_sockaddr_in_loopback(u16(19881));
+  dest_addr := tcp.make_sockaddr_in_loopback(_local_port(server_fd));
   msg := (*u8)("Hello UDP!");
   sent := io.await(udp.sendto(client_fd, msg, usize(10), i32(0), dest_addr.buf, dest_addr.len, io));
   unsafe(printf("  sent = %d\n", sent));
@@ -98,17 +114,17 @@ test("UDP bidirectional ping-pong", {
   // Create and bind server
   server_fd := io.await(udp.socket(AF_INET, i32(0), io));
   assert(server_fd >= i32(0));
-  server_addr := tcp.make_sockaddr_in_loopback(u16(19883));
+  server_addr := tcp.make_sockaddr_in_loopback(u16(0));
   s_bind := io.await(udp.bind(server_fd, server_addr.buf, server_addr.len, io));
   assert(s_bind == i32(0));
   // Create and bind client
   client_fd := io.await(udp.socket(AF_INET, i32(0), io));
   assert(client_fd >= i32(0));
-  client_addr := tcp.make_sockaddr_in_loopback(u16(19884));
+  client_addr := tcp.make_sockaddr_in_loopback(u16(0));
   c_bind := io.await(udp.bind(client_fd, client_addr.buf, client_addr.len, io));
   assert(c_bind == i32(0));
   // Client sends "Ping" to server
-  dest := tcp.make_sockaddr_in_loopback(u16(19883));
+  dest := tcp.make_sockaddr_in_loopback(_local_port(server_fd));
   msg_ping := (*u8)("Ping");
   sent := io.await(udp.sendto(client_fd, msg_ping, usize(4), i32(0), dest.buf, dest.len, io));
   unsafe(printf("  client sent = %d\n", sent));
