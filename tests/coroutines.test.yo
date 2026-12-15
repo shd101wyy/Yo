@@ -1365,3 +1365,204 @@ test("a coroutine captures a &str parameter as the fat reference", {
   match(c.resume(usize(2)), .Yielded(n) => assert(n == usize(6), "4 + 2"), .Complete(_) => assert(false, "not done"));
   match(c.resume(usize(0)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == usize(4), "the prefix's length"));
 });
+// --- LEXICAL_HANDLERS LH-4: the resuming tier's driver patterns (§4.2, §4.3) ---
+// The computation is a `coro` body that asks with `yield(request)`; the handler
+// is the code that holds the coroutine and resumes it with the answer. Each test
+// is a corpus row, tests/generators/corpus/coro-driver-*.yo, run under ASan and
+// LSan here.
+LhNeed :: enum(Line);
+LhMessage :: struct(header : String, body : ArrayList(String));
+/// Asks for lines until it has `lines` of them after its first.
+lh_read_message :: (fn(lines : usize) -> Impl(Coroutine(String)(Yield := LhNeed, Return := LhMessage)))(
+  coro({ lines }(first : String) => {
+    mut(body) := ArrayList(String).new();
+    while(body.len() < lines, {
+      line := yield(.Line);
+      body.push(line);
+    });
+    LhMessage(header : first, body : body)
+  })
+);
+/// The handler: answers each request with the next line, `.None` if the input runs out first.
+lh_receive :: (fn(input : &ArrayList(String), lines : usize) -> Option(LhMessage))({
+  mut(c) := lh_read_message(lines);
+  mut(i) := usize(0);
+  while(i < input.len(), {
+    line := input(i).clone();
+    i = (i + usize(1));
+    match(
+      c.resume(line),
+      .Yielded(_) => (),
+      .Complete(m) => {
+        return(.Some(m));
+      }
+    );
+  });
+  .None
+});
+test("the resuming tier: the handler answers in a loop", {
+  mut(input) := ArrayList(String).new();
+  input.push(String.from("hdr"));
+  input.push(String.from("a"));
+  input.push(String.from("bb"));
+  got := match(
+    lh_receive(&input, usize(2)),
+    .Some(m) => ((m.header == String.from("hdr")) && ((m.body.len() == usize(2)) && (m.body(usize(1)) == String.from("bb")))),
+    .None => false
+  );
+  assert(got, "two answers make the message");
+  assert(lh_receive(&input, usize(5)).is_none(), "the input ran out with the coroutine suspended");
+});
+/// Keeps every line it is answered with, and a `CoroTok`, until it is dropped.
+lh_collect :: (fn() -> Impl(Coroutine(String)(Yield := LhNeed, Return := usize)))(
+  coro((first : String) => {
+    t := CoroTok(id : i32(1));
+    mut(seen) := ArrayList(String).new();
+    seen.push(first);
+    while(true, {
+      line := yield(.Line);
+      seen.push(line);
+    });
+    seen.len() + usize(t.id)
+  })
+);
+/// The handler answers three requests, then ends the computation with its own value.
+lh_first_three :: (fn() -> i32)({
+  mut(c) := lh_collect();
+  mut(answered) := i32(0);
+  while(answered < i32(3), {
+    match(
+      c.resume(`line ${answered}`),
+      .Yielded(_) => {
+        answered = (answered + i32(1));
+      },
+      .Complete(_) => {
+        return(i32(-1));
+      }
+    );
+  });
+  answered
+});
+test("the resuming tier: the handler finishes early, and the body's owned locals are dropped", {
+  g_coro_drops = i32(0);
+  r := lh_first_three();
+  d := g_coro_drops;
+  assert(r == i32(3), "the handler's own value");
+  assert(d == i32(1), "the suspended body's token is dropped once, with its lines");
+});
+lh_greet :: (fn() -> Impl(Coroutine(String)(Yield := LhNeed, Return := String)))(
+  coro((greeting : String) => {
+    name := yield(.Line);
+    `${greeting}, ${name}`
+  })
+);
+/// Resumes a parked continuation with the answer that arrived, and empties the slot.
+lh_answer :: (
+  fn(
+    generic(C : Type),
+    parked : &mut Option(C),
+    name : String,
+    where(C <: Coroutine(String)(Yield := LhNeed, Return := String))
+  ) -> Option(String)
+)(
+  match(
+    parked.take(),
+    .Some(c) => {
+      mut(k) := c;
+      match(k.resume(name), .Yielded(_) => .None, .Complete(s) => .Some(s))
+    },
+    .None => .None
+  )
+);
+test("the resuming tier: the continuation is parked in an Option and resumed later", {
+  mut(c) := lh_greet();
+  mut(parked) := Option(type_of(c)).None;
+  match(
+    c.resume(String.from("hello")),
+    .Yielded(_) => {
+      parked = .Some(c);
+    },
+    .Complete(_) => ()
+  );
+  assert(parked.is_some(), "parked at its request");
+  got := match(lh_answer(&mut parked, String.from("world")), .Some(s) => (s == String.from("hello, world")), .None => false);
+  assert(got, "resumed from the slot");
+  assert(parked.is_none(), "the slot is empty");
+  assert(lh_answer(&mut parked, String.from("again")).is_none(), "nothing to resume");
+});
+/// A driver in an `io.async` body: it awaits between two resumes, and holds the
+/// coroutine across each `await` (§4.3's last row).
+lh_receive_async :: (fn(io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    mut(c) := lh_read_message(usize(2));
+    mut(i) := usize(0);
+    mut(n) := usize(0);
+    while(i < usize(10), {
+      io.await(sleep(u64(1), io));
+      match(
+        c.resume(`line ${i}`),
+        .Yielded(_) => (),
+        .Complete(m) => {
+          n = (m.body.len() + usize(1));
+          i = usize(10);
+        }
+      );
+      i = (i + usize(1));
+    });
+    n
+  })
+);
+/// Ends early from inside the async body, with the coroutine suspended.
+lh_first_three_async :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    mut(c) := lh_collect();
+    mut(k) := i32(0);
+    while(k < i32(3), {
+      match(
+        c.resume(`line ${k}`),
+        .Yielded(_) => (),
+        .Complete(_) => {
+          return(i32(-1));
+        }
+      );
+      io.await(sleep(u64(1), io));
+      k = (k + i32(1));
+    });
+    k
+  })
+);
+/// Never finishes: it is aborted while suspended at its `await`, with the coroutine in its frame.
+lh_until_aborted :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    mut(c) := lh_collect();
+    mut(k) := i32(0);
+    while(true, {
+      match(
+        c.resume(`line ${k}`),
+        .Yielded(_) => (),
+        .Complete(_) => {
+          return(i32(-1));
+        }
+      );
+      io.await(sleep(u64(1000), io));
+      k = (k + i32(1));
+    });
+    k
+  })
+);
+test("the resuming tier: a driver in an io.async body awaits between resumes", {
+  n := io.await(lh_receive_async(io));
+  assert(n == usize(3), "the first line and two answers");
+  g_coro_drops = i32(0);
+  r := io.await(lh_first_three_async(io));
+  d := g_coro_drops;
+  assert(r == i32(3), "the async handler's own value");
+  assert(d == i32(1), "the suspended body is dropped when the async body returns");
+  h := io.spawn(lh_until_aborted(io));
+  io.await(sleep(u64(5), io));
+  h.abort();
+  a := h.await();
+  e := g_coro_drops;
+  assert(a.is_none(), "aborted");
+  assert(e == i32(2), "the aborted task's frame drops the suspended coroutine");
+});
