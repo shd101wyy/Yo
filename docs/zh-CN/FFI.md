@@ -104,6 +104,14 @@ fcntl :: import("std/libc/fcntl"); // fcntl.open、fcntl.O_RDONLY
 所有平台上用 `-Werror=incompatible-pointer-types` 拒绝它。用 `c_type` 拼写采纳 Yo 结构体（`Point : c_type("struct point")`，其中
 `Point` 是一个 Yo `struct`）会把该 Yo 类型降低为该拼写。
 
+## 字符串字面量与 C 字符串
+
+字符串字面量是静态的、以 NUL 结尾的数据，所以凡是期望 `*char` 或 `*u8` 的地方，它就是 C 字符串本身：外部函数的参数、
+Yo 函数的参数（`f("abc")`，其中 `f :: (fn(s : *char) -> …)`），以及 C 可变参数位置（`printf("%s %zu\n", "abc", n)`）。
+`&str` 值则不同：它是一个（指针，长度）对，字节不一定以 NUL 结尾；它不能传给 `*char` 参数，放在 C 可变参数位置是一个错误
+（C 的 `...` 会把这个对读成两个参数）。请改传 C 字符串：对 `String` 或 `&str` 用 `s.to_cstr().ptr().unwrap()`，
+或者为 `%.*s` 传长度和指针。
+
 ## 限制
 
 - 把 Yo 结构体采纳为 C 结构体（`Point : Type`，而 `Point` 已经是一个 Yo `struct`）会把该

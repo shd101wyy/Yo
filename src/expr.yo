@@ -1706,6 +1706,18 @@ ast_expr_strip_borrow_marker :: (fn(e : &AstExpr) -> AstExpr)(
     true => Rc.clone(e.*)
   )
 );
+/// The operand of `unsafe(e)`, through any nesting; anything else unchanged.
+/// `unsafe(...)` only lifts the gates while its operand is evaluated, and the
+/// node shares its operand's `ExprInfo` (`evaluate_unsafe`), so a place under
+/// it is still that place: `addr_of(unsafe(p.*.f))` addresses `p.*.f`
+/// itself, as `unsafe(addr_of(p.*.f))` does, never a copy of it.
+ast_expr_strip_unsafe :: (fn(e : &AstExpr) -> AstExpr)({
+  (mut(cur) : AstExpr) = Rc.clone(e.*);
+  while(ast_expr_is_fn_call_of(&cur, BF_UNSAFE, Option(usize).Some(usize(1))), {
+    cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(su_args), _, _)) => match(su_args.get(usize(0)).cloned(), .Some(su_a) => su_a, .None => return(cur)), Rc(.Atom(_, _)) => return(cur));
+  });
+  cur
+});
 /// A call's arguments with each call-site borrow marker read through
 /// (`ast_expr_strip_borrow_marker`). The evaluator peels a lending marker
 /// from its own argument list and annotates the place, so a reader of the raw
@@ -3569,7 +3581,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of, ast_expr_is_atom_of_any);
 export(ast_expr_is_fn_call_of, ast_expr_is_fn_call_of_any);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 export(exprs_are_equal);
 export(expect_expr_to_be_fn_call_of, expect_expr_to_be_fn_call_of_any);
