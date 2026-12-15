@@ -32,7 +32,8 @@ import("std/fmt");
   ExprInfo,
   new_expr_info,
   expr_info_table_get,
-  expr_info_table_set
+  expr_info_table_set,
+  record_method_callee_type
 } :: import("../../expr-info.yo");
 { Environment, snapshot_env } :: import("../../env.yo");
 {
@@ -167,6 +168,12 @@ evaluate_recur :: (
     .Some(ft) => Rc.clone(ft),
     .None => t_unit()
   );
+  // `recur(...)` is a call of the enclosing function, whose callee node
+  // carries no function type: the call's id records it, so a projection's
+  // `recur` is a projection call (`projection_call_mode_of`) rooted at the
+  // arguments of the function's reference parameters
+  // (`projection_call_root_args`), as a call by the function's name is.
+  record_method_callee_type(ast_expr_id(expr), &is_evaluating_function_body_of_type);
   // ------------------------------------------------------------------
   // Short-circuit path: CTFE capability analysis or function-definition
   // validation.  Avoids infinite recursion by skipping actual execution.

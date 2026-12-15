@@ -39,7 +39,8 @@
   BK_IMM,
   ast_expr_strip_borrow_marker,
   alloc_global_expr_id,
-  ast_expr_is_atom_of
+  ast_expr_is_atom_of,
+  is_projection_call_leaf
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -96,7 +97,7 @@
   record_pending_def_variable
 } :: import("../context.yo");
 { EvalValue, EvalValueNode, ValueCell, create_unknown_val, is_runtime_only_unknown_val, is_type_value, is_module_val, create_runtime_unknown_val_with_name } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_origin_names } :: import("../../types/definitions.yo");
 { t_unit, type_value_tag, register_type_binding_name } :: import("../../types/creators.yo");
 { TypeTag } :: import("../../types/tags.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -124,7 +125,7 @@
 { E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL } :: import("../../diagnostics.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { canonical_module_path, display_module_path } :: import("../../utils.yo");
-{ _type_origin_names_into } :: import("../types/function.yo");
+{ _type_origin_names_into, reject_annotation_naming_its_binding } :: import("../types/function.yo");
 { Token, TokenKind, TokenData, is_reserved_operator_name } :: import("../../token.yo");
 { type_implements_comptime, type_implements_runtime_full, deref_target_type, is_deref_handle } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -201,7 +202,8 @@
   RepointHidden,
   note_repoint_hidden,
   repoint_hidden_of,
-  reject_repoint_to_derived_result
+  reject_repoint_to_derived_result,
+  is_reference_read
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -1001,6 +1003,43 @@ _projection_temporary_message :: (fn(var_name : &String, call_text : &String, ar
     .None => `Cannot bind \`${var_name}\` to \`${call_text}\`: the projection's result is a place inside \`${ast_expr_to_string(arg)}\`, which is a temporary that ends with this statement. Bind the borrowed value to a local first, or copy the result out with \`(${var_name} : T) = ${call_text}\`.`
   )
 );
+/// The projection call `e` (a computed reference argument of a projection
+/// call, or a result-chain leaf) is walked as a direct call is: every
+/// argument its result is rooted at is a place of the binding's scope
+/// (`local_borrow_place_of` resolves it in `env`) or another projection call,
+/// walked in its turn. A call through a block-local reference binding, or
+/// one rooted at a temporary or at no argument, keeps R-CALL's origin
+/// (`origin_of`), which looks through the bindings it passes.
+_projection_call_walkable :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
+  call := ast_rewritten_node(&ast_expr_strip_borrow_marker(e));
+  if(!ast_expr_is_fn_call(&call) || projection_call_mode_of(&call, ctx).is_none(), {
+    return(false);
+  });
+  inner := projection_call_root_args(&call, ctx);
+  if(inner.len() == usize(0), {
+    return(false);
+  });
+  (i : usize) = usize(0);
+  while(i < inner.len(), i = (i + usize(1)), {
+    ra := inner(i).clone();
+    if(!is_computed_reference_operand(&ra.arg, ctx) && local_borrow_place_of(&ra.arg, env, ctx).is_none(), {
+      return(false);
+    });
+  });
+  true
+});
+/// Append the root arguments of the walked projection call `e`
+/// (`_projection_call_walkable`) to `roots`, under the parameter `label` of
+/// the argument it is passed as.
+_push_projection_call_roots :: (fn(e : &AstExpr, label : &String, roots : &mut ArrayList(ProjectionRootArg), ctx : &EvalContext) -> unit)({
+  call := ast_rewritten_node(&ast_expr_strip_borrow_marker(e));
+  inner := projection_call_root_args(&call, ctx);
+  (i : usize) = usize(0);
+  while(i < inner.len(), i = (i + usize(1)), {
+    ra := inner(i).clone();
+    roots.push(ProjectionRootArg(arg : ra.arg.clone(), is_mut : ra.is_mut, label : label.clone(), by_value : ra.by_value));
+  });
+});
 /// `r := t.index(i)` / `r := t.index_mut(i)`: a binding of a projection
 /// call's result (plans/reference/VALUES_AND_OWNERSHIP.md decision 24) is a local borrow
 /// of the place it yields, `&` or `&mut` as the projection's result is,
@@ -1085,7 +1124,10 @@ _bind_projection_result :: (
       return(.Err(dyn(Box.new(format_error_message(ast_expr_token(rhs), `Failed to evaluate, got ${call_text}`)))))
     }
   );
-  place_type := if(chain, t_slot_pointee(&rhs_info.ty()), Rc.clone(rhs_info.ty()));
+  // A projection call read as the reference it returns (an annotated
+  // binding's call, typed under its `&T` annotation by the read rule) binds
+  // the place it refers to, as a chain does.
+  place_type := if(chain || (t_slot_is_borrow(&rhs_info.ty()) && is_reference_read(ast_expr_id(rhs))), t_slot_pointee(&rhs_info.ty()), Rc.clone(rhs_info.ty()));
   // The places the result borrows: a `&mut` projection's place is reached
   // from its `&mut` arguments alone (its body's root rule), a `&` one's from
   // any borrowed argument.
@@ -1097,7 +1139,7 @@ _bind_projection_result :: (
   // borrowed a second time against the holder's own entry.
   held_places := ArrayList(bool).new();
   root_vars := ArrayList(Variable).new();
-  roots := if(view_lhs_id.is_some(), _subscript_root_args(rhs), if(chain, ArrayList(ProjectionRootArg).new(), projection_call_root_args(rhs, ctx)));
+  mut(roots) := if(view_lhs_id.is_some(), _subscript_root_args(rhs), if(chain, ArrayList(ProjectionRootArg).new(), projection_call_root_args(rhs, ctx)));
   root_labels := ArrayList(String).new();
   root_names := ArrayList(String).new();
   // The holders' own places the union adds (below): the same parameter as
@@ -1118,6 +1160,10 @@ _bind_projection_result :: (
     result_chain_leaves_into(rhs, &mut chain_leaves, u32(0), deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
     chain_roots := ArrayList(OriginRootPlace).new();
     chain_held := ArrayList(bool).new();
+    // A leaf walked as a direct call (`_projection_call_walkable`) adds its
+    // own root arguments below; its origin is kept for the block-local and
+    // temporary checks only.
+    chain_walked := ArrayList(bool).new();
     (cl_i : usize) = usize(0);
     while(cl_i < chain_leaves.len(), cl_i = (cl_i + usize(1)), {
       leaf := chain_leaves(cl_i).clone();
@@ -1125,11 +1171,16 @@ _bind_projection_result :: (
       if(leaf_moves, {
         moved_leaves.push(leaf.clone());
       });
+      leaf_walked := _projection_call_walkable(&leaf, env, ctx);
+      if(leaf_walked, {
+        _push_projection_call_roots(&leaf, &String.from("the result"), &mut roots, ctx);
+      });
       leaf_roots := _chain_leaf_roots(&leaf, env, ctx);
       (lr_i : usize) = usize(0);
       while(lr_i < leaf_roots.len(), lr_i = (lr_i + usize(1)), {
         chain_roots.push(leaf_roots(lr_i).clone());
         chain_held.push(leaf_moves);
+        chain_walked.push(leaf_walked);
       });
     });
     match(_chain_block_local_root(rhs, &chain_roots), .Some(bl_root) => return(.Err(dyn(Box.new(_chain_block_local_error(rhs, &bl_root, &shown))))), .None => ());
@@ -1139,7 +1190,7 @@ _bind_projection_result :: (
       if(cr.place.root_name == ORIGIN_TEMPORARY_ROOT, {
         return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to this result: it holds a reference into \`${cr.place.text}\`, a temporary that ends with this statement, while \`${shown}\` lives on.`, Option(String).Some(`bind \`${cr.place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
       });
-      if(!is_mut || cr.is_mut, {
+      if((!is_mut || cr.is_mut) && !match(chain_walked.get(cr_i).copied(), .Some(w) => w, .None => false), {
         match(get_variables_from_env(env, cr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
         root_labels.push(String.from("the result"));
         root_names.push(cr.place.root_name.clone());
@@ -1181,6 +1232,17 @@ _bind_projection_result :: (
         if(cr_roots(cri).place.root_name == ORIGIN_TEMPORARY_ROOT, {
           return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: it holds a reference into \`${cr_roots(cri).place.text}\`, a temporary that ends with this statement, while \`${shown}\` lives on.`, Option(String).Some(`bind \`${cr_roots(cri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
         });
+      });
+      // A projection call reached from this scope's places (`bump(h)` in
+      // `bump(bump(h))`) is walked as the direct call is: its root arguments
+      // join this call's, so a reference binding it passes on is borrowed
+      // itself (a reborrow through it), as `t := bump(h)` borrows `h`.
+      // `origin_of` looks through `h` to the place `h` borrows, a second
+      // borrow of it while `h`'s own is live.
+      if((!is_mut || root.is_mut) && _projection_call_walkable(&root.arg, env, ctx), {
+        _push_projection_call_roots(&root.arg, &root.label, &mut roots, ctx);
+        ri = (ri + usize(1));
+        continue;
       });
       if(cr_roots.len() > usize(0), {
         (crj : usize) = usize(0);
@@ -2091,6 +2153,165 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
   expr_info_set_lowered_to(&expr_info, &Option(AstExpr).Some(block_ev));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
+  .Ok(Rc.clone(expr.*))
+});
+/// `(name : T) = e` in user code inside a body, where `e` may be a reference
+/// expression: a call that may call a projection (`is_projection_call_leaf`),
+/// a result chain whose every leaf is a reference (`ref_chain_leaves_of`),
+/// or a reference binding. Whether `T` is a reference type is read once it
+/// is evaluated (`evaluate_annotated_reference_binding`).
+is_annotated_reference_binding_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
+  if(ctx.is_evaluating_function_body_or_async_block.is_none() || ctx.force_compile_time_bindings, {
+    return(false);
+  });
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false));
+  rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => return(false));
+  if(!ast_expr_is_fn_call_of(&lhs, BK_COLON, Option(usize).Some(usize(2))) || !deref_rule_applies(ast_expr_token(&lhs), ctx), {
+    return(false);
+  });
+  name := match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => return(false)), Rc(.Atom(_, _)) => return(false));
+  if(!ast_expr_is_atom(&name) || !is_valid_variable_name(&name), {
+    return(false);
+  });
+  cond(
+    ast_expr_is_atom(&rhs) => (
+      !is_reference_deref_site(ast_expr_token(&rhs)) && match(
+        get_variables_from_env(env, ast_expr_token(&rhs).*.value.*.clone()).last().cloned(),
+        .Some(rv) => variable_is_reference_binding(&rv),
+        .None => false
+      )
+    ),
+    is_result_chain_node(&rhs) => ref_chain_leaves_of(&rhs, env, true).is_some(),
+    true => is_projection_call_leaf(&rhs)
+  )
+});
+/// `(name : T) = e` with every argument already evaluated (the annotation,
+/// and `e` when given): `=`'s typed declaration (`evaluate_assignment`).
+_annotated_binding_as_written :: (fn(expr : &AstExpr, ann : &AstExpr, rhs : &Option(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  mark_node_preevaluated(ast_expr_id(ann));
+  match(rhs, .Some(r) => mark_node_preevaluated(ast_expr_id(r)), .None => ());
+  out := evaluate_assignment(expr, env, ctx);
+  unmark_node_preevaluated(ast_expr_id(ann));
+  match(rhs, .Some(r) => unmark_node_preevaluated(ast_expr_id(r)), .None => ());
+  out
+});
+/// An annotated reference binding `(name : &U) = e` / `(name : &mut U) = e`
+/// (`is_annotated_reference_binding_candidate`) binds the reference `e` is,
+/// as `name := e` does (`plans/reference/VALUES_AND_OWNERSHIP.md` §4, VERDICTS-76
+/// Q1): a projection call's result, a result chain of references, a
+/// reference binding, which a `&mut` one moves into `name`
+/// (`_bind_projection_result`). `e` is evaluated under `T`, as the typed
+/// declaration evaluates it (a generic projection binds its binders from the
+/// expected pointee), with R-TAIL's leaves registered, as `:=` does. The
+/// annotation is checked: its mode is the reference's, its pointee the
+/// place's type, and the origin it spells covers the roots
+/// (`_annotation_declared_origin`). Any other `e`, or an annotation that
+/// is no reference type or does not match, is the typed declaration's own.
+/// The `=` node is lowered to the binding `name := e`.
+evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  (env : Environment) = Rc.clone(env_in);
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
+  rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
+  lhs_args := match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => la.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  name := match(lhs_args.get(usize(0)).cloned(), .Some(n) => n, .None => make_err_expr());
+  ann := match(lhs_args.get(usize(1)).cloned(), .Some(t) => t, .None => make_err_expr());
+  var_name := ast_expr_token(&name).*.value.*.clone();
+  // The annotation, evaluated as `evaluate_binding` evaluates it; it is
+  // marked evaluated for that path when the declaration is its own.
+  try(reject_annotation_naming_its_binding(&ann, &var_name, &env));
+  ann_ev := try(evaluate_expression_raw(&ann, &env, ctx));
+  ann_ty := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ann_ev)),
+    .Some(ai) => match(ai.value(), .Some(Rc(.TypeVal(at))) => Option(TypeValue).Some(Rc.clone(at)), _ => Option(TypeValue).None),
+    .None => Option(TypeValue).None
+  );
+  ref_ty := match(
+    ann_ty,
+    .Some(at) => if(t_slot_is_borrow(&at), at, return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).None, &env, ctx))),
+    .None => return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).None, &env, ctx))
+  );
+  ann_mut := t_slot_is_mut_ref(&ref_ty);
+  // A reference binding of the other mode is the typed declaration's (a
+  // `&mut` one at a `&` annotation is E0601: its read-only reborrow is
+  // spelled `&m.*`, VERDICTS-76 Q1 row 6).
+  if(ast_expr_is_atom(&rhs), {
+    match(
+      get_variables_from_env(&env, ast_expr_token(&rhs).*.value.*.clone()).last().cloned(),
+      .Some(rv) => if(t_slot_is_mut_ref(&variable_slot_type(&rv)) != ann_mut, {
+        return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).None, &env, ctx));
+      }),
+      .None => ()
+    );
+  });
+  chain_leaves := ref_chain_leaves_of(&rhs, &env, true);
+  (cl_i : usize) = usize(0);
+  while(cl_i < match(&chain_leaves, .Some(cl) => cl.len(), .None => usize(0)), cl_i = (cl_i + usize(1)), {
+    match(&chain_leaves, .Some(cl) => chain_ref_leaf_register(ast_expr_token(&cl(cl_i))), .None => ());
+  });
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(ref_ty), env : Rc.clone(&env)));
+  rhs_res := evaluate_expression_raw(&rhs, &env, ctx);
+  ctx.expected_type = saved_expected;
+  (cl_j : usize) = usize(0);
+  while(cl_j < match(&chain_leaves, .Some(cl) => cl.len(), .None => usize(0)), cl_j = (cl_j + usize(1)), {
+    match(&chain_leaves, .Some(cl) => chain_ref_leaf_forget(ast_expr_token(&cl(cl_j))), .None => ());
+  });
+  rhs_ev := try(rhs_res);
+  rhs_info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_ev)), .Some(ri) => ri, .None => return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).Some(rhs.clone()), &env, ctx)));
+  rhs_ty := Rc.clone(rhs_info.ty());
+  proj_mode := projection_call_mode_of(&rhs_ev, ctx);
+  is_chain := (chain_leaves.is_some() && t_slot_is_borrow(&rhs_ty));
+  rhs_is_mut := match(proj_mode, .Some(pm) => pm, .None => t_slot_is_mut_ref(&rhs_ty));
+  place_ty := if(is_chain || (t_slot_is_borrow(&rhs_ty) && is_reference_read(ast_expr_id(&rhs_ev))), t_slot_pointee(&rhs_ty), Rc.clone(rhs_ty));
+  if((proj_mode.is_none() && !is_chain) || (rhs_is_mut != ann_mut) || !are_types_compatible(&t_slot_pointee(&ref_ty), &place_ty), {
+    return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).Some(rhs.clone()), &env, ctx));
+  });
+  env_adopt(&env, &rhs_info.env());
+  if(has_any_control_flow(rhs_info.control_flow()), {
+    match(rhs_info.control_flow(), .Some(cf) => try(throw_rhs_contains_control_flow_expression_error(&rhs_ev, cf)), .None => ());
+  });
+  try(throw_expr_is_implicit_variable_error(&rhs_ev, &env, ctx));
+  // `name := e`, at the `=`'s position.
+  eq_tok := ast_expr_token(expr);
+  init_args := ArrayList(AstExpr).new();
+  init_args.push(Rc.clone(&name));
+  init_args.push(Rc.clone(&rhs_ev));
+  init := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from(BK_INIT_ASSIGN), TokenKind.Operator, &eq_tok), Rc.new(init_args), true, Rc.clone(&eq_tok)));
+  if(is_chain, {
+    match(&chain_leaves, .Some(cbr_leaves) => note_chain_ref_binding(ast_expr_token(&name), cbr_leaves), .None => ());
+  });
+  // The origin the annotation spells (`&(U, o)`, `&(U, static)`); `.None`
+  // for an elided one.
+  annotation_origin := match(
+    t_slot_origin_names(&ref_ty),
+    .Some(on) => {
+      on_list := ArrayList(String).new();
+      (oi : usize) = usize(0);
+      while(oi < on.len(), oi = (oi + usize(1)), {
+        match(on.get_cloned(oi), .Some(o) => on_list.push(o), .None => ());
+      });
+      // The spelled origin's text, for the diagnostic: the second operand of
+      // `&(U, o)` / `&mut(U, o)`, else the annotation.
+      on_ast := match(
+        &ann,
+        Rc(.FnCall(_, _, Rc(aa), false, _)) => if((aa.len() == usize(2)) && (ast_expr_is_fn_call_of(&ann, BF_ADDRESS_OF, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&ann, BK_BORROW_MUT, Option(usize).Some(usize(2)))), match(aa.get(usize(1)).cloned(), .Some(o) => o, .None => Rc.clone(&ann)), Rc.clone(&ann)),
+        _ => Rc.clone(&ann)
+      );
+      Option(Tuple(AstExpr, ArrayList(String))).Some((on_ast, on_list))
+    },
+    .None => Option(Tuple(AstExpr, ArrayList(String))).None
+  );
+  // The binding's live range is the written statement's look-ahead: its
+  // name's last use after the `=`.
+  local_borrow_alias_statement(ast_expr_id(&init), ast_expr_id(expr));
+  init_ev := try(_bind_projection_result(&init, &name, &rhs_ev, false, &env, ctx, .None, annotation_origin));
+  expr_info := new_expr_info(&env, t_unit());
+  expr_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_set_is_compile_time_only_assignment(&expr_info, Option(bool).Some(false));
+  expr_info_set_lowered_to(&expr_info, &Option(AstExpr).Some(init_ev));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
   .Ok(Rc.clone(expr.*))
 });
@@ -3491,4 +3712,4 @@ Use \`::\` for compile-time definitions inside impl.`
     .Ok(Rc.clone(expr.*))
   })
 });
-export(evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move, is_reference_assign_candidate, evaluate_reference_assign);
+export(evaluate_initialization_assignment, evaluate_local_borrow_repoint, is_reference_repoint_by_move, evaluate_reference_repoint_by_move, is_reference_assign_candidate, evaluate_reference_assign, is_annotated_reference_binding_candidate, evaluate_annotated_reference_binding);

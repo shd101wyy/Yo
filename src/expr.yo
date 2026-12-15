@@ -3710,14 +3710,15 @@ _projection_call_tail :: (fn(call : &AstExpr, is_mut : bool) -> AstExpr)({
 /// block ends with), the keyword form `comptime(...)`, or a name in the
 /// compiler's reserved `__yo_` namespace. A compiler form is evaluated as
 /// written, under its position's expected type (`dyn(&v)` names its Dyn
-/// from it).
-_is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
+/// from it). `recur(...)` is the one builtin head that is a call: it calls
+/// the enclosing function, a projection when its result is `&T`/`&mut T`.
+is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, pcl_callee, _, pcl_infix, _)) => (
       !pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !ast_expr_is_fn_call_of(e, BK_COMPTIME, Option(usize).None) && match(
         &pcl_callee.*,
-        Rc(.Atom(_, pcl_tok)) => !((pcl_tok.*.*.kind == TokenKind.Operator) || (is_builtin_call_head_name(&pcl_tok.*.*.value.*) || pcl_tok.*.*.value.*.starts_with("__yo_"))),
+        Rc(.Atom(_, pcl_tok)) => !((pcl_tok.*.*.kind == TokenKind.Operator) || ((is_builtin_call_head_name(&pcl_tok.*.*.value.*) && (pcl_tok.*.*.value.* != BF_RECUR)) || pcl_tok.*.*.value.*.starts_with("__yo_"))),
         _ => true
       )
     ),
@@ -3899,7 +3900,7 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
       },
       match(e, Rc(.Atom(_, pa_tok)) => (pa_tok.*.*.kind == TokenKind.Identifier), _ => false) => _projection_read_tail(e, is_mut, value),
       // A call (P8b): the reference a projection call returns is lent on.
-      (!value && _is_projection_call_leaf(e)) => _projection_call_tail(&match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*)), is_mut),
+      (!value && is_projection_call_leaf(e)) => _projection_call_tail(&match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*)), is_mut),
       true => match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*))
     )
   )
@@ -3969,7 +3970,7 @@ rewrite_value_reference_tails :: (fn(body : &AstExpr, is_mut : bool) -> AstExpr)
   mismatches := ArrayList(Token).new();
   _projection_tail(body, is_mut, true, &mut mismatches)
 });
-export(PROJECTION_REF_CALL_PATH, PROJECTION_MUT_CALL_PATH, projection_call_tail_mode);
+export(PROJECTION_REF_CALL_PATH, PROJECTION_MUT_CALL_PATH, projection_call_tail_mode, is_projection_call_leaf);
 export(PROJECTION_REF_TAIL_PATH, PROJECTION_MUT_TAIL_PATH, PROJECTION_REF_READ_PATH, PROJECTION_MUT_READ_PATH, VALUE_REF_READ_PATH, VALUE_MUT_READ_PATH, projection_tail_mode, value_tail_mode, projection_tail_is_read, projection_tail_diag_token, rewrite_projection_tails, rewrite_value_reference_tails, AUTO_REF_RECEIVER_PATH, ast_expr_is_auto_ref_receiver);
 /// `?Sized` as written in a binder's kind slot (`generic(T : ?Sized)`,
 /// `comptime(V) : ?Sized`; plans/reference/VALUES_AND_OWNERSHIP.md decision 49): the

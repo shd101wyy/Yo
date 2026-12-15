@@ -414,10 +414,13 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   resolved, not the arm block's temporary, whether the result is bound or a discarded block/`cond`/`match`; a bare
   `m;` moves nothing, as `t;` (`issues/questions/2026-12-14-does-a-discarded-bare-place-statement-move.md`)
   (`issues/fixed/2026-12-12-a-match-arm-or-block-cannot-yield-a-reference-value.md`,
-  `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`). Open neighbours:
-  `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`,
-  `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md` and
-  `issues/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`.
+  `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`). Its neighbours, fixed in
+  v0.2.90 (lane `ref-s2`): a nested or an arm's projection call through a live local `&mut` borrow walks its root
+  arguments as the direct call does, so it reborrows through the borrow; an annotated reference binding
+  `(t : &U) = e` binds the reference as `t := e` does (a `&mut` leaf moves); a projection's `recur(...)` is a
+  projection call: `issues/fixed/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`,
+  `issues/fixed/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md` and
+  `issues/fixed/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md`.
 - 2026-12-12 (v0.2.89 lane `p1b`, VERDICTS-117): P1b-1a landed. R-ASSIGN: `r = e` on a reference binding evaluates
   `e` as a `:=` initializer (R-TAIL's leaves registered for a result chain); a call that returns a reference or a
   chain whose every leaf is a reference re-points `r`, evaluated as `{ t := e; r = t }` with a hidden `t`
