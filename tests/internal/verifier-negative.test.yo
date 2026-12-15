@@ -678,6 +678,22 @@ test("CV-1b: a coroutine handed to a generic consumer owes `accepts` of every ar
   assert(_refuted_with(&consumer, String.from("/accepts#0@"), String.from("__yo_coro_any_arg")), "the counter-example is an argument `accepts` rejects");
 });
 
+// Today's over-strict reading, pinned
+// (issues/2026-12-15-a-coroutine-passed-to-a-call-that-never-resumes-it-owes-accepts-of-every-argument.md):
+// a fix that knows the callee never resumes the coroutine flips `main` to `ok`.
+test("CV-1b: a coroutine passed to a call that never resumes it still owes `accepts` of every argument (ruling 2, pinned)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/coro-accepts-passed-never-resumed.yo"), io);
+  assert(reports.len() == usize(3), `positive, count_only and main, got ${reports.len().to_string()}`);
+  assert(_report_at(&reports, usize(0)).outcome == "ok", "positive proves");
+  assert(_report_at(&reports, usize(1)).outcome == "ok", "count_only proves");
+  consumer := _report_at(&reports, usize(2));
+  assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
+  assert(_refuted_with(&consumer, String.from("/accepts#0@"), String.from("__yo_coro_any_arg")), "the counter-example is an argument `accepts` rejects");
+});
+
 test("CV-1b: a clause that cannot run is proved where every function must be (D14): this one is refuted", {
   if(!_have_z3(), {
     return(());
