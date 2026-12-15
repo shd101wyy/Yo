@@ -243,3 +243,50 @@ Each has the same annotation, no failed step and no log:
 | 2026-12-10 | 48596969152 (62b4b9440) | 149375851527 | 0/3 | 74 min |
 
 The 12-10 losses come from two consecutive batteries on different shards, and the pre-E-6c-2 tip acbe87e5e had one too. That matches rule 1: these are infrastructure, not one PR's code. Newer native runs cover the same code, so neither 12-10 run was rerun. Recommendations 3 and 4 above are still open.
+
+## Update 2026-12-15: the same shard lost twice on the v0.2.89 tip, and the loss is declared 45 minutes late
+
+`native.yml` run 49465021143 on 239c917dc (the v0.2.89 union, #2468–#2488) lost `test (macos-26-intel) shard 2/3` on its first attempt and on its rerun, both inside "Run tests", with the usual annotation and no log blob (`BlobNotFound`). Every other leg of the run was green, including both intel siblings and both `macos-latest` (arm64) shards, which run every file of the intel shard 2/3 under the same compiler.
+
+| Attempt | Job | Run tests started | Declared lost | Job length |
+| --- | --- | --- | --- | --- |
+| 1 | 152349900014 | 07:41:34Z | 08:36:43Z (55 min into Run tests) | 65 min |
+| 2 | 152418564305 | 09:43:36Z | 10:34:00Z (50 min into Run tests) | 60 min |
+
+Recommendation 1 above says the same shard lost twice in the same step gets investigated. This is that investigation. It found no test cause.
+
+### A loss is declared about 45 minutes after the runner dies
+
+The scan below covers every `macos-26-intel` job of the non-cancelled develop `native.yml` runs from 2026-12-01 to 2026-12-15, including rerun attempts: 282 jobs, of which 23 were lost.
+
+- **No lost job ended sooner than 45 minutes after it started.** Two were lost in "Set up job", before checkout, and each ended exactly 45 min after it started: 150598324060 (66e14c4d3) at 10:31:49Z–11:16:49Z, and 149503020803 (7d20cdb7c) at 20:50:49Z–21:35:47Z. The six compile-step losses listed above ended 46–52 min after their job started, although that step begins about a minute in and takes 5–13 min.
+- **So the step a lost job is recorded in, and how long it ran, say nothing about what was running when the VM died.** GitHub declares the loss about 45 min after its last contact with the runner. Under that lag, the two deaths above happened about 10 and 5 min into "Run tests", 20 and 15 min into the job.
+- **The files running then have not changed shard.** The sorted list gained `tests/coroutines.test.yo` and lost `tests/spec/pragma-no-contracts.test.yo` in the union, so only the files between those two moved shards (indices 30–93 of the 125). Indices 0–29 of shard 2/3 are the same files as at 0e671ae4b, the last green battery, where this shard passed in 93 min. Ordered by the 0e671ae4b timings, the first 10 minutes of the shard are `allocator`, `asm`, `async-await` (259 s), `async-generic-param-capture`, `async-trait-default-await`, `async-while-in-match-arm`, `async/combinators`, `async/fusion`, `async/join-handle-parameter` and `async/mutex`. All of them passed on `macos-latest` at 239c917dc, with per-file times within ±15 s of 0e671ae4b. None of them spawns a process, sends a signal or opens a socket. The only file I/O is two small temp files in `async-generic-param-capture`.
+- **Deaths fall in every step and in every shard, mostly early in the job.** Of the 23 losses, 9 were in shard 0/3, 8 in 1/3 and 6 in 2/3. With the 45-min lag, 15 of the 23 died in the first 25 minutes of their job. Three died at minute 0, two of them recorded in "Set up job", where nothing of this repository runs yet.
+
+### Base rate
+
+Fifteen of the 180 intel jobs since 2026-12-07 were lost: 8.3% per job, against 5% in October and November. If losses are independent, a rerun of a lost job is lost again about one time in twelve. The two earlier reruns of a lost intel job this month (46780563200, 48348546343) were green. Two losses of one shard in a row, on their own, do not single out the shard's files.
+
+### What the completed shards of the failing run measured
+
+The sampler (`scripts/ci-vm-sampler.sh`) is readable in the jobs that finished: shards 0/3 and 1/3 of 49465021143, against the three intel shards of 49460584083 (0e671ae4b).
+
+| Measure | 0e671ae4b (3 shards) | 239c917dc (shards 0, 1) |
+| --- | --- | --- |
+| Lowest free + speculative memory | 2.37–2.63 GiB | 2.34–2.37 GiB |
+| Largest `yo-suite` RSS during Run tests | 521–594 MB | 437–496 MB |
+| Process count | 552–591 | 559–586 |
+| Sum of per-file times over the 248 files both runs ran in shards 0 and 1 | 150 min | 155 min |
+
+Memory, the process table and per-file times did not move. The shard is about 78 min of tests at 239c917dc (82 min at 0e671ae4b). Green intel shard 2/3 jobs since 2026-12-01 took a median of 85 min and at most 139 min, against the leg's 240-minute `timeout-minutes`, so the union did not push the shard past any limit.
+
+Linux replay: the CI command (`yo test ./tests … --bail --verbose --c-compiler clang --shard 2/3`), run with the develop compiler (src/ equal to 239c917dc) on a Linux x86_64 box under `/usr/bin/time -v`, passed the first 14 files of the shard, `allocator` through `bench-black-box`, which cover the death window. Peak RSS was 578 MB. The run was stopped there; the box was loaded, so it was far slower than the runner.
+
+### Verdict
+
+Infrastructure, as for every earlier entry: the second loss is the base rate, not a regression from any PR of the union. The release path is a third attempt of the failed job (`gh run rerun 49465021143 --failed`). `release.yml`'s gate reads the latest completed `push` run of `native.yml` for the exact SHA, so a dispatched run cannot stand in for it.
+
+### Change to recommendation 1
+
+With a 45-minute lag, "the same step" means nothing: any death in the first ~45 minutes of a step is recorded in that step. Recommendation 1 now reads: estimate each loss's death point as the declared time minus 45 min, and map it to the file the shard was running then (the per-file times of the last green battery give the order). Investigate when two losses of the same shard land in the same file **and** that file or the runtime it exercises changed since the last green battery. Otherwise give the job one more rerun. A third loss of the same shard on one SHA is investigated whatever its death point.
