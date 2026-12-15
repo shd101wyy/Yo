@@ -681,3 +681,21 @@ test("CV-1b: a clause that cannot run is proved where every function must be (D1
   assert(ranged.outcome == "refuted", `ranged is refuted, got ${ranged.outcome}: ${ranged.subset_construct}`);
   assert(_count_named(&ranged, String.from("/yields#0@"), String.from("refuted")) == usize(1), "the quantified clause is refuted at the `yield`");
 });
+
+// LEXICAL_HANDLERS LH-4's `t01` as a driver over a `coro`
+// (issues/fixed/2026-12-15-a-caller-of-a-coroutine-function-with-per-step-clauses-blames-an-uncontracted-callee.md):
+// the caller of a function with per-step clauses is walked, not blamed for an
+// uncontracted callee.
+test("CV-1b: a driver that answers its coroutine proves from `completes`; one that ends it early with its own value is refuted", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/coro-handler-ends-early.yo"), io);
+  assert(reports.len() == usize(3), `clamp_body, clamp_answered and clamp, got ${reports.len().to_string()}`);
+  assert(_report_at(&reports, usize(0)).outcome == "ok", "clamp_body proves its three clauses");
+  answered := _report_at(&reports, usize(1));
+  assert(answered.outcome == "ok", `clamp_answered proves, got ${answered.outcome}: ${answered.subset_construct}`);
+  ends_early := _report_at(&reports, usize(2));
+  assert(ends_early.outcome == "refuted", `clamp is refuted, got ${ends_early.outcome}: ${ends_early.subset_construct}`);
+  assert(_count_named(&ends_early, String.from("ensures#0"), String.from("refuted")) == usize(1), "its handler arm's 99 breaks its own `ensures`");
+});
