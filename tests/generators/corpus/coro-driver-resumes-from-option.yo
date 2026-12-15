@@ -1,0 +1,43 @@
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+// LEXICAL_HANDLERS LH-4, the resuming tier: the handler stores the continuation in an `Option(C)`
+// and resumes it later, from another function, when the answer arrives.
+Need :: enum(Name);
+greet :: (fn() -> Impl(Coroutine(String)(Yield := Need, Return := String)))(
+  coro((greeting : String) => {
+    name := yield(.Name);
+    `${greeting}, ${name}`
+  })
+);
+answer :: (
+  fn(
+    generic(C : Type),
+    parked : &mut Option(C),
+    name : String,
+    where(C <: Coroutine(String)(Yield := Need, Return := String))
+  ) -> Option(String)
+)(
+  match(
+    parked.take(),
+    .Some(c) => {
+      mut(k) := c;
+      match(k.resume(name), .Yielded(_) => .None, .Complete(s) => .Some(s))
+    },
+    .None => .None
+  )
+);
+main :: (fn() -> unit)({
+  mut(c) := greet();
+  mut(parked) := Option(type_of(c)).None;
+  match(
+    c.resume(String.from("hello")),
+    .Yielded(_) => {
+      parked = .Some(c);
+    },
+    .Complete(_) => ()
+  );
+  println(`parked ${parked.is_some()}`);
+  match(answer(&mut parked, String.from("world")), .Some(s) => println(&s), .None => println("none"));
+  println(`still parked ${parked.is_some()}`);
+});
+export(main);
