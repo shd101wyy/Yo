@@ -576,11 +576,12 @@ get_func_where_constraints :: (fn(func_id : &String) -> ArrayList(WhereConstrain
 /// contract tables; same keys and lifecycle (fn-type-expr id at the
 /// signature, re-keyed under the FuncVal id at the application).
 (g_func_assumed_body : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// GENERATORS §7 (G15b): the functions whose body, as written, ends in a
-/// `gen` expression (`yields_body_ends_in_gen`), the generator whose
-/// `yield`s owe the function's `yields` clauses. The body a FuncVal carries
-/// may be the contract wrapper around it, which ends in the result label, so
-/// the verifier asks here. Same keys and lifecycle as the contract tables.
+/// GENERATORS §7 (G15b) and COROUTINES §6 (CV-1b): the functions whose
+/// body, as written, ends in a `gen` expression (`true`) or a `coro`
+/// expression (`false`), whose steps owe the function's per-step clauses.
+/// The body a FuncVal carries may be the contract wrapper around it, which
+/// ends in the result label, so the verifier asks here. Same keys and
+/// lifecycle as the contract tables.
 (g_func_gen_body : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// V6 task 3 (FORMAL_VERIFICATION.md §7): the REFINED parameters of each
 /// fn — parallel to the parameter list, the predicate `logic` function's func_id
@@ -706,17 +707,26 @@ has_func_assumed_body :: (fn(func_id : &String) -> bool)(
     .None => false
   )
 );
-/// Register that `func_id`'s body, as written, ends in a `gen` expression.
-register_func_gen_body :: (fn(func_id : &String) -> unit)({
+/// Register that `func_id`'s body, as written, ends in a `gen` expression
+/// (`is_gen`) or a `coro` expression.
+register_func_gen_body :: (fn(func_id : &String, is_gen : bool) -> unit)({
   record_owned_func_id(func_id.clone());
   func_id_owned := func_id.clone();
-  g_func_gen_body.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
+  g_func_gen_body.with_mut({ func_id_owned, is_gen }(m) => m.insert(func_id_owned.clone(), is_gen));
 });
 /// Whether `func_id`'s body, as written, ends in a `gen` expression.
 has_func_gen_body :: (fn(func_id : &String) -> bool)(
   match(
     g_func_gen_body.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
-    .Some(_) => true,
+    .Some(g) => g,
+    .None => false
+  )
+);
+/// Whether `func_id`'s body, as written, ends in a `coro` expression.
+has_func_coro_body :: (fn(func_id : &String) -> bool)(
+  match(
+    g_func_gen_body.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
+    .Some(g) => !g,
     .None => false
   )
 );
@@ -6870,6 +6880,7 @@ export(
   has_func_assumed_body,
   register_func_gen_body,
   has_func_gen_body,
+  has_func_coro_body,
   register_func_refined_params,
   get_func_refined_params,
   register_func_return_label,

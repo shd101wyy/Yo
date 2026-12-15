@@ -133,7 +133,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -3997,6 +3997,13 @@ yields_body_gen_call :: (fn(body : &AstExpr) -> Option(AstExpr))(
 /// A body a `yields` clause is checked in as a generator's: it ends in a
 /// `gen` expression (GENERATORS G15a). The verifier's report asks this too.
 yields_body_ends_in_gen :: (fn(body : &AstExpr) -> bool)(yields_body_gen_call(body).is_some());
+/// The `coro` call a body ends in (`_body_suspendable_tail`), `.None` when it
+/// ends in anything else: the coroutine whose steps owe the function's
+/// `accepts`, `yields` and `completes` clauses, which the verifier's walk
+/// checks (COROUTINES CV-1b).
+coro_body_call :: (fn(body : &AstExpr) -> Option(AstExpr))(
+  match(_body_suspendable_tail(body), .Some(t) => if(t.is_coro, Option(AstExpr).Some(Rc.clone(&t.call)), Option(AstExpr).None), .None => Option(AstExpr).None)
+);
 /// The innermost part of `pred` that cannot run as a check
 /// (`ensures_is_runtime_checkable`): a quantifier, `ghost(...)`, a `logic`
 /// call. `.None` when all of `pred` runs.
@@ -4570,12 +4577,14 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, through_ref : bool, nam
 );
 /// `e` with every `return(x)` of this body (not of a nested literal)
 /// replaced by `{ __yo_cv_ret := x; <checks>; return(__yo_cv_ret) }`.
-/// `.None` when `e` has no such `return`.
+/// `.None` when `e` has no such `return`. A node rebuilt around a replaced
+/// `return` keeps its id, as `_check_yields_in`'s do: the verifier walks the
+/// body as written, typed through this spliced body (CV-1b).
 _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr)) -> Option(AstExpr))(
   match(
     e,
     Rc(.Atom(_, _)) => Option(AstExpr).None,
-    Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
+    Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && (args.len() <= usize(1)), {
         x := match(args.get(usize(0)).cloned(), .Some(a) => match(recur(&a, checks, ret_ty), .Some(na) => na, .None => a), .None => _unit_expr(&tok.*));
         return(Option(AstExpr).Some(_checked_completion(&x, checks, ret_ty, &tok.*)));
@@ -4593,7 +4602,7 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
         if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
           match(
             &a,
-            Rc(.FnCall(_, arrow, Rc(arm), arm_infix, arm_tok)) => {
+            Rc(.FnCall(arm_id, arrow, Rc(arm), arm_infix, arm_tok)) => {
               // A `cond` arm's head is a condition, evaluated like any
               // operand (`if(yield(x) < n, ...)`); a `match` arm's is a
               // pattern.
@@ -4604,7 +4613,7 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
                 arm2 := ArrayList(AstExpr).new();
                 arm2.push(match(head, .Some(nh) => nh, .None => Rc.clone(arm(usize(0)))));
                 arm2.push(match(body, .Some(nb) => nb, .None => Rc.clone(arm(usize(1)))));
-                new_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
+                new_args.push(Rc.new(AstExprNode.FnCall(arm_id.*, Rc.clone(arrow.*), Rc.new(arm2), arm_infix.*, Rc.clone(arm_tok.*))));
               }, {
                 new_args.push(Rc.clone(a));
               });
@@ -4622,7 +4631,7 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
           );
         });
       });
-      if(changed, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(new_args), infix.*, Rc.clone(tok.*)))), Option(AstExpr).None)
+      if(changed, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(id.*, Rc.clone(callee.*), Rc.new(new_args), infix.*, Rc.clone(tok.*)))), Option(AstExpr).None)
     }
   )
 );
@@ -4864,8 +4873,11 @@ splice_yields_checks :: (
     });
     // A clause is checked at its sites in every mode, so one that cannot run
     // would be checked by nothing. The message names the part that cannot.
+    // COROUTINES CV-1b: a coroutine's `yields` or `completes` clause that
+    // cannot run is proved instead where every function must be proved
+    // (`_proof_only_clause`); `accepts` is a resume's entry guard and runs.
     match(
-      _part_that_cannot_run(&pred, table),
+      if(_proof_only_clause(&cl, is_coro, table), Option(AstExpr).None, _part_that_cannot_run(&pred, table)),
       .Some(part) => {
         shown := match(&part, Rc(.FnCall(_, ph, _, _, _)) => if(ast_expr_is_atom(&ph.*), ast_expr_text(&ph.*).*.clone(), ast_expr_text(&part).*.clone()), Rc(.Atom(_, _)) => ast_expr_text(&part).*.clone());
         site := cond((nm == BF_ACCEPTS) => String.from("resume"), (nm == BF_COMPLETES) => String.from("completion"), true => String.from("`yield`"));
@@ -4876,7 +4888,7 @@ splice_yields_checks :: (
           true => String.from("state a fact each item can be checked against when it is made, without")
         );
         where_ := cond((nm == BF_ACCEPTS) => "where each resume enters", (nm == BF_COMPLETES) => "where the coroutine completes", is_coro => "where its value is made", true => "where its item is made");
-        try(_yields_err(&ast_expr_token(&part), `The \`${nm}\` clause cannot run: \`${shown}\` has no run-time meaning, so no ${site} can check the clause (a \`${nm}\` clause must be able to run ${where_}, in every mode).`, `${help} \`${shown}\``));
+        try(_yields_err(&ast_expr_token(&part), `The \`${nm}\` clause cannot run: \`${shown}\` has no run-time meaning, so no ${site} can check the clause (a \`${nm}\` clause must be able to run ${where_}${if(is_coro && (nm != BF_ACCEPTS), ", unless it is in a module whose every function must be proved, where the verifier proves it instead", ", in every mode")}).`, `${help} \`${shown}\``));
       },
       .None => ()
     );
@@ -4888,7 +4900,7 @@ splice_yields_checks :: (
   checked_idx := ArrayList(usize).new();
   (ck : usize) = usize(0);
   while(ck < clauses.len(), ck = (ck + usize(1)), {
-    if(step_clause_checked_at_sites(&clauses(ck), in_erased_fn), {
+    if(step_clause_checked_at_sites(&clauses(ck), in_erased_fn) && !_proof_only_clause(&clauses(ck), is_coro, table), {
       checked.push(Rc.clone(clauses(ck)));
       checked_idx.push(indices(ck));
     });
@@ -4934,6 +4946,27 @@ splice_yields_checks :: (
   );
   owned_keys_record(&g_gen_yields_owned, &site);
   .Ok(_rebuilt_tail(body, &tail, &closure, &new_body, &snapshots))
+});
+/// COROUTINES CV-1b: a coroutine's `yields` or `completes` clause whose
+/// predicate cannot run (a quantifier, `ghost(...)`, a `logic` call), in a
+/// module whose every function must be proved: it has no site check, and
+/// the verifier proves it at its sites or the build fails (DEFAULT_ON_
+/// VERIFICATION D13, D14). Anywhere else nothing would prove it, so it stays
+/// E0948. An `accepts` clause is the resume's entry guard, which the body's
+/// proofs assume, so it must run.
+_proof_only_clause :: (fn(cl : &AstExpr, is_coro : bool, table : &ExprInfoTable) -> bool)({
+  if(!is_coro || ast_expr_is_fn_call_of(cl, BF_ACCEPTS, Option(usize).None), {
+    return(false);
+  });
+  tok := ast_expr_token(cl);
+  if(resolve_verify_mode(&tok.*.module_path.*) != "verify", {
+    return(false);
+  });
+  match(
+    ast_call_args_unmarked(cl).get(usize(1)).cloned(),
+    .Some(lam) => match(ast_call_args_unmarked(&lam).get(usize(1)).cloned(), .Some(pred) => _part_that_cannot_run(&pred, table).is_some(), .None => false),
+    .None => false
+  )
 });
 /// One `old(...)` of a coroutine's clause reads the resume's argument
 /// `a_name` or the function's parameters, not both: the first is taken
@@ -5115,6 +5148,8 @@ _splice_coro_checks :: (
   });
   c_body := Rc.clone(ast_call_args_unmarked(closure)(usize(1)));
   c_body_tok := ast_expr_token(&c_body);
+  c_body_id := ast_expr_id(&c_body);
+  c_body_is_block := ast_expr_is_fn_call_of(&c_body, BK_BEGIN, Option(usize).None);
   b1 := if((yield_checks.len() == usize(0)) && entry.is_none(), c_body, match(_check_yields_in(&c_body, &yield_checks, &yield_ty, &entry, true), .Some(nb) => nb, .None => c_body));
   // Whether the body ends in a `return`, read before `_check_returns_in`
   // rewrites that `return` into its checked completion.
@@ -5144,7 +5179,10 @@ _splice_coro_checks :: (
   all := first.clone();
   all.extend(stmts);
   owned_keys_record(&g_gen_yields_owned, &site);
-  .Ok(_rebuilt_tail(body, tail, closure, &_block_of(all, &c_body_tok), &creation))
+  // The body block keeps its id, as each node rebuilt around a check does:
+  // the verifier walks the body as written (CV-1b).
+  new_body := if(c_body_is_block, Rc.new(AstExprNode.FnCall(c_body_id, contract_synth_atom(&String.from(BK_BEGIN), &c_body_tok), Rc.new(all), false, Rc.clone(c_body_tok))), _block_of(all, &c_body_tok));
+  .Ok(_rebuilt_tail(body, tail, closure, &new_body, &creation))
 });
 /// The capture list `lhs` (`{ caps }()`, or `()`) with the names the
 /// snapshot bindings `snapshots` bind appended.
@@ -5281,6 +5319,7 @@ export(
   splice_yields_checks,
   yields_body_gen_call,
   yields_body_ends_in_gen,
+  coro_body_call,
   gen_body_yields_checks,
   gen_body_yields_item_type,
   fill_yields_checks,
