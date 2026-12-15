@@ -89,7 +89,7 @@ pragma(Pragma.AllowUnsafe);
 { some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ t_unit, t_type, t_ptr, t_usize, t_str, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
@@ -9280,6 +9280,32 @@ try_to_call_function_with_arguments :: (
                     );
                   },
                   _ => ()
+                );
+                // A C `...` slot reads C values. A string literal there is
+                // the C string it names (static, NUL-terminated), as at a
+                // `*char` parameter; codegen renders it in the type recorded
+                // here. A reference to an unsized place (`&str`, `&[T]`,
+                // `&Dyn(T)`) is a (pointer, length) pair in C, which a `%s`
+                // and every later conversion would misread
+                // (issues/fixed/2026-12-15-a-str-at-a-c-variadic-argument-passes-the-fat-pair.md).
+                cond(
+                  is_comptime_string_type(&vinfo.ty()) => expr_info_set_converted_runtime_type(&vinfo, &Option(TypeValue).Some(t_ptr(&t_c_char()))),
+                  (!type_is_sized(&vinfo.ty()) || (t_slot_is_borrow(&vinfo.ty()) && !type_is_sized(&t_slot_pointee(&vinfo.ty())))) => {
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message_with_help(
+                              ast_expr_token(&v_evaled),
+                              `A \`${type_to_string(&vinfo.ty())}\` cannot be passed as a C variadic argument: it is a (pointer, length) pair in C, and C's \`...\` reads one C value per conversion (\`%s\` a NUL-terminated \`char*\`).`,
+                              Option(String).Some(String.from("pass a C string (`s.to_cstr().ptr().unwrap()` for a `String` or `&str`, or a literal), or the length and the pointer for `%.*s`"))
+                            )
+                          )
+                        )
+                      )
+                    );
+                  },
+                  true => ()
                 );
               });
             },

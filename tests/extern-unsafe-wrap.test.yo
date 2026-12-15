@@ -87,3 +87,18 @@ test("a string literal at a Yo function's *char parameter is the C string", {
   assert(_lit_len_generic(i32(1), "four") == usize(4), "a generic function's concrete *char parameter");
   assert(_lit_len_generic(true, "") == usize(0), "the empty literal");
 });
+// ── A C `...` slot reads C values: a string literal there is the C string,
+//    and a `&str` value (a (pointer, length) pair) is rejected. The pair was
+//    passed as it is, so `%s` read its pointer and the next conversion read
+//    its length (issues/fixed/2026-12-15-a-str-at-a-c-variadic-argument-passes-the-fat-pair.md).
+{ snprintf } :: import("std/libc/stdio");
+test("a string literal at a C variadic argument is the C string", {
+  mut(buf) := Array(u8, 32).fill(u8(0));
+  _ := unsafe(snprintf((*char)(addr_of(buf(usize(0)))), usize(32), "%s %zu|%s", "lit", usize(7), ""));
+  assert(unsafe(strlen((*char)(addr_of(buf(usize(0)))))) == usize(6), "the string after the literal is read");
+  assert(buf(usize(4)) == u8(55), "the %zu after the literal reads 7, not the literal's length");
+  comptime_expect_error({
+    s := "word";
+    _ := unsafe(snprintf((*char)(addr_of(buf(usize(0)))), usize(32), "%s", s));
+  }, "cannot be passed as a C variadic argument");
+});

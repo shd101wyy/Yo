@@ -69,6 +69,10 @@ with the parameter as the expected type (`convert_comptime_type_to_runtime_type_
 specialization's parameter is the `*char`. At a `str`/`&str` parameter the pair is the C form either way, and the
 established `comptime_str` specialization is unchanged.
 
+The `fprintf(stderr, "%s %zu\n", cond(...), n)` form above is a different root cause (a C variadic slot has no
+declared type); a literal straight at a variadic slot passed the pair too. Both are
+[`2026-12-15-a-str-at-a-c-variadic-argument-passes-the-fat-pair.md`](2026-12-15-a-str-at-a-c-variadic-argument-passes-the-fat-pair.md).
+
 ## Test
 
 `tests/extern-unsafe-wrap.test.yo`, "a string literal at a Yo function's *char parameter is the C string": the
