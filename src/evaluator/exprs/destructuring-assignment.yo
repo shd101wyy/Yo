@@ -28,7 +28,8 @@ pragma(Pragma.AllowUnsafe);
 { Environment, Variable, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
-{ EvalContext, record_module_member_read, sns_module_of } :: import("../context.yo");
+{ EvalContext, record_module_member_read, sns_module_of, in_def_time_trial } :: import("../context.yo");
+{ type_implements_comptime, type_implements_runtime_full } :: import("../trait-checking.yo");
 { EvalValue } :: import("../../value.yo");
 {
   RuntimeDestructuring,
@@ -48,7 +49,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_USE_OF_MOVED_VALUE } :: import("../../diagnostics.yo");
-{ unknown_field_message, unknown_field_code, type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
+{ unknown_field_message, unknown_field_code, type_contains_rc_cell_or_move_only, type_requires_comptime_modifier, get_all_some_types } :: import("../../types/utils.yo");
 { is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow } :: import("../utils.yo");
 { is_mut_binding } :: import("../../expr.yo");
 { clone_value } :: import("../values/clone-value.yo");
@@ -337,6 +338,50 @@ handle_member_destructuring :: (
         )
       )
     );
+  });
+  // A `:=` destructuring whose right-hand side is a compile-time-only value
+  // (an `import(...)` module among them) takes `::`, as the atom form already
+  // demands (`Expected "::" instead of ":=" ...`,
+  // initialization-assignment.yo). The pattern binds the RHS's FIELDS, each
+  // often of a runtime type, so the atom gate's per-LHS-type judgement sees
+  // nothing — yet the names would need Yo-side runtime storage no pass
+  // emits: the module-init collector records an atom LHS only and codegen's
+  // `_module_init_var_atom` resolves atom shapes only, so a read of the name
+  // emitted an undeclared C identifier. The same predicate as the atom
+  // gate's, applied to the RHS type, rejects the statement before any
+  // binding is made — every binding of the pattern, every spelling (plain
+  // name, rename, spread)
+  // (issues/fixed/2026-12-13-a-destructuring-import-bound-with-colon-equals-passes-check-and-emits-an-undeclared-c-identifier.md).
+  // A lending destructuring takes a runtime place, and `::` (and a CTFE
+  // `force_compile_time_bindings` body) arrives as is_compile_time_only.
+  if(!is_compile_time_only && !lends, {
+    rhs_requires_ct := (type_requires_comptime_modifier(rhs_type) || (type_implements_comptime(rhs_type, env) && !type_implements_runtime_full(rhs_type, env)));
+    // In a DEFINITION-time body trial a type still carrying unresolved
+    // SomeTs cannot be judged comptime-only — the atom gate's guard, q.v.
+    rhs_ct_check := cond(
+      (in_def_time_trial() && rhs_requires_ct && (get_all_some_types(rhs_type).len() > usize(0))) => false,
+      true => rhs_requires_ct
+    );
+    if(rhs_ct_check, {
+      rhs_type_str := type_to_string(rhs_type);
+      lhs_str := ast_expr_to_string(lhs);
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(lhs),
+                `Expected "::" instead of ":=" for compile-time known value assignment:
+${lhs_str}
+
+Type:
+${rhs_type_str}`
+              )
+            )
+          )
+        )
+      );
+    });
   });
   mut(seen_labels) := ArrayList(String).new();
   // The labels a consuming destructuring binds to `_`: dropped at the binding.
