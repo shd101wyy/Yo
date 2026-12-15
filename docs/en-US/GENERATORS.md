@@ -250,14 +250,13 @@ export(main);
   `yield`, `.Complete(r)` when the body ends, whether by `return(v)`, by its
   last value or by a failed `try`. A panic ends the process, as anywhere.
 - `resume` borrows the coroutine `&mut` for the call, and the coroutine is a
-  value: it may move between two resumes (an `ArrayList` of coroutines, a
-  struct field) and be dropped suspended, which drops the locals and captures
+  value: it may move between two resumes (into another binding, into a `Box`)
+  and be dropped suspended, which drops the locals and captures
   it owns at that state.
 - **A completed coroutine traps.** A `resume` after `.Complete` panics with
   exit code 134, as an index out of bounds does: no `T` is left to return.
-  `Coroutine` has no `is_complete`; the last answer is the signal. A holder
-  that may be asked again keeps `Option(C)` and sets it to `.None` on
-  `.Complete`.
+  `Coroutine` has no `is_complete`; the last answer is the signal, so a
+  holder that may be asked again records `.Complete` itself.
 - A function generic over a coroutine takes it through a bound,
   `where(C <: Coroutine(i64)(Yield := String, Return := i64))`, as the driver
   in [CAPABILITIES.md](./CAPABILITIES.md#handlers-that-suspend) does.
@@ -412,8 +411,9 @@ export(main);
   `c.resume(a)` is an opaque call that may change `c` and what it was lent.
 - **Reading the arguments.** A clause reads the argument of the resume it is
   about. A `&mut` argument, and an owned one the body takes, is read through
-  `old(...)`, taken where the resume enters: `old(buf.len())`. A clause may
-  read the captured parameters of the function the same way.
+  `old(...)`, taken where the resume enters: `old(buf.len())`. A clause reads a
+  parameter of the function that the body captures as itself (`{ limit }`)
+  directly, and any other parameter only through `old(...)`.
 - **Form.** A clause that is part of a larger predicate, names something other
   than the labelled result, sits on a function whose body does not end in the
   `coro` expression, reads what it may not, or cannot run as a check is

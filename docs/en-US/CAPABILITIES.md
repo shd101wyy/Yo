@@ -274,9 +274,9 @@ export(main);
 ```
 
 - The continuation is the coroutine value. It is move-only, so it resumes
-  once per answer and cannot be copied; the holder may store it
-  (`Option(C)`), move it between resumes, and stop resuming at any point:
-  dropping a suspended coroutine drops the locals it owns at that state.
+  once per answer and cannot be copied; the holder may move it between
+  resumes and stop resuming at any point: dropping a suspended coroutine drops
+  the locals it owns at that state.
 - Only the `coro` body suspends. A function the body calls cannot `yield` for
   it (E0941): the helper computes what the body hands out, `yield(helper(...))`,
   and the body's own text holds each `yield`.
