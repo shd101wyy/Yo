@@ -6,9 +6,9 @@
 //!    `now`) and `IoFuture.completed`'s future born completed;
 //! 2. the native table's operation map (`native_io_entry_c_name`): every
 //!    operation it names is defined by every backend, because the table
-//!    references each entry an `IoVTable` field names on every target. That
-//!    holds for both shapes of `sleep`, `park` and `yield_now`: the cell entry and
-//!    the in-place one (AFA-8).
+//!    references each entry an `IoVTable` field names on every target.
+//!    `sleep`, `park` and `yield_now` have only the in-place entry: AFA-8
+//!    Generation C deleted the cell ones.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../src/emitter.yo");
@@ -49,14 +49,16 @@ emit_wasm :: (fn() -> String)({
 /// Every operation label the native table offers (the field names an
 /// `IoVTable` may declare).
 NATIVE_IO_LABELS :: "spawn run_until now sleep park yield_now spawn_cwd read write openat close statx mkdirat unlinkat renameat symlinkat linkat fsync fdatasync ftruncate getdents scandir opendir readdir closedir socket bind listen accept connect send stream_write recv sendto recvfrom shutdown setsockopt getsockopt waitpid getaddrinfo getnameinfo poll_init poll_start poll_stop poll_close fs_event_init fs_event_start fs_event_stop fs_event_close";
-/// The labels, split.
-native_labels :: (fn() -> ArrayList(String))({
+/// The executor operations: only the in-place entry exists (AFA-8 Generation C
+/// deleted the cell ones).
+EXECUTOR_OP_LABELS :: "sleep park yield_now";
+/// The labels of a space-separated list, split.
+labels_of :: (fn(list : &String) -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
   (mut(cur) : String) = String.new();
-  s := String.from(NATIVE_IO_LABELS);
   (mut(i) : usize) = usize(0);
-  while(i < s.len(), {
-    b := s.byte_at(i);
+  while(i < list.len(), {
+    b := list.byte_at(i);
     if(b == u8(32), {
       out.push(cur.clone());
       cur = String.new();
@@ -67,6 +69,16 @@ native_labels :: (fn() -> ArrayList(String))({
   });
   out.push(cur);
   out
+});
+/// The labels, split.
+native_labels :: (fn() -> ArrayList(String))({
+  s := String.from(NATIVE_IO_LABELS);
+  labels_of(&s)
+});
+/// The executor operations, split.
+executor_labels :: (fn() -> ArrayList(String))({
+  s := String.from(EXECUTOR_OP_LABELS);
+  labels_of(&s)
 });
 /// Whether `c` DEFINES the C function `name` (a `static` definition line).
 defines :: (fn(c : &String, name : &String) -> bool)(
@@ -96,10 +108,16 @@ test("entries: now reads the monotonic clock in nanoseconds", {
 });
 test("map: every native label names an entry, an unknown label none", {
   labels := native_labels();
+  exec := executor_labels();
   (mut(i) : usize) = usize(0);
   while(i < labels.len(), {
     l := labels(i).clone();
-    assert(native_io_entry_c_name(&l, false).is_some(), `the native table offers ${l}`);
+    if(exec.contains(&l), {
+      assert(native_io_entry_c_name(&l, true).is_some(), `the native table offers ${l} in place`);
+      assert(native_io_entry_c_name(&l, false).is_none(), `the cell entry of ${l} is deleted (AFA-8 Generation C)`);
+    }, {
+      assert(native_io_entry_c_name(&l, false).is_some(), `the native table offers ${l}`);
+    });
     i = (i + usize(1));
   });
   assert(native_io_entry_c_name(&String.from("no_such_op"), false).is_none(), "an unknown label");
@@ -118,6 +136,7 @@ test("map: every backend defines every native entry", {
   core := emit_core();
   entries := emit_entries();
   labels := native_labels();
+  exec := executor_labels();
   mut(backends) := ArrayList(String).new();
   backends.push(String.from("linux"));
   backends.push(String.from("macos"));
@@ -130,15 +149,14 @@ test("map: every backend defines every native entry", {
     (mut(i) : usize) = usize(0);
     while(i < labels.len(), {
       l := labels(i).clone();
-      entry := match(native_io_entry_c_name(&l, false), .Some(e) => e, .None => String.new());
-      assert(defines(&text, &entry) || defines(&core, &entry) || defines(&entries, &entry), `${b} defines ${entry} (IoVTable.${l})`);
-      match(
-        native_io_entry_c_name(&l, true),
-        .Some(op_entry) => {
-          assert(defines(&text, &op_entry) || defines(&core, &op_entry) || defines(&entries, &op_entry), `${b} defines ${op_entry} (IoVTable.${l} in place)`);
-        },
-        .None => ()
+      // An executor operation's entry is the in-place one; every other label
+      // names its cell-shaped operation (the backend set until AFA-9).
+      entry := match(
+        native_io_entry_c_name(&l, exec.contains(&l)),
+        .Some(e) => e,
+        .None => String.new()
       );
+      assert(defines(&text, &entry) || defines(&core, &entry) || defines(&entries, &entry), `${b} defines ${entry} (IoVTable.${l})`);
       i = (i + usize(1));
     });
     bi = (bi + usize(1));
