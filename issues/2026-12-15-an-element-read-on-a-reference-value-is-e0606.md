@@ -31,7 +31,7 @@ export(main);
 
 ```text
 error[E0606]: c is not callable: it has type &ArrayList(i32).
-   --> tmp/idx.yo:11:10
+   --> issues/repros/2026-12-15-an-element-read-on-a-reference-value-is-e0606.yo:11:10
    |
 11 |   assert(c(usize(0)) == i32(7), "an element read through the reference value");
    |          ^
