@@ -74,3 +74,16 @@ comptime_expect_error(
     usize(0)
   })
 );
+// ── A string literal passed straight to a Yo function's `*char` parameter is
+//    the C string. The call path of a plain function did not record the
+//    literal's lowered type, so the C cast the `__yo_str` pair to `char*`
+//    and did not compile; a generic function's specialization took the
+//    parameter as the pair (issues/fixed/2026-12-12-a-string-literal-passed-to-a-char-pointer-parameter-emits-c-that-does-not-compile.md).
+_lit_len_after :: (fn(n : usize, s : *char) -> usize)(n + unsafe(strlen(s)));
+_lit_len_generic :: (fn(generic(T : Type), x : T, s : *char) -> usize)(unsafe(strlen(s)));
+test("a string literal at a Yo function's *char parameter is the C string", {
+  assert(yo_strlen("hello") == usize(5), "the first parameter");
+  assert(_lit_len_after(usize(10), "abc") == usize(13), "a later parameter");
+  assert(_lit_len_generic(i32(1), "four") == usize(4), "a generic function's concrete *char parameter");
+  assert(_lit_len_generic(true, "") == usize(0), "the empty literal");
+});
