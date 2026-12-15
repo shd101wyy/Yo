@@ -1,6 +1,8 @@
 //! HTTP/1.1 wire framing shared by `std/http`'s client and server — header
 //! delimiting, `Content-Length`, `Transfer-Encoding: chunked` decoding
-//! (RFC 9112 §7.1) and the generic "read one message" loop. std-internal:
+//! (RFC 9112 §7.1) and the generic "read one message" loop. The framing is a
+//! sans-IO coroutine, `message_framer`, resumed with one read's bytes at a
+//! time; `read_http_message_buffered` is its async driver. std-internal:
 //! `std/http/index.yo` does not re-export it.
 //!
 //! Framing is the security boundary in this file, not an implementation
@@ -17,11 +19,11 @@
 //!
 //! unstable — std-internal, and the reuse story it was rebuilt for is only
 //! half delivered. The leftover-carrying framing (`read_http_message_buffered`,
-//! `Dechunk.Done`'s `end`) makes connection reuse safe, but nothing yet
-//! reuses a connection: `std/http/client.yo` is
-//! one-shot `fetch`/`fetch_with` and `HttpServer.serve` handles one
-//! connection at a time, so the only caller that drives `carry` across two
-//! messages today is `tests/http/wire.test.yo`'s scripted reader. The open
+//! `Framed.consumed`, `Dechunk.Done`'s `end`) makes connection reuse safe, but
+//! nothing yet reuses a connection: `std/http/client.yo` is one-shot
+//! `fetch`/`fetch_with` and `HttpServer.serve` handles one connection at a
+//! time, so the only caller that drives `carry` across two messages today is
+//! `tests/http/wire.test.yo`'s scripted reader. The open
 //! question is whether `carry` stays a caller-owned `ArrayList(u8)` or
 //! becomes state inside the connection object a pooling client would own.
 //! Freezing follows that pool.
@@ -42,15 +44,28 @@ pragma(Pragma.AllowUnsafe);
 /// reading" rather than "empty headers" (a real message spells a start line
 /// first, so the terminator can never sit at offset 0). O(n) over `data`;
 /// pure, so it neither reads from the stream nor blocks.
-find_header_end :: (fn(data : &ArrayList(u8)) -> usize)({
+find_header_end :: (fn(data : &ArrayList(u8)) -> usize)(
+  _find_header_end_from(data, usize(0))
+);
+// `find_header_end`, searching only from index `from` on: the framer's
+// incremental form, which passes the first index whose four bytes were not
+// all in hand at its last search, so each byte is compared a bounded number
+// of times however the section is split across reads. The answer equals
+// `find_header_end(data)` whenever no terminator starts before `from`,
+// including the offset-0 case: a section that opens with `CRLFCRLF` never
+// ends, as the full search's first match at 0 says.
+_find_header_end_from :: (fn(data : &ArrayList(u8), from : usize) -> usize)({
   len := data.len();
   cond(
     (len < usize(4)) => {
       return(usize(0));
     },
+    ((data(usize(0)) == u8(13)) && (data(usize(1)) == u8(10)) && (data(usize(2)) == u8(13)) && (data(usize(3)) == u8(10))) => {
+      return(usize(0));
+    },
     true => ()
   );
-  mut(i) := usize(0);
+  mut(i) := from;
   limit := (len - usize(3));
   while(i < limit, {
     cond(
@@ -303,16 +318,42 @@ _hex_digit :: (fn(b : u8) -> i32)(
 /// rejected as `.Malformed` rather than wrapped.
 dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
   mut(out) := ArrayList(u8).new();
+  match(
+    _dechunk_from(body, body_start, body_start, &mut out),
+    .Done(end) => Dechunk.Done(out, end),
+    .NeedMore(_) => Dechunk.Incomplete,
+    .Malformed(msg) => Dechunk.Malformed(msg)
+  )
+});
+// Where `_dechunk_from` stopped.
+_DechunkStep :: enum(
+  // The terminating zero chunk and the final CRLF are in; `end` is the
+  // index just past that CRLF.
+  Done(end : usize),
+  // The chunk whose size line starts at `at` is not all here yet. Every
+  // chunk before it is decoded into `out`; nothing of it is.
+  NeedMore(at : usize),
+  Malformed(msg : String)
+);
+// `dechunk`'s loop, resumable: decode the chunks of `body` from `at`, the
+// start of a chunk-size line, appending each COMPLETE chunk's data to `out`.
+// A chunk that is cut short adds nothing, so a caller that gets
+// `.NeedMore(at)` appends the next bytes to `body` and calls again from
+// `at`: each chunk is decoded once, which is what lets `message_framer`
+// frame a chunked body in time linear in its size. Offsets in `.Malformed`
+// are relative to `body_start`, the body's first byte.
+_dechunk_from :: (fn(body : &ArrayList(u8), at : usize, body_start : usize, out : &mut ArrayList(u8)) -> _DechunkStep)({
   n := body.len();
-  mut(i) := body_start;
+  mut(i) := at;
   while(true, {
+    chunk_start := i;
     // chunk-size: at least one hex digit, then optional ";ext" up to CRLF.
     mut(size) := usize(0);
     mut(digits) := usize(0);
     while((i < n) && (_hex_digit(body(i)) >= i32(0)), {
       cond(
         (size > usize(0x0FFFFFFF)) => {
-          return(Dechunk.Malformed(`chunk size overflows`));
+          return(_DechunkStep.Malformed(`chunk size overflows`));
         },
         true => ()
       );
@@ -322,10 +363,10 @@ dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
     });
     cond(
       (i >= n) => {
-        return(Dechunk.Incomplete);
+        return(_DechunkStep.NeedMore(chunk_start));
       },
       (digits == usize(0)) => {
-        return(Dechunk.Malformed(`chunk size is not hex (byte ${body(i).to_string()} at offset ${(i - body_start).to_string()})`));
+        return(_DechunkStep.Malformed(`chunk size is not hex (byte ${body(i).to_string()} at offset ${(i - body_start).to_string()})`));
       },
       true => ()
     );
@@ -335,10 +376,10 @@ dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
     });
     cond(
       ((i + usize(1)) >= n) => {
-        return(Dechunk.Incomplete);
+        return(_DechunkStep.NeedMore(chunk_start));
       },
       (body(i + usize(1)) != u8(10)) => {
-        return(Dechunk.Malformed(`chunk size line not terminated by CRLF`));
+        return(_DechunkStep.Malformed(`chunk size line not terminated by CRLF`));
       },
       true => ()
     );
@@ -350,10 +391,10 @@ dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
         while(true, {
           cond(
             ((i + usize(1)) >= n) => {
-              return(Dechunk.Incomplete);
+              return(_DechunkStep.NeedMore(chunk_start));
             },
             ((body(i) == u8(13)) && (body(i + usize(1)) == u8(10))) => {
-              return(Dechunk.Done(out, i + usize(2)));
+              return(_DechunkStep.Done(i + usize(2)));
             },
             true => ()
           );
@@ -363,7 +404,7 @@ dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
           });
           cond(
             (i >= n) => {
-              return(Dechunk.Incomplete);
+              return(_DechunkStep.NeedMore(chunk_start));
             },
             true => ()
           );
@@ -371,7 +412,7 @@ dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
         });
       },
       ((i + size + usize(2)) > n) => {
-        return(Dechunk.Incomplete);
+        return(_DechunkStep.NeedMore(chunk_start));
       },
       true => ()
     );
@@ -383,58 +424,119 @@ dechunk :: (fn(body : &ArrayList(u8), body_start : usize) -> Dechunk)({
     i = (i + size);
     cond(
       ((body(i) != u8(13)) || (body(i + usize(1)) != u8(10))) => {
-        return(Dechunk.Malformed(`chunk of ${size.to_string()} bytes at offset ${(i - body_start).to_string()} not followed by CRLF (got bytes ${body(i).to_string()}, ${body(i + usize(1)).to_string()})`));
+        return(_DechunkStep.Malformed(`chunk of ${size.to_string()} bytes at offset ${(i - body_start).to_string()} not followed by CRLF (got bytes ${body(i).to_string()}, ${body(i + usize(1)).to_string()})`));
       },
       true => ()
     );
     i = (i + usize(2));
   });
-  Dechunk.Incomplete
+  _DechunkStep.NeedMore(i)
 });
-// A framed message ENDS where its framing says it ends. `read_http_message`
-// stops READING at that boundary, but the buffer can already hold more: one
-// `read` can deliver the framed body and whatever the peer sent after it in a
-// single call, and whether it does is the peer's write-coalescing decision, not
-// ours. Handing those bytes on as body is response smuggling (RFC 9112 §11.2)
-// — and it is a heisenbug, because the same server and the same client agree
-// on every platform where the writes happen not to coalesce.
-// The bytes past `limit` are not garbage: on a keep-alive connection they are
-// the beginning of the NEXT message, so they are moved into `carry` rather
-// than dropped. `carry` is emptied first — a caller reuses one list across a
-// connection's whole lifetime.
-// Takes the read buffer and lets it drop: the paths of `read_http_message`
-// that hand on no prefix of it (an error, a dechunked rewrite) still move it,
-// as the other paths do into `_split_message` / `String.from_bytes` (E0907).
-_release_message :: (fn(sink(_b) : ArrayList(u8)) -> unit)(());
-_split_message :: (fn(sink(data) : ArrayList(u8), limit : usize, carry : &mut ArrayList(u8)) -> String)({
-  carry.clear();
+// A framed message ENDS where its framing says it ends, but one `read` can
+// deliver the end of this message and the start of the next in a single call,
+// and whether it does is the peer's write-coalescing decision, not ours.
+// Handing those bytes on as body is response smuggling (RFC 9112 §11.2), and
+// a heisenbug, because the same server and the same client agree on every
+// platform where the writes happen not to coalesce. The bytes past the
+// boundary are not garbage: on a keep-alive connection they are the beginning
+// of the NEXT message. So the framer reports how many bytes of its last input
+// the message used (`Framed.consumed`), and the driver keeps the rest as the
+// carry.
+/// What `message_framer` completes with.
+Framed :: struct(
+  /// The framed message (`headers CRLFCRLF body`, a chunked body handed on
+  /// decoded), or the framing defect that ends it: `ResponseTooLarge`,
+  /// `MalformedContentLength` or `MalformedChunkedBody`.
+  message : Result(String, HttpError),
+  /// How many bytes of the LAST resume's argument belong to this message;
+  /// the rest of that argument is the start of the next message on the
+  /// connection. Every byte of an earlier argument belongs to this one. A
+  /// defect consumes the whole argument: the connection is not reusable.
+  consumed : usize
+);
+// `data` with `bytes` appended. Taken and handed back rather than lent
+// `&mut`, because `message_framer` passes a `yield` as `bytes`:
+// `data = _appended(data, yield(()))` moves `data` into a frame slot across the
+// suspension, where a `&mut data` lent beside the `yield` would be a borrow of
+// the frame across it (C6, E0931).
+_appended :: (fn(sink(data) : ArrayList(u8), bytes : &ArrayList(u8)) -> ArrayList(u8))({
+  mut(out) := data;
+  match(
+    bytes.ptr(),
+    .Some(p) => out.extend_from_ptr(p, bytes.len()),
+    .None => ()
+  );
+  out
+});
+// Past `max_bytes` (0 = no ceiling) the message is `ResponseTooLarge`.
+_over :: (fn(data : &ArrayList(u8), max_bytes : usize) -> bool)(
+  (max_bytes > usize(0)) && (data.len() > max_bytes)
+);
+// The framer's ending on the defect `err`. A broken message has no boundary,
+// so every byte in hand is its own, and the ceiling is checked over all of
+// them first, as at every ending.
+_failed :: (fn(data : &ArrayList(u8), max_bytes : usize, err : HttpError, n_in : usize) -> Framed)(
+  Framed(
+    message : .Err(
+      cond(
+        _over(data, max_bytes) => HttpError.ResponseTooLarge,
+        true => err
+      )
+    ),
+    consumed : n_in
+  )
+);
+// The message ends at `boundary`. The bytes in hand past it arrived with the
+// last input (`n_in` bytes, the one that completed the message) and are the
+// next message's.
+_ended :: (fn(sink(data) : ArrayList(u8), boundary : usize, n_in : usize, max_bytes : usize) -> Framed)({
   mut(msg) := data;
-  if(limit < msg.len(), {
-    mut(i) := limit;
-    while(i < msg.len(), {
-      carry.push(msg(i));
+  excess := (msg.len() - boundary);
+  consumed := cond(
+    (excess < n_in) => (n_in - excess),
+    true => usize(0)
+  );
+  // The list is ours (`sink`): cut it to the message and hand it to the
+  // String, with no copy of the kept prefix.
+  msg.truncate(boundary);
+  cond(
+    _over(&msg, max_bytes) => Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in),
+    true => Framed(message : .Ok(String.from_bytes(msg)), consumed : consumed)
+  )
+});
+// A chunked message ends at `end`. It is handed on DECODED, as
+// `headers CRLFCRLF data`, so `parse_response` sees the payload while the
+// `Transfer-Encoding` field line stays visible on the message.
+_ended_chunked :: (
+  fn(sink(data) : ArrayList(u8), body_start : usize, end : usize, decoded : &ArrayList(u8), n_in : usize, max_bytes : usize) -> Framed
+)({
+  mut(msg) := data;
+  excess := (msg.len() - end);
+  consumed := cond(
+    (excess < n_in) => (n_in - excess),
+    true => usize(0)
+  );
+  msg.truncate(end);
+  cond(
+    _over(&msg, max_bytes) => Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in),
+    true => {
+      msg.truncate(body_start);
+      Framed(message : .Ok(String.from_bytes(_appended(msg, decoded))), consumed : consumed)
+    }
+  )
+});
+// The carry after a message: the bytes of `src` from `from` on, which start
+// the next message on the connection.
+_carry_rest :: (fn(carry : &Rc(RefCell(ArrayList(u8))), src : &ArrayList(u8), from : usize) -> unit)(
+  carry.*.*.with_mut({ src, from }(c) => {
+    c.clear();
+    mut(i) := from;
+    while(i < src.len(), {
+      c.push(src(i));
       i = (i + usize(1));
     });
-    // The list is ours (`sink`): cut it to the message and hand it to the
-    // String, with no copy of the kept prefix.
-    msg.truncate(limit);
-  });
-  String.from_bytes(msg)
-});
-/// Replace the leftover bytes `carry` holds with `rest`, moved in.
-_carry_set :: (fn(carry : &Rc(RefCell(ArrayList(u8))), sink(rest) : ArrayList(u8)) -> unit)(
-  carry.*.*.with_mut({ rest }(c) => {
-    c.clear();
-    c.extend(rest);
   })
 );
-/// `_split_message` into a connection's shared leftover buffer.
-_split_into_carry :: (fn(sink(data) : ArrayList(u8), limit : usize, carry : &Rc(RefCell(ArrayList(u8)))) -> String)({
-  mut(rest) := ArrayList(u8).new();
-  message := _split_message(data, limit, &mut rest);
-  _carry_set(carry, rest);
-  message
-});
 /// Which message is being read, which is what decides where its body ends
 /// (RFC 9112 §6.3).
 MessageKind :: enum(
@@ -500,61 +602,176 @@ _is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usiz
     )
   )
 );
-// Whether the bytes in hand already frame a whole message — the read loop's
-// stopping decision, and the same decision a keep-alive read makes BEFORE its
-// first read.
-_FrameStatus :: enum(
-  /// Stop reading. Either the message is complete, or its chunk framing is
-  /// broken — the assembly below re-runs `dechunk` and turns that into the
-  /// `MalformedChunkedBody` error, so both cases stop the same way.
-  Complete,
-  /// Keep reading: the header section or the body is still short.
-  NeedMore,
-  /// RFC 9112 §6.3: a `Content-Length` that is present but unreadable is an
-  /// unrecoverable framing error, NOT a body-less message — reading on would
-  /// frame the body by whatever the peer does next.
-  BadContentLength(msg : String)
-);
-_frame_status :: (fn(data : &ArrayList(u8), kind : MessageKind) -> _FrameStatus)(
-  cond(
-    (data.len() <= usize(4)) => _FrameStatus.NeedMore,
-    true => {
-      header_end := find_header_end(data);
+// ============================================================================
+// Frame one message: a coroutine resumed with the bytes of each read
+// ============================================================================
+/// The sans-IO framer behind `read_http_message_buffered` (COROUTINES C-4):
+/// a coroutine resumed with the bytes of one read at a time, which completes
+/// with one message. The first resume hands it the bytes carried over from
+/// the previous message on the connection, possibly none; each later resume
+/// hands it one read's bytes, and an EMPTY list there is the peer's close. It
+/// yields `()` to ask for more, and never yields after a close.
+///
+/// A message ends where its own framing says (RFC 9112 §6.3): at the end of
+/// its header section when it has no body (a request with no framing header,
+/// a HEAD response, a 1xx, 204 or 304), after `Content-Length` bytes, after
+/// the terminating zero chunk of `Transfer-Encoding: chunked` (handed on
+/// decoded), or, for a response with neither header, at the close. A close
+/// before the end hands on what arrived; a chunked body cut short is
+/// `MalformedChunkedBody`. `max_bytes` (0 = no ceiling) bounds the message's
+/// own bytes: bytes that belong to the next message never count against it.
+///
+/// It frames as it goes. The header terminator is searched for only in the
+/// bytes no earlier search could see whole, a `Content-Length` body is a
+/// count, and a chunked body is decoded one complete chunk at a time, so a
+/// message that arrives in many pieces costs time linear in its size.
+message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := Framed)))(
+  coro({ kind, max_bytes }(carried : &ArrayList(u8)) => {
+    // The message's bytes in hand; past its boundary, the next message's.
+    mut(data) := _appended(ArrayList(u8).new(), carried);
+    // How many bytes the resume in progress handed over, and whether it was
+    // the close. The carried bytes are never the close.
+    mut(n_in) := data.len();
+    mut(closed) := false;
+    // The header section.
+    mut(header_end) := _find_header_end_from(&data, usize(0));
+    while(header_end == usize(0), {
       cond(
-        (header_end == usize(0)) => _FrameStatus.NeedMore,
-        true => {
-          body_start := (header_end + usize(4));
-          cond(
-            // No body at all: the message ends with its header section.
-            _is_bodyless(kind, data, header_end) => _FrameStatus.Complete,
-            // Chunked: complete once the terminating zero chunk and its final
-            // CRLF are in.
-            is_chunked(data, header_end) => match(
-              dechunk(data, body_start),
-              .Done(_, _) => _FrameStatus.Complete,
-              .Malformed(_) => _FrameStatus.Complete,
-              .Incomplete => _FrameStatus.NeedMore
-            ),
-            true => match(
-              find_content_length(data, header_end),
-              .Length(cl) => cond(
-                ((data.len() - body_start) >= cl) => _FrameStatus.Complete,
-                true => _FrameStatus.NeedMore
-              ),
-              .Invalid(msg) => _FrameStatus.BadContentLength(msg),
-              // A request with no body framing ends with its headers; a
-              // response with none is delimited by close.
-              .Absent => match(
-                kind,
-                .Request => _FrameStatus.Complete,
-                _ => _FrameStatus.NeedMore
-              )
-            )
-          )
+        _over(&data, max_bytes) => {
+          return(Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in));
+        },
+        // Closed before the header section ended: what arrived is handed on.
+        closed => {
+          return(Framed(message : .Ok(String.from_bytes(data)), consumed : n_in));
+        },
+        true => ()
+      );
+      // The last three bytes in hand may open a terminator the next read
+      // completes.
+      from := cond(
+        (data.len() > usize(3)) => (data.len() - usize(3)),
+        true => usize(0)
+      );
+      // Each refill hands the `yield` straight to the call that consumes it
+      // and binds no received argument: a binding of one is called live
+      // across every later `yield`
+      // (issues/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md).
+      before := data.len();
+      data = _appended(data, yield(()));
+      n_in = (data.len() - before);
+      closed = (n_in == usize(0));
+      header_end = _find_header_end_from(&data, from);
+    });
+    body_start := (header_end + usize(4));
+    // No body at all (RFC 9112 §6.3 rules 1–2): the message ends with its
+    // header section, and its framing headers must NOT be honoured: a HEAD
+    // response's `Content-Length` describes the body the GET would have had,
+    // and a 204's is a lie.
+    cond(
+      _is_bodyless(kind, &data, header_end) => {
+        return(_ended(data, body_start, n_in, max_bytes));
+      },
+      true => ()
+    );
+    // Chunked framing wins over a `Content-Length` that arrives with it.
+    cond(
+      !is_chunked(&data, header_end) => {
+        match(
+          find_content_length(&data, header_end),
+          .Length(cl) => {
+            // `(data.len() - body_start) < cl`, never `body_start + cl`
+            // against the length: a hostile `Content-Length` is near
+            // `usize.MAX >> 4`.
+            while((data.len() - body_start) < cl, {
+              cond(
+                _over(&data, max_bytes) => {
+                  return(Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in));
+                },
+                // Closed before the body was all here: what arrived is
+                // handed on.
+                closed => {
+                  return(Framed(message : .Ok(String.from_bytes(data)), consumed : n_in));
+                },
+                true => ()
+              );
+              before := data.len();
+              data = _appended(data, yield(()));
+              n_in = (data.len() - before);
+              closed = (n_in == usize(0));
+            });
+            return(_ended(data, body_start + cl, n_in, max_bytes));
+          },
+          // RFC 9112 §6.3: a `Content-Length` that is present but unreadable
+          // is an unrecoverable framing error, NOT a body-less message:
+          // reading on would frame the body by whatever the peer does next.
+          .Invalid(msg) => {
+            return(_failed(&data, max_bytes, HttpError.MalformedContentLength(msg), n_in));
+          },
+          .Absent => {
+            // A request with no framing header ends with its headers: the
+            // client will not close first.
+            match(
+              kind,
+              .Request => {
+                return(_ended(data, body_start, n_in, max_bytes));
+              },
+              _ => ()
+            );
+            // A response with none is delimited by the close, so every byte
+            // is body and nothing is carried.
+            while(!closed, {
+              cond(
+                _over(&data, max_bytes) => {
+                  return(Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in));
+                },
+                true => ()
+              );
+              before := data.len();
+              data = _appended(data, yield(()));
+              n_in = (data.len() - before);
+              closed = (n_in == usize(0));
+            });
+            return(Framed(message : .Ok(String.from_bytes(data)), consumed : n_in));
+          }
+        );
+      },
+      true => ()
+    );
+    // Chunked (RFC 9112 §7.1): the message ends after the terminating zero
+    // chunk and its final CRLF. Each complete chunk is decoded once; a chunk
+    // cut short is decoded again from its size line when more bytes arrive.
+    mut(decoded) := ArrayList(u8).new();
+    mut(at) := body_start;
+    while(true, {
+      match(
+        _dechunk_from(&data, at, body_start, &mut decoded),
+        .Done(end) => {
+          return(_ended_chunked(data, body_start, end, &decoded, n_in, max_bytes));
+        },
+        .Malformed(msg) => {
+          return(_failed(&data, max_bytes, HttpError.MalformedChunkedBody(msg), n_in));
+        },
+        .NeedMore(next) => {
+          at = next;
         }
-      )
-    }
-  )
+      );
+      cond(
+        _over(&data, max_bytes) => {
+          return(Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in));
+        },
+        closed => {
+          return(Framed(message : .Err(HttpError.MalformedChunkedBody(`connection closed before the terminating zero chunk`)), consumed : n_in));
+        },
+        true => ()
+      );
+      before := data.len();
+      data = _appended(data, yield(()));
+      n_in = (data.len() - before);
+      closed = (n_in == usize(0));
+    });
+    // Unreachable: the loop above ends only by returning.
+    Framed(message : .Err(HttpError.MalformedChunkedBody(`connection closed before the terminating zero chunk`)), consumed : n_in)
+  })
 );
 // ============================================================================
 // Read one full HTTP message (status/request line, headers, body)
@@ -571,37 +788,29 @@ _frame_status :: (fn(data : &ArrayList(u8), kind : MessageKind) -> _FrameStatus)
 /// neither is complete at the end of its headers (the client will not close
 /// first). A chunked body is handed on DECODED (`headers CRLFCRLF data`), so
 /// `parse_response` sees the payload while the `Transfer-Encoding` field line
-/// stays visible on the message.
+/// stays visible on the message. The framing is `message_framer`'s; this
+/// future is its driver, and feeds it one read at a time.
 ///
-/// The three framing defects — `HttpError.ResponseTooLarge` past `max_bytes`
-/// (0 = no ceiling), `MalformedChunkedBody` on broken chunk framing and
-/// `MalformedContentLength` on a `Content-Length` that is not a single
-/// non-negative integer — come back as the inner `.Err`, and the stream's own
-/// I/O failures as the outer one: a SERVER must be able to answer a bad client
-/// and keep serving (D13; the client returns the defect from `fetch` —
-/// issues/fixed/one-malformed-request-killed-http-server-serve.md).
+/// The three framing defects — `HttpError.ResponseTooLarge` when the message
+/// is longer than `max_bytes` (0 = no ceiling), `MalformedChunkedBody` on
+/// broken chunk framing and `MalformedContentLength` on a `Content-Length`
+/// that is not a single non-negative integer — come back as the inner `.Err`,
+/// and the stream's own I/O failures as the outer one: a SERVER must be able
+/// to answer a bad client and keep serving (D13; the client returns the defect
+/// from `fetch` — issues/fixed/one-malformed-request-killed-http-server-serve.md).
 /// The keep-alive form: `carry` holds whatever a previous call read PAST the
 /// previous message on this connection, and on return holds whatever this call
-/// read past THIS message. One list per connection, reused across its
-/// messages; pass a fresh empty one for a connection that is used once. It is
-/// an `Rc(RefCell(...))` because the caller and the returned future hold the
-/// same list on purpose (plans/archive/VALUES_BY_DEFAULT.md §3.13), and an `Rc`'s
-/// payload is read-only through the handle (decision 46).
+/// read past THIS message (nothing after a defect). One list per connection,
+/// reused across its messages; pass a fresh empty one for a connection that is
+/// used once. It is an `Rc(RefCell(...))` because the caller and the returned
+/// future hold the same list on purpose
+/// (plans/archive/VALUES_BY_DEFAULT.md §3.13), and an `Rc`'s payload is
+/// read-only through the handle (decision 46).
 ///
 /// This is what makes connection reuse safe. A single `read` can return bytes
 /// belonging to two pipelined messages, and framing the second one by
 /// "whatever arrived next" is request/response smuggling (RFC 9112 §11.2) —
 /// and a heisenbug, because it only shows up when the peer's writes coalesce.
-/// The raw write target of `read_http_message_buffered`'s pre-reserved buffer:
-/// the list stays empty for the whole read (its capacity is the payload), so
-/// this pointer is stable — the list never grows and never reallocates.
-_read_buf_ptr :: (fn(b : &ArrayList(u8)) -> *u8)(
-  match(
-    b.ptr(),
-    .Some(p) => p,
-    .None => (*u8)("")
-  )
-);
 read_http_message_buffered :: (
   fn(
     generic(R : Type),
@@ -620,183 +829,54 @@ read_http_message_buffered :: (
     // An OWNED buffer, not a raw malloc. The future can be ABORTED mid-read
     // (a `fetch` deadline wins `timeout`'s race and aborts the exchange parked
     // in the read below), and an aborted state machine never resumes its body,
-    // so the `free` that used to follow the read loop was unreachable on that
-    // path: every `fetch` that ended in `HttpError.Timeout` while the server
-    // held the connection open leaked the 8 KiB buffer
+    // so a `free` after the read loop would be unreachable on that path
     // (issues/fixed/2026-10-16-a-fetch-that-times-out-leaks-an-8-kib-buffer.md).
-    // The list stays EMPTY — its capacity is the whole payload — and it is
-    // re-read at every `read` call below, so it is live across every
-    // suspension: the state machine owns it, and its dispose — which the
-    // aborted-entry guard reaches through the task's final reference release —
-    // frees the allocation on every exit path, abort included.
-    buf_store := ArrayList(u8).with_capacity(buf_size);
-    // Seed from what the previous message left behind — those bytes are
-    // already this message's, and there may be enough of them that no read is
-    // needed at all.
-    mut(result) := carry.*.*.with_mut(c => {
-      seeded := c.clone();
+    // The list and the framer are live across every suspension, so the state
+    // machine owns both, and its dispose — which the aborted-entry guard
+    // reaches through the task's final reference release — frees them on every
+    // exit path, abort included.
+    mut(buf_store) := ArrayList(u8).with_capacity(buf_size);
+    // The bytes the previous message left behind are this message's first,
+    // and there may be enough of them that no read is needed at all: reading
+    // then would block until the peer sent something it has no reason to
+    // send. So the framer sees them before any read.
+    seeded := carry.*.*.with_mut(c => {
+      s := c.clone();
       c.clear();
-      seeded
+      s
     });
-    // A framing defect ends the read loop and comes back as the `.Err`. The
-    // body is deliberately free of mid-loop `return`s: an async body's state
-    // machine does not lower them, and the closure then fails codegen as
-    // "never fully evaluated".
-    mut(failed) := i32(0);
-    mut(failed_msg) := String.new();
-    // Read until the connection closes or a whole message is in hand. The
-    // FIRST decision is made before any read: the carried-over bytes may
-    // already contain a complete message, and reading in that case would
-    // block until the peer sent something it has no reason to send.
-    mut(done) := false;
-    match(
-      _frame_status(&result, kind),
-      .Complete => {
-        done = true;
-      },
-      .BadContentLength(msg) => {
-        failed = i32(2);
-        failed_msg = msg;
-        done = true;
-      },
-      .NeedMore => ()
+    mut(framer) := message_framer(kind, max_bytes);
+    mut(framed) := match(
+      framer.resume(&seeded),
+      .Yielded(_) => Option(Result(String, HttpError)).None,
+      .Complete(f) => {
+        { message, consumed } := f;
+        _carry_rest(carry, &seeded, consumed);
+        Option(Result(String, HttpError)).Some(message)
+      }
     );
-    while(!done, {
-      // The pointer is re-read from the OWNER at every read, so `buf_store`
-      // is live across this suspension and the state machine keeps it (see
-      // the comment at its declaration).
-      n := try(e.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e)));
-      cond(
-        // 0 bytes means the peer closed the connection. A negative count is
-        // not representable: read() fails with an `IoError` instead, so it
-        // only ever returns a real byte count.
-        (n == usize(0)) => {
-          done = true;
-        },
-        true => {
-          // The ceiling is checked BEFORE the bytes are buffered, so a
-          // hostile body never occupies more than max_bytes + one read.
-          cond(
-            ((max_bytes > usize(0)) && ((result.len() + n) > max_bytes)) => {
-              failed = i32(1);
-              done = true;
-            },
-            true => ()
-          );
-          // Hoisted per read: between two suspensions the pointer is stable
-          // (the list never grows, so it never reallocates).
-          buf := _read_buf_ptr(&buf_store);
-          mut(i) := usize(0);
-          while(!done && (i < n), {
-            result.push((buf.add(i)).*);
-            i = (i + usize(1));
-          });
-          // Stop as soon as the bytes in hand frame a whole message. Extracted
-          // to `_frame_status` because a keep-alive read must ask the SAME
-          // question before its first read: a message already complete in the
-          // carried-over bytes must not cost a read that would block.
-          match(
-            _frame_status(&result, kind),
-            .Complete => {
-              done = true;
-            },
-            .BadContentLength(msg) => {
-              failed = i32(2);
-              failed_msg = msg;
-              done = true;
-            },
-            .NeedMore => ()
-          );
+    // The body is deliberately free of mid-loop `return`s: an async body's
+    // state machine does not lower them.
+    while(framed.is_none(), {
+      // One read into the buffer's spare capacity, committed as its
+      // elements: the framer is lent exactly the bytes read, and 0 of them
+      // (the close) is the empty list. A negative count is not representable:
+      // `read` fails with an `IoError` instead.
+      buf_store.clear();
+      spare := buf_store.spare_capacity().unwrap();
+      n := try(e.await(stream.read(spare, buf_size, e)));
+      buf_store.assume_init(n, spare);
+      match(
+        framer.resume(&buf_store),
+        .Yielded(_) => (),
+        .Complete(f) => {
+          { message, consumed } := f;
+          _carry_rest(carry, &buf_store, consumed);
+          framed = .Some(message);
         }
       );
     });
-    // A chunked body is handed on DECODED: the raw bytes are rewritten as
-    // `headers CRLFCRLF data`, so `parse_response` sees the payload and the
-    // Transfer-Encoding header stays visible on the response.
-    header_end := find_header_end(&result);
-    _framed_out := cond(
-      (failed == i32(1)) => {
-        _release_message(result);
-        Result(String, HttpError).Err(HttpError.ResponseTooLarge)
-      },
-      (failed == i32(2)) => {
-        _release_message(result);
-        Result(String, HttpError).Err(HttpError.MalformedContentLength(failed_msg))
-      },
-      // A message with no body ends at its header section, and its framing
-      // headers must NOT be honoured: a HEAD response's `Content-Length`
-      // describes the body the GET would have had, and a 204's is a lie. The
-      // read loop already stopped here, so anything past the headers belongs
-      // to the next message and is carried, not appended.
-      ((header_end > usize(0)) && _is_bodyless(kind, &result, header_end)) =>
-        Result(String, HttpError).Ok(_split_into_carry(result, header_end + usize(4), carry)),
-      ((header_end > usize(0)) && is_chunked(&result, header_end)) => {
-        body_start := (header_end + usize(4));
-        match(
-          dechunk(&result, body_start),
-          .Done(data, end) => {
-            // Bytes after the terminating chunk belong to the next message.
-            // `_split_message` is not usable here: the value handed on is the
-            // DECODED rewrite, not a prefix of `result`.
-            mut(rest) := ArrayList(u8).new();
-            mut(k) := end;
-            while(k < result.len(), {
-              rest.push(result(k));
-              k = (k + usize(1));
-            });
-            _carry_set(carry, rest);
-            mut(decoded) := ArrayList(u8).with_capacity(body_start + data.len());
-            mut(j) := usize(0);
-            while(j < body_start, {
-              decoded.push(result(j));
-              j = (j + usize(1));
-            });
-            j = usize(0);
-            while(j < data.len(), {
-              decoded.push(data(j));
-              j = (j + usize(1));
-            });
-            _release_message(result);
-            Result(String, HttpError).Ok(String.from_bytes(decoded))
-          },
-          .Incomplete => {
-            _release_message(result);
-            Result(String, HttpError).Err(HttpError.MalformedChunkedBody(`connection closed before the terminating zero chunk`))
-          },
-          .Malformed(msg) => {
-            _release_message(result);
-            Result(String, HttpError).Err(HttpError.MalformedChunkedBody(msg))
-          }
-        )
-      },
-      (header_end > usize(0)) => {
-        body_start := (header_end + usize(4));
-        avail := (result.len() - body_start);
-        Result(String, HttpError).Ok(
-          match(
-            find_content_length(&result, header_end),
-            // `cl < avail`, not `(body_start + cl) < result.len()`: the sum can
-            // overflow usize on a hostile Content-Length.
-            .Length(cl) => cond(
-              (cl < avail) => _split_into_carry(result, body_start + cl, carry),
-              true => String.from_bytes(result)
-            ),
-            // A REQUEST with no framing header ends with its headers; a RESPONSE
-            // with none is delimited by close, so every byte read is body.
-            .Absent => match(
-              kind,
-              .Request => _split_into_carry(result, body_start, carry),
-              _ => String.from_bytes(result)
-            ),
-            // Unreachable: the read loop records `.Invalid` as soon as the header
-            // section is complete.
-            .Invalid(_) => String.from_bytes(result)
-          )
-        )
-      },
-      true => Result(String, HttpError).Ok(String.from_bytes(result))
-    );
-    .Ok(_framed_out)
+    .Ok(framed.unwrap())
   })
 );
 /// Read exactly one HTTP message off `stream`. For a connection used once:
@@ -819,6 +899,8 @@ export(
   is_chunked,
   Dechunk,
   dechunk,
+  Framed,
+  message_framer,
   read_http_message,
   read_http_message_buffered
 );
