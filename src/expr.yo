@@ -2302,6 +2302,22 @@ _bs_param :: (fn(p : &AstExpr) -> Option(AstExpr))(
     )
   )
 );
+/// A labeled result slot `name : &T` / `name : &mut T` (decision 24): the
+/// mode goes on the type, `name : __yo_imm(T)` / `name : __yo_mut(T)`, as
+/// the unlabeled `-> &T` is rewritten (`_is_borrow_result_mode`,
+/// src/evaluator/types/function.yo); a parameter's goes on its label
+/// (`_bs_param`).
+_bs_result_param :: (fn(p : &AstExpr) -> Option(AstExpr))(
+  match(
+    _bs_infix_pair(p, BK_COLON),
+    .Some(pr) => match(
+      if(_bs_label_is_mode(&pr.lhs), Option(_BorrowSigil).None, _borrow_sigil_of(&pr.rhs)),
+      .Some(s) => Option(AstExpr).Some(_bs_with_operands(p, &pr.lhs, _borrow_mode_call1(s.is_mut, &s.inner, &s.tok))),
+      .None => Option(AstExpr).None
+    ),
+    .None => Option(AstExpr).None
+  )
+);
 /// Every argument of `args` through `_bs_param`; `.None` when none changed.
 _bs_params :: (fn(args : &ArrayList(AstExpr)) -> Option(ArrayList(AstExpr)))({
   if(!_bs_any_param_is_target(args), {
@@ -2559,7 +2575,7 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
         .None => ()
       );
       match(
-        _bs_param(&rp.rhs),
+        _bs_result_param(&rp.rhs),
         .Some(nr) => return(Option(AstExpr).Some(_bs_with_operands(e, &rp.lhs, &nr))),
         .None => ()
       );
