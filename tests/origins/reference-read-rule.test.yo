@@ -1055,6 +1055,29 @@ test("A block whose tail names its own reference binding binds the reference", {
   w.n = i32(8);
   assert(s.n == i32(8), "an exclusive lend");
 });
+// A block that binds a call's reference, checks it and ends with it, on the
+// right of `:=` and of `=`
+// (issues/fixed/2026-12-13-a-block-whose-value-is-a-reference-binding-is-e0926.md).
+_RrWorld :: struct(tick : u64, load : i64);
+_rr_pick :: (fn(a : &_RrWorld, b : &_RrWorld) -> &_RrWorld)(cond((a.load > b.load) => a, true => b));
+test("A block whose tail is a checked reference binding is the value of := and of =", {
+  x := _RrWorld(tick : u64(0), load : i64(1));
+  y := _RrWorld(tick : u64(0), load : i64(2));
+  w := {
+    r := _rr_pick(&x, &y);
+    assert(r.load >= i64(0), "checked");
+    r
+  };
+  mut(q) := &x;
+  assert(q.load == i64(1), "q starts at x");
+  q = {
+    r := _rr_pick(&x, &y);
+    assert(r.load >= i64(0), "checked");
+    r
+  };
+  assert(w.load == i64(2), "bound to y");
+  assert(q.load == i64(2), "re-pointed to y");
+});
 // `h` is a parameter: through a local `&mut` borrow, an arm's projection call
 // is E0911
 // (issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md).
