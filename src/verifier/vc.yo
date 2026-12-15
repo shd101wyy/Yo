@@ -54,7 +54,8 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref } :: import("../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot } :: import("../types/definitions.yo");
+{ _result_origin_roots } :: import("../evaluator/values/impl.yo");
 { canonical_module_path } :: import("../utils.yo");
 { unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
@@ -8818,6 +8819,22 @@ _callee_call_term :: (
       .None => ()
     );
   });
+  // The same holds for any result that may keep a `&mut` parameter's borrow
+  // (`-> Writer(buf)`, `-> &mut(i32, buf)`, `-> Option(Impl(...))`): a write
+  // through it after the call reaches the caller's argument, which the
+  // call's havoc and `ensures` pinned at the function's exit.
+  match(
+    _mut_param_kept_by_result(&get_func_type(&fid), &callee_params),
+    .Some(kp) => {
+      _fail_subset(
+        ctx,
+        `a call whose result may keep the borrow of the \`&mut\` parameter '${kp}' (a write through it after the call returns reaches the argument, which the walk does not follow)`,
+        e
+      );
+      return(Option(VcTerm).None);
+    },
+    .None => ()
+  );
   // A METHOD call (`xs.push(v)`) parses with the receiver inside the
   // dot-callee, not among the args; the callee's first param is `self`.
   // Align: the effective argument list is [receiver] ++ args (R1 slice 2).
@@ -9256,6 +9273,19 @@ _bound_member_call_term :: (
     _fail_subset(ctx, `a call of the bound member \`${bm.label}\` whose arguments do not match its parameters`, e);
     return(Option(VcTerm).None);
   });
+  // A result that may keep a `&mut` parameter's borrow (`_callee_call_term`).
+  match(
+    _mut_param_kept_by_result(&bm.member_ty, &callee_params),
+    .Some(kp) => {
+      _fail_subset(
+        ctx,
+        `a call of the bound member \`${bm.label}\` whose result may keep the borrow of the \`&mut\` parameter '${kp}' (a write through it after the call returns reaches the argument, which the walk does not follow)`,
+        e
+      );
+      return(Option(VcTerm).None);
+    },
+    .None => ()
+  );
   if(ctx.label_depth > usize(0), {
     _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is not checked (a runtime-mode, verify+ or unverified function may change any list)"), e);
     return(Option(VcTerm).None);
@@ -10432,6 +10462,53 @@ _first_mut_ref_param :: (fn(fid : &String, params : &ArrayList(String)) -> Optio
     i = (i + usize(1));
   });
   Option(String).None
+});
+/// The first parameter of the function type `ft` (`labels`, in its order)
+/// that is a `&mut` reference and whose borrow the result may keep past the
+/// call: the result's origin covers it (`_result_origin_roots`: an origin it
+/// spells, or an elided one, O2's union of the reference parameters), or the
+/// result holds an opaque `Impl(...)` value, whose elided origin is every
+/// reference parameter (GENERATORS G7). `.None` when there is none.
+_mut_param_kept_by_result :: (fn(ft : &TypeValue, labels : &ArrayList(String)) -> Option(String))({
+  slots := fn_param_slots(ft);
+  roots := _result_origin_roots(ft);
+  opaque := _type_holds_impl(&fn_result_slot(ft), usize(0));
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    if(match(slots.get(i), .Some(s) => t_slot_is_mut_ref(&s), .None => false), {
+      if(opaque || match(&roots, .Some(r) => r.params.contains(&i), .None => false), {
+        return(labels.get(i).cloned());
+      });
+    });
+  });
+  Option(String).None
+});
+/// `t` holds an opaque `Impl(...)` value: itself, or through a reference,
+/// a struct's or an enum's type arguments (an `Option`'s payload), or a
+/// tuple's fields.
+_type_holds_impl :: (fn(t : &TypeValue, depth : usize) -> bool)({
+  if(depth > usize(16), {
+    return(false);
+  });
+  match(
+    t,
+    Rc(.SomeT({ name : hi_nm })) => (hi_nm.* == "Impl"),
+    Rc(.ValueSlot(hi_vs)) => _type_holds_impl(&hi_vs.*, depth + usize(1)),
+    Rc(.Reference(hi_pointee, _, _)) => _type_holds_impl(&hi_pointee.*, depth + usize(1)),
+    Rc(.Struct({ type_arguments : hi_tas })) => _any_holds_impl(&hi_tas.*, depth),
+    Rc(.EnumT({ type_arguments : hi_etas })) => _any_holds_impl(&hi_etas.*, depth),
+    Rc(.Tuple({ field_types : hi_fts })) => _any_holds_impl(&hi_fts.*, depth),
+    _ => false
+  )
+});
+_any_holds_impl :: (fn(ts : &SharedList(TypeValue), depth : usize) -> bool)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    if(match(ts.get(i), .Some(x) => _type_holds_impl(&x, depth + usize(1)), .None => false), {
+      return(true);
+    });
+  });
+  false
 });
 _func_val_id :: (fn(v : &EvalValue) -> String)(
   match(

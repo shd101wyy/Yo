@@ -72,6 +72,15 @@ scope is known only through what the ensures says about the arguments. A
 contract clause that calls such a callee is a subset error
 (`issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md`).
 
+The rebinding describes a `&mut` argument at the callee's exit, so a call
+whose result may keep that borrow is a subset error: the result's origin
+names the `&mut` parameter (`-> Writer(buf)`, `-> &mut(i32, buf)`), elides
+it (the union of the reference parameters), or the result holds an opaque
+`Impl(...)` value. A write through the result after the call returns
+reaches the argument, and the walk does not follow it. A result that keeps
+only another parameter's borrow (`-> &(i32, s)`) does not stop the call
+(`issues/fixed/2026-12-14-the-verifier-pins-a-mut-argument-whose-borrow-a-non-generator-result-carries-past-the-call.md`).
+
 ### Trait contracts (variance + inheritance)
 
 A trait method may carry contracts in its signature, and an `impl`
