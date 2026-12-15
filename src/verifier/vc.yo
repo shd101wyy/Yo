@@ -964,7 +964,10 @@ GenSource :: struct(
   params : ArrayList(String),
   args : ArrayList(VcTerm),
   clauses : ArrayList(AstExpr),
-  made_by_gen : bool
+  made_by_gen : bool,
+  /// A coroutine's (COROUTINES CV-1b): the sort of its resume argument,
+  /// its referent's at a reference `R` (`_coro_resume_sort`).
+  (arg_sort : Option(VcSort)) ?= Option(VcSort).None
 );
 derive(GenSource, Clone);
 /// The result of `f(args).next()` (`_gen_next_term`): its fresh term, the
@@ -1192,6 +1195,10 @@ VcCtx :: struct(
   /// and only from them, equal to the resume's argument at its head
   /// (`_coro_arg_candidate`, COROUTINES Q14).
   loop_coro_cand : Option(String),
+  /// The `yield` that opens the body of the `while(true, …)` loop being
+  /// walked, whose `yields` obligation is owed at the loop's entry and its
+  /// back-edges and assumed at its head (`_head_yield_of`).
+  loop_head_yield : Option(AstExpr),
   /// Every coroutine a call returned, by the name of the call's fresh
   /// result term, as `gen_values` holds generators (`_coro_held`).
   coro_values : HashMap(String, GenSource),
@@ -1259,6 +1266,7 @@ _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String)
     coro_depth : usize(0),
     coro_arg_sort : Rc.new(VcSortNode.BoolS),
     loop_coro_cand : Option(String).None,
+    loop_head_yield : Option(AstExpr).None,
     coro_values : HashMap(String, GenSource).new(),
     coro_states : ArrayList(CoroState).new()
   )
@@ -4798,14 +4806,14 @@ _coro_resume_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Op
     }
   );
   // The resume owes each `accepts` clause about its argument.
-  accepts := ArrayList(StepClause).new();
+  acc_clauses := ArrayList(StepClause).new();
   accepts_idx := ArrayList(usize).new();
-  _step_clauses_of(&source, &String.from(BF_ACCEPTS), &mut accepts, &mut accepts_idx);
+  _step_clauses_of(&source, &String.from(BF_ACCEPTS), &mut acc_clauses, &mut accepts_idx);
   suffix := _site_suffix(e);
   (ai : usize) = usize(0);
-  while(ai < accepts.len(), ai = (ai + usize(1)), {
+  while(ai < acc_clauses.len(), ai = (ai + usize(1)), {
     match(
-      _step_clause_term(ctx, &accepts(ai), &source.params, &source.args, &a_term, &Option(VcTerm).None),
+      _step_clause_term(ctx, &acc_clauses(ai), &source.params, &source.args, &a_term, &Option(VcTerm).None),
       .Some(pt) => _emit(ctx, `accepts#${accepts_idx(ai).to_string()}${suffix}`, ArrayList(VcTerm).new(), &pt),
       .None => {
         return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
@@ -4838,6 +4846,62 @@ _coro_resume_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Op
   ctx.coro_states.push(CoroState(scrut : Rc.clone(scrut), state_ty : info.ty(), source : source, arg : a_term));
   Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
 });
+/// COROUTINES §6, ruling 2: the argument `a` of the call `at` is a
+/// coroutine the walk knows (`c`, `&c`, `&mut c`), passed to a parameter
+/// whose type no longer names its creating function. The callee may resume
+/// it with any argument, so each `accepts` clause is owed of an arbitrary one
+/// (`accepts#K@row:col`, a counter-example names it), and the facts of its
+/// `yields` and `completes` clauses do not follow it.
+_coro_flow_obligations :: (fn(ctx : &mut VcCtx, a : &AstExpr, at : &AstExpr) -> unit)({
+  place := cond(
+    (ast_expr_is_fn_call_of(a, "&mut", Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(a, "&", Option(usize).Some(usize(1)))) => match(_fn_call_args(a).get(usize(0)).cloned(), .Some(p) => p, .None => Rc.clone(a.*)),
+    true => Rc.clone(a.*)
+  );
+  source := match(
+    _coro_held(ctx, &place),
+    .Some(s) => s,
+    .None => {
+      return(());
+    }
+  );
+  acc_clauses := ArrayList(StepClause).new();
+  accepts_idx := ArrayList(usize).new();
+  _step_clauses_of(&source, &String.from(BF_ACCEPTS), &mut acc_clauses, &mut accepts_idx);
+  if(acc_clauses.len() == usize(0), {
+    return(());
+  });
+  sort := match(
+    source.arg_sort.clone(),
+    .Some(s) => s,
+    .None => {
+      _fail_subset(ctx, String.from("a coroutine passed on whose resume argument is outside the subset"), a);
+      return(());
+    }
+  );
+  n := _next_fresh(ctx);
+  any_arg := Rc.new(VcTermNode.Var(name : `__yo_coro_any_arg${n.to_string()}`, sort : sort));
+  suffix := _site_suffix(at);
+  (ai : usize) = usize(0);
+  while(ai < acc_clauses.len(), ai = (ai + usize(1)), {
+    match(
+      _step_clause_term(ctx, &acc_clauses(ai), &source.params, &source.args, &any_arg, &Option(VcTerm).None),
+      .Some(pt) => _emit(ctx, `accepts#${accepts_idx(ai).to_string()}${suffix}`, ArrayList(VcTerm).new(), &pt),
+      .None => ()
+    );
+  });
+});
+/// The sort of the resume argument of the coroutine type `t` (its
+/// referent's at a reference `R`); `.None` outside the subset.
+_coro_resume_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
+  match(
+    gen_type_info_of(t),
+    .Some(gti) => {
+      a_ty := if(t_slot_is_borrow(&gti.resume), t_slot_pointee(&gti.resume), gti.resume.clone());
+      _type_sort(&a_ty)
+    },
+    .None => Option(VcSort).None
+  )
+);
 /// The facts of a `CoroutineState` payload a `match` arm binds: under the
 /// arm's own variant test, the `yields` clauses of the coroutine's function
 /// about a `.Yielded(v)` payload and the resume's argument, or its
@@ -4877,7 +4941,7 @@ _coro_state_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, at : &AstExpr, parts
         variant = String.from("Complete");
       });
       if(kind.len() > usize(0), {
-        test := Rc.new(VcTermNode.Test(ctor : _variant_ctor_name(&st.state_ty, &variant), t : Rc.clone(base)));
+        arm_test := Rc.new(VcTermNode.Test(ctor : _variant_ctor_name(&st.state_ty, &variant), t : Rc.clone(base)));
         clauses := ArrayList(StepClause).new();
         cidx := ArrayList(usize).new();
         _step_clauses_of(&st.source, &kind, &mut clauses, &mut cidx);
@@ -4885,13 +4949,103 @@ _coro_state_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, at : &AstExpr, parts
         while(ci < clauses.len(), ci = (ci + usize(1)), {
           match(
             _step_clause_term(ctx, &clauses(ci), &st.source.params, &st.source.args, &st.arg, &Option(VcTerm).Some(Rc.clone(scrut.*))),
-            .Some(f) => parts.push(_app2(VcOp.ImpOp, &test, &f)),
+            .Some(f) => parts.push(_app2(VcOp.ImpOp, &arm_test, &f)),
             .None => ()
           );
         });
       });
     });
   });
+});
+/// COROUTINES Q14: the `yield` statement that opens the body of a
+/// `while(true, …)` loop of the coroutine being proved (`yield(x)`,
+/// `y := yield(x)`, `y = yield(x)`, `x` a name or a literal). Its head state
+/// is reached only from the loop's entry and its back-edges, and nothing
+/// runs between those and the `yield`, so its `yields` obligation is owed
+/// there, where the state says what the argument of the resume in progress
+/// is, and assumed at the head (`_head_yield_facts`): a fact the walk
+/// derives and checks, as an invariant the body cannot state (the body has
+/// no name for that argument). `.None` for any other loop.
+_head_yield_of :: (fn(ctx : &VcCtx, cond_ast : &Option(AstExpr), body : &ArrayList(AstExpr)) -> Option(AstExpr))({
+  if(ctx.coro_depth == usize(0), {
+    return(Option(AstExpr).None);
+  });
+  is_true := match(cond_ast, .Some(c) => ast_expr_is_atom_of(c, "true"), .None => false);
+  if(!is_true || (body.len() == usize(0)), {
+    return(Option(AstExpr).None);
+  });
+  first := body(usize(0)).clone();
+  y := cond(
+    ast_expr_is_fn_call_of(&first, BF_YIELD, Option(usize).Some(usize(1))) => Rc.clone(first),
+    (ast_expr_is_fn_call_of(&first, ":=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&first, "=", Option(usize).Some(usize(2)))) => _fn_call_args(&first).get(usize(1)).cloned().unwrap(),
+    true => {
+      return(Option(AstExpr).None);
+    }
+  );
+  if(!ast_expr_is_fn_call_of(&y, BF_YIELD, Option(usize).Some(usize(1))), {
+    return(Option(AstExpr).None);
+  });
+  operand := _fn_call_args(&y).get(usize(0)).cloned().unwrap();
+  if(!ast_expr_is_atom(&operand), {
+    return(Option(AstExpr).None);
+  });
+  Option(AstExpr).Some(y)
+});
+/// The head `yield` `y` owes its `yields` clauses in the current state (the
+/// loop's entry, a back-edge).
+_owe_head_yield :: (fn(ctx : &mut VcCtx, y : &AstExpr) -> unit)({
+  if(ctx.path_dead, {
+    return(());
+  });
+  operand := _fn_call_args(y).get(usize(0)).cloned().unwrap();
+  match(
+    _expr_term(ctx, &operand),
+    .Some(v) => {
+      vs := _value_sort(ctx, &operand, &v);
+      _owe_step_clauses(ctx, String.from(BF_YIELDS), &v, &vs, y);
+    },
+    .None => ()
+  );
+});
+/// The head `yield` `y`'s `yields` clauses over the current (havocked head)
+/// state, pushed on the path. False when one is outside the subset.
+_assume_head_yield :: (fn(ctx : &mut VcCtx, y : &AstExpr) -> bool)({
+  operand := _fn_call_args(y).get(usize(0)).cloned().unwrap();
+  v := match(
+    _expr_term(ctx, &operand),
+    .Some(t) => t,
+    .None => {
+      return(false);
+    }
+  );
+  a_cur := match(
+    ctx.vars.get(String.from(_CORO_ARG_CUR)).cloned(),
+    .Some(t) => t,
+    .None => {
+      return(false);
+    }
+  );
+  pnames := ArrayList(String).new();
+  pterms := ArrayList(VcTerm).new();
+  _entry_params(ctx, &mut pnames, &mut pterms);
+  (ki : usize) = usize(0);
+  while(ki < ctx.own_steps.len(), ki = (ki + usize(1)), {
+    cl := ctx.own_steps.get(ki).cloned().unwrap();
+    match(
+      _step_parts(&cl),
+      .Some(parts) => if(parts.kind == BF_YIELDS, {
+        match(
+          _step_clause_term(ctx, &parts, &pnames, &pterms, &a_cur, &Option(VcTerm).Some(Rc.clone(v))),
+          .Some(pt) => ctx.path.push(pt),
+          .None => {
+            return(false);
+          }
+        );
+      }),
+      .None => ()
+    );
+  });
+  true
 });
 /// COROUTINES Q14 (VERDICTS-118's N3): the local `l` a loop of the coroutine
 /// being proved assigns from each of its `yield`s, `l = yield(e)`, and in no
@@ -5645,6 +5799,7 @@ _continue_obligations :: (fn(ctx : &mut VcCtx, at : &AstExpr) -> bool)({
   if(!_check_coro_candidate(ctx, at), {
     return(false);
   });
+  match(ctx.loop_head_yield.clone(), .Some(hy) => _owe_head_yield(ctx, &hy), .None => ());
   inv_terms := ArrayList(VcTerm).new();
   (i : usize) = usize(0);
   while(i < ctx.loop_invariants.len(), {
@@ -6373,6 +6528,8 @@ _loop_core :: (
       coro_cand = _coro_arg_candidate(ctx, &a.body, cond_ast);
     });
   });
+  head_yield := _head_yield_of(ctx, cond_ast, &a.body);
+  match(&head_yield, .Some(hy) => _owe_head_yield(ctx, hy), .None => ());
   // GENERATORS G15b: a generator's item is a fresh constant each iteration,
   // bound like a `for`'s element and of its own sort (the binding the havoc
   // reads the sort from; no obligation sees it). What the name bound before
@@ -6416,6 +6573,13 @@ _loop_core :: (
     return(Option(VcTerm).None);
   });
   ctx.path.push(cond_havoc.unwrap());
+  match(
+    &head_yield,
+    .Some(hy) => if(!_assume_head_yield(ctx, hy), {
+      return(Option(VcTerm).None);
+    }),
+    .None => ()
+  );
   // Optional measure over the havoced state.
   m_havoc := match(
     a.decreases.clone(),
@@ -6446,6 +6610,7 @@ _loop_core :: (
   ctx.loop_measure = a.decreases.clone();
   ctx.head_measure = m_havoc.clone();
   saved_cand := replace(&mut ctx.loop_coro_cand, coro_cand.clone());
+  saved_head_yield := replace(&mut ctx.loop_head_yield, head_yield.clone());
   saved_sites := replace(&mut ctx.break_sites, ArrayList(BreakSite).new());
   ctx.path_dead = false;
   ctx.loop_depth = (ctx.loop_depth + usize(1));
@@ -6486,8 +6651,10 @@ _loop_core :: (
     .None => ()
   );
   bd := _begin_term(ctx, a.body.clone());
-  // The back-edge at the body's end: the candidate is still the argument.
+  // The back-edge at the body's end: the candidate is still the argument,
+  // and the head `yield` owes its clauses here.
   cand_ok := (ctx.path_dead || _check_coro_candidate(ctx, e));
+  match(&head_yield, .Some(hy) => _owe_head_yield(ctx, hy), .None => ());
   // ... and moves to the next one.
   match(
     frame,
@@ -6530,6 +6697,7 @@ _loop_core :: (
   ctx.head_measure = saved_head_measure;
   ctx.loop_for_idx = saved_for_idx;
   ctx.loop_coro_cand = saved_cand;
+  ctx.loop_head_yield = saved_head_yield;
   if(bd.is_none() || !cand_ok, {
     return(Option(VcTerm).None);
   });
@@ -9927,6 +10095,14 @@ _callee_call_term :: (
     );
     i = (i + usize(1));
   });
+  // COROUTINES §6, ruling 2: a coroutine the walk knows, passed on here,
+  // reaches a parameter whose type does not name its function (a generic
+  // `C`, an `Impl(Coroutine(R))`), so the callee may resume it with any
+  // argument: each `accepts` clause must hold of every one.
+  (fi : usize) = usize(0);
+  while(fi < eff_args.len(), fi = (fi + usize(1)), {
+    _coro_flow_obligations(ctx, &eff_args(fi), e);
+  });
   (pbi : usize) = usize(0);
   while(pbi < arg_terms.len(), {
     match(
@@ -10227,7 +10403,7 @@ _callee_call_term :: (
   if(callee_coro && (enss.len() > usize(0)), {
     _ := ctx.coro_values.insert(
       ret_name.clone(),
-      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : enss.clone(), made_by_gen : true)
+      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : enss.clone(), made_by_gen : true, arg_sort : _coro_resume_sort(&info.ty()))
     );
   });
   Option(VcTerm).Some(ret_var)

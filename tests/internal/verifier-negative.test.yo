@@ -587,3 +587,97 @@ test("G15b: a consumer of a hand-written iterator's result assumes nothing of it
   assert(all_nonneg.outcome == "subset-error", `all_nonneg is a subset-error, got ${all_nonneg.outcome}: ${all_nonneg.subset_construct}`);
   assert(all_nonneg.subset_construct.contains(String.from("a `for` over a hand-written iterator's result")), `the construct names the for: ${all_nonneg.subset_construct}`);
 });
+
+// COROUTINES CV-1b (plans/backlog/COROUTINES.md §6): `accepts`, `yields` and
+// `completes` are PROVED. The body owes `yields` at each `yield` and `completes`
+// at each `return`, a `try`'s failure and its end, and assumes `accepts` where a
+// resume enters; a consumer owes `accepts` at `c.resume(a)`, and of every
+// argument where the coroutine flows to a generic consumer (ruling 2).
+test("CV-1b: §6's `running_mean` proves: `yields` at its `yield`, `completes` at its end, `accepts` assumed at each resume", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/valid/coro-mean.yo"), io);
+  assert(reports.len() == usize(1), `one function in the fixture, got ${reports.len().to_string()}`);
+  mean := _report_at(&reports, usize(0));
+  assert(mean.outcome == "ok", `running_mean proves, got ${mean.outcome}: ${mean.subset_construct}`);
+  assert(_count_named(&mean, String.from("/yields#1@"), String.from("proved")) == usize(1), "the `yield` owes the clause");
+  assert(_count_named(&mean, String.from("/completes#2@"), String.from("proved")) == usize(1), "the body's end owes `completes`");
+  assert(_count_named(&mean, String.from("loop-invariant-iterate"), String.from("proved")) == usize(1), "the invariant carries the `accepts` fact of the argument in hand");
+});
+
+test("CV-1b: a script relates each value that leaves to the argument of the same resume", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/valid/coro-exchange.yo"), io);
+  exchange := _report_at(&reports, usize(0));
+  assert(exchange.outcome == "ok", `exchange proves, got ${exchange.outcome}: ${exchange.subset_construct}`);
+  assert(_count_named(&exchange, String.from("/yields#1@"), String.from("proved")) == usize(1), "`v == a * 2` with `a` the first resume's argument");
+  assert(_count_named(&exchange, String.from("/completes#2@"), String.from("proved")) == usize(1), "`r >= a` with `a` the second resume's argument");
+});
+
+test("CV-1b: in a loop, the argument of the resume in progress is the local each `yield` assigns, or is pinned by the `yield` that opens the body (Q14)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  halve := _report_at(&_verify_fixture(String.from("./tests/spec/fixtures/valid/coro-accepts-kept-under-erase.yo"), io), usize(0));
+  assert(halve.outcome == "ok", `halve proves through \`x = yield(...)\`, got ${halve.outcome}: ${halve.subset_construct}`);
+  assert(_count_named(&halve, String.from("/yields#1@"), String.from("proved")) == usize(1), "`v <= a` at the `yield` inside the loop");
+  fill := _report_at(&_verify_fixture(String.from("./tests/spec/fixtures/valid/coro-fill-old-mut-arg.yo"), io), usize(0));
+  assert(fill.outcome == "ok", `fill proves at a \`&mut\` argument, got ${fill.outcome}: ${fill.subset_construct}`);
+  assert(_count_named(&fill, String.from("/yields#1@"), String.from("proved")) >= usize(2), "the opening `yield` owes the clause at the loop's entry and its back-edge");
+});
+
+test("CV-1b: a coroutine that yields a value its clause forbids is refuted at the `yield`, naming the value", {
+  if(!_have_z3(), {
+    return(());
+  });
+  countdown := _report_at(&_verify_fixture(String.from("./tests/spec/fixtures/negative/coro-yields-violated.yo"), io), usize(0));
+  assert(countdown.outcome == "refuted", `countdown is refuted, got ${countdown.outcome}: ${countdown.subset_construct}`);
+  assert(_refuted_with(&countdown, String.from("/yields#0@"), String.from("__yo_yield_item")), "the counter-example names the value");
+});
+
+test("CV-1b: `completes` is refuted at each exit: a `return`, a `try`'s failure and the body's end", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/coro-completes-violated.yo"), io);
+  assert(reports.len() == usize(2), `_check and exits, got ${reports.len().to_string()}`);
+  exits := _report_at(&reports, usize(1));
+  assert(exits.outcome == "refuted", `exits is refuted, got ${exits.outcome}: ${exits.subset_construct}`);
+  assert(_count_named(&exits, String.from("/completes#0@"), String.from("refuted")) == usize(3), "one refutation per exit");
+  assert(_refuted_with(&exits, String.from("/completes#0@"), String.from("__yo_coro_result")), "the counter-example names the result");
+});
+
+test("CV-1b: a consumer owes `accepts` at each `resume`: the first proves, the second is refuted", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/coro-accepts-violated.yo"), io);
+  assert(reports.len() == usize(2), `summer and main, got ${reports.len().to_string()}`);
+  assert(_report_at(&reports, usize(0)).outcome == "ok", "summer proves");
+  consumer := _report_at(&reports, usize(1));
+  assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
+  assert(_count_named(&consumer, String.from("/accepts#0@18:"), String.from("proved")) == usize(1), "`c.resume(1)` keeps `a >= 0`");
+  assert(_count_named(&consumer, String.from("/accepts#0@19:"), String.from("refuted")) == usize(1), "`c.resume(-1)` breaks it");
+});
+
+test("CV-1b: a coroutine handed to a generic consumer owes `accepts` of every argument where it flows (ruling 2)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/coro-accepts-generic-consumer.yo"), io);
+  consumer := _report_at(&reports, reports.len() - usize(1));
+  assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
+  assert(_refuted_with(&consumer, String.from("/accepts#0@"), String.from("__yo_coro_any_arg")), "the counter-example is an argument `accepts` rejects");
+});
+
+test("CV-1b: a clause that cannot run is proved where every function must be (D14): this one is refuted", {
+  if(!_have_z3(), {
+    return(());
+  });
+  ranged := _report_at(&_verify_fixture(String.from("./tests/spec/fixtures/negative/coro-clause-cannot-run.yo"), io), usize(0));
+  assert(ranged.outcome == "refuted", `ranged is refuted, got ${ranged.outcome}: ${ranged.subset_construct}`);
+  assert(_count_named(&ranged, String.from("/yields#0@"), String.from("refuted")) == usize(1), "the quantified clause is refuted at the `yield`");
+});

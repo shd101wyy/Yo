@@ -41,6 +41,7 @@ json :: import("std/encoding/json");
 { get_current_target } :: import("../target.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_call_args_unmarked, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
+{ coro_step_clause_key, strip_proved_step_checks } :: import("../evaluator/builtins/gen.yo");
 {
   probe_solver,
   run_z3_script,
@@ -1649,6 +1650,11 @@ verify_and_strip_tasks :: (
           ki = (ki + usize(1));
         });
         reports(ri).ensures_erased = strip_proved_ensures_asserts(&st.func_val, &_in_splice_order(&erasable, &st.ensures_spliced));
+        // COROUTINES CV-1b: a coroutine's `yields` and `completes` checks,
+        // by the same rules (`_strip_step_checks`).
+        if(reports(ri).outcome == "ok", {
+          reports(ri).ensures_erased = (reports(ri).ensures_erased + _strip_step_checks(&st, &reports(ri).obligations));
+        });
         reports(ri).ensures_kept = _ensures_asserts_of(&reports(ri).obligations, &st.ensures_spliced, &kept);
       },
       .None => ()
@@ -2365,6 +2371,50 @@ _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
     return(Option(String).None);
   });
   Option(String).Some(String.from("a `yields` clause on a function whose body does not end in a `gen` expression (a hand-written iterator's result)"))
+});
+/// COROUTINES CV-1b: under `--proved-checks erase`, the run-time checks of
+/// each `yields` and `completes` clause of a function whose body ends in a
+/// `coro` expression leave the body when the verifier proved the clause at
+/// every site it owed it (`yields#K@row:col`, `completes#K@row:col`) with no
+/// unenforced assumption on the path (SAFE_MODE_5B §5.1 rules 1 and 3; the
+/// caller checks rule 2, the function is `ok`). An `accepts` check is never
+/// removed: it is a resume's entry guard, which the body's proofs assume.
+/// The number of checks removed.
+_strip_step_checks :: (fn(t : &VerifyTask, obligations : &ArrayList(VerifyFnObligation)) -> usize)({
+  if(!_tail_is_coro(&t.body), {
+    return(usize(0));
+  });
+  (n : usize) = usize(0);
+  (k : usize) = usize(0);
+  while(k < t.ensures_exprs.len(), k = (k + usize(1)), {
+    clause := t.ensures_exprs(k).clone();
+    kind := cond(
+      ast_expr_is_fn_call_of(&clause, BF_YIELDS, Option(usize).None) => String.from("yields"),
+      ast_expr_is_fn_call_of(&clause, BF_COMPLETES, Option(usize).None) => String.from("completes"),
+      true => String.new()
+    );
+    if(kind.len() > usize(0), {
+      marker := `/${kind}#${k.to_string()}@`;
+      (proved : usize) = usize(0);
+      (other : usize) = usize(0);
+      (oi : usize) = usize(0);
+      while(oi < obligations.len(), oi = (oi + usize(1)), {
+        obl := obligations(oi).clone();
+        if(obl.name.contains(marker.clone()), {
+          ok_here := (obl.elidable && match(&obl.verdict, .Proved(_) => true, _ => false));
+          if(ok_here, {
+            proved = (proved + usize(1));
+          }, {
+            other = (other + usize(1));
+          });
+        });
+      });
+      if((proved > usize(0)) && (other == usize(0)), {
+        n = (n + strip_proved_step_checks(&coro_step_clause_key(&clause)));
+      });
+    });
+  });
+  n
 });
 /// `e` ends in a `coro(...)` call: the call itself, or a block whose last
 /// statement does.

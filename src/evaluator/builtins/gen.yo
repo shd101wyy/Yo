@@ -96,7 +96,9 @@ pragma(Pragma.AllowUnsafe);
   note_discarded_yield,
   is_discarded_yield,
   note_yield_entry_block,
-  CORO_ARG_SNAPSHOT_PREFIX
+  CORO_ARG_SNAPSHOT_PREFIX,
+  note_stripped_statement,
+  is_stripped_statement
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
@@ -374,8 +376,44 @@ derive(GenTypeInfo, Clone);
 /// that enters after them as a second argument: the `accepts` checks and the
 /// `old(...)` snapshots of the argument (COROUTINES §6, CV-1).
 (g_coro_entry_yields : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// COROUTINES CV-1b: the `yields` and `completes` checks spliced into a
+/// `coro` body, by their clause (`coro_step_clause_key`): each template
+/// `_splice_coro_checks` builds (`g_coro_check_templates`, by the template's
+/// id) and every copy `_fresh_check` makes of one (`g_coro_step_checks`).
+/// `--proved-checks erase` strips a clause's copies when the verifier proved
+/// it at every site (`strip_proved_step_checks`, SAFE_MODE_5B §5.1). An
+/// `accepts` check is never recorded: it is a resume's entry guard.
+(g_coro_check_templates : RefCell(HashMap(usize, String))) = RefCell(HashMap(usize, String)).new(HashMap(usize, String).new());
+(g_coro_step_checks : RefCell(HashMap(String, ArrayList(usize)))) = RefCell(HashMap(String, ArrayList(usize))).new(HashMap(String, ArrayList(usize)).new());
+(g_coro_step_owned : OwnedKeys) = owned_keys_new();
+/// A per-step clause's key: the position of its token, `module:row:col`.
+coro_step_clause_key :: (fn(clause : &AstExpr) -> String)({
+  t := ast_expr_token(clause);
+  `${t.*.module_path.*}:${t.*.row.to_string()}:${t.*.column.to_string()}`
+});
+/// Strip every spliced check of the clause `key` (`g_coro_step_checks`);
+/// the number of checks stripped.
+strip_proved_step_checks :: (fn(key : &String) -> usize)({
+  ids := g_coro_step_checks.with({ k : &key.* }(m) => match(m.get(k.clone()).cloned(), .Some(xs) => xs, .None => ArrayList(usize).new()));
+  (n : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < ids.len(), i = (i + usize(1)), {
+    sid := ids.get(i).copied().unwrap();
+    if(!is_stripped_statement(sid), {
+      note_stripped_statement(sid);
+      n = (n + usize(1));
+    });
+  });
+  n
+});
 /// Forget the generator types the module `owner` made.
 purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
+  step_keys := owned_keys_take(&g_coro_step_owned, owner);
+  (ski : usize) = usize(0);
+  while(ski < step_keys.len(), ski = (ski + usize(1)), {
+    sk := step_keys(ski).clone();
+    _sc := g_coro_step_checks.with_mut({ sk : sk.clone() }(m) => m.remove(&sk));
+  });
   sites := owned_keys_take(&g_gen_yields_owned, owner);
   (si : usize) = usize(0);
   while(si < sites.len(), si = (si + usize(1)), {
@@ -4244,7 +4282,22 @@ _rename_marked :: (fn(e : &AstExpr, copy : &String) -> AstExpr)(
 _fresh_check :: (fn(c : &AstExpr) -> AstExpr)({
   g_yields_copy_counter = (g_yields_copy_counter + usize(1));
   copy := g_yields_copy_counter;
-  _rename_marked(c, &copy.to_string())
+  fresh := _rename_marked(c, &copy.to_string());
+  // A copy of a `coro` body's `yields` or `completes` check is recorded
+  // under its clause, for `--proved-checks erase` (CV-1b).
+  match(
+    g_coro_check_templates.with({ id : ast_expr_id(c) }(m) => m.get(&id).cloned()),
+    .Some(key) => {
+      fid := ast_expr_id(&fresh);
+      g_coro_step_checks.with_mut({ key, fid }(m) => {
+        ids := match(m.remove(&key), .Some(xs) => xs, .None => ArrayList(usize).new());
+        ids.push(fid);
+        m.insert(key, ids);
+      });
+    },
+    .None => ()
+  );
+  fresh
 });
 /// The identifiers `e` reads outside every `old(...)`, with their tokens. A
 /// member name (`x.f`) is not a read.
@@ -5064,6 +5117,13 @@ _with_tail_call :: (fn(body : &AstExpr, new_call : &AstExpr) -> AstExpr)({
     Rc(.Atom(_, _)) => Rc.clone(new_call.*)
   )
 });
+/// The check template `check` of the clause `cl`: every copy of it is one of
+/// that clause's checks (`_fresh_check`, `g_coro_step_checks`).
+_record_step_template :: (fn(check : &AstExpr, cl : &AstExpr) -> unit)({
+  key := coro_step_clause_key(cl);
+  g_coro_check_templates.with_mut({ id : ast_expr_id(check), key : key.clone() }(m) => m.insert(id, key));
+  owned_keys_record(&g_coro_step_owned, &key);
+});
 /// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
 /// module), spliced where each runs.
 _splice_coro_checks :: (
@@ -5107,14 +5167,18 @@ _splice_coro_checks :: (
         from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_YIELDS_ITEM));
-        yield_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed")));
+        yc := contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed"));
+        _record_step_template(&yc, &cl);
+        yield_checks.push(yc);
       },
       true => {
         from := ArrayList(String).new();
         from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_CORO_RET));
-        end_checks.push(contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed")));
+        ec := contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed"));
+        _record_step_template(&ec, &cl);
+        end_checks.push(ec);
       }
     );
   });
@@ -5325,5 +5389,7 @@ export(
   fill_yields_checks,
   coro_body_completes_checks,
   coro_body_return_type,
-  is_coro_entry_yield
+  is_coro_entry_yield,
+  coro_step_clause_key,
+  strip_proved_step_checks
 );
