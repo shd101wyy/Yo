@@ -407,7 +407,7 @@ export(main);
   read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
   `Rc.make_mut(&mut h)`.
 - `Box`, `Rc` and `Arc` implement `Display`, `Debug`, `Eq`, `Ord` and `Hash`
-  by payload (`${err}` prints an `AnyError`; `a == b` compares payloads).
+  by payload (`${err}` prints an `AnyError`).
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - The count is read through the type: `Rc.strong_count(&h)`
