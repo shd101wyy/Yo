@@ -35,7 +35,7 @@ pragma(Pragma.AllowUnsafe);
 { t_refine_inner, some_t_bounds, TypeValue, TypeValueNode, no_types, no_levels, slot_pointee_at, fn_param_by_value_at, fn_param_mut_ref_flags, no_flags, shared_list, no_labels, t_slot_pointee, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_dyn, t_dyn_payload_wrapper } :: import("../../types/creators.yo");
 { is_dyn_type, is_some_type, is_function_type, is_reference_struct_type, is_boxed_type, is_shared_cell_type_name, cell_handle_view, is_atomic_counted_handle_type, is_pointer_type, can_optimize_as_nullable_pointer, is_unique_box_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ resolve_cell_chain, is_closure_capture_struct, type_contains_some_type_deep, get_all_some_types, type_is_move_only, move_only_reason, dyn_member_is_method, dyn_member_unsafe_reason, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, is_future_value_type, is_clone_trait_type } :: import("../../types/utils.yo");
+{ resolve_cell_chain, is_opaque_value_type, is_closure_capture_struct, type_contains_some_type_deep, get_all_some_types, type_is_move_only, move_only_reason, dyn_member_is_method, dyn_member_unsafe_reason, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, is_future_value_type, is_clone_trait_type } :: import("../../types/utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -1052,7 +1052,13 @@ _reject_dyn_of_dyn :: (fn(ty : &TypeValue, tok : &Token) -> Result(unit, AnyErro
 _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue, ctx : &mut EvalContext, caller_env : &Environment) -> Result(ArrayList(EvalValue), AnyError))({
   trait_vals := ArrayList(EvalValue).new();
   // Resolve trait methods on the UNDERLYING type when the payload is an Rc.
-  method_lookup_type := _unwrap_box_for_method_lookup(value_type);
+  // An opaque `Impl(...)` value lent as `dyn(&mut g)` (`g := nums()`, a
+  // generator or a coroutine) is its hidden concrete type, on which the impl
+  // methods are registered: looked up under the opaque type, every slot was
+  // empty and the vtable named wrappers never emitted
+  // (issues/fixed/2026-12-15-a-dyn-over-a-lent-impl-value-emits-a-vtable-without-its-wrappers.md).
+  unwrapped := _unwrap_box_for_method_lookup(value_type);
+  method_lookup_type := if(is_opaque_value_type(&unwrapped), resolve_cell_chain(&unwrapped), unwrapped);
   match(
     dyn_type,
     Rc(.DynT(required_trait_types : rtt)) => {
