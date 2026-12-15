@@ -1024,6 +1024,42 @@ test("A projection call is a reference result leaf, in an arm and in a block", {
   e.n = (e.n + i32(1));
   assert(s.n == i32(27), "a block-local reference binding as the tail");
 });
+// A projection recursing through `recur` is a projection call of itself, in
+// an arm and as a block's tail, at `&mut T` and at `&T`
+// (issues/fixed/2026-12-14-a-recursive-projection-written-with-recur-is-rejected.md).
+_rr_last_mut :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)(
+  cond(
+    ((i + usize(1)) >= xs.len()) => xs.index_mut(i),
+    true => recur(xs, i + usize(1))
+  )
+);
+_rr_last :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)(
+  cond(
+    ((i + usize(1)) >= xs.len()) => xs.index(i),
+    true => recur(xs, i + usize(1))
+  )
+);
+_rr_down :: (fn(h : &mut _RrS, k : i32) -> &mut _RrS)(
+  if(k == i32(0), h, {
+    h.n = (h.n + i32(1));
+    recur(h, k - i32(1))
+  })
+);
+test("A projection recursing through recur is a projection call", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(5));
+  xs.push(i32(7));
+  m := _rr_last_mut(&mut xs, usize(0));
+  m.* = i32(2);
+  assert(xs(usize(2)) == i32(2), "the last element, written through");
+  assert(xs(usize(0)) == i32(1), "the first is kept");
+  assert(_rr_last(&xs, usize(0)).* == i32(2), "the `&T` twin reads it");
+  mut(s) := _RrS(n : i32(0));
+  t := _rr_down(&mut s, i32(3));
+  t.n = (t.n + i32(10));
+  assert(s.n == i32(13), "three steps, then written through the block tail's result");
+});
 test("A discarded chain of references reads each leaf as the reference", {
   mut(s) := _RrS(n : i32(0));
   _rr_statements(&mut s, true);

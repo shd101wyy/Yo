@@ -3710,14 +3710,15 @@ _projection_call_tail :: (fn(call : &AstExpr, is_mut : bool) -> AstExpr)({
 /// block ends with), the keyword form `comptime(...)`, or a name in the
 /// compiler's reserved `__yo_` namespace. A compiler form is evaluated as
 /// written, under its position's expected type (`dyn(&v)` names its Dyn
-/// from it).
+/// from it). `recur(...)` is the one builtin head that is a call: it calls
+/// the enclosing function, a projection when its result is `&T`/`&mut T`.
 _is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, pcl_callee, _, pcl_infix, _)) => (
       !pcl_infix.* && !ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !ast_expr_is_fn_call_of(e, BK_COMPTIME, Option(usize).None) && match(
         &pcl_callee.*,
-        Rc(.Atom(_, pcl_tok)) => !((pcl_tok.*.*.kind == TokenKind.Operator) || (is_builtin_call_head_name(&pcl_tok.*.*.value.*) || pcl_tok.*.*.value.*.starts_with("__yo_"))),
+        Rc(.Atom(_, pcl_tok)) => !((pcl_tok.*.*.kind == TokenKind.Operator) || ((is_builtin_call_head_name(&pcl_tok.*.*.value.*) && (pcl_tok.*.*.value.* != BF_RECUR)) || pcl_tok.*.*.value.*.starts_with("__yo_"))),
         _ => true
       )
     ),
