@@ -64,6 +64,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [CAPABILITIES](./CAPABILITIES.md)：签名就是能力清单（`io : Io`、分配器、`Result`）、
   `yo effects`，以及作为参数传入的 trait 值形式的处理器。
 - [ASYNC_AWAIT](./ASYNC_AWAIT.md)：单线程事件循环上的 `io.async`/`io.await`。
+- [GENERATORS](./GENERATORS.md)：`gen` 与 `coro` 体、`yield`、`resume` 与逐步契约。
 - [STD_SYS_MODULE](./STD_SYS_MODULE.md)：事件循环背后的各平台异步 I/O 后端。
 - [PARALLELISM](./PARALLELISM.md)：`Thread(T)` 与 `ThreadPool`。
 - [THREAD_SAFETY](./THREAD_SAFETY.md)：`Send`/`Sync`、原子操作与 `std/sync`。

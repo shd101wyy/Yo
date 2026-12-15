@@ -204,9 +204,119 @@ state: `Callbacks :: struct(report : (fn(code : i32) -> unit))`, called as
 caller's runtime locals (use a closure, `=>`, and an `Impl(Fn(...))`
 parameter for that).
 
+## Handlers that suspend
+
+An operation that answers by returning cannot wait: a function has no way to
+stop and be continued later by someone else. A computation that has to ask a
+question and continue with the answer, possibly after the holder has done
+something else, is written as a **coroutine**
+([GENERATORS.md](./GENERATORS.md#coroutines-take-a-value-at-each-resume)). Its
+body `yield`s the request and receives the answer as the value of the `yield`;
+the code that holds the coroutine is the handler, and it answers by calling
+`resume`.
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+// The interface the driver answers with: an ordinary trait.
+Lookup :: trait(
+  lookup : (fn(self : &mut Self, name : &String) -> i64)
+);
+
+Table :: struct(base : i64, asked : usize);
+impl(
+  Table,
+  Lookup(
+    lookup : (fn(self : &mut Self, name : &String) -> i64)({
+      self.asked = (self.asked + usize(1));
+      self.base + i64(name.len())
+    })
+  )
+);
+
+// The computation cannot call the handler: it suspends and says what it needs.
+total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
+  coro((_first : i64) => {
+    a := yield(String.from("alpha"));
+    b := yield(String.from("be"));
+    a + b
+  })
+);
+
+// The driver holds the coroutine and the handler, and resumes with each answer.
+run :: (
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64), H <: Lookup)) -> i64
+)({
+  mut(answer) := i64(0);
+  while(true, {
+    match(
+      c.resume(answer),
+      .Yielded(name) => {
+        answer = env.lookup(&name);
+      },
+      .Complete(r) => {
+        return(r);
+      }
+    );
+  });
+  i64(0)
+});
+
+main :: (fn() -> unit)({
+  mut(c) := total();
+  mut(env) := Table(base : i64(100), asked : usize(0));
+  r := run(&mut c, &mut env);
+  assert(r == i64(207), "105 + 102");
+  assert(env.asked == usize(2), "two requests");
+});
+export(main);
+```
+
+- The continuation is the coroutine value. It is move-only, so it resumes
+  once per answer and cannot be copied; the holder may move it between
+  resumes and stop resuming at any point: dropping a suspended coroutine drops
+  the locals it owns at that state.
+- Only the `coro` body suspends. A function the body calls cannot `yield` for
+  it (E0941): the helper computes what the body hands out, `yield(helper(...))`,
+  and the body's own text holds each `yield`.
+- The first `resume` supplies the body's parameter, so nothing is asked before
+  the first `yield`. The value of each later `yield` is the answer to the
+  request it handed out.
+- The body does not `io.await` (E0945). A driver that has to wait for the
+  answer awaits it between two resumes, in its own `io.async` body, which may
+  hold the coroutine across the `await`. A driver that resumes later parks the
+  coroutine as `Option(type_of(c))`, since its `Impl` type has no name.
+- The protocol can be stated with `accepts`, `yields` and `completes` on the
+  function that returns the coroutine; they run as asserts at each step
+  ([GENERATORS.md](./GENERATORS.md#contracts-per-step-accepts-yields-completes)).
+- A coroutine is not a handler a callee can find: a resume returns to the
+  statement after the call, and the failure of a step is the coroutine's
+  `Return`, a `Result`, so the one-kind-of-exit rule holds on both sides.
+
+## Proving against a handler's contract
+
+A call through a handler is a trait call, and the verifier proves the caller
+from the contract the trait declares, never from an implementation. The
+handler's trait states what an operation needs (`requires`) and promises
+(`ensures`); a function that takes the handler as `Impl(Tr)`, as a bounded type
+variable or as `&Dyn(Tr)` is proved once for every handler. Each `impl` is
+proved against the same contract in its own tasks, and an `impl` member that
+declares no clause inherits the trait's and asserts it at run time. A trait
+whose contract speaks about the state behind `self` names that state through
+an observer, a `self : &Self` member the contract reads. The rules and
+examples are in
+[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-contracts-variance--inheritance),
+[the observers](./FORMAL_VERIFICATION.md#observers-a-contract-about-a-handlers-state)
+and
+[the generic call rule](./FORMAL_VERIFICATION.md#generic-functions).
+
 ## See also
 
 - [ASYNC_AWAIT.md](./ASYNC_AWAIT.md): `Io`, futures and tasks.
 - [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md): allocator arguments.
 - [ERROR_HANDLING.md](./ERROR_HANDLING.md): `Result`, `try` and `AnyError`.
 - [TRAITS.md](./TRAITS.md): traits, `Impl` and `Dyn`.
+- [GENERATORS.md](./GENERATORS.md): `gen`, `coro` and `resume`.
+- [CLOSURES.md](./CLOSURES.md): a closure as a one-operation handler.
+- [FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md): contracts, observers and the call rule.

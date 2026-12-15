@@ -230,6 +230,66 @@ use_t1(point); // 10
 use_t2(point); // 20
 ```
 
+## A trait as an interface: handlers and contracts
+
+A trait is also how a function takes a capability it has no type for: the
+trait is the interface, an operation is a method, and a **handler** is a value
+of a type that implements it, passed as a parameter
+([CAPABILITIES.md](./CAPABILITIES.md#handlers)). The receiver is part of the
+interface: `self : &mut Self` changes the handler's state and lends it
+exclusively for the call, `self : &Self` may be called by several holders. An
+operation answers by returning; one that can fail returns a `Result`.
+
+A member's `requires` and `ensures` are the interface's contract. A caller is
+proved from the contract, never from an implementation, and each `impl` is
+proved against it once ([FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-contracts-variance--inheritance)).
+
+```yo
+{ assert } :: import("std/assert");
+
+// An interface is a trait. Its contract is the `requires` and `ensures` of its
+// members; `count` is an observer: the contract reads it.
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+// Each impl member that declares no clause inherits the trait's.
+impl(
+  i64,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.*),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+// A handler is taken as a bounded type variable, `Impl(Counter)` or `&mut Dyn(Counter)`.
+twice :: (fn(generic(C : Type), c : &mut C, where(C <: Counter), requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(2)))) -> unit)({
+  c.tick();
+  c.tick();
+});
+
+main :: (fn() -> unit)({
+  mut(n) := i64(3);
+  twice(&mut n);
+  assert(n == i64(5), "3 + 2");
+});
+export(main);
+```
+
+- A member an `impl` writes as a function literal and gives no clause
+  inherits the trait's clauses and asserts them at run time, whether it is
+  called directly, through a bound or through a `Dyn`. A named function bound to
+  a member declares its own, and one that declares none is E0633.
+- A member with a `self : &Self` receiver, a result and no clause that a clause
+  of the same trait reads is an **observer**: it names state behind `self`.
+  Each implementation of one is a single expression with a value on every path
+  (E0637 otherwise).
+- A trait object (`&Dyn(Counter)`) and a bounded type variable are called the
+  same way: the member's contract, once, for every handler.
+
 ## Impl Types
 
 `Impl(TraitName)` creates a type representing any type that implements the specified trait(s). This is similar to `impl Trait` in Rust.
