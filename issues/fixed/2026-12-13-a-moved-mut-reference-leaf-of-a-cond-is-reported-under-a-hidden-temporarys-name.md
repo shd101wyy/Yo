@@ -45,3 +45,9 @@ same name appears through R-ASSIGN's `r = cond(c => a, true => b)`.
 
 To add with the fix: `tests/origins/unsound/p1b-repoint-chain-mut-moved.yo` (E0901 today) gains a
 `comptime_expect_error` twin in `tests/borrow-spelling.test.yo` naming `a`.
+
+## Fix
+
+Already fixed on develop by #2476 (`fix(origins)`, v0.2.89), which moved the chain-leaf consumption to `consume_moved_chain_leaf_list` (`src/evaluator/utils.yo`): the leaf's own variable (`ExprInfo.source_variable`) is consumed, not the arm's temporary. On develop at `239c917dc` the reproducer reports `use of moved value: `a`` at the later use, `tmp/c4.yo:10:3`, with the note "value moved here" at the leaf (8:18); the same holds through R-ASSIGN's `r = cond(c => a, true => b)`. The v0.2.88 seed still prints the temporary's name.
+
+Lane `diag` adds the missing tests: `tests/borrow-spelling.test.yo` gains two `comptime_expect_error` cases (`bs_cond_moved_leaf`, `bs_cond_moved_leaf_assigned`) that pin the name `a`.
