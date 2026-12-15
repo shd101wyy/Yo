@@ -1,0 +1,43 @@
+// GENERATORS §7 (issues/fixed/2026-12-14-a-consumer-assumes-a-hand-written-iterators-yields-clause.md):
+// `count`'s body is not a `gen` expression, so no `yield` owes its `yields` clause and
+// nothing proves it; here it is false (the first item is -5). A consumer that assumed
+// it would prove `first` and `all_nonneg`, which return -5 and false: each is a
+// subset error.
+pragma(Pragma.Verify);
+Count :: struct(i : i32, n : i32);
+impl(
+  Count,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))(
+      cond(
+        (self.i < self.n) => {
+          v := self.i;
+          self.i = (self.i + i32(1));
+          .Some(v)
+        },
+        true => .None
+      )
+    )
+  )
+);
+count :: (fn(n : i32, ensures(yields(g, v => (v >= i32(0))))) -> (g : Count))(
+  Count(i : i32(-5), n : n)
+);
+first :: (fn(n : i32, ensures(r >= i32(0))) -> (r : i32))(
+  match(
+    count(n).next(),
+    .Some(x) => x,
+    .None => i32(0)
+  )
+);
+all_nonneg :: (fn(n : i32, ensures(r)) -> (r : bool))({
+  mut(ok) := true;
+  for(count(n), v => {
+    invariant(ok);
+    if(v < i32(0), {
+      ok = false;
+    });
+  });
+  ok
+});

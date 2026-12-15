@@ -723,4 +723,27 @@ test("a yields clause no check reaches is E0948; statements before the gen are c
     });
     _g := f(i32(1));
   }, "The body returns before its `gen` expression");
+  // A capture named for the parameter the clause reads, holding another value:
+  // the clause is about the parameter, its check at a `yield` would read the
+  // capture (issues/fixed/2026-12-14-a-yields-clause-reads-a-capture-named-for-another-parameter.md).
+  comptime_expect_error({
+    pick :: (fn(n : i32, m : i32, ensures(yields(g, v => (v == n)))) -> (g : Impl(Iterator(Item := i32))))(
+      gen({ n : m }() => {
+        yield(n);
+      })
+    );
+    _g := pick(i32(1), i32(2));
+  }, "the generator's `n` is a capture of something else");
+});
+test("a yields clause reads a parameter the generator captures as itself, `{ n : n }` (G15b)", {
+  pick :: (fn(n : i32, ensures(yields(g, v => (v == n)))) -> (g : Impl(Iterator(Item := i32))))(
+    gen({ n : n }() => {
+      yield(n);
+    })
+  );
+  mut(got) := i32(0);
+  for(pick(i32(1)), v => {
+    got = v;
+  });
+  assert(got == i32(1), "the item is the parameter `n`");
 });

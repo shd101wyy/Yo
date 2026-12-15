@@ -1,0 +1,63 @@
+// GENERATORS.md §7: the consumer assumes the clause "in the `.Some(x)` arm of a `next`",
+// for the call that makes the generator and for a name that still holds it.
+pragma(Pragma.Verify);
+evens :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(2147483646)),
+    ensures(yields(g, v => ((v >= i32(0)) && ((v < n) && ((v % i32(2)) == i32(0))))))
+  ) -> (g : Impl(Iterator(Item := i32)))
+)(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, {
+      invariant((i >= i32(0)) && ((i % i32(2)) == i32(0)));
+      yield(i);
+      i = (i + i32(2));
+    });
+  })
+);
+first_even :: (
+  fn(
+    n : i32,
+    requires(n >= i32(1), n <= i32(2147483646)),
+    ensures(r >= i32(0), r < n)
+  ) -> (r : i32)
+)(
+  match(
+    evens(n).next(),
+    .Some(x) => x,
+    .None => i32(0)
+  )
+);
+held_first :: (
+  fn(
+    n : i32,
+    requires(n >= i32(1), n <= i32(2147483646)),
+    ensures(r >= i32(0), r < n)
+  ) -> (r : i32)
+)({
+  mut(g) := evens(n);
+  match(
+    g.next(),
+    .Some(x) => x,
+    .None => i32(0)
+  )
+});
+held_count :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(2147483646)),
+    ensures(r >= i32(0), r <= n)
+  ) -> (r : i32)
+)({
+  mut(g) := evens(n);
+  mut(seen) := i32(0);
+  for(g, v => {
+    invariant(seen >= i32(0), seen <= n);
+    if(seen < n, {
+      seen = (seen + i32(1));
+    });
+  });
+  seen
+});

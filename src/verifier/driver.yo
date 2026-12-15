@@ -1443,9 +1443,10 @@ verify_and_strip_tasks :: (
           ti = (ti + usize(1));
           continue;
         });
-        // GENERATORS G15a: a `yields` clause is not proved yet (G15b,
-        // v0.2.89), so its function is outside the subset, never a silent
-        // `ok`; a hand-written iterator's result stays outside it after G15b.
+        // GENERATORS §7: a `yields` clause on a function whose body does not
+        // end in a `gen` expression (a hand-written iterator's result) is
+        // outside the subset, never a silent `ok`. The generator a body ends
+        // in owes its clauses at each `yield` (G15b: `vc.yo` walks the body).
         match(
           _yields_clause_construct(&t),
           .Some(construct) => {
@@ -2333,7 +2334,10 @@ _unmangle_pairs :: (fn(fn_id : &String, ce : &ArrayList(String)) -> ArrayList(St
   out
 });
 /// The construct a task's `yields` clause puts outside the verifier's
-/// subset (GENERATORS §7), `.None` without one.
+/// subset (GENERATORS §7), `.None` without one and for a body that ends in a
+/// `gen` expression: that generator owes its clauses at each `yield`, which
+/// the walk checks (G15b). A body that ends in anything else returns a
+/// hand-written iterator's result, whose items no `yield` of the body makes.
 _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
   (has : bool) = false;
   (i : usize) = usize(0);
@@ -2342,16 +2346,10 @@ _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
       has = true;
     });
   });
-  if(!has, {
+  if(!has || yields_body_ends_in_gen(&t.body), {
     return(Option(String).None);
   });
-  Option(String).Some(
-    if(
-      yields_body_ends_in_gen(&t.body),
-      String.from("a `yields` clause: proving it is GENERATORS G15b (v0.2.89); without `Pragma.Verify` it is an assert at each `yield`"),
-      String.from("a `yields` clause on a function whose body does not end in a `gen` expression (a hand-written iterator's result)")
-    )
-  )
+  Option(String).Some(String.from("a `yields` clause on a function whose body does not end in a `gen` expression (a hand-written iterator's result)"))
 });
 export(
   VerifyRunConfig,

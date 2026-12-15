@@ -576,6 +576,12 @@ get_func_where_constraints :: (fn(func_id : &String) -> ArrayList(WhereConstrain
 /// contract tables; same keys and lifecycle (fn-type-expr id at the
 /// signature, re-keyed under the FuncVal id at the application).
 (g_func_assumed_body : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+/// GENERATORS §7 (G15b): the functions whose body, as written, ends in a
+/// `gen` expression (`yields_body_ends_in_gen`), the generator whose
+/// `yield`s owe the function's `yields` clauses. The body a FuncVal carries
+/// may be the contract wrapper around it, which ends in the result label, so
+/// the verifier asks here. Same keys and lifecycle as the contract tables.
+(g_func_gen_body : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// V6 task 3 (FORMAL_VERIFICATION.md §7): the REFINED parameters of each
 /// fn — parallel to the parameter list, the predicate `logic` function's func_id
 /// per position ("" = not refined). `refine(T, p)` evaluates to `T` (the
@@ -700,6 +706,20 @@ has_func_assumed_body :: (fn(func_id : &String) -> bool)(
     .None => false
   )
 );
+/// Register that `func_id`'s body, as written, ends in a `gen` expression.
+register_func_gen_body :: (fn(func_id : &String) -> unit)({
+  record_owned_func_id(func_id.clone());
+  func_id_owned := func_id.clone();
+  g_func_gen_body.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
+});
+/// Whether `func_id`'s body, as written, ends in a `gen` expression.
+has_func_gen_body :: (fn(func_id : &String) -> bool)(
+  match(
+    g_func_gen_body.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
+    .Some(_) => true,
+    .None => false
+  )
+);
 /// Return the `decreases(M)` measure for `func_id` (None when absent).
 get_func_decreases_expr :: (fn(func_id : &String) -> Option(AstExpr))(
   g_func_decreases_expr.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
@@ -737,6 +757,14 @@ copy_func_contract_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
     .Some(a) => {
       to_id_owned4 := to_id.clone();
       g_func_assumed_body.with_mut({ to_id_owned4, a : a.clone() }(m) => m.insert(to_id_owned4.clone(), a));
+    },
+    .None => ()
+  );
+  match(
+    g_func_gen_body.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).copied()),
+    .Some(gb) => {
+      to_id_owned7 := to_id.clone();
+      g_func_gen_body.with_mut({ to_id_owned7, gb : gb.clone() }(m) => m.insert(to_id_owned7.clone(), gb));
     },
     .None => ()
   );
@@ -6780,6 +6808,8 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
         _r15 := g_func_refined_params.with_mut({ id_r15 }(m) => m.remove(&id_r15));
         id_r16 := id.clone();
         _r16 := g_func_return_label.with_mut({ id_r16 }(m) => m.remove(&id_r16));
+        id_r17 := id.clone();
+        _r17 := g_func_gen_body.with_mut({ id_r17 }(m) => m.remove(&id_r17));
       },
       .None => ()
     );
@@ -6788,7 +6818,7 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
 });
 export(evaluate_function_type, _resolve_some_types_deep);
 /// Total entries across the per-function side tables (the B2 plateau test's probe).
-function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
+function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
 export(SignatureSource, throw_bound_in_kind_slot);
 export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into);
@@ -6838,6 +6868,8 @@ export(
   get_func_decreases_expr,
   register_func_assumed_body,
   has_func_assumed_body,
+  register_func_gen_body,
+  has_func_gen_body,
   register_func_refined_params,
   get_func_refined_params,
   register_func_return_label,
