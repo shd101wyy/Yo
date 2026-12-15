@@ -101,7 +101,7 @@ captures it, `Rc.new(...)` of it: E0909), and returning one that borrows a local
 reference parameter is unaffected (`countdown(n : i32)`'s boxed recursion, `Box.new(...)` of its result).
 
 Not covered here, filed: a generator written in the function that uses it does not freeze what its capture list
-borrows (`issues/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md`), and a call of
+borrows (`issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md`), and a call of
 a function returning `Option(Impl(Iterator(...)))` is an internal compiler error at codegen
 (`issues/2026-12-15-a-call-of-a-function-returning-an-option-of-an-impl-iterator-is-an-internal-compiler-error.md`),
 so the `Option` twin is tested at check time only.
