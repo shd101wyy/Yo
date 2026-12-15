@@ -101,7 +101,7 @@ assumption nothing checks at run time is kept even under `--proved-checks erase`
 way. The issue's holder shape with a run-time `ensures` (`ensures(buf.* == i32(5))`) is still E0912 on the hidden result
 (`issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md`), and the
 projection shape is a raw-pointer error on it
-(`issues/2026-12-15-an-ensures-on-a-function-returning-a-reference-is-a-raw-pointer-in-safe-code.md`).
+(`issues/fixed/2026-12-15-an-ensures-on-a-function-returning-a-reference-is-a-raw-pointer-in-safe-code.md`).
 
 ## Fix
 

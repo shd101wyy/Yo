@@ -40,3 +40,12 @@ function) splices no assert and is not affected.
 ## Test
 
 A cli case with the reproducer: `yo check` rc 0, and `yo compile` + run exits 0.
+
+## Fix
+
+Fixed in v0.2.90 by `v0290/ref-ensures` together with its twin,
+`issues/fixed/2026-12-15-a-reference-result-with-an-ensures-rejects-an-indexed-place-as-its-value.md`: the hidden exit
+binding is bound as the declared result, `&T` or `&mut T` with its origin (`_bind_contract_exit_reference`,
+`src/evaluator/exprs/initialization-assignment.yo`), so a projection under a run-time `ensures` holds no raw pointer.
+Tests: `tests/contracts-every-return.test.yo` ("ensures(true) on a function returning a reference parameter", the
+`sel_bare` and `pass_dyn` cases) and the cli case `contracts-runtime-reference-result`.

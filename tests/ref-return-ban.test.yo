@@ -20,8 +20,21 @@ comptime_expect_error(
 comptime_expect_error(
   labeled_ref_return :: (fn(p : &mut Point) -> (out : &mut i32))(
     p.x
-  )
+  ),
+  "a projection"
 );
+
+// Labeled `-> (name : &mut T)` / `-> (name : &T)` yielding a place is a
+// projection whose result has a name
+// (issues/fixed/2026-12-15-a-labeled-reference-result-is-rejected-as-a-borrow-on-the-label.md).
+labeled_ref_field :: (fn(p : &mut Point) -> (out : &mut i32))(&mut p.x);
+labeled_shared_field :: (fn(p : &Point) -> (out : &i32))(&p.y);
+test("a labeled reference result is a projection", {
+  mut(q) := Point(x : i32(1), y : i32(2));
+  labeled_ref_field(&mut q).* = i32(5);
+  assert(q.x == i32(5), "a write through the labeled &mut result");
+  assert(labeled_shared_field(&q).* == i32(2), "a read through the labeled & result");
+});
 
 // A trait method may declare `-> &mut T`: it is a projection (decision 24).
 trait_method_ref_return :: trait(

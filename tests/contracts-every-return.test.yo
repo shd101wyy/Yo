@@ -193,3 +193,133 @@ test("a result holding a `&mut` parameter's origin passes through the checked ex
   _cer_drain(w);
   assert(x == i32(-1), "the holder wrote the caller's place");
 });
+
+// issues/fixed/2026-12-15-a-reference-result-with-an-ensures-rejects-an-indexed-place-as-its-value.md:
+// a projection's result (`-> &T`, `-> &mut T`) under a run-time `ensures` is
+// bound as the declared reference, so the clause reads it as written (`r.*`),
+// and its value may be any place the body may yield, an element `&xs(i)`
+// included. A wrong clause still stops at `ensures failed`
+// (tests/cli-cases/contracts-runtime-reference-result).
+test("a reference result whose value is an indexed place, at the tail or a return, under an ensures", {
+  last :: (fn(xs : &ArrayList(i32), requires(xs.len() >= usize(2)), ensures(xs.len() >= usize(2))) -> &i32)({
+    &xs(usize(1))
+  });
+  pick :: (fn(xs : &ArrayList(i32), first : bool, ensures(r.* > i32(0))) -> (r : &i32))({
+    if(first, {
+      return(&xs(usize(0)));
+    });
+    &xs(usize(1))
+  });
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(3));
+  xs.push(i32(4));
+  assert(last(&xs).* == i32(4), "last");
+  assert(pick(&xs, true).* == i32(3), "the early return");
+  assert(pick(&xs, false).* == i32(4), "the tail");
+});
+
+test("ensures(true) on a function returning a reference parameter", {
+  sel :: (fn(s : &i32, ensures(true)) -> &(i32, s))({
+    s
+  });
+  n := i32(7);
+  assert(sel(&n).* == i32(7), "sel");
+});
+
+// A projection whose body is its result alone, not a block, and one whose
+// result is unsized (`&Dyn(Trait)`).
+sel_bare :: (fn(s : &i32, ensures(true)) -> &(i32, s))(&s.*);
+RefEnsuresSpeak :: trait(speak : (fn(self : &Self) -> i32));
+RefEnsuresCat :: struct(n : i32);
+impl(RefEnsuresCat, RefEnsuresSpeak(speak : ((self : &Self) -> self.n)));
+pass_dyn :: (fn(d : &Dyn(RefEnsuresSpeak), ensures(true)) -> &Dyn(RefEnsuresSpeak))(&d.*);
+test("a block-less projection and a &Dyn projection under an ensures", {
+  n := i32(8);
+  assert(sel_bare(&n).* == i32(8), "sel_bare");
+  c := RefEnsuresCat(n : i32(3));
+  assert(pass_dyn(dyn(&c)).speak() == i32(3), "pass_dyn");
+});
+
+RefEnsuresPair :: struct(a : i32, b : i32);
+set_first :: (fn(p : &mut RefEnsuresPair, ensures(p.a == i32(5), r.* == i32(5))) -> (r : &mut(i32, p)))({
+  p.a = i32(5);
+  &mut p.a
+});
+test("a &mut projection under an ensures that reads its parameter and its result", {
+  mut(q) := RefEnsuresPair(a : i32(1), b : i32(2));
+  r := set_first(&mut q);
+  r.* = i32(9);
+  assert(q.a == i32(9), "a write through the result reaches the place");
+  assert(q.b == i32(2), "the other field");
+});
+
+// issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md:
+// the exit binding is the result on its way out, not a borrow the body wrote,
+// so returning it is returning the value, whose origin is judged as written.
+RefEnsuresWriter :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+make_writer :: (fn(buf : &mut i32, ensures(buf.* == i32(5))) -> RefEnsuresWriter(buf))({
+  buf.* = i32(5);
+  RefEnsuresWriter(buf)(r : buf)
+});
+drain_writer :: (fn(generic(p : Origin), w : RefEnsuresWriter(p), ensures(true)) -> unit)({
+  w.r.* = i32(-1);
+});
+bump_i32 :: (fn(b : &mut i32) -> bool)({
+  b.* = (b.* + i32(1));
+  true
+});
+comptime_expect_error(
+  a_clause_writing_the_holder_place :: (fn(buf : &mut i32, ensures(bump_i32(buf))) -> RefEnsuresWriter(buf))({
+    RefEnsuresWriter(buf)(r : buf)
+  }),
+  "Cannot write `buf` here"
+);
+test("a &mut holder result under an ensures that reads its parameter", {
+  mut(n) := i32(0);
+  drain_writer(make_writer(&mut n));
+  assert(n == i32(-1), "the holder writes through to the caller's place");
+});
+
+// The `:=` form of the exit binding (a reference result's), lowered when the
+// body never reaches its end.
+test("a reference result whose every path returns under an ensures", {
+  either :: (fn(a : &i32, b : &i32, first : bool, ensures(r.* >= i32(0))) -> (r : &(i32, (a, b))))({
+    if(first, {
+      return(a);
+    });
+    return(b);
+  });
+  x := i32(1);
+  y := i32(2);
+  assert(either(&x, &y, true).* == i32(1), "first");
+  assert(either(&x, &y, false).* == i32(2), "second");
+});
+
+// The `::` form of the exit binding (a compile-time function's): a body
+// whose every path returns lowers it as the `(r : T) = v` and `:=` forms do.
+pos_or_one :: (fn(comptime(x) : i32, ensures(result > i32(0))) -> (comptime(result) : i32))({
+  if(x > i32(0), {
+    return(x);
+  });
+  return(i32(1));
+});
+test("a compile-time function whose every path returns under an ensures", {
+  a :: pos_or_one(i32(3));
+  b :: pos_or_one(i32(-3));
+  assert(a == i32(3), "pos_or_one(3)");
+  assert(b == i32(1), "pos_or_one(-3)");
+});
+
+// The exit binding of a reference result holds the parameters the result may
+// point into read-only: a clause may read them, never write them (a write
+// could move the place the result points into).
+grow_list :: (fn(xs : &mut ArrayList(i32)) -> bool)({
+  xs.push(i32(0));
+  true
+});
+comptime_expect_error(
+  a_clause_writing_the_result_place :: (fn(xs : &mut ArrayList(i32), ensures(grow_list(xs))) -> &mut i32)({
+    &mut xs(usize(0))
+  }),
+  "Cannot write `xs` here"
+);
