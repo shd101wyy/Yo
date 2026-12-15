@@ -205,3 +205,33 @@ test("a &T parameter a sibling may store is the caller's place", {
     .None => assert(false, "the store ran")
   );
 });
+// `unsafe(place)` is still the place: `unsafe` only lifts the gates while its
+// operand is evaluated, so `addr_of(unsafe(q.*.inner))` is the address of the
+// field, as `unsafe(addr_of(q.*.inner))` is, never of a copy spilled to a temp
+// (issues/fixed/2026-12-12-addr-of-an-unsafe-block-takes-the-address-of-a-silent-copy.md).
+_AoInner :: struct(n : i32);
+_AoOuter :: struct(inner : _AoInner, xs : [i32 ; 3]);
+_ao_bump :: (fn(p : *_AoInner) -> unit)({
+  p.*.n = (p.*.n + i32(1));
+});
+_ao_bump_i32 :: (fn(p : *i32) -> unit)({
+  p.* = (p.* + i32(10));
+});
+test("addr_of(unsafe(place)) is the place's address, not a copy's", {
+  mut(o) := _AoOuter(inner : _AoInner(n : i32(0)), xs : [i32 ; 3](i32(1), i32(2), i32(3)));
+  q := addr_of(o);
+  _ao_bump(addr_of(unsafe(q.*.inner)));
+  assert(o.inner.n == i32(1), "a field through a raw pointer");
+  _ao_bump(addr_of(unsafe(unsafe(q.*.inner))));
+  assert(o.inner.n == i32(2), "nested unsafe");
+  _ao_bump(unsafe(addr_of(q.*.inner)));
+  assert(o.inner.n == i32(3), "the unsafe(addr_of(..)) spelling");
+  _ao_bump_i32(addr_of(unsafe(o.xs(1))));
+  assert(o.xs(1) == i32(12), "a fixed-array element");
+  assert(addr_of(unsafe(o.inner)) == addr_of(o.inner), "the same address as the bare place");
+  s := _AoSmall(n : usize(1));
+  comptime_expect_error({
+    _ao_unsafe_where :: (fn(x : &_AoSmall) -> *_AoSmall)(addr_of(unsafe(x.*)));
+    _ao_unsafe_where(&s);
+  }, "a `&T` parameter has no stable address");
+});

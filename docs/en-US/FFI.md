@@ -117,6 +117,15 @@ is the only one — so a parameter type that disagrees with the header is an
 incompatible pointer type at the call, and the C compile step rejects it
 with `-Werror=incompatible-pointer-types` on every platform.
 
+## String literals and C strings
+
+A string literal is static and NUL-terminated, so wherever a `*char` or `*u8` is expected it is the C string
+itself: at an extern's parameter, at a Yo function's parameter (`f("abc")` with `f :: (fn(s : *char) -> …)`), and in
+a C variadic slot (`printf("%s %zu\n", "abc", n)`). A `&str` value is something else, a (pointer, length) pair whose
+bytes need not end in a NUL: it is not accepted at a `*char` parameter, and in a C variadic slot it is an error
+(C's `...` would read the pair as two arguments). Pass a C string instead, `s.to_cstr().ptr().unwrap()` for a
+`String` or `&str`, or the length and the pointer for `%.*s`.
+
 ## Limits
 
 - Adopting a Yo struct as a C struct (`Point : Type` where `Point` is already a

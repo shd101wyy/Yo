@@ -85,3 +85,24 @@ test("canaries: a nested closure parameter and a block-scoped owner named like a
   b := io.await(alias_reassigned_from_block_local(io));
   assert(b == usize(26), `block-scoped owner: got ${b.to_string()}`);
 });
+// An awaiting `io.async` body that captures a `&str` parameter, by reborrow or
+// by copy: its future's field is the fat pair, and it held `&(param)`, a
+// `__yo_str *` (issues/fixed/2026-12-07-an-io-async-body-that-captures-a-str-reference-emits-invalid-c.md).
+str_reborrow_across_await :: (fn(name : &str, io : Io) -> Impl(Future(usize)))(
+  io.async({ name : &name.* }(e : Io) => {
+    e.await(sleep(u64(1), e));
+    name.len()
+  })
+);
+str_copy_across_await :: (fn(name : &str, io : Io) -> Impl(Future(usize)))(
+  io.async({ name }(e : Io) => {
+    e.await(sleep(u64(1), e));
+    name.len() * usize(10)
+  })
+);
+test("an awaiting io.async body captures a &str parameter as the fat reference", {
+  a := io.await(str_reborrow_across_await("abc", io));
+  b := io.await(str_copy_across_await("abcd", io));
+  assert(a == usize(3), `reborrow: got ${a.to_string()}`);
+  assert(b == usize(40), `copy: got ${b.to_string()}`);
+});

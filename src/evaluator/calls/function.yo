@@ -126,7 +126,7 @@ pragma(Pragma.AllowUnsafe);
   rprobe_stats_on
 } :: import("../context.yo");
 { is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
-{ convert_comptime_type_to_runtime_type, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
+{ convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -10376,6 +10376,22 @@ _evaluate_funcval_runtime_call :: (
       if(!sra_is_ct && (is_comptime_int_type(&arg_ty_spec) || is_comptime_float_type(&arg_ty_spec)), {
         arg_ty_spec = convert_comptime_type_to_runtime_type(&arg_ty_spec, env);
       });
+      // A literal at a declared raw byte pointer (`label : *char`, `*u8`) is
+      // that pointer: its C form is the C string, not `comptime_str`'s
+      // `__yo_str` pair, so the specialization's parameter is the pointer
+      // (with the expected type, as `check_argument_for_parameter` lowers
+      // the argument itself). At a `str`/`&str` parameter the pair is the C
+      // form either way, and the established `comptime_str` spec stays.
+      if(!sra_is_ct && is_comptime_string_type(&arg_ty_spec), {
+        sra_decl := match(&spec_ct, Rc(.Func({ param_types : sra_pts })) => slot_pointee_at(&sra_pts.*, sra_i), _ => Option(TypeValue).None);
+        match(
+          sra_decl,
+          .Some(sra_pt) => if(is_pointer_type(&sra_pt), {
+            arg_ty_spec = convert_comptime_type_to_runtime_type_with_expected(&arg_ty_spec, Option(TypeValue).Some(sra_pt), env);
+          }),
+          .None => ()
+        );
+      });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)
       );
@@ -16294,7 +16310,7 @@ Fix: wrap the call:
           // calls/helper.yo). Omitted (defaulted) arguments have no argument
           // expression to judge.
           if(pi < n_supplied_reg, {
-            _fv_lowered := try(
+            fv_lowered := try(
               check_argument_for_parameter(
                 pname.clone(),
                 &resolved_decl_pt,
@@ -16307,6 +16323,15 @@ Fix: wrap the call:
                 ctx
               )
             );
+            // The runtime type a comptime literal lowered to as this
+            // parameter's value, as `check_if_function_parameter_matches_argument`
+            // records it: codegen renders the literal in that type's C form
+            // (`"abc"` at a `*char` parameter is the C string, not a
+            // `__yo_str` cast to `char*`;
+            // issues/fixed/2026-12-12-a-string-literal-passed-to-a-char-pointer-parameter-emits-c-that-does-not-compile.md).
+            if((is_comptime_int_type(&arg_info.ty()) || is_comptime_float_type(&arg_info.ty()) || is_comptime_string_type(&arg_info.ty())) && !is_ct, {
+              expr_info_set_converted_runtime_type(&arg_info, &Option(TypeValue).Some(fv_lowered));
+            });
           });
           // A reference VALUE passed by value (the read rule, decision 43
           // step 2 N1e-2b: `id(r)` binds `T := &U`) is the place it refers to
