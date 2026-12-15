@@ -22,8 +22,9 @@ either mode.
 The sweep also asserts each fixture's expected outcomes, in both modes, from
 the JSON report (DEFAULT_ON_VERIFICATION SE Generation B, D14): every function
 is `ok` unless the fixture's header names its outcome with
-`// expect-outcome: <row> <outcome>` (the row of the function's id in the
-fixture as written), and the `verify+` run exits 0. So the strict pragma gates
+`// expect-outcome: <row> <outcome>` (the row in the function's id when the
+fixture is verified as written), and the `verify+` run's exit code is the one
+those outcomes call for (1 only when one of them fails `verify+`). So the strict pragma gates
 nothing the sweep does not: S6a deletes it, and the headers keep the claim.
 
 A divergence or a missed expectation fails the run unless the fixture is listed in KNOWN
@@ -109,6 +110,16 @@ def check_expected(mode, by_fn, expected):
     return problems, unproven_modes
 
 
+def fails_in_verify_plus(fr):
+    """`verify_report_is_failure` for a `verify+` report (src/verifier/driver.yo):
+    a refutation, a contradiction, and a proof with no run-time fallback (D14
+    item 2a, the `no_fallback` key) that is neither `ok` nor `assumed`."""
+    o = fr["outcome"]
+    if o in ("refuted", "contradictory"):
+        return True
+    return bool(fr.get("no_fallback")) and o not in ("ok", "assumed")
+
+
 def verify_one(binary, std_path, path, timeout):
     cmd = [binary, "verify", path, "--format", "json"]
     if std_path:
@@ -160,9 +171,11 @@ def compare(name, results, expected):
         missed, miss_modes = check_expected(mode, by_fn, expected)
         problems += missed
         unproven_modes |= miss_modes
-        if mode == "verify+" and r["rc"] != 0 and not missed:
-            problems.append(f"verify+: yo verify exited {r['rc']} with every outcome as expected")
-            unproven_modes.add(None)
+        if mode == "verify+" and not missed:
+            want_rc = 1 if any(fails_in_verify_plus(fr) for fr in rep["functions"]) else 0
+            if r["rc"] != want_rc:
+                problems.append(f"verify+: yo verify exited {r['rc']}, expected {want_rc} for these outcomes")
+                unproven_modes.add(None)
     # The modes whose side of a divergence is `unproven` against the other
     # mode's `ok`: a load-dependent answer is possible there (see main).
     if outcomes["verify"] is not None and outcomes["verify+"] is not None:

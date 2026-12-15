@@ -71,9 +71,13 @@ mkdir -p "$OUT/plain" "$OUT/verified"
 # Each copy carries `std/` beside `src/`: the evaluator exempts the
 # compiler's own tree from the binding-mutability rule by its place next to
 # the std path (`is_global_mut_rule_exempt`), as in the checkout.
+# The manifest and its lock go along: `src/doc/` imports the `markdown-yo`
+# dependency, which resolves through the nearest `yo.toml` (run `yo install`
+# first on a fresh clone).
 for t in plain verified; do
   cp -R "$ROOT/src" "$OUT/$t/src"
   cp -R "$ROOT/std" "$OUT/$t/std"
+  cp "$ROOT/yo.toml" "$ROOT/yo.lock" "$OUT/$t/"
 done
 export YO_VERIFY_CACHE_DIR="$OUT/verify-cache"
 
