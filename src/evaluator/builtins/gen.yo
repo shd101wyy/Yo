@@ -90,6 +90,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_lowered_to,
   some_resolution,
   LocalBorrowPlace,
+  OriginRootPlace,
   note_yield_reference,
   note_yield_origin,
   lookup_immediate_old_value_drop,
@@ -107,7 +108,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, type_is_second_class, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
@@ -131,7 +132,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -1301,8 +1302,8 @@ _PendingGen :: struct(
 derive(_PendingGen, Clone);
 (g_pending_gens : RefCell(ArrayList(_PendingGen))) = RefCell(ArrayList(_PendingGen)).new(ArrayList(_PendingGen).new());
 /// A name the closure literal `e` reads that `env` binds to a run-time
-/// place whose type borrows: what the closure may capture with an origin.
-/// Every name is counted, shadowed or not, so the answer errs toward a
+/// place whose type borrows, or a borrow entry of its capture list: what the
+/// closure may capture with an origin. Every name is counted, shadowed or not, so the answer errs toward a
 /// generator that carries an origin, never toward one that drops it.
 _may_capture_borrow :: (fn(e : &AstExpr, env : &Environment) -> bool)(
   match(
@@ -1316,7 +1317,8 @@ _may_capture_borrow :: (fn(e : &AstExpr, env : &Environment) -> bool)(
       .None => false
     ),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      if(recur(&callee.*, env), {
+      // A borrow entry of a capture list (`{ &mut xs }`, `{ y : &p }`).
+      if(ast_expr_is_capture_mode_entry(e) || recur(&callee.*, env), {
         return(true);
       });
       (i : usize) = usize(0);
@@ -1478,11 +1480,15 @@ _implements_marker :: (fn(t : &TypeValue, name : &(str, static), env : &Environm
   )
 );
 _marker_trait :: (fn(name : &(str, static), env : &Environment) -> Option(TypeValue))(get_trait_type_from_env(env, &String.from(name)));
-/// The closure `closure_fid`'s capture struct holds a reference.
+/// The closure `closure_fid`'s capture struct holds a reference: a field
+/// whose type carries an origin, or a borrow its capture list or a captured
+/// value takes (a `{ &mut xs }` entry, a `{ b }` copy of a reference binding:
+/// the field is a pointer, and the borrow is recorded on the struct,
+/// `type_is_second_class`).
 _captures_borrow :: (fn(closure_fid : &String) -> bool)(
   match(
     get_closure_capture_info(closure_fid),
-    .Some(cci) => match(
+    .Some(cci) => type_is_second_class(&cci.capture_type) || match(
       &cci.capture_type,
       Rc(.Struct({ field_types : fts })) => {
         (i : usize) = usize(0);
@@ -1618,6 +1624,17 @@ _frame_types :: (fn(closure_fid : &String, body : &AstExpr, ctx : &EvalContext) 
   );
   register_gen_yield_analysis(closure_fid, &analysis);
   out
+});
+/// G7: the origin of the value a `gen` or `coro` written here makes: what
+/// its closure's captures borrow (`capture_borrow_origin`, in `env`, the
+/// scope that writes it), beside the closure literal's own recorded origin.
+_gen_value_origin :: (fn(closure_fid : &String, cinfo : &ExprInfo, env : &Environment) -> Option(ArrayList(OriginRootPlace)))({
+  have := expr_info_origin(cinfo);
+  cap_ty := match(get_closure_capture_info(closure_fid), .Some(cci) => Rc.clone(cci.capture_type), .None => return(have));
+  out := match(&have, .Some(h) => h.clone(), .None => ArrayList(OriginRootPlace).new());
+  before := out.len();
+  capture_borrow_origin(&cap_ty, env, &mut out);
+  if(out.len() == before, have, Option(ArrayList(OriginRootPlace)).Some(out))
 });
 evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   tok := ast_expr_token(expr);
@@ -1757,7 +1774,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   rargs := ArrayList(AstExpr).new();
   rargs.push(evaluated);
   out_info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(rargs));
-  expr_info_set_origin(&out_info, &expr_info_origin(&cinfo));
+  expr_info_set_origin(&out_info, &_gen_value_origin(&closure_fid, &cinfo, env));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
@@ -3527,7 +3544,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   rargs := ArrayList(AstExpr).new();
   rargs.push(evaluated);
   out_info.set_runtime_arg_exprs_in_order(Option(ArrayList(AstExpr)).Some(rargs));
-  expr_info_set_origin(&out_info, &expr_info_origin(&cinfo));
+  expr_info_set_origin(&out_info, &_gen_value_origin(&closure_fid, &cinfo, env));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
