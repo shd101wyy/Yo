@@ -123,5 +123,5 @@ Test: `tests/internal/verifier-negative.test.yo` ("a call whose result may keep 
 the subset; one that keeps another parameter's is proved") over the fixture: `use_holder` and `use_projection` are
 subset errors, and `use_other` (whose callee `sel` returns `-> &(i32, s)`) stays `ok` with `YO_TEST_Z3=1`.
 
-Found while probing: `issues/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md` (S1,
-the borrow checker's side of the same gap), the raw-pointer doc above, and the generic-body doc above (S3).
+Found while probing: `issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md` (S1,
+the borrow checker's side of the same gap; fixed by `v0290/gen-loan`), the raw-pointer doc above, and the generic-body doc above (S3).
