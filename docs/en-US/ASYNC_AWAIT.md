@@ -1146,7 +1146,7 @@ The async runtime uses a simple **single-threaded event loop**:
 
 ### Thread-Local Event Loop
 
-Each OS thread has its own event loop. All async runtime state is thread-local (`_Thread_local` on POSIX, `__declspec(thread)` on Windows):
+Each OS thread has its own event loop. All async runtime state is thread-local (C11 `_Thread_local` on every platform):
 
 ```c
 // Per-thread task queue

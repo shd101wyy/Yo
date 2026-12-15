@@ -8,7 +8,10 @@
 //!    operation it names is defined by every backend, because the table
 //!    references each entry an `IoVTable` field names on every target.
 //!    `sleep`, `park` and `yield_now` have only the in-place entry: AFA-8
-//!    Generation C deleted the cell ones.
+//!    Generation C deleted the cell ones. Every live backend operation has
+//!    both: its in-place body `__yo_async_<label>_op` and the cell entry that
+//!    wraps it (AFA-9 Generation A, plans/verdicts/VERDICTS-119-afa9.md); the
+//!    four entries no caller uses (F12) keep only the cell entry.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../src/emitter.yo");
@@ -18,7 +21,7 @@
 { generate_async_runtime_io_windows } :: import("../../src/codegen/async/runtime-io-windows.yo");
 { generate_async_runtime_io_wasm } :: import("../../src/codegen/async/runtime-io-wasm.yo");
 { generate_async_runtime_io_common } :: import("../../src/codegen/async/runtime-io-common.yo");
-{ host_target } :: import("../../src/target.yo");
+{ host_target, parse_target, TargetInfo } :: import("../../src/target.yo");
 { assert } :: import("std/assert");
 emit_entries :: (fn() -> String)({
   mut(em) := Emitter.new();
@@ -30,7 +33,17 @@ emit_core :: (fn() -> String)({
   generate_async_runtime_core(&mut em, host_target());
   em.print()
 });
-/// What a non-wasm backend emits: its own I/O runtime plus the common layer.
+/// The target a backend is emitted for.
+backend_target :: (fn(backend : &String) -> TargetInfo)({
+  triple := cond(
+    (backend.* == "linux") => String.from("x86_64-unknown-linux-gnu"),
+    (backend.* == "macos") => String.from("x86_64-apple-darwin"),
+    true => String.from("x86_64-pc-windows-msvc")
+  );
+  parse_target(&triple).unwrap()
+});
+/// What a non-wasm backend emits: its own I/O runtime plus the common layer,
+/// both for the backend's own target (`runtime.yo` composes them so).
 emit_with_common :: (fn(backend : String) -> String)({
   mut(em) := Emitter.new();
   cond(
@@ -38,7 +51,8 @@ emit_with_common :: (fn(backend : String) -> String)({
     (backend == "macos") => generate_async_runtime_io_macos(&mut em),
     true => generate_async_runtime_io_windows(&mut em)
   );
-  generate_async_runtime_io_common(&mut em, host_target());
+  target := backend_target(&backend);
+  generate_async_runtime_io_common(&mut em, &target);
   em.print()
 });
 emit_wasm :: (fn() -> String)({
@@ -46,12 +60,26 @@ emit_wasm :: (fn() -> String)({
   generate_async_runtime_io_wasm(&mut em, host_target());
   em.print()
 });
+/// The backend operations with no caller, split.
+callerless_labels :: (fn() -> ArrayList(String))({
+  s := String.from(CALLERLESS_OP_LABELS);
+  labels_of(&s)
+});
+/// Whether `l` is a live backend operation: one that returns an `IoFuture`
+/// today (not an executor operation, not a watch registration, not `spawn`,
+/// `run_until` or `now`) and has a caller.
+is_live_backend_op :: (fn(l : &String, exec : &ArrayList(String), callerless : &ArrayList(String)) -> bool)(
+  native_io_entry_c_name(l, false).is_some() && !exec.contains(l) && !callerless.contains(l) && !(l.* == "spawn") && !(l.* == "run_until") && !(l.* == "now") && !l.starts_with("poll_") && !l.starts_with("fs_event_")
+);
 /// Every operation label the native table offers (the field names an
 /// `IoVTable` may declare).
 NATIVE_IO_LABELS :: "spawn run_until now sleep park yield_now spawn_cwd read write openat close statx mkdirat unlinkat renameat symlinkat linkat fsync fdatasync ftruncate getdents scandir opendir readdir closedir socket bind listen accept connect send stream_write recv sendto recvfrom shutdown setsockopt getsockopt waitpid getaddrinfo getnameinfo poll_init poll_start poll_stop poll_close fs_event_init fs_event_start fs_event_stop fs_event_close";
 /// The executor operations: only the in-place entry exists (AFA-8 Generation C
 /// deleted the cell ones).
 EXECUTOR_OP_LABELS :: "sleep park yield_now";
+/// The backend operations no caller uses (VERDICTS-119 F12): only the cell
+/// entry, until their fields leave the prelude (AFA-9 Generation B).
+CALLERLESS_OP_LABELS :: "scandir opendir readdir closedir";
 /// The labels of a space-separated list, split.
 labels_of :: (fn(list : &String) -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
@@ -109,6 +137,8 @@ test("entries: now reads the monotonic clock in nanoseconds", {
 test("map: every native label names an entry, an unknown label none", {
   labels := native_labels();
   exec := executor_labels();
+  callerless := callerless_labels();
+  (mut(live) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < labels.len(), {
     l := labels(i).clone();
@@ -118,25 +148,42 @@ test("map: every native label names an entry, an unknown label none", {
     }, {
       assert(native_io_entry_c_name(&l, false).is_some(), `the native table offers ${l}`);
     });
+    // AFA-9 Generation A: a live backend operation also has its in-place
+    // entry; a caller-less one has none.
+    if(is_live_backend_op(&l, &exec, &callerless), {
+      live = (live + usize(1));
+      assert(native_io_entry_c_name(&l, true).is_some(), `the native table offers ${l} in place (AFA-9 Generation A)`);
+    });
+    if(callerless.contains(&l), {
+      assert(native_io_entry_c_name(&l, true).is_none(), `the caller-less ${l} has no in-place entry`);
+    });
     i = (i + usize(1));
   });
+  assert(live == usize(31), `31 live backend operations (VERDICTS-119 F10, F12), not ${live.to_string()}`);
   assert(native_io_entry_c_name(&String.from("no_such_op"), false).is_none(), "an unknown label");
   assert(native_io_entry_c_name(&String.from("openat"), false) == Option(String).Some(String.from("__yo_async_openat_start")), "an operation keeps its _start entry");
   assert(native_io_entry_c_name(&String.from("spawn_cwd"), false) == Option(String).Some(String.from("__yo_async_spawn_start_cwd")), "spawn_cwd");
   assert(native_io_entry_c_name(&String.from("poll_start"), false) == Option(String).Some(String.from("__yo_poll_start")), "a watch registration");
-  // The in-place shape (AFA-8): only the executor operations have one.
+  // The in-place shape (AFA-8 for the executor operations, AFA-9 Generation A
+  // for the backend's).
   assert(native_io_entry_c_name(&String.from("sleep"), true) == Option(String).Some(String.from("__yo_async_sleep_op")), "sleep in place");
   assert(native_io_entry_c_name(&String.from("park"), true) == Option(String).Some(String.from("__yo_async_park_op")), "park in place");
   assert(native_io_entry_c_name(&String.from("yield_now"), true) == Option(String).Some(String.from("__yo_async_yield_op")), "yield_now in place");
   // `yield` is the `gen` body's builtin, not a table entry (GENERATORS G-1).
   assert(native_io_entry_c_name(&String.from("yield"), true).is_none(), "the label yield names no entry");
-  assert(native_io_entry_c_name(&String.from("openat"), true).is_none(), "a backend operation has no in-place entry yet");
+  assert(native_io_entry_c_name(&String.from("openat"), true) == Option(String).Some(String.from("__yo_async_openat_op")), "openat in place");
+  assert(native_io_entry_c_name(&String.from("recvfrom"), true) == Option(String).Some(String.from("__yo_async_recvfrom_op")), "recvfrom in place");
+  assert(native_io_entry_c_name(&String.from("spawn_cwd"), true) == Option(String).Some(String.from("__yo_async_spawn_cwd_op")), "spawn_cwd in place");
+  assert(native_io_entry_c_name(&String.from("opendir"), true).is_none(), "a caller-less operation has no in-place entry");
+  assert(native_io_entry_c_name(&String.from("poll_start"), true).is_none(), "a watch registration has no in-place entry");
+  assert(native_io_entry_c_name(&String.from("spawn"), true).is_none(), "spawn has no in-place entry");
 });
 test("map: every backend defines every native entry", {
   core := emit_core();
   entries := emit_entries();
   labels := native_labels();
   exec := executor_labels();
+  callerless := callerless_labels();
   mut(backends) := ArrayList(String).new();
   backends.push(String.from("linux"));
   backends.push(String.from("macos"));
@@ -157,6 +204,17 @@ test("map: every backend defines every native entry", {
         .None => String.new()
       );
       assert(defines(&text, &entry) || defines(&core, &entry) || defines(&entries, &entry), `${b} defines ${entry} (IoVTable.${l})`);
+      // AFA-9 Generation A: every live backend operation's in-place body,
+      // `__yo_async_<label>_op`, on every backend, beside its cell entry.
+      if(is_live_backend_op(&l, &exec, &callerless), {
+        op := match(
+          native_io_entry_c_name(&l, true),
+          .Some(e) => e,
+          .None => String.new()
+        );
+        assert(op.ends_with("_op"), `${l}'s in-place entry is an _op body (${op})`);
+        assert(defines(&text, &op), `${b} defines ${op} (IoVTable.${l} in place)`);
+      });
       i = (i + usize(1));
     });
     bi = (bi + usize(1));
