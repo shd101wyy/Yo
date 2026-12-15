@@ -115,7 +115,8 @@ O2's union of the reference parameters) or because the result holds an opaque `I
 `Option(Impl(Iterator))` included), whose elided origin is every reference parameter (GENERATORS G7). Such a call is
 outside the subset: "a call whose result may keep the borrow of the `&mut` parameter 'buf' (a write through it after
 the call returns reaches the argument, which the walk does not follow)". `_bound_member_call_term` applies the same
-rule to a bound's member over its `member_ty`. A result that keeps only another parameter's borrow (`-> &(i32, s)`)
+rule to a bound's member over its `member_ty` (no program reaches it through a projection today: such a
+generic body is not walked at all, `issues/2026-12-15-a-generic-body-that-calls-a-bound-members-projection-carries-no-type-information.md`). A result that keeps only another parameter's borrow (`-> &(i32, s)`)
 is not affected. The generator gate stays first, with its own message.
 
 Test: `tests/internal/verifier-negative.test.yo` ("a call whose result may keep a `&mut` parameter's borrow is outside
@@ -123,4 +124,4 @@ the subset; one that keeps another parameter's is proved") over the fixture: `us
 subset errors, and `use_other` (whose callee `sel` returns `-> &(i32, s)`) stays `ok` with `YO_TEST_Z3=1`.
 
 Found while probing: `issues/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md` (S1,
-the borrow checker's side of the same gap) and the raw-pointer doc above.
+the borrow checker's side of the same gap), the raw-pointer doc above, and the generic-body doc above (S3).
