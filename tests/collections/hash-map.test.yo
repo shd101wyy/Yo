@@ -251,6 +251,70 @@ test("HashMap.clear on empty map", {
   assert(map.len() == usize(0));
   assert(map.is_empty());
 });
+// ===== Drain Tests (RUST_ADOPTION_CANDIDATES S2, VERDICTS-108) =====
+test("HashMap.drain moves every entry out and leaves the map empty", {
+  mut(map) := HashMap(i32, i32).new();
+  map.insert(i32(1), i32(10));
+  map.insert(i32(2), i32(20));
+  map.insert(i32(3), i32(30));
+  cap := map.capacity;
+  mut(pairs) := map.drain();
+  assert(map.is_empty() && (map.len() == usize(0)), "the map is empty after drain");
+  assert(map.capacity == cap, "the bucket array is kept, as after clear");
+  assert(pairs.len() == usize(3), "one pair per entry");
+  pairs.sort_by_key(p => p.0);
+  assert((pairs(usize(0)).0 == i32(1)) && (pairs(usize(0)).1 == i32(10)), "1 -> 10");
+  assert((pairs(usize(2)).0 == i32(3)) && (pairs(usize(2)).1 == i32(30)), "3 -> 30");
+  assert(!map.contains_key(i32(2)), "a drained key is gone");
+  map.insert(i32(4), i32(40));
+  assert((map.len() == usize(1)) && (map(i32(4)) == i32(40)), "the map is usable after drain");
+});
+test("HashMap.drain walks the buckets in iter()'s order", {
+  mut(map) := HashMap(i32, i32).new();
+  (mut(i) : i32) = i32(0);
+  while(i < i32(20), i = (i + i32(1)), {
+    map.insert(i, i * i32(2));
+  });
+  mut(order) := ArrayList(i32).new();
+  for(&map, (k, _v) => {
+    order.push(k.*);
+  });
+  pairs := map.drain();
+  assert(pairs.len() == order.len(), "every entry");
+  (mut(j) : usize) = usize(0);
+  while(j < pairs.len(), j = (j + usize(1)), {
+    assert(pairs(j).0 == order(j), "the same order as the borrowed walk");
+    assert(pairs(j).1 == (pairs(j).0 * i32(2)), "each value with its key");
+  });
+});
+test("HashMap.drain of an empty or never-allocated map is an empty list", {
+  mut(fresh) := HashMap(i32, i32).new();
+  assert(fresh.drain().is_empty(), "never allocated");
+  assert(fresh.is_empty(), "still empty");
+  mut(cleared) := HashMap(i32, i32).new();
+  cleared.insert(i32(1), i32(1));
+  cleared.clear();
+  assert(cleared.drain().is_empty(), "allocated but empty");
+});
+test("HashMap.drain skips tombstones and owns String keys and values", {
+  mut(map) := HashMap(String, String).new();
+  map.insert(`a`, `alpha`);
+  map.insert(`b`, `beta`);
+  map.insert(`c`, `gamma`);
+  map.remove("b");
+  mut(pairs) := map.drain();
+  assert(map.is_empty() && (map.tombstones() == usize(0)), "drain resets the tombstone count too");
+  assert(pairs.len() == usize(2), "a removed entry is not drained");
+  pairs.sort_by_key(p => p.0.clone());
+  assert((pairs(usize(0)).0 == `a`) && (pairs(usize(0)).1 == `alpha`), "a -> alpha, moved out");
+  assert((pairs(usize(1)).0 == `c`) && (pairs(usize(1)).1 == `gamma`), "c -> gamma, moved out");
+  map.insert(`d`, `delta`);
+  assert(map.len() == usize(1), "reused after drain");
+  mut(single) := HashMap(String, i32).new();
+  single.insert(`k`, i32(1));
+  one := single.drain();
+  assert((one.len() == usize(1)) && (one(usize(0)).0 == `k`), "a single entry");
+});
 test("HashMap can be reused after clear", {
   mut(map) := HashMap(i32, i32).new();
   map.insert(i32(1), i32(10));

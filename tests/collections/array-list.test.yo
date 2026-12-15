@@ -1177,6 +1177,67 @@ test("dedup collapses only ADJACENT runs", {
   e.dedup();
   assert(e.is_empty() == true, "dedup on empty is a no-op");
 });
+// ===== dedup_by / dedup_by_key (RUST_ADOPTION_CANDIDATES S2, VERDICTS-108) =====
+test("dedup_by removes each later element its closure buckets with the kept one before it", {
+  mut(l) := ArrayList(i32).from([i32(1), i32(3), i32(4), i32(6), i32(7), i32(9), i32(2)]);
+  l.dedup_by((a, b) => ((a.* % i32(2)) == (b.* % i32(2))));
+  want := ArrayList(i32).from([i32(1), i32(4), i32(7), i32(2)]);
+  assert(l == want, "one element per run of equal parity, the first of each run");
+  mut(e) := ArrayList(i32).new();
+  e.dedup_by((a, b) => (a.* == b.*));
+  assert(e.is_empty(), "dedup_by on empty is a no-op");
+  mut(one) := ArrayList(i32).from([i32(5),]);
+  one.dedup_by((a, b) => true);
+  assert((one.len() == usize(1)) && (one(usize(0)) == i32(5)), "a single element is kept even when every pair matches");
+  mut(all) := ArrayList(i32).from([i32(5), i32(6), i32(7)]);
+  all.dedup_by((a, b) => true);
+  assert((all.len() == usize(1)) && (all(usize(0)) == i32(5)), "every later element goes; the first stays");
+});
+test("dedup_by passes (later, kept) and lets the closure merge into the kept one", {
+  // Rust's argument order: `a` is the element that may go, `b` the kept one
+  // before it. Merging `a` into `b` collapses each run into its first element.
+  mut(l) := ArrayList(String).new();
+  l.push(`a`);
+  l.push(`a`);
+  l.push(`b`);
+  l.push(`a`);
+  l.push(`a`);
+  l.push(`a`);
+  l.dedup_by((a, b) => {
+    // `b` grows as runs merge into it, so compare a's text with b's prefix.
+    same := b.starts_with(a.as_str());
+    if(same, {
+      b.push_str(a.as_str());
+    });
+    same
+  });
+  assert(l.len() == usize(3), "three runs");
+  assert(l(usize(0)) == `aa`, "the first run merged into its first element");
+  assert(l(usize(1)) == `b`, "a run of one is untouched");
+  assert(l(usize(2)) == `aaa`, "the last run merged into its first element");
+});
+test("dedup_by_key collapses adjacent runs of equal keys, owned elements dropped", {
+  mut(l) := ArrayList(String).new();
+  l.push(`ant`);
+  l.push(`ape`);
+  l.push(`bee`);
+  l.push(`bat`);
+  l.push(`asp`);
+  l.dedup_by_key(s => s.byte_at(usize(0)));
+  assert(l.len() == usize(3), "a, b, a: only ADJACENT equal keys collapse");
+  assert((l(usize(0)) == `ant`) && (l(usize(1)) == `bee`) && (l(usize(2)) == `asp`), "the first of each run is kept, in order");
+  mut(e) := ArrayList(String).new();
+  e.dedup_by_key(s => s.len());
+  assert(e.is_empty(), "dedup_by_key on empty is a no-op");
+  mut(one) := ArrayList(String).new();
+  one.push(`x`);
+  one.dedup_by_key(s => s.len());
+  assert((one.len() == usize(1)) && (one(usize(0)) == `x`), "a single element is kept");
+  mut(ns) := ArrayList(i32).from([i32(10), i32(11), i32(20), i32(21), i32(12)]);
+  ns.dedup_by_key(x => (x.* / i32(10)));
+  want := ArrayList(i32).from([i32(10), i32(20), i32(12)]);
+  assert(ns == want, "keys 1 1 2 2 1 leave three elements");
+});
 test("starts_with / ends_with compare element runs", {
   mut(l) := ArrayList(i32).new();
   l.push(i32(1));
@@ -1264,6 +1325,52 @@ test("sort_by_key is stable across equal keys", {
   assert(xs(usize(1)) == `ax`, "equal keys keep their input order");
   assert(xs(usize(2)) == `by`, "second of the run");
   assert(xs(usize(3)) == `dz`, "third of the run");
+});
+// ===== is_sorted / is_sorted_by / is_sorted_by_key (RUST_ADOPTION_CANDIDATES S2) =====
+test("is_sorted accepts ascending runs with ties and rejects any descent", {
+  assert(ArrayList(i32).new().is_sorted(), "empty is sorted");
+  single := ArrayList(i32).from([i32(4),]);
+  assert(single.is_sorted(), "one element is sorted");
+  ties := ArrayList(i32).from([i32(1), i32(2), i32(2), i32(2), i32(9)]);
+  assert(ties.is_sorted(), "equal neighbours are in order");
+  late := ArrayList(i32).from([i32(1), i32(2), i32(3), i32(0)]);
+  assert(!late.is_sorted(), "a descent at the end");
+  mut(words) := ArrayList(String).new();
+  words.push(`b`);
+  words.push(`a`);
+  assert(!words.is_sorted(), "String is compared by its cmp");
+  words.sort();
+  assert(words.is_sorted(), "what sort produces is sorted");
+});
+test("is_sorted_by takes Rust's bool closure: may a come before b", {
+  xs := ArrayList(i32).from([i32(9), i32(4), i32(4), i32(1)]);
+  assert(xs.is_sorted_by((a, b) => (a.* >= b.*)), "descending, ties allowed");
+  assert(!xs.is_sorted_by((a, b) => (a.* > b.*)), "not strictly descending: 4 repeats");
+  assert(!xs.is_sorted_by((a, b) => (a.* <= b.*)), "not ascending");
+  mut(calls) := usize(0);
+  _r := xs.is_sorted_by({ &mut calls }(a, b) => {
+    calls.* = (calls.* + usize(1));
+    a.* < b.*
+  });
+  assert(calls == usize(1), "stops at the first rejected pair");
+  assert(ArrayList(i32).new().is_sorted_by((a, b) => false), "empty is sorted whatever the closure says");
+  single := ArrayList(i32).from([i32(4),]);
+  assert(single.is_sorted_by((a, b) => false), "one element has no pair to reject");
+});
+test("is_sorted_by_key checks the keys, as sort_by_key orders them", {
+  mut(xs) := ArrayList(String).new();
+  xs.push(`ccc`);
+  xs.push(`a`);
+  xs.push(`bb`);
+  xs.push(`dd`);
+  assert(!xs.is_sorted_by_key(s => s.len()), "3 1 2 2 is not ascending");
+  xs.sort_by_key(s => s.len());
+  assert(xs.is_sorted_by_key(s => s.len()), "sort_by_key's output; bb and dd tie");
+  assert(!xs.is_sorted(), "by the whole string it is not: dd orders after ccc");
+  assert(ArrayList(String).new().is_sorted_by_key(s => s.len()), "empty");
+  mut(one) := ArrayList(String).new();
+  one.push(`z`);
+  assert(one.is_sorted_by_key(s => s.len()), "one element");
 });
 test("binary_search_by finds a match and reports the insertion point otherwise", {
   mut(xs) := ArrayList(i32).new();
