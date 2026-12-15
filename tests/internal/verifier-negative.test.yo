@@ -587,3 +587,26 @@ test("G15b: a consumer of a hand-written iterator's result assumes nothing of it
   assert(all_nonneg.outcome == "subset-error", `all_nonneg is a subset-error, got ${all_nonneg.outcome}: ${all_nonneg.subset_construct}`);
   assert(all_nonneg.subset_construct.contains(String.from("a `for` over a hand-written iterator's result")), `the construct names the for: ${all_nonneg.subset_construct}`);
 });
+
+/// The report at `i` is the subset error of a call whose result may keep the
+/// borrow of the `&mut` parameter `buf`.
+_assert_mut_param_kept_call :: (fn(reports : &ArrayList(VerifyFnReport), i : usize) -> unit)({
+  rp := _report_at(reports, i);
+  assert(rp.outcome == "subset-error", `function ${i.to_string()} is a subset-error, got ${rp.outcome}: ${rp.subset_construct}`);
+  assert(
+    rp.subset_construct.contains(String.from("a call whose result may keep the borrow of the `&mut` parameter 'buf'")),
+    `the construct names the call and the parameter: ${rp.subset_construct}`
+  );
+});
+test("a call whose result may keep a `&mut` parameter's borrow is outside the subset; one that keeps another parameter's is proved", {
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/mut-param-borrow-kept-by-result.yo"), io);
+  assert(reports.len() == usize(7), `seven functions in the fixture, got ${reports.len().to_string()}`);
+  // use_holder and use_projection each return -1 at run time.
+  _assert_mut_param_kept_call(&reports, usize(2));
+  _assert_mut_param_kept_call(&reports, usize(4));
+  if(!_have_z3(), {
+    return(());
+  });
+  use_other := _report_at(&reports, usize(6));
+  assert(use_other.outcome == "ok", `use_other is proved, got ${use_other.outcome}: ${use_other.subset_construct}`);
+});
