@@ -2,6 +2,7 @@
 """The tables and gates of the E-b gate run (plans/backlog/GENERATORS.md §9.3, M2).
 
 Usage: summarize-e-b.py <OUT of run-e-b.sh> [G6 code, e.g. E0950]
+       (EB_KIT: the kit directory, default e-b; its tasks.txt, if any, lists the tasks)
 
 Reads every <model>-<arm>-<sample>/ directory (finished or not: an unfinished sample counts
 what it has graded) and prints: first-attempt passes per model, arm and task; the pooled
@@ -16,7 +17,10 @@ import os
 import re
 import sys
 
+EB = os.environ.get("EB_KIT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "e-b")
 TASKS = ["flatten", "runs", "chunks", "words", "merge", "ramps"]
+if os.path.exists(os.path.join(EB, "tasks.txt")):
+    TASKS = open(os.path.join(EB, "tasks.txt")).read().split()
 MODELS = ["haiku", "sonnet", "opus"]
 
 
@@ -94,7 +98,7 @@ def main():
 
     print("## First-attempt passes (of samples), per task")
     print()
-    print("| Model | Arm | " + " | ".join(TASKS) + " | all six |")
+    print("| Model | Arm | " + " | ".join(TASKS) + " | all %d |" % len(TASKS))
     print("| --- | --- | " + " | ".join("---" for _ in TASKS) + " | --- |")
     for m in models:
         for a in ("H", "K"):
@@ -103,8 +107,8 @@ def main():
                 xs = by[(m, a, t)]
                 cells.append("%d/%d" % (sum(x["first"] for x in xs), len(xs)))
             samples = {x["sample"] for t in TASKS for x in by[(m, a, t)]}
-            all6 = sum(all(any(x["sample"] == s and x["first"] for x in by[(m, a, t)]) for t in TASKS) for s in samples)
-            print("| %s | %s | %s | %d/%d |" % (m, a, " | ".join(cells), all6, len(samples)))
+            alln = sum(all(any(x["sample"] == s and x["first"] for x in by[(m, a, t)]) for t in TASKS) for s in samples)
+            print("| %s | %s | %s | %d/%d |" % (m, a, " | ".join(cells), alln, len(samples)))
     print()
 
     stat = {}
