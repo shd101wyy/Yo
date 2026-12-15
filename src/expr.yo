@@ -3712,7 +3712,7 @@ _projection_call_tail :: (fn(call : &AstExpr, is_mut : bool) -> AstExpr)({
 /// written, under its position's expected type (`dyn(&v)` names its Dyn
 /// from it). `recur(...)` is the one builtin head that is a call: it calls
 /// the enclosing function, a projection when its result is `&T`/`&mut T`.
-_is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
+is_projection_call_leaf :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, pcl_callee, _, pcl_infix, _)) => (
@@ -3900,7 +3900,7 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
       },
       match(e, Rc(.Atom(_, pa_tok)) => (pa_tok.*.*.kind == TokenKind.Identifier), _ => false) => _projection_read_tail(e, is_mut, value),
       // A call (P8b): the reference a projection call returns is lent on.
-      (!value && _is_projection_call_leaf(e)) => _projection_call_tail(&match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*)), is_mut),
+      (!value && is_projection_call_leaf(e)) => _projection_call_tail(&match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*)), is_mut),
       true => match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*))
     )
   )
@@ -3970,7 +3970,7 @@ rewrite_value_reference_tails :: (fn(body : &AstExpr, is_mut : bool) -> AstExpr)
   mismatches := ArrayList(Token).new();
   _projection_tail(body, is_mut, true, &mut mismatches)
 });
-export(PROJECTION_REF_CALL_PATH, PROJECTION_MUT_CALL_PATH, projection_call_tail_mode);
+export(PROJECTION_REF_CALL_PATH, PROJECTION_MUT_CALL_PATH, projection_call_tail_mode, is_projection_call_leaf);
 export(PROJECTION_REF_TAIL_PATH, PROJECTION_MUT_TAIL_PATH, PROJECTION_REF_READ_PATH, PROJECTION_MUT_READ_PATH, VALUE_REF_READ_PATH, VALUE_MUT_READ_PATH, projection_tail_mode, value_tail_mode, projection_tail_is_read, projection_tail_diag_token, rewrite_projection_tails, rewrite_value_reference_tails, AUTO_REF_RECEIVER_PATH, ast_expr_is_auto_ref_receiver);
 /// `?Sized` as written in a binder's kind slot (`generic(T : ?Sized)`,
 /// `comptime(V) : ?Sized`; plans/reference/VALUES_AND_OWNERSHIP.md decision 49): the

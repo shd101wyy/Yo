@@ -161,7 +161,7 @@ That binding is filed as `issues/2026-12-13-binding-a-shape-forms-reference-resu
 Two neighbours were found while writing the tests. Both reproduce before this fix:
 
 - `issues/fixed/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`;
-- `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
+- `issues/fixed/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
 
 ## Test
 

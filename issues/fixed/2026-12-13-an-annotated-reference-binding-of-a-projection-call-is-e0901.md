@@ -95,3 +95,29 @@ it spells one, against the call's roots.
 
 To add with the fix: the reproducer, and its generic-callee variant, as run tests in
 `tests/origins/reference-read-rule.test.yo`.
+
+## Fix
+
+An annotated binding `(t : &U) = e` / `(t : &mut U) = e` in a body binds the reference `e` is, as `t := e` does
+(`evaluate_annotated_reference_binding`, `src/evaluator/exprs/initialization-assignment.yo`, dispatched for `=` by
+`is_annotated_reference_binding_candidate`). The annotation is evaluated first; when it is a reference type and `e` is a
+reference expression, `e` is evaluated under it, as the typed declaration evaluates it (so a generic projection binds
+its binders from the expected pointee), with R-TAIL's leaves registered as `:=` registers them, and the `=` node is
+lowered to `t := e`, bound by `_bind_projection_result`:
+
+- a projection call (`bump(h)`, `idm(h)`): the call is read as the reference it returns under the annotation, so its
+  place is that reference's pointee (`_bind_projection_result`'s `place_type`, `is_reference_read`); `t` borrows the
+  call's roots, and a later use of `h` while `t` lives is E0911;
+- a bare reference binding (`m1`) and a result chain (`cond(c => m1, true => m2)`, `{ m }`): a `&mut` leaf moves into
+  `t`, as the manual states (`OWNERSHIP_AND_BORROWING.md`, VERDICTS-76 Q1), so a later use of `m1` is E0901; the
+  parameter case no longer fails at its own declaration;
+- `t` is a reference binding, so `t.n` reads and writes through it.
+
+The annotation is checked: its mode must be the reference's and its pointee the place's type, else the declaration
+keeps the typed path and its diagnostics (`(a : &i32) = m` over `&mut i32` stays E0601, VERDICTS-76 Q1 row 6); an
+origin it spells is the binding's declared origin, checked against the roots (`_annotation_declared_origin`, E0923 for
+`static`). The binding's live range is the written statement's look-ahead (`local_borrow_alias_statement`).
+
+Tests: "An annotated reference binding binds the reference", `_rr_typed_chain_moves` (E0901) and
+`_rr_typed_call_freezes` (E0911) in `tests/origins/reference-read-rule.test.yo`; `_rr_typed_chain` no longer uses
+`m1` after the declaration.
