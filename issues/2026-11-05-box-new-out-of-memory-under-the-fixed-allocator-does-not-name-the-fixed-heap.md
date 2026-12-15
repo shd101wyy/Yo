@@ -1,6 +1,15 @@
-# `Box.new` out of memory under `--allocator fixed` does not name the fixed heap
+# `Box.new` out of memory on a `Tlsf` root does not name the request
 
-**Severity:** S3 — a missing diagnostic detail: a program that runs out of a fixed region through `Box.new` panics with `Box.new: out of memory`, without the request size and the fixed heap's size and occupancy that the runtime's allocation-failure message gives for an `Rc.new`.
+**Severity:** S3 — a missing diagnostic detail: a program that runs out of its root's `Tlsf` region through `Box.new`
+panics with `Box.new: out of memory`, without the request size that the runtime's allocation-failure message gives for
+an `Rc.new` (`out of memory: requested N bytes`).
+
+**Update 2026-12-14:** `--allocator fixed` is gone (ZIG_STYLE_ALLOCATORS C0, branch `v0289/c0end`); a fixed region is
+now a root's `Tlsf` heap (`std/heap/tlsf.yo`, `global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : false);`),
+and the `Rc` chain case is `tests/cli-cases/global-allocator-tlsf-oom`. `__yo_alloc_fail` prints
+`out of memory: requested N bytes` with no heap figures (no allocator arm owns the region any more), and `Box.new`
+(`std/prelude.yo`, the two `__yo_panic("Box.new: out of memory")` arms) still panics with its own message instead of
+reaching it. The gap below stands, minus the region's figures. The history below names the flags as they were.
 
 Found while migrating `tests/cli-cases/compile-allocator-fixed-oom` off `ref(struct)` (V5 part B,
 branch `vbd/v5-part-b-tests`), on develop 68b45b81d. The case chains nodes until a 64 KiB fixed
@@ -36,6 +45,6 @@ allocation, if added, would keep returning `None`.
 
 ## Test
 
-The fix adds a `Box` chain shape to `tests/cli-cases/compile-allocator-fixed-oom` (a second child
-mode) whose kept line matches the same `^out of memory: requested [0-9]+ bytes \(fixed heap 65536
-bytes` pattern, and moves this doc to `issues/fixed/`.
+The fix adds a `Box` chain shape to `tests/cli-cases/global-allocator-tlsf-oom` (a second child
+mode on the same 64 KiB `Tlsf` root) whose kept line matches the same `^out of memory: requested [0-9]+ bytes`
+pattern, and moves this doc to `issues/fixed/`.

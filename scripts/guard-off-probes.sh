@@ -67,7 +67,7 @@ verdict() {
   fi
   bin=$OUT/$id.bin
   if ! timeout 600 "$YO" compile "$prog" --std-path "$ROOT/std" --optimize 1 \
-    --sanitize address --allocator system --cc "${YO_CC:-clang}" -o "$bin" >"$log.compile" 2>&1; then
+    --sanitize address --cc "${YO_CC:-clang}" -o "$bin" >"$log.compile" 2>&1; then
     echo "COMPILE-FAIL"
     return
   fi

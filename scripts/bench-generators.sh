@@ -18,7 +18,7 @@
 # boxed-recursion row).
 #
 # Tables: instructions per item and gen ÷ hand (natural) or gen − hand (out of line);
-# allocations per item (valgrind memcheck on a `--allocator system` build, N =
+# allocations per item (valgrind memcheck on a system-heap build, N =
 # ALLOC_COUNT against the same N unconsumed); `size_of` each iterator; the out-of-line
 # `next` steps (`nm --size-sort`, named by the C struct's comment); then the gated cells
 # of §9.2's M1 table with PASS or MISS. Every run checks that both arms print the same
@@ -112,7 +112,7 @@ done
 first_cc=""
 for cc in ${CCS}; do [ -x "${OUT}/bench-${cc}" ] && { first_cc=${cc}; break; }; done
 [ -n "${first_cc}" ] || { echo "no C compiler of CCS built the benchmark" >&2; exit 1; }
-[ -n "${REUSE:-}" ] || "${YO}" compile "${src}" "${std_args[@]}" --optimize 2 --cc "${first_cc}" --allocator system -o "${OUT}/bench-alloc" > "${OUT}/build-alloc.log" 2>&1 ||
+[ -n "${REUSE:-}" ] || "${YO}" compile "${src}" "${std_args[@]}" --optimize 2 --cc "${first_cc}" -o "${OUT}/bench-alloc" > "${OUT}/build-alloc.log" 2>&1 ||
   { echo "the system-allocator build failed: ${OUT}/build-alloc.log" >&2; exit 1; }
 [ -z "${BUILD_ONLY:-}" ] || { echo "built in ${OUT}"; exit 0; }
 
@@ -220,7 +220,7 @@ done
 declare -A ALLOC
 echo
 if command -v valgrind >/dev/null 2>&1; then
-  echo "== allocations per item while consuming ${ALLOC_COUNT} (${first_cc}, --allocator system, valgrind): hand / gen"
+  echo "== allocations per item while consuming ${ALLOC_COUNT} (${first_cc}, system heap, valgrind): hand / gen"
   printf '%-28s %18s %18s\n' workload natural "out of line"
   for w in ${WORKLOADS}; do
     printf '%-28s' "$(label "${w}")"

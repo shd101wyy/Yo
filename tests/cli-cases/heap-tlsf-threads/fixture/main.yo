@@ -1,0 +1,45 @@
+//! Threads that allocate and free across each other on a `Tlsf` heap: each
+//! thread builds lists and strings and hands half of them to the main thread,
+//! which frees them. The heap's lock serializes every call.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Thread } :: import("std/thread");
+{ Tlsf, TlsfAlloc } :: import("std/heap/tlsf");
+HEAP_BYTES :: (usize(4) * usize(1 << 20));
+_HEAP :: Array(u8, HEAP_BYTES).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : false);
+_work :: (fn(seed : usize) -> ArrayList(String))({
+  mut(kept) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < usize(2000), {
+    s := `item ${seed}-${i}`;
+    cond(
+      ((i % usize(2)) == usize(0)) => kept.push(s),
+      true => ()
+    );
+    i = (i + usize(1));
+  });
+  kept
+});
+main :: (fn() -> unit)({
+  live_before := TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator));
+  mut(handles) := ArrayList(Thread(ArrayList(String))).new();
+  (mut(t) : usize) = usize(0);
+  while(t < usize(4), {
+    seed := t;
+    handles.push(Thread(ArrayList(String)).spawn({ seed }(io) => _work(seed)));
+    t = (t + usize(1));
+  });
+  (mut(total) : usize) = usize(0);
+  while(handles.len() > usize(0), {
+    h := handles.pop().unwrap();
+    xs := h.join();
+    total = (total + xs.len());
+  });
+  println(`kept ${total} strings across 4 threads`);
+  live_after := TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator));
+  println(`balanced: ${live_after <= (live_before + usize(8))}`);
+});
+export(main);

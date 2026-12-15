@@ -1,0 +1,121 @@
+// OOM behaviour on a 64 KiB `Tlsf` heap for four allocation paths the
+// RC-constructor case (global-allocator-tlsf-oom) does not reach: async task
+// spawn, OS thread spawn, String growth and a channel's ring buffer (the
+// allocation every `Thread.spawn` makes first; the thread shape reaches it only
+// when the heap happens to run out there, the channel shape every time). Each
+// must die with an allocation diagnostic, never a NULL dereference or an
+// `unwrap` panic.
+//
+// Abort exit codes differ by platform, so the program re-executes ITSELF once
+// per shape in child mode, and only the PARENT, which exits 0 portably,
+// prints one verdict line per shape.
+pragma(Pragma.AllowUnsafe);
+{ Tlsf } :: import("std/heap/tlsf");
+_HEAP :: Array(u8, usize(65536)).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : false);
+{ Command } :: import("std/process/command");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ args } :: import("std/env");
+{ Thread } :: import("std/thread");
+{ Channel } :: import("std/sync/channel");
+{ sleep } :: import("std/sys/timer");
+
+/// Keeps every spawned thread's handle alive, so the handles accumulate in the
+/// heap instead of being joined and freed.
+ThreadChain :: struct(
+  t : Thread(unit),
+  next : Option(Box(Self))
+);
+_child_task :: (fn(io : Io) -> unit)({
+  // A spawned task runs eagerly until it first suspends, so each one parks on
+  // a long timer: its state stays allocated. A body that finishes at once
+  // frees its slot, and the heap never fills (it used to fill only through
+  // the slot leak #1093 fixed).
+  (mut(i) : usize) = usize(0);
+  while(i < usize(65536), {
+    io.spawn(
+      io.async((io : Io) => {
+        io.await(sleep(u64(3600000), io));
+        i32(0)
+      })
+    );
+    i = (i + usize(1));
+  });
+});
+_child_thread :: (fn() -> unit)({
+  (mut(head) : Option(Box(ThreadChain))) = Option(Box(ThreadChain)).None;
+  (mut(i) : usize) = usize(0);
+  while(i < usize(65536), {
+    head = Option(Box(ThreadChain)).Some(Box.new(ThreadChain(t : Thread(unit).spawn(io => ()), next : head)));
+    i = (i + usize(1));
+  });
+});
+_child_string :: (fn() -> unit)({
+  (mut(s) : String) = String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < usize(65536), {
+    s.push_str("0123456789abcdef");
+    i = (i + usize(1));
+  });
+});
+/// An 8 MiB ring buffer in a 64 KiB heap: the buffer allocation itself fails,
+/// on every run (the thread shape reaches the same allocation only when the
+/// heap happens to run out there).
+_child_channel :: (fn() -> unit)({
+  _ := Channel(u64).new(usize(1048576));
+});
+_is_alloc_diagnostic :: (fn(line : &String) -> bool)(
+  line.contains(String.from("out of memory")) || line.contains(String.from("allocation failed"))
+);
+main :: (fn(io : Io) -> unit)({
+  // The shape travels as argv[1], and each child starts with an EMPTY
+  // environment (`env_clear`): inheriting it copies the parent's whole
+  // environment into its 64 KiB heap at every spawn, and a large shell
+  // environment (33 KB on a nix box) exhausted the heap before the first
+  // verdict (issues/fixed/cli-goldens-doc-and-fixed-oom-shapes-fail-outside-ci.md).
+  argv := args();
+  match(
+    argv.get(usize(1)).cloned(),
+    .Some(shape) => {
+      cond(
+        (shape == "task") => _child_task(io),
+        (shape == "thread") => _child_thread(),
+        (shape == "channel") => _child_channel(),
+        true => _child_string()
+      );
+      // Unreachable inside a 64 KiB heap; reaching it means the oracle broke.
+      println(`${shape}: child kept allocating (BUG)`);
+      return(());
+    },
+    .None => ()
+  );
+  mut(shapes) := ArrayList(String).new();
+  shapes.push(String.from("task"));
+  shapes.push(String.from("thread"));
+  shapes.push(String.from("string"));
+  shapes.push(String.from("channel"));
+  for(shapes, shape => {
+    out := match(
+      io.await(Command.new(argv(usize(0)).as_str()).arg(shape.as_str()).env_clear().output(io)),
+      .Ok(v) => v,
+      .Err(err) => {
+        return(());
+      }
+    );
+    text := String.from_bytes(out.stderr.clone());
+    (mut(found) : bool) = false;
+    for(text.split("\n"), line => {
+      if(_is_alloc_diagnostic(&line), {
+        found = true;
+      });
+    });
+    cond(
+      out.status.success() => println(`${shape}: child exited 0 (BUG)`),
+      found => println(`${shape}: died with an allocation diagnostic`),
+      true => println(`${shape}: died WITHOUT an allocation diagnostic: ${text}`)
+    );
+  });
+});
+export(main);

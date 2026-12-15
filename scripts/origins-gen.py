@@ -7,7 +7,7 @@ description: a Yo program and its rustc twin. For each program the harness recor
 
   * Yo's verdict   (`yo check`, one batched invocation per ~30 programs: the prelude is paid once),
   * rustc's verdict (`rustc --edition 2021 --emit=metadata`; optional: skipped when rustc is absent),
-  * when Yo accepts: an ASan run (`yo compile --sanitize address --allocator system`, then the binary).
+  * when Yo accepts: an ASan run (`yo compile --sanitize address`, then the binary).
 
 Classes (the first three are findings, written to tests/origins/gen-findings/ after minimization):
 
@@ -967,7 +967,7 @@ def asan(path):
         binp = os.path.join(tmp, "prog")
         rc, out = run(
             [Env.yo, "compile", path, "--std-path", Env.std, "--optimize", "1", "--sanitize", "address",
-             "--allocator", "system", "--cc", Env.cc, "-o", binp],
+             "--cc", Env.cc, "-o", binp],
             timeout=600,
         )
         if rc != 0:

@@ -82,8 +82,8 @@ extern(
   __yo_realloc :
     (fn(ptr : ?*void, size : usize) -> ?*void)
 );
-/// The process-wide global allocator: the one `--allocator` selects (`system`
-/// by default, `mimalloc` or `fixed`).
+/// The process-wide global allocator: the root module's `global_allocator`
+/// (`std/heap`), or the C library's heap when the root declares none.
 ///
 /// Two allocation families live here and they are **not interchangeable**:
 ///
@@ -95,10 +95,8 @@ extern(
 /// Crossing the two corrupts the heap on Windows, where the aligned family is
 /// the CRT's separate `_aligned_malloc` / `_aligned_free` pair.
 ///
-/// Under `--allocator fixed` there is ONE family: `aligned_free` and `free`
-/// are the same function, so the split above cannot bite (the region's
-/// `aligned_alloc` splits a misaligned front piece back into the pool and
-/// every release path coalesces through the same TLSF `free`).
+/// A declared `global_allocator` is ONE family: `aligned_free` and `free`
+/// both reach its `free`, told the alignment, so the split above cannot bite.
 GlobalAllocator :: impl({
   /// Allocate `size` uninitialized bytes. `.None` on failure.
   /// Release with `free`.

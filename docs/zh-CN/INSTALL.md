@@ -130,8 +130,8 @@ curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --from-source
 curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- -cc=gcc -cflags='-march=native'
 ```
 
-这样构建的安装没有 `vendor/` 目录，因此不能使用 `--allocator mimalloc`
-（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#分配器)）。
+这样构建的安装没有 `vendor/` 目录，因此声明了 `Mimalloc` 的根模块在那里无法构建
+（[BUILD_SYSTEM.md](./BUILD_SYSTEM.md#堆)）。
 
 ## 升级与固定版本
 
