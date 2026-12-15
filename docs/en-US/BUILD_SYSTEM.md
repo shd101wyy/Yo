@@ -930,9 +930,7 @@ nothing, and a missing solver there is a hint, not a failure.
 ```yo
 build :: import("std/build");
 
-// mode: build.VerifyMode.VerifyOrAssert (the default) or build.VerifyMode.Verify,
-// for the files under the root that carry no verify pragma.
-proofs :: build.verify(.{ name : "proofs", root : "./src", mode : build.VerifyMode.VerifyOrAssert });
+proofs :: build.verify(.{ name : "proofs", root : "./src" });
 
 exe :: build.executable(.{ name : "app", root : "./src/main.yo" });
 
@@ -946,7 +944,7 @@ runs in the child compiler like a test suite, streams the per-function report,
 and fails the build on the same rule `yo verify` exits non-zero on: a refuted
 obligation always; in a module with `pragma(Pragma.Verify);` every outcome but
 `ok`. Every file under the root is verified: a file with a verify pragma in its
-pragma's mode, a file with none in the step's `mode`. Strictness lives in the
+pragma's mode, a file with none in `verify+`. Strictness lives in the
 modules' pragma, never in the step
 ([FORMAL_VERIFICATION.md § The strict pragma](FORMAL_VERIFICATION.md#the-strict-pragma-a-gate-that-cannot-go-quietly-green)).
 

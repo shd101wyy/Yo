@@ -522,29 +522,12 @@ doc :: (fn(comptime(config) : DocConfig) -> comptime(Step))({
 });
 export(doc);
 // ── Verification ─────────────────────────────────────────────────────
-/// The mode a `build.verify` step runs its target files with no verify
-/// pragma in (the same two modes `Pragma.Verify` / `Pragma.VerifyOrAssert`
-/// select per file, and a file's pragma wins; see
-/// docs/en-US/FORMAL_VERIFICATION.md §Modes).
-VerifyMode :: enum(
-  /// `verify`: every function must be `ok`; any other outcome fails the
-  /// step.
-  Verify,
-  /// `verify+`: a refutation fails the step; an unproven obligation keeps its
-  /// runtime assert and warns.
-  VerifyOrAssert
-);
-derive(VerifyMode, Copy, Clone);
-export(VerifyMode);
 /// Configuration for a verification step.
 VerifyConfig :: struct(
   /// Step name (e.g., "verify").
   name : comptime_str,
   /// Root source file or directory to verify (every `.yo` file under it).
-  root : comptime_str,
-  /// Verification mode of a file with no verify pragma (default:
-  /// `VerifyOrAssert`).
-  (mode : VerifyMode) ?= VerifyMode.VerifyOrAssert
+  root : comptime_str
 );
 export(VerifyConfig);
 /// Register a verification step: `yo build <name>` runs `yo verify <root>`
@@ -557,16 +540,18 @@ export(VerifyConfig);
 /// ```yo
 /// build :: import("std/build");
 ///
-/// proofs :: build.verify({ name : "verify", root : "./src" });
+/// proofs :: build.verify(.{ name : "verify", root : "./src" });
 ///
 /// install :: build.step("install", "Build all artifacts");
 /// install.depend_on(proofs);
 /// ```
 verify :: (fn(comptime(config) : VerifyConfig) -> comptime(Step))({
-  mode_str :: match(config.mode, .Verify => "verify", .VerifyOrAssert => "verify+");
-  // The fourth argument is always `false`: the seed's builtin still takes
-  // it (plans/backlog/SEED_VERSION_AUTOMATION.md, "`build.verify`").
-  __yo_build_verify(config.name, config.root, mode_str, false);
+  // The third argument is always "verify+": the v0.2.88 seed's builtin still
+  // requires it, and a file with no pragma verifies in `verify+` anyway —
+  // the mode is the file's pragma, never the step's
+  // (plans/backlog/DEFAULT_ON_VERIFICATION.md, the SF and SE rows). SE
+  // Generation B (v0.2.90) makes the call exactly two arguments.
+  __yo_build_verify(config.name, config.root, "verify+");
   Step(name : config.name, kind : StepKind.Verification)
 });
 export(verify);
