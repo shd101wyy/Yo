@@ -1,0 +1,28 @@
+// A `_` binder for `a` and a wildcard pattern in the predicate.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+pick :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(ArrayList(u8))(Yield := Option(i64), Return := unit))))(
+  coro((first : ArrayList(u8)) => {
+    mut(n) := i64(first.len());
+    while(true, {
+      next := yield(Option(i64).Some(n));
+      n = i64(next.len());
+    });
+  })
+);
+pick2 :: (fn(ensures(yields(c, (_, v) => match(v, .Some(_) => true, .None => false)))) -> (c : Impl(Coroutine(i64)(Yield := Option(i64), Return := unit))))(
+  coro((first : i64) => {
+    mut(n) := first;
+    while(true, {
+      n = yield(Option(i64).Some(n));
+    });
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := pick();
+  match(c.resume(ArrayList(u8).new()), .Yielded(v) => println(`yielded ${v.is_some()}`), .Complete(_) => ());
+  mut(d) := pick2();
+  match(d.resume(i64(3)), .Yielded(v) => println(`yielded ${v.is_some()}`), .Complete(_) => ());
+  println("done");
+});
+export(main);

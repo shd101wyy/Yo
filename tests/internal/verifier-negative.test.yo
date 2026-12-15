@@ -497,6 +497,31 @@ test("G15b: a `try` that yields an `.Err` the clause forbids is refuted at the `
   digits := _report_at(&reports, usize(1));
   assert(digits.outcome == "refuted", `digits is refuted, got ${digits.outcome}: ${digits.subset_construct}`);
   assert(_refuted_with(&digits, String.from("/yields#0@"), String.from("__yo_yield_item")), "the `.Err` item is the counter-example, at the `try`'s `yield`");
+  assert(_count_named(&digits, String.from("loop-invariant-iterate"), String.from("proved")) == usize(1), "the walk goes on past the `try`: the loop's iterate is owed and holds");
+});
+
+test("G15b: a `try` before any `yield` owes the clause at the `try` and at the `yield` after it, with the run-time checks spliced", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/yields-try-before-any-yield.yo"), io);
+  assert(reports.len() == usize(2), `two functions in the fixture, got ${reports.len().to_string()}`);
+  one := _report_at(&reports, usize(1));
+  assert(one.outcome == "refuted", `one is refuted, got ${one.outcome}: ${one.subset_construct}`);
+  assert(_refuted_with(&one, String.from("/yields#0@18:"), String.from("__yo_yield_item")), "the `.Err` item is the counter-example, at the `try`");
+  assert(_count_named(&one, String.from("/yields#0@19:"), String.from("proved")) == usize(1), "the `yield` after the `try` owes the clause and proves it");
+});
+
+test("G15b: a `try` whose `.Err` the clause allows proves at the `try` and the `yield`, and the function's plain `ensures` is owed", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/valid/yields-try-allowed-err.yo"), io);
+  assert(reports.len() == usize(2), `two functions in the fixture, got ${reports.len().to_string()}`);
+  digit := _report_at(&reports, usize(1));
+  assert(digit.outcome == "ok", `digit proves, got ${digit.outcome}: ${digit.subset_construct}`);
+  assert(_count_named(&digit, String.from("/yields#1@"), String.from("proved")) == usize(2), "one obligation at the `try`, one at the `yield`");
+  assert(_count_named(&digit, String.from("/ensures#0"), String.from("proved")) == usize(1), "the exit `ensures` over `seen` is owed and holds");
 });
 
 test("G15b: a clause says nothing about how many items come, so an unbounded sum is refuted at its iterate", {

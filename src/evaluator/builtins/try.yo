@@ -65,7 +65,7 @@
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
-{ gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks } :: import("./gen.yo");
+{ gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
 (mut(g_try_counter) : usize) = usize(0);
@@ -388,6 +388,11 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   // G15a: the `.Err` item is checked against the function's `yields`
   // clauses before it is yielded, as a source `yield` is.
   yields_checks := match(&host, .GenBody(_) => gen_body_yields_checks(), _ => ArrayList(AstExpr).new());
+  // CV-1a: in a `coro` body the failure completes the coroutine, so it is
+  // checked against the function's `completes` clauses first, as a source
+  // `return` is (C14).
+  completes_checks := match(&host, .GenBody(_) => ArrayList(AstExpr).new(), _ => coro_body_completes_checks());
+  leave := (fn(x : String, checked : bool) -> String)(if(checked, `{ __yo_cv_ret := ${x}; __yo_cv_checks; return(__yo_cv_ret) }`, `return(${x})`));
   shown := type_to_string(&subject_ty);
   // The `match` this call expands to, by the subject's shape.
   code := match(
@@ -428,7 +433,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
         },
         _ => ()
       );
-      `match(${subject}, .Some(__yo_try_v_${ks}) => __yo_try_v_${ks}, .None => return(.None))`
+      `match(${subject}, .Some(__yo_try_v_${ks}) => __yo_try_v_${ks}, .None => ${leave(String.from(".None"), completes_checks.len() > usize(0))})`
     },
     .OnResult(error : src_err) => {
       conv := match(
@@ -504,7 +509,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
           `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => { yield(.Err(${conv})); return(); })`,
           `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => { __yo_yields_item := .Err(${conv}); __yo_yields_checks; yield(__yo_yields_item); return(); })`
         ),
-        _ => `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => return(.Err(${conv})))`
+        _ => `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => ${leave(`.Err(${conv})`, completes_checks.len() > usize(0))})`
       )
     }
   );
@@ -521,7 +526,8 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       at := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(node_tok));
       mut(ids) := HashMap(ExprId, ExprId).new();
       placed0 := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
-      placed := if(yields_checks.len() == usize(0), placed0, fill_yields_checks(&placed0, &yields_checks, &gen_body_yields_item_type()));
+      placed1 := if(yields_checks.len() == usize(0), placed0, fill_yields_checks(&placed0, &yields_checks, &gen_body_yields_item_type(), &String.from("__yo_yields_checks"), &String.from("__yo_yields_item")));
+      placed := if(completes_checks.len() == usize(0), placed1, fill_yields_checks(&placed1, &completes_checks, &coro_body_return_type(), &String.from("__yo_cv_checks"), &String.from("__yo_cv_ret")));
       // In a body with an `ensures`, the `return` checks it (E-0b).
       built := try(check_contracted_lowering(expr, placed));
       // A diagnostic at this exit spells it `try` (the AFA-4c ruling's D3).

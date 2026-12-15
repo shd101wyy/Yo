@@ -61,6 +61,14 @@ that cannot run is E0948, naming the part that cannot (`forall`, `exists`,
 a clause no check reaches is E0948, never silence), so the clause is not
 skipped as the ordinary twin is.
 
-Tests: `tests/cli-cases/check-a-yields-clause-that-cannot-run-is-e0948` and
+COROUTINES CV-1a extends the rule to the three per-step clauses on a `gen` or
+a `coro` body (`_part_that_cannot_run`, `splice_yields_checks`): the message
+names what would check the clause (`yield`, `resume` for `accepts`,
+`completion` for `completes`), and nothing proves one until G15b and CV-1b.
+After the proofs, DEFAULT_ON_VERIFICATION D14 decides: such a clause is
+proved, or the build fails.
+
+Tests: `tests/cli-cases/check-a-yields-clause-that-cannot-run-is-e0948`,
 `tests/generators.test.yo` ("a yields clause no check reaches is E0948;
-statements before the gen are checked").
+statements before the gen are checked"), and `tests/coroutines.test.yo` for
+the coroutine forms.

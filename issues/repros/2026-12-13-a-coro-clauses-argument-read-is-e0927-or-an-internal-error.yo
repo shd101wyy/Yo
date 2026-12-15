@@ -1,0 +1,22 @@
+// The read a per-step clause lowers to, by hand, where `check` reports it.
+// Before the fix the inline `__yo_coro_arg().*` was "arg has no ExprInfo";
+// the entry binding declared as `mut(name) := ...` was E0927 instead.
+{ assert } :: import("std/assert");
+echo :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := unit)))(
+  coro((first : i64) => {
+    cvarg := __yo_coro_arg();
+    assert(cvarg.* >= i64(0), "a1");
+    mut(x) := first;
+    x = yield(x);
+    cvarg = __yo_coro_arg();
+    assert(cvarg.* >= i64(0), "a2");
+    x = yield(x + i64(1));
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := echo();
+  _a := c.resume(i64(1));
+  _b := c.resume(i64(2));
+  _c := c.resume(i64(3));
+});
+export(main);

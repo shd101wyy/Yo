@@ -1,0 +1,17 @@
+// COROUTINES.md §6, ruling 2 (VERDICTS-118): `accepts` is a `requires` of `resume`, so a
+// generic consumer that resumes any `C <: Coroutine(i64)` owes it for every argument; here it
+// passes -1. CV-1b refutes the resume; at run time the check stops it inside the consumer.
+pragma(Pragma.Verify);
+positive :: (
+  fn(ensures(accepts(c, a => (a > i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+)(
+  coro((first : i64) => {
+    mut(x) := first;
+    while(true, {
+      x = yield(x);
+    });
+  })
+);
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(i64))) -> unit)({
+  _r := c.resume(i64(-1));
+});

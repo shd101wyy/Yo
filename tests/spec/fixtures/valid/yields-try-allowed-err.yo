@@ -1,0 +1,38 @@
+// GENERATORS §7 (issues/fixed/2026-12-14-a-try-in-a-generator-body-drops-its-yields-obligations-under-yo-verify.md):
+// the twin of tests/spec/fixtures/negative/yields-try-before-any-yield.yo. The clause
+// allows the `.Err` a `try` yields, so the `try` and the `yield` after it each owe it
+// and each proves, with the run-time check every mode splices at both. The function's
+// plain `ensures` over a `&mut` parameter the generator does not capture is owed at the
+// function's exit, as any function's is.
+pragma(Pragma.Verify);
+E :: enum(Bad);
+pd :: (fn(b : u8) -> Result(i32, E))(
+  cond(
+    ((b >= u8(48)) && (b <= u8(57))) => .Ok(i32(b) - i32(48)),
+    true => .Err(.Bad)
+  )
+);
+digit :: (
+  fn(
+    b : u8,
+    seen : &mut i32,
+    requires((seen.* >= i32(0)) && (seen.* < i32(1000))),
+    ensures(
+      seen.* == (old(seen.*) + i32(1)),
+      yields(
+        g,
+        r => match(
+          &r,
+          .Ok(d) => ((d.* >= i32(0)) && (d.* <= i32(9))),
+          .Err(_) => true
+        )
+      )
+    )
+  ) -> (g : Impl(Iterator(Item := Result(i32, E))))
+)({
+  seen.* = (seen.* + i32(1));
+  gen({ b }() => {
+    d := try(pd(b));
+    yield(.Ok(d));
+  })
+});

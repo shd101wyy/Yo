@@ -1,0 +1,22 @@
+// COROUTINES.md §6 (VERDICTS-118): `running_mean` with its three clauses. The body owes
+// `yields` at its `yield` and `completes` at its end, and assumes `accepts` where each resume
+// enters; the bounded count closes the overflow that `accepts` alone cannot.
+pragma(Pragma.Verify);
+running_mean :: (
+  fn(
+    ensures(accepts(c, a => (a < i64(1000000))), yields(c, (a, v) => (v >= i64(0))), completes(c, (a, n) => ((n >= i64(0)) && (n <= i64(1000000)))))
+  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+)(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(n) := i64(0);
+    mut(x) := first;
+    while((x >= i64(0)) && (n < i64(1000000)), {
+      invariant((n >= i64(0)) && (n <= i64(1000000)) && (sum >= i64(0)) && (sum <= (n * i64(1000000))) && (x < i64(1000000)));
+      sum = (sum + x);
+      n = (n + i64(1));
+      x = yield(sum / n);
+    });
+    n
+  })
+);

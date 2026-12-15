@@ -2849,6 +2849,20 @@ note_discarded_yield :: (fn(id : usize) -> unit)({
   });
 });
 is_discarded_yield :: (fn(id : usize) -> bool)(g_discarded_yields.with({ id }(s) => s.contains(&id)));
+/// The evaluated work each `yield` of a `coro` body runs where the next
+/// resume enters, by the `yield`'s node id: its `accepts` checks and the
+/// argument's `old(...)` snapshots (COROUTINES §6, CV-1a). The codegen emits
+/// it after the resumption label.
+(g_yield_entry_blocks : RefCell(HashMap(usize, AstExpr))) = RefCell(HashMap(usize, AstExpr)).new(HashMap(usize, AstExpr).new());
+note_yield_entry_block :: (fn(id : usize, block : &AstExpr) -> unit)({
+  g_yield_entry_blocks.with_mut({ id, b : Rc.clone(block.*) }(m) => {
+    m.insert(id, b);
+  });
+});
+yield_entry_block :: (fn(id : usize) -> Option(AstExpr))(g_yield_entry_blocks.with({ id }(m) => m.get(&id).cloned()));
+/// The name prefix of the `old(...)` snapshots of a resume's argument
+/// (CV-1a): locals set where each resume enters, never frame fields.
+CORO_ARG_SNAPSHOT_PREFIX :: "__yo_cv_o";
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
 /// `Option(&mut V)`, a view of the payload that copies nothing
@@ -3335,6 +3349,9 @@ export(
   yield_reference_decl,
   note_discarded_yield,
   is_discarded_yield,
+  note_yield_entry_block,
+  yield_entry_block,
+  CORO_ARG_SNAPSHOT_PREFIX,
   lookup_struct_ctor_value,
   record_branch_init,
   record_branch_consume,

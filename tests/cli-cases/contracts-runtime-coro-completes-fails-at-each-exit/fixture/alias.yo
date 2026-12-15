@@ -1,0 +1,23 @@
+// The result type is an alias that does not spell `Return :=`: a failed `try`
+// still completes through the clause's check.
+{ println } :: import("std/fmt");
+E :: enum(Bad);
+Co :: Coroutine(i64)(Yield := i64, Return := Result(i64, E));
+check :: (fn(x : i64) -> Result(i64, E))(cond((x >= i64(0)) => .Ok(x), true => .Err(.Bad)));
+f :: (fn(ensures(completes(c, (a, r) => r.is_ok()))) -> (c : Impl(Co)))(
+  coro((first : i64) => {
+    mut(x) := first;
+    while(true, {
+      v := try(check(x));
+      x = yield(v);
+    });
+    .Ok(x)
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := f();
+  _a := c.resume(i64(1));
+  _b := c.resume(i64(-1));
+  println("not reached");
+});
+export(main);
