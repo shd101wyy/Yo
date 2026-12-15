@@ -972,6 +972,11 @@ io.async(e => { w := i32(5); w }) // CORRECT — name the `Io` parameter
 - An unsized type by value is E0619; `unsize(a)` of a value and `dyn(v)` of a plain value are E0620.
 - `generic(T : ?Sized)` opts a generic in; a trait's associated type opts in the same way
   (`Target : ?Sized`; `Self.Target` then lives only behind a pointer).
+- A `Dyn` spells the associated types its calls need: `Dyn(Iterator(Item := i32))`,
+  `Dyn(Coroutine(i64)(Yield := i64, Return := i64))`. A member whose signature names one the `Dyn` leaves
+  unbound (`next` under `Dyn(Iterator)`) has no vtable slot; calling it is E0614.
+- A box forwards `Iterator` and `Coroutine(R)` (`b.next()`, `b.resume(x)`, `for(b, …)`), the payload a
+  `Dyn` too.
 - `AnyError` is `Box(Dyn(Error))` (`std/error.yo`), move-only; `d.clone()` copies a `Dyn(Trait, Clone)`.
   `Error.source()` lends the cause (`Option(&Dyn(Error))`); `root_cause(&err.*)` and `error_chain(&err.*)`
   walk the chain.
