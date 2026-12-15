@@ -51,6 +51,10 @@ Every other `&T` falls back to the reference-binding rule (`r.*` for a whole-val
 
 A direct copy (`t := r; t`) and a `cond` over two reference parameters already check for `&i32`.
 
+*2026-12-15:* reproducer 2 checks since BORROW_CHECKER_COMPLETENESS P1b-1b (lane `v0290/p1b1b`): a bare field read in a
+`:=` initializer reads a reference field as the reference it holds
+(`issues/fixed/2026-11-22-a-shared-reference-field-read-bare-is-e0926-instead-of-a-copy.md`). Rows 1, 3 and 4 stand.
+
 ## Fix
 
 Generalize the three sites from `is_str_reference_type` to every shared reference type, so that one R1 read rule
@@ -62,5 +66,5 @@ of PR B (Q-A2: "do NOT generalize A2 in PR B").
 
 - `issues/2026-11-10-a-reference-binding-initialised-from-another-is-e0926.md`
 - `issues/2026-11-16-a-reference-payload-copied-to-a-local-in-its-arm-is-rejected.md`
-- `issues/2026-11-22-a-shared-reference-field-read-bare-is-e0926-instead-of-a-copy.md`
+- `issues/fixed/2026-11-22-a-shared-reference-field-read-bare-is-e0926-instead-of-a-copy.md`
 - `issues/2026-11-27-a-bound-combinator-result-over-option-of-a-reference-is-rooted-in-the-lent-callback.md`

@@ -27,6 +27,10 @@ The output, the same on develop `e02b4b9b1` (stage 1 of develop's `src/`) and on
 
 E-5b's run reports 62,768 bytes in 1,393 allocations; it loads fewer examples because E0627 and E0932 are retired. No assertion fails; the only failure is the leak verdict. `YO_TEST_LEAK_VERDICT=0` makes the run pass.
 
+*2026-12-15 (lane `v0290/p1b1b`):* on the v0.2.89 integration chain `707fca59c`, its own stage 1 reports 94,908 bytes
+in 1,821 allocations (the test's assertion passes); the `p1b1b` head reports 94,732 bytes in 1,817, so the change is
+not that lane's.
+
 ## Where the leak is allocated
 
 The largest block is 127 direct leaks of 32 bytes. The test was rerun with `YO_KEEP_BATCH=1` and the frames were symbolized with `addr2line` against the kept batch binary, then each frame was matched to its C function. The allocation is the `ArrayList(AstExpr).push` buffer of `ra_args`, in `src/evaluator/calls/function.yo` (`_evaluate_function_call_unanchored`, the E-6a bundle rewrite):
