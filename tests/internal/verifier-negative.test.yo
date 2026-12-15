@@ -668,7 +668,12 @@ test("CV-1b: a coroutine handed to a generic consumer owes `accepts` of every ar
     return(());
   });
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/coro-accepts-generic-consumer.yo"), io);
-  consumer := _report_at(&reports, reports.len() - usize(1));
+  assert(reports.len() == usize(3), `positive, drive and main, got ${reports.len().to_string()}`);
+  assert(_report_at(&reports, usize(0)).outcome == "ok", "positive proves");
+  // The consumer resumes a coroutine it did not create: an opaque step (CV-0).
+  drive := _report_at(&reports, usize(1));
+  assert(drive.outcome == "subset-error", `drive's resume is outside the subset, got ${drive.outcome}: ${drive.subset_construct}`);
+  consumer := _report_at(&reports, usize(2));
   assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
   assert(_refuted_with(&consumer, String.from("/accepts#0@"), String.from("__yo_coro_any_arg")), "the counter-example is an argument `accepts` rejects");
 });
@@ -679,7 +684,7 @@ test("CV-1b: a clause that cannot run is proved where every function must be (D1
   });
   ranged := _report_at(&_verify_fixture(String.from("./tests/spec/fixtures/negative/coro-clause-cannot-run.yo"), io), usize(0));
   assert(ranged.outcome == "refuted", `ranged is refuted, got ${ranged.outcome}: ${ranged.subset_construct}`);
-  assert(_count_named(&ranged, String.from("/yields#0@"), String.from("refuted")) == usize(1), "the quantified clause is refuted at the `yield`");
+  assert(_count_named(&ranged, String.from("/yields#0@"), String.from("refuted")) == usize(2), "the quantified clause is refuted where the opening `yield` owes it: the loop's entry and its back-edge");
 });
 
 // LEXICAL_HANDLERS LH-4's `t01` as a driver over a `coro`
