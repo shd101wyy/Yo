@@ -84,3 +84,14 @@ its first follow-up.
 which needs the sub-generator's origin). `gen-yielded-mut-held-across-next`
 already holds: its E0911 comes from the `&mut` the first `next()` keeps on
 the generator.
+
+## Status (2026-12-16)
+
+The call-site half for an opaque result is built (`v0290/gen-loan`,
+`issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md`): the origin sits on
+the opaque `SomeT` itself, as option A proposes, keyed by its id and read from the signature (every reference
+parameter, Q4), and the readers above (`bind`, the E0909 positions, the return rule) take it unchanged. The rows
+`gen-returns-borrow-of-local`, `gen-borrowed-place-written`, `gen-borrowing-at-spawn` and
+`coro-item-place-written-while-live` hold. Still open: a generator's own type carries no origin for its captures
+(`issues/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md`), which
+`gen-borrowing-in-rc` also needs, and `gen-sub-generator-borrows-local` (G6).

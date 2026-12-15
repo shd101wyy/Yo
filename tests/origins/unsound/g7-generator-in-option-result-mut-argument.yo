@@ -1,0 +1,31 @@
+// expect: E0911
+// The generator inside `Option(Impl(Iterator(...)))` keeps `buf`'s borrow of `xs` as a bare
+// `Impl(Iterator(...))` result does (GENERATORS G7): moving and dropping `xs` while `q` is live
+// leaves the generator writing a freed buffer.
+// issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections");
+o :: (fn(buf : &mut ArrayList(i32)) -> Option(Impl(Iterator(Item := i32))))(
+  .Some(
+    gen({ buf }() => {
+      buf.push(i32(42));
+      yield(i32(buf.len()));
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  q := o(&mut xs);
+  ys := xs;
+  drop(ys);
+  match(
+    q,
+    .Some(g) => {
+      mut(it) := g;
+      match(it.next(), .Some(v) => println(&v), .None => ());
+    },
+    .None => ()
+  );
+});
+export(main);

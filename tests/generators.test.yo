@@ -446,6 +446,90 @@ test("a gen body has no completion value (G3, E0943)", {
     });
   }, "This `gen` body ends in a value of type");
 });
+// --- G7 at a call: the result keeps its reference arguments' loans -----------
+// issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md
+/// A generator that writes the list it borrows.
+_push_len :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ buf }() => {
+    buf.push(i32(42));
+    yield(i32(buf.len()));
+  })
+);
+/// The same generator inside an `Option`.
+_maybe_push_len :: (fn(buf : &mut ArrayList(i32)) -> Option(Impl(Iterator(Item := i32))))(
+  .Some(
+    gen({ buf }() => {
+      buf.push(i32(42));
+      yield(i32(buf.len()));
+    })
+  )
+);
+/// A generator that reads the list it borrows.
+_read_all :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      yield(x.*);
+    });
+  })
+);
+test("a generator result keeps its `&mut` argument's loan (G7, E0911)", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    q := _push_len(&mut xs);
+    ys := xs;
+    drop(ys);
+    for(q, _v => ());
+  }, "`q` borrows `xs` with `&mut` and is still live");
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    q := _push_len(&mut xs);
+    _n := xs.len();
+    for(q, _v => ());
+  }, "`q` borrows `xs` with `&mut` and is still live");
+});
+test("a generator inside an Option result keeps its `&mut` argument's loan (G7, E0911)", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    q := _maybe_push_len(&mut xs);
+    ys := xs;
+    drop(ys);
+    match(
+      q,
+      .Some(g) => {
+        mut(it) := g;
+        _v := it.next();
+      },
+      .None => ()
+    );
+  }, "`q` borrows `xs` with `&mut` and is still live");
+});
+test("a generator result freezes its `&` argument (G7, E0911)", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    mut(g) := _read_all(&xs);
+    xs.push(i32(2));
+    _v := g.next();
+  }, "`g` borrows `xs` with `&` and is still live");
+});
+test("a generator result's loan ends at its last use", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  q := _push_len(&mut xs);
+  mut(seen) := i32(0);
+  for(q, v => {
+    seen = v;
+  });
+  ys := xs;
+  assert((seen == i32(2)) && (ys.len() == usize(2)), "the generator pushed 42 before it yielded the length");
+  mut(s) := i32(0);
+  for(_read_all(&ys), v => {
+    s = (s + v);
+  });
+  assert(s == i32(43), "1 + 42");
+});
 // --- recursion through a box (GENERATORS.md §4, G12; G-2) --------------------
 TreeNode :: struct(value : i32, left : i32, right : i32);
 derive(TreeNode, Copy, Clone);

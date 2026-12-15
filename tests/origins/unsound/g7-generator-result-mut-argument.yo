@@ -1,0 +1,24 @@
+// expect: E0911
+// `o(&mut xs)` returns a generator that keeps `buf`'s borrow of `xs` (GENERATORS G7: an opaque
+// result's elided origin is every reference parameter). Moving `xs` into `ys` and dropping it
+// while `q` is live frees the buffer the generator then writes: a heap-use-after-free.
+// issues/fixed/2026-12-15-a-generator-functions-result-does-not-keep-its-mut-arguments-loan.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections");
+o :: (fn(buf : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))({
+  gen({ buf }() => {
+    buf.push(i32(42));
+    yield(i32(buf.len()));
+  })
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  q := o(&mut xs);
+  ys := xs;
+  drop(ys);
+  for(q, v => {
+    println(&v);
+  });
+});
+export(main);

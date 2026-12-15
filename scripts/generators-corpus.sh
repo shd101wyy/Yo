@@ -81,14 +81,10 @@ declare -A RULE_CODES=([YIELD_PLACEMENT]="E0941" [LIVE_ACROSS_YIELD]="E0942" [BO
 # §10), by id.
 declare -A DEFERRED=(
   [gen-boxed-recursion]="cells that carry origins (N2d): issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md"
-  [gen-returns-borrow-of-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
-  [gen-borrowed-place-written]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
-  [gen-borrowing-at-spawn]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
-  [gen-borrowing-in-rc]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
-  [gen-sub-generator-borrows-local]="G7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
+  [gen-borrowing-in-rc]="G7 on the generator's own type: issues/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md"
+  [gen-sub-generator-borrows-local]="G6 over a sub-generator's origin: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [gen-box-source-borrowed]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
-  [coro-item-place-written-while-live]="C7 at a call site: issues/questions/2026-12-10-how-does-a-borrowing-generator-carry-its-origin.md"
   [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
 )
 # The `agen-` rows are AG-0b's (ASYNC_GENERATORS.md §8): `gen` with one `Io` parameter is
