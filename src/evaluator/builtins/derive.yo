@@ -653,6 +653,15 @@ _derive_debug_members :: (fn(shape : &_DeriveShape, type_name : &String) -> Stri
   );
   `debug_fmt : ((self, f) -> ${body})`
 });
+/// The name a derived `Debug` writes for `target_type`: the type's name
+/// without its argument list, `_DBox` for `_DBox(i32)`, as a hand-written
+/// `Debug` of a generic type writes it. A generic derivation's target is the
+/// impl head, `_DBox(T)`, whose display carries the binder `T`: one body
+/// serves every instance, so the name cannot carry arguments.
+_derive_debug_type_name :: (fn(target_type : &TypeValue) -> String)({
+  shown := type_to_string(target_type);
+  match(shown.find(String.from("(")), .Some(at) => shown.substring(usize(0), at), .None => shown)
+});
 /// The impl's members for `trait`, or the reason it has none.
 _derive_members :: (fn(which : _DeriveTrait, shape : &_DeriveShape, target_type : &TypeValue) -> Result(String, String))(
   match(
@@ -669,7 +678,7 @@ _derive_members :: (fn(which : _DeriveTrait, shape : &_DeriveShape, target_type 
       .Struct(fields) => .Ok(_derive_default_members(fields)),
       .Enum(_) => .Err(String.from("`Default` derives for a struct only: an enum has no canonical default variant. Write the impl, `impl(E, Default(default : (() -> E.Variant)))`."))
     ),
-    .Debug => .Ok(_derive_debug_members(shape, type_to_string(target_type)))
+    .Debug => .Ok(_derive_debug_members(shape, _derive_debug_type_name(target_type)))
   )
 );
 /// The std names a generated body uses, each bound under its hidden
