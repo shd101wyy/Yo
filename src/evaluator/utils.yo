@@ -289,6 +289,8 @@ derive(BorrowMatchSourceDecl, Clone);
 RepointHidden :: struct(name : String, target : String, source : String);
 derive(RepointHidden, Clone);
 (mut(g_repoint_hidden) : Option(RepointHidden)) = Option(RepointHidden).None;
+/// The chain leaves registered by node (`chain_ref_leaf_register_node`).
+(g_chain_ref_leaf_nodes : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
 /// Field reads of a reference field (N1e-2), with the field's reference
 /// type as the instance declares it (`note_reference_field_read`).
 (g_reference_field_reads : RefCell(HashMap(usize, TypeValue))) = RefCell(HashMap(usize, TypeValue)).new(HashMap(usize, TypeValue).new());
@@ -4671,6 +4673,77 @@ require_capture_borrow_exclusivity :: (
   });
   .Ok(())
 });
+/// Consume the variable `v`, named `name`, at `expr`: the move half of
+/// `set_expr_as_consumed` once the variable is known. A move is checked as an
+/// access first, and a second move without `allow_consume_again` is E0901.
+_consume_variable :: (fn(var : &Variable, name : &String, expr : &AstExpr, env : &Environment, allow_consume_again : bool, ctx : &EvalContext) -> Result(unit, AnyError))({
+  v := Rc.clone(var.*);
+  // A move is an access (decision 18 rule 2): E0910 against a live
+  // capture-list closure that borrows the place, E0911 against a live
+  // local borrow, which is live until its last use (a move of a place
+  // it freezes is free after it). Only a binding outside the
+  // local-borrow model (none in safe code) keeps the scope-wide
+  // `inout` gate below.
+  try(access_move(&v, ast_expr_token(expr), env, ctx));
+  // `inout` local bindings (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md §8 B2):
+  // a live binding aliases this variable's SLOT; moving the slot's
+  // count out (an `own` argument) would leave the alias reading a
+  // handle it does not own, and a later write through the alias
+  // would over-release it (§2.1). Reject while any borrower is live.
+  borrowers := _untracked_inout_borrowers(find_live_inout_borrowers(env, v.*.id()));
+  if(borrowers.len() > usize(0), {
+    b := match(borrowers.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_variable(env));
+    b_entries := ArrayList(TokenAndError).new();
+    b_entries.push(
+      TokenAndError(
+        token : ast_expr_token(expr),
+        error_message : `Cannot move "${name}" while the 'mut' binding "${b.*.name}" borrows it: the binding would keep a reference to storage whose value was moved out. Copy the value out, or end the binding's scope before moving.`
+      )
+    );
+    b_entries.push(
+      TokenAndError(
+        token : Rc.clone(b.*.token),
+        error_message : `"${b.*.name}" borrows "${name}" here:`
+      )
+    );
+    return(.Err(dyn(Box.new(format_error_messages(&b_entries)))));
+  });
+  match(
+    v.*.consumed_at_token(),
+    // Step 5: not yet consumed → mark now. `v` IS the env's Variable
+    // (refs from get_variables_from_env; Variable is reference-
+    // semantics) so the in-place write is the update — the former
+    // alias-then-update_existing_variable write-back was a no-op
+    // full-env scan on the hot consumed-marking path (see consume.yo).
+    .None => {
+      _log_user_move(&v, ast_expr_token(expr), env);
+      v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      lb_holder_moved(&v, ast_expr_token(expr));
+    },
+    .Some(consumed_tok) => cond(
+      // Allowed to re-consume — overwrite the consumption point.
+      allow_consume_again => {
+        _log_user_move(&v, ast_expr_token(expr), env);
+        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      },
+      // Step 4: throw `use of moved value`.
+      true => {
+        return(.Err(dyn(Box.new(use_of_moved_value_error(&name.*, &moved_value_type(&v), ast_expr_token(expr), variable_move_note(&v, &consumed_tok))))));
+      }
+    )
+  );
+  .Ok(())
+});
+/// Consume the variable a result-chain leaf names, the leaf being a bare
+/// `&mut` reference binding read as the reference (`m`, not `m.*`), which
+/// moves into the chain's destination (VERDICTS-76 Q1 rows 8 and 11). The
+/// variable is the one the leaf's identifier read resolved
+/// (`ExprInfo.source_variable`): a leaf that is the whole value of a `match`
+/// or `cond` arm shares its node with the arm's block, whose result names
+/// the block's temporary instead (`variable_name`).
+_consume_reference_leaf :: (fn(leaf : &AstExpr, v : &Variable, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
+  _consume_variable(v, &v.*.*.name, leaf, env, false, ctx)
+);
 set_expr_as_consumed :: (
   fn(
     expr : &AstExpr,
@@ -4726,60 +4799,7 @@ set_expr_as_consumed :: (
           if(v.*.is_compile_time_only() && match(info.value(), .Some(cfv) => is_func_val(&cfv), .None => false), {
             return(.Ok(()));
           });
-          // A move is an access (decision 18 rule 2): E0910 against a live
-          // capture-list closure that borrows the place, E0911 against a live
-          // local borrow, which is live until its last use (a move of a place
-          // it freezes is free after it). Only a binding outside the
-          // local-borrow model (none in safe code) keeps the scope-wide
-          // `inout` gate below.
-          try(access_move(&v, ast_expr_token(expr), env, ctx));
-          // `inout` local bindings (plans/archive/INOUT_LOCAL_BINDINGS_AUDIT.md §8 B2):
-          // a live binding aliases this variable's SLOT; moving the slot's
-          // count out (an `own` argument) would leave the alias reading a
-          // handle it does not own, and a later write through the alias
-          // would over-release it (§2.1). Reject while any borrower is live.
-          borrowers := _untracked_inout_borrowers(find_live_inout_borrowers(env, v.*.id()));
-          if(borrowers.len() > usize(0), {
-            b := match(borrowers.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_variable(env));
-            b_entries := ArrayList(TokenAndError).new();
-            b_entries.push(
-              TokenAndError(
-                token : ast_expr_token(expr),
-                error_message : `Cannot move "${name}" while the 'mut' binding "${b.*.name}" borrows it: the binding would keep a reference to storage whose value was moved out. Copy the value out, or end the binding's scope before moving.`
-              )
-            );
-            b_entries.push(
-              TokenAndError(
-                token : Rc.clone(b.*.token),
-                error_message : `"${b.*.name}" borrows "${name}" here:`
-              )
-            );
-            return(.Err(dyn(Box.new(format_error_messages(&b_entries)))));
-          });
-          match(
-            v.*.consumed_at_token(),
-            // Step 5: not yet consumed → mark now. `v` IS the env's Variable
-            // (refs from get_variables_from_env; Variable is reference-
-            // semantics) so the in-place write is the update — the former
-            // alias-then-update_existing_variable write-back was a no-op
-            // full-env scan on the hot consumed-marking path (see consume.yo).
-            .None => {
-              _log_user_move(&v, ast_expr_token(expr), env);
-              v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
-              lb_holder_moved(&v, ast_expr_token(expr));
-            },
-            .Some(consumed_tok) => cond(
-              // Allowed to re-consume — overwrite the consumption point.
-              allow_consume_again => {
-                _log_user_move(&v, ast_expr_token(expr), env);
-                v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
-              },
-              // Step 4: throw `use of moved value`.
-              true => {
-                return(.Err(dyn(Box.new(use_of_moved_value_error(&name.*, &moved_value_type(&v), ast_expr_token(expr), variable_move_note(&v, &consumed_tok))))));
-              }
-            )
-          );
+          try(_consume_variable(&v, &name.*, expr, env, allow_consume_again, ctx));
         }
       )
     )
@@ -8626,10 +8646,10 @@ _some_type_is_callable :: (fn(ty : &TypeValue) -> bool)(
 /// result position expects the rigid `T`, and `t` reads as its value. In
 /// code that keeps the old reading (`deref_rule_applies`), an unbound binder
 /// takes the value.
-reference_read_wanted :: (fn(tok : &Token, at_binder : bool, ctx : &EvalContext) -> bool)({
+reference_read_wanted :: (fn(tok : &Token, id : ExprId, at_binder : bool, ctx : &EvalContext) -> bool)({
   // A leaf of a `:=` initializer's result chain that every sibling leaf
   // makes a reference (R-TAIL): the chain binds the reference.
-  if(chain_ref_leaf_is(tok), {
+  if(chain_ref_leaf_at(tok, id), {
     return(true);
   });
   match(
@@ -8682,6 +8702,25 @@ note_repoint_hidden :: (fn(h : &Option(RepointHidden)) -> unit)({
 /// R-ASSIGN's hidden binding when `name` is it, else `.None`.
 repoint_hidden_of :: (fn(name : &String) -> Option(RepointHidden))(
   match(g_repoint_hidden.clone(), .Some(h) => if(h.name == name.*, Option(RepointHidden).Some(h), Option(RepointHidden).None), .None => Option(RepointHidden).None)
+);
+/// Mark the node `id` as a result-chain leaf that reads as a reference
+/// (R-TAIL), where its token does not identify it: a shape form's lowering
+/// copies an operand to several places under the operand's own token
+/// (`Type.fold_fields`'s `init` is an arm's value and a helper's argument),
+/// and a token mark would make every copy a reference.
+chain_ref_leaf_register_node :: (fn(id : ExprId) -> unit)({
+  _new := g_chain_ref_leaf_nodes.with_mut({ id }(s) => s.insert(id));
+});
+/// Undo `chain_ref_leaf_register_node`.
+chain_ref_leaf_forget_node :: (fn(id : ExprId) -> unit)({
+  _old := g_chain_ref_leaf_nodes.with_mut({ id }(s) => s.remove(&id));
+});
+/// The leaf at `tok` (`chain_ref_leaf_register`) or the node `id`
+/// (`chain_ref_leaf_register_node`) reads as a reference.
+chain_ref_leaf_at :: (fn(tok : &Token, id : ExprId) -> bool)(
+  chain_ref_leaf_is(tok) || (
+    (g_chain_ref_leaf_nodes.with(s => s.len()) > usize(0)) && g_chain_ref_leaf_nodes.with({ id }(s) => s.contains(&id))
+  )
 );
 /// `e` is a `begin`, `cond` or `match`: a node a result chain passes through.
 is_result_chain_node :: (fn(e : &AstExpr) -> bool)(
@@ -8744,7 +8783,29 @@ _ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList
     },
     ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
       e,
-      Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(b_args.last().cloned(), .Some(tail) => _ref_chain_collect(&tail, env, out, depth + u32(1), atoms_ok), .None => false),
+      Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(
+        b_args.last().cloned(),
+        .Some(tail) => match(
+          block_local_tail_binding(b_args, &tail, atoms_ok),
+          // `{ s := pick(..); s }`: the tail names a binding of this block, a
+          // reference when it is a local borrow (`s := &x`, `s := &mut x`)
+          // or its initializer is a reference chain.
+          .Some(def) => match(
+            def,
+            Rc(.FnCall(_, _, Rc(def_args), _, _)) => {
+              def_lhs := match(def_args.get(usize(0)).cloned(), .Some(l) => l, .None => tail.clone());
+              scratch := ArrayList(AstExpr).new();
+              if(ast_expr_is_local_borrow_mode_call(&def_lhs, Option(usize).Some(usize(1))) || match(def_args.get(usize(1)).cloned(), .Some(init) => (_ref_chain_collect(&init, env, &mut scratch, depth + u32(1), atoms_ok) && (scratch.len() > usize(0))), .None => false), {
+                out.push(tail.clone());
+                true
+              }, false)
+            },
+            Rc(.Atom(_, _)) => false
+          ),
+          .None => _ref_chain_collect(&tail, env, out, depth + u32(1), atoms_ok)
+        ),
+        .None => false
+      ),
       Rc(.Atom(_, _)) => false
     ),
     (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)) => match(
@@ -8803,6 +8864,163 @@ _ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList
     ),
     true => false
   )
+});
+/// The statement that binds the name a block's tail `tail` names, when it is
+/// one of the block's own statements: `name := init`, or a local borrow
+/// `name := &x` / `name := &mut x` (parsed as `__yo_imm(name) := x`); the
+/// last such before the tail. `.None` when the tail is no bare name or names
+/// no binding of the block.
+block_local_tail_binding :: (fn(stmts : &ArrayList(AstExpr), tail : &AstExpr, atoms_ok : bool) -> Option(AstExpr))({
+  if(!atoms_ok || !ast_expr_is_atom(tail) || is_reference_deref_site(ast_expr_token(tail)) || (stmts.len() < usize(2)), {
+    return(Option(AstExpr).None);
+  });
+  name := ast_expr_token(tail).*.value.*.clone();
+  (k : usize) = (stmts.len() - usize(1));
+  while(k > usize(0), {
+    k = (k - usize(1));
+    st := stmts(k).clone();
+    if(ast_expr_is_fn_call_of(&st, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
+      match(
+        &st,
+        Rc(.FnCall(_, _, Rc(sa), _, _)) => match(
+          sa.get(usize(0)).cloned(),
+          .Some(lhs) => {
+            bound := if(ast_expr_is_local_borrow_mode_call(&lhs, Option(usize).Some(usize(1))), match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => la.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None), Option(AstExpr).Some(lhs.clone()));
+            if(match(bound, .Some(b) => (ast_expr_is_atom(&b) && (ast_expr_token(&b).*.value.* == name)), .None => false), {
+              return(Option(AstExpr).Some(st.clone()));
+            });
+          },
+          .None => ()
+        ),
+        Rc(.Atom(_, _)) => ()
+      );
+    });
+  });
+  Option(AstExpr).None
+});
+/// The result-chain leaves of `e`: the tail of a `begin`, each arm value of
+/// a `cond`/`match`, recursively; `e` itself for any other node. A block
+/// whose tail names one of its own bindings (`{ s := pick(..); s }`) is a
+/// leaf itself: its origin is the one `origin_scope_close` computed while
+/// the binding and its borrow entries still existed (the places a block-local
+/// reference binding borrows stand for it), which the tail read after the
+/// block has ended no longer finds. `atoms_ok` is `ref_chain_leaves_of`'s
+/// (`deref_rule_applies` at the chain): where a bare name is not read as a
+/// reference, a block's tail binding is no leaf either, as there.
+result_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), depth : u32, atoms_ok : bool, ctx : &EvalContext) -> unit)({
+  if(depth > u32(16), {
+    return(());
+  });
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(c_args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_BEGIN, .None), {
+        match(
+          c_args.last().cloned(),
+          .Some(tail) => if(block_local_tail_binding(c_args, &tail, atoms_ok).is_some() && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(bi) => expr_info_origin(&bi).is_some(), .None => false), {
+            out.push(e.clone());
+          }, {
+            result_chain_leaves_into(&tail, out, depth + u32(1), atoms_ok, ctx);
+          }),
+          .None => ()
+        );
+        return(());
+      });
+      if(ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None), {
+        (ai : usize) = usize(0);
+        while(ai < c_args.len(), ai = (ai + usize(1)), {
+          arm := c_args(ai).clone();
+          if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
+            match(arm, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(arm_args.get(usize(1)).cloned(), .Some(v) => result_chain_leaves_into(&v, out, depth + u32(1), atoms_ok, ctx), .None => ()), Rc(.Atom(_, _)) => ());
+          });
+        });
+        return(());
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+  out.push(e.clone());
+});
+/// The variable of the result-chain leaf `leaf` when it is a `&mut`
+/// reference binding read as the reference itself (`m`, not `m.*`): binding
+/// it MOVES it (VERDICTS-76 Q1). The destination is the same reference, so it
+/// takes over the places `m` holds without borrowing them again, and `m` is
+/// consumed. A `&T` leaf is `Copy` and is not moved. The variable is the one
+/// the identifier's read resolved (`source_variable`), which a single-value
+/// arm's block keeps on the node it shares with the leaf.
+chain_leaf_moved_variable :: (fn(leaf : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
+  if(
+    !ast_expr_is_atom(leaf) || is_reference_deref_site(ast_expr_token(leaf)),
+    Option(Variable).None,
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf)),
+      .Some(li) => if(
+        t_slot_is_mut_ref(&li.ty()),
+        match(
+          match(li.source_variable(), .Some(sv) => Option(Variable).Some(sv), .None => get_variables_from_env(&li.env(), ast_expr_token(leaf).*.value.*.clone()).last().cloned()),
+          .Some(lv) => if(variable_is_reference_binding(&lv), Option(Variable).Some(lv), Option(Variable).None),
+          .None => Option(Variable).None
+        ),
+        Option(Variable).None
+      ),
+      .None => Option(Variable).None
+    )
+  )
+);
+/// `tok` lies inside `e`: in its module, between its first and last token.
+_token_within_expr :: (fn(tok : &Token, e : &AstExpr) -> bool)({
+  root := ast_expr_token(e);
+  (tok.*.*.module_path == root.*.module_path) && (_first_token_of(e, &root).*.character <= tok.*.*.character) && (tok.*.*.character <= _last_token_of(e, &root).*.character)
+});
+/// Consume each moved leaf of `leaves` (`chain_leaf_moved_variable`), the
+/// result-chain leaves of `chain`: the ordinary consume path, so a later use,
+/// a move inside a loop and a move on one branch are judged as for any
+/// move-only value. A variable two arms yield (`cond(c => m, true => m)`) is
+/// moved once.
+/// A variable already moved inside `chain` was moved on another arm's path
+/// (`cond(c => m, true => { a := m; a })`): reading it as this arm's leaf
+/// after a move on the arm's own path is E0901 at the read, so the move in
+/// the chain is another path's. The arms' join marked it moved where the
+/// chain ends, as for an owned value one arm moves; the leaf moves it on its
+/// own path, which is checked as an access here, and it stays moved.
+consume_moved_chain_leaf_list :: (fn(chain : &AstExpr, leaves : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  moved_ids := ArrayList(usize).new();
+  (i : usize) = usize(0);
+  while(i < leaves.len(), i = (i + usize(1)), {
+    leaf := leaves(i).clone();
+    match(
+      chain_leaf_moved_variable(&leaf, ctx),
+      .Some(mv) => {
+        mv_id := mv.*.id();
+        (seen : bool) = false;
+        (k : usize) = usize(0);
+        while((k < moved_ids.len()) && !seen, k = (k + usize(1)), {
+          seen = (moved_ids(k) == mv_id);
+        });
+        if(!seen, {
+          moved_ids.push(mv_id);
+          leaf_env := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf)), .Some(li) => li.env(), .None => Rc.clone(env.*));
+          moved_in_chain := match(mv.*.consumed_at_token(), .Some(ct) => _token_within_expr(&ct, chain), .None => false);
+          if(moved_in_chain, {
+            try(access_move(&mv, ast_expr_token(&leaf), &leaf_env, ctx));
+          }, {
+            try(_consume_reference_leaf(&leaf, &mv, &leaf_env, ctx));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  .Ok(())
+});
+/// A statement whose value is discarded and whose result-chain leaves read
+/// as references (`evaluate_begin_expression`): a leaf a discarded block,
+/// `cond` or `match` yields moves, as an owned move-only leaf does; a bare
+/// `m;` moves nothing, as `t;` (the caller does not reach here for it).
+consume_moved_chain_leaves :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  leaves := ArrayList(AstExpr).new();
+  result_chain_leaves_into(e, &mut leaves, u32(0), deref_rule_applies(ast_expr_token(e), ctx), ctx);
+  consume_moved_chain_leaf_list(e, &leaves, env, ctx)
 });
 /// An arm value that leaves the chain instead of yielding to it.
 _ref_chain_leaves_the_chain :: (fn(e : &AstExpr) -> bool)(
@@ -11060,58 +11278,14 @@ projection_call_mode_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(bool)
     Rc(.Atom(_, _)) => Option(bool).None
   )
 );
-/// The lending spelling the decision-24 mismatch suggests: a direct
-/// projection call as the user writes it — `self.items.walk_elem(cur)`, not
-/// the evaluator's callee-parenthesised `((self.items).walk_elem)(cur)` —
-/// with each argument's call-site borrow marker read through.
-_bare_projection_tail_text :: (fn(e : &AstExpr) -> String)({
-  s := ast_expr_strip_borrow_marker(e);
-  match(
-    Rc.clone(s),
-    Rc(.FnCall(_, pf, Rc(pargs), _, _)) => {
-      callee_txt := cond(
-        ast_expr_is_fn_call_of(&pf, BF_DOT, Option(usize).Some(usize(2))) => match(
-          pf,
-          Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(
-            dargs.get(usize(0)).cloned(),
-            .Some(recv) => `${local_borrow_place_text(&recv)}.${match(dargs.get(usize(1)).cloned(), .Some(m) => ast_expr_to_string(&m), .None => String.new())}`,
-            .None => ast_expr_to_string(&pf)
-          ),
-          Rc(.Atom(_, _)) => ast_expr_to_string(&pf)
-        ),
-        true => ast_expr_to_string(&pf)
-      );
-      (arg_txts : String) = String.new();
-      (i : usize) = usize(0);
-      while(i < pargs.len(), {
-        if(i > usize(0), {
-          arg_txts.push_str(", ");
-        });
-        match(pargs.get(i).cloned(), .Some(a) => arg_txts.push_str(ast_expr_to_string(&ast_expr_strip_borrow_marker(&a)).as_str()), .None => ());
-        i = (i + usize(1));
-      });
-      `${callee_txt}(${arg_txts})`
-    },
-    Rc(.Atom(_, _)) => ast_expr_to_string(&s)
-  )
-});
 /// The decision-24 mismatch of a projection body (`-> &T` / `-> &mut T`)
-/// whose value is not the place's address: one text for a concrete body
+/// whose value is not a reference to a place: one text for a concrete body
 /// (calls/function-type.yo) and a specialized generic one (calls/helper.yo).
-/// A body that forwards ANOTHER projection — its tail is a direct projection
-/// call — is the common user shape (a collection's `walk_elem` forwarding
-/// its inner list's), and the missing marker is the whole error: name the
-/// lending spelling, E0914's style for arguments, instead of only the
-/// abstract "write `&mut place`"
-/// (issues/fixed/2026-10-18-a-bare-projection-call-as-a-projection-body-is-a-misleading-e0601.md).
-projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, body_ty : &TypeValue, body : &AstExpr, ctx : &EvalContext) -> String)({
+/// A tail that calls another projection is a reference already (P8b,
+/// VERDICTS-45) and never reaches here.
+projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, body_ty : &TypeValue) -> String)({
   sigil := if(is_mut, "&mut ", "&");
-  fwd := if(
-    projection_call_mode_of(body, ctx).is_some(),
-    ` The body forwards another projection: a \`${sigil}${type_to_string(result_ty)}\` result lends it at the call site — write \`${sigil}${_bare_projection_tail_text(body)}\`.`,
-    String.new()
-  );
-  `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection: its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.${fwd}`
+  `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection: its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.`
 });
 /// The function type of the call `e`'s callee: its callee node's type, or,
 /// for a method resolved by the receiver-method dispatch (a generic impl's
@@ -17364,7 +17538,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_is, is_result_chain_node, ref_chain_leaves_of);
+export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside. The projection root rule

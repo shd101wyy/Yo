@@ -100,7 +100,7 @@ fails over every enum, and over a struct without fields, where the fold's value 
 over an enum is also rejected. An arm cannot yield a lend: "`&mut x` lends a place to a `&mut T` parameter … and
 is not an expression of its own".
 
-## Root cause (partial)
+## Root cause
 
 The E0901 text is `transfer_explicit_copy_value`'s (`src/evaluator/utils.yo`). This is the transfer of an arm's or
 a block tail's value. Here it judges a reference VALUE (a call's `&mut _S` result) by its pointee's type, as the
@@ -115,8 +115,61 @@ union of its arms' origins, so the borrow checker sees what it points into. The 
 work. That is why the `rf1bfix` lane did not attempt it (scope estimate: M, about +150 lines in the evaluator's
 transfer and origin code, plus tests).
 
+## Fix
+
+Fixed 2026-12-13 on `v0289/armref` (lane `rf1b`). An arm's or a block's reference value is now the reference in
+each position the family lists. It carries the union of its leaves' origins through the existing R-ARM/R-TAIL
+machinery.
+
+- **A function result** (P8b, VERDICTS-45). `rewrite_projection_tails` (`src/expr.yo`) marks a result leaf
+  written as a call with `PROJECTION_*_CALL_PATH`, wrapped as `addr_of(call)`, when the call's head can reach a
+  binding. Operators, field reads and compiler forms are not marked: a head the evaluator reaches by spelling
+  (`is_builtin_call_head_name`: `dyn`, `upcast`, `unsafe`, `return`, the unit `()`), `comptime(...)` or a
+  `__yo_` name keeps its
+  position's expected type
+  (`issues/fixed/2026-12-14-a-dyn-lend-as-a-projection-result-loses-its-expected-type.md`).
+  - `evaluate_address_call` (`src/evaluator/builtins/ptr-fns.yo`) lends a projection call on as `&f(x)` is.
+  - Any other call lowers to the call as written, which the body check judges. The decision-24 mismatch
+    message drops its "write `&mut f(x)`" clause.
+  - `rrb_forward_bare` and the cli case `projection-body-value-call-tail` cover this.
+- **A statement whose value is discarded.** `evaluate_begin_expression` registers a statement's result-chain
+  leaves (`ref_chain_leaves_of`), as a `:=` initializer's are. So `h;`, `cond(c => h, true => h);` and
+  `{ bump(h) };` read each leaf as the reference. A `&mut` binding leaf (`h`) a discarded block, `cond` or
+  `match` yields moves there, as into a `:=` binding (`consume_moved_chain_leaves`); a bare `h;` moves nothing,
+  as `t;` of an owned value does not.
+- **A block whose tail names its own reference binding** (`{ r := bump(h); r }`, `{ m := &mut x; m }`).
+  - `ref_chain_leaves_of` takes the tail as a leaf when the binding is a local borrow or its initializer is a
+    reference chain (`block_local_tail_binding`, `src/evaluator/utils.yo`).
+  - The binding's roots are the block's own origin, which `origin_scope_close` computed while the binding's
+    borrow entries still existed (`result_chain_leaves_into`). A root that is a local of the block stays E0911.
+- **An arm that yields a `&mut` reference binding** (`match(c, true => h, false => bump(h))`). The binding
+  moves `h` (VERDICTS-76 Q1 row 11): the consume reads the variable the leaf's identifier resolved
+  (`source_variable`), not the arm block's temporary that shares the leaf's node, once per variable. (A first
+  version skipped this consume on the false premise that the arm's own transfer had moved `h`:
+  `issues/fixed/2026-12-14-a-mut-reference-binding-yielded-by-an-arm-is-not-moved.md`.)
+- **A generic projection in a later arm.** That arm's expected type is the earlier arms' reference.
+  `resolve_param_types_from_expected` (`src/evaluator/calls/helper.yo`) and Step 10's adoption now synthesize a
+  reference-returning callee's binders from the expected reference's pointee. So `-> &mut H` at `&mut S` binds
+  `H := S`, not `H := &mut S`.
+- **A shape form's lowering** (`evaluate_shape_form`). It registers the fold's chain leaves by node
+  (`chain_ref_leaf_register_node`). The lowering copies `init` under one token into both an arm's value and the
+  helper calls' arguments, so a token mark would make every copy a reference.
+
+The reproducer's `_ := Type.fold_fields(...)` binding is still E0901. The fold as a statement compiles and runs.
+That binding is filed as `issues/2026-12-13-binding-a-shape-forms-reference-result-with-colon-equals-is-e0901.md`.
+
+Two neighbours were found while writing the tests. Both reproduce before this fix:
+
+- `issues/2026-12-13-a-reference-reached-through-a-live-mut-local-borrow-by-a-nested-or-arm-projection-call-is-e0911.md`;
+- `issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
+
 ## Test
 
-`tests/shape-forms.test.yo` writes `Hash` as a fold only over its struct types (`_SPt`, `_SBox(T)`). The fix adds
-the battery's enum and field-less shapes to "a fold with a &mut H accumulator is Hash". It also adds the rows above
-to a `tests/` file as run tests. Both fail before the fix.
+- `tests/shape-forms.test.yo`, "a fold with a &mut H accumulator is Hash". It now covers the enum with and
+  without payloads, the one-variant enum, the struct without fields and the nested type. It fails to compile
+  before the fix.
+- `tests/origins/reference-read-rule.test.yo`. Five run tests cover the family's rows: a call as the body, the
+  mixed `match`, the `cond` with a nested call, the nested block, the block-local binding, the discarded
+  statements, the mixed `:=` chains, and a generic projection in a later arm. Expected errors cover the
+  mode mismatch, a block-local root, and the moves of an arm's and a discarded statement's `&mut` binding.
+- `tests/ref-return-ban.test.yo`, `rrb_forward_bare`, is now positive.

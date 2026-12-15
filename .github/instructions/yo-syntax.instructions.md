@@ -501,9 +501,10 @@ main :: (fn() -> unit)({
 ### Projections (`-> &T` / `-> &mut T`, decision 24)
 
 - The body yields a place written with the result's sigil (`&self.a`, `&mut self.rows(i)`; every
-  `cond`/`match` arm and `return(...)` likewise) or a reference binding (`x` for `x : &T`; `&x.*` stays
-  legal; a field read or projection call is not a bare leaf: `&h.r.*`, `&r.get()`), rooted at one of the
-  projection's borrow parameters (a `&mut` result needs a `&mut` parameter). Its `&T` parameters are passed
+  `cond`/`match` arm and `return(...)` likewise), a reference binding (`x` for `x : &T`; `&x.*` stays
+  legal) or a call of another projection (`r.get()`, the reference it returns, lent on as `&r.get()` is;
+  P8b), rooted at one of the projection's borrow parameters (a `&mut` result needs a `&mut` parameter). A
+  field read is not a bare leaf: `&h.r.*`. Its `&T` parameters are passed
   by pointer.
 - Reached through the subscript (`x(i)`: `Index.index` reads, `IndexMut.index_mut` writes) or a direct
   call by name (`t.index(i)`, `Trio.index(&t, i)`, `first(&t)`; not through a function value).
