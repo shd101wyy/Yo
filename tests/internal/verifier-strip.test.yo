@@ -361,3 +361,62 @@ test("verify mode splices the requires guard and the ensures assert (no solver)"
   assert(nr == usize(1), `verify mode keeps the requires entry guard (got ${nr.to_string()})`);
   assert(ne == usize(1), `verify mode splices the ensures assert (got ${ne.to_string()})`);
 });
+
+/// Every spliced contract assert labelled `label` in `e`, at any depth, that
+/// the emitters still emit (a `coro` body's checks sit in its closure).
+_count_live_asserts :: (fn(e : &AstExpr, label : &String) -> usize)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => usize(0),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(_is_contract_assert_call(e, `${label.*}:`), {
+        return(if(is_stripped_statement(ast_expr_id(e)), usize(0), usize(1)));
+      });
+      (mut(n) : usize) = _count_live_asserts(&f.*, label);
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), {
+        n = (n + _count_live_asserts(args.get(i).cloned().unwrap(), label));
+        i = (i + usize(1));
+      });
+      n
+    }
+  )
+);
+// COROUTINES CV-1b (§6): `--proved-checks erase` removes a coroutine's proved
+// `yields` and `completes` checks by SAFE_MODE_5B §5.1, and never an `accepts`
+// check: that guard is what the body's proofs assume.
+test("CV-1b: under erase a coroutine's proved `yields` checks leave the body and its `accepts` checks stay (real solver)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  tasks := _load_fixture_tasks(String.from("./tests/spec/fixtures/valid/coro-accepts-kept-under-erase.yo"), io);
+  fv := _task_func_val(&tasks);
+  body := match(&fv, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => make_err_expr());
+  yields_before := _count_live_asserts(&body, &String.from("yields failed"));
+  accepts_before := _count_live_asserts(&body, &String.from("accepts failed"));
+  assert(yields_before >= usize(1), `pre-verify: the \`yield\` carries its check, got ${yields_before.to_string()}`);
+  assert(accepts_before >= usize(2), `pre-verify: the body's start and the \`yield\`'s resume carry the guard, got ${accepts_before.to_string()}`);
+  mut(cfg) := default_verify_run_config();
+  cfg.erase_proved_checks = true;
+  binary := match(
+    resolve_solver_sync(&cfg),
+    .Resolved(p) => p,
+    _ => {
+      assert(false, "expected a resolved solver under YO_TEST_Z3=1");
+      String.new()
+    }
+  );
+  reports := verify_and_strip_tasks(&cfg, &binary, &tasks);
+  match(
+    reports.get(usize(0)).cloned(),
+    .Some(rp) => {
+      assert(rp.outcome == "ok", `halve proves, got ${rp.outcome}`);
+      assert(rp.ensures_erased == yields_before, `erase: the report counts the removed checks, got ${rp.ensures_erased.to_string()}`);
+    },
+    .None => {
+      assert(false, "one report expected");
+    }
+  );
+  assert(_count_live_asserts(&body, &String.from("yields failed")) == usize(0), "post-verify: the proved `yields` checks are gone");
+  assert(_count_live_asserts(&body, &String.from("accepts failed")) == accepts_before, "post-verify: every `accepts` guard stays");
+});

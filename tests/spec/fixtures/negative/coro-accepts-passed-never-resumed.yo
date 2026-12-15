@@ -1,0 +1,23 @@
+// COROUTINES §6, ruling 2, as built by CV-1b: a coroutine passed to any call owes `accepts` of
+// every argument, even when the callee never resumes it. `main` is correct (`count_only` only
+// reads its count) and is refuted with `__yo_coro_any_arg` = 0
+// (issues/2026-12-15-a-coroutine-passed-to-a-call-that-never-resumes-it-owes-accepts-of-every-argument.md).
+pragma(Pragma.Verify);
+positive :: (
+  fn(ensures(accepts(c, a => (a > i64(0))))) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := unit)))
+)(
+  coro((first : i64) => {
+    mut(x) := first;
+    while(true, {
+      invariant(true);
+      x = yield(x);
+    });
+  })
+);
+// Reads its count and never resumes the coroutine it is lent.
+count_only :: (fn(generic(C : Type), _c : &C, n : i64, where(C <: Coroutine(i64)), requires(n > i64(0))) -> unit)(());
+main :: (fn() -> unit)({
+  mut(c) := positive();
+  _r := c.resume(i64(1));
+  count_only(&c, i64(1));
+});
