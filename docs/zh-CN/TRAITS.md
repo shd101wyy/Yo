@@ -214,6 +214,57 @@ use_t1(point); // 10
 use_t2(point); // 20
 ```
 
+## trait 作为接口：处理器与契约
+
+trait 也是函数接收一种它没有对应类型的能力的方式：trait 是接口，操作是方法，**处理器**是实现它的类型的值，
+作为参数传入（[CAPABILITIES.md](./CAPABILITIES.md#处理器)）。接收者是接口的一部分：`self : &mut Self`
+改变处理器的状态，调用期间独占借出；`self : &Self` 可以由多个持有者调用。操作通过返回来作答；可能失败的
+操作返回 `Result`。
+
+成员的 `requires` 与 `ensures` 就是接口的契约。调用方依据契约证明，而不是依据某个实现，每个 `impl` 也只针对它
+证明一次（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约可变性--继承)）。
+
+```yo
+{ assert } :: import("std/assert");
+
+// 接口是一个 trait。它的契约是各成员的 `requires` 与 `ensures`；
+// `count` 是观察者：契约会读取它。
+Counter :: trait(
+  count : (fn(self : &Self) -> i64),
+  tick : (fn(self : &mut Self, requires(self.count() < i64(1000)), ensures(self.count() == (old(self.count()) + i64(1)))) -> unit)
+);
+
+// 不写任何子句的 impl 成员继承 trait 的子句。
+impl(
+  i64,
+  Counter(
+    count : (fn(self : &Self) -> i64)(self.*),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.* = (self.* + i64(1));
+    })
+  )
+);
+
+// 处理器以有界类型变量、`Impl(Counter)` 或 `&mut Dyn(Counter)` 接收。
+twice :: (fn(generic(C : Type), c : &mut C, where(C <: Counter), requires(c.count() < i64(10)), ensures(c.count() == (old(c.count()) + i64(2)))) -> unit)({
+  c.tick();
+  c.tick();
+});
+
+main :: (fn() -> unit)({
+  mut(n) := i64(3);
+  twice(&mut n);
+  assert(n == i64(5), "3 + 2");
+});
+export(main);
+```
+
+- `impl` 以函数字面量写出、且不写任何子句的成员，会继承 trait 的子句，并在运行时断言它们，无论是直接调用、
+  通过约束还是通过 `Dyn` 调用。绑定到成员上的具名函数要自己声明契约，不声明任何契约的是 E0633。
+- 带 `self : &Self` 接收者、有结果、不带子句，且被同一 trait 的某个子句读取的成员是**观察者**：它指称
+  `self` 背后的状态。观察者的每个实现是一个在每条路径上都有值的单一表达式（否则是 E0637）。
+- trait 对象（`&Dyn(Counter)`）与有界类型变量的调用方式相同：成员的契约，对所有处理器只证明一次。
+
 ## Impl 类型
 
 `Impl(TraitName)` 创建一个表示实现了指定 trait 的任意类型。这类似于 Rust 中的 `impl Trait`。

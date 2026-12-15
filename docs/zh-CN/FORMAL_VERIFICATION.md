@@ -466,6 +466,35 @@ below :: (
 
 第一天边界中的其余部分见 `plans/backlog/GENERATORS.md` §7。
 
+### 协程的步骤：`accepts`、`yields`、`completes`
+
+返回 `coro` 的函数，在带标签结果的 `ensures` 中用三个子句陈述每一步做什么：`accepts(c, a => P)`（每次恢复的
+实参）、`yields(c, (a, v) => P)`（每次恢复交出的值）和 `completes(c, (a, r) => P)`（函数体结束时的结果），
+`a` 是该步所属那次恢复的实参
+（[GENERATORS.md](./GENERATORS.md#逐步契约acceptsyieldscompletes)）。
+
+```yo
+exchange :: (
+  fn(
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+)(
+  coro((first : i64) => {
+    second := yield(first * i64(2));
+    first + second
+  })
+);
+```
+
+- 每个子句都是它所属那一步发生处的断言，在任何模式下：`accepts` 在每次恢复进入之处，`yields` 在每个 `yield`
+  之前，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。`yo compile --proved-checks erase`
+  只移除已证明的 `ensures` 断言，从不移除这些。
+- 目前没有任何东西证明它们。陈述了子句的函数是 `subset-error`（“`accepts`、`yields` 和 `completes` 在运行时检查”），
+  绝不会是 `ok`；没有子句的 `coro` 体在子集之外，使用者的 `c.resume(a)` 是不透明调用，可能改变 `c` 以及它被出借的内容。
+  协程完成之后，`resume` 是一个永不被擦除的运行时陷阱。
+- 这些形式错误是 E0948：子句是更大谓词的一部分、所在函数的函数体不以 `coro` 表达式结尾、位于手写协程上（把契约写在
+  `resume` 上），或者读取 `&mut` 实参或自有实参而不用 `old(...)`。
+
 ### 规约中的纯函数
 
 没有契约、函数体可被验证器表达、不改变任何实参、且不调用带契约函数的函数是透明的：规约可以调用它，调用的含义就是其函数体。因此对 `sq :: (fn(x : i32) -> i32)(x * x)`，`r = x * x` 时 `ensures(r == sq(x))` 能证出，无需把 `sq` 重写成 `logic` 函数。递归函数只有带 `decreases(...)` 时才透明：其自身任务证明度量递减，因此其定义会终止。其他函数保持不透明，子集错误会指出缺少的性质（"not spec-transparent: it changes an argument"、"... its body is outside the verifier subset (...)"、"... it calls itself without decreases(...)"、"... it calls 'f', which has a contract"、"... its body can panic"、"... its body has a loop"）。
@@ -935,6 +964,7 @@ refuted  fn@src/math.yo:8 [verify]
 | 对 `ArrayList` 变量的 `for`，开头的 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对其他集合的 `for` | ✅ 已支持（R2）；其他为后续阶段 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
 | 生成器上的 `yields(g, v => P)`（§生成器的项） | ✅ 已支持（G15b） |
+| 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | 运行时断言；`yo verify` 把该函数报告为 `subset-error`，绝不会是 `ok` |
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |

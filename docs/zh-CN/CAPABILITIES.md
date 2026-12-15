@@ -176,9 +176,100 @@ export(main);
 `cb.report(i32(3))`。用 `->` 写的函数值不能捕获调用者的运行时局部变量（需要
 捕获时用闭包 `=>` 和 `Impl(Fn(...))` 参数）。
 
+## 会挂起的处理器
+
+通过返回来作答的操作无法等待：函数没有办法停下来、稍后由别人让它继续。一个必须提出问题、再带着答案继续的
+计算——也许要等持有者先做了别的事——写成**协程**
+（[GENERATORS.md](./GENERATORS.md#协程每次恢复接收一个值)）。它的函数体 `yield` 出请求，并把答案作为该
+`yield` 的值接收；持有协程的代码就是处理器，它通过调用 `resume` 作答。
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+// 驱动方作答所用的接口：一个普通的 trait。
+Lookup :: trait(
+  lookup : (fn(self : &mut Self, name : &String) -> i64)
+);
+
+Table :: struct(base : i64, asked : usize);
+impl(
+  Table,
+  Lookup(
+    lookup : (fn(self : &mut Self, name : &String) -> i64)({
+      self.asked = (self.asked + usize(1));
+      self.base + i64(name.len())
+    })
+  )
+);
+
+// 计算无法调用处理器：它挂起，并说出自己需要什么。
+total :: (fn() -> Impl(Coroutine(i64)(Yield := String, Return := i64)))(
+  coro((_first : i64) => {
+    a := yield(String.from("alpha"));
+    b := yield(String.from("be"));
+    a + b
+  })
+);
+
+// 驱动方持有协程和处理器，并带着每个答案恢复。
+run :: (
+  fn(generic(C : Type, H : Type), c : &mut C, env : &mut H, where(C <: Coroutine(i64)(Yield := String, Return := i64), H <: Lookup)) -> i64
+)({
+  mut(answer) := i64(0);
+  while(true, {
+    match(
+      c.resume(answer),
+      .Yielded(name) => {
+        answer = env.lookup(&name);
+      },
+      .Complete(r) => {
+        return(r);
+      }
+    );
+  });
+  i64(0)
+});
+
+main :: (fn() -> unit)({
+  mut(c) := total();
+  mut(env) := Table(base : i64(100), asked : usize(0));
+  r := run(&mut c, &mut env);
+  assert(r == i64(207), "105 + 102");
+  assert(env.asked == usize(2), "two requests");
+});
+export(main);
+```
+
+- 延续就是协程值。它只能移动，所以每个答案只恢复一次，也不能被复制；持有者可以存放它（`Option(C)`）、
+  在两次恢复之间移动它，也可以在任何时刻不再恢复：丢弃一个挂起的协程，会丢弃它在该状态下拥有的局部变量。
+- 只有 `coro` 体会挂起。函数体调用的函数不能替它 `yield`（E0941）：辅助函数计算函数体要交出的内容，
+  `yield(helper(...))`，每个 `yield` 都写在函数体自己的文本里。
+- 第一次 `resume` 提供函数体的参数，所以在第一个 `yield` 之前什么也没有被询问。之后每个 `yield` 的值，
+  就是对它交出的请求的答案。
+- 函数体不做 `io.await`（E0945）。必须等待答案的驱动方，在两次恢复之间、于它自己的 `io.async` 体中 await。
+- 协议可以在返回协程的函数上用 `accepts`、`yields` 和 `completes` 陈述；它们在每一步作为断言运行
+  （[GENERATORS.md](./GENERATORS.md#逐步契约acceptsyieldscompletes)）。
+- 协程不是被调用方能找到的处理器：一次恢复返回到调用之后的语句，一步的失败是协程的 `Return`，即一个
+  `Result`，所以“只有一种退出”的规则在两侧都成立。
+
+## 针对处理器的契约作证明
+
+通过处理器的调用是一次 trait 调用，验证器依据 trait 声明的契约证明调用方，而不是依据某个实现。处理器的
+trait 陈述一个操作需要什么（`requires`）和承诺什么（`ensures`）；以 `Impl(Tr)`、有界类型变量或
+`&Dyn(Tr)` 接收处理器的函数，对所有处理器只证明一次。每个 `impl` 在自己的任务中针对同一个契约证明，而不写
+任何子句的 `impl` 成员会继承 trait 的子句，并在运行时断言它。契约要谈论 `self` 背后状态的 trait，通过观察者
+指称该状态，即契约读取的 `self : &Self` 成员。规则与示例见
+[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约可变性--继承)、
+[观察者](./FORMAL_VERIFICATION.md#观察者关于处理器状态的契约)
+以及[泛型调用规则](./FORMAL_VERIFICATION.md#泛型函数)。
+
 ## 另见
 
 - [ASYNC_AWAIT.md](./ASYNC_AWAIT.md)：`Io`、future 与任务。
 - [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)：分配器实参。
 - [ERROR_HANDLING.md](./ERROR_HANDLING.md)：`Result`、`try` 与 `AnyError`。
 - [TRAITS.md](./TRAITS.md)：trait、`Impl` 与 `Dyn`。
+- [GENERATORS.md](./GENERATORS.md)：`gen`、`coro` 与 `resume`。
+- [CLOSURES.md](./CLOSURES.md)：作为单操作处理器的闭包。
+- [FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)：契约、观察者与调用规则。
