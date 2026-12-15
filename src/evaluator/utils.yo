@@ -1601,6 +1601,65 @@ _gbc_applied_text :: (fn(tr : &TypeValue, env : Option(Environment)) -> Option(S
     _ => Option(String).None
   )
 );
+/// A trait a `Dyn` lists, as its source writes it: `Iterator(Item := i32)`,
+/// `Coroutine(i64)`, `Coroutine(i64)(Yield := i64)`. Each label of `open`
+/// the trait does not bind is appended as `Label := …`, the binding a
+/// diagnostic asks the writer to add (`Coroutine(i64)(Yield := …, Return := …)`).
+trait_written_text :: (fn(tr : &TypeValue, open : &ArrayList(String)) -> String)(
+  match(
+    tr,
+    Rc(.TraitT(tw_name, _, tw_id, _, tw_al, tw_at)) => {
+      mut(head) := tw_name.clone();
+      if(head.is_empty(), {
+        head = match(lookup_trait_ctor_head(tw_id), .Some(h) => h, .None => return(type_to_string(tr)));
+        tw_args := match(lookup_trait_type_args(tw_id), .Some(l) => l, .None => ArrayList(TypeValue).new());
+        mut(tw_parts) := ArrayList(String).new();
+        (i : usize) = usize(0);
+        while(i < tw_args.len(), i = (i + usize(1)), {
+          tw_parts.push(_gbc_arg_text(&tw_args(i), &Option(Environment).None));
+        });
+        head.push_str(`(${tw_parts.join(", ")})`.as_str());
+      });
+      mut(binds) := ArrayList(String).new();
+      (j : usize) = usize(0);
+      while(j < tw_al.len(), j = (j + usize(1)), {
+        match(
+          (tw_al.*.*.items.get(j).cloned(), tw_at.*.*.items.get(j).cloned()),
+          (.Some(l), .Some(t)) => binds.push(`${l} := ${_gbc_arg_text(&t, &Option(Environment).None)}`),
+          _ => ()
+        );
+      });
+      (k : usize) = usize(0);
+      while(k < open.len(), k = (k + usize(1)), {
+        if(!tw_al.*.*.items.contains(&open(k)), {
+          binds.push(`${open(k)} := …`);
+        });
+      });
+      if(binds.len() > usize(0), {
+        head.push_str(`(${binds.join(", ")})`.as_str());
+      });
+      head
+    },
+    _ => type_to_string(tr)
+  )
+);
+/// A `Dyn` (or a reference or box over one) as its source writes it:
+/// `Dyn(Coroutine(i64))`, not the structural `Dyn((Yield : Type, …))`.
+dyn_written_text :: (fn(ty : &TypeValue) -> String)({
+  d := match(t_refine_inner(ty), Rc(.Reference(p, _, _)) => Rc.clone(p), Rc(.Pointer(p)) => Rc.clone(p), _ => Rc.clone(ty));
+  match(
+    &d,
+    Rc(.DynT({ required_trait_types : rtt })) => {
+      mut(parts) := ArrayList(String).new();
+      (i : usize) = usize(0);
+      while(i < rtt.len(), i = (i + usize(1)), {
+        parts.push(trait_written_text(&rtt(i), &ArrayList(String).new()));
+      });
+      `Dyn(${parts.join(", ")})`
+    },
+    _ => type_to_string(ty)
+  )
+});
 /// A bound as a signature writes it, for the type variable `t`: a named
 /// trait's name; a parameterized trait's application (`Same(T)`,
 /// `_gbc_applied_text`); an applied operator trait by the operator it
@@ -2046,6 +2105,7 @@ gbc_duck_site :: (fn(label : &String, bound_ty : &TypeValue, tok : &Token, ctx :
   help := `list \`${t}\` in the \`duck(...)\` clause of the signature that declares \`${t}\`: \`duck\` is contagious`;
   _gbc_error(tok, bound_ty, message, Option(String).None, Option(String).Some(help), true, String.new(), u32(0));
 });
+export(trait_written_text, dyn_written_text);
 export(generic_bounds_check_on, set_generic_bounds_check, GbcMark, gbc_mark, gbc_rollback_to, gbc_raised_since, gbc_set_trial_where, gbc_errors_raised, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, set_generic_bounds_fix, take_generic_bound_fixes, GenericBoundFix, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_recording, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
 // ---------------------------------------------------------------------------
 // check_duck_clause

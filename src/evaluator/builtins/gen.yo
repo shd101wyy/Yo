@@ -1238,21 +1238,11 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
         is_coro := match(gen_type_info(struct_id), .Some(gi) => gi.is_coro, .None => false);
         word := if(is_coro, "coroutine", "generator");
         msg := `The frame of the ${word} at ${site} contains itself: this local holds a ${word} whose frame holds this one, across a \`yield\`, so the frame's size would be infinite.`;
-        // A boxed coroutine is resumed through `b.*.resume(arg)` until
-        // `Box(C)` implements `Coroutine(R)` (COROUTINES C-2), so its repair
-        // is not written for it.
-        if(is_coro, {
-          return(
-            _raise(
-              &held(hi).tok,
-              msg,
-              Option(String).Some(String.from("keep the recursion's state in one coroutine (an explicit stack), or box the inner coroutine, `inner := Box.new(depth(...))`, and resume it with `inner.*.resume(arg)`, so each level's frame is its own allocation")),
-              E_GEN_FRAME_CYCLE
-            )
-          );
-        });
         // The repair boxes the call the local is bound from (a `for`'s
-        // source), when it is a named call written on one line.
+        // source, a coroutine's `inner := depth(...)`), when it is a named
+        // call written on one line. A box of a coroutine is resumed as the
+        // coroutine is, through the prelude's `Box(C) <: Coroutine(R)`
+        // (COROUTINES C-2).
         return(
           match(
             _box_repair(&held(hi).init, ctx),
@@ -1276,7 +1266,13 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
             .None => _raise(
               &held(hi).tok,
               msg,
-              Option(String).Some(String.from("walk the recursion with an explicit stack in one generator, or box the recursive generator, `for(Box.new(walk(...)), v => yield(v))`, so each level's frame is its own allocation (a box holds no generator that borrows: share the source by `Rc` instead)")),
+              Option(String).Some(
+                if(
+                  is_coro,
+                  String.from("keep the recursion's state in one coroutine (an explicit stack), or box the inner coroutine, `inner := Box.new(depth(...))`, so each level's frame is its own allocation (a box holds no coroutine that borrows)"),
+                  String.from("walk the recursion with an explicit stack in one generator, or box the recursive generator, `for(Box.new(walk(...)), v => yield(v))`, so each level's frame is its own allocation (a box holds no generator that borrows: share the source by `Rc` instead)")
+                )
+              ),
               E_GEN_FRAME_CYCLE
             )
           )

@@ -31,6 +31,35 @@ pragma(Pragma.AllowUnsafe);
 // Internal helpers
 // ---------------------------------------------------------------------------
 _visited_contains :: (fn(visited : &ArrayList(String), key : &String) -> bool)(visited.contains(key));
+/// Do two traits of two `Dyn`s spell bindings for the same associated
+/// types? `Dyn(Iterator)` and `Dyn(Iterator(Item := i32))` are two types:
+/// the second has a `next` slot and the first none (a member that names an
+/// associated type the `Dyn` leaves unbound has no slot), so neither the CTFE
+/// memo nor flow takes one for the other. The bound types are compared with
+/// the traits (`Iterator(Item := i32)` is not `Iterator(Item := bool)`).
+_dyn_traits_bind_same_labels :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
+  match(
+    a,
+    Rc(.TraitT({ assoc_constraint_labels : al })) => match(
+      b,
+      Rc(.TraitT({ assoc_constraint_labels : bl })) => {
+        (all : bool) = (al.len() == bl.len());
+        (i : usize) = usize(0);
+        while(all && (i < al.len()), i = (i + usize(1)), {
+          (hit : bool) = false;
+          (j : usize) = usize(0);
+          while(!hit && (j < bl.len()), j = (j + usize(1)), {
+            hit = match(al.get_cloned(i), .Some(x) => match(bl.get_cloned(j), .Some(y) => (x == y), .None => false), .None => false);
+          });
+          all = hit;
+        });
+        all
+      },
+      _ => true
+    ),
+    _ => true
+  )
+);
 /// Whether two struct ids are two DIFFERENT module-level declarations, one of
 /// them named, for the exact rule (the struct twin of `enum_decls_differ`). A
 /// `struct_decl_` id is the declaration's source position, so two of them are
@@ -1506,7 +1535,7 @@ _compat_impl :: (
             j := usize(0);
             while(j < artt.len(), {
               at := match(artt.get(j), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
-              if(recur(&et, &at, mode, visited), {
+              if(recur(&et, &at, mode, visited) && _dyn_traits_bind_same_labels(&et, &at), {
                 found = true;
               });
               if(found, {
@@ -1548,7 +1577,8 @@ _compat_impl :: (
               (xfound : bool) = false;
               (xj : usize) = usize(0);
               while((xj < ertt.len()) && !xfound, {
-                if(recur(match(ertt.get(xj), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit)), &xat, rev_mode, visited), {
+                xet := match(ertt.get(xj), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit));
+                if(recur(&xet, &xat, rev_mode, visited) && _dyn_traits_bind_same_labels(&xet, &xat), {
                   xfound = true;
                 });
                 xj = (xj + usize(1));

@@ -1,0 +1,27 @@
+// `&mut Dyn(Iterator)` binds no `Item`: `next`'s `Option(Self.Item)` has no
+// one C type, yet `check` passes and the vtable wrapper casts a struct.
+// COROUTINES probe p08b is the same shape with `&mut Dyn(Coroutine(i64))`.
+{ println } :: import("std/fmt");
+Count :: struct(i : i32, n : i32);
+impl(
+  Count,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))(
+      cond(
+        (self.i >= self.n) => .None,
+        true => {
+          v := self.i;
+          self.i = (self.i + i32(1));
+          .Some(v)
+        }
+      )
+    )
+  )
+);
+step :: (fn(c : &mut Dyn(Iterator)) -> bool)(match(c.next(), .Some(_) => true, .None => false));
+main :: (fn() -> unit)({
+  mut(m) := Count(i : i32(0), n : i32(1));
+  println(`${step(dyn(&mut m))}`);
+});
+export(main);

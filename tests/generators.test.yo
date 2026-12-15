@@ -355,6 +355,18 @@ test("a generator behind Box(Dyn(Iterator)) is stepped through its vtable", {
   assert(s == i64(3), "0 + 1 + 2");
   assert(size_of(type_of(count_to(i64(0)))) > usize(8), "the box holds the whole frame");
 });
+/// One step through a lent `Dyn(Iterator)`.
+_next_through :: (fn(it : &mut Dyn(Iterator(Item := i64))) -> i64)(match(it.next(), .Some(v) => v, .None => i64(-1)));
+// A generator local lent as `dyn(&mut g)`: its impl's `next` is the slot,
+// read on the generator type the `Impl(...)` result hides
+// (issues/fixed/2026-12-15-a-dyn-over-a-lent-impl-value-emits-a-vtable-without-its-wrappers.md).
+test("a generator lent as a Dyn(Iterator) is stepped through its vtable", {
+  mut(g) := count_to(i64(3));
+  assert(_next_through(dyn(&mut g)) == i64(0), "the first item");
+  assert(g.next() == .Some(i64(1)), "the lent one kept its place");
+  assert(_next_through(dyn(&mut g)) == i64(2), "the third item");
+  assert(_next_through(dyn(&mut g)) == i64(-1), "done");
+});
 // --- generic functions and borrowed items -----------------------------------
 /// Each element `k` times: a generator in a generic function, one generator
 /// type per specialization.

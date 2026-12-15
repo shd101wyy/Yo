@@ -1,0 +1,37 @@
+// A forwarding impl over `Box(C)` whose trait argument `R` only the where
+// clause names: at `C := Dyn(Feed(i64)(Out := i64))` neither the method call
+// nor the bound binds `R` (expected: `b.feed` prints 4, `drive` 10).
+{ println } :: import("std/fmt");
+Feed :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Out : Type,
+    feed : (fn(self : &mut Self, arg : R) -> Self.Out)
+  )
+);
+Doubler :: struct(n : i64);
+impl(
+  Doubler,
+  Feed(i64)(
+    Out : i64,
+    feed : (fn(self : &mut Self, arg : i64) -> i64)({
+      self.n = (self.n + arg);
+      self.n * i64(2)
+    })
+  )
+);
+impl(
+  generic(C : ?Sized, R : Type, O : Type),
+  where(C <: Feed(R)(Out := O)),
+  Box(C),
+  Feed(R)(
+    Out : O,
+    feed : (fn(self : &mut Self, arg : R) -> O)(self.*.*.feed(arg))
+  )
+);
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Feed(i64)(Out := i64))) -> i64)(c.feed(i64(3)));
+main :: (fn() -> unit)({
+  (mut(b) : Box(Dyn(Feed(i64)(Out := i64)))) = dyn(Box.new(Doubler(n : i64(0))));
+  println(`${b.feed(i64(2))}`);
+  println(`${drive(&mut b)}`);
+});
+export(main);
