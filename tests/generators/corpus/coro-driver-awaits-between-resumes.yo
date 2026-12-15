@@ -1,0 +1,44 @@
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ sleep } :: import("std/sys/timer");
+// LEXICAL_HANDLERS LH-4 (§4.3's last row): a driver in an `io.async` body holds a coroutine across
+// an `await` and resumes it after. The parser is synchronous and does no I/O; the driver awaits
+// between two resumes.
+Need :: enum(Line);
+read_message :: (fn(lines : usize) -> Impl(Coroutine(String)(Yield := Need, Return := ArrayList(String))))(
+  coro({ lines }(first : String) => {
+    mut(body) := ArrayList(String).new();
+    body.push(first);
+    while(body.len() < lines, {
+      line := yield(.Line);
+      body.push(line);
+    });
+    body
+  })
+);
+receive :: (fn(io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    mut(c) := read_message(usize(3));
+    mut(i) := usize(0);
+    mut(n) := usize(0);
+    while(i < usize(10), {
+      io.await(sleep(u64(1), io));
+      match(
+        c.resume(`line ${i}`),
+        .Yielded(_) => (),
+        .Complete(body) => {
+          n = body.len();
+          i = usize(10);
+        }
+      );
+      i = (i + usize(1));
+    });
+    n
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  n := io.await(receive(io));
+  println(`lines ${n}`);
+});
+export(main);

@@ -1,0 +1,47 @@
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+// LEXICAL_HANDLERS LH-4, the resuming tier: the handler answers in a loop. The computation asks
+// for lines until it has a whole message; the driver answers each request with the next line and
+// ends at `.Complete`, or with `.None` when its input runs out first.
+Need :: enum(Line);
+Message :: struct(header : String, body : ArrayList(String));
+read_message :: (fn(lines : usize) -> Impl(Coroutine(String)(Yield := Need, Return := Message)))(
+  coro({ lines }(first : String) => {
+    mut(body) := ArrayList(String).new();
+    while(body.len() < lines, {
+      line := yield(.Line);
+      body.push(line);
+    });
+    Message(header : first, body : body)
+  })
+);
+receive :: (fn(input : &ArrayList(String), lines : usize) -> Option(Message))({
+  mut(c) := read_message(lines);
+  mut(i) := usize(0);
+  while(i < input.len(), {
+    line := input(i).clone();
+    i = (i + usize(1));
+    match(
+      c.resume(line),
+      .Yielded(_) => (),
+      .Complete(m) => {
+        return(.Some(m));
+      }
+    );
+  });
+  .None
+});
+main :: (fn() -> unit)({
+  mut(input) := ArrayList(String).new();
+  input.push(String.from("hdr"));
+  input.push(String.from("a"));
+  input.push(String.from("bb"));
+  match(
+    receive(&input, usize(2)),
+    .Some(m) => println(`${m.header} ${m.body.len()} ${m.body(usize(1))}`),
+    .None => println("short")
+  );
+  match(receive(&input, usize(5)), .Some(_) => println("whole"), .None => println("short"));
+});
+export(main);

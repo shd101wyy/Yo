@@ -1,0 +1,34 @@
+{ println } :: import("std/fmt");
+clamp_body :: (
+  fn(
+    x : i32,
+    ensures(accepts(c, a => (a <= i32(10))), yields(c, (a, v) => (v > a)), completes(c, (a, r) => (r <= i32(10))))
+  ) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))
+)(
+  coro({ x }(limit : i32) => cond((x <= limit) => x, true => yield(x)))
+);
+clamp_answered :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+  mut(c) := clamp_body(x);
+  match(
+    c.resume(i32(10)),
+    .Yielded(_) => match(c.resume(i32(10)), .Yielded(_) => i32(0), .Complete(r) => r),
+    .Complete(r) => r
+  )
+});
+clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+  mut(c) := clamp_body(x);
+  match(
+    c.resume(i32(10)),
+    .Yielded(_) => i32(99),
+    .Complete(r) => r
+  )
+});
+main :: (fn() -> unit)({
+  a := clamp_answered(i32(50));
+  println(`answered ${a}`);
+  b := clamp(i32(5));
+  println(`in range ${b}`);
+  e := clamp(i32(50));
+  println(`not reached ${e}`);
+});
+export(main);

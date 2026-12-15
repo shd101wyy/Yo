@@ -19,8 +19,9 @@
 #           E0911 E0912 E0916 E0923 E0934 E0935), or a rule the plans name but G-1
 #           and C-1 number: YIELD_PLACEMENT, LIVE_ACROSS_YIELD, BODY_FORM,
 #           FRAME_CYCLE, AWAIT_IN_BODY, TRY_ITEM, IMPL_POSITION
-#   anchor  where the row comes from: G§9.1, C§8, or `model` (an interaction the
-#           reference checker found, recorded in the plans)
+#   anchor  where the row comes from: G§9.1, C§8, AG§8 (ASYNC_GENERATORS.md), LH§n
+#           (LEXICAL_HANDLERS.md), or `model` (an interaction the reference
+#           checker found, recorded in the plans)
 #   twin    the verdict of the hand-written state-machine twin,
 #           tests/generators/twins/<id>.yo, on today's compiler: `-` (no twin),
 #           `run` (compiles and exits 0), `run-<rc>`, `compile-fail`, or
