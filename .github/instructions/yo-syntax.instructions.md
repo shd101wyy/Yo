@@ -1341,7 +1341,7 @@ while(i < n, {
   (`permutation :: logic((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`).
   `lemma(fn-literal)` is a claim with its proof: it returns `unit` or a labelled ghost value (`-> (k : T)`,
   bound at a use with `ghost(k := lemma(args));`; in `verify+` a proof resting on an unproven lemma is capped at
-  `unproven`), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
+  `unproven`, and the unproven lemma itself fails the run), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
   recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
 - Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
@@ -1349,7 +1349,9 @@ while(i < n, {
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - Pragmas: `pragma(Pragma.Verify);` is strict: every function of the module must be proved (`ok`), and any
   other outcome, `assumed()` included, is a compile error; `pragma(Pragma.VerifyOrAssert);` proves and falls
-  back to the run-time assert when the solver budget runs out. No pragma removes a check: every clause that
+  back to the run-time assert when the solver budget runs out. What has no run-time assert fails in every mode
+  unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14): a `law`, a `lemma` (an `assumed()` one
+  passes), a recursive `logic` function's termination and an `ensures` that cannot run. No pragma removes a check: every clause that
   can run is asserted in every mode, and only `yo compile --proved-checks erase` drops a check whose proof
   rests on nothing unchecked (default `keep`).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates

@@ -164,9 +164,9 @@ two or three (a third argument that is not `"verify+"`, and any fourth, are erro
 `plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SF row and `plans/verdicts/VERDICTS-105.md` ("Release and seed split")
 are the record.
 
-**Parked for SE Generation B (v0.2.90, once `SEED_VERSION` is v0.2.89):** the wrapper passes exactly two arguments
-and the builtin takes exactly two; the arity error becomes `__yo_build_verify expects 2 arguments (name, root)`
-(`plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SE row).
+**Done in SE Generation B (v0.2.90, on the v0.2.89 seed):** the wrapper passes exactly two arguments and the builtin
+takes exactly two; any other count is `__yo_build_verify expects 2 arguments (name, root), got N`
+(`plans/backlog/DEFAULT_ON_VERIFICATION.md`'s SE row; the cli case `build-verify-takes-two-arguments`).
 
 ## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
 

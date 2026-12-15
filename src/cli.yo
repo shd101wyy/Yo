@@ -136,7 +136,7 @@ pragma(Pragma.AllowUnsafe);
   VerifyCoverageGap,
   verify_coverage_gap
 } :: import("./verifier/driver.yo");
-{ set_verify_mode_override, set_verify_target_paths, take_verify_tasks, clear_proved_guard_sites, elided_guard_count, is_lemma_fn } :: import("./evaluator/builtins/contracts.yo");
+{ set_verify_mode_override, set_verify_target_paths, take_verify_tasks, clear_proved_guard_sites, elided_guard_count } :: import("./evaluator/builtins/contracts.yo");
 {
   ensure_z3,
   Z3_VERSION,
@@ -973,6 +973,7 @@ _run_contract_verification :: (
     if(!_verify_report_is_quiet(&rp.*), {
       _print_verify_fn_report(&rp.*, false);
       _print_verify_trivial_notes(&rp.*);
+      _print_verify_no_fallback_note(&rp.*);
     });
     // The pass/fail rule lives in the driver so this site, `yo verify`
     // and the self-verification sweep cannot disagree: the module's pragma
@@ -980,14 +981,11 @@ _run_contract_verification :: (
     if(verify_report_is_failure(&rp.*), {
       all_ok = false;
     }, {
+      // A lemma, a `logic` function and a clause that cannot run have no
+      // runtime assert, so they never reach this note: they fail instead
+      // (D14 item 2a, `VerifyFnReport.no_fallback`).
       if(verify_report_is_degraded(&rp.*), {
-        // A lemma never runs, so it leaves no assert behind; what rests on
-        // it is capped at `unproven` and keeps its own (SPEC_AND_PROOF.md §4.3).
-        if(is_lemma_fn(&rp.func_id), {
-          eprintln(`           (verify+: a lemma has no runtime assert; the proofs that cite it are capped at unproven)`);
-        }, {
-          eprintln(`           (verify+ fallback: the runtime assert stays)`);
-        });
+        eprintln(`           (verify+ fallback: the runtime assert stays)`);
       });
     });
   });
@@ -2741,6 +2739,7 @@ run_verify_cmd :: (
     for(&reports, rp => {
       _print_verify_fn_report(&rp.*, explain_fn.is_some());
       _print_verify_trivial_notes(&rp.*);
+      _print_verify_no_fallback_note(&rp.*);
     });
     if(reports.len() == usize(0), {
       println(
@@ -3003,6 +3002,12 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
   vs2.push(_verify_json_strs(&rp.trivial));
   vs2.push(JsonValue.Int(i64(rp.unprobed)));
   vs2.push(JsonValue.Int(i64(rp.restated)));
+  // D14 item 2a: present only on a function whose proof has no run-time
+  // fallback (`law`, `lemma`, `logic` or `ensures#N`).
+  if(rp.no_fallback.len() > usize(0), {
+    ks2.push(String.from("no_fallback"));
+    vs2.push(JsonValue.Str(rp.no_fallback.clone()));
+  });
   JsonValue.Object(keys : ks2, values : vs2)
 });
 /// The self-test results as JSON (the V2 shape, kept verbatim).
@@ -3067,6 +3072,30 @@ _print_verify_trivial_notes :: (fn(rp : &VerifyFnReport) -> unit)({
   for(&rp.trivial, tc => {
     println(
       `    warning: ${tc.*}: a trivial ensures claims nothing about the function${if(rp.mode == "verify", String.from(" (an error under the strict pragma)"), String.new())}`
+    );
+  });
+  ()
+});
+/// D14 item 2a: why a failing report could not degrade to a runtime assert
+/// (`VerifyFnReport.no_fallback`). A refutation and a contradiction fail for
+/// their own reason, so they get no note.
+_print_verify_no_fallback_note :: (fn(rp : &VerifyFnReport) -> unit)({
+  quiet_outcome := ((rp.outcome == "ok") || (rp.outcome == "assumed") || (rp.outcome == "refuted") || (rp.outcome == "contradictory"));
+  if((rp.no_fallback.len() > usize(0)) && !quiet_outcome && verify_report_is_failure(rp), {
+    why := cond(
+      (rp.no_fallback == "law") => tr(String.from("a law never runs"), String.from("law 从不运行")),
+      (rp.no_fallback == "lemma") => tr(String.from("a lemma never runs"), String.from("引理从不运行")),
+      (rp.no_fallback == "logic") => tr(String.from("a logic function never runs, so nothing checks its termination"), String.from("logic 函数从不运行，因此没有任何东西检查其终止性")),
+      true => tr(
+        `${rp.no_fallback} cannot run (it quantifies, uses ==> or a ghost collection, or calls a logic function) and is not proved`,
+        `${rp.no_fallback} 无法运行（它含量词、使用 ==> 或幽灵集合，或调用 logic 函数），且未被证明`
+      )
+    );
+    println(
+      tr(
+        `           (no run-time fallback: ${why}, so it fails unless proved)`,
+        `           （没有运行时后备：${why}，因此未被证明即失败）`
+      )
     );
   });
   ()
@@ -11738,8 +11767,10 @@ with concrete counter-examples. Non-zero exit on any failure.
 What fails is the module's pragma, never a flag: in a module with
 pragma(Pragma.Verify); every function must be ok (assumed, outside-subset,
 unproven and infeasible fail too); in a verify+ module assumed and
-outside-subset pass and an unproven obligation keeps its runtime assert. A
-law that is not ok fails in every mode. The summary counts every outcome.
+outside-subset pass and an unproven obligation keeps its runtime assert.
+What has no runtime assert fails in every mode unless it is ok: a law, a
+lemma, a recursive logic function's termination, and an ensures clause that
+cannot run (an assumed() lemma passes). The summary counts every outcome.
 
 The solver is resolved from YO_Z3_PATH, then the pinned install in the
 solver cache (<yo cache>/solvers/), and is downloaded from this release's
@@ -11772,8 +11803,9 @@ Examples:
 什么算失败由模块的 pragma 决定，从不由选项决定：带 pragma(Pragma.Verify);
 的模块中每个函数都必须是 ok（assumed、outside-subset、unproven 与
 infeasible 也算失败）；verify+ 模块中 assumed 与 outside-subset 通过，
-未证明的义务保留其运行时断言。不是 ok 的 law 在任何模式下都失败。
-摘要行统计每种结果的数量。
+未证明的义务保留其运行时断言。没有运行时断言的东西不是 ok 时在任何模式下
+都失败：law、lemma、递归 logic 函数的终止性，以及无法运行的 ensures 子句
+（带 assumed() 的 lemma 通过）。摘要行统计每种结果的数量。
 
 求解器依次从 YO_Z3_PATH、求解器缓存（<yo 缓存>/solvers/）中的固定安装解析，
 都不存在时从本版本的发布资产下载。
