@@ -1653,6 +1653,26 @@ test("a Box(Dyn(Iterator(Item := T))) steps by next, one vtable per Item", {
   });
   assert(trues == i32(2), "left 2 and 0 are even");
 });
+// A `Dyn` that leaves an associated type unbound erases it: each impl gives
+// `Item` its own type, so a method that names it has no one C type and no
+// vtable slot (E0614), and the `Dyn`'s other methods stay callable. It used
+// to pass `check` and emit a struct cast in the slot's wrapper
+// (issues/fixed/2026-12-15-a-dyn-that-leaves-an-associated-type-unbound-emits-invalid-c.md).
+_DynSrc :: trait(
+  Item : Type,
+  peek : (fn(self : &Self) -> Self.Item),
+  left : (fn(self : &Self) -> i32)
+);
+impl(_DynCount, _DynSrc(Item : i32, peek : (fn(self : &Self) -> i32)(self.i), left : (fn(self : &Self) -> i32)(self.n - self.i)));
+test("a Dyn that leaves an associated type unbound calls only the methods that do not name it (E0614)", {
+  (d : Box(Dyn(_DynSrc))) = dyn(Box.new(_DynCount(i : i32(1), n : i32(5))));
+  assert(d.*.left() == i32(4), "left names no associated type");
+  comptime_expect_error(d.*.peek(), "names the associated type Item");
+  (e : Box(Dyn(_DynSrc(Item := i32)))) = dyn(Box.new(_DynCount(i : i32(2), n : i32(5))));
+  assert(e.*.peek() == i32(2), "bound, peek has a slot");
+  (mut(it) : Box(Dyn(Iterator))) = dyn(Box.new(_DynCount(i : i32(0), n : i32(2))));
+  comptime_expect_error(it.*.next(), "names the associated type Item");
+});
 // A zero-argument `Dyn(Fn() -> unit)` call through a lent `&Rc(...)`:
 // `f.*.*()` calls it. `f.*.()` is not a call (`.()` names no member); it
 // passed `check` in statement position and its function's C body was an
