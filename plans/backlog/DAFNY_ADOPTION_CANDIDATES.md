@@ -35,13 +35,13 @@ precedents [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) and
    binary search's `(low + high) / 2`, whose fix Dafny's manual gives for its own bounded types, and the `i + 2`
    that two Fibonacci invariants reach after a step (`fib(i + 1)` at the next `i`). Overflow is not an obligation, so `Abs` with no contract is `ok — no
    obligations` although it aborts at the minimum (DA3).
-3. **Two verifier gaps turn a refutation into a timeout.** A `while` whose body does not begin with
-   `invariant(...)` is a subset error, where the tutorial's first `Find` simply has none (DA1). And a recursive
-   `logic` function unfolds with no bound: `assert(fib(u32(0)) == u32(1))` spends the whole budget as `unproven`
-   where one unfolding decides it, and Dafny's default fuel bounds the unfolding (§11.2.8; Dafny itself was not
-   run). All six `unproven` definitions have a counter-example that the solver does not find in the budget. Five
-   of them reach a recursive `logic` function (DA2); the sixth is the binary search's overflowing midpoint, whose
-   counter-example appears once a `requires` narrows the length (§4.3 item 1).
+3. **Two verifier gaps hide a refutation: one behind a subset error, one behind a timeout.** A `while` whose body
+   does not begin with `invariant(...)` is a subset error, where the tutorial's first `Find` simply has none (DA1).
+   And a recursive `logic` function unfolds with no bound: `assert(fib(u32(0)) == u32(1))` spends the whole budget
+   as `unproven` where one unfolding decides it, and Dafny's default fuel bounds the unfolding (§11.2.8; Dafny
+   itself was not run). All six `unproven` definitions have a counter-example that the solver does not find in the
+   budget. Five of them reach a recursive `logic` function (DA2); the sixth is the binary search's overflowing
+   midpoint, whose counter-example appears once a `requires` narrows the length (§4.3 item 1).
 4. **Of the 11 `refuted`, 7 are the tutorial's own lessons** (a false assertion, an invariant that is not
    maintained, a loop that makes no progress), 3 meet the integer model at the minimum or at the midpoint, and 1,
    Exercise 6, is both. Each counter-example names the values, as Dafny's does.
