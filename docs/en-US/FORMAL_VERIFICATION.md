@@ -616,6 +616,44 @@ Each of these is a `subset-error`, never an assumption nothing proves:
 
 §7 of `plans/backlog/GENERATORS.md` lists the rest of that day-one boundary.
 
+### A coroutine's steps: `accepts`, `yields`, `completes`
+
+A function that returns a `coro` states what each step does with three clauses
+in the `ensures` of its labelled result: `accepts(c, a => P)` (each resume's
+argument), `yields(c, (a, v) => P)` (each value a resume yields) and
+`completes(c, (a, r) => P)` (the result the body ends with), `a` being the
+argument of the resume the step belongs to
+([GENERATORS.md](./GENERATORS.md#contracts-per-step-accepts-yields-completes)).
+
+```yo
+exchange :: (
+  fn(
+    ensures(accepts(c, a => ((a >= i64(0)) && (a < i64(1000)))), yields(c, (a, v) => (v == (a * i64(2)))), completes(c, (a, r) => (r >= a)))
+  ) -> (c : Impl(Coroutine(i64)(Yield := i64, Return := i64)))
+)(
+  coro((first : i64) => {
+    second := yield(first * i64(2));
+    first + second
+  })
+);
+```
+
+- Each clause is an assert where its step happens, in every mode: `accepts`
+  where each resume enters, `yields` before each `yield`, `completes` before
+  each `return`, at the body's end and at a failed `try`. `yo compile
+  --proved-checks erase` removes only a proved `ensures` assert, never one of
+  these.
+- Nothing proves them yet. A function that states a clause is a
+  `subset-error` ("`accepts`, `yields` and `completes` are checked at run
+  time"), never `ok`; a `coro` body with no clause is outside the subset, and a
+  consumer's `c.resume(a)` is an opaque call that may change `c` and what it
+  was lent. After a completed coroutine, `resume` is a run-time trap that is
+  never erased.
+- The forms are E0948: a clause that is part of a larger predicate, on a
+  function whose body does not end in the `coro` expression, on a
+  hand-written coroutine (state its contract on `resume`), or reading a
+  `&mut` argument or an owned one without `old(...)`.
+
 ### Pure functions in specs
 
 A function with no contracts whose body the verifier can express, which
@@ -1229,6 +1267,7 @@ runtime assert).
 | `for` over an `ArrayList` variable, with `produced(xs)` in a leading `invariant(...)` (§Verified `for` loops); `for` over other collections | ✅ verified (R2); others later phases |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
 | `yields(g, v => P)` on a generator (§A generator's items) | ✅ verified (G15b) |
+| `accepts`, `yields`, `completes` on a coroutine (§A coroutine's steps) | run-time asserts; `yo verify` reports the function `subset-error`, never `ok` |
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |

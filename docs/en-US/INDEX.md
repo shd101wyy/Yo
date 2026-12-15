@@ -76,6 +76,8 @@ any page named here; `yo context --docs` lists them.
   values passed as parameters.
 - [ASYNC_AWAIT](./ASYNC_AWAIT.md): `io.async`/`io.await` on a single-threaded
   event loop.
+- [GENERATORS](./GENERATORS.md): `gen` and `coro` bodies, `yield`, `resume`
+  and the per-step contracts.
 - [STD_SYS_MODULE](./STD_SYS_MODULE.md): the platform async-I/O backends behind
   the event loop.
 - [PARALLELISM](./PARALLELISM.md): `Thread(T)` and `ThreadPool`.
