@@ -96,12 +96,14 @@ int32_t r = d.vtable->speak(d.data);
 
 1. 它的接收者是引用，`self : &Self` 或 `self : &mut Self`；
 2. `Self` 不出现在签名的其他位置：既不是其他参数，也不是结果，也不在其中出现（`Option(Self)`、`Result(Self, E)`）；
-3. 不带 `generic(...)` 参数。
+3. 不带 `generic(...)` 参数；
+4. 签名中提到的每个关联类型都在 `Dyn` 中绑定：`next` 可以通过 `Dyn(Iterator(Item := i32))` 调用，不能通过 `Dyn(Iterator)` 调用。
 
 原因如下：
 
 - `Dyn` 擦除了具体类型，因此 `Self` 参数或结果在调用处没有唯一的 C 类型：同一个 `Dyn` 背后的两个具体类型大小和表示都不同。
 - 泛型方法是一族函数（每个实例化一个），而一个虚表槽位只能放一个。
+- `Dyn` 未绑定的关联类型随具体类型一起被擦除：每个 impl 给 `Item` 各自的类型，因此 `next` 的 `Option(Self.Item)` 同样没有唯一的 C 类型。约束要在 `Dyn` 中写出：`Dyn(Iterator(Item := i32))`、`Dyn(Coroutine(i64)(Yield := i64, Return := i64))`。这条规则按成员判断：`Dyn(Iterator)` 仍然可以构造，trait 中不提到未绑定关联类型的成员仍可通过它调用。（Rust 直接拒绝该 `dyn` 类型本身，即 E0191；Yo 不这样做。）错误会列出该成员用到的每个未绑定关联类型，帮助信息给出要写的绑定：`Dyn(Coroutine(i64)(Yield := …, Return := …))`。
 - 按值的 `self` 会把载荷从拥有它的指针里移出来，而非定长的载荷没有可供移动的值形式。
 
 只有这些方法拥有虚表槽位。通过 `Dyn` 调用其他方法会在调用处报错 E0614（`yo explain E0614`）。带有按值 `self` 方法的 trait 完全不能放到 `Dyn` 后面，无论载荷是什么：按值接收操作数的运算符 trait（`LogicalNot`、`Neg`、`Add` 等）都在此列。

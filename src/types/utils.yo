@@ -4955,14 +4955,68 @@ dyn_member_is_method :: (fn(member_ty : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// Why the trait method `member_ty` cannot be called through a `Dyn` receiver,
-/// or `.None` when it can. A `Dyn` erases the concrete type, so `Self` may
-/// appear only as the receiver: a `Self` parameter or result has no single C
-/// type at the call. A method with `generic(...)` binders has no single function
-/// to put in the vtable. Codegen gives a vtable slot exactly to the methods
-/// this accepts, and the evaluator rejects a call to any other with E0614
-/// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 2.7, docs/en-US/TRAIT_OBJECTS.md).
-dyn_member_unsafe_reason :: (fn(member_ty : &TypeValue) -> Option(String))(
+/// Every associated type of `trait_ty` that `member_ty` names and the trait,
+/// as a `Dyn` lists it, leaves unbound, in the trait's declaration order:
+/// `Yield` and `Return` in `resume`'s `-> CoroutineState(Self.Yield,
+/// Self.Return)` under `Dyn(Coroutine(i64))`, none under
+/// `Dyn(Coroutine(i64)(Yield := i64, Return := i64))`. A member names an
+/// associated type by the trait's own variable, a `SomeT` named by the label
+/// at `Self`'s level (`trait_member_type_under_bindings`).
+dyn_member_unbound_assoc_types :: (fn(trait_ty : &TypeValue, member_ty : &TypeValue) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  (assoc, bound) := match(trait_ty, Rc(.TraitT({ body : b, assoc_constraint_labels : l })) => (b.assoc_type_names(), l.*.*.items.clone()), _ => return(out));
+  somes := get_all_some_types(member_ty);
+  (self_level : Option(usize)) = Option(usize).None;
+  (i : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    match(
+      &somes(i),
+      Rc(.SomeT({ name : sn, frame_level : sl })) => if(sn.* == "Self", {
+        self_level = Option(usize).Some(sl.*);
+      }),
+      _ => ()
+    );
+  });
+  named := ArrayList(String).new();
+  (j : usize) = usize(0);
+  while(j < somes.len(), j = (j + usize(1)), {
+    match(
+      &somes(j),
+      Rc(.SomeT({ name : an, frame_level : al })) => {
+        at_level := match(self_level, .Some(sl) => (sl == al.*), .None => true);
+        if(at_level && (an.* != "Self"), {
+          named.push(an.clone());
+        });
+      },
+      _ => ()
+    );
+  });
+  (k : usize) = usize(0);
+  while(k < assoc.len(), k = (k + usize(1)), {
+    if(named.contains(&assoc(k)) && !bound.contains(&assoc(k)), {
+      out.push(assoc(k).clone());
+    });
+  });
+  out
+});
+/// `Yield`, `Yield and Return`, `A, B and C`: names joined for a message.
+and_list_text :: (fn(names : &ArrayList(String)) -> String)({
+  out := String.new();
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(i > usize(0), {
+      out.push_str(if((i + usize(1)) == names.len(), " and ", ", "));
+    });
+    out.push_str(names(i).as_str());
+  });
+  out
+});
+/// Why the trait method `member_ty` cannot be called through any `Dyn`
+/// receiver, whatever the `Dyn` binds: `Self` may appear only as the
+/// receiver (a `Self` parameter or result has no single C type at the call),
+/// and a method with `generic(...)` binders has no single function to put in
+/// the vtable. `.None` when neither holds. The repair is in the trait.
+dyn_member_erasure_reason :: (fn(member_ty : &TypeValue) -> Option(String))(
   match(
     member_ty,
     Rc(.Func({ forall_types : fts, param_types : pts, result : res, meta : m })) => {
@@ -4987,6 +5041,24 @@ dyn_member_unsafe_reason :: (fn(member_ty : &TypeValue) -> Option(String))(
     _ => Option(String).None
   )
 );
+/// Why the method `member_ty` of `trait_ty`, a trait a `Dyn` lists, cannot
+/// be called through the `Dyn` receiver, or `.None` when it can: a
+/// `dyn_member_erasure_reason`, or an associated type the `Dyn` leaves
+/// unbound (`Dyn(Coroutine(i64))`'s `Yield` and `Return`), which each impl
+/// gives its own type (`dyn_member_unbound_assoc_types`; the repair is to
+/// bind it in the `Dyn`). Codegen gives a vtable slot exactly to the methods
+/// this accepts, and the evaluator rejects a call to any other with E0614
+/// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 2.7, docs/en-US/TRAIT_OBJECTS.md).
+dyn_member_unsafe_reason :: (fn(trait_ty : &TypeValue, member_ty : &TypeValue) -> Option(String))(
+  match(
+    dyn_member_erasure_reason(member_ty),
+    .Some(r) => Option(String).Some(r),
+    .None => {
+      unbound := dyn_member_unbound_assoc_types(trait_ty, member_ty);
+      if(unbound.is_empty(), Option(String).None, Option(String).Some(`its signature names ${and_list_text(&unbound)}, associated types the Dyn does not bind`))
+    }
+  )
+);
 /// Does `dyn_ty` have a vtable slot named `name`: a method of one of its traits
 /// that `dyn_member_unsafe_reason` accepts, or `call` for an `Fn` trait? A
 /// method call on a `Dyn` receiver that names no slot is an ordinary call to a
@@ -5001,7 +5073,7 @@ dyn_type_has_vtable_slot :: (fn(dyn_ty : &TypeValue, name : &String) -> bool)(
         tt := match(rtt.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         i = (i + usize(1));
         hit := match(
-          tt,
+          &tt,
           Rc(.FnTraitT(_, _, _, _, _, _)) => (name.* == "call"),
           Rc(.TraitT({ body : fls_body })) => {
             fls := fls_body.field_labels();
@@ -5011,7 +5083,7 @@ dyn_type_has_vtable_slot :: (fn(dyn_ty : &TypeValue, name : &String) -> bool)(
             while((j < fls.len()) && !found, {
               if(match(fls.get(j).cloned(), .Some(l) => (l == name.*), .None => false), {
                 ft := match(fts.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                found = (dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&ft).is_none());
+                found = (dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&tt, &ft).is_none());
               });
               j = (j + usize(1));
             });
@@ -5053,16 +5125,17 @@ dyn_vtable_slot_result_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> boo
     Rc(.DynT({ required_trait_types : rtt })) => {
       (i : usize) = usize(0);
       while(i < rtt.len(), {
+        tt := match(rtt.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         match(
-          rtt.get(i),
-          .Some(Rc(.TraitT({ body : fls_body }))) => {
+          &tt,
+          Rc(.TraitT({ body : fls_body })) => {
             fls := fls_body.field_labels();
             fts := fls_body.field_types();
             (j : usize) = usize(0);
             while(j < fls.len(), {
               if(match(fls.get(j).cloned(), .Some(l) => (l == name.*), .None => false), {
                 ft := match(fts.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                return(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&ft).is_none() && fn_result_is_ref(&ft));
+                return(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&tt, &ft).is_none() && fn_result_is_ref(&ft));
               });
               j = (j + usize(1));
             });
@@ -5091,7 +5164,7 @@ dyn_vtable_slot_param_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> Arra
         tt := match(rtt.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         i = (i + usize(1));
         match(
-          tt,
+          &tt,
           Rc(.FnTraitT({ call_param_labels : cpl, call_param_types : cpts })) => if(name.* == "call", {
             out.push(false);
             (k : usize) = usize(0);
@@ -5107,7 +5180,7 @@ dyn_vtable_slot_param_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> Arra
             while((j < fls.len()) && out.is_empty(), {
               if(match(fls.get(j).cloned(), .Some(l) => (l == name.*), .None => false), {
                 ft := match(fts.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-                if(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&ft).is_none(), {
+                if(dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&tt, &ft).is_none(), {
                   match(
                     &ft,
                     Rc(.Func({ param_types : fpts })) => {
@@ -5356,7 +5429,7 @@ unknown_variant_message :: (fn(variant : &String, enum_ty : &TypeValue, variants
   });
   `Enum variant "${variant}" not found in enum ${type_to_string(enum_ty)}. Its variants: ${list}.`
 });
-export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
+export(dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, dyn_upcast_note, is_bare_callable_into_dyn_fn, is_dyn_fn_slot, same_name_note, string_literal_slot_help, unknown_field_message, unknown_field_code, unknown_variant_message);
 export(deref_miss_note, unknown_field_through_deref_message);
 /// `err` with its primary diagnostic marked `generic_independent` when
 /// neither `a` nor `b` contains a type variable: a mismatch between two such
