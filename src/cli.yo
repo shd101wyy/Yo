@@ -3004,10 +3004,14 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
   vs2.push(JsonValue.Int(i64(rp.restated)));
   // D14 item 2a: present only on a function whose proof has no run-time
   // fallback (`law`, `lemma`, `logic` or `ensures#N`).
-  if(rp.no_fallback.len() > usize(0), {
-    ks2.push(String.from("no_fallback"));
-    vs2.push(JsonValue.Str(rp.no_fallback.clone()));
-  });
+  match(
+    &rp.no_fallback,
+    .Some(nf) => {
+      ks2.push(String.from("no_fallback"));
+      vs2.push(JsonValue.Str(nf.clone()));
+    },
+    .None => ()
+  );
   JsonValue.Object(keys : ks2, values : vs2)
 });
 /// The self-test results as JSON (the V2 shape, kept verbatim).
@@ -3081,14 +3085,15 @@ _print_verify_trivial_notes :: (fn(rp : &VerifyFnReport) -> unit)({
 /// their own reason, so they get no note.
 _print_verify_no_fallback_note :: (fn(rp : &VerifyFnReport) -> unit)({
   quiet_outcome := ((rp.outcome == "ok") || (rp.outcome == "assumed") || (rp.outcome == "refuted") || (rp.outcome == "contradictory"));
-  if((rp.no_fallback.len() > usize(0)) && !quiet_outcome && verify_report_is_failure(rp), {
+  nf := match(&rp.no_fallback, .Some(k) => k.clone(), .None => return(()));
+  if(!quiet_outcome && verify_report_is_failure(rp), {
     why := cond(
-      (rp.no_fallback == "law") => tr(String.from("a law never runs"), String.from("law 从不运行")),
-      (rp.no_fallback == "lemma") => tr(String.from("a lemma never runs"), String.from("引理从不运行")),
-      (rp.no_fallback == "logic") => tr(String.from("a logic function never runs, so nothing checks its termination"), String.from("logic 函数从不运行，因此没有任何东西检查其终止性")),
+      (nf == "law") => tr(String.from("a law never runs"), String.from("law 从不运行")),
+      (nf == "lemma") => tr(String.from("a lemma never runs"), String.from("引理从不运行")),
+      (nf == "logic") => tr(String.from("a logic function never runs, so nothing checks its termination"), String.from("logic 函数从不运行，因此没有任何东西检查其终止性")),
       true => tr(
-        `${rp.no_fallback} cannot run (it quantifies, uses ==> or a ghost collection, or calls a logic function) and is not proved`,
-        `${rp.no_fallback} 无法运行（它含量词、使用 ==> 或幽灵集合，或调用 logic 函数），且未被证明`
+        `${nf} cannot run (it quantifies, uses ==> or a ghost collection, or calls a logic function) and is not proved`,
+        `${nf} 无法运行（它含量词、使用 ==> 或幽灵集合，或调用 logic 函数），且未被证明`
       )
     );
     println(

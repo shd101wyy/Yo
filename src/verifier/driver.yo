@@ -888,13 +888,13 @@ VerifyFnReport :: struct(
   /// fails unless `ok` in every proving mode (D13).
   (is_law : bool) ?= false,
   /// D14 item 2a, "no fallback, no pass": which proof this function owes has
-  /// no run-time check to fall back to, empty when every proof it owes has
+  /// no run-time check to fall back to, `.None` when every proof it owes has
   /// one. `law`, `lemma` or `logic` (a recursive `logic` function's
   /// termination): none of them runs. `ensures#N`: an `ensures` clause that
   /// cannot run (it quantifies, uses `==>` or a ghost collection, or calls a
   /// `logic` function, so the wrapper spliced no assert for it) and is not
   /// proved at every exit (`_mark_no_fallback`).
-  (no_fallback : String) ?= String.new(),
+  (no_fallback : Option(String)) ?= Option(String).None,
   /// S2: the report ids of the `assumed()` contracts this function's proofs
   /// rest on, sorted: the callee contracts on a proved obligation's path,
   /// and transitively those of the callees verified in the same run. By
@@ -994,7 +994,7 @@ verify_report_is_failure :: (fn(rp : &VerifyFnReport) -> bool)(
     (rp.outcome == "ok") => false,
     ((rp.outcome == "refuted") || (rp.outcome == "contradictory")) => true,
     ((rp.mode == "verify") || rp.is_law) => true,
-    ((rp.no_fallback.len() > usize(0)) && (rp.outcome != "assumed")) => true,
+    (rp.no_fallback.is_some() && (rp.outcome != "assumed")) => true,
     true => false
   )
 );
@@ -1881,9 +1881,9 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
       .Some(ix) => {
         erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
         reason := cond(
-          t.is_law => String.from("law"),
-          is_lemma_fn(t.func_id.clone()) => String.from("lemma"),
-          erased => String.from("logic"),
+          t.is_law => Option(String).Some(String.from("law")),
+          is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
+          erased => Option(String).Some(String.from("logic")),
           true => _unproved_clause_that_cannot_run(&t, &reports(ix).obligations)
         );
         reports(ix).no_fallback = reason;
@@ -1895,18 +1895,18 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
   ()
 });
 /// The first `ensures` clause of `t` that cannot run and that `obligations`
-/// do not prove at every exit, as `ensures#N`; empty when there is none.
-_unproved_clause_that_cannot_run :: (fn(t : &VerifyTask, obligations : &ArrayList(VerifyFnObligation)) -> String)({
+/// do not prove at every exit, as `ensures#N`; `.None` when there is none.
+_unproved_clause_that_cannot_run :: (fn(t : &VerifyTask, obligations : &ArrayList(VerifyFnObligation)) -> Option(String))({
   proved := _proved_ensures(obligations, false);
   (k : usize) = usize(0);
   while(k < t.ensures_exprs.len(), {
     spliced := match(t.ensures_spliced.get(k).copied(), .Some(b) => b, .None => false);
     if(!spliced && !contract_is_step_clause(&t.ensures_exprs(k)) && !match(proved.get(k).copied(), .Some(b) => b, .None => false), {
-      return(`ensures#${k.to_string()}`);
+      return(Option(String).Some(`ensures#${k.to_string()}`));
     });
     k = (k + usize(1));
   });
-  String.new()
+  Option(String).None
 });
 /// The report id of a lemma among `uses` (callee FuncVal ids) that this run
 /// verified and did not prove, other than report `self_index` itself.

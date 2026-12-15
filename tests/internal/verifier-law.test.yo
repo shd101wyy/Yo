@@ -331,6 +331,8 @@ test("law: an unproven law in a verify+ module fails, with no runtime-assert fal
     .None => assert(false, "no law@ report was produced — the law did not register")
   );
 });
+/// A report's `no_fallback`, `""` when it has none.
+_nf :: (fn(rp : &VerifyFnReport) -> String)(match(&rp.no_fallback, .Some(k) => k.clone(), .None => String.new()));
 /// The first report whose fn_id starts with `prefix` and ends with `row`.
 _report_named :: (fn(reports : &ArrayList(VerifyFnReport), prefix : &String, row : &String) -> Option(VerifyFnReport))({
   (mut(found) : Option(VerifyFnReport)) = Option(VerifyFnReport).None;
@@ -359,7 +361,7 @@ test("no fallback: an unproven logic function's termination fails in verify+", {
     .Some(rp) => {
       assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
       assert(rp.outcome == "unproven", `the solver gives up on the cubic measure at this budget, got '${rp.outcome}'`);
-      assert(rp.no_fallback == "logic", `the report names its kind, got '${rp.no_fallback}'`);
+      assert(_nf(&rp) == "logic", `the report names its kind, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven termination fails in verify+");
       assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
     },
@@ -375,7 +377,7 @@ test("no fallback: an unproven ensures that cannot run fails in verify+; one tha
     _report_named(&reports, &String.from("fn@"), &String.from(":17")),
     .Some(rp) => {
       assert(rp.outcome == "unproven", `count(r) == n needs induction, got '${rp.outcome}'`);
-      assert(rp.no_fallback == "ensures#0", `the clause that cannot run is named, got '${rp.no_fallback}'`);
+      assert(_nf(&rp) == "ensures#0", `the clause that cannot run is named, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven clause that cannot run fails in verify+");
       assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
     },
@@ -385,7 +387,7 @@ test("no fallback: an unproven ensures that cannot run fails in verify+; one tha
     _report_named(&reports, &String.from("fn@"), &String.from(":26")),
     .Some(rp) => {
       assert(rp.outcome == "unproven", `the solver gives up on the cubes at this budget, got '${rp.outcome}'`);
-      assert(rp.no_fallback.len() == usize(0), `a clause that runs has its assert, got '${rp.no_fallback}'`);
+      assert(rp.no_fallback.is_none(), `a clause that runs has its assert, got '${_nf(&rp)}'`);
       assert(!verify_report_is_failure(&rp), "an unproven clause that runs does not fail verify+");
       assert(verify_report_is_degraded(&rp), "its runtime assert stays, and the note says so");
     },
@@ -413,7 +415,7 @@ test("no fallback: an assumed() report passes; the strict mode and a refutation 
       subset_construct : String.new(),
       subset_source : String.new(),
       func_id : String.from("x"),
-      no_fallback : nf.clone(),
+      no_fallback : if(nf.len() == usize(0), Option(String).None, Option(String).Some(nf.clone())),
       assumes : ArrayList(String).new(),
       probes : ArrayList(VerifyProbeReport).new(),
       trivial : ArrayList(String).new()
