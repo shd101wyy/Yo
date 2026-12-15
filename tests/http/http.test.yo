@@ -281,15 +281,15 @@ _ok_body :: (fn(body : &String) -> String)(
   `HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`
 );
 test("fetch follows redirects, resolving relative and absolute-path Locations", {
-  addr := SocketAddr.loopback(u16(19960));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`next`)); // relative → /dir/next
   responses.push(_redirect_to(`/final`)); // absolute path → /final
   responses.push(_ok_body(`done`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
-  resp := io.await(fetch_with("http://127.0.0.1:19960/dir/start", FetchOptions.new(), io)).expect("unexpected error");
+  resp := io.await(fetch_with(`http://127.0.0.1:${port}/dir/start`.as_str(), FetchOptions.new(), io)).expect("unexpected error");
   assert(resp.status == StatusCode.OK(), `final status should be 200, got ${resp.status}`);
   assert(resp.body == "done", `final body should be the last hop's, got "${resp.body}"`);
   assert(seen.*.with(xs => xs.len()) == usize(3), `three requests should have been made, saw ${seen.*.with(xs => xs.len())}`);
@@ -299,8 +299,8 @@ test("fetch follows redirects, resolving relative and absolute-path Locations", 
   server.await();
 });
 test("fetch is a TooManyRedirects Err past max_redirects", {
-  addr := SocketAddr.loopback(u16(19961));
-  listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`/again`));
   responses.push(_redirect_to(`/again`));
@@ -310,7 +310,7 @@ test("fetch is a TooManyRedirects Err past max_redirects", {
   // max_redirects 2: hop 0 → hop 1 → hop 2 is the third 3xx, one too many.
   opts := FetchOptions.new().with_max_redirects(usize(2));
   _r := match(
-    io.await(fetch_with("http://127.0.0.1:19961/start", &opts, io)),
+    io.await(fetch_with(`http://127.0.0.1:${port}/start`.as_str(), &opts, io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -321,22 +321,22 @@ test("fetch is a TooManyRedirects Err past max_redirects", {
   assert(false, "fetch must be a TooManyRedirects Err");
 });
 test("fetch with max_redirects 0 returns the 3xx verbatim", {
-  addr := SocketAddr.loopback(u16(19962));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`/elsewhere`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   opts := FetchOptions.new().with_max_redirects(usize(0));
-  resp := io.await(fetch_with("http://127.0.0.1:19962/start", &opts, io)).expect("unexpected error");
+  resp := io.await(fetch_with(`http://127.0.0.1:${port}/start`.as_str(), &opts, io)).expect("unexpected error");
   assert(resp.status == StatusCode.FOUND(), `the 3xx itself should come back, got ${resp.status}`);
   assert(match(resp.get_header("Location"), .Some(l) => (l == "/elsewhere"), .None => false), "Location header should be preserved");
   assert(seen.*.with(xs => xs.len()) == usize(1), "exactly one request");
   server.await();
 });
 test("fetch is a ResponseTooLarge Err past max_response_bytes", {
-  addr := SocketAddr.loopback(u16(19963));
-  listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
   mut(body) := String.new();
   mut(i) := usize(0);
   while(i < usize(300), {
@@ -349,7 +349,7 @@ test("fetch is a ResponseTooLarge Err past max_response_bytes", {
   server := io.spawn(_serve_scripted(listener, responses, seen, io));
   opts := FetchOptions.new().with_max_response_bytes(usize(100));
   _r := match(
-    io.await(fetch_with("http://127.0.0.1:19963/big", &opts, io)),
+    io.await(fetch_with(`http://127.0.0.1:${port}/big`.as_str(), &opts, io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -379,12 +379,12 @@ _serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> 
   })
 );
 test("fetch is a Timeout Err when the server never answers", {
-  addr := SocketAddr.loopback(u16(19964));
-  listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
   server := io.spawn(_serve_silent(listener, Duration.from_millis(i64(400)), io));
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(100)));
   _r := match(
-    io.await(fetch_with("http://127.0.0.1:19964/hang", &opts, io)),
+    io.await(fetch_with(`http://127.0.0.1:${port}/hang`.as_str(), &opts, io)),
     .Ok(v) => v,
     .Err(err) => {
       msg := err.*.to_string();
@@ -424,8 +424,8 @@ _chunked :: (fn(chunks : &ArrayList(String), trailer : &String) -> String)({
   `${out}0\r\n${trailer}\r\n`
 });
 test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
-  addr := SocketAddr.loopback(u16(19965));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(chunks) := ArrayList(String).new();
   chunks.push(`hello, `);
   chunks.push(`chunked `);
@@ -437,11 +437,11 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7;ext=1\r\nhello, \r\nA\r\nchunked!!!\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, seen, io));
-  r1 := io.await(fetch_with("http://127.0.0.1:19965/one", FetchOptions.new(), io)).expect("unexpected error");
+  r1 := io.await(fetch_with(`http://127.0.0.1:${port}/one`.as_str(), FetchOptions.new(), io)).expect("unexpected error");
   assert(r1.status == StatusCode.OK(), `status ${r1.status}`);
   assert(r1.body == "hello, chunked world — 16+ bytes so a size needs two hex digits", `decoded body, got "${r1.body}"`);
   assert(r1.get_header("Transfer-Encoding").is_some(), `the header itself is kept`);
-  r2 := io.await(fetch_with("http://127.0.0.1:19965/two", FetchOptions.new(), io)).expect("unexpected error");
+  r2 := io.await(fetch_with(`http://127.0.0.1:${port}/two`.as_str(), FetchOptions.new(), io)).expect("unexpected error");
   assert(r2.body == "hello, chunked!!!", `chunk extension + upper-case size, got "${r2.body}"`);
   server.await();
 });
@@ -450,13 +450,13 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
 // parked in `accept` on a never-closed listener keeps the Linux event loop
 // alive after the last test — the process never exits (hollow sweep rc=124).
 test("a malformed chunk size is a typed HttpError, not a garbage body", {
-  addr := SocketAddr.loopback(u16(19966));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\nhello\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
-  client := io.spawn(fetch_with("http://127.0.0.1:19966/bad", FetchOptions.new(), io));
+  client := io.spawn(fetch_with(`http://127.0.0.1:${port}/bad`.as_str(), FetchOptions.new(), io));
   outcome := client.await();
   server.await();
   assert(match(outcome, .Some(.Err(_)) => true, _ => false), `a non-hex chunk size must be an .Err`);
@@ -471,15 +471,15 @@ test("a malformed chunk size is a typed HttpError, not a garbage body", {
 // runs as its own task so the test body survives the throw and the task's
 // dispose happens while the test is still watching.
 test("fetch is an Other Err on a garbage status line, and the aborted task disposes cleanly", {
-  addr := SocketAddr.loopback(u16(19967));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(`garbage\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   (mut(outcome) : Option(Result(HttpResponse, AnyError))) = Option(Result(HttpResponse, AnyError)).None;
   {
-    client := io.spawn(fetch_with("http://127.0.0.1:19967/garbage", FetchOptions.new(), io));
+    client := io.spawn(fetch_with(`http://127.0.0.1:${port}/garbage`.as_str(), FetchOptions.new(), io));
     outcome = client.await();
   };
   server.await();
@@ -502,13 +502,13 @@ test("fetch round-trips a binary body byte-for-byte", {
   payload.push(u8(0xFF));
   payload.push(u8(65));
   body := String.from_bytes(payload);
-  addr := SocketAddr.loopback(u16(19968));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, seen, io));
-  r := io.await(fetch_with("http://127.0.0.1:19968/bin", FetchOptions.new(), io)).expect("unexpected error");
+  r := io.await(fetch_with(`http://127.0.0.1:${port}/bin`.as_str(), FetchOptions.new(), io)).expect("unexpected error");
   server.await();
   assert(r.status == StatusCode.OK(), "200");
   got := r.body.clone();
@@ -563,8 +563,8 @@ _serve_then_trailing :: (
   })
 );
 test("a kept-alive response is framed by a Content-Length written without OWS", {
-  addr := SocketAddr.loopback(u16(19969));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   server := io.spawn(
     _serve_then_trailing(
       listener,
@@ -574,7 +574,7 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
     )
   );
   client := io.spawn(
-    fetch_with("http://127.0.0.1:19969/nows", FetchOptions.new(), io)
+    fetch_with(`http://127.0.0.1:${port}/nows`.as_str(), FetchOptions.new(), io)
   );
   outcome := client.await();
   server.await();
@@ -584,8 +584,8 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
   );
 });
 test("only a real Content-Length field line frames a kept-alive response", {
-  addr := SocketAddr.loopback(u16(19975));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   // `X-Content-Length` ENDS with the name we want; the old unanchored match
   // picked it up and asked for 99 bytes of a 5-byte body.
   server := io.spawn(
@@ -597,7 +597,7 @@ test("only a real Content-Length field line frames a kept-alive response", {
     )
   );
   client := io.spawn(
-    fetch_with("http://127.0.0.1:19975/hijack", FetchOptions.new(), io)
+    fetch_with(`http://127.0.0.1:${port}/hijack`.as_str(), FetchOptions.new(), io)
   );
   outcome := client.await();
   server.await();
@@ -611,11 +611,11 @@ test("only a real Content-Length field line frames a kept-alive response", {
 // peer sent after the body were handed on AS body — response smuggling, and a
 // heisenbug, because it only shows when the two writes coalesce into one read.
 test("bytes after a Content-Length body are not part of the body", {
-  addr := SocketAddr.loopback(u16(19982));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   server := io.spawn(_serve_one_write(listener, `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad`, io));
   client := io.spawn(
-    fetch_with("http://127.0.0.1:19982/smuggle", FetchOptions.new(), io)
+    fetch_with(`http://127.0.0.1:${port}/smuggle`.as_str(), FetchOptions.new(), io)
   );
   outcome := client.await();
   server.await();
@@ -630,17 +630,17 @@ _is_malformed_content_length :: (fn(r : Result(HttpResponse, AnyError)) -> bool)
 // unrecoverable framing error. It used to fall back to -1 — "no such header" —
 // so the message was framed by whatever the peer did next.
 test("an unreadable Content-Length is a typed HttpError, not a silent absence", {
-  addr := SocketAddr.loopback(u16(19976));
-  listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
+  port := listener.local_addr().port;
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: abc\r\nConnection: close\r\n\r\nhello`);
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: -5\r\nConnection: close\r\n\r\nhello`);
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhello`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
-  r1 := io.await(fetch_with("http://127.0.0.1:19976/garbage", FetchOptions.new(), io));
-  r2 := io.await(fetch_with("http://127.0.0.1:19976/negative", FetchOptions.new(), io));
-  r3 := io.await(fetch_with("http://127.0.0.1:19976/conflict", FetchOptions.new(), io));
+  r1 := io.await(fetch_with(`http://127.0.0.1:${port}/garbage`.as_str(), FetchOptions.new(), io));
+  r2 := io.await(fetch_with(`http://127.0.0.1:${port}/negative`.as_str(), FetchOptions.new(), io));
+  r3 := io.await(fetch_with(`http://127.0.0.1:${port}/conflict`.as_str(), FetchOptions.new(), io));
   server.await();
   assert(_is_malformed_content_length(r1), `"abc" is not a length: a MalformedContentLength Err`);
   assert(_is_malformed_content_length(r2), `a negative Content-Length is a MalformedContentLength Err`);
@@ -1012,16 +1012,17 @@ _ka_serve :: (
 );
 test("HttpClient: a second request runs on the pooled connection, with no reconnect", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19840), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19840/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), `the connection went back to the pool, idle=${client.idle_count()}`);
   // The server accepted its ONE connection and closed the listener, so a
   // second connect would be refused. Reaching a second response at all is
   // the proof of reuse; the accept count states it directly.
-  b := io.await(client.fetch("http://127.0.0.1:19840/two", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port}/two`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept for two requests, got ${stats.*.with(st => st.accepts)}`);
   assert(stats.*.with(st => st.requests) == usize(2), `the server framed two requests, got ${stats.*.with(st => st.requests)}`);
@@ -1033,27 +1034,29 @@ test("HttpClient: a second request runs on the pooled connection, with no reconn
 });
 test("HttpClient: the free fetch stays one-shot — it announces Connection: close", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19841), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
-  a := io.await(fetch("http://127.0.0.1:19841/one", io)).expect("unexpected exception");
+  a := io.await(fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(stats.*.with(st => st.saw_close), "the one-shot fetch sent Connection: close");
   // A second one-shot fetch opens its own connection — there is no hidden
   // global pool behind `fetch`.
-  b := io.await(fetch_with("http://127.0.0.1:19841/two", FetchOptions.new(), io)).expect("unexpected exception");
+  b := io.await(fetch_with(`http://127.0.0.1:${port}/two`.as_str(), FetchOptions.new(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `two one-shot fetches, two accepts, got ${stats.*.with(st => st.accepts)}`);
   task.await();
 });
 test("HttpClient: Connection: close retires the connection", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19842), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(2), _KA_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19842/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `response: ${a.body}`);
   assert(client.idle_count() == usize(0), `Connection: close is not pooled, idle=${client.idle_count()}`);
-  b := io.await(client.fetch("http://127.0.0.1:19842/two", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port}/two`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `each request got its own connection, accepts=${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1061,10 +1064,11 @@ test("HttpClient: Connection: close retires the connection", {
 });
 test("HttpClient: an HTTP/1.0 response without Connection: keep-alive retires the connection", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19843), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19843/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.version == `HTTP/1.0`, `the version is kept as received: ${a.version}`);
   assert(a.body == `n=1`, `response: ${a.body}`);
   assert(client.idle_count() == usize(0), `HTTP/1.0 is close-by-default, idle=${client.idle_count()}`);
@@ -1072,13 +1076,14 @@ test("HttpClient: an HTTP/1.0 response without Connection: keep-alive retires th
 });
 test("HttpClient: an HTTP/1.0 response WITH Connection: keep-alive is reused", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19844), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19844/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.version == `HTTP/1.0`, `version: ${a.version}`);
   assert(client.idle_count() == usize(1), `an explicit keep-alive opts in, idle=${client.idle_count()}`);
-  b := io.await(client.fetch("http://127.0.0.1:19844/two", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port}/two`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept, got ${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1086,10 +1091,11 @@ test("HttpClient: an HTTP/1.0 response WITH Connection: keep-alive is reused", {
 });
 test("HttpClient: a response of unknown length is close-delimited and retires the connection", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19845), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(1), _KA_UNSIZED, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19845/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `the body arrived with the close: ${a.body}`);
   assert(a.get_header("Content-Length").is_none(), "there was no Content-Length");
   // The close IS the end of the body, so there is no next message here no
@@ -1099,16 +1105,17 @@ test("HttpClient: a response of unknown length is close-delimited and retires th
 });
 test("HttpClient: a connection the server closed while idle is retried once on a fresh one", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19846), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(2), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19846/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   // The response looked reusable, so it IS pooled — and the server has
   // already stopped listening on it. This is the single most important
   // behaviour of a keep-alive client: the next request must not fail.
   assert(client.idle_count() == usize(1), `pooled, idle=${client.idle_count()}`);
-  b := io.await(client.fetch("http://127.0.0.1:19846/two", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port}/two`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `the retried request succeeded: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `the retry opened a fresh connection, accepts=${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1116,16 +1123,17 @@ test("HttpClient: a connection the server closed while idle is retried once on a
 });
 test("HttpClient: the idle cap is respected", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19847), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
   // `max_idle == 0` is the degenerate cap: nothing is ever pooled, so the
   // client behaves like the one-shot `fetch` while still speaking keep-alive
   // on the wire.
   client := HttpClient.new().with_max_idle(usize(0));
-  a := io.await(client.fetch("http://127.0.0.1:19847/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(0), `nothing pooled at cap 0, idle=${client.idle_count()}`);
-  b := io.await(client.fetch("http://127.0.0.1:19847/two", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port}/two`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `each request connected, accepts=${stats.*.with(st => st.accepts)}`);
   assert(client.idle_count() == usize(0), "still nothing pooled");
@@ -1133,16 +1141,17 @@ test("HttpClient: the idle cap is respected", {
 });
 test("HttpClient: the idle age limit closes a connection instead of reusing it", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19848), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
   // A 1 ms age limit expires between two requests without a sleep long
   // enough to slow the suite down.
   client := HttpClient.new().with_idle_timeout(Duration.from_millis(i64(1)));
-  a := io.await(client.fetch("http://127.0.0.1:19848/one", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/one`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), "pooled");
   io.await(sleep(Duration.from_millis(i64(20)), io));
-  b := io.await(client.fetch("http://127.0.0.1:19848/two", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port}/two`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `the expired connection was not reused, accepts=${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1169,13 +1178,15 @@ test("HttpClient: the idle age limit closes a connection instead of reusing it",
 // closed.
 test("HttpClient: dispose closes every idle connection", {
   stats := _ka_stats();
-  l1 := io.await(_ka_bind(u16(19849), io));
-  l2 := io.await(_ka_bind(u16(19855), io));
+  l1 := io.await(_ka_bind(u16(0), io));
+  port1 := l1.local_addr().port;
+  l2 := io.await(_ka_bind(u16(0), io));
+  port2 := l2.local_addr().port;
   t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19849/one", io)).expect("unexpected exception");
-  b := io.await(client.fetch("http://127.0.0.1:19855/two", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port1}/one`.as_str(), io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port2}/two`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(b.body == `n=2`, `second response: ${b.body}`);
   assert(client.idle_count() == usize(2), `two connections are idle, got ${client.idle_count()}`);
@@ -1200,21 +1211,23 @@ test("HttpClient: dispose closes every idle connection", {
 });
 test("HttpClient: the pool never crosses ports", {
   stats := _ka_stats();
-  l1 := io.await(_ka_bind(u16(19850), io));
-  l2 := io.await(_ka_bind(u16(19851), io));
+  l1 := io.await(_ka_bind(u16(0), io));
+  port1 := l1.local_addr().port;
+  l2 := io.await(_ka_bind(u16(0), io));
+  port2 := l2.local_addr().port;
   t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19850/a", io)).expect("unexpected exception");
+  a := io.await(client.fetch(`http://127.0.0.1:${port1}/a`.as_str(), io)).expect("unexpected exception");
   assert(a.body == `n=1`, `first server: ${a.body}`);
   // Same scheme, same host, different port: the pooled connection must not
   // be handed over — it is wired to another peer.
-  b := io.await(client.fetch("http://127.0.0.1:19851/b", io)).expect("unexpected exception");
+  b := io.await(client.fetch(`http://127.0.0.1:${port2}/b`.as_str(), io)).expect("unexpected exception");
   assert(b.body == `n=2`, `second server: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `each port got its own connection, accepts=${stats.*.with(st => st.accepts)}`);
   assert(client.idle_count() == usize(2), `both are pooled, idle=${client.idle_count()}`);
   // And the first target's connection is still the one reused for it.
-  c := io.await(client.fetch("http://127.0.0.1:19850/c", io)).expect("unexpected exception");
+  c := io.await(client.fetch(`http://127.0.0.1:${port1}/c`.as_str(), io)).expect("unexpected exception");
   assert(c.body == `n=3`, `back to the first server: ${c.body}`);
   assert(stats.*.with(st => st.accepts) == usize(2), `still two accepts, got ${stats.*.with(st => st.accepts)}`);
   client.close_idle();
@@ -1223,13 +1236,14 @@ test("HttpClient: the pool never crosses ports", {
 });
 test("HttpClient: the pool never crosses hosts", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19852), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   // HALF_CLOSE so the server task FINISHES after one exchange: a server left
   // parked on a read would keep the event loop alive and stop the process
   // from exiting.
   task := io.spawn(_ka_serve(listener, usize(1), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
-  a := io.await(client.fetch("http://127.0.0.1:19852/a", io)).expect("unexpected exception before the isolation request");
+  a := io.await(client.fetch(`http://127.0.0.1:${port}/a`.as_str(), io)).expect("unexpected exception before the isolation request");
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(client.idle_count() == usize(1), "pooled");
   task.await();
@@ -1242,7 +1256,7 @@ test("HttpClient: the pool never crosses hosts", {
   // connection where a resolver hijacks NXDOMAIN — so the error text is not
   // asserted.
   match(
-    io.await(client.fetch("http://pool-isolation.invalid:19852/b", io)),
+    io.await(client.fetch(`http://pool-isolation.invalid:${port}/b`.as_str(), io)),
     .Ok(resp) => assert(false, `a request for another host was answered: ${resp.body}`),
     .Err(_) => ()
   );
@@ -1256,18 +1270,19 @@ test("HttpClient: the pool never crosses hosts", {
 // a whole CI job.
 test("HttpClient: a 204 ends at its headers, whatever its Content-Length says", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19853), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(1), _KA_204, Rc.clone(&stats), io));
   client := HttpClient.new();
   opts := FetchOptions.new().with_timeout(Duration.from_secs(i64(10)));
-  a := io.await(client.fetch_with("http://127.0.0.1:19853/one", &opts, io)).expect("unexpected exception");
+  a := io.await(client.fetch_with(`http://127.0.0.1:${port}/one`.as_str(), &opts, io)).expect("unexpected exception");
   assert(a.status.as_u16() == u16(204), `status ${a.status.as_u16()}`);
   assert(a.body.is_empty(), `a 204 has no body, got [${a.body}]`);
   assert(a.get_header("Content-Length").unwrap() == `7`, "the header is kept as received");
   // Framed at the headers means the connection is at a message boundary, so
   // it is reusable — and the next response proves the boundary was right.
   assert(client.idle_count() == usize(1), `pooled, idle=${client.idle_count()}`);
-  b := io.await(client.fetch_with("http://127.0.0.1:19853/two", &opts, io)).expect("unexpected exception");
+  b := io.await(client.fetch_with(`http://127.0.0.1:${port}/two`.as_str(), &opts, io)).expect("unexpected exception");
   assert(b.status.as_u16() == u16(204), `second status ${b.status.as_u16()}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept, got ${stats.*.with(st => st.accepts)}`);
   assert(stats.*.with(st => st.requests) == usize(2), `two requests framed, got ${stats.*.with(st => st.requests)}`);
@@ -1276,18 +1291,19 @@ test("HttpClient: a 204 ends at its headers, whatever its Content-Length says", 
 });
 test("HttpClient: a HEAD response ends at its headers and the connection is reused", {
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19854), io));
+  listener := io.await(_ka_bind(u16(0), io));
+  port := listener.local_addr().port;
   task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   head := FetchOptions.new().with_method(.HEAD).with_timeout(Duration.from_secs(i64(10)));
-  a := io.await(client.fetch_with("http://127.0.0.1:19854/one", &head, io)).expect("unexpected exception");
+  a := io.await(client.fetch_with(`http://127.0.0.1:${port}/one`.as_str(), &head, io)).expect("unexpected exception");
   assert(a.status.as_u16() == u16(200), `status ${a.status.as_u16()}`);
   assert(a.body.is_empty(), `a HEAD response has no body, got [${a.body}]`);
   assert(a.get_header("Content-Length").unwrap() == `3`, "the length of the body a GET would have returned");
   assert(client.idle_count() == usize(1), `pooled, idle=${client.idle_count()}`);
   // And the connection really is at a boundary: a GET follows on it.
   get := FetchOptions.new().with_timeout(Duration.from_secs(i64(10)));
-  b := io.await(client.fetch_with("http://127.0.0.1:19854/two", &get, io)).expect("unexpected exception");
+  b := io.await(client.fetch_with(`http://127.0.0.1:${port}/two`.as_str(), &get, io)).expect("unexpected exception");
   assert(b.body == `n=2`, `the GET after a HEAD is framed correctly: ${b.body}`);
   assert(stats.*.with(st => st.accepts) == usize(1), `one accept, got ${stats.*.with(st => st.accepts)}`);
   client.close_idle();
