@@ -71,7 +71,11 @@ the value: `lower_unreached_contract_exit` in
 `evaluate_initialization_assignment`). The binding carries the value's
 control flow, so the wrapper's block ends there: the asserts after it are
 never evaluated or emitted, each `return` inside the body stays checked, and
-every other binding whose value always leaves is still rejected.
+every other binding whose value always leaves is still rejected. The typed
+form declares its name before the value is evaluated; that name never holds a
+value, so it is marked consumed and the block's end does not drop it (without
+that, an owned result such as `String` failed with E0404 on the synthesized
+`__yo_drop(__yo_contract_ret_K)`).
 
 Tests: `tests/contracts-every-return.test.yo` (the reproducer, a `cond` and a
 `match` body whose every arm returns, an owned `String` result);
