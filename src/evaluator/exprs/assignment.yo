@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id,
   ast_rewritten_node
 } :: import("../../expr.yo");
-{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated, note_chain_ref_leaves, CORO_ARG_SNAPSHOT_PREFIX } :: import("../../expr-info.yo");
+{ ExprInfo, ComptimeRef, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated, note_chain_ref_leaves, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -264,6 +264,52 @@ throw_rhs_contains_control_flow_expression_error :: (
       )
     )
   );
+});
+// ---------------------------------------------------------------------------
+// lower_unreached_contract_exit
+// ---------------------------------------------------------------------------
+/// Whether `binding` is the binding the run-time `ensures` check threads an
+/// exit's value under (`_checked_exit` in builtins/contracts.yo):
+/// `(__yo_contract_ret_K : T) = v`, `__yo_contract_ret_K := v` or `:: v`.
+/// The name's token is the compiler's (`TokenData.written` is false), so no
+/// binder a person wrote matches.
+_is_contract_exit_binding :: (fn(binding : &AstExpr) -> bool)({
+  lhs := match(
+    binding,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(l) => l, .None => return(false)),
+    Rc(.Atom(_, _)) => return(false)
+  );
+  name := match(
+    &lhs,
+    Rc(.FnCall(_, _, Rc(cargs), _, _)) => if(ast_expr_is_fn_call_of(&lhs, BK_COLON, Option(usize).Some(usize(2))), match(cargs.get(usize(0)).cloned(), .Some(n) => n, .None => return(false)), return(false)),
+    Rc(.Atom(_, _)) => Rc.clone(lhs)
+  );
+  match(
+    &name,
+    Rc(.Atom(_, tok)) => (!tok.*.*.written && tok.*.*.value.*.starts_with(CONTRACT_RET_PREFIX)),
+    Rc(.FnCall(_, _, _, _, _)) => false
+  )
+});
+/// A binding of an exit's value (`_is_contract_exit_binding`) whose value
+/// `rhs` always leaves the function (`rhs_info` carries control flow, the
+/// test that rejects any other such binding; a body whose every path
+/// returns) is an exit that is never reached: each `return` in `rhs` is
+/// checked on its own. The binding stands for `rhs` alone: it is lowered to
+/// `rhs` and carries its control flow, so the block holding it ends there
+/// and the `ensures` asserts after it are neither evaluated nor emitted
+/// (issues/fixed/2026-12-01-a-runtime-ensures-rejects-a-body-whose-every-path-returns.md).
+/// False, with nothing recorded, for any other binding or value.
+lower_unreached_contract_exit :: (fn(binding : &AstExpr, rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &mut EvalContext) -> bool)({
+  if(!has_any_control_flow(rhs_info.control_flow()) || !_is_contract_exit_binding(binding), {
+    return(false);
+  });
+  out := new_expr_info(&rhs_info.env(), &rhs_info.ty());
+  out.set_value(rhs_info.value());
+  out.set_control_flow(rhs_info.control_flow());
+  record_lowering(ast_expr_id(binding), rhs);
+  expr_info_set_lowered_to(&out, Option(AstExpr).Some(Rc.clone(rhs.*)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(binding), &out);
+  true
 });
 // ---------------------------------------------------------------------------
 // resolve_unknown_values_and_some_type_in_type (stub)
@@ -3234,6 +3280,14 @@ evaluate_assignment :: (
     );
   });
   rhs_info := match(rhs_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
+  // An exit the run-time `ensures` check binds, whose value always leaves
+  // the function, is never reached: it stands for its value alone. The
+  // typed binding declared the name before its value was evaluated; the name
+  // never holds one, so its block's end does not drop it.
+  if(lower_unreached_contract_exit(expr, &rhs_evaled, &rhs_info, ctx), {
+    variable.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+    return(.Ok(Rc.clone(expr.*)));
+  });
   try(reject_dyn_place_by_value(ast_expr_id(&rhs_evaled), &String.from("an assignment's value"), ast_expr_token(&rhs)));
   try(reject_dyn_place_by_value(ast_expr_id(&rhs), &String.from("an assignment's value"), ast_expr_token(&rhs)));
   // E0918: a compile-time binding reassigned by code that runs at runtime.
@@ -3823,6 +3877,7 @@ export(
   d3_check_pending,
   d3_check_pending_unresolved_callee,
   throw_rhs_contains_control_flow_expression_error,
+  lower_unreached_contract_exit,
   resolve_unknown_values_and_some_type_in_type,
   rebuild_list_with_index,
   make_variable_with_value,

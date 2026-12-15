@@ -7,6 +7,7 @@
 //! too: the wrapper binds the body at the declared result type.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections");
+{ String } :: import("std/string");
 
 test("an early return that keeps the ensures passes its check (v11's shape)", {
   clamp_early :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
@@ -127,4 +128,50 @@ test("a nested function's return is its own, not the contracted function's", {
   });
   assert(capped(i32(7)) == i32(10), "the inner return is capped");
   assert(capped(i32(3)) == i32(3), "the tail");
+});
+
+// issues/fixed/2026-12-01-a-runtime-ensures-rejects-a-body-whose-every-path-returns.md:
+// a body whose every path returns never reaches its end, so its tail owes
+// nothing; each `return` is checked (a wrong one stops at `ensures failed`:
+// tests/cli-cases/contracts-runtime-every-path-returns).
+test("a body whose every path returns compiles and runs under an ensures", {
+  sign :: (fn(x : i32, ensures((r == i32(-1)) || (r == i32(1)))) -> (r : i32))({
+    if(x < i32(0), {
+      return(i32(-1));
+    });
+    return(i32(1));
+  });
+  assert(sign(i32(3)) == i32(1), "sign(3)");
+  assert(sign(i32(-3)) == i32(-1), "sign(-3)");
+});
+
+test("a cond or match body whose every arm returns compiles and runs under an ensures", {
+  by_cond :: (fn(x : i32, ensures(r >= i32(0))) -> (r : i32))(
+    cond(
+      (x < i32(0)) => return(i32(0) - x),
+      true => return(x)
+    )
+  );
+  by_match :: (fn(o : Option(i32), ensures(r >= i32(0))) -> (r : i32))(
+    match(
+      o,
+      .Some(v) => return(if(v < i32(0), i32(0), v)),
+      .None => return(i32(0))
+    )
+  );
+  assert(by_cond(i32(-4)) == i32(4), "by_cond(-4)");
+  assert(by_cond(i32(5)) == i32(5), "by_cond(5)");
+  assert(by_match(.Some(i32(-2))) == i32(0), "by_match(Some(-2))");
+  assert(by_match(.None) == i32(0), "by_match(None)");
+});
+
+test("a body whose every path returns an owned value under an ensures", {
+  label :: (fn(x : i32, ensures(s.len() > usize(0))) -> (s : String))({
+    if(x < i32(0), {
+      return(String.from("negative"));
+    });
+    return(String.from("non-negative"));
+  });
+  assert(label(i32(-1)) == String.from("negative"), "label(-1)");
+  assert(label(i32(1)) == String.from("non-negative"), "label(1)");
 });
