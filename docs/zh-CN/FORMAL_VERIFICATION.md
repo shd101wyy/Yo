@@ -62,6 +62,13 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 对实参的描述来了解。在契约子句里调用这样的被调方属于子集错误
 （`issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md`）。
 
+重新绑定描述的是被调方退出时的 `&mut` 实参，所以结果可能保留该借用的调用
+属于子集错误：结果的 origin 写出了这个 `&mut` 参数（`-> Writer(buf)`、
+`-> &mut(i32, buf)`），或省略了 origin（即所有引用参数的并集），或者结果
+持有一个不透明的 `Impl(...)` 值。调用返回之后经由结果的写入会到达该实参，
+而遍历不会跟踪它。结果只保留另一个参数的借用（`-> &(i32, s)`）时，调用不受影响
+（`issues/fixed/2026-12-14-the-verifier-pins-a-mut-argument-whose-borrow-a-non-generator-result-carries-past-the-call.md`）。
+
 ### Trait 契约（可变性 + 继承）
 
 trait 方法可以在签名里携带契约，`impl` 方法也可以为同一方法声明
