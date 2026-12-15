@@ -1,0 +1,31 @@
+// The hand-written twin of `agen-move-between-nexts`: the stream is moved
+// between two `next` calls; the borrow ends when the future resolves.
+{ Stream } :: import("std/async/stream");
+{ println } :: import("std/fmt");
+
+Countdown :: struct(n : i32);
+impl(
+  Countdown,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self.n <= i32(0)) => Option(i32).None,
+          true => {
+            v := self.n;
+            self.n = (self.n - i32(1));
+            Option(i32).Some(v)
+          }
+        ))
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(s) := Countdown(n : i32(2));
+  match(io.await(s.next(io)), .Some(v) => println(`${v}`), .None => ());
+  mut(t) := s;
+  match(io.await(t.next(io)), .Some(v) => println(`${v}`), .None => ());
+});
+export(main);

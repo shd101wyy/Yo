@@ -13,7 +13,7 @@
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ check_text, check_why, check_ablated, run_text, ABLATE_C16, ABLATE_G6, ABLATE_CALL_RULE } :: import("./model.yo");
+{ check_text, check_why, check_ablated, run_text, run_ablated, ABLATE_C16, ABLATE_G6, ABLATE_CALL_RULE, ABLATE_SCOPED, ABLATE_AG16 } :: import("./model.yo");
 verdict :: (fn(id : &(str, static), text : String, want : &(str, static)) -> unit)({
   got := check_text(&text);
   why := check_why(&text, u64(0));
@@ -22,7 +22,7 @@ verdict :: (fn(id : &(str, static), text : String, want : &(str, static)) -> uni
 });
 ablation :: (fn(id : &(str, static), text : String, rule : u64, want_check : &(str, static), want_run : &(str, static)) -> unit)({
   got := check_ablated(&text, rule);
-  ran := run_text(&text);
+  ran := run_ablated(&text, rule);
   println(`${id} ablated: ${got}, run ${ran}`);
   assert(got == String.from(want_check), `${id}: with the rule off the model says ${check_why(&text, rule)}, expected ${want_check}`);
   assert(ran == String.from(want_run), `${id}: the run says ${ran}, expected ${want_run}`);
@@ -2790,5 +2790,332 @@ test("coro-yield-arg-mut-projection-across-yield", {
     ABLATE_C16,
     "ACCEPT",
     "DANGLING"
+  );
+});
+// ---------------------------------------------------------------------------
+// ASYNC_GENERATORS AG-0b: the async generator (`gen` with an `Io` parameter,
+// a value that implements `Stream`). Each row's Yo spelling is
+// tests/generators/corpus/agen-<id>.yo. AG2, AG3, AG5, AG7, AG10, AG12, AG14
+// and AG15 follow their G rows and need no new row here.
+// ---------------------------------------------------------------------------
+test("agen-one-io-parameter", {
+  // AG1 positive: one parameter of type `Io` is an async generator.
+  verdict(
+    "agen-one-io-parameter",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-one-io-parameter",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "OK"
+  );
+});
+test("agen-two-parameters", {
+  verdict(
+    "agen-two-parameters",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io) (n int)) (yield n))))`,
+    "BODY_FORM"
+  );
+});
+test("agen-no-parameter", {
+  verdict(
+    "agen-no-parameter",
+    `(fn pages () (impl-stream int) (tail (gen (caps) () (yield (lit int)))))`,
+    "BODY_FORM"
+  );
+});
+test("agen-wrong-parameter-type", {
+  verdict(
+    "agen-wrong-parameter-type",
+    `(fn pages () (impl-stream int) (tail (agen (caps) ((n int)) (yield n))))`,
+    "BODY_FORM"
+  );
+});
+test("agen-yield-in-body", {
+  verdict(
+    "agen-yield-in-body",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let i (lit int)) (loop 2 (yield i) (set i (+ i (lit int)))))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-yield-in-body",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let i (lit int)) (loop 2 (yield i) (set i (+ i (lit int)))))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "OK"
+  );
+});
+test("agen-yield-in-async-block", {
+  verdict(
+    "agen-yield-in-async-block",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (await (async (caps) (yield (lit int)))))))`,
+    "YIELD_PLACEMENT"
+  );
+});
+test("agen-yield-in-closure", {
+  verdict(
+    "agen-yield-in-closure",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let f (closure (caps) (yield (lit int)))) (use (call-closure f)))))`,
+    "YIELD_PLACEMENT"
+  );
+});
+test("agen-borrow-across-yield", {
+  verdict(
+    "agen-borrow-across-yield",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io))
+        (let parts (lit (list int)))
+        (let r (& parts))
+        (yield (lit int))
+        (read r)
+        (yield (lit int)))))`,
+    "LIVE_ACROSS_YIELD"
+  );
+  ablation(
+    "agen-borrow-across-yield",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io))
+        (let parts (lit (list int)))
+        (let r (& parts))
+        (yield (lit int))
+        (read r)
+        (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))) (let t s) (use (poll (next t))))`,
+    ABLATE_G6,
+    "ACCEPT",
+    "DANGLING"
+  );
+});
+test("agen-borrow-across-await", {
+  // AG6 second half: a borrow of a body local crosses an `io.await` with no
+  // `yield` in its live range.
+  verdict(
+    "agen-borrow-across-await",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io))
+        (let parts (lit (list int)))
+        (let r (& parts))
+        (await (lit unit))
+        (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-borrow-across-await",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io))
+        (let parts (lit (list int)))
+        (let r (& parts))
+        (await (lit unit))
+        (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "OK"
+  );
+});
+test("agen-scoped-handle-across-yield", {
+  // AG6's scoped-handle clause: a `ScopedJoinHandle` live across a `yield`.
+  verdict(
+    "agen-scoped-handle-across-yield",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io))
+        (let h (scoped (lit (list int))))
+        (yield (lit int))
+        (read h))))`,
+    "LIVE_ACROSS_YIELD"
+  );
+  ablation(
+    "agen-scoped-handle-across-yield",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io))
+        (let h (scoped (lit (list int))))
+        (yield (lit int))
+        (read h))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))) (let t s) (use (poll (next t))))`,
+    ABLATE_SCOPED,
+    "ACCEPT",
+    "DANGLING"
+  );
+});
+test("agen-two-next-while-live", {
+  // AG8: a `next` future borrows `S` exclusively.
+  verdict(
+    "agen-two-next-while-live",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (let a (next s))
+      (let b (next s))
+      (use (poll a))
+      (use (poll b)))`,
+    "E0911"
+  );
+});
+test("agen-move-between-nexts", {
+  verdict(
+    "agen-move-between-nexts",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (use (poll (next s)))
+      (let t s)
+      (use (poll (next t))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-move-between-nexts",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (use (poll (next s)))
+      (let t s)
+      (use (poll (next t))))`,
+    "OK"
+  );
+});
+test("agen-drop-suspended-owned-local", {
+  verdict(
+    "agen-drop-suspended-owned-local",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let s (lit str)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-drop-suspended-owned-local",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let s (lit str)) (yield (lit int)) (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "OK"
+  );
+});
+test("agen-dyn-stream", {
+  // AG11: `Dyn(Stream(...))` is E0632.
+  verdict(
+    "agen-dyn-stream",
+    `(fn pages () (dyn-stream int)
+      (tail (dyn (box (agen (caps) ((io Io)) (yield (lit int)))))))
+    (fn main () unit (use (poll (next (call pages)))))`,
+    "E0632"
+  );
+});
+test("agen-two-at-one-slot", {
+  verdict(
+    "agen-two-at-one-slot",
+    `(fn pick ((u bool)) (impl-stream int)
+      (tail (slot (agen (caps) ((io Io)) (yield (lit int))) (agen (caps) ((io Io)) (yield (lit int))))))`,
+    "E0601"
+  );
+});
+test("agen-await-in-gen-body", {
+  verdict(
+    "agen-await-in-gen-body",
+    `(fn pages () (impl-iter int)
+      (tail (gen (caps) () (await (lit unit)) (yield (lit int)))))`,
+    "AWAIT_IN_BODY"
+  );
+});
+test("agen-await-in-coro-body", {
+  verdict(
+    "agen-await-in-coro-body",
+    `(fn pages () (impl-coro unit int unit)
+      (tail (coro (caps) () (await (lit unit)) (yield (lit int)))))`,
+    "AWAIT_IN_BODY"
+  );
+});
+test("agen-await-in-body", {
+  verdict(
+    "agen-await-in-body",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (await (lit unit)) (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-await-in-body",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (await (lit unit)) (yield (lit int)))))
+    (fn main () unit (let s (call pages)) (use (poll (next s))))`,
+    "OK"
+  );
+});
+test("agen-abort-then-next-traps", {
+  // AG16: a started `next` aborted at an `await` puts `S` in the aborted
+  // state; a later `next` traps. With AG16 ablated, the frame is walked but
+  // `S` stays resumable, and the next `next` reads a killed cell.
+  verdict(
+    "agen-abort-then-next-traps",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let buf (lit (list int))) (await (lit unit)) (read buf) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (let a (next s))
+      (use (poll a))
+      (use (abort a))
+      (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-abort-then-next-traps",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let buf (lit (list int))) (await (lit unit)) (read buf) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (let a (next s))
+      (use (poll a))
+      (use (abort a))
+      (use (poll (next s))))`,
+    "TRAP"
+  );
+  ablation(
+    "agen-abort-then-next-traps",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (let buf (lit (list int))) (await (lit unit)) (read buf) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (let a (next s))
+      (use (poll a))
+      (use (abort a))
+      (use (poll (next s))))`,
+    ABLATE_AG16,
+    "ACCEPT",
+    "DANGLING"
+  );
+});
+test("agen-cold-next-dropped", {
+  // AG16 positive: a cold `next` that is dropped changes nothing.
+  verdict(
+    "agen-cold-next-dropped",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (let a (next s))
+      (use (abort a))
+      (use (poll (next s))))`,
+    "ACCEPT"
+  );
+  runs(
+    "agen-cold-next-dropped",
+    `(fn pages () (impl-stream int)
+      (tail (agen (caps) ((io Io)) (yield (lit int)))))
+    (fn main () unit
+      (let s (call pages))
+      (let a (next s))
+      (use (abort a))
+      (use (poll (next s))))`,
+    "OK"
   );
 });

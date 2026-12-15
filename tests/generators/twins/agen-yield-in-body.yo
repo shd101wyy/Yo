@@ -1,0 +1,37 @@
+// The hand-written twin of `agen-yield-in-body`: a `Stream` that yields 0 then
+// 1, the body's `while` written as a cursor in the state struct.
+{ Stream } :: import("std/async/stream");
+{ println } :: import("std/fmt");
+
+Counter :: struct(i : i32, n : i32);
+impl(
+  Counter,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self.i >= self.n) => Option(i32).None,
+          true => {
+            v := self.i;
+            self.i = (self.i + i32(1));
+            Option(i32).Some(v)
+          }
+        ))
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(s) := Counter(i : i32(0), n : i32(2));
+  while(true, {
+    match(
+      io.await(s.next(io)),
+      .Some(v) => println(`${v}`),
+      .None => {
+        break;
+      }
+    );
+  });
+});
+export(main);

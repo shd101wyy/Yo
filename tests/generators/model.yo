@@ -151,6 +151,8 @@ RHO :: usize(60);
 MAX_PLACES :: usize(60);
 GKIND_GEN :: usize(0);
 GKIND_CORO :: usize(1);
+/// An async generator: `gen` with one `Io` parameter; its value is a `Stream`.
+GKIND_AGEN :: usize(2);
 TyE :: enum(
   /// `int`, `i64`, `bool`, `unit`, `str`, an error type's name, `range`.
   Prim(name : String),
@@ -199,6 +201,8 @@ BODY_CORO :: usize(2);
 BODY_CLOSURE :: usize(3);
 BODY_FNLIT :: usize(4);
 BODY_ASYNC :: usize(5);
+/// An async generator: `gen` with one `Io` parameter (ASYNC_GENERATORS AG1).
+BODY_AGEN :: usize(6);
 /// A name bound in a body: `name` indexes `Ck.names`.
 Bind :: struct(name : usize, place : usize, body : usize);
 derive(Bind, Copy, Clone);
@@ -274,6 +278,13 @@ ABLATE_G6 :: u64(2);
 /// The consumer's call rule at `resume`: the argument instantiates `R`'s
 /// per-resume origin, widening a place lent through an invariant `&mut`.
 ABLATE_CALL_RULE :: u64(4);
+/// AG6's scoped-handle clause: a `ScopedJoinHandle` may not be live across a
+/// `yield` (ASYNC_GENERATORS AG6). Ablated, the model accepts the row and
+/// the run reads a cell the abort/move killed.
+ABLATE_SCOPED :: u64(8);
+/// AG16: an aborted `next` walks the body and puts `S` in the aborted state.
+/// Ablated, the model resumes into the frame the walk freed.
+ABLATE_AG16 :: u64(16);
 ablated :: (fn(ck : &Ck, r : u64) -> bool)((ck.ablate & r) != u64(0));
 fail :: (fn(ck : &mut Ck, code : &(str, static), why : &(str, static)) -> unit)({
   if(ck.err.len() == usize(0), {
@@ -585,6 +596,17 @@ parse_ty :: (fn(ck : &mut Ck, t : &Sx, ctx : usize) -> Ty)(
     },
     sx_head_is(t, "dyn-iter") => Rc.new(TyE.DynT(GKIND_GEN, recur(ck, &sx_at(t, usize(1)), ctx), prim("unit"), prim("unit"), u64(0), u64(0))),
     sx_head_is(t, "dyn-coro") => Rc.new(TyE.DynT(GKIND_CORO, recur(ck, &sx_at(t, usize(2)), ctx), recur(ck, &sx_at(t, usize(1)), ctx), recur(ck, &sx_at(t, usize(3)), ctx), u64(0), u64(0))),
+    // AG11: there is no erased stream; the type form is here only so a row can
+    // name it and be rejected with E0632.
+    sx_head_is(t, "dyn-stream") => {
+      fail(ck, "E0632", "`Dyn(Stream(...))` has no erased form: its `next` returns `Impl(Future)` (AG11)");
+      Rc.new(TyE.DynT(GKIND_AGEN, recur(ck, &sx_at(t, usize(1)), ctx), prim("unit"), prim("unit"), u64(0), u64(0)))
+    },
+    // AG6's scoped-handle clause: a `ScopedJoinHandle`'s child block is a field
+    // of the frame (AFA-6), so it may not be live across a `yield`. Its own
+    // type carries the child's origins; the check lives in `check_yield` so
+    // the operator is separate from G6's frame-borrow rule (ABLATE_SCOPED).
+    sx_head_is(t, "scoped") => con1("scoped", recur(ck, &sx_at(t, usize(1)), ctx)),
     true => {
       mut(args) := ArrayList(Ty).new();
       mut(i) := usize(1);
@@ -605,7 +627,7 @@ uses :: (fn(ck : &mut Ck, e : &Sx) -> u64)(
   cond(
     sx_is_atom(e) => name_bit(ck, e),
     (sx_head_is(e, "lit") || (sx_head_is(e, "fnlit") || (sx_head_is(e, "range") || (sx_head_is(e, "new-list") || sx_head_is(e, "gen-named"))))) => u64(0),
-    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || (sx_head_is(e, "closure") || sx_head_is(e, "async")))) => uses_from(ck, &sx_at(e, usize(1)), usize(1)),
+    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || (sx_head_is(e, "agen") || (sx_head_is(e, "closure") || sx_head_is(e, "async"))))) => uses_from(ck, &sx_at(e, usize(1)), usize(1)),
     sx_head_is(e, "gen-block") => u64(0),
     sx_head_is(e, "call") => uses_from(ck, e, usize(2)),
     true => uses_from(ck, e, usize(1))
@@ -625,7 +647,7 @@ contains_yield :: (fn(e : &Sx) -> bool)(
   cond(
     sx_is_atom(e) => false,
     sx_head_is(e, "yield") => true,
-    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || (sx_head_is(e, "gen-block") || (sx_head_is(e, "closure") || (sx_head_is(e, "fnlit") || sx_head_is(e, "async")))))) => false,
+    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || (sx_head_is(e, "agen") || (sx_head_is(e, "gen-block") || (sx_head_is(e, "closure") || (sx_head_is(e, "fnlit") || sx_head_is(e, "async"))))))) => false,
     true => {
       mut(i) := usize(1);
       while(i < sx_len(e), {
@@ -794,6 +816,7 @@ view :: (fn(ck : &Ck, t : &Ty) -> View)(
       ("box" == n.*) => recur(ck, &args(usize(0))),
       ("impl-iter" == n.*) => View(ok : true, kind : GKIND_GEN, item : Rc.clone(&args(usize(0))), resume : prim("unit"), ret : prim("unit")),
       ("impl-coro" == n.*) => View(ok : true, kind : GKIND_CORO, item : Rc.clone(&args(usize(1))), resume : Rc.clone(&args(usize(0))), ret : Rc.clone(&args(usize(2)))),
+      ("impl-stream" == n.*) => View(ok : true, kind : GKIND_AGEN, item : Rc.clone(&args(usize(0))), resume : prim("unit"), ret : prim("unit")),
       true => no_view()
     ),
     _ => no_view()
@@ -806,7 +829,7 @@ slot_accepts :: (fn(ck : &Ck, pt : &Ty, at : &Ty) -> bool)(
     &pt.*.*,
     .Ref(m, p, _) => match(&at.*.*, .Ref(m2, a, _) => ((m.* == m2.*) && recur(ck, &p.*, &a.*)), _ => false),
     .Con(n, _) => cond(
-      (("impl-iter" == n.*) || ("impl-coro" == n.*)) => {
+      (("impl-iter" == n.*) || (("impl-coro" == n.*) || ("impl-stream" == n.*))) => {
         pv := view(ck, pt);
         av := view(ck, at);
         av.ok && (pv.kind == av.kind) && same_shape(&pv.item, &av.item)
@@ -938,8 +961,8 @@ widen_through :: (fn(ck : &mut Ck, r : &Ty, a : &Ty, inst : u64) -> unit)(
 new_gen :: (fn(ck : &mut Ck, kind : usize) -> usize)({
   ck.g_kind.push(kind);
   ck.g_item.push(unknown());
-  ck.g_resume.push(cond((kind == GKIND_GEN) => prim("unit"), true => unknown()));
-  ck.g_ret.push(cond((kind == GKIND_GEN) => prim("unit"), true => unknown()));
+  ck.g_resume.push(cond(((kind == GKIND_GEN) || (kind == GKIND_AGEN)) => prim("unit"), true => unknown()));
+  ck.g_ret.push(cond(((kind == GKIND_GEN) || (kind == GKIND_AGEN)) => prim("unit"), true => unknown()));
   ck.g_shared.push(u64(0));
   ck.g_excl.push(u64(0));
   ck.g_send.push(true);
@@ -1071,7 +1094,7 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
       a
     },
     sx_head_is(e, "call") => eval_call(ck, e, live),
-    (sx_head_is(e, "gen") || sx_head_is(e, "coro")) => check_gen(ck, e, NONE),
+    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || sx_head_is(e, "agen"))) => check_gen(ck, e, NONE),
     (sx_head_is(e, "gen-named") || sx_head_is(e, "gen-block")) => {
       fail(ck, "BODY_FORM", "the argument of `gen` is not a closure literal");
       unknown()
@@ -1092,6 +1115,9 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
       con1(cond(sx_head_is(e, "rc") => "rc", true => "box"), t)
     },
     sx_head_is(e, "holder") => con1("holder", eval(ck, &sx_at(e, usize(1)), live)),
+    // AG6's scoped handle: its child's block is a field of the frame; its type
+    // is `scoped(...)` and `check_yield` rejects it live across a `yield`.
+    sx_head_is(e, "scoped") => con1("scoped", eval(ck, &sx_at(e, usize(1)), live)),
     sx_head_is(e, "pair") => {
       pmark := ck.pending.len();
       a := eval_operand(ck, &sx_at(e, usize(1)), live, uses(ck, &sx_at(e, usize(2))));
@@ -1118,16 +1144,23 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
         true => {
           t := Rc.clone(&ck.pl_ty(p));
           v := view(ck, &t);
-          want := cond(sx_head_is(e, "next") => GKIND_GEN, true => GKIND_CORO);
+          want := cond(sx_head_is(e, "next") => cond((v.kind == GKIND_AGEN) => GKIND_AGEN, true => GKIND_GEN), true => GKIND_CORO);
           cond(
             (!v.ok || (v.kind != want)) => {
-              fail(ck, "E0610", cond((want == GKIND_GEN) => "no method `next`: not an iterator", true => "no method `resume`: not a coroutine"));
+              fail(ck, "E0610", cond((want == GKIND_CORO) => "no method `resume`: not a coroutine", (want == GKIND_AGEN) => "no method `next`: not a stream", true => "no method `next`: not an iterator"));
               unknown()
             },
             sx_head_is(e, "next") => {
               access(ck, p, false, live);
               access_val(ck, p, true, live);
-              Rc.clone(&v.item)
+              // AG8: a `next` future, cold or started, borrows `S`
+              // exclusively. The value it returns carries the generator's
+              // place as an exclusive loan, so a second use while the first
+              // `next` lives is E0911 (access/access_val above see it).
+              cond(
+                (v.kind == GKIND_AGEN) => con2("next-future", Rc.clone(&v.item), Rc.new(TyE.Ref(true, prim("unit"), bit(p)))),
+                true => Rc.clone(&v.item)
+              )
             },
             true => {
               pmark := ck.pending.len();
@@ -1175,13 +1208,44 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
     },
     sx_head_is(e, "await") => {
       k := ck.b_kind(ck.body);
+      // AG13: `io.await` is legal in an async-generator body (and an
+      // `io.async` body); it is an error in a no-parameter `gen` body (G13)
+      // and in a `coro` body (C13).
       if((k == BODY_GEN) || (k == BODY_CORO), {
-        fail(ck, "AWAIT_IN_BODY", "`io.await` in a `gen` or `coro` body (G13, C13)");
+        fail(ck, "AWAIT_IN_BODY", "`io.await` in a `gen` body with no `io` parameter, or in a `coro` body (G13, C13, AG13): a body that awaits is `gen({ … }(io : Io) => …)`");
       });
+      // AG6's second half: a borrow of a body local or of a by-value capture
+      // may cross an `io.await` with no `yield` in its live range, as in an
+      // `io.async` body. Here the awaited operand is evaluated for its value;
+      // its borrows are not crossing values at an await.
       eval(ck, &sx_at(e, usize(1)), live);
       prim("unit")
     },
     sx_head_is(e, "try") => eval_try(ck, e, live),
+    // AG16's consumers: `poll(f)` yields the `next` future's item (the read is
+    // the use that a live loan guards), `abort(f)` takes the same value. A
+    // `next` future is second-class: taken by place, so an atom is read, not
+    // moved, and a second `poll`/`abort` of it is legal after the first.
+    (sx_head_is(e, "poll") || sx_head_is(e, "abort")) => {
+      op := sx_at(e, usize(1));
+      cond(
+        sx_is_atom(&op) => {
+          p := lookup(ck, &op);
+          cond(
+            (p == NONE) => unknown(),
+            true => {
+              access(ck, p, false, live);
+              access_val(ck, p, true, live);
+              prim("unit")
+            }
+          )
+        },
+        true => {
+          eval(ck, &op, live);
+          prim("unit")
+        }
+      )
+    },
     sx_head_is(e, "slot") => {
       a := eval(ck, &sx_at(e, usize(1)), live);
       b := eval(ck, &sx_at(e, usize(2)), live);
@@ -1549,11 +1613,11 @@ check_exit :: (fn(ck : &mut Ck, s : &Sx) -> unit)({
   e := sx_at(s, usize(1));
   k := ck.b_kind(ck.body);
   cond(
-    (k == BODY_GEN) => {
+    ((k == BODY_GEN) || (k == BODY_AGEN)) => {
       if(has, {
         t := eval(ck, &e, u64(0));
         if(sx_head_is(s, "return") || !is_prim(&t, "unit"), {
-          fail(ck, "BODY_FORM", "a `gen` body's value is unit: `return(v)` or a value tail is a `coro` (G3)");
+          fail(ck, "BODY_FORM", "a `gen` body's value is unit: `return(v)` or a value tail is a `coro` (G3, AG3)");
         });
       });
     },
@@ -1613,8 +1677,8 @@ new_body :: (fn(ck : &mut Ck, kind : usize, gen_ : usize, f : usize) -> usize)({
 });
 check_yield :: (fn(ck : &mut Ck, e : &Sx) -> Ty)({
   k := ck.b_kind(ck.body);
-  if((k != BODY_GEN) && (k != BODY_CORO), {
-    fail(ck, "YIELD_PLACEMENT", "`yield` outside a `gen` or `coro` body, or in a closure or function inside one (G4, G5, C4)");
+  if((k != BODY_GEN) && ((k != BODY_CORO) && (k != BODY_AGEN)), {
+    fail(ck, "YIELD_PLACEMENT", "`yield` outside a `gen`, `coro` or async-generator body, or in a closure, function or `io.async` block inside one (G4, G5, C4, AG4)");
     return(unknown());
   });
   after := (ck.yield_after | ck.op_live);
@@ -1643,6 +1707,12 @@ check_yield :: (fn(ck : &mut Ck, e : &Sx) -> Ty)({
   while(p < ck.pl_ty.len(), {
     if((cross & bit(p)) != u64(0), {
       o := orig(&ck.pl_ty(p), ORIG_ALL);
+      // AG6's scoped-handle clause: a `ScopedJoinHandle` live across a `yield`
+      // is its own rule (its child's block is a field of the frame), ablated by
+      // ABLATE_SCOPED alone.
+      if(!ablated(ck, ABLATE_SCOPED) && is_con(&ck.pl_ty(p), "scoped"), {
+        fail(ck, "LIVE_ACROSS_YIELD", "a `ScopedJoinHandle` is live across this `yield` (AG6)");
+      });
       if((o & forb) != u64(0), {
         fail(ck, "LIVE_ACROSS_YIELD", "a borrow of the frame or of the resume argument is live across this `yield` (G6, C6, C16)");
       });
@@ -1672,21 +1742,35 @@ check_yield :: (fn(ck : &mut Ck, e : &Sx) -> Ty)({
   ck.b_cross(ck.body) = (ck.b_cross(ck.body) | cross | temps);
   Rc.clone(&ck.g_resume(id))
 });
-/// A `gen` / `coro` expression (`reserved`: the id a function's tail
-/// expression was given, so its own body can name its type).
+/// A `gen` / `coro` / async-generator expression (`reserved`: the id a
+/// function's tail expression was given, so its own body can name its type).
+/// AG1: `gen` with one `Io` parameter is an async generator (`GKIND_AGEN`);
+/// `gen` with none is G1's; any other parameter count is BODY_FORM.
 check_gen :: (fn(ck : &mut Ck, e : &Sx, reserved : usize) -> Ty)({
   is_coro := sx_head_is(e, "coro");
+  is_agen := sx_head_is(e, "agen");
   caps := sx_at(e, usize(1));
   params := sx_at(e, usize(2));
-  if(!is_coro && (sx_len(&params) > usize(0)), {
-    fail(ck, "BODY_FORM", "a `gen` body takes no parameter; one that does is a `coro` (G1)");
+  if(!is_coro && !is_agen && (sx_len(&params) > usize(0)), {
+    fail(ck, "BODY_FORM", "a `gen` body takes no parameter; one that does is a `coro` or an async generator `(io : Io)` (G1, AG1)");
+    return(unknown());
+  });
+  if(is_agen && (sx_len(&params) != usize(1)), {
+    fail(ck, "BODY_FORM", "an async generator takes exactly one parameter, of type `Io` (AG1)");
+    return(unknown());
+  });
+  if(is_agen && (sx_len(&params) == usize(1)) && !sx_is(&sx_at(&sx_at(&params, usize(0)), usize(1)), "Io"), {
+    fail(ck, "BODY_FORM", "an async generator's one parameter is type `Io`; any other parameter is a `coro` (AG1)");
     return(unknown());
   });
   if(is_coro && (sx_len(&params) > usize(1)), {
     fail(ck, "BODY_FORM", "a `coro` body takes one parameter, the first resume's argument (C1)");
     return(unknown());
   });
-  id := cond((reserved != NONE) => reserved, true => new_gen(ck, cond(is_coro => GKIND_CORO, true => GKIND_GEN)));
+  id := cond(
+    (reserved != NONE) => reserved,
+    true => new_gen(ck, cond(is_coro => GKIND_CORO, is_agen => GKIND_AGEN, true => GKIND_GEN))
+  );
   // The captures, evaluated where the expression is.
   mut(cap_tys) := ArrayList(Ty).new();
   mut(i) := usize(1);
@@ -1701,7 +1785,7 @@ check_gen :: (fn(ck : &mut Ck, e : &Sx, reserved : usize) -> Ty)({
   saved_base := ck.pending_base;
   ck.op_live = u64(0);
   ck.pending_base = ck.pending.len();
-  nb := new_body(ck, cond(is_coro => BODY_CORO, true => BODY_GEN), id, ck.b_fn(parent));
+  nb := new_body(ck, cond(is_coro => BODY_CORO, is_agen => BODY_AGEN, true => BODY_GEN), id, ck.b_fn(parent));
   ck.body = nb;
   ck.iters = u64(0);
   mark := ck.scope.len();
@@ -1751,6 +1835,13 @@ check_gen :: (fn(ck : &mut Ck, e : &Sx, reserved : usize) -> Ty)({
         });
       }
     );
+  });
+  if(is_agen, {
+    // AG1: the one parameter is `io : Io`, a `Copy` capability — no origin and
+    // no per-resume origin; its value is this `next` call's. It may be kept in a
+    // local across a `yield` (AG6: `Io` is `Copy`).
+    prm := sx_at(&params, usize(0));
+    bind(ck, &sx_at(&prm, usize(0)), prim("Io"));
   });
   check_seq(ck, e, usize(3), u64(0));
   if(ok(ck), {
@@ -2019,9 +2110,18 @@ check_program :: (fn(text : &String, ablate : u64) -> Ck)({
     last := sx_at(&d, sx_len(&d) - usize(1));
     tail := sx_at(&last, usize(1));
     cond(
-      (sx_head_is(&last, "tail") && (sx_head_is(&tail, "gen") || sx_head_is(&tail, "coro"))) => {
-        id := new_gen(&mut ck, cond(sx_head_is(&tail, "coro") => GKIND_CORO, true => GKIND_GEN));
-        if(is_con(&res, "impl-iter"), {
+      (sx_head_is(&last, "tail") && (sx_head_is(&tail, "gen") || (sx_head_is(&tail, "coro") || sx_head_is(&tail, "agen")))) => {
+        want := cond(sx_head_is(&tail, "coro") => GKIND_CORO, sx_head_is(&tail, "agen") => GKIND_AGEN, true => GKIND_GEN);
+        id := new_gen(&mut ck, want);
+        // AG1: the expression's form must be the slot's: a `gen` with no
+        // parameter is G1's synchronous generator, so a `Stream` slot (and a
+        // `Coroutine` slot for a `gen`, an `Iterator` slot for a `coro`) is a
+        // wrong body shape.
+        sv := view(&ck, &res);
+        if(sv.ok && ((sv.kind != want) && (ck.err.len() == usize(0))), {
+          fail(&mut ck, "BODY_FORM", "the slot's trait is not the one this expression implements: a `gen` with no parameter is an `Iterator`, one with `(io : Io)` a `Stream`, a `coro` a `Coroutine` (G1, AG1, C1)");
+        });
+        if(is_con(&res, "impl-iter") || is_con(&res, "impl-stream"), {
           ck.g_item(id) = con_arg(&res, usize(0));
         });
         if(is_con(&res, "impl-coro"), {
@@ -2095,6 +2195,16 @@ ValE :: enum(
   BoxV(cell : usize),
   /// A closure: its captured values and its literal.
   Clo(caps : ArrayList(Rc(Self)), node : Sx),
+  /// A cold `next` future of an async generator: it borrows `S` but has not
+  /// started the body (AG8, AG16).
+  ColdNext(inst : usize),
+  /// `.Pending` from a `next` whose body suspended at an `await` (AG16).
+  Pending(inst : usize),
+  /// A child future in flight: reads through a cell the abort kills.
+  Future(cell : usize),
+  /// A `ScopedJoinHandle`: its child's block is a field of the frame, so a
+  /// move of the frame kills what it points at (AG6).
+  ScopedH(cell : usize, stamp : u64),
   /// `.None` from a finished generator.
   Done
 );
@@ -2118,13 +2228,21 @@ Frame :: struct(list : Sx, idx : usize, kind : usize, count : i64, mark : usize,
 I_PLAIN :: usize(0);
 I_GEN :: usize(1);
 I_CORO :: usize(2);
+/// An async generator (`agen`): its `await` suspends it at an await state.
+I_AGEN :: usize(3);
 S_NEW :: usize(0);
 S_SUSPENDED :: usize(1);
 S_RUNNING :: usize(2);
 S_DONE :: usize(3);
+/// Suspended at an `io.await` inside a started `next` (AG16): the frame is
+/// live and the abort walk may enter it.
+S_AWAIT :: usize(4);
+/// AG16: the body was walked by an aborted `next`; a later `next` traps.
+S_ABORTED :: usize(5);
 Rt :: struct(
   prog : Sx,
   err : String,
+  ablate : u64,
   names : ArrayList(String),
   c_alive : ArrayList(bool),
   c_stamp : ArrayList(u64),
@@ -2138,6 +2256,10 @@ Rt :: struct(
   i_pending : ArrayList(usize),
   i_pending_let : ArrayList(bool),
   i_out : ArrayList(Val),
+  /// The current suspension of an async generator is at an `await` (AG16's
+  /// abort walk applies only here), and its one `next` has started.
+  i_at_await : ArrayList(bool),
+  i_started : ArrayList(bool),
   steps : usize,
   hoists : usize
 );
@@ -2202,6 +2324,11 @@ read_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
       h := Rc.clone(&rt.c_val(c.*));
       recur(rt, &h);
     },
+    .ScopedH(c, s) => {
+      check_ref(rt, c.*, s.*);
+      h := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &h);
+    },
     _ => ()
   )
 );
@@ -2226,6 +2353,12 @@ drop_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
       });
     },
     .GenV(j) => drop_inst(rt, j.*),
+    .ScopedH(c, _) => {
+      // A dropped scoped handle joins (reads) its child like `Box`: through the
+      // cell the block lives in.
+      h := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &h);
+    },
     .BoxV(c) => {
       h := Rc.clone(&rt.c_val(c.*));
       rt.c_val(c.*) = unit_v();
@@ -2235,6 +2368,23 @@ drop_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
     _ => ()
   )
 );
+/// AG16's abort walk over instance `j`'s frame: frees every slot's storage
+/// (its cell dies, the value is dropped) but keeps the bindings, since the
+/// frame's *layout* is what a later resume steps — the storage is what the
+/// walk freed. A read of a killed cell is DANGLING (the ablated run does it).
+kill_cells :: (fn(rt : &mut Rt, j : usize) -> unit)({
+  mut(i) := rt.i_scope(j).len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    b := rt.i_scope(j)(i);
+    if((b.body == j) && rt.c_alive(b.place), {
+      v := Rc.clone(&rt.c_val(b.place));
+      rt.c_val(b.place) = unit_v();
+      drop_val(rt, &v);
+      rt.c_alive(b.place) = false;
+    });
+  });
+});
 /// Kills the cells bound after `mark` in instance `j`, newest first,
 /// dropping what they hold.
 pop_cells :: (fn(rt : &mut Rt, j : usize, mark : usize) -> unit)({
@@ -2331,16 +2481,23 @@ new_inst :: (fn(rt : &mut Rt, kind : usize, node : Sx) -> usize)({
   rt.i_pending.push(NONE);
   rt.i_pending_let.push(false);
   rt.i_out.push(unit_v());
+  rt.i_at_await.push(false);
+  rt.i_started.push(false);
   rt.i_kind.len() - usize(1)
 });
 is_moved_val :: (fn(v : &Val) -> bool)(
-  match(&v.*.*, .Int(_) => false, .Ref(_, _) => false, .Unit => false, .Done => false, _ => true)
+  match(&v.*.*, .Int(_) => false, .Ref(_, _) => false, .Unit => false, .Done => false, .ColdNext(_) => false, .Pending(_) => false, _ => true)
 );
 /// The value a name holds, moved out of its cell when it is not `Copy`
-/// (a moved generator relocates).
+/// (a moved generator relocates). A read of a cell the frame walk freed is
+/// DANGLING (AG16's ablation: a resume into a walked frame).
 take :: (fn(rt : &mut Rt, j : usize, x : &Sx) -> Val)({
   c := rt_lookup(rt, j, x);
   if(c == NONE, {
+    return(unit_v());
+  });
+  if(!rt.c_alive(c), {
+    rt_fail(rt, "DANGLING");
     return(unit_v());
   });
   v := Rc.clone(&rt.c_val(c));
@@ -2441,7 +2598,7 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
       Rc.new(ValE.Int(i64(1)))
     },
     sx_head_is(e, "call") => rt_call(rt, j, e),
-    (sx_head_is(e, "gen") || sx_head_is(e, "coro")) => {
+    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || sx_head_is(e, "agen"))) => {
       caps := sx_at(e, usize(1));
       mut(vals) := ArrayList(Val).new();
       mut(i) := usize(1);
@@ -2449,7 +2606,7 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
         vals.push(rt_eval(rt, j, &sx_at(&caps, i)));
         i = (i + usize(1));
       });
-      k := new_inst(rt, cond(sx_head_is(e, "coro") => I_CORO, true => I_GEN), Rc.clone(e));
+      k := new_inst(rt, cond(sx_head_is(e, "coro") => I_CORO, sx_head_is(e, "agen") => I_AGEN, true => I_GEN), Rc.clone(e));
       mut(m) := usize(1);
       while(m < sx_len(&caps), {
         rt_bind(rt, k, &sx_at(&caps, m), Rc.clone(&vals(m - usize(1))));
@@ -2497,6 +2654,15 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
       v := rt_eval(rt, j, &sx_at(e, usize(1)));
       Rc.new(ValE.BoxV(new_cell(rt, v)))
     },
+    // AG6's scoped handle: its child's block is a field of the current frame,
+    // so it is a slot of the instance's scope: a move of the frame relocates
+    // it (the old cell dies) and a read through the handle then dangles.
+    sx_head_is(e, "scoped") => {
+      v := rt_eval(rt, j, &sx_at(e, usize(1)));
+      c := new_cell(rt, v);
+      rt.i_scope(j).push(Bind(name : usize(0), place : c, body : j));
+      Rc.new(ValE.ScopedH(c, u64(0)))
+    },
     (sx_head_is(e, "rc") || (sx_head_is(e, "dyn") || (sx_head_is(e, "await") || sx_head_is(e, "try")))) => rt_eval(rt, j, &sx_at(e, usize(1))),
     sx_head_is(e, "holder") => Rc.new(ValE.Holder(rt_eval(rt, j, &sx_at(e, usize(1))))),
     sx_head_is(e, "pair") => {
@@ -2512,8 +2678,37 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
         true => {
           v := Rc.clone(&rt.c_val(c));
           g := target(rt, &v);
-          match(&g.*, .GenV(k) => resume(rt, k.*, arg), _ => unit_v())
+          match(
+            &g.*,
+            .GenV(k) => cond(
+              ((rt.i_kind(k.*) == I_AGEN) && sx_head_is(e, "next")) => Rc.new(ValE.ColdNext(k.*)),
+              true => resume(rt, k.*, arg)
+            ),
+            _ => unit_v()
+          )
         }
+      )
+    },
+    // `abort(f)`: a started `next` at an `await` runs AG16's walk; a cold one
+    // whose body never started changes nothing. The test is the INSTANCE's
+    // state (S_AWAIT vs S_NEW), not the future value's variant: `poll` starts
+    // the body without rewriting the `a := s.next(...)` binding.
+    sx_head_is(e, "abort") => {
+      fv := rt_eval(rt, j, &sx_at(e, usize(1)));
+      match(&fv.*, .ColdNext(k) => abort_next(rt, k.*), .Pending(k) => abort_next(rt, k.*), _ => ());
+      unit_v()
+    },
+    // `poll(f)`: a cold `next` starts the body and runs it to its `yield`
+    // (`.Some(v)`), its `await` (`.Pending`), or its end (`.None`).
+    sx_head_is(e, "poll") => {
+      fv := rt_eval(rt, j, &sx_at(e, usize(1)));
+      match(
+        &fv.*,
+        .ColdNext(k) => {
+          rt.i_started(k.*) = true;
+          resume(rt, k.*, unit_v())
+        },
+        _ => unit_v()
       )
     },
     sx_head_is(e, "clone") => {
@@ -2561,8 +2756,13 @@ run_plain :: (fn(rt : &mut Rt, k : usize, first : usize) -> Val)({
 /// `next` / `resume`: runs instance `k` to its next `yield` or its end.
 resume :: (fn(rt : &mut Rt, k : usize, arg : Val) -> Val)({
   st := rt.i_state(k);
+  if(st == S_ABORTED, {
+    // AG16: a later `next` on an aborted generator traps.
+    rt_fail(rt, "TRAP");
+    return(unit_v());
+  });
   if(st == S_DONE, {
-    if(rt.i_kind(k) == I_CORO, {
+    if((rt.i_kind(k) == I_CORO) || (rt.i_kind(k) == I_AGEN), {
       rt_fail(rt, "TRAP");
     });
     return(Rc.new(ValE.Done));
@@ -2570,6 +2770,13 @@ resume :: (fn(rt : &mut Rt, k : usize, arg : Val) -> Val)({
   if(st == S_RUNNING, {
     rt_fail(rt, "MODEL_ERROR");
     return(unit_v());
+  });
+  if(st == S_AWAIT, {
+    // AG16: a started `next` at an `await` cannot be resumed by a second
+    // `next`; the body continues only once the awaited child resolves, which
+    // the model treats as a completed child (the `await` yields unit).
+    rt.i_state(k) = S_RUNNING;
+    return(step(rt, k));
   });
   if(st == S_NEW, {
     node := Rc.clone(&rt.i_node(k));
@@ -2605,6 +2812,26 @@ resume :: (fn(rt : &mut Rt, k : usize, arg : Val) -> Val)({
   rt.i_state(k) = S_RUNNING;
   step(rt, k)
 });
+/// AG16's abort walk: the consumer drops a started `next` at an `await`. The
+/// awaited child is cancelled, every initialised slot is dropped newest first,
+/// the frame's cells die, and `S` enters the aborted state. Ablated
+/// (`ABLATE_AG16`), the walk's drops still run but the aborted state is not
+/// set, so a later `next` resumes into the frame the walk freed and reads a
+/// dead cell.
+abort_next :: (fn(rt : &mut Rt, k : usize) -> unit)({
+  if(rt.i_state(k) != S_AWAIT, {
+    return(());
+  });
+  kill_cells(rt, k);
+  if(ablated_rt(rt, ABLATE_AG16), {
+    // The ablation: the frame's storage is freed but `S` is left at the await,
+    // so the next `next` steps the body and reads a killed cell (DANGLING).
+    return(());
+  });
+  rt.i_stack(k) = ArrayList(Frame).new();
+  rt.i_state(k) = S_ABORTED;
+});
+ablated_rt :: (fn(rt : &Rt, r : u64) -> bool)((rt.ablate & r) != u64(0));
 /// Suspends at a `yield`: the item goes to the consumer.
 suspend :: (fn(rt : &mut Rt, k : usize, item : Val, pending : usize, is_let : bool) -> Val)({
   rt.i_pending(k) = pending;
@@ -2965,6 +3192,10 @@ step :: (fn(rt : &mut Rt, k : usize) -> Val)({
       sx_head_is(&s, "read") => {
         c := rt_lookup(rt, k, &sx_at(&s, usize(1)));
         if(c != NONE, {
+          if(!rt.c_alive(c), {
+            rt_fail(rt, "DANGLING");
+            return(unit_v());
+          });
           v := Rc.clone(&rt.c_val(c));
           read_val(rt, &v);
         });
@@ -3013,8 +3244,21 @@ step :: (fn(rt : &mut Rt, k : usize) -> Val)({
         var := rt_name(rt, &sx_at(&s, usize(1)));
         rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : sx_len(&s), kind : F_FOR, count : i64(0), mark : rt.i_scope(k).len(), it : it, var : var, first : usize(3)));
       },
+      // AG4/AG16: `await(e)` in an async-generator body suspends it at an
+      // await state. The awaited operand is evaluated (its child, if any,
+      // runs inline), and the body leaves the stack there; the consumer's
+      // `poll` resumes it, or its `abort` walks it.
+      sx_head_is(&s, "await") => {
+        if(rt.i_kind(k) == I_AGEN, {
+          rt_eval(rt, k, &sx_at(&s, usize(1)));
+          rt.i_at_await(k) = true;
+          rt.i_state(k) = S_AWAIT;
+          return(Rc.new(ValE.Pending(k)));
+        });
+        rt_eval(rt, k, &sx_at(&s, usize(1)));
+      },
       true => {
-        // `await`, `spawn`, `thread`: the operand is evaluated.
+        // `spawn`, `thread`: the operand is evaluated.
         rt_eval(rt, k, &sx_at(&s, usize(1)));
       }
     );
@@ -3023,11 +3267,13 @@ step :: (fn(rt : &mut Rt, k : usize) -> Val)({
 });
 /// Runs `main`: `OK`, or the first unsound event (`DANGLING`, `STALE`) or
 /// `TRAP`.
-run_text :: (fn(text : &String) -> String)({
+run_text :: (fn(text : &String) -> String)(run_ablated(text, u64(0)));
+run_ablated :: (fn(text : &String, ablate : u64) -> String)({
   prog := parse_program(text);
   mut(rt) := Rt(
     prog : Rc.clone(&prog),
     err : String.new(),
+    ablate : ablate,
     names : ArrayList(String).new(),
     c_alive : ArrayList(bool).new(),
     c_stamp : ArrayList(u64).new(),
@@ -3041,6 +3287,8 @@ run_text :: (fn(text : &String) -> String)({
     i_pending : ArrayList(usize).new(),
     i_pending_let : ArrayList(bool).new(),
     i_out : ArrayList(Val).new(),
+    i_at_await : ArrayList(bool).new(),
+    i_started : ArrayList(bool).new(),
     steps : usize(0),
     hoists : usize(0)
   );
@@ -3060,10 +3308,13 @@ run_text :: (fn(text : &String) -> String)({
 });
 export(
   run_text,
+  run_ablated,
   check_text,
   check_ablated,
   check_why,
   ABLATE_C16,
   ABLATE_G6,
-  ABLATE_CALL_RULE
+  ABLATE_CALL_RULE,
+  ABLATE_SCOPED,
+  ABLATE_AG16
 );
