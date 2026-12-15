@@ -75,3 +75,12 @@ doesn't overflow" at every arithmetic operation in executable code, models machi
 integers with range constraints, and sends bit operations to a separate `by(bit_vector)` query
 because the mixed query "often fails or, worse, produces fragile proofs" (SOSP 2024 §3.3). That is
 recommendation 3's hybrid, in production.
+
+## Addendum 2026-12-15: Dafny
+
+Evidence from `plans/backlog/DAFNY_ADOPTION_CANDIDATES.md` (DA3); no new recommendation.
+Dafny's `int` has no upper bound, so no operation on it overflows. A bounded type is a `newtype`,
+and "the newtype operations are defined only if the result satisfies the predicate Q": the manual's
+own example is the binary search's midpoint, `(lo + hi) / 2`, "erroneous" for an `int32` `newtype`
+and to be written `lo + (hi - lo) / 2`. Yo's ports of the tutorial's examples meet five such places,
+among them `Abs` at the minimum and that midpoint.

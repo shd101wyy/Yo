@@ -235,6 +235,13 @@ Two builtins, one mechanism:
   ) -> unit)(cond((i >= i64(8)) => (), true => ghost(sum_from_nonneg(a, i + i64(1))))));
   ```
 
+  *Amended 2026-12-15:* the symbol and the definitional axiom landed; the
+  "fuel 1" bound did not. The axiom's body carries the symbol itself and
+  nothing limits its instantiations, so a false claim about a recursive
+  `logic` function spends the whole budget and is `unproven` where a bounded
+  unfolding refutes it
+  ([`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md), DA2).
+
   Bend's flagship *"you can't win"* law needs **no lemma** in Yo — that is
   the point of the SMT bet: `step` is a runtime fn with `requires(safe(g))`
   / `ensures(safe(r))` proved inside its own body, `replay` is a loop with

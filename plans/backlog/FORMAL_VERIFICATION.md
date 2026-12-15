@@ -390,8 +390,11 @@ factorial :: (fn(
 ```
 
 - Without `decreases(...)`, recursive functions and annotated loops get
-  **partial correctness only** (Dafny's default): the post-condition is
-  proved *assuming* termination; no termination proof is attempted.
+  **partial correctness only** (D12. *Corrected 2026-12-15:* not "Dafny's
+  default" — Dafny proves termination by default and infers the measure;
+  [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) §8): the
+  post-condition is proved *assuming* termination; no termination proof is
+  attempted.
 - With it, the verifier proves the measure is non-negative (well-bounded)
   and strictly decreases at each recursive call / loop back-edge.
   Measures may be integer expressions or lexicographic tuples
@@ -1974,7 +1977,7 @@ verifier design choices (kept from the 2026-05 draft, now normative):
 | D9 | `VerifyOrAssert` (`verify+`) is the flagship mode | Gradual adoption; proofs cost zero runtime; solver can never block a build | ROADMAP alignment |
 | D10 | Capability lattice / taint tracking deferred | Orthogonal infrastructure (old §B5); not needed for the core Dafny surface | Old Phase 4 |
 | D11 | Type invariants deferred | Interacts with every constructor/`inout` method; loop invariants first | Old §"invariant on struct/object types" |
-| D12 | `decreases` partial-correctness default | Dafny's stance; termination proofs opt-in | Old Open Question 3 (resolved: adopt Dafny default) |
+| D12 | `decreases` partial-correctness default | Termination proofs opt-in. (*Corrected 2026-12-15:* this was given as "Dafny's stance"; Dafny proves termination by default — [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) §8) | Old Open Question 3 (resolved: adopt partial correctness, then taken for Dafny's default) |
 
 ## Risks
 
@@ -2130,8 +2133,10 @@ What the verifier does:
   breaking-change policy this plan operates under.
 - [`tests/spec/`](../../tests/spec/) — the Phase-0 test set the verifier
   phases extend.
-- External: Dafny (Microsoft Research — verification semantics, partial
-  correctness defaults, counter-example reporting), SPARK/Ada (verifiable
+- External: Dafny (Microsoft Research — verification semantics,
+  counter-example reporting; *not* partial correctness, which is not its
+  default, see [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md)
+  §8), SPARK/Ada (verifiable
   subset, AoRTE obligations, gradual adoption), Boogie (separate-pass
   VC architecture), Why3 (SMT-LIB over stdio, solver budgets), Z3
   (`rlimit` deterministic budgets, unsat cores, `get-model`); vacuity
