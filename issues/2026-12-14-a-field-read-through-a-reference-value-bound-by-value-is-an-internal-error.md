@@ -7,6 +7,11 @@ compiles when the `&_Foo` comes from a reference binding (`c := p`) or from a fu
 
 **Target:** v0.2.90, with the read rule (decision 43, `plans/reference/VALUES_AND_OWNERSHIP.md`); v0.2.89 ships F1 with this open (coordinator ruling 2026-12-14 on the Fable model's advice).
 
+**Cut blocker for v0.2.90** (coordinator ruling 2026-12-15 on the Fable model's advice, lane `v0290/p1b1b`): v0.2.90 is
+not cut while this is open, because BORROW_CHECKER_COMPLETENESS P1b-1b makes the bare `a := s.r` bind such a value
+(it was E0926). The fallback, if this is not fixed in time: keep the bare `a := s.r` as E0926 (revert P1b-1b's `:=`
+field-read leaf, `field_read_binds_reference` in `evaluate_initialization_assignment`) and cut with it.
+
 Found 2026-12-14 by the `v0289/rf1bfix` lane while checking that `rr.clone()` on a `&&T` receiver resolves the same
 way for every `T` (VERDICTS-116 F1). It reproduces on the v0.2.88 seed and on the `rf1bfix` stage 1 at `d375467cb`.
 Since F1's fix, `c := pp.clone()` gives the same `&_Foo` value and the same error. Before F1, `pp.clone()` on a `&&T` was E0610 (measured on the v0.2.88 seed for `&&i32` and `&&_Foo`: `No method "clone" on &_Foo`), so no program that compiled on v0.2.88 fails for this on v0.2.89: F1 adds a second way to make the value, not the defect.
