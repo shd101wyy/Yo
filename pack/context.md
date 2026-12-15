@@ -336,8 +336,8 @@ export(main);
   binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
   bodies).
 - Combinator closures take the item as Rust's do: by value (`opt.map(v => …)`,
-  `it.fold(…)`), lent for `filter`, `min_by_key`, `max_by_key`, `partition`
-  (`x : &A`). `Option`/`Result` combinators consume their receiver;
+  `it.fold(…)`), lent for `filter`, `min_by(_key)`, `max_by(_key)`,
+  `partition` (`x : &A`). `Option`/`Result` combinators consume their receiver;
   `opt.as_ref().map(…)` borrows. `zip`/`enumerate` yield a `Tuple`.
 - Only `=>` closures capture (in a `fn` item an outer run-time local is
   E0408); none fills a `fn(...)` slot (E0605): take `Impl(Fn(...))`.

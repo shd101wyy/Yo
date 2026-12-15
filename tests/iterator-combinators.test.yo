@@ -890,6 +890,80 @@ test("iter.partition splits by the predicate into two collections", {
   assert(evens(usize(3)) == i32(6), "order is kept");
   assert(odds(usize(0)) == i32(1), "order is kept");
 });
+// --- min_by, max_by, unzip (RUST_ADOPTION_CANDIDATES S1, VERDICTS-108) -------
+test("iter.min_by and max_by pick by the comparison, first/last of equals as in Rust", {
+  mut(items) := ArrayList(i32).new();
+  items.push(i32(3));
+  items.push(i32(-5));
+  items.push(i32(1));
+  smallest_abs := items.clone().into_iter().min_by((a, b) => a.*.abs().cmp(&b.*.abs()));
+  assert(smallest_abs == Option(i32).Some(i32(1)), "|1| is smallest");
+  largest_abs := items.clone().into_iter().max_by((a, b) => a.*.abs().cmp(&b.*.abs()));
+  assert(largest_abs == Option(i32).Some(i32(-5)), "|-5| is largest");
+  // Four elements in two parity classes: 4 and 6 are the equal evens, 3 and 1
+  // the equal odds.
+  mut(ties) := ArrayList(i32).new();
+  ties.push(i32(4));
+  ties.push(i32(3));
+  ties.push(i32(6));
+  ties.push(i32(1));
+  first_of_equal := ties.clone().into_iter().min_by((a, b) => (a.* % i32(2)).cmp(&(b.* % i32(2))));
+  assert(first_of_equal == Option(i32).Some(i32(4)), "ties: min_by keeps the first even");
+  last_of_equal := ties.clone().into_iter().max_by((a, b) => (a.* % i32(2)).cmp(&(b.* % i32(2))));
+  assert(last_of_equal == Option(i32).Some(i32(1)), "ties: max_by keeps the last odd");
+  mut(one) := ArrayList(i32).new();
+  one.push(i32(7));
+  assert(one.clone().into_iter().min_by((a, b) => a.cmp(b)) == Option(i32).Some(i32(7)), "one element is the min");
+  assert(one.into_iter().max_by((a, b) => a.cmp(b)) == Option(i32).Some(i32(7)), "one element is the max");
+  assert(my_range(i32(0), i32(0)).min_by((a, b) => a.cmp(b)).is_none(), "empty min_by");
+  assert(my_range(i32(0), i32(0)).max_by((a, b) => a.cmp(b)).is_none(), "empty max_by");
+});
+test("iter.min_by and max_by call compare(best, next), as Rust does", {
+  // An asymmetric comparison shows the argument order: "a before b" only when
+  // a is the earlier element seen, so every call must pass the best first.
+  mut(calls) := ArrayList(Tuple(i32, i32)).new();
+  _m := my_range(i32(1), i32(4)).min_by({ &mut calls }(a, b) => {
+    calls.push((a.*, b.*));
+    a.cmp(b)
+  });
+  assert(calls.len() == usize(2), "n - 1 comparisons");
+  assert((calls(usize(0)).0 == i32(1)) && (calls(usize(0)).1 == i32(2)), "compare(best = 1, next = 2)");
+  assert((calls(usize(1)).0 == i32(1)) && (calls(usize(1)).1 == i32(3)), "compare(best = 1, next = 3)");
+});
+test("iter.min_by and max_by move owned elements and drop the rest", {
+  mut(words) := ArrayList(String).new();
+  words.push(`pear`);
+  words.push(`fig`);
+  words.push(`kiwi`);
+  words.push(`yam`);
+  words.push(`plum`);
+  shortest := words.clone().into_iter().min_by((a, b) => a.len().cmp(&b.len()));
+  assert(shortest == Option(String).Some(`fig`), "the first of the 3-letter words");
+  longest := words.into_iter().max_by((a, b) => a.len().cmp(&b.len()));
+  assert(longest == Option(String).Some(`plum`), "the last of the 4-letter words");
+});
+test("iter.unzip splits pairs into two collections, in order", {
+  mut(pairs) := ArrayList(Tuple(i32, String)).new();
+  pairs.push((i32(1), `one`));
+  pairs.push((i32(2), `two`));
+  pairs.push((i32(3), `three`));
+  (nums, names) := pairs.into_iter().unzip(ArrayList(i32), ArrayList(String));
+  assert((nums.len() == usize(3)) && (names.len() == usize(3)), "one element per pair on each side");
+  assert((nums(usize(0)) == i32(1)) && (nums(usize(2)) == i32(3)), "firsts in order");
+  assert((names(usize(0)) == `one`) && (names(usize(2)) == `three`), "seconds in order");
+  // The inverse of zip.
+  // Bound first: written inline as `zip`'s argument the `map` is E0613
+  // (issues/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
+  odd_side := my_range(i32(0), i32(3)).map(x => ((x * i32(2)) + i32(1)));
+  (evens, odds) := my_range(i32(0), i32(3)).map(x => (x * i32(2))).zip(odd_side).unzip(ArrayList(i32), ArrayList(i32));
+  assert((evens(usize(2)) == i32(4)) && (odds(usize(2)) == i32(5)), "zip then unzip gives the halves back");
+  mut(single) := ArrayList(Tuple(String, i32)).new();
+  single.push((`k`, i32(9)));
+  (ks, vs) := single.into_iter().unzip(ArrayList(String), ArrayList(i32));
+  assert((ks.len() == usize(1)) && (ks(usize(0)) == `k`) && (vs(usize(0)) == i32(9)), "a single pair");
+  (e1, e2) := ArrayList(Tuple(i32, i32)).new().into_iter().unzip(ArrayList(i32), ArrayList(i32));
+  assert(e1.is_empty() && e2.is_empty(), "empty input, two empty collections");
+});
 test("cloned() turns a walk over references into owned clones", {
   mut(xs) := ArrayList(String).new();
   xs.push(`a`);

@@ -1,6 +1,6 @@
 # What else to take from Rust: adoption candidates checked against the tree
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). L5 is rejected (VERDICTS-108 §2). Every other candidate is open.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). L5 is rejected (VERDICTS-108 §2). The v0.2.90 std filler (2026-12-14) landed S1's `min_by`/`max_by`/`unzip` and S2's rows 2 to 4; their rows say where. Every other candidate is open.
 
 **Status: BACKLOG — research, written 2026-10-10 at the maintainer's
 request.** Nothing here is adopted; each candidate ends with a verdict and
@@ -170,9 +170,9 @@ three-line `match` a model writes.
 
 **Decided 2026-12-11 (VERDICTS-108, GitHub #2405); re-measured on develop `bf1505a0f`.**
 The first batch landed: `flat_map`, `min_by_key`/`max_by_key`, `product`, `step_by`,
-`partition`, `reduce` and `find_map` are in `std/prelude.yo`. Still absent from it: `unzip`,
-`rposition`, `try_fold`, `fuse`, `map_while`, `min_by`, `max_by`, `scan`, `cycle` and an
-iterator `dedup`. All are consuming or owned-source adapters, so decision 39 (index-based
+`partition`, `reduce` and `find_map` are in `std/prelude.yo`, and the second (`min_by`, `max_by`,
+`unzip`) followed in v0.2.90. Still absent from it: `rposition`, `try_fold`, `fuse`, `map_while`,
+`scan`, `cycle` and an iterator `dedup`. All are consuming or owned-source adapters, so decision 39 (index-based
 read walks, no borrowing chains) does not block them.
 
 A row earns a place by one of two tests: safe code cannot write it (an expressiveness gap),
@@ -181,8 +181,8 @@ forced by the 0.3 freeze; anything not done by v0.2.90 lands after 0.3 without a
 
 | Row | Ruling | Release |
 | --- | --- | --- |
-| `min_by`, `max_by` | **Add**: they complete `min`/`max`/`*_by_key` | v0.2.89 to v0.2.90 (std filler) |
-| `unzip` | **Add**: pairs with `zip` | same |
+| `min_by`, `max_by` | **Landed** in `std/prelude.yo` (`tests/iterator-combinators.test.yo`) | v0.2.90 |
+| `unzip` | **Landed** in `std/prelude.yo` (`tests/iterator-combinators.test.yo`) | v0.2.90 |
 | `try_fold` | **Not now.** There is no `Try` trait (`try(expr)` is a builtin over `Result` and `Option`), so it would be `Result`-only, and a `for` with `try` in the body is the one spelling of a fallible fold | on a `Try` design |
 | `cycle`, `rposition` | On demand, after 0.3 | post-0.3 |
 | iterator `dedup` | **Never.** Not in Rust's std (it is `itertools`); `collect` then `ArrayList.dedup` | never |
@@ -200,9 +200,9 @@ exist only on integers. `BinaryHeap` is `PriorityQueue`; `VecDeque` is `Deque`. 
 | Order | Row | Ruling | Release |
 | --- | --- | --- | --- |
 | 1 | `[T].split_at_mut`, `[T].split_at` | **Landed in v0.2.89** (`std/prelude.yo`'s `[T]` impl; tests in `tests/sized.test.yo` and the cli-case `slice-split-at-mid-past-len-panics`). **Add first.** The only row with no safe spelling. It does not wait for P6 (scoped threads): it is useful alone (in-place algorithms), and P6's `scope-borrow-mut-disjoint` row then names a function that exists. Unblocked in v0.2.88 ([a slice reborrow inside a tuple literal emitting `&(*slice)`](../../issues/fixed/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md), fixed): a user-level `split_at_mut` over two raw halves passes the borrow check (both halves live together; a `push` on the owner while a half is live is E0911) and runs (`tests/unsized-places.test.yo`). Tests: both halves written, the owner frozen while a half lives, `mid > len` panics | v0.2.89 |
-| 2 | `ArrayList.dedup_by_key`, `dedup_by` | Add beside the existing `dedup` | v0.2.89 to v0.2.90 |
-| 3 | `ArrayList.is_sorted`, `is_sorted_by` | Add: also a readable `requires`/`ensures` predicate | same |
-| 4 | `HashMap.drain` | Add: parity with `ArrayList.drain` | same |
+| 2 | `ArrayList.dedup_by_key`, `dedup_by` | **Landed** in `std/collections/array-list.yo` (`tests/collections/array-list.test.yo`) | v0.2.90 |
+| 3 | `ArrayList.is_sorted`, `is_sorted_by`, `is_sorted_by_key` | **Landed** in `std/collections/array-list.yo` (`tests/collections/array-list.test.yo`) | v0.2.90 |
+| 4 | `HashMap.drain` | **Landed** in `std/collections/hash-map.yo`, eager into an `ArrayList(Tuple(K, V))` as `ArrayList.drain` is (`tests/collections/hash-map.test.yo`) | v0.2.90 |
 | 5 | `BTreeSet` | Add, as `HashSet` is to `HashMap`: a wrapper over `BTreeMap(K, unit)`; deterministic order is what a compiler-like program wants. A new `std/collections/btree-set.yo` with its test and the `index.yo` export | v0.2.90 or v0.3.1 |
 | - | `ArrayList` `rotate_left`/`rotate_right` | On demand, after 0.3 | post-0.3 |
 | - | `splice`, list-of-lists `join`, `ArrayList.repeat` | **Never** unless measured: `drain` and `extend`; `flatten`; `resize` | never |
@@ -311,14 +311,14 @@ change.
 | Candidate | Size | Depends on | Suggested slot |
 | --- | --- | --- | --- |
 | L4 `unreachable`/`todo`/`unimplemented`, L7 `matches`, S4 `context` | small each | nothing | the next quiet week; one PR each |
-| S1 iterator adapters: `min_by`/`max_by`, `unzip` | small | nothing | v0.2.89 to v0.2.90 filler (VERDICTS-108) |
+| S1 iterator adapters: `min_by`/`max_by`, `unzip` | landed in v0.2.90 (`std/prelude.yo`) | — | — |
 | T2 `--deny warnings` + `allow` | small | nothing | now |
 | T5 backtraces | small | runtime only | now |
 | S3 `LazyLock`/`LazyCell`, single-thread `OnceCell` | small | nothing | any quiet week |
 | S5 `yo bench` (the harness landed) | medium | CP0 opens | with CP0 |
 | T3 inlay hints (code actions landed) | small | nothing | any quiet week |
 | L3 labeled break | medium | V3b Generation B | after the flip |
-| S2 container parity: `dedup_by*`, `is_sorted*`, `HashMap.drain`, `BTreeSet` (`split_at_mut`/`split_at` landed in v0.2.89) | small each | nothing | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
+| S2 container parity: `BTreeSet` (`split_at_mut`/`split_at` landed in v0.2.89; `dedup_by*`, `is_sorted*`, `HashMap.drain` landed in v0.2.90) | small each | nothing | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
 | T4 fuzzing | medium | S5's declaration machinery | after S5 |
 | L8, L9 remainders (docs; `extern` enums) | small | — | the v0.3.0 docs pass |
 
