@@ -815,6 +815,8 @@ each `return(...)` that leaves the function (a `return` inside a nested
 function or closure literal leaves that literal and is not one of them).
 A `return(...)` that `try(...)` puts in the body counts as written there.
 These are all of a function's exits ([One kind of exit](#one-kind-of-exit)).
+A body whose every path returns never reaches its end, so it has no value to
+check: its `return`s are its only exits.
 
 The verifier proves the `ensures` at the same exits: at the body's value
 (obligation `ensures#N`) and at each `return(v)` with `v` as the result
