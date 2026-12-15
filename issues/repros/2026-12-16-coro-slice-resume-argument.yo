@@ -1,0 +1,19 @@
+{ println } :: import("std/fmt");
+
+// The count of bytes seen; a `&[u8]` resume argument received by `yield`.
+counter :: (fn() -> Impl(Coroutine(&[u8])(Yield := usize, Return := usize)))(
+  coro((first : &[u8]) => {
+    mut(total) := first.len();
+    mut(chunk) := yield(total);
+    total = (total + chunk.len());
+    total
+  })
+);
+
+main :: (fn() -> unit)({
+  a := [u8(1), u8(2), u8(3)];
+  mut(c) := counter();
+  match(c.resume(unsize(&a)), .Yielded(n) => println(`yielded ${n}`), .Complete(_) => ());
+  match(c.resume(unsize(&a)), .Yielded(_) => (), .Complete(n) => println(`complete ${n}`));
+});
+export(main);

@@ -1,6 +1,8 @@
 //! HTTP/1.1 wire framing shared by `std/http`'s client and server — header
 //! delimiting, `Content-Length`, `Transfer-Encoding: chunked` decoding
-//! (RFC 9112 §7.1) and the generic "read one message" loop. std-internal:
+//! (RFC 9112 §7.1) and the generic "read one message" loop. The framing is a
+//! sans-IO coroutine, `message_framer`, resumed with one read's bytes at a
+//! time; `read_http_message_buffered` is its async driver. std-internal:
 //! `std/http/index.yo` does not re-export it.
 //!
 //! Framing is the security boundary in this file, not an implementation
@@ -17,11 +19,11 @@
 //!
 //! unstable — std-internal, and the reuse story it was rebuilt for is only
 //! half delivered. The leftover-carrying framing (`read_http_message_buffered`,
-//! `Dechunk.Done`'s `end`) makes connection reuse safe, but nothing yet
-//! reuses a connection: `std/http/client.yo` is
-//! one-shot `fetch`/`fetch_with` and `HttpServer.serve` handles one
-//! connection at a time, so the only caller that drives `carry` across two
-//! messages today is `tests/http/wire.test.yo`'s scripted reader. The open
+//! `Framed.consumed`, `Dechunk.Done`'s `end`) makes connection reuse safe, but
+//! nothing yet reuses a connection: `std/http/client.yo` is one-shot
+//! `fetch`/`fetch_with` and `HttpServer.serve` handles one connection at a
+//! time, so the only caller that drives `carry` across two messages today is
+//! `tests/http/wire.test.yo`'s scripted reader. The open
 //! question is whether `carry` stays a caller-owned `ArrayList(u8)` or
 //! becomes state inside the connection object a pooling client would own.
 //! Freezing follows that pool.
@@ -625,9 +627,10 @@ _is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usiz
 /// message that arrives in many pieces costs time linear in its size.
 message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := Framed)))(
   coro({ kind, max_bytes }(carried : &ArrayList(u8)) => {
+    // The message's bytes in hand; past its boundary, the next message's.
+    mut(data) := _appended(ArrayList(u8).new(), carried);
     // How many bytes the resume in progress handed over, and whether it was
     // the close. The carried bytes are never the close.
-    mut(data) := _appended(ArrayList(u8).new(), carried);
     mut(n_in) := data.len();
     mut(closed) := false;
     // The header section.
@@ -649,6 +652,10 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
         (data.len() > usize(3)) => (data.len() - usize(3)),
         true => usize(0)
       );
+      // Each refill hands the `yield` straight to the call that consumes it
+      // and binds no received argument: a binding of one is called live
+      // across every later `yield`
+      // (issues/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md).
       before := data.len();
       data = _appended(data, yield(()));
       n_in = (data.len() - before);
