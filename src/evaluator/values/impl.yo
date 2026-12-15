@@ -1670,11 +1670,13 @@ _bind_var_beside :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String
 });
 /// The binder `name` bound from two instances of one trait: `pattern`, the
 /// impl's own (over its binders), and `given`, a concrete one, read member
-/// by member.
+/// by member, then by the associated-type bindings both spell (`Y` in
+/// `Coroutine(R)(Yield := Y)` beside a `Dyn`'s `Coroutine(i64)(Yield :=
+/// i64)`).
 _bind_var_in_traits :: (fn(pattern : &TypeValue, given : &TypeValue, name : &String) -> Option(TypeValue))(
   match(
     pattern,
-    Rc(.TraitT({ body : p_body })) => {
+    Rc(.TraitT({ body : p_body, assoc_constraint_labels : p_al, assoc_constraint_types : p_at })) => {
       labels := p_body.field_labels();
       (i : usize) = usize(0);
       while(i < labels.len(), i = (i + usize(1)), {
@@ -1685,6 +1687,25 @@ _bind_var_in_traits :: (fn(pattern : &TypeValue, given : &TypeValue, name : &Str
           _ => ()
         );
       });
+      match(
+        given,
+        Rc(.TraitT({ assoc_constraint_labels : g_al, assoc_constraint_types : g_at })) => {
+          (a : usize) = usize(0);
+          while(a < p_al.len(), a = (a + usize(1)), {
+            (g : usize) = usize(0);
+            while(g < g_al.len(), g = (g + usize(1)), {
+              if(match((p_al.get(a), g_al.get(g)), (.Some(pl), .Some(gl)) => (pl == gl), _ => false), {
+                match(
+                  (p_at.get(a), g_at.get(g)),
+                  (.Some(pt), .Some(gt)) => match(_bind_var_beside(&pt, &gt, name, u32(0)), .Some(b) => return(.Some(b)), .None => ()),
+                  _ => ()
+                );
+              });
+            });
+          });
+        },
+        _ => ()
+      );
       .None
     },
     _ => .None
@@ -1692,9 +1713,24 @@ _bind_var_in_traits :: (fn(pattern : &TypeValue, given : &TypeValue, name : &Str
 );
 /// The instances of the trait whose base key is `base` that `subject`
 /// implements: its concrete impls' traits, and each matching generic impl's
-/// trait with that impl's bindings substituted.
+/// trait with that impl's bindings substituted. A `Dyn` implements the
+/// traits it lists, as they are applied there: `Dyn(Coroutine(i64)(…))` is
+/// the instance `Coroutine(i64)` that binds `R := i64` in `Box(C) <:
+/// Coroutine(R)` (plans/backlog/COROUTINES.md C-2).
 _trait_instances_of :: (fn(subject : &TypeValue, base : &String, env : &Environment) -> ArrayList(TypeValue))({
   out := ArrayList(TypeValue).new();
+  match(
+    t_refine_inner(subject),
+    Rc(.DynT({ required_trait_types : rtt })) => {
+      (di : usize) = usize(0);
+      while(di < rtt.len(), di = (di + usize(1)), {
+        if(get_base_trait_key(&rtt(di)) == base.*, {
+          out.push(Rc.clone(rtt(di)));
+        });
+      });
+    },
+    _ => ()
+  );
   (ci : usize) = usize(0);
   while(ci < g_concrete_trait_impls.with(_c_len_5), ci = (ci + usize(1)), {
     match(
@@ -3262,11 +3298,47 @@ _forall_substitution :: (fn(entry : &GenericImplEntry, pre_where : &ArrayList(Op
   });
   out
 });
+/// Does the `Dyn` `dyn_ty` list an instance of the trait `wanted` (base key
+/// `base`): one whose members agree with `wanted`'s and that binds each
+/// associated type `wanted` binds, under `subst`, to the same type?
+_dyn_lists_trait_instance :: (fn(dyn_ty : &TypeValue, wanted : &TypeValue, base : &String, subst : &Substitution) -> bool)({
+  rtt := match(t_refine_inner(dyn_ty), Rc(.DynT({ required_trait_types : r })) => Rc.clone(r), _ => return(false));
+  (w_al, w_at) := match(wanted, Rc(.TraitT({ assoc_constraint_labels : l, assoc_constraint_types : t })) => (Rc.clone(l), Rc.clone(t)), _ => return(false));
+  (i : usize) = usize(0);
+  while(i < rtt.len(), i = (i + usize(1)), {
+    lt := Rc.clone(rtt(i));
+    if((get_base_trait_key(&lt) == base.*) && _trait_members_agree(&lt, wanted), {
+      (l_al, l_at) := match(&lt, Rc(.TraitT({ assoc_constraint_labels : l, assoc_constraint_types : t })) => (Rc.clone(l), Rc.clone(t)), _ => return(false));
+      (all : bool) = true;
+      (a : usize) = usize(0);
+      while((a < w_al.len()) && all, a = (a + usize(1)), {
+        (hit : bool) = false;
+        (k : usize) = usize(0);
+        while((k < l_al.len()) && !hit, k = (k + usize(1)), {
+          hit = match(
+            (w_al.get(a), l_al.get(k), w_at.get(a), l_at.get(k)),
+            (.Some(wl), .Some(ll), .Some(wt), .Some(lt2)) => (wl == ll) && {
+              mut(s_a) := _subst_clone(subst);
+              are_types_compatible_exact(&substitute(&mut s_a, &wt), &lt2)
+            },
+            _ => false
+          );
+        });
+        all = hit;
+      });
+      if(all, {
+        return(true);
+      });
+    });
+  });
+  false
+});
 /// Whether `bound` implements the where-clause trait `clause` with the impl's
 /// binders substituted (`subst`): an impl of the same base trait for `bound`,
 /// concrete or generic, whose members agree with the substituted ones, as
 /// `_trait_instances_agree` judges a generic impl's own trait against a
-/// concrete instance.
+/// concrete instance. A `Dyn` implements the instances it lists
+/// (`_dyn_lists_trait_instance`).
 _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Substitution, env : &Environment) -> bool)({
   if(g_param_clause_depth >= usize(8), {
     return(false);
@@ -3279,6 +3351,9 @@ _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Sub
   base := get_base_trait_key(clause);
   if(base.is_empty(), {
     return(false);
+  });
+  if(_dyn_lists_trait_instance(bound, &wanted, &base, subst), {
+    return(true);
   });
   (out : bool) = false;
   (ci : usize) = usize(0);

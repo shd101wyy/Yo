@@ -11247,6 +11247,22 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
   )
 );
 export(Coroutine);
+/// A box of a coroutine is a coroutine: `resume` resumes the boxed one. A
+/// recursive coroutine holds its recursive call in a box,
+/// `inner := Box.new(depth(n - 1))`, so that each level's frame is its own
+/// allocation, and `C : ?Sized` makes the erased form
+/// `Box(Dyn(Coroutine(R)(Yield := Y, Return := T)))` one too
+/// (plans/backlog/COROUTINES.md C11, C12).
+impl(
+  generic(C : ?Sized, R : Type, Y : Type, T : Type),
+  where(C <: Coroutine(R)(Yield := Y, Return := T)),
+  Box(C),
+  Coroutine(R)(
+    Yield : Y,
+    Return : T,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Y, T))(self.*.*.resume(arg))
+  )
+);
 /// DoubleEndedIterator trait — an `Iterator` that can also be advanced from the
 /// BACK. `next` and `next_back` consume from opposite ends of the same sequence
 /// and meet in the middle; once they meet, both return `.None`.

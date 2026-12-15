@@ -1677,7 +1677,7 @@ generate_dyn_forward_declarations :: (fn(context : &mut CodeGenContext) -> unit)
 /// struct right there), which must land BEFORE the vtable typedef opens — the
 /// caller collects every member first, then emits the typedef
 /// (issues/fixed/dyn-trait-with-future-returning-method-splices-struct-into-vtable.md).
-_dyn_vtable_method_line :: (fn(label : &String, field_ty : &TypeValue, processed : &mut HashSet(String), context : &mut CodeGenContext) -> Option(String))({
+_dyn_vtable_method_line :: (fn(label : &String, trait_ty : &TypeValue, field_ty : &TypeValue, processed : &mut HashSet(String), context : &mut CodeGenContext) -> Option(String))({
   if((label.* == "Self") || _is_reserved_dyn_method(label), {
     return(Option(String).None);
   });
@@ -1693,8 +1693,9 @@ _dyn_vtable_method_line :: (fn(label : &String, field_ty : &TypeValue, processed
         param_labels := Rc.clone(__fm1.*.*.param_labels);
         // Only methods whose first param is `self`, and that a Dyn can call
         // (`dyn_member_unsafe_reason`: no `generic(...)`, `Self` only as the
-        // receiver), go in the vtable.
-        if(dyn_member_is_method(field_ty) && dyn_member_unsafe_reason(field_ty).is_none(), {
+        // receiver, no associated type the Dyn leaves unbound), go in the
+        // vtable.
+        if(dyn_member_is_method(field_ty) && dyn_member_unsafe_reason(trait_ty, field_ty).is_none(), {
           // A projection's result is a pointer, and its `&T` parameters
           // are (decision 34): the slot follows the method's C ABI.
           ret_str := dyn_slot_result_abi_string(field_ty, context);
@@ -1791,7 +1792,7 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
                 fty := trait_member_type_under_bindings(&tt, &match(field_types.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
                 if(!is_destructor_trait_member(&tt, &flabel), {
                   match(
-                    _dyn_vtable_method_line(&flabel, &fty, &mut processed, context),
+                    _dyn_vtable_method_line(&flabel, &tt, &fty, &mut processed, context),
                     .Some(line) => {
                       members.push(line);
                     },
