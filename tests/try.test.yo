@@ -132,6 +132,61 @@ test("try boxes an Error + Clone error into AnyError with no written impl", {
   assert(match(boxed(i32(3)), .Ok(_) => false, .Err(err) => (`${err.*}` == `too small: 3`)), "the ScaleError arrived boxed");
 });
 
+/// std's six typed error enums reach `AnyError` through that blanket impl
+/// alone: std writes no per-enum `impl(AnyError, From(X))` (FX1-b's second
+/// half, v0.2.90).
+{ IoError } :: import("std/sys/errors");
+{ NetError } :: import("std/net/errors");
+{ UrlError } :: import("std/url");
+{ JsonError } :: import("std/encoding/json");
+{ EncodingError } :: import("std/encoding/error");
+{ CryptoError } :: import("std/crypto/random");
+
+from_io :: (fn(e : IoError) -> Result(i32, AnyError))({
+  (r : Result(i32, IoError)) = .Err(e);
+  v := try(r);
+  .Ok(v)
+});
+from_net :: (fn(e : NetError) -> Result(i32, AnyError))({
+  (r : Result(i32, NetError)) = .Err(e);
+  v := try(r);
+  .Ok(v)
+});
+from_url :: (fn(e : UrlError) -> Result(i32, AnyError))({
+  (r : Result(i32, UrlError)) = .Err(e);
+  v := try(r);
+  .Ok(v)
+});
+from_json :: (fn(e : JsonError) -> Result(i32, AnyError))({
+  (r : Result(i32, JsonError)) = .Err(e);
+  v := try(r);
+  .Ok(v)
+});
+from_encoding :: (fn(e : EncodingError) -> Result(i32, AnyError))({
+  (r : Result(i32, EncodingError)) = .Err(e);
+  v := try(r);
+  .Ok(v)
+});
+from_crypto :: (fn(e : CryptoError) -> Result(i32, AnyError))({
+  (r : Result(i32, CryptoError)) = .Err(e);
+  v := try(r);
+  .Ok(v)
+});
+test("try boxes each of std's typed error enums into AnyError through the blanket impl", {
+  assert(match(from_io(.NotFound), .Ok(_) => false, .Err(err) => (err.is(IoError) && (`${err.*}` == `file or directory not found`))), "IoError");
+  assert(match(from_net(.Other(msg : `no route`)), .Ok(_) => false, .Err(err) => (err.is(NetError) && (`${err.*}` == `no route`))), "NetError");
+  assert(match(from_url(.EmptyInput), .Ok(_) => false, .Err(err) => (err.is(UrlError) && (`${err.*}` == `URL error: empty input`))), "UrlError");
+  assert(match(from_json(.UnexpectedEnd), .Ok(_) => false, .Err(err) => (err.is(JsonError) && (`${err.*}` == `unexpected end of input`))), "JsonError");
+  assert(
+    match(from_encoding(.OddLength(len : usize(3))), .Ok(_) => false, .Err(err) => (err.is(EncodingError) && (`${err.*}` == `encoding error: odd length 3`))),
+    "EncodingError"
+  );
+  assert(
+    match(from_crypto(.Unavailable), .Ok(_) => false, .Err(err) => (err.is(CryptoError) && (`${err.*}` == `crypto: platform random unavailable`))),
+    "CryptoError"
+  );
+});
+
 /// A closure's `try` returns from the closure: `outer` returns an `i32`, and
 /// runs on after the closure's early return.
 outer :: (fn(x : i32) -> i32)({
