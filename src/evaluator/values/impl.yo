@@ -103,7 +103,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, gen_drop_uses_roots, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -8593,6 +8593,9 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
 /// while `ArrayList(H(p))` reaches `H`'s own drop through its element
 /// (`type_reaches_user_drop`'s walk).
 nominal_drop_uses_roots :: (fn(ty : &TypeValue, std_path : &String) -> bool)({
+  // A generator's or coroutine's `Drop` is the compiler's: judged by its
+  // frame (`note_gen_drop_uses_roots`).
+  match(gen_drop_uses_roots(ty), .Some(gd) => return(gd), .None => ());
   if(!is_value_nominal_type(ty) || (nominal_declares_move_only(ty) != String.from("Drop")), {
     return(false);
   });

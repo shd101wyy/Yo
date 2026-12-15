@@ -108,7 +108,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, type_is_second_class, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
@@ -1603,6 +1603,14 @@ _gen_type_for :: (
   g_gen_type_of_key.with_mut({ k : key.clone(), sid : struct_id.clone() }(m) => m.insert(k, sid));
   owned_keys_record(&g_gen_keys_owned, key);
   _register_markers(&struct_id, closure_fid, body, frame_types, env, ctx);
+  // O-4: its drop uses the roots its origin names only through a value the
+  // frame owns (`note_gen_drop_uses_roots`).
+  (drop_uses : bool) = false;
+  (fi : usize) = usize(0);
+  while((fi < frame_types.len()) && !drop_uses, fi = (fi + usize(1)), {
+    drop_uses = type_reaches_user_drop(&frame_types(fi), &ctx.std_path);
+  });
+  note_gen_drop_uses_roots(&struct_id, drop_uses);
   .Ok(ty)
 });
 /// The type a `yield` analysis' locals and the closure's captures give the

@@ -1033,6 +1033,30 @@ _opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList
 _opaque_carries_origin :: (fn(id : &String) -> bool)(
   g_opaque_origins_exist && g_opaque_origin_ids.with({ id : &id.* }(s) => s.contains(id))
 );
+/// GENERATORS G7 with O-4 (REFERENCES_AND_ORIGINS O3, "Drops that use no
+/// root"): a generator's or a coroutine's `Drop` is the compiler's
+/// (`__yo_gen_drop`), which drops the values its frame owns and reads through
+/// no capture, so it uses the roots its origin names only where one of
+/// those values (a capture, a local live across a `yield`) reaches a drop
+/// that does. Recorded per generator struct id when its frame is known
+/// (`note_gen_drop_uses_roots`); `nominal_drop_uses_roots` reads it before
+/// the rule for a written impl.
+(g_gen_drop_uses_roots : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+note_gen_drop_uses_roots :: (fn(struct_id : &String, uses : bool) -> unit)({
+  k := struct_id.clone();
+  g_gen_drop_uses_roots.with_mut({ k, uses }(m) => {
+    _old := m.insert(k, uses);
+  });
+});
+/// The recorded answer for the generator type `ty` (`.None` for any other
+/// type, or a generator whose frame is not known yet).
+gen_drop_uses_roots :: (fn(ty : &TypeValue) -> Option(bool))(
+  match(
+    ty,
+    Rc(.Struct({ id : gd_sid })) => g_gen_drop_uses_roots.with({ gd_sid : &gd_sid.* }(m) => m.get(gd_sid.clone()).cloned()),
+    _ => Option(bool).None
+  )
+);
 /// True if a value of `ty` carries an origin (plans/backlog/REFERENCES_AND_ORIGINS.md
 /// O4, O10; decision 43 step 3): `ty` holds a `Reference` outside a function
 /// type's slots, or an origin argument (an `OriginSet` in a struct's or an
@@ -4870,7 +4894,7 @@ export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
-export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, note_unreturnable_future, future_unreturnable_borrow);
+export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, note_gen_drop_uses_roots, gen_drop_uses_roots, note_unreturnable_future, future_unreturnable_borrow);
 export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
