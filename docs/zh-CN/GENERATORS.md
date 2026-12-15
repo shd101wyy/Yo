@@ -225,6 +225,9 @@ export(main);
 - **已完成的协程会陷入陷阱。** 在 `.Complete` 之后再 `resume` 会 panic，退出码 134，和数组越界一样：
   没有 `T` 可以返回。`Coroutine` 没有 `is_complete`；最近一次的答案就是信号，所以可能再被询问的持有者要自己记录
   `.Complete`。
+- 协程的 `Impl` 类型没有名字。需要把协程停放起来、稍后再恢复的驱动方，用 `type_of` 写出这个类型：
+  `mut(parked) := Option(type_of(c)).None;`，之后 `parked = .Some(c);`。`io.async` 体中的驱动方可以跨
+  `await` 持有协程；`coro` 体本身不能 await。
 - 对协程泛型的函数通过约束接收它，`where(C <: Coroutine(i64)(Yield := String, Return := i64))`，
   [CAPABILITIES.md](./CAPABILITIES.md#会挂起的处理器) 中的驱动函数就是这样做的。
 - 恢复的实参被移入调用并由函数体拥有；交出或返回的值被移出。写成语句的 `yield(v);` 会在函数体恢复处丢弃它收到的实参。

@@ -503,7 +503,7 @@ export(main);
   `Coroutine(R)(Yield := Y, Return := T)`. `c.resume(arg)` answers
   `.Yielded(v)` or `.Complete(r)`; `first` is the first argument, `yield(v)`
   evaluates to the next. `return(v)` or a failed `try` completes it; a resume
-  after that panics (exit 134).
+  after that panics. Park one as `Option(type_of(c))`.
 - `yield` is written in the body itself (E0941); a borrow of a body local or
   by-value capture may not be live across it (E0942): consume with
   `for(xs, ..)`. A recursive `gen` boxes its call (E0944); no `io.await`.

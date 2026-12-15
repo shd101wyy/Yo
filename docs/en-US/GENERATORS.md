@@ -257,6 +257,10 @@ export(main);
   exit code 134, as an index out of bounds does: no `T` is left to return.
   `Coroutine` has no `is_complete`; the last answer is the signal, so a
   holder that may be asked again records `.Complete` itself.
+- A coroutine's `Impl` type has no name. A driver that parks one to resume
+  it later spells the type with `type_of`: `mut(parked) := Option(type_of(c)).None;`,
+  then `parked = .Some(c);`. A driver in an `io.async` body may hold a coroutine
+  across an `await`; the `coro` body itself may not await.
 - A function generic over a coroutine takes it through a bound,
   `where(C <: Coroutine(i64)(Yield := String, Return := i64))`, as the driver
   in [CAPABILITIES.md](./CAPABILITIES.md#handlers-that-suspend) does.

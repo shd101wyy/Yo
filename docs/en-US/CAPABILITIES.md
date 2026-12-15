@@ -284,7 +284,9 @@ export(main);
   the first `yield`. The value of each later `yield` is the answer to the
   request it handed out.
 - The body does not `io.await` (E0945). A driver that has to wait for the
-  answer awaits it between two resumes, in its own `io.async` body.
+  answer awaits it between two resumes, in its own `io.async` body, which may
+  hold the coroutine across the `await`. A driver that resumes later parks the
+  coroutine as `Option(type_of(c))`, since its `Impl` type has no name.
 - The protocol can be stated with `accepts`, `yields` and `completes` on the
   function that returns the coroutine; they run as asserts at each step
   ([GENERATORS.md](./GENERATORS.md#contracts-per-step-accepts-yields-completes)).

@@ -247,7 +247,8 @@ export(main);
   `yield(helper(...))`，每个 `yield` 都写在函数体自己的文本里。
 - 第一次 `resume` 提供函数体的参数，所以在第一个 `yield` 之前什么也没有被询问。之后每个 `yield` 的值，
   就是对它交出的请求的答案。
-- 函数体不做 `io.await`（E0945）。必须等待答案的驱动方，在两次恢复之间、于它自己的 `io.async` 体中 await。
+- 函数体不做 `io.await`（E0945）。必须等待答案的驱动方，在两次恢复之间、于它自己的 `io.async` 体中 await，
+  该体可以跨 `await` 持有协程。稍后才恢复的驱动方把协程停放为 `Option(type_of(c))`，因为它的 `Impl` 类型没有名字。
 - 协议可以在返回协程的函数上用 `accepts`、`yields` 和 `completes` 陈述；它们在每一步作为断言运行
   （[GENERATORS.md](./GENERATORS.md#逐步契约acceptsyieldscompletes)）。
 - 协程不是被调用方能找到的处理器：一次恢复返回到调用之后的语句，一步的失败是协程的 `Return`，即一个
