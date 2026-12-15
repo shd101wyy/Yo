@@ -235,6 +235,33 @@ test("a &mut projection under an ensures that reads its parameter and its result
   assert(q.b == i32(2), "the other field");
 });
 
+// issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md:
+// the exit binding is the result on its way out, not a borrow the body wrote,
+// so returning it is returning the value, whose origin is judged as written.
+RefEnsuresWriter :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+make_writer :: (fn(buf : &mut i32, ensures(buf.* == i32(5))) -> RefEnsuresWriter(buf))({
+  buf.* = i32(5);
+  RefEnsuresWriter(buf)(r : buf)
+});
+drain_writer :: (fn(generic(p : Origin), w : RefEnsuresWriter(p), ensures(true)) -> unit)({
+  w.r.* = i32(-1);
+});
+bump_i32 :: (fn(b : &mut i32) -> bool)({
+  b.* = (b.* + i32(1));
+  true
+});
+comptime_expect_error(
+  a_clause_writing_the_holder_place :: (fn(buf : &mut i32, ensures(bump_i32(buf))) -> RefEnsuresWriter(buf))({
+    RefEnsuresWriter(buf)(r : buf)
+  }),
+  "Cannot write `buf` here"
+);
+test("a &mut holder result under an ensures that reads its parameter", {
+  mut(n) := i32(0);
+  drain_writer(make_writer(&mut n));
+  assert(n == i32(-1), "the holder writes through to the caller's place");
+});
+
 // The `:=` form of the exit binding (a reference result's), lowered when the
 // body never reaches its end.
 test("a reference result whose every path returns under an ensures", {

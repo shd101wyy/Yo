@@ -39,3 +39,21 @@ result's declared origin (`Writer(buf)`), as the unwrapped body's tail does; the
 ## Test
 
 A cli case with the reproducer: `yo check` rc 0 (and `yo compile` + run prints nothing and exits 0).
+
+## Fix
+
+The binding the wrapper threads an exit's value under is the value written at the exit on its way out, not a borrow
+the program wrote, so the second-class rule (decision 18 rule 1, decision 38 A: a result that names a local borrow is
+E0912, a rule about the spelling) does not apply to it: `local_borrow_result_borrow_of` (src/evaluator/utils.yo)
+returns no borrow for a binding the compiler named (`is_contract_exit_name`, src/expr-info.yo, the test #2489's
+`lower_unreached_contract_exit` reads too). The value is still judged: `return_check` reads the binding's places, so
+a holder that lends a parameter its origin does not name is E0923, as at the written tail. The binding's borrow
+covers the clauses read-only (`local_borrow_register`, the same change as
+`issues/fixed/2026-12-15-a-reference-result-with-an-ensures-rejects-an-indexed-place-as-its-value.md`), so the
+reproducer's `ensures(buf.* == i32(5))` reads `buf` while the result holds it, and a clause that writes it is E0911.
+
+A holder over a local of the body is still rejected, but as E0911 on the hidden binding, not as the E0912 the function
+without the clause reports: `issues/2026-12-15-a-result-rule-under-a-run-time-ensures-reports-the-hidden-exit-binding.md`.
+
+Test: `tests/contracts-every-return.test.yo` ("a &mut holder result under an ensures that reads its parameter": the
+reproducer's `make_writer` and `drain_writer`, run end to end).

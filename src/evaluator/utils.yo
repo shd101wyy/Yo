@@ -10392,13 +10392,18 @@ is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
 /// (`y`) or a place reached from it through the field steps the place model
 /// tracks (`y.x`) — so the expression naming the function's result names the
 /// BORROW, which is second-class, not the value it reads through.
+/// The run-time `ensures` check's binding of an exit's value
+/// (`is_contract_exit_name`) names no borrow a program wrote: it is the
+/// value written at the exit on its way out, so the result is that value,
+/// whose origin `return_check` judges through the binding's places
+/// (issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md).
 local_borrow_result_borrow_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(LocalBorrowInfo))(
   cond(
     local_borrow_result_is_place(e) => match(
       local_borrow_place_of(e, env, ctx),
       .Some(p) => match(
         local_borrow_info_of(p.root_name.clone(), &p.root_decl),
-        .Some(lbi) => if(_lb_places_are_str_parameter_referents(&lbi, env), Option(LocalBorrowInfo).None, Option(LocalBorrowInfo).Some(lbi)),
+        .Some(lbi) => if(_lb_places_are_str_parameter_referents(&lbi, env) || is_contract_exit_name(&lbi.decl), Option(LocalBorrowInfo).None, Option(LocalBorrowInfo).Some(lbi)),
         .None => Option(LocalBorrowInfo).None
       ),
       .None => Option(LocalBorrowInfo).None
