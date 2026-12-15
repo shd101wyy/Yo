@@ -214,3 +214,82 @@ test("the siblings: a &&T reborrow, a bare &mut &mut T binding, a &mut &T receiv
   rdp := &mut rd;
   assert(rdp.rr_peek() == i32(11), "the receiver rdp fills the &mut &i32 slot");
 });
+// A member read on a reference VALUE reads through it (§4: `.` reads through
+// `&`/`&mut`, a reference has no members of its own): `c := pp.*` on
+// `pp : & &T` binds the `&T` itself, and `c.n` is `c.*.n`
+// (issues/fixed/2026-12-14-a-field-read-through-a-reference-value-bound-by-value-is-an-internal-error.md).
+_RrFoo :: struct(n : i32);
+impl(_RrFoo, get : (fn(self : &Self) -> i32)(self.n));
+_RrBar :: struct(f : _RrFoo, k : i32);
+rr_idf :: (fn(x : &_RrFoo) -> &_RrFoo)(x);
+rr_idg :: (fn(generic(U : Type), a : &U) -> &U)(a);
+rr_param_read :: (fn(pp : & &_RrFoo) -> i32)({
+  c := pp.*;
+  (c.n + pp.n)
+});
+test("a field read on a reference value reads through it", {
+  f := _RrFoo(n : i32(1));
+  p := &f;
+  pp := &p;
+  c1 := p;
+  assert(c1.n == i32(1), "c := p, a reference binding");
+  c2 := rr_idf(p);
+  assert(c2.n == i32(1), "c := idf(p), a projection's result");
+  c3 := pp.*;
+  assert(c3.n == i32(1), "c := pp.*, the reference pp refers to");
+  c4 := pp.clone();
+  assert(c4.n == i32(1), "c := pp.clone(), the clone lowering's reference");
+  d4 := c4;
+  assert(d4.n == i32(1), "d := c, a copy of the reference value");
+  assert(c4.*.n == i32(1), "the explicit c.*.n");
+  (c5 : &_RrFoo) = pp.clone();
+  assert(c5.*.n == i32(1), "an annotated binding");
+  assert(c5.n == i32(1), "an annotated binding read through");
+});
+test("the siblings: a deref, a & &T name, a tuple, a nested field, a call, a parameter", {
+  f := _RrFoo(n : i32(2));
+  p := &f;
+  pp := &p;
+  assert(pp.*.n == i32(2), "pp.*.n reads through the reference pp.* names");
+  assert(pp.n == i32(2), "pp.n reads through both references");
+  assert(pp.*.*.n == i32(2), "the explicit chain");
+  c := pp.*;
+  assert(c.get() == i32(2), "a method on the referent");
+  assert(c.n.abs() == i32(2), "a method on a field read through it");
+  t := (i32(3), i32(4));
+  tp := &t;
+  tpp := &tp;
+  tc := tpp.*;
+  assert(tc.1 == i32(4), "a tuple element through the reference");
+  b := _RrBar(f : _RrFoo(n : i32(5)), k : i32(6));
+  bp := &b;
+  bpp := &bp;
+  bc := bpp.*;
+  assert(bc.f.n == i32(5), "a nested field through the reference");
+  assert(bc.k == i32(6), "a sibling field");
+  assert(rr_idg(&p).n == i32(2), "a call's &&T result, read through");
+  assert(rr_idg(&p).*.n == i32(2), "its .* read through");
+  assert(rr_param_read(&p) == i32(4), "a & &T parameter's pp.* and pp");
+});
+test("a member a reference value's referent lacks is the referent's error", {
+  f := _RrFoo(n : i32(1));
+  p := &f;
+  pp := &p;
+  c := pp.*;
+  comptime_expect_error(c.nope, "nope");
+  bx := Box.new(_RrFoo(n : i32(1)));
+  bxp := &bx;
+  bxpp := &bxp;
+  bxc := bxpp.*;
+  comptime_expect_error(bxc.n, "`bxc` has type `&Box(_RrFoo)`");
+  comptime_expect_error(bxc.n, "write `bxc.*.*.n`");
+  assert(bxc.*.*.n == i32(1), "the explicit chain");
+  comptime_expect_error(c.n = i32(2), "is a `&` borrow, which is read-only");
+});
+test("a field write through a &mut &mut T writes the referent", {
+  mut(f) := _RrFoo(n : i32(1));
+  mut(p) := &mut f;
+  pp := &mut p;
+  pp.n = i32(5);
+  assert(f.n == i32(5), "pp.n writes f through both references");
+});
