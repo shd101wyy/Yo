@@ -2,11 +2,15 @@
 
 **Severity:** S3 — every panic raised through std's `panic`/`assert` names the same line inside `std/assert.yo`, so the message never points at the call that failed; the program still aborts with the right message.
 
-**Status:** open. Found 2026-10-24 while writing the undefined-behavior table of
+**Status:** fixed. Found 2026-10-24 while writing the undefined-behavior table of
 `plans/backlog/ALLOCATOR_PLACEMENT.md` (§4: an arena deinit under a live block is a defined panic). Re-scoped the
 same day when `std/arena` was deleted: the first repro was `Arena.deinit`'s panic; the defect is every std
 `panic`/`assert`, so the repro is now a plain `assert` (the file was renamed from
-`2026-10-24-arena-deinit-panic-reports-the-assert-site-not-the-callers.md`).
+`2026-10-24-arena-deinit-panic-reports-the-assert-site-not-the-callers.md`). Fixed in v0.2.89 by C6
+Generation B (lane `v0289/c6b`, VERDICTS-108 §4): the `std/assert.yo` five, the prelude's `Option`/`Result`
+`unwrap`/`expect` (with `unwrap_err`/`expect_err`) and `std/testing`'s `bench`/`bench_auto` take
+`(loc : SourceLocation) ?= caller_location()` and forward it, and `panic` ends in `__yo_panic(msg, loc)`.
+Test: `tests/cli-cases/std-panics-report-the-callers-site`.
 
 ## Repro
 

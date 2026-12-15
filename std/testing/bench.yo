@@ -153,7 +153,9 @@ export(black_box);
 // bench
 // ============================================================================
 /// Run `body` for `iterations` times and return timing statistics.
-bench :: (fn(name : &str, iterations : u64, body : &mut Impl(FnMut() -> unit)) -> BenchResult)({
+bench :: (
+  fn(name : &str, iterations : u64, body : &mut Impl(FnMut() -> unit), (loc : SourceLocation) ?= caller_location()) -> BenchResult
+)({
   // A zero-iteration benchmark has no answer, and the sentinels used to
   // compute one: `min_ns` stayed at i64::MAX and `max_ns` at 0, so the result
   // violated its own `min_ns <= max_ns` invariant and `to_string()` printed
@@ -164,8 +166,9 @@ bench :: (fn(name : &str, iterations : u64, body : &mut Impl(FnMut() -> unit)) -
   // (`ArrayList.with_capacity: capacity overflow`), and it keeps every field
   // of `BenchResult` a real measurement. `bench_auto` can never reach here
   // with 0: its pilot starts at 64 and its scaling clamps `scaled < 1` to 1.
+  // The panic reports `loc`, the caller's site (C6 Generation B).
   if(iterations == u64(0), {
-    __yo_panic("bench: iterations must be >= 1");
+    __yo_panic("bench: iterations must be >= 1", loc);
   });
   mut(total_ns) := i64(0);
   mut(min_ns) := i64(9223372036854775807); // i64::MAX
@@ -236,12 +239,14 @@ _PILOT_MAX_ITERS :: u64(1048576);
 /// for the maximum 100 000 000 iterations — a 3.4 s run on a fast machine and
 /// minutes on a CI runner under sanitizers. Extrapolating from the wall time of
 /// the thing actually being repeated cannot make that mistake.
-bench_auto :: (fn(name : &str, body : &mut Impl(FnMut() -> unit)) -> BenchResult)({
+bench_auto :: (
+  fn(name : &str, body : &mut Impl(FnMut() -> unit), (loc : SourceLocation) ?= caller_location()) -> BenchResult
+)({
   (mut(pilot_iters) : u64) = u64(64);
   (mut(wall_ns) : i64) = i64(0);
   while(true, {
     t_start := Instant.now();
-    _pilot := bench(name, pilot_iters, body);
+    _pilot := bench(name, pilot_iters, body, loc);
     wall_ns = Instant.now().duration_since(t_start).as_nanos();
     cond(
       (wall_ns >= _PILOT_FLOOR_NS) => {
@@ -268,6 +273,6 @@ bench_auto :: (fn(name : &str, body : &mut Impl(FnMut() -> unit)) -> BenchResult
       )
     }
   );
-  bench(name, iterations, body)
+  bench(name, iterations, body, loc)
 });
 export(bench_auto);
