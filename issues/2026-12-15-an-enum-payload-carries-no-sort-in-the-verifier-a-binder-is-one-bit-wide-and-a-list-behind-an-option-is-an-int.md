@@ -124,3 +124,6 @@ Open. A fix carries the payload's sort: on `Proj`, or looked up from the datatyp
 `_term_width` answers the payload's width; and a payload type with no sort is a subset error where the value is
 used, not an `Int` accessor. It needs a `tests/spec` case with each reproducer that proves, and a twin of the
 first whose index is not known to be below `xs.len()` that is still `refuted`.
+
+No test is added with this filing: it came with a docs-only PR (#2468), and the `tests/spec` cases above,
+which fail today, land with the fix.

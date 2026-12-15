@@ -110,12 +110,13 @@ but in Coq and HOL4, not in themselves. M4 would be a first of its kind;
 M1–M3 are each already a stronger statement than any competitor makes
 about its toolchain.
 
-*Checked again 2026-12-14:* one more component is in Dafny. The Rust backend
-is `Source/DafnyCore/Backends/Rust/Dafny-compiler-rust.dfy` (189,672 bytes at
-tree `2914c3b221a0`), with `Dafny-compiler-rust-proofs.dfy` beside it: "These
-modules do not contain any compiled code because they only proves properties
-about DCOMP". The claim stands: those proofs are about the backend's AST, and
-the resolver, the Boogie translation and Z3 are not verified
+*Checked again 2026-12-14:* one more component is in Dafny than the paragraph
+says. The Rust backend is written in Dafny, `Source/DafnyCore/Backends/Rust/*.dfy`,
+chiefly `Dafny-compiler-rust.dfy` (189,672 bytes at tree `2914c3b221a0`), with
+`Dafny-compiler-rust-proofs.dfy` beside it: "These modules do not contain any
+compiled code because they only proves properties about DCOMP". The claim
+stands: those proofs are lemmas about the backend's identifier escaping (that
+it is invertible), and the resolver, the Boogie translation and Z3 are not verified
 ([`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) §8).
 
 ## Baseline — measured 2026-09-18 (pre-VBD), re-derived at V5 Generation B

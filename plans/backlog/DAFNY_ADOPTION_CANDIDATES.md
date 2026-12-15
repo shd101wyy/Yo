@@ -33,13 +33,15 @@ precedents [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) and
 2. **The integer model is the largest difference to a reader.** Dafny's `int` has no upper bound; Yo's `i32` is
    32 bits (D6). Five places in the ports meet it: `Abs` at the minimum, Exercise 2, Exercise 6's `n + 2`, the
    binary search's `(low + high) / 2`, whose fix Dafny's manual gives for its own bounded types, and the `i + 2`
-   inside two Fibonacci invariants. Overflow is not an obligation, so `Abs` with no contract is `ok — no
+   that two Fibonacci invariants reach after a step (`fib(i + 1)` at the next `i`). Overflow is not an obligation, so `Abs` with no contract is `ok — no
    obligations` although it aborts at the minimum (DA3).
 3. **Two verifier gaps turn a refutation into a timeout.** A `while` whose body does not begin with
    `invariant(...)` is a subset error, where the tutorial's first `Find` simply has none (DA1). And a recursive
    `logic` function unfolds with no bound: `assert(fib(u32(0)) == u32(1))` spends the whole budget as `unproven`
-   where Dafny refutes it at once. Five of the six `unproven` definitions have a counter-example that the solver
-   does not find in the budget; the sixth is the binary search's overflowing midpoint (DA2).
+   where one unfolding decides it, and Dafny's default fuel bounds the unfolding (§11.2.8; Dafny itself was not
+   run). All six `unproven` definitions have a counter-example that the solver does not find in the budget. Five
+   of them reach a recursive `logic` function (DA2); the sixth is the binary search's overflowing midpoint, whose
+   counter-example appears once a `requires` narrows the length (§4.3 item 1).
 4. **Of the 11 `refuted`, 7 are the tutorial's own lessons** (a false assertion, an invariant that is not
    maintained, a loop that makes no progress), 3 meet the integer model at the minimum or at the midpoint, and 1,
    Exercise 6, is both. Each counter-example names the values, as Dafny's does.
@@ -1307,10 +1309,16 @@ at its own obligation.
 obligation that needed it, instead of a subset error that names the loop.
 
 **Cost and risk.** S: one branch. The risk is an `ok` that proves less than a reader assumes, the code before and
-after the loop only; the obligation count in the report already says how much was asked.
+after the loop only; the obligation count in the report already says how much was asked. A second risk is the
+other direction: a contract-less function with such a loop is `outside-subset` today, which passes outside a
+strict-pragma module (inside one it already fails, D13). Walked with `invariant(true)`, an index read or a
+divisor in its loop owes `index-in-bounds` or `divisor-nonzero` with no fact about the loop's variables, and can
+become `unproven` or `refuted`: the AoRTE value D8 is for, and a new failure in a `yo verify` that passes today.
 
 **Verdict: adopt, S. Confidence 90%.** What would decide it: a run of `tests/spec/fixtures` before the change,
-to list the fixtures that expect today's message.
+to list the fixtures that expect today's message (at least `tests/spec/fixtures/negative/subset-while.yo`,
+whose `sum_to` exists to pin it), and a `yo verify` of `std/` and `tests/spec` before and after, to count the
+contract-less loops that change outcome.
 Affects: FV's subset table; the manual's loop section, both languages.
 
 ### DA2 A recursive `logic` function unfolds a bounded number of times
@@ -1474,10 +1482,11 @@ Made in this PR, each dated where it stands.
    (§4.3 item 3). DA2.
 3. **One Dafny backend is written in Dafny** (`SELF_VERIFICATION.md` :101-111). The paragraph says the
    Dafny→Dafny backend is "the one Dafny-written compiler component". At tree `2914c3b221a0` (2026-12-14) the
-   Rust backend is `Source/DafnyCore/Backends/Rust/Dafny-compiler-rust.dfy`, 189,672 bytes and 4,551 lines, with
-   `Dafny-compiler-rust-proofs.dfy` beside it: "These modules do not contain any compiled code because they only
-   proves properties about DCOMP". The claim the paragraph calibrates stands: those proofs are about the backend's
-   AST, and the resolver, the Boogie translation and Z3 are not verified.
+   Rust backend is written in Dafny (`Source/DafnyCore/Backends/Rust/*.dfy`), chiefly `Dafny-compiler-rust.dfy`,
+   189,672 bytes and 4,551 lines, with `Dafny-compiler-rust-proofs.dfy` beside it: "These modules do not contain
+   any compiled code because they only proves properties about DCOMP". The claim the paragraph calibrates stands:
+   those proofs are lemmas about the backend's identifier escaping (that it is invertible), and the resolver, the
+   Boogie translation and Z3 are not verified.
 4. **FSTAR F7's measurement** ([`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) F7). "(iii) on
    measurement" now has one: §4.3 item 3.
 
