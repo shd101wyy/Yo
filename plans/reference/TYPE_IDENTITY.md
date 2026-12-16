@@ -116,6 +116,10 @@ What flow no longer accepts:
 - an empty name as a wildcard: `struct(y : bool)` is not an `A :: struct(x : i32)`, and
   `enum(Blue)` is not an `E :: enum(Red, Green)`;
 - an equal name as proof: two modules' `P` with different fields are two types;
+- an equal name and an equal shape: two `::`-named `struct` or `newtype` declarations are two types
+  whatever their names and fields, so one module's `Token :: newtype(_v : u64)` is not another's
+  (`_named_struct_decls_differ`,
+  `issues/fixed/2026-12-17-two-same-named-same-shaped-struct-or-newtype-declarations-in-two-modules-flow-into-each-other.md`);
 - a `newtype` or a `ref` object in place of an anonymous value record, and the reverse;
 - a union by name alone: its fields are compared.
 - a `Dyn` with a different trait set, in either direction: `Dyn(A, B)` is not a `Dyn(A)` (no

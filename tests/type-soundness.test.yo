@@ -764,6 +764,41 @@ test("soundness canary: an anonymous record with the same fields flows into a na
   assert(_p31_take(_P31a(x : i32(4))) == i32(4), "the right P");
 });
 // ---------------------------------------------------------------------------
+// issues/fixed/2026-12-17-two-same-named-same-shaped-struct-or-newtype-declarations-in-two-modules-flow-into-each-other.md:
+// a named `struct` or `newtype` is one declaration. Two modules' declarations
+// of one name and one shape are two types to flow, as they are to identity, so
+// no module builds another module's opaque `newtype`; the same declaration
+// reached through a re-export or another spelling of its path is one type.
+// ---------------------------------------------------------------------------
+{ Email : _PnomEmail, UserId : _PnomUserId, Token : _PnomToken, send : _pnom_send, raw : _pnom_raw, spend : _pnom_spend } :: import("./fixtures/nominal-a.yo");
+_PnomB :: import("./fixtures/nominal-b.yo");
+_PnomR :: import("./fixtures/nominal-reexport.yo");
+_PnomA2 :: import("./fixtures/../fixtures/nominal-a.yo");
+_pnom_email_flows :: Type.is_compatible_with(_PnomB.Email, _PnomEmail);
+_pnom_user_id_flows :: Type.is_compatible_with(_PnomB.UserId, _PnomUserId);
+_pnom_token_flows :: Type.is_compatible_with(_PnomB.Token, _PnomToken);
+_pnom_reexport_flows :: Type.is_compatible_with(_PnomR.Email, _PnomEmail);
+_pnom_second_path_flows :: Type.is_compatible_with(_PnomA2.Token, _PnomToken);
+test("soundness: two named declarations of one name and shape are two types", {
+  e := _PnomB.Email(addr : String.from("a@b.c"));
+  comptime_expect_error(_pnom_send(&e), "two different types with the same name");
+  comptime_expect_error(_pnom_raw(_PnomB.UserId(v : u64(7))), "two different types with the same name");
+  comptime_expect_error(_pnom_spend(_PnomB.forge(u64(0))), "two different types with the same name");
+  assert(!_pnom_email_flows, "a struct of the same name and fields from another module");
+  assert(!_pnom_user_id_flows, "a newtype of the same name and field from another module");
+  assert(!_pnom_token_flows, "an opaque newtype of the same name and field from another module");
+});
+test("soundness canary: one declaration through two import paths is one type", {
+  assert(_pnom_reexport_flows, "a re-export is the same declaration");
+  assert(_pnom_second_path_flows, "another spelling of the path is the same declaration");
+  e := _PnomR.Email(addr : String.from("a@b.c"));
+  assert(_pnom_send(&e) == usize(5), "the re-exported Email is the Email send takes");
+  t := match(_PnomR.issue(u64(4)), .Some(v) => v, .None => panic("issue refuses only zero"));
+  assert(_pnom_spend(t) == u64(25), "the re-exported issue builds the Token spend takes");
+  u := match(_PnomA2.issue(u64(5)), .Some(v) => v, .None => panic("issue refuses only zero"));
+  assert(_pnom_spend(u) == u64(20), "a Token through another path spelling");
+});
+// ---------------------------------------------------------------------------
 // issues/fixed/ctfe-memo-merges-an-anonymous-struct-with-a-named-struct.md
 // (Phase 3.4): the CTFE memo keys on identity, so `Type.eq` and an
 // instantiation do not depend on what ran first.
