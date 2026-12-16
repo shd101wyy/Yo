@@ -40,16 +40,36 @@ help: read the value out first — copy it into an owned local (`v := h;`) and r
 With the result written as `H(r : &mut xs.*)` instead of `h := …; h` the program checks clean, and `return_check`
 accepts it: its origin names only the parameter `xs`, which the elided result origin covers.
 
-## Root cause (to confirm)
+## Root cause
 
 `bind` registers a holder's loans as local-borrow entries under the holder's name, the same table a reference binding
 `y := &mut x` uses. The function-result escape check (`local_borrow_result_borrow_of`, from `begin.yo`'s `return` and
 result-chain paths) finds an entry for `h` and rejects it as a second-class borrow (decision 18 rule 1). It does not
 tell a reference binding, which is the borrow itself, from a holder, whose value carries an origin that `return_check`
-judges. `issues/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md` is the
+judges. `issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md` is the
 same check reached through a contract wrapper's hidden binding.
 
 ## Test
 
 The reproducer as a positive program (`tests/origins/unsound/…-pos.yo`, or a test in `tests/local-borrows.test.yo`)
 that fails before the fix and checks after. A holder of a local's lend returned by name stays E0912.
+
+## Fix
+
+Fixed 2026-12-16 on `v0290/gen-capture`, where the generator fix made the shape common: a generator that borrows a
+parameter (`g := gen({ ys : &mut xs.* }() => …); g`) is such a holder, and so is the hidden result of a function with an
+`ensures`.
+
+- `local_borrow_result_borrow_of` (`src/evaluator/utils.yo`) no longer treats a place rooted at a holder that `bind`
+  registered as the borrow itself (`_lb_root_is_bound_holder`: a bound holder that is not a reference binding).
+  Returning it is judged by `return_check`, as the same value written as the result is. A reference parameter's places
+  forward, and a local's are E0912 ("Cannot return a value holding `xs`: the origin names a local of this function").
+  A reference binding (`y := &x; y`) is still "Cannot return the local borrow `y`".
+- A typed declaration whose declared type hides the value's type binds the value's origin
+  (`src/evaluator/exprs/assignment.yo`: an opaque `Impl(...)` declared type, `is_opaque_impl_type`, or a value whose
+  own type carries an origin). The checked exit's `(__yo_contract_ret_K : Impl(Iterator(...))) = body` is one. Before,
+  its holder had no entries, so the return rule read the hidden local's own place and rejected it.
+
+Tests: `tests/local-borrows.test.yo` ("a holder of a parameter's lend is returned by its name", and the E0912 for a
+local's lend), `tests/generators.test.yo` ("a local generator that borrows a parameter is returned (G7)", bound and
+under an `ensures`).

@@ -28,7 +28,7 @@ use_it :: (fn(ensures(r == i32(5))) -> (r : i32))({ mut(x) := i32(0); drain(f(&m
 ## Reproducer
 
 Not yet reached by a running program on 2026-12-14: the holder shape above stops first at
-`issues/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md` (E0912 on the contract
+`issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md` (E0912 on the contract
 wrapper's hidden result), and `gen(...).map(f)` in an `Impl(Iterator)` result stops at E0613 (the closure type cannot be
 inferred). Once the E0912 bug is fixed, the holder shape above is the reproducer; the v0.2.88 seed already proves the
 generator analogue `use_elsewhere` (see the S1-a doc), which shows the walk's behaviour.

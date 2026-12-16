@@ -85,6 +85,12 @@ origin-carrying value (`bind`'s freeze, `return_check`, the `Escapable` bound) a
   capture, so it uses the origin's roots only through a frame value that reaches such a drop
   (`note_gen_drop_uses_roots`, read by `nominal_drop_uses_roots`). Without this, every binding of a borrowing generator
   kept its loans to the end of its scope (O-4): a write to a borrowed place after the generator's last use was E0911.
+- A generator that borrows a parameter, bound and then returned (`g := gen({ ys : &mut xs.* }() => …); g`), or returned
+  from a function with an `ensures` (whose checked exit binds the result to a hidden name), was E0912 once its value
+  carried the origin. Two older bugs caused it, and both are fixed here:
+  `issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md` and
+  `issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md`. The
+  spec fixture `yields-mut-param-generator`'s `h` is that shape.
 
 Verdicts: the reproducer, the `{ b }` form and a coroutine's `{ &mut log }` are E0911. A borrowing local generator
 returned is E0912, and one bound to a block result that outlives the place is E0911. A boxed one is E0909, and so is
