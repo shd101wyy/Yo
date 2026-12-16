@@ -13,7 +13,7 @@ claim about Dafny cites its reference manual (development version, read 2026-12-
 *Judgment* marks an assessment.
 
 Companions, which this document builds on and does not repeat: [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md)
-(FV; D6, D7, D12), [`SPEC_AND_PROOF.md`](SPEC_AND_PROOF.md) (the mode split against Dafny's),
+(FV; D6, D7, D12), [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) (the mode split against Dafny's),
 [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1 to T4),
 [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) (TPD; E2, E6, E7),
 [`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) (F7, F15),
@@ -58,7 +58,7 @@ precedents [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) and
 | Doc | What it says about Dafny | Gap |
 | --- | --- | --- |
 | FV | "Dafny-style" (:1); D6 keeps bitvectors; D12 took partial correctness as "Dafny's stance" until this PR corrected it (:393, :1980, :2136) | Dafny has no such default (§8) |
-| [`SPEC_AND_PROOF.md`](SPEC_AND_PROOF.md) §2 | The modes against Dafny's `function`, `ghost function`, `lemma` and `method` (:87); a contracted executable function is not callable from a specification, "Dafny's rule for a `method`" (:238); `requires` on a spec function, Dafny's rule, tried and dropped (:260, :363) | The mode split, decided. Nothing on loops, integers or operators |
+| [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) §2 | The modes against Dafny's `function`, `ghost function`, `lemma` and `method` (:87); a contracted executable function is not callable from a specification, "Dafny's rule for a `method`" (:238); `requires` on a spec function, Dafny's rule, tried and dropped (:260, :363) | The mode split, decided. Nothing on loops, integers or operators |
 | [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §3, §4 | Dafny 82.2% in Vericoding and 49.4% in AlgoVeri; E2 `assert_by` "following Dafny §8.17"; E6, lemmas "on the Dafny `Std/Arithmetic` layout"; T2-lite, auto-induction "as Dafny does by default" | The numbers and three items. The tool was not read |
 | [`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) F7, F10 | Fuel and `calc`, as F\* has them | F\*'s Dafny, one line each |
 | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) :209-221 | "Dafny's answer, adopted here": a spec function gets a symbol and a definitional axiom "with fuel 1" | The axiom landed; the bound did not (§4.3) |

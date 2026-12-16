@@ -2,7 +2,7 @@
 
 **Severity:** S3: a static rule gap. Decision 18 rule 4 says a borrow of a place that passes through a reference cell may not be live across an `await`. The loop's hidden borrow broke that rule and was never reported. The run-time borrow flag the loop holds (`__borrow_guard`) still makes a conflicting write from another task panic deterministically, so nothing reads freed memory. The program is accepted when it should be rejected.
 
-**Status:** FIXED 2026-11-02 by macro plan B1 (`plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part B, branch `vbd/macro-b1-for-desugar`). Found while gating that desugar.
+**Status:** FIXED 2026-11-02 by macro plan B1 (`plans/archive/MACRO_AND_ISO_REMOVAL.md` Part B, branch `vbd/macro-b1-for-desugar`). Found while gating that desugar.
 
 ## Symptom
 

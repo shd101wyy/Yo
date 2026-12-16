@@ -2,7 +2,7 @@
 
 **Severity:** S2: a file without `pragma(Pragma.AllowUnsafe)` takes an address and dereferences it, the two operations safe code is guaranteed not to perform, by routing them through a derive rule's `.to_expr()` string. No pragma is needed for `derive_rule`.
 
-**Status:** FIXED 2026-12-09 by REMOVE_MACROS RM-3 (`plans/backlog/REMOVE_MACROS.md` §5.6), by construction: `derive_rule`, `comptime_eval` and `.to_expr()` are deleted, so no user string is parsed as `auto-generated://` code. Found 2026-11-30 by the v0.2.82 row-15 lane (VERDICTS-70 row 15), while gating `__yo_drop` to compiler-synthesized code, on develop `0eace61eb` with the v0.2.81 seed.
+**Status:** FIXED 2026-12-09 by REMOVE_MACROS RM-3 (`plans/reference/REMOVE_MACROS.md` §5.6), by construction: `derive_rule`, `comptime_eval` and `.to_expr()` are deleted, so no user string is parsed as `auto-generated://` code. Found 2026-11-30 by the v0.2.82 row-15 lane (VERDICTS-70 row 15), while gating `__yo_drop` to compiler-synthesized code, on develop `0eace61eb` with the v0.2.81 seed.
 
 ## Reproducer
 

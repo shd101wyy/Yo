@@ -1,5 +1,7 @@
 # Generated-code performance: closing the gap to Rust
 
+> **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled: [`POST_VBD_PLAN`](POST_VBD_PLAN.md) lane C, with no release in the roadmap.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: deferred until VBD completes (maintainer: no perf work during VBD); nothing landed. Superseded in part 2026-11-07: CP2c and CP2e are void (decision 46 `Rc` read-only; decision 48 no collector), CP2d is built (`RefCell`), CP2b retargets to G2's `impl(&C, IntoIterator)` cursors, CP1a builds on `&mut T` (decision 43). Entry points after VBD: CP0, then CP2f.
 
 **Status: ACTIVE — measured 2026-10-10, nothing landed yet; CP0 then CP2f

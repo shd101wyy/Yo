@@ -5,7 +5,7 @@
 **Severity:** S1 — while an unwind is travelling, a destructor that calls a function which installs and catches its own handler overwrites the in-flight unwind's value and target: the installer returns the destructor's value instead of its own (`-1` for `100`), and with different types it reads a freed `String` as its result (ASan heap-use-after-free in safe code).
 
 - Filed: 2026-11-28, finding F5 of VERDICTS-95 (Fable 5.2, §7), with its probes `q01` and `q01b`.
-- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
+- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
 - Related: `issues/fixed/2026-10-22-an-unwind-is-lost-when-a-temporary-dropped-after-the-call-runs-a-destructor-that-calls-a-function.md` and `issues/fixed/an-unwind-through-a-frame-whose-destructor-calls-a-function-is-lost.md` fixed the flag half of this; the value and target were never saved.
 
 ## Reproducer

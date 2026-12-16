@@ -3,7 +3,7 @@
 **Severity:** S2 — `yo verify` cannot judge a contracted function that receives a `Result(T, E)` with a user enum `E` from a callee and names no variant of `E`: Z3 rejects the script, so forwarding the error, returning the callee's result unchanged and recovering to a plain value all fail, while rebuilding the error proves.
 
 - Filed: 2026-11-28, finding F9 of VERDICTS-96 (Fable 5.2, §9), with its probe `v06b`.
-- Status: fixed by E-1v of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.83), the verifier PR that makes `try` provable: every `try` forwards a callee's error without naming its variants.
+- Status: fixed by E-1v of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (v0.2.83), the verifier PR that makes `try` provable: every `try` forwards a callee's error without naming its variants.
 
 ## Reproducer
 

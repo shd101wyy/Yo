@@ -3,7 +3,7 @@
 > **Archived 2026-11-28: superseded by VERDICTS-96 (Fable 5.2) before anything
 > in it was built.** The maintainer adopted VERDICTS-96 the same day: `ctl` and
 > `unwind` are deleted and errors are values. The plan of record is
-> [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md). None of the K-items is
+> [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md). None of the K-items is
 > built, and the seven findings of §3 are retired with the mechanism at E-5.
 > §5 (handlers on frames, T1–T9) is the record a generators question starts
 > from (`issues/questions/2026-11-28-generators-on-frames.md`). The text below

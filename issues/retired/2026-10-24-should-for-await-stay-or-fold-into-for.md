@@ -2,7 +2,7 @@
 
 **Kind:** design question. **Decided 2026-10-24 (maintainer, with an independent advisor review): delete
 `for_await` outright.** No desugar and no replacement name. Code writes the explicit loop. The macro plan's B2
-(`plans/backlog/MACRO_AND_ISO_REMOVAL.md`) becomes a deletion, like B3's collection literals. The analysis below
+(`plans/archive/MACRO_AND_ISO_REMOVAL.md`) becomes a deletion, like B3's collection literals. The analysis below
 is the record the decision was made on.
 
 ## The question

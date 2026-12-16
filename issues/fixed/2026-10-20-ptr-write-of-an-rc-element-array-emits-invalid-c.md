@@ -4,7 +4,7 @@
 
 **Status:** fixed (2026-10-20, `feat/macro-b3-collection-constructors`). Found
 while writing `ArrayList(T).from(sink(arr) : Array(T, N))`
-(`plans/backlog/MACRO_AND_ISO_REMOVAL.md` B3), which moves the array into the
+(`plans/archive/MACRO_AND_ISO_REMOVAL.md` B3), which moves the array into the
 list's buffer with one `__yo_ptr_write`.
 
 ## Reproducer

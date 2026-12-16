@@ -142,7 +142,7 @@ Needs the v0.2.80 seed.
 - Adopted after this schedule was written (2026-11-26/27): `Deref` member forwarding deleted, F1 and F2 (moved from
   v0.2.80); VERDICTS-88 (variant patterns: `.V(..)` matches any payload, parentheses exactly when the variant has
   fields); VERDICTS-89 PR A (the `ctl` resume rule); VERDICTS-90 (infer-first for a free generic's binder slot);
-  [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) AFA-0; [`SPEC_AND_PROOF`](../backlog/SPEC_AND_PROOF.md)
+  [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) AFA-0; [`SPEC_AND_PROOF`](../reference/SPEC_AND_PROOF.md)
   PR 0, 1a and 1b; reserved builtin names if ready, else v0.2.82.
 
 **Outcome (2026-11-30).** Every row above is in the release, including the two that no lane had been staffed for
