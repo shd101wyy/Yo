@@ -12562,9 +12562,13 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
       Rc(.FnCall(_, _, Rc(rv_args), _, _)) => match(
         rv_args.get(usize(1)).cloned(),
         .Some(rv_star) => if(ast_expr_is_atom_of(&rv_star, "*"), {
-          match(rv_args.get(usize(0)).cloned(), .Some(rv_base) => if(!ast_expr_is_atom(&rv_base), {
-            a = rv_base;
-          }), .None => ());
+          match(
+            rv_args.get(usize(0)).cloned(),
+            .Some(rv_base) => if(!ast_expr_is_atom(&rv_base), {
+              a = rv_base;
+            }),
+            .None => ()
+          );
         }),
         .None => ()
       ),
@@ -12575,18 +12579,20 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
     return(
       match(
         get_variables_from_env(env, ast_expr_token(&a).*.value.*.clone()).last().cloned(),
-        // A shared one only (`is_imm_borrow`: a `&` payload, a binding
-        // of such a call's result); a `&mut` payload is reborrowed.
-        .Some(rv) => if(variable_is_reference_binding(&rv) && (rv.*.is_imm_borrow() && !t_slot_is_mut_ref(&variable_slot_type(&rv))), _ref_payload_held_of(&a, env), Option(ArrayList(OriginRootPlace)).None),
+        // A shared one only (its slot is `&T`: a `&` payload, a binding of
+        // such a call's result); a `&mut` payload is reborrowed.
+        .Some(rv) => if(variable_is_reference_binding(&rv) && match(variable_slot_type(&rv), Rc(.Reference(_, false, _)) => true, _ => false), _ref_payload_held_of(&a, env), Option(ArrayList(OriginRootPlace)).None),
         .None => Option(ArrayList(OriginRootPlace)).None
       )
     );
   });
-  is_field_read := (ast_expr_is_fn_call_of(&a, BF_DOT, Option(usize).Some(usize(2))) && match(
-    Rc.clone(a),
-    Rc(.FnCall(_, _, Rc(rf_args), _, _)) => match(rf_args.get(usize(1)).cloned(), .Some(rf_name) => (ast_expr_is_atom(&rf_name) && !ast_expr_is_atom_of(&rf_name, "*")), .None => false),
-    Rc(.Atom(_, _)) => false
-  ));
+  is_field_read := (
+    ast_expr_is_fn_call_of(&a, BF_DOT, Option(usize).Some(usize(2))) && match(
+      Rc.clone(a),
+      Rc(.FnCall(_, _, Rc(rf_args), _, _)) => match(rf_args.get(usize(1)).cloned(), .Some(rf_name) => (ast_expr_is_atom(&rf_name) && !ast_expr_is_atom_of(&rf_name, "*")), .None => false),
+      Rc(.Atom(_, _)) => false
+    )
+  );
   if(!is_field_read, {
     return(Option(ArrayList(OriginRootPlace)).None);
   });
