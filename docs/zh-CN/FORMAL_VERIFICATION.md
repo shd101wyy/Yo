@@ -412,7 +412,7 @@ copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : Array
 `copy` 可以证出：std 的 `push` 写明了追加的元素，并保持旧元素不变
 （§列表上的序列），这正是不变式所需要的。
 
-`produced(xs).len() <= xs.len()` 是隐式不变式。`break` 以 break 处的状态退出。`continue` 仍会消费当前元素，因此不变式在多产出一个元素的状态上证明。改变所遍历列表的循环体、借用形式 `for(&mut xs, x => …)`，以及对列表变量以外之物的 `for` 都是子集错误。
+`produced(xs).len() <= xs.len()` 是隐式不变式。`break` 以 break 处的状态退出。`continue` 仍会消费当前元素，因此不变式在多产出一个元素的状态上证明。不变式是可选的：对列表的 `for` 自身不欠任何不变式、下标或 `decreases` 义务（若 `ensures` 需要一条关于循环所构建内容的事实，仍需写出陈述它的不变式）。读遍历 `for(&xs, x => …)` 以同样方式验证，元素以 `x.*` 读取。改变所遍历列表的循环体、原地形式 `for(&mut xs, x => …)`，以及对区间、映射或列表变量与生成器调用以外的任何迭代器的 `for`（生成器调用的 `for` 见 §生成器的项：`yields`，它需要开头的 `invariant(...)`），目前都是子集错误；`for` 与 `while` 并存，验证器遍历更多来源在计划中（`plans/backlog/VERIFIED_FOR_LOOPS.md`）。
 
 ### 两个列表：`distinct`
 
@@ -990,7 +990,7 @@ refuted  fn@src/math.yo:8 [verify]
 | `break`（退出路径析取）；任意位置的 `continue`（在位点处证明）；`while(true, ...)` | ✅ 已支持（V4.2） |
 | 提前 `return(v)`：一个出口，以 `v` 作为结果满足 `ensures`（§模式）；按含义遍历的函数体（内联的 `logic` 函数、细化谓词、规格透明的被调方）中的 `return` 在子集之外 | ✅ 已支持 |
 | `Box(Dyn(...))` 值（`AnyError`）：不透明，可以传递、被 `match` 绕过，但从不被读取或比较；`dyn(Box.new(e))` 在检查 `e` 之后构造一个 | ✅ 已支持 |
-| 对 `ArrayList` 变量的 `for`，开头的 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对其他集合的 `for` | ✅ 已支持（R2）；其他为后续阶段 |
+| 对 `ArrayList` 变量的 `for(xs, …)` 或 `for(&xs, …)`，可选的开头 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对生成器调用的 `for`，需要开头的 `invariant(...)`（§生成器的项：`yields`）；`for(&mut xs, …)` 以及对区间、映射和其他迭代器的 `for` | ✅ 已支持（R2、G15b）；其余在 `plans/backlog/VERIFIED_FOR_LOOPS.md` 落地前是子集错误 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
 | 生成器上的 `yields(g, v => P)`（§生成器的项） | ✅ 已支持（G15b） |
 | 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | 运行时断言；`yo verify` 把该函数报告为 `subset-error`，绝不会是 `ok` |
