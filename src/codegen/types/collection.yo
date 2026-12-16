@@ -426,6 +426,18 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
       },
       _ => ()
     );
+    // Tuple elements: a tuple reached only as a container's entry (a
+    // `HashMap(K, V)`'s `Tuple(K, V)`) is the one path to its element types.
+    match(
+      &type,
+      Rc(.Tuple({ field_types : tuple_fts })) => {
+        (mut(ti) : usize) = usize(0);
+        while(ti < tuple_fts.len(), ti = (ti + usize(1)), {
+          match(tuple_fts.get(ti), .Some(tft) => if(!is_function_type(&tft), recur(&tft, context)), .None => ());
+        });
+      },
+      _ => ()
+    );
     // Union fields.
     match(
       &type,
