@@ -739,8 +739,10 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     // At a reference resume type it is the place the argument refers to, as
     // a projection call is (`call_projection_mode`).
     // A reference binding's C local is a `T*`, so the place is read through
-    // one, `&T`'s `T const*` included.
-    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => `(*((${get_type_string(&resumed, &mut context.base)}*)__yo_arg))`,
+    // one, `&T`'s `T const*` included. An UNSIZED place (`&[T]`, `&str`) is
+    // the fat pair itself, as an unsized projection call's result is
+    // (decision 49): `__yo_arg` is that pair.
+    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => if(type_is_sized(&resumed), `(*((${get_type_string(&resumed, &mut context.base)}*)__yo_arg))`, String.from("__yo_arg")),
     // An owned argument the evaluator gave a temporary (a discarded
     // `yield(e);` drops it, C9) is bound to it here.
     // A `yield` written as a statement drops the argument here, where it

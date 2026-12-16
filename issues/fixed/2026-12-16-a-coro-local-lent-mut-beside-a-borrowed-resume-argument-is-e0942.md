@@ -6,7 +6,7 @@ Found 2026-12-16 by the v0.2.90 `wire` lane (COROUTINES C-4) in `std/http/wire.y
 
 ## Reproducer
 
-[`repros/2026-12-16-coro-local-lent-mut-beside-resume-argument.yo`](repros/2026-12-16-coro-local-lent-mut-beside-resume-argument.yo):
+[`repros/2026-12-16-coro-local-lent-mut-beside-resume-argument.yo`](../repros/2026-12-16-coro-local-lent-mut-beside-resume-argument.yo):
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -50,3 +50,9 @@ help: move it into the operand, or `drop(data)` before the `yield`
 ## Recommendation
 
 Note the store's root as a ρ-binding only when its slot type holds a borrow (`_var_holds_borrow(&r.var)`), as the assignment arm already asks of the value (`_carries_rho` checks `_expr_holds_borrow`). The C16 rows that store a borrow (`coro-arg-in-crossing-collection`, `seen : ArrayList(&World)`; `coro-arg-holder-dropped-after-yield`) keep their verdicts, since their targets' types hold a borrow. The test is the reproducer as an accepted `tests/coroutines.test.yo` case, with the corpus re-run in `target` mode.
+
+## Fix
+
+`_taint_walk` (`src/evaluator/builtins/gen.yo`) notes a store's root as a ρ-binding only when the root's own type holds a borrow (`_var_holds_borrow`), for each store `_stores_of` reports: the `f(&mut p, v)` lend, a `&mut` receiver's method call and an assignment through a place. `_stores_of` stays syntactic: it says where a value may go, and the target's type says whether a borrow can be kept there. `ArrayList(u8)` cannot keep one, so `data` is no carrier. A local whose type can hold one (`slot : Option(&World)` lent to a call beside the argument, the `Seen` holder of C16's `coro-arg-in-crossing-collection`) is still a carrier, and E0942 when it is used after a `yield`. The E0923 checks of a store (`_check_rho_exits`) are unchanged.
+
+Test: `tests/coroutines.test.yo` ("a local lent `&mut` beside a borrowed resume argument": the reproducer, run, and the `Option(&World)` twin, still E0942). The reproducer was E0942 with the v0.2.89 seed and with the v0.2.90 union binary (`a52659cc0`).
