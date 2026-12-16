@@ -2888,7 +2888,11 @@ static void __yo_io_cleanup(void) {
   // retire its record. A parked pipe read is retried by the tick, not
   // performed by the kernel, so nothing writes into its buffer once it is off
   // the list. Left on the list, a loop re-initialized on this thread would
-  // retry a stale read and decrement the pending count zeroed below.
+  // retry a stale read and decrement the pending count zeroed below. The
+  // abort takes a read off the list through its cancel function, which drops
+  // the list's reference, and aborting one task can abort another parked
+  // here (a parent's abort walk), so the snapshot holds a reference of its
+  // own to each read until every abort is done.
   {
     size_t abortable = 0;
     for (__yo_win_pipe_read_t* pr = __yo_win_pipe_reads; pr; pr = pr->next) {
@@ -2900,9 +2904,13 @@ static void __yo_io_cleanup(void) {
         size_t i = 0;
         for (__yo_win_pipe_read_t* pr = __yo_win_pipe_reads; pr; pr = pr->next) {
           snapshot[i++] = pr->future;
+          __yo_incr_rc((void*)pr->future);
         }
         for (i = 0; i < abortable; i++) {
           __yo_io_teardown_abort_waiters(snapshot[i]);
+        }
+        for (i = 0; i < abortable; i++) {
+          __yo_decr_rc((void*)snapshot[i]);
         }
         __yo_free(snapshot);
       }
