@@ -1081,7 +1081,7 @@ are deliberate:
 
 | | Mojo | Yo |
 | --- | --- | --- |
-| what an origin is | the one owning variable a value came from — a singular provenance token, split into `ImmOrigin`/`MutOrigin` kinds | a **set of places** (parameter places, spelled unions `(p, q)`, later field paths); mutability lives in the reference (`&`/`&mut`), not in the origin kind |
+| what an origin is | the owning variables a value came from, joined by union (`ref[a, b]`, `origin_of(a, b)`; a union is mutable only if every member is), split into `ImmOrigin`/`MutOrigin` kinds | a **set of places** (parameter places, spelled unions `(p, q)`, later field paths); mutability lives in the reference (`&`/`&mut`), not in the origin kind |
 | who writes it | the compiler, transparently; a user writes it around pointer indirection, and `origin_of(x)` recovers one | the author, at every contract (`generic(p : Origin)`, `&(T, p)`), because Yo is written by LLMs; elision is four stated defaults the checker verifies |
 | where it attaches | the argument-convention system (`ref[o]` beside the borrowed/mut conventions) and `origin=` slots on `Pointer` | the type itself: a reference is a type taking the origin as a trailing argument, uniform in every type position, container and cell |
 | storage | a struct gains an origin parameter and threads it into each `Pointer`'s `origin=` slot | any composite or cell gains the origin parameters of its fields' types (O4) — the same capability with no per-pointer slot |
@@ -1090,8 +1090,8 @@ are deliberate:
 
 Both reject Rust's region machinery — no outlives lattice, no variance, no
 higher-ranked bounds — and both make checking parametric. The name is
-shared; the shape is not: Mojo's origin is singular provenance the compiler
-writes, Yo's is a declared place set the author writes.
+shared; the shape is not: Mojo's origin is provenance (a union of owning
+variables) the compiler writes, Yo's is a declared place set the author writes.
 
 ### Is this still mutable value semantics? (maintainer's question, 2026-10-20)
 
