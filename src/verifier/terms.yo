@@ -188,8 +188,10 @@ VcTermNode :: enum(
   /// Datatype tester `(is-<Ctor> t)` — a match arm's discriminator.
   Test(ctor : String, t : Rc(Self)),
   /// Datatype field projection `(<Ctor>-<idx> t)` — a match arm's
-  /// pattern binding.
-  Proj(ctor : String, idx : usize, t : Rc(Self)),
+  /// pattern binding. `sort` is the accessor's declared sort when the
+  /// builder knows it (an enum payload's, a list's `len`): `_term_width`
+  /// reads a payload's width from it.
+  Proj(ctor : String, idx : usize, t : Rc(Self), sort : Option(VcSort)),
   /// Quantifier with explicitly-typed bound variables. `triggers`
   /// carries E-matching patterns (each rendered as its own `:pattern`
   /// attribute — an OR of independently sufficient patterns); empty =
@@ -217,10 +219,20 @@ VcTerm :: Rc(VcTermNode);
 // subterm adds no back edge. So no term reaches itself.
 /// One declared constant of a query.
 VcDecl :: struct(name : String, sort : VcSort);
-/// One uninterpreted function symbol (R2: a recursive `logic` function), rendered
-/// as `(declare-fun <name> (<args>) <result>)` before the axioms that
-/// define it.
-VcFunDecl :: struct(name : String, args : ArrayList(VcSort), result : VcSort);
+/// One function symbol, rendered before the axioms. With no `body` it is
+/// uninterpreted (R2: a recursive `logic` function, which its axioms
+/// define): `(declare-fun <name> (<args>) <result>)`. With a `body` over
+/// `params` it is a definition, `(define-fun <name> ((<p> <arg>) ...)
+/// <result> <body>)`: a transparent callee that does not recurse, which
+/// the solver expands at each application, so no query through it is
+/// quantified.
+VcFunDecl :: struct(
+  name : String,
+  args : ArrayList(VcSort),
+  result : VcSort,
+  (params : ArrayList(String)) ?= ArrayList(String).new(),
+  (body : Option(VcTerm)) ?= Option(VcTerm).None
+);
 /// One assumed term of a query. The optional name participates in unsat
 /// cores (`(! term :named <name>)`) so a proof failure can name the
 /// smallest violated clause.

@@ -393,6 +393,30 @@ test("a recursive transparent callee needs decreases: is_even unfolds, spin is r
   assert(rp.subset_construct.contains("calls itself without decreases"), `liar must name spin's missing decreases, got: ${rp.subset_construct}`);
 });
 
+test("a false ensures through a transparent callee that does not recurse is refuted, naming the input", {
+  if(!_have_z3(), {
+    return(());
+  });
+  // `_pos` is a `define-fun`, not a quantified axiom: the query is
+  // quantifier-free, so `first = 0` comes back as a model instead of an
+  // `unknown` once the solver's budget runs out.
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/transparent-callee-false-ensures.yo"), io);
+  rp := _first_outcome(&reports, String.from("refuted"), String.from("exits ensures(r >= 10)"));
+  assert(_refuted_with(&rp, String.from("ensures#"), String.from("first = ")), "the counter-example must name the input first");
+});
+
+test("an enum payload carries its sort: a binder indexes and divides at its width, a borrowed list is a list", {
+  if(!_have_z3(), {
+    return(());
+  });
+  ok_reports := _verify_fixture(String.from("./tests/spec/fixtures/valid/enum-payload-sort.yo"), io);
+  assert(ok_reports.len() > usize(0), "the fixture must register its functions");
+  assert(_count_outcome(&ok_reports, String.from("ok")) == ok_reports.len(), "at_payload, by_payload and len_of must verify (each was a solver-error)");
+  bad_reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/enum-payload-index-unbounded.yo"), io);
+  rp := _first_outcome(&bad_reports, String.from("refuted"), String.from("at_payload_unbounded index"));
+  assert(_refuted_with(&rp, String.from("index-in-bounds"), String.from("o = ")), "the index obligation must refute naming o");
+});
+
 test("a call binds a labelled argument and an omitted default as it does at run time", {
   if(!_have_z3(), {
     return(());
