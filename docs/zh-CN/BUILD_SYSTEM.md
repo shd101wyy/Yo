@@ -117,6 +117,7 @@ test_step.depend_on(tests);
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
+| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | 验证器已证明的检查是否离开二进制（[已证明的检查](#已证明的检查)） |
 
 ### `StaticLibrary`
 
@@ -126,6 +127,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | 验证器已证明的检查是否离开库 |
 
 ### `SharedLibrary`
 
@@ -135,6 +137,7 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
+| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | 验证器已证明的检查是否离开库 |
 
 共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。
 
@@ -185,6 +188,30 @@ mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模�
 | `Sanitize.None`    | 不使用检测器（默认）               |
 | `Sanitize.Address` | AddressSanitizer 内存错误/泄漏检测 |
 | `Sanitize.Leak`    | LeakSanitizer 仅检测泄漏           |
+
+### 已证明的检查
+
+| 值                   | 编译器选项               | 描述 |
+| -------------------- | ------------------------ | ---- |
+| `ProvedChecks.Keep`  | `--proved-checks keep`   | 每个运行期检查都保留，无论是否已证明（默认） |
+| `ProvedChecks.Erase` | `--proved-checks erase`  | 验证器已证明的守卫或 `ensures` 断言离开二进制 |
+
+证明移除什么是构件的设置，从不是源文件的设置：没有任何 pragma 会擦除检查。
+`Erase` 只移除其证明不依赖任何运行期未检查之事的检查，规则见
+[由证明移除的检查](FORMAL_VERIFICATION.md#由证明移除的检查--proved-checks)；
+没有求解器时什么都证明不了，所以两个值构建出同一个程序。
+`yo build --dry-run` 会标出每个以 `Erase` 构建的构件：
+
+```yo
+build :: import("std/build");
+
+app :: build.executable(.{
+  name : "app",
+  root : "./src/main.yo",
+  optimize : build.Optimize.ReleaseFast,
+  proved_checks : build.ProvedChecks.Erase
+});
+```
 
 ### 编译目标
 

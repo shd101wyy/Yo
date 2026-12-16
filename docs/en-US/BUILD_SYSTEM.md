@@ -119,6 +119,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `target`    | `comptime_str` | `target_host`      | Target triple (e.g. `"wasm32-unknown-emscripten"`) |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
+| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | Whether a check the verifier proved leaves the binary ([Proved checks](#proved-checks)) |
 
 ### `StaticLibrary`
 
@@ -128,6 +129,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
+| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | Whether a check the verifier proved leaves the library |
 
 ### `SharedLibrary`
 
@@ -137,6 +139,7 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
+| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | Whether a check the verifier proved leaves the library |
 
 Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time.
 
@@ -192,6 +195,31 @@ heap fails the build and names the library (E0966).
 | `Sanitize.None`    | No sanitizer (default)                   |
 | `Sanitize.Address` | AddressSanitizer for memory errors/leaks |
 | `Sanitize.Leak`    | LeakSanitizer for leak detection only    |
+
+### Proved checks
+
+| Value                | Compiler Flag            | Description |
+| -------------------- | ------------------------ | ----------- |
+| `ProvedChecks.Keep`  | `--proved-checks keep`   | Every run-time check stays, proved or not (default) |
+| `ProvedChecks.Erase` | `--proved-checks erase`  | A guard or `ensures` assert the verifier proved leaves the binary |
+
+What a proof removes is the artifact's setting, never a source file's: no
+pragma erases a check. `Erase` removes only a check whose proof rests on
+nothing unchecked at run time, by the rule of
+[Checks a proof removes](FORMAL_VERIFICATION.md#checks-a-proof-removes---proved-checks);
+without a solver nothing is proved, so the two values build the same program.
+`yo build --dry-run` marks each artifact built with `Erase`:
+
+```yo
+build :: import("std/build");
+
+app :: build.executable(.{
+  name : "app",
+  root : "./src/main.yo",
+  optimize : build.Optimize.ReleaseFast,
+  proved_checks : build.ProvedChecks.Erase
+});
+```
 
 ### Compilation Targets
 

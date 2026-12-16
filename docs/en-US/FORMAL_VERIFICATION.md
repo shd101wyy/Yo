@@ -443,10 +443,12 @@ half_witness :: lemma(
 ```
 
 A lemma never runs, so it has no run-time fallback. In `verify+`, an unproven
-function keeps its run-time assert; an unproven lemma leaves nothing behind.
-So a proof whose path carries the `ensures` of a lemma the run did not prove is
-capped at `unproven` ("rests on the lemma …"), and the function keeps its own
-run-time assert; in `verify` the run fails. A verification report names each form by
+function keeps its run-time assert; an unproven lemma leaves nothing behind, so
+it fails the run in every mode, as an unproven law does
+([No fallback, no pass](#no-fallback-no-pass)). A proof whose path carries the
+`ensures` of a lemma the run did not prove is capped at `unproven` ("rests on
+the lemma …"), and the function keeps its own run-time assert; in `verify` the
+run fails. A verification report names each form by
 its id: `fn@<file>:<row>`, `lemma@<file>:<row>`, and `logic@<file>:<row>` for a
 recursive logic function.
 
@@ -841,7 +843,7 @@ a hover computation (they need the solver).
 | --- | --- | --- |
 | `runtime` (default) | no pragma | Contracts lower to runtime `assert(...)` — today's behavior |
 | `verify` (strict) | `pragma(Pragma.Verify);` | Every function of the module is `ok`, or `check`, `compile`, `build` and `verify` fail: refuted, unproven, `assumed`, a body outside the subset and the rest all fail ([The strict pragma](#the-strict-pragma-a-gate-that-cannot-go-quietly-green)) |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed` and an uncontracted body outside the subset pass |
+| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed` and an uncontracted body outside the subset pass; what has no runtime assert fails unless proved ([No fallback, no pass](#no-fallback-no-pass)) |
 
 No mode removes a runtime check. Every mode asserts each `requires` at entry
 and each `ensures` at every exit; a check the verifier proved leaves the
@@ -856,6 +858,27 @@ assert: one that quantifies, uses `==>` or a std/spec ghost collection
 (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls
 a `logic` function. Nothing is spliced into a `logic` function or a `lemma`,
 which never run.
+
+### No fallback, no pass
+
+`verify+` means proved or checked at run time, never neither. A proof that
+has no run-time check to fall back to must succeed, in every mode that proves
+the module, `verify+` included:
+
+- a `law` and a `lemma`, which never run;
+- the termination (`decreases`) of a recursive `logic` function, which never
+  runs either;
+- an `ensures` clause that cannot run (above): no assert was spliced for it.
+
+Each fails the run when it is not `ok`: `unproven`, `infeasible`,
+`solver-error`, or a body the walk cannot enter. An `ensures` that cannot run
+fails only when it is the clause that did not prove: a function whose
+unproved clause runs keeps that clause's assert and passes with the note
+`(verify+ fallback: the runtime assert stays)`. The report says why instead:
+`(no run-time fallback: a lemma never runs, so it fails unless proved)`, and
+the JSON entry carries `"no_fallback"` (`law`, `lemma`, `logic` or
+`ensures#N`). An `assumed()` lemma, an axiom, is the one exception: it is
+trusted and counted as `assumed`.
 
 A run-time `ensures` is checked on every exit: on the body's value and on
 each `return(...)` that leaves the function (a `return` inside a nested
@@ -1064,8 +1087,10 @@ The outcome vocabulary is `ok`, `assumed`, `outside-subset`, `unproven`,
 | `solver-error` | the solver could not run or answered with an error | passes (runtime assert) | fails |
 | `subset-error` | a contracted body uses a construct outside the subset (`cannot verify: <construct>`) | passes (runtime assert) | fails |
 
-A `law` follows the strict column in every module: nothing runs it, so it has
-no runtime assert to keep.
+A `law`, a `lemma`, a recursive `logic` function and a function whose
+unproved `ensures` cannot run follow the strict column in every module: nothing
+runs them, so they have no runtime assert to keep
+([No fallback, no pass](#no-fallback-no-pass)). An `assumed()` lemma passes.
 
 `vacuous` is not an outcome. It marks an `ok` function that generated no
 obligation at all: no `ensures`, no `assert`, no divisor, shift or index
@@ -1243,6 +1268,12 @@ plain run's report is unchanged. Without a solver nothing is proved, so
 nothing is removed. `scripts/check-guard-elision.py` checks that each removed
 guard has a proof naming its site and that each removed `ensures` assert
 belongs to an `ok` function.
+
+The setting is the build's, never a source file's. In a `build.yo` it is the
+artifact's `proved_checks : build.ProvedChecks.Erase` (`Keep` is the default)
+on `build.executable`, `build.static_library` and `build.shared_library`, and
+`yo build` passes it to the artifact's compile
+([Build System](BUILD_SYSTEM.md#proved-checks)).
 
 ## The verifiable subset (current state)
 

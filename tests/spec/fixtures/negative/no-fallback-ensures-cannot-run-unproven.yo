@@ -1,0 +1,28 @@
+// D14 item 2a, "no fallback, no pass" (plans/backlog/DEFAULT_ON_VERIFICATION.md,
+// SE Generation B): an `ensures` clause that calls a `logic` function cannot
+// run, so the wrapper splices no assert for it. `count(r) == n` is true, but it
+// needs induction, so the solver cannot prove it: `ident` fails in `verify+`.
+// `no_cube_sum`'s clause runs; the solver gives up on it at the test's small
+// budget too, and its run-time assert stays, so it passes with the note.
+pragma(Pragma.VerifyOrAssert);
+
+count :: logic(
+  (fn(n : u32, decreases(n)) -> u32)(
+    cond(
+      (n == u32(0)) => u32(0),
+      true => (count(n - u32(1)) + u32(1))
+    )
+  )
+);
+
+ident :: (fn(n : u32, ensures(count(r) == n)) -> (r : u32))(n);
+
+no_cube_sum :: (
+  fn(
+    a : i64,
+    b : i64,
+    c : i64,
+    requires((a > i64(0)) && (a < i64(1000)), (b > i64(0)) && (b < i64(1000)), (c > i64(0)) && (c < i64(1000))),
+    ensures(r == (((a * a * a) + (b * b * b)) != (c * c * c)))
+  ) -> (r : bool)
+)(true);
