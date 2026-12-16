@@ -242,6 +242,13 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   register_sm_captured_names(&kinded.captured_variables);
   // A coroutine's parameter: the body's local for it, which the frame
   // always holds (the step fills it in state 0), or a slot of its own.
+  // The slot's C type names the resume type, so it is collected first: met
+  // uncollected (a coroutine nothing calls), `get_type_string` declared it on
+  // demand, ahead of the types its fields name
+  // (issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md).
+  if(info.is_coro, {
+    collect_type(&info.resume, &mut context.base);
+  });
   slot := if(info.is_coro, _coro_param_slot(info, context), Option(ClosureParamSlot).None);
   param_local := match(&slot, .Some(ps) => _param_local(&kinded.captured_variables, &ps.decl_site), .None => Option(CapturedVariable).None);
   param := if(param_local.is_some(), Option(ClosureParamSlot).None, slot);
