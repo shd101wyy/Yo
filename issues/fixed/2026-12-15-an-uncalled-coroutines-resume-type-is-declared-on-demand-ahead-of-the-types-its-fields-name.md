@@ -75,3 +75,12 @@ struct of a `&World` field, declared with no call in the program, followed by a 
 before the fix in the C compiler (`unknown type name`) and passes after. `yo test tests/coroutines.test.yo
 --test-name-pattern "a coroutine takes a value at each resume and ends with a result"` is the existing failing
 shape (every other coroutine in the file is then uncalled).
+
+## Fix
+
+Fixed 2026-12-17 with `issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md`,
+the same order bug through a generator's frame. The early `get_type_string` this doc traced stays: the on-demand hook
+`_on_demand_collect_and_declare` (`src/codegen/codegen-c.yo`) now only collects a type it meets before the declaration
+passes start (`CodeGenContext.type_declaration_passes_started`, set by `generate_type_declarations`), and the passes
+declare `Watcher` after `World`. Test: `tests/coroutines.test.yo`, "an uncalled coroutine's resume type is declared after
+the types its fields name", which failed before with `unknown type name` in the batch's C and passes after.
