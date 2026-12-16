@@ -7233,18 +7233,6 @@ resolve_param_types_from_expected :: (
   if(forall_lbls.len() == usize(0), {
     return(());
   });
-  // An expected type that is a type variable nothing has bound yet (another
-  // call's `generic` binder, a function's `Impl(...)` result) fixes none of
-  // this call's binders: the variable is bound FROM this call's result. The
-  // parameter types re-read against it replaced a closure argument's `F`
-  // with a copy the closure then bound instead, and the call's own `F` was
-  // E0613 (`a.zip(b.map(x => …))`, a `-> Impl(Iterator)` body ending in a
-  // `map`), the argument path's rule for an abstract expected type
-  // (issues/fixed/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
-  exp_now := get_value_of_some_type_from_env(expected_env, expected_ty);
-  if(is_some_type(&exp_now) && some_resolution(&exp_now).is_none(), {
-    return(());
-  });
   // On any synthesis error, return (the loop that
   // fills `out` runs only after a successful synth, so `out` stays empty).
   // Seed every signature SomeT as a self-binding placeholder so
@@ -7606,6 +7594,20 @@ _restore_rt_spans :: (fn(list : &ArrayList(AstExpr), span_param : &ArrayList(usi
 /// The name of a binder among `binder_ids` that `t` still mentions with no
 /// resolution (none of its own, nothing registered) and that no inference channel
 /// bound (`bound_names`), or `.None`.
+/// How many type variables `t` names that carry no resolution (`t` itself
+/// included when it is one).
+_unresolved_some_count :: (fn(t : &TypeValue) -> usize)({
+  somes := get_all_some_types(t);
+  match(t, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(t)), _ => ());
+  (n : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    if(some_resolution(&somes(i)).is_none(), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
 unresolved_own_binder :: (fn(t : &TypeValue, binder_ids : &ArrayList(String), bound_names : &ArrayList(String)) -> Option(String))({
   somes := get_all_some_types(t);
   match(t, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(t)), _ => ());
@@ -9790,7 +9792,19 @@ try_to_call_function_with_arguments :: (
               synth_ret,
               .Some(sr) => {
                 callee_env_m = Rc.clone(sr.expected_env);
+                // The expected type adds to what the arguments fixed and
+                // never takes it back. A binder an argument resolved only
+                // through a resolution chain (a closure's `F`, whose env slot
+                // still holds the marker) is resolved in the result Step 9
+                // built, and re-reading the result from the env lost it: at
+                // an expected type variable (`zip`'s `J`, an `Impl(...)`
+                // result) a closure adapter's `F` was E0613
+                // (issues/fixed/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
+                s10_before := Rc.clone(return_type);
                 return_type = evaluate_function_return_type_again(&ret_b, &callee_env_m, ctx);
+                if(_unresolved_some_count(&return_type) > _unresolved_some_count(&s10_before), {
+                  return_type = s10_before;
+                });
                 if(s9_dbg, {
                   eprintln(`[s10-synth] ret=${type_to_string(&return_type)} expected=${type_to_string(&et.ty)}`);
                 });
