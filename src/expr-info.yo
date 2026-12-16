@@ -1463,6 +1463,9 @@ _scope_same_ids :: (fn(a : &ArrayList(Variable), b : &ArrayList(Variable)) -> bo
 /// `entry` is the env it was evaluated in).
 scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
   husk := make_environment(frames : Rc.new(copy_env_frames(entry)), module_path : Rc.clone(entry.module_path()), function_declaration_frame_level : Option(usize).Some(SCOPE_HUSK_MARK), frozen : true);
+  // The ids whose binding note this pass answered: the note is dropped when
+  // the pass ends, not by the first info that reads it (see `bound` below).
+  bound_ids := ArrayList(ExprId).new();
   (i : usize) = mark;
   while(i < g_scope_log_ids.with(_c_len_2), {
     id := g_scope_log_ids.with(xs => xs.get(i).copied()).unwrap();
@@ -1542,7 +1545,19 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
         ),
         .None => ()
       );
-      bound := g_scope_bound.with_mut(m => m.remove(&id));
+      // A binding note belongs to its id, and one id can be logged with
+      // several infos in one body: a shorthand field `{ a } := p` is
+      // `_(a : a)` with ONE node as label and name, and the destructurer
+      // records an info for each. Every info of the id released in this
+      // pass answers the note; taking it on the first left the later release
+      // (which replaces the id's records above) without the bound variable,
+      // so codegen found no task slot for `a` and declared a C local the
+      // reads never saw
+      // (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
+      bound := g_scope_bound.with(m => m.get(&id).cloned());
+      if(bound.is_some(), {
+        bound_ids.push(id);
+      });
       bound_name := match(&bound, .Some(br) => br.name.clone(), .None => String.new());
       // The answer for a name is the lookup in the frames the env shares
       // with the husk, then its variables in the env's own frames past them:
@@ -1591,6 +1606,11 @@ scope_release_body :: (fn(mark : usize, entry : &Environment) -> unit)({
       g_scope_released = (g_scope_released + usize(1));
     }));
     i = (i + usize(1));
+  });
+  (bn : usize) = usize(0);
+  while(bn < bound_ids.len(), bn = (bn + usize(1)), {
+    bid := bound_ids.get(bn).copied().unwrap();
+    _r_bound := g_scope_bound.with_mut(m => m.remove(&bid));
   });
   g_scope_log_infos.with_mut(xs => xs.truncate(mark));
   g_scope_log_ids.with_mut(xs => xs.truncate(mark));
