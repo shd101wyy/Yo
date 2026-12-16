@@ -1329,42 +1329,22 @@ evaluate_yo_build_functions :: (
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_VERIFY, Option(usize).None), {
-    // Two arguments (name, root); a third, only the literal "verify+", is
-    // accepted because the v0.2.88 seed's builtin still requires it and
-    // `std/build.yo`'s `verify` keeps passing it (DEFAULT_ON_VERIFICATION.md
-    // D14, the SF row's Generation B; SE Generation B makes it exactly two).
-    // The mode is the file's pragma, never the invocation's.
-    try(_build_require_args(&args, usize(2), String.from("__yo_build_verify expects 2 or 3 arguments (name, root[, \"verify+\"])"), expr));
-    if(args.len() > usize(3), {
+    // Exactly two arguments (name, root). A module's verification mode is
+    // its own pragma, never the step's (DEFAULT_ON_VERIFICATION.md D14; SE
+    // Generation B dropped the third argument the v0.2.88 seed required).
+    if(args.len() != usize(2), {
       return(
         .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(expr),
-                `__yo_build_verify takes at most 3 arguments (name, root[, "verify+"]), got ${args.len()}`
+                `__yo_build_verify expects 2 arguments (name, root), got ${args.len()}`
               )
             )
           )
         )
       );
-    });
-    if(args.len() == usize(3), {
-      third := try(_build_extract_string(&args, usize(2), "mode", expr, ctx));
-      if(third != String.from("verify+"), {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  String.from("__yo_build_verify takes no mode: a module is strict when it carries pragma(Pragma.Verify), and a file with no pragma verifies in verify+; pass (name, root)")
-                )
-              )
-            )
-          )
-        );
-      });
     });
     new_entry := BuildVerifyConfig(
       name : try(_build_extract_string(&args, usize(0), "name", expr, ctx)),

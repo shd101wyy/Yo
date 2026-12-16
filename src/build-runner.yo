@@ -3128,8 +3128,11 @@ _plan_step :: (
   .Ok(dag)
 });
 /// Print a resolved graph, one node per line in dependency order — what
-/// `--dry-run` shows instead of building.
-_print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode)) -> unit)({
+/// `--dry-run` shows instead of building. An artifact whose build file asked
+/// for `proved_checks : Erase` says so: it is the one compile flag the plan
+/// shows, because without a solver an erased build and a kept one are the
+/// same program (DEFAULT_ON_VERIFICATION D14).
+_print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &BuildRegistry) -> unit)({
   println(`[dry-run] step "${step_name}" resolves to ${dag.len().to_string()} node(s):`);
   (i : usize) = usize(0);
   while(i < dag.len(), {
@@ -3149,7 +3152,16 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode)) -> unit)({
     // and the SEED builds this file.
     sep := String.from(", ");
     deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${node.depends_on.join(sep.as_str())}`);
-    println(`[dry-run]   ${kind_label} ${node.name}${deps}`);
+    erase_note := match(
+      node.kind,
+      .Artifact => match(
+        registry.find_artifact(&node.name),
+        .Some(a) => if(a.erase_proved_checks, String.from(" (--proved-checks erase)"), String.new()),
+        .None => String.new()
+      ),
+      _ => String.new()
+    );
+    println(`[dry-run]   ${kind_label} ${node.name}${erase_note}${deps}`);
     i = (i + usize(1));
   });
 });
@@ -3171,7 +3183,7 @@ execute_step :: (
     // (issues/retired/async-await-nested-if-lost-continuation.md).
     dag := try(_plan_step(owned_step_name.clone(), &ctx.*));
     if(dry_run, {
-      _print_plan(owned_step_name.clone(), &dag);
+      _print_plan(owned_step_name.clone(), &dag, &ctx.*.registry);
       return(.Ok(()));
     });
     results := try(e.await(execute_dag(&dag, Rc.clone(ctx), e)));

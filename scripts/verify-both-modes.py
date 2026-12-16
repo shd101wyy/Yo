@@ -19,7 +19,15 @@ reason naming the wall-clock backstop, is reported as inconclusive and does
 not fail: a loaded machine can turn a proof into a wall-clock `unknown` in
 either mode.
 
-A divergence fails the run unless the fixture is listed in KNOWN
+The sweep also asserts each fixture's expected outcomes, in both modes, from
+the JSON report (DEFAULT_ON_VERIFICATION SE Generation B, D14): every function
+is `ok` unless the fixture's header names its outcome with
+`// expect-outcome: <row> <outcome>` (the row in the function's id when the
+fixture is verified as written), and the `verify+` run's exit code is the one
+those outcomes call for (1 only when one of them fails `verify+`). So the strict pragma gates
+nothing the sweep does not: S6a deletes it, and the headers keep the claim.
+
+A divergence or a missed expectation fails the run unless the fixture is listed in KNOWN
 (default tests/spec/verify-both-modes-known.tsv: fixture, open issue doc); a
 listed fixture that no longer diverges fails too, so the list only shrinks.
 
@@ -41,6 +49,8 @@ MODES = {
 PRAGMA_RE = re.compile(r"pragma\(Pragma\.(Verify|VerifyOrAssert)\);")
 FN_KEY_RE = re.compile(r"/([^/]+\.yo:.*)$")
 UNPROVEN_RE = re.compile(r": UNPROVEN +(.*)$", re.M)
+EXPECT_OUTCOME_RE = re.compile(r"^//\s*expect-outcome:\s*(\d+)\s+([a-z-]+)\s*$", re.M)
+ROW_RE = re.compile(r"\.yo:(\d+)")
 
 
 def fn_key(fn_id):
@@ -67,6 +77,47 @@ def copy_for_mode(src_dir, dst_dir, mode):
                 f.write(PRAGMA_RE.sub(MODES[mode], text))
             else:
                 f.write(MODES[mode] + "\n" + text)
+
+
+def expected_outcomes(path):
+    """A fixture's `// expect-outcome: <row> <outcome>` headers, keyed by the
+    row its functions carry in a mode copy: a file with no verify pragma gets
+    one inserted at its top (`copy_for_mode`), which moves every row by one."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    shift = 0 if PRAGMA_RE.search(text) else 1
+    return {int(row) + shift: outcome for row, outcome in EXPECT_OUTCOME_RE.findall(text)}
+
+
+def check_expected(mode, by_fn, expected):
+    """The expectation misses of one mode's outcomes, and the modes whose miss
+    is only `unproven` where `ok` is expected (a load-dependent answer)."""
+    problems = []
+    unproven_modes = set()
+    seen = set()
+    for k in sorted(by_fn):
+        m = ROW_RE.search(k)
+        row = int(m.group(1)) if m else None
+        want = expected.get(row, "ok")
+        seen.add(row)
+        got = by_fn[k]
+        if got != want:
+            problems.append(f"{mode}: {k} is {got}, expected {want}")
+            unproven_modes.add(mode if {got, want} == {"ok", "unproven"} else None)
+    for row in sorted(set(expected) - seen):
+        problems.append(f"{mode}: no function at row {row} (expected {expected[row]})")
+        unproven_modes.add(None)
+    return problems, unproven_modes
+
+
+def fails_in_verify_plus(fr):
+    """`verify_report_is_failure` for a `verify+` report (src/verifier/driver.yo):
+    a refutation, a contradiction, and a proof with no run-time fallback (D14
+    item 2a, the `no_fallback` key) that is neither `ok` nor `assumed`."""
+    o = fr["outcome"]
+    if o in ("refuted", "contradictory"):
+        return True
+    return bool(fr.get("no_fallback")) and o not in ("ok", "assumed")
 
 
 def verify_one(binary, std_path, path, timeout):
@@ -98,10 +149,11 @@ def load_known(path):
     return known
 
 
-def compare(name, results):
-    """The divergences of one fixture between the modes, and each mode's `ok` count."""
+def compare(name, results, expected):
+    """The divergences and expectation misses of one fixture, and each mode's `ok` count."""
     outcomes = {}
     problems = []
+    unproven_modes = set()
     for mode in MODES:
         r = results[(name, mode)]
         rep = r["report"]
@@ -116,9 +168,16 @@ def compare(name, results):
                 problems.append(f"{mode}: {fr['fn_id']} ran under {fr['mode']}")
             by_fn[fn_key(fr["fn_id"])] = fr["outcome"]
         outcomes[mode] = by_fn
+        missed, miss_modes = check_expected(mode, by_fn, expected)
+        problems += missed
+        unproven_modes |= miss_modes
+        if mode == "verify+" and not missed:
+            want_rc = 1 if any(fails_in_verify_plus(fr) for fr in rep["functions"]) else 0
+            if r["rc"] != want_rc:
+                problems.append(f"verify+: yo verify exited {r['rc']}, expected {want_rc} for these outcomes")
+                unproven_modes.add(None)
     # The modes whose side of a divergence is `unproven` against the other
     # mode's `ok`: a load-dependent answer is possible there (see main).
-    unproven_modes = set()
     if outcomes["verify"] is not None and outcomes["verify+"] is not None:
         a, b = outcomes["verify"], outcomes["verify+"]
         for k in sorted(set(a) | set(b)):
@@ -161,6 +220,7 @@ def main():
     fixtures = sorted(n for n in os.listdir(src_dir) if n.endswith(".yo"))
     if args.only:
         fixtures = [n for n in fixtures if n in args.only]
+    expected = {name: expected_outcomes(os.path.join(src_dir, name)) for name in fixtures}
     base = os.path.basename(src_dir)
     mode_dirs = {}
     for mode in MODES:
@@ -192,13 +252,13 @@ def main():
     retried = {}
     inconclusive = {}
     for name in fixtures:
-        first = compare(name, results)[0]
+        first = compare(name, results, expected[name])[0]
         if not first:
             continue
         for mode in MODES:
             results[(name, mode)] = run(name, mode)
         retried[name] = first
-        problems, _, unproven_modes = compare(name, results)
+        problems, _, unproven_modes = compare(name, results, expected[name])
         if problems and None not in unproven_modes:
             reasons = []
             for mode in sorted(unproven_modes):
@@ -211,7 +271,7 @@ def main():
     lines = []
     totals = {m: 0 for m in MODES}
     for name in fixtures:
-        problems, n_ok, _ = compare(name, results)
+        problems, n_ok, _ = compare(name, results, expected[name])
         if name in inconclusive:
             problems = []
         for m in MODES:
@@ -245,7 +305,7 @@ def main():
         if name in known:
             print(f"verify-both-modes: known divergence {name} ({known[name]})")
         else:
-            print(f"verify-both-modes: FAIL {name} proves a different set under verify and verify+")
+            print(f"verify-both-modes: FAIL {name} proves a different set under verify and verify+, or misses an expected outcome")
             rc = 1
     for name in sorted(known):
         if name in fixtures and name not in diverged:

@@ -27,6 +27,8 @@
   default_verify_run_config,
   resolve_solver_sync,
   verify_and_strip_tasks,
+  verify_report_is_failure,
+  verify_report_is_degraded,
   VerifyFnReport
 } :: import("../../src/verifier/driver.yo");
 
@@ -380,7 +382,7 @@ test("a lemma returns a labelled ghost value, and a use learns its ensures about
   });
 });
 
-test("verify+: a proof that rests on an unproven lemma is capped at unproven (p24)", {
+test("verify+: an unproven lemma fails, and a proof that rests on it is capped at unproven (p24)", {
   if(!_have_z3(), {
     return(());
   });
@@ -392,9 +394,14 @@ test("verify+: a proof that rests on an unproven lemma is capped at unproven (p2
     rp := reports.get(i).cloned().unwrap();
     if(rp.fn_id.starts_with("lemma@") && (rp.outcome == "unproven"), {
       lemma_unproven = true;
+      // D14 item 2a: nothing runs a lemma, so it fails unless proved.
+      assert(match(&rp.no_fallback, .Some(k) => (k.* == "lemma"), .None => false), "the lemma's report names its kind");
+      assert(verify_report_is_failure(&rp), "an unproven lemma fails in verify+");
     });
     if(rp.fn_id.starts_with("fn@"), {
       assert(rp.outcome == "unproven", `the caller is capped at unproven, got: [${_reports_dump(&reports)}]`);
+      // The caller's `ensures(r == m)` runs, so its assert stays behind it.
+      assert(!verify_report_is_failure(&rp) && verify_report_is_degraded(&rp), "the capped caller keeps its runtime assert");
       (mut(j) : usize) = usize(0);
       while(j < rp.obligations.len(), {
         match(

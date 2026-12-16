@@ -28,8 +28,8 @@
 //! are added.
 //!
 //! The declarative face — `Executable`, `StaticLibrary`, `SharedLibrary`,
-//! `TestSuite`, `BuildModule`, `target_host`, the `Optimize` and
-//! `Sanitize` enums — is what `yo init` scaffolds and what is expected to
+//! `TestSuite`, `BuildModule`, `target_host`, the `Optimize`, `Sanitize`
+//! and `ProvedChecks` enums — is what `yo init` scaffolds and what is expected to
 //! keep its names and meanings. Write build files against that.
 // ── Optimization levels ──────────────────────────────────────────────
 /// Optimization level for compiled artifacts.
@@ -63,6 +63,24 @@ Sanitize :: enum(
 );
 derive(Sanitize, Copy, Clone);
 export(Sanitize);
+// ── Proved checks ────────────────────────────────────────────────────
+/// What the build does with a run-time check the verifier proved can never
+/// fail: an `ensures` assert or a guard (an index, a division, a shift, an
+/// overflow). The setting is the artifact's, never a source file's
+/// (`yo compile --proved-checks`; plans/backlog/DEFAULT_ON_VERIFICATION.md
+/// D14). Either way a check whose proof did not succeed stays, and so does
+/// one whose proof rests on an assumption nothing checks at run time.
+ProvedChecks :: enum(
+  /// Every check stays in the binary. A proved check that still fires is a
+  /// verifier bug found at run time.
+  /// Compiler Flags: `--proved-checks keep`
+  Keep,
+  /// A check proved by SAFE_MODE_5B §5.1's rule leaves the binary.
+  /// Compiler Flags: `--proved-checks erase`
+  Erase
+);
+derive(ProvedChecks, Copy, Clone);
+export(ProvedChecks);
 // ── Step kinds ───────────────────────────────────────────────────────
 /// Kind of build step.
 StepKind :: enum(
@@ -115,7 +133,9 @@ Executable :: struct(
   /// and the portable-C distribution compare. At -O1 and above a chunked
   /// build also gets `-flto=thin`, without which it would lose the
   /// cross-module inlining that a single translation unit gives for free.
-  (emit_chunks : comptime_int) ?= 0
+  (emit_chunks : comptime_int) ?= 0,
+  /// Whether a check the verifier proved leaves the binary.
+  (proved_checks : ProvedChecks) ?= ProvedChecks.Keep
 );
 export(Executable);
 /// Configuration for building a static library.
@@ -127,7 +147,9 @@ StaticLibrary :: struct(
   /// Compilation target triple (defaults to host).
   (target : comptime_str) ?= __yo_build_target_host(),
   /// Optimization level.
-  (optimize : Optimize) ?= Optimize.Debug
+  (optimize : Optimize) ?= Optimize.Debug,
+  /// Whether a check the verifier proved leaves the binary.
+  (proved_checks : ProvedChecks) ?= ProvedChecks.Keep
 );
 export(StaticLibrary);
 /// Configuration for building a shared/dynamic library.
@@ -139,7 +161,9 @@ SharedLibrary :: struct(
   /// Compilation target triple (defaults to host).
   (target : comptime_str) ?= __yo_build_target_host(),
   /// Optimization level.
-  (optimize : Optimize) ?= Optimize.Debug
+  (optimize : Optimize) ?= Optimize.Debug,
+  /// Whether a check the verifier proved leaves the binary.
+  (proved_checks : ProvedChecks) ?= ProvedChecks.Keep
 );
 export(SharedLibrary);
 /// Configuration for a test suite.
@@ -282,7 +306,12 @@ executable :: (fn(comptime(config) : Executable) -> comptime(Step))({
     .Leak => "leak",
     .Thread => "thread"
   );
-  __yo_build_executable(config.name, config.root, config.target, opt_str, san_str, config.emit_c_to, config.emit_chunks);
+  pc_str :: match(
+    config.proved_checks,
+    .Keep => "keep",
+    .Erase => "erase"
+  );
+  __yo_build_executable(config.name, config.root, config.target, opt_str, san_str, config.emit_c_to, config.emit_chunks, pc_str);
   Step(name : config.name, kind : StepKind.Executable)
 });
 export(executable);
@@ -295,7 +324,12 @@ static_library :: (fn(comptime(config) : StaticLibrary) -> comptime(Step))({
     .ReleaseFast => "release-fast",
     .ReleaseSmall => "release-small"
   );
-  __yo_build_static_library(config.name, config.root, config.target, opt_str);
+  pc_str :: match(
+    config.proved_checks,
+    .Keep => "keep",
+    .Erase => "erase"
+  );
+  __yo_build_static_library(config.name, config.root, config.target, opt_str, pc_str);
   Step(name : config.name, kind : StepKind.StaticLibrary)
 });
 export(static_library);
@@ -308,7 +342,12 @@ shared_library :: (fn(comptime(config) : SharedLibrary) -> comptime(Step))({
     .ReleaseFast => "release-fast",
     .ReleaseSmall => "release-small"
   );
-  __yo_build_shared_library(config.name, config.root, config.target, opt_str);
+  pc_str :: match(
+    config.proved_checks,
+    .Keep => "keep",
+    .Erase => "erase"
+  );
+  __yo_build_shared_library(config.name, config.root, config.target, opt_str, pc_str);
   Step(name : config.name, kind : StepKind.SharedLibrary)
 });
 export(shared_library);
@@ -546,12 +585,9 @@ export(VerifyConfig);
 /// install.depend_on(proofs);
 /// ```
 verify :: (fn(comptime(config) : VerifyConfig) -> comptime(Step))({
-  // The third argument is always "verify+": the v0.2.88 seed's builtin still
-  // requires it, and a file with no pragma verifies in `verify+` anyway —
-  // the mode is the file's pragma, never the step's
-  // (plans/backlog/DEFAULT_ON_VERIFICATION.md, the SF and SE rows). SE
-  // Generation B (v0.2.90) makes the call exactly two arguments.
-  __yo_build_verify(config.name, config.root, "verify+");
+  // No mode: a module's mode is its own pragma, never the step's
+  // (plans/backlog/DEFAULT_ON_VERIFICATION.md D14).
+  __yo_build_verify(config.name, config.root);
   Step(name : config.name, kind : StepKind.Verification)
 });
 export(verify);
