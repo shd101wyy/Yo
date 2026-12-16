@@ -30,7 +30,10 @@
 #   scripts/verify-overhead-g3.sh
 #   YO=./yo-candidate scripts/verify-overhead-g3.sh --out /tmp/g3
 #   PERF=/path/to/perf scripts/verify-overhead-g3.sh --no-gate
-#   scripts/verify-overhead-g3.sh --scope src --no-gate
+#   scripts/verify-overhead-g3.sh --scope src --no-gate --keep-going
+#
+# --keep-going measures a run whose check fails (a refuted obligation in the
+# verified copy) instead of stopping there; its rc is printed with it.
 #
 # Env: YO (the binary, default `yo`), PERF (optional), YO_Z3_PATH (passed
 # through). The verify cache is $OUT/verify-cache (YO_VERIFY_CACHE_DIR).
@@ -42,6 +45,7 @@ OUT="yo-out/verify-g3"
 MAX_FACTOR="1.25"
 MAX_RSS_FACTOR="1.25"
 GATE=1
+KEEP_GOING=0
 SCOPE="front-end"
 MODULES=(lexer.yo token.yo parser.yo expr.yo formatter.yo)
 
@@ -51,8 +55,9 @@ while [ $# -gt 0 ]; do
     --max-factor) MAX_FACTOR="$2"; shift 2 ;;
     --max-rss-factor) MAX_RSS_FACTOR="$2"; shift 2 ;;
     --no-gate) GATE=0; shift ;;
+    --keep-going) KEEP_GOING=1; shift ;;
     --scope) SCOPE="$2"; shift 2 ;;
-    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "verify-overhead-g3: unknown option '$1'" >&2; exit 2 ;;
   esac
 done
@@ -121,7 +126,7 @@ run() {
   if [ $rc -ne 0 ]; then
     echo "verify-overhead-g3: the $name run failed (rc=$rc)" >&2
     tail -30 "$OUT/$name.log" >&2
-    exit 2
+    [ "$KEEP_GOING" = 1 ] || exit 2
   fi
 }
 
