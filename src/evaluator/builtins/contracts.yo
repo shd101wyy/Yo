@@ -388,11 +388,28 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
               Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
               Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
             );
-            nm := match(
-              ba.get(usize(0)).cloned(),
-              .Some(n0) => ast_expr_text(&n0).*.clone(),
-              .None => String.new()
-            );
+            // A ghost binding names one value and is never assigned (a
+            // `ghost(g = e)` is the statement form error below), so its name
+            // is plain: `mut(g)` would promise an assignment nothing allows.
+            lhs := match(ba.get(usize(0)).cloned(), .Some(n0) => n0, .None => make_err_expr());
+            if(!ast_expr_is_atom(&lhs), {
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      with_code(
+                        format_error_message(
+                          ast_expr_token(&lhs),
+                          `a ghost binding names one value and is never assigned, so 'ghost(name := e)' takes a plain name; bind a new name for a new value, got:\n${ast_expr_to_string(&lhs)}`
+                        ),
+                        E_GHOST_STATEMENT_FORM
+                      )
+                    )
+                  )
+                )
+              );
+            });
+            nm := ast_expr_text(&lhs).*.clone();
             rhs := match(
               ba.get(usize(1)).cloned(),
               .Some(r0) => r0,
@@ -469,6 +486,26 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
     try(_throw_ghost_statement_form(expr));
   });
   step := match(args.get(usize(0)).cloned(), .Some(x_) => x_, .None => make_err_expr());
+  // An assignment is judged by its form, before its target is resolved: a
+  // ghost binding is never assigned, and erased code may not write regular
+  // state, so the immutable-write error (E0917) would point at the wrong rule.
+  if(ast_expr_is_fn_call_of(&step, BK_ASSIGN, Option(usize).Some(usize(2))), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(expr),
+                `'ghost(...)' cannot assign: a ghost binding names one value and is never assigned, and erased code may not write the program's state; bind a new name, 'ghost(name := e)', got:\n${ast_expr_to_string(expr)}`
+              ),
+              E_GHOST_STATEMENT_FORM
+            )
+          )
+        )
+      )
+    );
+  });
   prev_pred_flag := ctx.is_evaluating_contract_predicate;
   prev_ghost := ctx.spec_context;
   prev_statement := ctx.ghost_statement_call;
