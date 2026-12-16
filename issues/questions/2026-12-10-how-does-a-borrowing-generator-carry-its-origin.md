@@ -92,6 +92,11 @@ The call-site half for an opaque result is built (`v0290/gen-loan`,
 the opaque `SomeT` itself, as option A proposes, keyed by its id and read from the signature (every reference
 parameter, Q4), and the readers above (`bind`, the E0909 positions, the return rule) take it unchanged. The rows
 `gen-returns-borrow-of-local`, `gen-borrowed-place-written`, `gen-borrowing-at-spawn` and
-`coro-item-place-written-while-live` hold. Still open: a generator's own type carries no origin for its captures
-(`issues/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md`), which
-`gen-borrowing-in-rc` also needs, and `gen-sub-generator-borrows-local` (G6).
+`coro-item-place-written-while-live` hold.
+
+The local half is built too (`v0290/gen-capture`,
+`issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md`): a generator's
+own type carries the elided origin when its capture struct records a borrow, and the value a `gen` or `coro` makes has
+its captures' places as its origin. `gen-borrowing-in-rc` (E0909) and `gen-sub-generator-borrows-local` (E0942)
+hold, so every row this question decides holds, by option A. What is left is the spelling of a non-elided origin
+on an opaque result (option A's last clause), which no row needs yet.

@@ -1,0 +1,24 @@
+// expect: E0909
+// A generator that captures `{ &xs }` carries an origin (GENERATORS G7), so it is not
+// `Escapable` and a box cannot hold it: the boxed generator would outlive `xs`, which `make`'s
+// return drops, and the caller's `next()` would read freed memory.
+// issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections");
+make :: (fn() -> Box(Dyn(Iterator(Item := i32))))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  dyn(
+    Box.new(
+      gen({ &xs }() => {
+        yield(i32(xs.len()));
+      })
+    )
+  )
+});
+main :: (fn() -> unit)({
+  for(make(), v => {
+    println(&v);
+  });
+});
+export(main);

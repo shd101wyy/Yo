@@ -33,7 +33,7 @@ To borrow the elements of a collection, iterate it with 'for(&coll, x => ...)' (
 The contract wrapper binds the body's result to the hidden `__yo_contract_ret_0` before it asserts the `ensures`. A
 projection body's value is lowered to `addr_of(...)`, so the binding is typed `*(i32)`, a raw pointer, which safe code
 may not hold. The sibling for a result that holds a `&mut` is E0912 on the same binding
-(`issues/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md`); both want the
+(`issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md`); both want the
 binding typed as the declared result (its reference type and origin). A clause that cannot run (one calling a `logic`
 function) splices no assert and is not affected.
 
