@@ -837,6 +837,18 @@ Built 2026-12-16 on `v0291/afa9-gen-b` (parked for v0.2.91), on the v0.2.90 inte
 
 Both paths lose the cell's malloc and free (about 110 to 122 instructions). `TcpStream.write` is not fused into its caller (its closure's parameter is not a plain name), so its frame is embedded and its `IoOp` is a field of that embedded frame; the direct await places the `IoOp` in the caller's own frame and saves 12 instructions more. The std path is cheaper in absolute terms; the ratio rises because the raw path gained more. The fused site still writes its wrapper's captures and bundle into frame fields ([`issues/2026-12-09-a-fused-await-site-stores-its-wrappers-captures-and-bundle-in-frame-fields-it-reads-before-any-suspension.md`](../../issues/2026-12-09-a-fused-await-site-stores-its-wrappers-captures-and-bundle-in-frame-fields-it-reads-before-any-suspension.md)); Generation B neither applies nor retires that S3, which is a codegen change of its own.
 
+**`bench-vs-libuv.sh`** (7 rounds pinned to CPU 30, libuv 1.51.0, clang; the Generation A builder; before = the base's std, after = this std; median ops/s; box load 17 to 18, so wall clock is indicative only):
+
+| Workload | io_uring before → after | epoll before → after | libuv (before run, after run) |
+| --- | --- | --- | --- |
+| `uecho_1` | 187,590 → 199,080 | 171,990 → 220,833 | 145,961, 155,884 |
+| `echo_1` | 3,252 → 3,853 | 3,273 → 3,880 | 3,384, 3,824 |
+| `echo_conc` | 56,060 → 65,601 | 53,714 → 63,799 | 49,380, 63,923 |
+| `timer` | 2,513,194 → 2,783,190 | 892,379 → 941,797 | 1,313,456, 1,524,274 |
+| `file` | 7,760 → 11,091 | 18,422 → 20,140 | 3,821, 4,691 |
+
+libuv itself moved 7 to 29% between the two runs, so the rows are within the box's noise: no workload got slower against libuv beyond it. The before arm needed `scripts/bench/io-bench.yo` fixed first ([`issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md`](../../issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md)).
+
 ## 6. Rejected
 
 | Option | Verdict |
