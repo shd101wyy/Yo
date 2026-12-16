@@ -318,3 +318,34 @@ test("a & &T receiver's clone is the &T copy, not the referent's clone", {
   c := rr_dup(&p);
   assert(c.*.n == i32(4), "a Clone bound's clone at F = &_RrCl");
 });
+// An element read on a reference VALUE reads through it as the field read
+// does: `c(i)` with `c := pp.*` on `pp : & &ArrayList(i32)` is `c.*(i)`
+// (issues/fixed/2026-12-15-an-element-read-on-a-reference-value-is-e0606.md).
+rr_param_index :: (fn(pp : & &ArrayList(i32)) -> i32)({
+  c := pp.*;
+  c(usize(1)) + pp.*(usize(0))
+});
+test("an element read on a reference value reads through it", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  xs.push(i32(9));
+  p := &xs;
+  pp := &p;
+  c := pp.*;
+  assert(c.*(usize(0)) == i32(7), "the explicit c.*(i)");
+  assert(c(usize(0)) == i32(7), "c(i) reads through the reference value");
+  assert(c(usize(1)) == i32(9), "a second element");
+  assert(pp.*(usize(1)) == i32(9), "pp.*(i), the reference pp refers to");
+  assert(rr_param_index(&p) == i32(16), "a & &T parameter's pp.* indexed");
+  e := c(usize(0)) + c(usize(1));
+  assert(e == i32(16), "element reads as operands");
+});
+test("an element write through a &mut &mut ArrayList writes the referent", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  mut(p) := &mut xs;
+  pp := &mut p;
+  c := pp.*;
+  c(usize(0)) = i32(5);
+  assert(xs(usize(0)) == i32(5), "c(i) = v writes xs through the reference");
+});
