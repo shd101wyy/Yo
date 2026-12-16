@@ -1489,3 +1489,31 @@ test("a projection bound through a & reference field is rooted at the field's or
   h := _RrStrs(rows)(xs : rows.index(usize(1)), i : usize(0));
   assert(_rr_strs_first(&h).len() == usize(3), "an explicit .* on the field");
 });
+// A method call through a `&` payload copied out of a holder lends where the
+// reference points (its origin `p`), not the payload binding: the result is
+// stored through the `&mut` holder whose type names `p`
+// (issues/fixed/2026-12-11-a-method-call-through-a-copied-reference-roots-its-result-in-the-local.md).
+_RrHolder :: struct(s : String);
+impl(_RrHolder, name : (fn(self : &Self) -> &String)(&self.s));
+_RrWalk :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_cur : Option(&(_RrHolder, p)), _out : Option(&(String, p))));
+_rr_step :: (fn(generic(p : Origin), w : &mut _RrWalk(p)) -> unit)(
+  match(
+    w._cur,
+    .Some(cur) => {
+      w._out = .Some(cur.name());
+    },
+    .None => ()
+  )
+);
+_rr_start :: (fn(h : &_RrHolder) -> _RrWalk(h))(_RrWalk(h)(_cur : .Some(h), _out : .None));
+test("a method call through a copied & payload is rooted at the reference's origin", {
+  h := _RrHolder(s : String.from("ab"));
+  mut(w) := _rr_start(&h);
+  _rr_step(&mut w);
+  n := match(
+    w._out,
+    .Some(o) => o.len(),
+    .None => usize(0)
+  );
+  assert(n == usize(2), "the stored name is the holder's string");
+});

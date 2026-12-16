@@ -1,0 +1,32 @@
+// expect: E0912
+// A `&mut` holder whose type names the origin `p` may store only references
+// under `p`: a method call through a copied `&` payload is (it lends where
+// the payload points), a reference to a local of the callee is not
+// (issues/fixed/2026-12-11-a-method-call-through-a-copied-reference-roots-its-result-in-the-local.md).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Holder :: struct(s : String);
+impl(Holder, name : (fn(self : &Self) -> &String)(&self.s));
+Walk :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_cur : Option(&(Holder, p)), _out : Option(&(String, p))));
+step :: (fn(generic(p : Origin), w : &mut Walk(p)) -> unit)({
+  local := String.from("gone after the call");
+  match(
+    w._cur,
+    .Some(_cur) => {
+      w._out = .Some(&local);
+    },
+    .None => ()
+  );
+});
+start :: (fn(h : &Holder) -> Walk(h))(Walk(h)(_cur : .Some(h), _out : .None));
+main :: (fn() -> unit)({
+  h := Holder(s : String.from("a"));
+  mut(w) := start(&h);
+  step(&mut w);
+  match(
+    w._out,
+    .Some(o) => println(o),
+    .None => ()
+  );
+});
+export(main);
