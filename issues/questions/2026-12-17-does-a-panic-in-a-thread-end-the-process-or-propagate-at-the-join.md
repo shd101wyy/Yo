@@ -17,7 +17,29 @@ A panic that "propagates at the join" is a non-local exit: `scope(...)` would re
 
 Std still carries the vocabulary of the first reading: `Thread.join` (`std/thread.yo:168-173`) and `spawn_blocking` (`std/thread.yo:486`) answer a missing result with `__yo_panic("… the thread body produced no value (it unwound)")`. There is no unwinding in the language (`unwind` was deleted in v0.2.86), so that branch is either dead or describes a runtime behaviour that the manual does not.
 
-Probe (this lane, tree binary `yo 0.2.89`, 2026-12-17): `tmp/thread_panic.yo` spawns a `Thread(unit)` whose body is `panic("boom in a spawned thread")` and joins it; its observed behaviour is recorded in the lane record `~/Workspace/Yo-wt/v0273/lanes/v91-studies.md` (section "Panic probe").
+Probe (this lane, tree binary `yo 0.2.89`, 2026-12-17, compiled and run): `tmp/thread_panic.yo`:
+
+```yo
+{ println } :: import("std/fmt");
+{ Thread } :: import("std/thread");
+{ panic } :: import("std/assert");
+
+main :: (fn() -> unit)({
+  t := Thread(unit).spawn(io => {
+    panic("boom in a spawned thread");
+  });
+  t.join();
+  println("main continued after the panicking thread was joined");
+});
+export(main);
+```
+
+```text
+boom in a spawned thread (at tmp/thread_panic.yo:7:5)
+rc=134
+```
+
+The process ends with SIGABRT (rc 134) and `main` never reaches its last line: the runtime already implements option 1, and a panicking thread is never joined as a value. So "it unwound" in `Thread.join` is dead text, and P6's sentence describes a behaviour the runtime does not have.
 
 ## Why the answer matters
 
@@ -38,5 +60,5 @@ Probe (this lane, tree binary `yo 0.2.89`, 2026-12-17): `tmp/thread_panic.yo` sp
 Option 1: a panic in any thread ends the process.
 
 - Correct the sentence in `plans/backlog/BORROW_CHECKER_COMPLETENESS.md` P6 to "a panic in a scoped thread ends the process", and add the matching line to the thread pages of the manual (`docs/en-US/THREAD_SAFETY.md`; the manual page for `std/thread`).
-- Remove the "(it unwound)" branches from `Thread.join` and `spawn_blocking` or make them unreachable by construction, once the probe shows the runtime ends the process.
+- Remove the "(it unwound)" branches from `Thread.join` and `spawn_blocking`, which the probe above shows are unreachable today (the runtime ends the process).
 - Add a `plans/DECISIONS.tsv` row (`ERRORS_AS_VALUES.panic-ends-the-process`, with a `tests/cli-cases/` case that panics in a spawned thread and expects rc 134 as its check) in the PR that adopts it. The sentence in P6 is the only document that has to change; adopting nothing leaves two designs that cannot both be built.
