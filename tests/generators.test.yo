@@ -604,6 +604,44 @@ comptime_expect_error(
   }),
   "Cannot return a value holding `xs`: the origin names a local of this function"
 );
+comptime_expect_error(
+  _g7_returns_bound_borrow_of_local :: (fn() -> Impl(Iterator(Item := i32)))({
+    xs := ArrayList(i32).new();
+    g := gen({ &xs }() => {
+      yield(i32(xs.len()));
+    });
+    g
+  }),
+  "Cannot return a value holding `xs`: the origin names a local of this function"
+);
+/// A generator that borrows what the caller lent may be returned, bound or not
+/// (G7: a reference parameter's origin forwards), and so may one whose
+/// function states an `ensures`, which binds the result to a hidden name.
+_g7_forward_bound :: (fn(xs : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))({
+  g := gen({ ys : &mut xs.* }() => {
+    ys.push(i32(5));
+    yield(i32(ys.len()));
+  });
+  g
+});
+_g7_forward_checked :: (fn(xs : &mut ArrayList(i32), ensures(true)) -> Impl(Iterator(Item := i32)))({
+  g := gen({ ys : &mut xs.* }() => {
+    ys.push(i32(7));
+    yield(i32(ys.len()));
+  });
+  g
+});
+test("a local generator that borrows a parameter is returned (G7)", {
+  mut(xs) := ArrayList(i32).new();
+  mut(n) := i32(0);
+  for(_g7_forward_bound(&mut xs), v => {
+    n = (n + v);
+  });
+  for(_g7_forward_checked(&mut xs), v => {
+    n = (n + v);
+  });
+  assert((n == i32(3)) && (xs.len() == usize(2)), "each generator pushed into the caller's list");
+});
 test("a local generator that borrows is not Escapable (G7, E0909)", {
   comptime_expect_error({
     xs := ArrayList(i32).new();

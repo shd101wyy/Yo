@@ -625,6 +625,35 @@ comptime_expect_error(
   }),
   "Cannot return the local borrow `r`"
 );
+// A holder is no borrow: a local bound to a value that carries an origin is
+// returned by its name under the return rule, as the same value written as
+// the result is. A reference parameter's places forward; a local's are E0912
+// (issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md).
+_LbHolder :: struct(r : &mut ArrayList(i32));
+_lb_holder_by_name :: (fn(xs : &mut ArrayList(i32)) -> _LbHolder)({
+  h := _LbHolder(r : &mut xs.*);
+  h
+});
+_lb_holder_by_return :: (fn(xs : &mut ArrayList(i32)) -> _LbHolder)({
+  h := _LbHolder(r : &mut xs.*);
+  return(h);
+});
+test("a holder of a parameter's lend is returned by its name", {
+  mut(xs) := ArrayList(i32).new();
+  a := _lb_holder_by_name(&mut xs);
+  a.r.push(i32(1));
+  b := _lb_holder_by_return(&mut xs);
+  b.r.push(i32(2));
+  assert(xs.len() == usize(2), "both holders wrote the caller's list");
+});
+comptime_expect_error(
+  a_holder_of_a_locals_lend_returned_by_name_rejected :: (fn() -> _LbHolder)({
+    mut(xs) := ArrayList(i32).new();
+    h := _LbHolder(r : &mut xs);
+    h
+  }),
+  "Cannot return a value holding `xs`: the origin names a local of this function"
+);
 // The way out (the E0912 help): read the value out into an owned local
 // first, or return the value of an operation on the borrow.
 ret_scalar :: (fn() -> i32)({
