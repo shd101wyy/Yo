@@ -89,7 +89,6 @@
   variable_slot_type,
   variable_set_value_type,
   variable_set_is_ref,
-  variable_set_is_imm_borrow,
   variable_set_reference_mut
 } :: import("../../env.yo");
 {
@@ -1497,16 +1496,15 @@ _bind_projection_result :: (
       match(&declared_origin, .Some(dor) => bound.*.set_bound_ty(t_reference_with_origin(&place_type, is_mut, &dor.*)), .None => ());
       match(root_vars.get(usize(0)).cloned(), .Some(rv0) => variable_set_inout_borrow_root_id(&bound, rv0.*.id()), .None => ());
       // Read through references whose places are all outside this
-      // function: the binding registers no loan, so it is recorded as the
-      // `&` reference the call returned, as a `&` payload binding is. It
-      // holds none of this function's places (its held set, which a later
-      // read of it finds, R-READ, never its own place); a projection that
-      // yields it is rooted at the call's arguments (`ref_payload_source`,
-      // decision 24's root rule); and it is read-only (`is_imm_borrow`).
+      // function: the binding is recorded as the `&` reference the call
+      // returned, as a `&` payload binding is. It holds none of this
+      // function's places (its held set, which a later read of it finds,
+      // R-READ, never its own place), and a projection that yields it is
+      // rooted at the call's arguments (`ref_payload_source`, decision 24's
+      // root rule). Its borrow record (below) has no place.
       if(reads_through_reference && (places.len() == usize(0)), {
         note_ref_payload_held(bound.*.id(), &ArrayList(OriginRootPlace).new());
         note_ref_payload_source(bound.*.id(), rhs);
-        variable_set_is_imm_borrow(&bound, true);
       });
     },
     .None => ()
@@ -1538,7 +1536,20 @@ _bind_projection_result :: (
       qi = (qi + usize(1));
     });
     local_borrow_update(&info);
-  });
+  }, if(reads_through_reference, {
+    // A borrow record that freezes no place of this function: a write
+    // through the binding is judged by it (`local_borrow_require_writable`:
+    // a `&` borrow is read-only, E0908), and no access conflicts with it.
+    match(
+      get_variables_from_env(env, var_name.clone()).last().cloned(),
+      .Some(rt_v) => {
+        rt_info := local_borrow_register(var_name.clone(), &name_tok, is_mut, &local_borrow_place_of_variable(&rt_v), &range, &step_pin);
+        rt_info.places.clear();
+        local_borrow_update(&rt_info);
+      },
+      .None => ()
+    );
+  }));
   name_info := new_expr_info(env, &place_type);
   name_info.set_path_collection(path_collection_new());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(name_expr), &name_info);
