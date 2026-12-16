@@ -76,7 +76,7 @@ before the fix in the C compiler (`unknown type name`) and passes after. `yo tes
 --test-name-pattern "a coroutine takes a value at each resume and ends with a result"` is the existing failing
 shape (every other coroutine in the file is then uncalled).
 
-## Fix
+## Fix (v0.2.90, #2519)
 
 Fixed 2026-12-17 with `issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md`,
 the same order bug through a generator's frame. The early `get_type_string` this doc traced stays: the on-demand hook
@@ -84,3 +84,20 @@ the same order bug through a generator's frame. The early `get_type_string` this
 passes start (`CodeGenContext.type_declaration_passes_started`, set by `generate_type_declarations`), and the passes
 declare `Watcher` after `World`. Test: `tests/coroutines.test.yo`, "an uncalled coroutine's resume type is declared after
 the types its fields name", which failed before with `unknown type name` in the batch's C and passes after.
+
+## Fix (v0.2.91, `v0291/s2-gen`)
+
+Fixed 2026-12-16 on `v0291/s2-gen` (lane v91-s2-gen, Claude Opus 5.5). The root cause above holds: `_coro_param_slot`
+was the first `get_type_string` on the uncollected resume type. `_layout_gen_frame` (`src/codegen/exprs/gen.yo`) now
+calls `collect_type` on a coroutine's resume type before it builds the parameter slot, so the type is declared by the
+ordinary topological pass, after the types its fields name. With that one change the reproducer compiles and runs,
+for the `&World` field and the by-value field alike. The guard loop at the end of `_layout_gen_frame` stays: it
+collects the frame's other types.
+
+### Test
+
+`tests/coroutines.test.yo`, "a coroutine nothing calls declares its resume type after the types its fields name": two
+uncalled coroutines whose resume types are `UncalledWatcher(w : &UncalledWorld)` and `UncalledHolder(w :
+UncalledWorld)`. Before the fix (a stage 1 of `ad2f6e172`) the whole file fails to compile, with 66 of 66 failed and
+`unknown type name`. After it, 66 of 66 pass. The doc's filtered run, `--test-name-pattern "a coroutine takes a value
+at each resume and ends with a result"`, passes too.
