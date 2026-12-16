@@ -1,0 +1,33 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+// Sums the lengths of the lists it is lent until it has four bytes.
+count :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := usize)))(
+  coro((first : &ArrayList(u8)) => {
+    mut(n) := first.len();
+    while(n < usize(2), {
+      a := yield(());
+      n = (n + a.len());
+    });
+    while(true, {
+      cond(
+        (n >= usize(4)) => {
+          return(n);
+        },
+        true => ()
+      );
+      b := yield(());
+      n = (n + b.len());
+    });
+    n
+  })
+);
+main :: (fn() -> unit)({
+  mut(one) := ArrayList(u8).new();
+  one.push(u8(1));
+  mut(c) := count();
+  match(c.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&one), .Yielded(_) => assert(false, "complete"), .Complete(k) => assert(k == usize(4), "four"));
+});
+export(main);
