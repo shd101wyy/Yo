@@ -82,7 +82,7 @@ pragma(Pragma.AllowUnsafe);
 }
 :: import("../../types/utils.yo");
 { is_implicitly_unsafe_capable_file, reject_reserved_binder } :: import("../memory-safety.yo");
-{ subst_new, subst_add, subst_adopt_own_resolution, substitute, Substitution } :: import("../../types/substitution.yo");
+{ subst_new, subst_add, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
 {
   get_value_of_some_type_from_env,
   convert_comptime_type_to_runtime_type,
@@ -6282,11 +6282,41 @@ _substitute_assoc_bindings :: (fn(ns : &mut Substitution, t : &TypeValue) -> Typ
       (sab_types.len() == usize(0)) => Rc.clone(t),
       true => {
         new_types := ArrayList(TypeValue).new();
+        (changed : bool) = false;
         (k : usize) = usize(0);
         while(k < sab_types.len(), k = (k + usize(1)), {
-          match(sab_types.get(k), .Some(x) => new_types.push(substitute(ns, &x)), .None => ());
+          match(
+            sab_types.get(k),
+            .Some(x) => {
+              // Rebuilt only when the substitution names one of its type
+              // variables (`get_all_some_types` includes a bare SomeT).
+              (named : bool) = false;
+              x_somes := get_all_some_types(&x);
+              (xi : usize) = usize(0);
+              while(xi < x_somes.len(), xi = (xi + usize(1)), {
+                match(
+                  x_somes.get(xi).cloned(),
+                  .Some(Rc(.SomeT(_, xs_name, xs_lvl, _, _, _, _))) => if(subst_lookup(ns, &xs_name, xs_lvl).is_some(), {
+                    named = true;
+                  }),
+                  _ => ()
+                );
+              });
+              if(named, {
+                changed = true;
+                new_types.push(substitute(ns, &x));
+              }, {
+                new_types.push(x);
+              });
+            },
+            .None => ()
+          );
         });
-        Rc.new(TypeValueNode.TraitT(sab_n.clone(), sab_body.clone(), sab_id.clone(), sab_conc.clone(), Rc.clone(sab_labels), shared_list(new_types)))
+        // Nothing the substitution names: the trait is kept as it is.
+        cond(
+          changed => Rc.new(TypeValueNode.TraitT(sab_n.clone(), sab_body.clone(), sab_id.clone(), sab_conc.clone(), Rc.clone(sab_labels), shared_list(new_types))),
+          true => Rc.clone(t)
+        )
       }
     ),
     _ => Rc.clone(t)
