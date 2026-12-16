@@ -1836,3 +1836,25 @@ test("an uncalled coroutine's resume type is declared after the types its fields
   // The file compiling is the test: nothing here calls `_uncalled_watch`.
   assert(true, "compiled");
 });
+// --- a coroutine nothing calls ------------------------------------------------
+// Its resume type is a struct of a reference and of a value, met first where
+// the frame is laid out: it is declared after the types its fields name, not
+// on demand ahead of them (`unknown type name` in the C compiler before
+// issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md).
+UncalledWorld :: struct(load : i64);
+UncalledWatcher :: struct(w : &UncalledWorld);
+UncalledHolder :: struct(w : UncalledWorld);
+_uncalled_watch :: (fn() -> Impl(Coroutine(UncalledWatcher)(Yield := i64, Return := unit)))(
+  coro((first : UncalledWatcher) => {
+    ()
+  })
+);
+_uncalled_hold :: (fn() -> Impl(Coroutine(UncalledHolder)(Yield := i64, Return := unit)))(
+  coro((first : UncalledHolder) => {
+    ()
+  })
+);
+test("a coroutine nothing calls declares its resume type after the types its fields name", {
+  world := UncalledWorld(load : i64(3));
+  assert(world.load == i64(3), "the file compiles with two uncalled coroutines in it");
+});
