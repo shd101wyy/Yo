@@ -34,9 +34,10 @@ write_once_params :: (
 // The same shape with NO capture list, which is the path the fix repaired:
 // the generic parameters are captured implicitly. A `File`'s future borrows
 // the file, so it needs the list above; a reader passed BY VALUE (`r : R`)
-// is owned by the future, so `r`, `buf` and `io` are captured by value (`buf`
-// is a reference, copied). `read` lends its receiver, so the position it
-// writes is a `RefCell`.
+// is owned by the future, so `r`, `size` and `io` are captured by value (a
+// `&mut [u8]` buffer could not be: a borrow is captured only by name in the
+// list, so the future reads into a buffer of its own). `read` lends its
+// receiver, so the position it writes is a `RefCell`.
 MemSrc :: struct(data : ArrayList(u8), pos : RefCell(usize));
 impl(
   MemSrc,
@@ -56,8 +57,16 @@ impl(
   )
 );
 read_once_implicit :: (
-  fn(generic(R : Type), r : R, buf : &mut [u8], io : Io, where(R <: Read)) -> Impl(Future(Result(usize, IoError)))
-)(io.async((e : Io) => e.await(r.read(buf, io))));
+  fn(generic(R : Type), r : R, size : usize, io : Io, where(R <: Read)) -> Impl(Future(Result(ArrayList(u8), IoError)))
+)(
+  io.async((e : Io) => {
+    mut(buf) := ArrayList(u8).new();
+    buf.resize_with_byte(size, int(0));
+    n := try(e.await(r.read(&mut buf.*, io)));
+    buf.resize_with_byte(n, int(0));
+    .Ok(buf)
+  })
+);
 // Non-generic control of the same shape — always worked; pins that the fix
 // did not disturb the plain path.
 write_once_file :: (fn(f : &File, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
@@ -107,10 +116,8 @@ test("generic fn async closure captures the enclosing params implicitly", {
   data.push(u8(0x62));
   data.push(u8(0x63));
   src := MemSrc(data : data, pos : RefCell(usize).new(usize(0)));
-  mut(buf) := ArrayList(u8).new();
-  buf.resize_with_byte(usize(8), int(0));
-  got := io.await(read_once_implicit(src, &mut buf.*, io)).expect("unexpected error");
-  assert(got == usize(3), "generic read captured r/buf/io implicitly");
+  buf := io.await(read_once_implicit(src, usize(8), io)).expect("unexpected error");
+  assert(buf.len() == usize(3), "generic read captured r/size/io implicitly");
   assert(buf(usize(0)) == u8(0x61), "byte 0 read through the implicit capture");
   assert(buf(usize(2)) == u8(0x63), "byte 2 read through the implicit capture");
 });
