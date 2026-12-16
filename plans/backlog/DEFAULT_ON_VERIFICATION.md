@@ -91,7 +91,14 @@ note; `scripts/verify-both-modes.py` asserts each valid fixture's expected outco
 `check ./src` in the default mode: 1.887 times the unverified work and 1.47 times its RSS, so G3 does not
 hold on the whole compiler (the front end's 1.129× and 1.164× still hold); the measurement found and fixed
 a `yo check` that proved only the targets no earlier target imported (§3.2, the last part; §4, G3). §3, the
-SE row.
+SE row. By D16 the whole-compiler number does not gate S6a.
+
+**Amended 2026-12-16 (D16, D17):** G3 does not gate S6a (D16, maintainer: "I want the feature shipped"). On
+`check ./src` it is measured and reported by `scripts/verify-overhead-g3.sh --scope src`, and its 1.25× bound is
+the target of an optimization after 0.3 (§4, G3); the front-end step in the `verify-src` job stays as it is.
+"No fallback, no pass" covers every obligation nothing checks at run time (D17, Fable's ruling on the lane
+`seb`'s questions): D14 item 2a is widened in v0.2.91, in one PR before S6a. See D16, D17, the S6a row of §3,
+§3.1, "What S6a contains" and G3 of §4.
 
 **SF Generation B built 2026-12-13** (branch `v0289/sfb`, parked for v0.2.89; §3, the SF
 row): `build.verify` takes `name` and `root` (`VerifyConfig.mode` and `build.VerifyMode`
@@ -133,6 +140,8 @@ becomes how a module leaves it.
 | D13 | **No invocation makes a module strict; the strict pragma means proved** (2026-12-09; [`VERDICTS-105`](../verdicts/VERDICTS-105.md)). `yo verify --strict`, `yo verify --deny` and `build.verify`'s `strict` are deleted, with no alias. In a module with the strict pragma every function is `ok` or the build fails, in `check`, `compile`, `build` and `verify`: `assumed`, a body the walk cannot enter, a solver give-up and `infeasible` all fail there. An unproved `law` fails in every proving mode, `verify+` included, because nothing runs it. The baseline does not reach a strict module. A file with no pragma is never strict. Counts need no flag: every summary and the JSON carry them, and RV-1 ratchets them. *Amended by D14 (2026-12-11):* the strict pragma is deleted at S6a, so the rules that name it end there; the unproved `law` failing in every mode is widened to every proof with no run-time fallback |
 | D14 | **Erasure is the build's; no pragma states a verification mode** (maintainer, 2026-12-11; [`VERDICTS-110`](../verdicts/VERDICTS-110-verify-surface-before-0-3.md)). `--proved-checks keep\|erase` and `proved_checks` decide whether a proved check is removed, by one rule (SAFE_MODE_5B §5.1) for `ensures` asserts and guards. 0.3 freezes with no verification pragma: `NoContracts` goes in v0.2.89, `Verify` and `VerifyOrAssert` at S6a. A proof with no run-time fallback (a `law`, a `lemma`, a clause that cannot run) must succeed in every module. A test file is run, not proved. `--no-guard-elision`, `--verify-mode`, `VerifyConfig.mode` and `build.VerifyMode` are deleted. The freeze waits for S6a |
 | D15 | **After S6b the default becomes proved** (maintainer, 2026-12-11; [`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md); plan: [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)). At S7 the lenient fallback is deleted: a function with a body is `ok`, or it contains `unsafe(...)` and its contract is asserted at run time, or the build fails. No pragma and no list exempts a function. A test file is run, not proved. S7 waits for `std/` and `src/` to be clean |
+| D16 | **G3 is measured on `check ./src`, not a gate on S6a** (maintainer, 2026-12-16: "Let's not worry about the overhead? I think this is something we could optimize in the future. I want the feature shipped."). `scripts/verify-overhead-g3.sh --scope src` measures and reports the default mode's overhead on the whole compiler (1.887 times the unverified work and 1.47 times its peak RSS, 2026-12-16); S6a does not wait for it. The 1.25× bound is the target of an optimization after 0.3 (§4, G3). The front-end step in the `verify-src` job stays as it is |
+| D17 | **"No fallback, no pass" covers every obligation nothing checks at run time** (Fable's ruling, 2026-12-16, on the lane `seb`'s questions). Besides D14 item 2a's `law`, `lemma`, recursive `logic` function and `ensures` clause that cannot run: a call-site obligation for a callee's `requires` that cannot run, a trait-variance obligation, and a per-step `yields`/`completes` clause that cannot run (accepted in every proving module, with the kinds `yields#N`/`completes#N`; an `accepts` that cannot run stays E0948). It binds runs that have a solver; a solver-less run passes with G6's one line. The widening is v0.2.91, one PR before S6a: a census of `check ./std`, `check ./src` and `tests/spec` first (back to the coordinator if it finds more than a handful), and an unwalked caller is treated as an `ensures#N` is, walked or not (`issues/2026-12-16-an-unproven-call-to-a-requires-that-cannot-run-is-told-its-runtime-assert-stays.md`) |
 
 The pragma table, as amended by D14 (2026-12-11). 0.3 ships no verification pragma, and
 erasure is the build's `proved_checks`:
@@ -150,8 +159,9 @@ time (the paragraph above the verdict table). Erasing proved checks is a separat
 benefit with a separate risk: a proof may rest on an `assumed()` contract that nothing
 validates (§2, third bullet). Report mode is exactly as
 safe as `runtime` mode is today, so it does not have to wait for std to be proved (G1b)
-or for the assumption probes (G2). It needs only that the default is cheap, stable and
-runnable everywhere (G3, G5, G6).
+or for the assumption probes (G2). It needs only that the default is stable and runnable
+everywhere (G5, G6). *Amended by D16 (2026-12-16):* it read "cheap, stable and runnable
+everywhere (G3, G5, G6)"; G3, the cost, is measured and reported and gates nothing.
 
 The two modes differ in one case only:
 
@@ -510,7 +520,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
 | **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **Ended in v0.2.88.** S4-1, the keys, S4-2, the pool, and S4-4, the budgets, are built; S4-3 is measured on the compiler's front end and not needed; G3's bounds are set and a CI step re-derives them (§3.2, the last part) | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings (**landed in v0.2.88**: `str` and `String` are the list model's byte pair, [`SELF_VERIFICATION`](SELF_VERIFICATION.md) L1), early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
-| **S6a** | **Report by default** (D7). One PR, no seed gate (the seed reads a file with no pragma as `runtime`). *By D14:* it deletes `Pragma.Verify` and `Pragma.VerifyOrAssert` (D4): about 230 files lose the line (198 and 24 test files, the nine of SF, `src/init.yo`'s template), `scripts/verify-both-modes.py` is deleted (one mode is left), no opt-out pragma is added and none is renamed; test files are run, not proved; every module that `check ./src`, `check ./std` and `yo build` reach passes the lenient mode. It also carries D11a's plumbing, for every function with a body and not only for exports: each function's class (§2.4 items 2 and 3) under a position-independent name, the `unspecified` marker and count, the passing outcome `runtime-checked`, the run-time checked callees in `assumes`, the baseline file and `yo verify --write-baseline`, the D6 report naming the `requires` to write, and `yo init`'s templates specified. **This tree is gated in the same PR:** std's and `src/`'s baselines are generated, and CI fails on an `unspecified` or `trivial` function outside them. No flag does it: a package that has a baseline file is under D11a's rule from this step on (D13) | M to L, plus the whole-tree condition below | S0, S2b, S4, SD, SE; gates G3, G5, G6 |
+| **S6a** | **Report by default** (D7). One PR, no seed gate (the seed reads a file with no pragma as `runtime`). *By D14:* it deletes `Pragma.Verify` and `Pragma.VerifyOrAssert` (D4): about 230 files lose the line (198 and 24 test files, the nine of SF, `src/init.yo`'s template), `scripts/verify-both-modes.py` is deleted (one mode is left), no opt-out pragma is added and none is renamed; test files are run, not proved; every module that `check ./src`, `check ./std` and `yo build` reach passes the lenient mode. It also carries D11a's plumbing, for every function with a body and not only for exports: each function's class (§2.4 items 2 and 3) under a position-independent name, the `unspecified` marker and count, the passing outcome `runtime-checked`, the run-time checked callees in `assumes`, the baseline file and `yo verify --write-baseline`, the D6 report naming the `requires` to write, and `yo init`'s templates specified. **This tree is gated in the same PR:** std's and `src/`'s baselines are generated, and CI fails on an `unspecified` or `trivial` function outside them. No flag does it: a package that has a baseline file is under D11a's rule from this step on (D13) | M to L, plus the whole-tree condition below | S0, S2b, S4, SD, SE, D17's widening; gates G5, G6 (*by D16:* G3 is measured and reported, not a gate) |
 | **S6c** | **Written specs are the default** (D11a). **Before the freeze** (D14, 2026-12-11; it was v0.3.1), behind its eval. It is the last item before v0.3.0: the freeze is the release that carries it, and v0.3.0 is cut right after it (maintainer, 2026-12-11). `unspecified` and `trivial` are errors in every build of every package, with no flag; the baseline file is the only exception. One flip, not one per package. The same PR specifies or baselines what the default reaches outside std and `src/` (measured 2026-12-09: 184 functions in `docs/en-US`, 11 in `pack/`, 296 in `tests/cli-cases`) and states the rule in the pack | S, plus that sweep | S6a; the spec sweep of the docs, the pack and the CLI cases, before or with it (it was v0.3.0's docs pass); the eval of VERDICTS-104 ("What would change my mind") reported |
 | **S6b** | **Erase by default** (D7, amended by D14): `proved_checks` defaults to `Erase`. It deletes nothing and is tied to no version. By D11a it erases a check only when every clause its proof used is proved or asserted at run time, and it never removes the assert of an unproved clause | S | S6a; gates G1a, G1b, G2 and S6a's |
 
@@ -523,7 +533,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
    - SPEC_AND_PROOF PR 2 to PR 4 finish the split (`logic` and `lemma` as builtins, then `std/spec` in the new forms one seed later; about v0.2.83).
    - SD and S4 start at once. They touch neither specifications nor proofs, and they are the long poles of S6a.
 3. **S3 after SPEC_AND_PROOF PR 4.** Proving std bodies needs the std lemma library (T1), which is written as `lemma` and `logic` from its first line, so no std proof is written in `ghost_fn` and migrated afterwards. S4 continues meanwhile. S3 takes an `io`-path module after E-3 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) converts it (v0.2.84), so a std contract is written once, against a `Result` signature, and none on an `exn`-taking function.
-4. **S6a** when S4 and SD have landed and G3, G5 and G6 hold.
+4. **S6a** when S4, SD and D17's widening have landed and G5 and G6 hold. *Amended by D16 (2026-12-16):* it read "when S4 and SD have landed and G3, G5 and G6 hold".
 5. **S6b** when G1a, G1b and G2 hold (G2 holds with S2). *Amended by D14:* it read "when S3 has landed and G1 holds"; S3 no longer gates the flip, it decides how much the flip removes.
 
 S3 and S5 no longer stand between the project and its first flip: S6a does not need
@@ -551,6 +561,10 @@ What S6a contains:
 - a `*.test.yo` file is run, not proved: its `test(...)` bodies and functions are not
   proved by `check`, `compile` or `build`; its `law`, `lemma` and `logic` definitions are
   (D14);
+- a per-step `yields` or `completes` clause that cannot run is accepted in every proving
+  module, with the kinds `yields#N` and `completes#N`, and fails unless proved; an
+  `accepts` that cannot run stays E0948 (D17; CV-1b accepted one only under the strict
+  pragma, and D14 item 2a's widening extends it in the PR before S6a);
 - RV-1's ratchet also counts `unproven` and the functions that are not `ok`, which may
   not rise;
 - the build's verify summary states the share of functions inside the subset, so the
@@ -868,6 +882,8 @@ asks for G3's numbers on the whole compiler, not only the five front-end modules
   checked run also fails: one refuted automatic obligation, `_fold_scmp` at width 0
   (`issues/2026-12-16-check-src-in-the-default-mode-refutes-fold-scmp-at-width-zero.md`), which S6a's
   whole-tree condition must clear. `--keep-going` measures past it.
+- *Decided (D16, maintainer, 2026-12-16).* The overhead on `check ./src` does not gate S6a; it is profiled
+  and optimized after 0.3 (§4, G3, the paragraph below the gate table).
 
 ## 4. The gates for the flip
 
@@ -878,7 +894,7 @@ Each is a number or a verdict a CI job re-derives. None is asserted in prose.
 | **G1a** erasure rests on nothing unchecked | every check `erase` removes has a proof with no unenforced assumption on its path (SAFE_MODE_5B §5.1 rule 3), for guards and `ensures` asserts; the FV job runs a kept twin for each unenforced kind (an `assumed()` clause, a callee's clause, a refinement, a `requires` that cannot run, a generic body) and `scripts/check-guard-elision.py` covers both kinds of check. **Holds from SE.** A step that lifts rule 3 (5B Phase 3; D11a's "proved or asserted at run time") adds its own twins |
 | **G1b** std's contracts and models are checked | std's baseline holds only waivers; and for each std type the encoder models natively and each std clause a lifting admits, S3 proves the body against it or RV-2 runs it under `keep`, with no disagreement and the count of proved clauses exercised stated. It replaces "no `assumed` outcome", which nine functions satisfy on a std that states nine contracts |
 | **G2** assumptions are checked | the issue of S2 is in `issues/fixed/`, with its fixtures. **Holds** (S2) |
-| **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS. **The bounds, set 2026-12-12 from the first measurement (§3.2, the last part):** at most 1.25 times the unverified run's work (instructions:u where `perf` runs, else user+sys with the solver processes) and at most 1.25 times its peak RSS, over `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` and `formatter.yo` checked in one process. **Holds:** 1.062 times and 1.047 times; 1.129 times and 1.164 times since every target of a check run is proved (2026-12-16, §3.2, the last part). `scripts/verify-overhead-g3.sh` re-derives it in the `verify-src` job of every full battery. **On `check ./src` it does not hold** (2026-12-16): 1.887 times the work and 1.47 times the RSS (`--scope src`) |
+| **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS. **The bounds, set 2026-12-12 from the first measurement (§3.2, the last part):** at most 1.25 times the unverified run's work (instructions:u where `perf` runs, else user+sys with the solver processes) and at most 1.25 times its peak RSS, over `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` and `formatter.yo` checked in one process. **Holds:** 1.062 times and 1.047 times; 1.129 times and 1.164 times since every target of a check run is proved (2026-12-16, §3.2, the last part). `scripts/verify-overhead-g3.sh` re-derives it in the `verify-src` job of every full battery. **On `check ./src` it does not hold** (2026-12-16): 1.887 times the work and 1.47 times the RSS (`--scope src`). *By D16 (maintainer, 2026-12-16):* there it is measured and reported, not a gate on S6a, and 1.25× is the target of an optimization after 0.3 (below the next table) |
 | **G4** the subset covers real code | a stated share of the functions in `tests/` and `std/` is inside the subset; the share is set from the first measurement after S5's first lever |
 | **G5** no flaky builds | over the language suite, no obligation's verdict differs between two cold runs on two machines (the pinned Z3 and `rlimit` budgets make this checkable) |
 | **G6** the solver runs wherever `yo` runs (D9) | on every release target, the release's smoke job proves one obligation with the solver the installer fetched; and a build with no solver, or with one that cannot execute, passes in the default mode with exactly one line. **Wired 2026-11-26** (`release.yml` `solver-smoke`, gating `publish-release`; `scripts/solver-smoke.sh`). It holds at the first release whose six `solver-smoke` legs are green; until then it is not met |
@@ -887,9 +903,24 @@ Which gate holds which step (D7):
 
 | Step | Gates |
 | --- | --- |
-| S6a, report by default | G3, G5, G6 |
+| S6a, report by default | G5, G6 (*by D16:* G3 is measured and reported, not a gate) |
 | S6c, written specs by default (D11a) | those of S6a; it erases nothing, so G1a, G1b and G2 do not gate it |
 | S6b, erase by default (`proved_checks` defaults to `Erase`, D14) | G1a, G1b, G2, and those of S6a |
+
+**G3 on `check ./src` after 0.3 (D16).** The optimization starts from a profile, `perf record` of the
+verified and the unverified `check ./src`, before any fix. The 2026-12-16 run reported five functions with
+obligations and wrote four cache entries, so the cost is not solving. Fable's suspects (ruling of
+2026-12-16), each a cost paid per function or per node whether or not it proves anything:
+
+- `_is_verify_target` (`src/evaluator/builtins/contracts.yo`, about line 229): a linear scan of
+  `g_verify_target_paths` that clones each path, called per function, per subscript and per contract marker;
+- the `IndexUnchecked` twin recorded per subscript (`_record_index_unchecked_twin`,
+  `src/evaluator/calls/index-trait.yo`, about line 1961);
+- `prepare_callsite_contracts`, run for every function body evaluated in a verify target
+  (`src/evaluator/calls/function-type.yo`, about line 2137).
+
+`scripts/verify-overhead-g3.sh --scope src` has no CI step; the item gives it one (dispatched or
+scheduled) when it lands.
 
 **G4's place is not ruled on.** *Judgment:* it is not a gate for S6a, because a default
 that reports and erases nothing is safe at any coverage, provided S6a's summary line
