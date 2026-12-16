@@ -6189,6 +6189,24 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
           foi = (foi + usize(1));
         });
       },
+      // An associated-type binding of an opaque result's bound,
+      // `Impl(Iterator(Item := T))`: a generic function's result names its
+      // binder there, and a caller's `next()` reads `Item` from the bound
+      // (issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md).
+      Rc(.TraitT({ assoc_constraint_types : at_tys })) => {
+        (aj : usize) = usize(0);
+        while(aj < at_tys.len(), aj = (aj + usize(1)), {
+          match(
+            at_tys.get(aj),
+            .Some(at) => {
+              for(get_all_some_types(&at), s => {
+                acc.push(s);
+              });
+            },
+            .None => ()
+          );
+        });
+      },
       Rc(.FnTraitT({ call_param_types : cpts, call_result : cr, implicit_types : its })) => {
         (cj : usize) = usize(0);
         while(cj < cpts.len(), {
@@ -6253,6 +6271,27 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
   });
   acc
 });
+/// `t` with `ns` applied to its associated-type bindings when it is a trait
+/// (`Iterator(Item := T)`): `substitute` walks a trait's member types and
+/// keeps its bindings as they are, so a bound's `Item := T` kept the
+/// declaring function's binder.
+_substitute_assoc_bindings :: (fn(ns : &mut Substitution, t : &TypeValue) -> TypeValue)(
+  match(
+    t,
+    Rc(.TraitT(sab_n, sab_body, sab_id, sab_conc, sab_labels, sab_types)) => cond(
+      (sab_types.len() == usize(0)) => Rc.clone(t),
+      true => {
+        new_types := ArrayList(TypeValue).new();
+        (k : usize) = usize(0);
+        while(k < sab_types.len(), k = (k + usize(1)), {
+          match(sab_types.get(k), .Some(x) => new_types.push(substitute(ns, &x)), .None => ());
+        });
+        Rc.new(TypeValueNode.TraitT(sab_n.clone(), sab_body.clone(), sab_id.clone(), sab_conc.clone(), Rc.clone(sab_labels), shared_list(new_types)))
+      }
+    ),
+    _ => Rc.clone(t)
+  )
+);
 /// `wrapper` (a SomeT) with `ns` applied to its trait carriers only. The
 /// substitution is keyed by (name, frame level), and a carrier may hold a
 /// SomeT with the wrapper's own key: `io.async`'s `Impl(Future(T))` and
@@ -6272,7 +6311,7 @@ _substitute_wrapper_carriers :: (fn(ns : &mut Substitution, wrapper : &TypeValue
       new_rtt := ArrayList(TypeValue).new();
       (i : usize) = usize(0);
       while(i < sw_rtt.len(), {
-        match(sw_rtt.get(i).cloned(), .Some(t) => new_rtt.push(substitute(ns, &t)), .None => ());
+        match(sw_rtt.get(i).cloned(), .Some(t) => new_rtt.push(_substitute_assoc_bindings(ns, &substitute(ns, &t))), .None => ());
         i = (i + usize(1));
       });
       new_ntt := ArrayList(TypeValue).new();
