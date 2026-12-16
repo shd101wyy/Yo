@@ -11,7 +11,7 @@
 //! dispatch module registers the real `_generate_expr` via `set_generate_expr_fn`
 //! at init.
 { String } :: import("std/string");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_token, ast_rewritten_view } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, BF_DOT } :: import("../../expr.yo");
 { ExprInfo, expr_info_index_method_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, yield_reference_mode, is_chain_ref_binding_leaf } :: import("../../expr-info.yo");
 { TypeValue, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
@@ -141,5 +141,28 @@ index_receiver_code :: (fn(ei : &ExprInfo, callee_code : &String) -> String)({
   );
   if(self_is_unsized, unsized_lend_pair_code(callee_code), `&${callee_code.clone()}`)
 });
-export(index_receiver_code);
+/// The pointee `T` when `callee` is the `.*` of a shared reference VALUE
+/// (its object is typed `&T`, whose C is `const T*`) whose pointee is sized:
+/// the place it names is indexed through a `T*`, the pointer every `&Self`
+/// slot lowers to (`(T*)&(*c)`), as a method call's receiver is read
+/// (`_reference_value_at_own_slot`, other-fn-call.yo). `.None` otherwise.
+shared_reference_deref_pointee :: (fn(callee : &AstExpr, context : &FunctionGenerationContext) -> Option(TypeValue))(
+  match(
+    callee,
+    Rc(.FnCall(_, _, Rc(sr_args), _, _)) => cond(
+      (ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))) && match(sr_args.get(usize(1)).cloned(), .Some(sr_f) => ast_expr_is_atom_of(&sr_f, "*"), .None => false)) => match(
+        sr_args.get(usize(0)).cloned(),
+        .Some(sr_obj) => match(
+          context.base.get_expr_info(&sr_obj),
+          .Some(sr_ei) => match(sr_ei.ty(), Rc(.Reference(sr_p, false, _)) => if(type_is_sized(&sr_p), Option(TypeValue).Some(Rc.clone(sr_p)), Option(TypeValue).None), _ => Option(TypeValue).None),
+          .None => Option(TypeValue).None
+        ),
+        .None => Option(TypeValue).None
+      ),
+      true => Option(TypeValue).None
+    ),
+    Rc(.Atom(_, _)) => Option(TypeValue).None
+  )
+);
+export(index_receiver_code, shared_reference_deref_pointee);
 export(GenerateExprFn, set_generate_expr_fn, _call_generate_expr, call_projection_mode, chain_leaf_pointer_code);
