@@ -947,13 +947,7 @@ FuncParam :: struct(
   /// this is how two impls of the same parameterized trait are told apart
   /// (`TryInto(i32)` vs `TryInto(i64)`). Defaulted so the
   /// synthetic `FuncParam(...)` constructions need no change.
-  (assigned_value : Option(EvalValue)) ?= Option(EvalValue).None,
-  /// Declared `sink(x)` (or its old spelling `own(x)`): an explicit move. A
-  /// plain by-value parameter also owns its argument, but a caller SHARES a
-  /// still implicitly copyable kind into it (`consume_argument_for_parameter`);
-  /// a `sink` parameter always takes the value. Only the caller reads it: the
-  /// callee owns the parameter either way, so it is not part of the type.
-  (is_sink : bool) ?= false
+  (assigned_value : Option(EvalValue)) ?= Option(EvalValue).None
 );
 derive(FuncParam, Clone);
 /// The `FuncParam.ty` of a parameter: a regular parameter's slot (its mode is
@@ -2285,8 +2279,8 @@ _reject_trait_constructor_as_type :: (
 // ---------------------------------------------------------------------------
 // evaluate_function_parameter
 // ---------------------------------------------------------------------------
-/// `imm(x)` / `mut(x)` / `inout(x)` / `own(x)` on a parameter label: the
-/// deleted spellings of `x : &T` / `x : &mut T` / `sink(x)`, E0009.
+/// `imm(x)` / `mut(x)` / `inout(x)` / `own(x)` / `sink(x)` on a parameter
+/// label: the deleted spellings of `x : &T` / `x : &mut T` / `x : T`, E0009.
 _reject_old_param_mode :: (fn(e : &AstExpr) -> Result(unit, AnyError))(reject_old_mode_spelling(e));
 /// `-> imm(T)` / `-> mut(T)` in a result slot: E0009 for the deleted mode
 /// words. `imm` is an ordinary identifier, so `imm(T)` is the deleted word
@@ -2362,7 +2356,6 @@ evaluate_function_parameter :: (
   (label : Option(String)) = Option(String).None;
   (is_compile_time_only : bool) = is_parameter_comptime_by_default;
   (is_owning_rc_value : bool) = false;
-  (is_sink_param : bool) = false;
   (is_param_ref : bool) = false;
   // A borrow spelled on the parameter: `x : &T`, or `&(T, o)` with an origin.
   (has_imm_wrapper : bool) = false;
@@ -2510,33 +2503,9 @@ evaluate_function_parameter :: (
         });
         lhs_mut = match(c_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
       });
-      // sink modifier — processed BEFORE mut, so
-      // `sink(mut(x))` reaches the mut branch with the sink flag set and
-      // gets the targeted combination error below, while `mut(sink(x))`
-      // falls through to the trailing "Expected identifier" rejection.
-      // `own(x)` and `inout(x)`, the deleted spellings of `sink(x)` and
-      // `mut(x)`, are rejected naming the new word at every wrapper level.
-      try(_reject_old_param_mode(&lhs_mut));
-      if(ast_expr_is_fn_call_of(&lhs_mut, "sink", Option(usize).None), {
-        is_owning_rc_value = true;
-        is_sink_param = true;
-        o_args := _fn_call_args(&lhs_mut);
-        if(!(o_args.len() == usize(1)), {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&lhs_mut),
-                    `Expected one argument for "sink", got ${o_args.len()}`
-                  )
-                )
-              )
-            )
-          );
-        });
-        lhs_mut = match(o_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
-      });
+      // The deleted mode words (`imm(x)`, `mut(x)`, `inout(x)`, `own(x)`,
+      // `sink(x)`) are rejected naming the current spelling at every wrapper
+      // level (E0009).
       try(_reject_old_param_mode(&lhs_mut));
       // `imm(x)` (plans/reference/VALUES_AND_OWNERSHIP.md decision 30, V3b Generation A):
       // a read-only borrow, which is exactly what a plain parameter means
@@ -2549,20 +2518,6 @@ evaluate_function_parameter :: (
           return(
             .Err(
               dyn(Box.new(format_error_message(ast_expr_token(&lhs_mut), `Expected one argument for "imm", got ${m_args.len()}`)))
-            )
-          );
-        });
-        if(is_owning_rc_value, {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&lhs_mut),
-                    `Cannot combine \`sink\` with a borrow on the same parameter — \`sink(x) : T\` takes ownership and \`x : &T\` borrows.`
-                  )
-                )
-              )
             )
           );
         });
@@ -2595,20 +2550,6 @@ evaluate_function_parameter :: (
             )
           );
         });
-        if(is_owning_rc_value, {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&lhs_mut),
-                    `Cannot combine \`sink\` with \`&mut T\` on the same parameter — they have opposite calling conventions.`
-                  )
-                )
-              )
-            )
-          );
-        });
         if(is_parameter_comptime_by_default, {
           // generic/using params are erased at runtime; they have no callee-
           // side binding for inout to refer to. comptime(inout(...)) is
@@ -2630,6 +2571,8 @@ evaluate_function_parameter :: (
         is_param_ref = true;
         lhs_mut = match(r_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
       });
+      // Under a borrow sigil (`sink(x) : &mut T` is `__yo_mut(sink(x)) : T`).
+      try(_reject_old_param_mode(&lhs_mut));
       // A macro function's parameter: E0011.
       if(_is_macro_param_label(&lhs_mut), {
         return(.Err(dyn(Box.new(macro_signature_error(ast_expr_token(&lhs_mut), String.from("A `quote(...)` parameter"))))));
@@ -2725,7 +2668,6 @@ evaluate_function_parameter :: (
       so_phase := cond(
         is_parameter_comptime_by_default => Option(String).Some(String.from("a `generic`/`using` parameter is erased at runtime and has no place to borrow")),
         is_compile_time_only => Option(String).Some(String.from("a `comptime` parameter cannot be an origin-qualified reference")),
-        is_sink_param => Option(String).Some(String.from("`sink(x) : T` takes ownership and `x : &(T, p)` borrows")),
         true => Option(String).None
       );
       match(
@@ -3144,8 +3086,8 @@ evaluate_function_parameter :: (
   label_str := match(label, .Some(l) => l, .None => String.from("?"));
   lbl_tok := match(label_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr));
   // The flip (plans/reference/VALUES_AND_OWNERSHIP.md decision 30, V3b Generation B step
-  // 2): a plain runtime parameter is BY VALUE, owned by the callee exactly as
-  // `sink(x)` spells it; `imm(x)` keeps the borrow. The flag is set for every
+  // 2): a plain runtime parameter is BY VALUE, owned by the callee; `x : &T`
+  // keeps the borrow. The flag is set for every
   // type, so a parameter's mode never depends on whether its type is `Copy`
   // (which impl registration order can change, and an instantiation decides
   // for a generic): `fn(x : &T)` and `fn(x : T)` are two function types
@@ -3395,8 +3337,7 @@ evaluate_function_parameter :: (
       captured_default_value,
       default_value_expr,
       type_expr,
-      assigned_value,
-      is_sink_param
+      assigned_value
     )
   )
 });
@@ -5794,7 +5735,6 @@ evaluate_function_type :: (
   forall_types := ArrayList(TypeValue).new();
   param_labels := ArrayList(String).new();
   param_types := ArrayList(TypeValue).new();
-  param_is_sink := ArrayList(bool).new();
   implicit_labels := ArrayList(String).new();
   implicit_types := ArrayList(TypeValue).new();
   where_types := ArrayList(TypeValue).new();
@@ -5861,7 +5801,6 @@ evaluate_function_type :: (
     param_labels.push(pp.label.clone());
     // The slot: the parameter's mode rides in its type.
     param_types.push(Rc.clone(pp.ty));
-    param_is_sink.push(pp.is_sink);
     param_defaults.push(pp.default_value.clone());
     param_default_exprs.push(pp.default_value_expr.clone());
     param_type_exprs.push(pp.ty_expr.clone());
@@ -6106,8 +6045,6 @@ evaluate_function_type :: (
           // re-key those tables onto its own FuncVal id, the way the `::` path
           // does explicitly.
           origin_id : Option(String).Some(ast_expr_id(expr).to_string()),
-          // param_is_sink — the `sink(x)` flags, read by callers only.
-          param_is_sink : Option(SharedList(bool)).Some(shared_list(param_is_sink)),
           // origin_labels — the `generic(p : Origin)` binders (decision 43
           // step 2), `.None` when there are none.
           origin_labels : match(

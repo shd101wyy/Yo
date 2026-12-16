@@ -358,7 +358,6 @@ _PmByValHook :: (fn(s : String) -> usize);
 _pm_call_hook :: (fn(f : _PmHook, s : &String) -> usize)(f(s));
 _pm_call_mut_hook :: (fn(f : _PmMutHook, n : &mut i32) -> unit)(f(n));
 _pm_call_byval_hook :: (fn(f : _PmByValHook, s : String) -> usize)(f(s));
-_pm_sink_len :: (fn(sink(s) : String) -> usize)(s.len());
 _pm_plain_bump :: (fn(n : i32) -> unit)(());
 _pm_imm_bump :: (fn(n : &i32) -> unit)(());
 _pm_len_i32 :: (fn(s : &String) -> i32)(i32(1));
@@ -372,7 +371,6 @@ test("a function argument's modes must be its function-typed parameter's", {
   (g : _PmByValHook) = _pm_take;
   comptime_expect_error(_pm_call_hook(g, &s), "a parameter's mode is part of the function type");
   comptime_expect_error(_pm_call_hook(_PmLens.by_value, &s), "a parameter's mode is part of the function type");
-  comptime_expect_error(_pm_call_hook(_pm_sink_len, &s), "a parameter's mode is part of the function type");
   comptime_expect_error(_pm_call_byval_hook(_pm_len, s.clone()), "`s : String` in the expected type and `s : &String` in the given one");
   comptime_expect_error(_pm_call_mut_hook(_pm_plain_bump, &mut n), "`n : &mut i32` in the expected type and `n : i32` in the given one");
   comptime_expect_error(_pm_call_mut_hook(_pm_imm_bump, &mut n), "`n : &mut i32` in the expected type and `n : &i32` in the given one");
@@ -402,7 +400,6 @@ test("a function value whose modes are the slot's is accepted", {
   assert(_pm_call_hook(_PmLens.lent, &s) == usize(3), "an imm method value");
   (h : _PmHook) = _pm_len;
   assert(_pm_call_hook(h, &s) == usize(3), "a fn-typed local");
-  assert(_pm_call_byval_hook(_pm_sink_len, s.clone()) == usize(3), "sink and by value are one mode to the callee");
   assert(_pm_call_byval_hook(_pm_take, s.clone()) == usize(3), "a by-value function for a by-value slot");
   _pm_call_mut_hook(_pm_inc, &mut n);
   assert(n == i32(2), "a mut function for a mut slot writes through");
@@ -414,14 +411,22 @@ test("a function value whose modes are the slot's is accepted", {
   assert(s.len() == usize(3), "s was only ever lent");
 });
 
-test("the deleted spellings inout and own are errors naming mut and sink", {
+test("the deleted spellings inout, own and sink are errors naming &mut and the by-value parameter", {
   comptime_expect_error(
     (fn(inout(n) : i32) -> unit)({
       n = i32(1);
     }),
     "`inout(x)` was deleted"
   );
-  comptime_expect_error((fn(own(s) : String) -> usize)(s.len()), "`own(x)` is spelled `sink(x)`");
+  comptime_expect_error((fn(own(s) : String) -> usize)(s.len()), "`own(x) : T` was deleted: a by-value parameter `x : T` takes ownership");
+  // `sink(x) : T` is the by-value `x : T` (VALUES_AND_OWNERSHIP.30-sink-deleted):
+  // a parameter, a receiver, an `Fn(...)` slot and a closure parameter.
+  comptime_expect_error((fn(sink(s) : String) -> usize)(s.len()), "`sink(x) : T` was deleted: a by-value parameter `x : T` takes ownership");
+  comptime_expect_error((fn(sink(self) : String) -> usize)(self.len()), "`sink(x) : T` was deleted");
+  comptime_expect_error((fn(f : Impl(Fn(sink(s) : String) -> usize)) -> unit)(()), "`sink(x) : T` was deleted");
+  comptime_expect_error({
+    (g : Impl(Fn(s : String) -> usize)) = ((sink(s) : String) => s.len());
+  }, "`sink(x) : T` was deleted");
   comptime_expect_error((fn(comptime(inout(n)) : i32) -> unit)(()), "`inout(x)` was deleted");
   (_c : i32) = i32(0);
   comptime_expect_error({

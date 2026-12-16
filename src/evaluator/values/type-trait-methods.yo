@@ -287,7 +287,7 @@ record_owned_expr_id :: (fn(id : usize) -> unit)({
   });
   // Taken out of the map and stored back: a `get` copy is not the stored
   // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
-  // Owned captures (`with_mut`'s callback is a sink parameter).
+  // Owned captures (`with_mut`'s callback is a by-value parameter).
   rm_key := cur_owner.clone();
   ids := match(g_owned_expr_ids.with_mut({ rm_key }(m) => m.remove(&rm_key)), .Some(l) => l, .None => ArrayList(usize).new());
   ids.push(id);
@@ -322,7 +322,7 @@ owned_id_log_entry_count :: (fn() -> usize)({
 });
 /// Remove and return the expression ids `owner`'s evaluation recorded.
 take_owned_expr_ids :: (fn(owner : &String) -> ArrayList(usize))({
-  // Owned capture (`with_mut`'s callback is a sink parameter).
+  // Owned capture (`with_mut`'s callback is a by-value parameter).
   owner_owned := owner.clone();
   match(g_owned_expr_ids.with_mut({ owner_owned }(m) => m.remove(&owner_owned)), .Some(ids) => ids, .None => ArrayList(usize).new())
 });
@@ -332,7 +332,7 @@ record_owned_func_id :: (fn(func_id : &String) -> unit)({
   if((cur_owner.len() == usize(0)) || !owner_logs_enabled(), {
     return(());
   });
-  // Owned capture (`with_mut`'s callback is a sink parameter).
+  // Owned capture (`with_mut`'s callback is a by-value parameter).
   frm_key := cur_owner.clone();
   ids := match(g_owned_func_ids.with_mut({ frm_key }(m) => m.remove(&frm_key)), .Some(m) => m, .None => HashMap(String, bool).new());
   _old := ids.insert(func_id.clone(), true);
@@ -342,7 +342,7 @@ record_owned_func_id :: (fn(func_id : &String) -> unit)({
 /// Remove and return the function ids `owner`'s evaluation registered.
 take_owned_func_ids :: (fn(owner : &String) -> ArrayList(String))({
   out := ArrayList(String).new();
-  // Owned capture (`with_mut`'s callback is a sink parameter).
+  // Owned capture (`with_mut`'s callback is a by-value parameter).
   tf_key := owner.clone();
   match(
     g_owned_func_ids.with_mut({ tf_key }(m) => m.remove(&tf_key)),
@@ -379,7 +379,7 @@ _canonical_owner :: (fn(owner : &String) -> Rc(String))(
     .Some(c) => c,
     .None => {
       c := Rc.new(canonical_module_path(owner));
-      // Owned captures (`with_mut`'s callback is a sink parameter).
+      // Owned captures (`with_mut`'s callback is a by-value parameter).
       co_key := owner.clone();
       _canonical_owner_memo.with_mut({ c : Rc.clone(c), co_key }(m) => m.insert(co_key, Rc.clone(c)));
       c
@@ -436,7 +436,7 @@ register_type_trait_method :: (
   });
   // Taken out of the maps and stored back: a `get` copy is not the stored
   // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
-  // Owned captures (`with_mut`'s callback is a sink parameter): the key
+  // Owned captures (`with_mut`'s callback is a by-value parameter): the key
   // clones once per lookup and once per store-back.
   tm_key := type_id_.clone();
   list := match(_type_trait_methods.with_mut({ tm_key }(m) => m.remove(&tm_key)), .Some(l) => l, .None => ArrayList(MethodEntry).new());
@@ -511,7 +511,7 @@ purge_type_trait_methods_owned_by :: (fn(owner : &String) -> unit)({
   while(ui < upd_keys.len(), {
     // Owned per-iteration copies, then owned captures: the maps' inserts
     // take their key and value by value, and `with_mut`'s callback is a
-    // sink parameter (no borrow captures).
+    // by-value parameter (no borrow captures).
     k := match(upd_keys.get(ui).cloned(), .Some(v) => v, .None => String.new());
     l := match(upd_lists.get(ui).cloned(), .Some(v) => v, .None => ArrayList(MethodEntry).new());
     _ml := _type_trait_methods.with_mut({ k, l }(m) => m.insert(k, l));
@@ -927,7 +927,7 @@ register_trait_default :: (fn(trait_id : &String, label : &String, value : &Eval
   key := (trait_id.clone() + String.from("::") + label.clone());
   owned_keys_record(&_trait_default_owned, key.clone());
   key_own____ := key.clone();
-  // Owned captures (`with_mut`'s callback is a sink parameter).
+  // Owned captures (`with_mut`'s callback is a by-value parameter).
   tmd_key := key.clone();
   tmd_val := value.clone();
   _trait_method_defaults.with_mut({ tmd_key, tmd_val }(m) => m.insert(tmd_key, tmd_val));
@@ -970,7 +970,7 @@ register_trait_method_contracts :: (
   fn(trait_id : &String, label : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String)) -> unit
 )({
   key := (trait_id.clone() + String.from("::") + label.clone());
-  // Owned captures (`with_mut`'s callback is a sink parameter).
+  // Owned captures (`with_mut`'s callback is a by-value parameter).
   tmc_key := key.clone();
   tmc_reqs := reqs.clone();
   _trait_method_requires.with_mut({ tmc_key, tmc_reqs }(m) => m.insert(tmc_key, tmc_reqs));

@@ -252,7 +252,7 @@ Handle :: (fn(comptime(S) : Type) -> comptime(Type))(struct(fd : i32));
 
 open_h :: (fn(fd : i32) -> Handle(Open))(Handle(Open)(fd : fd));
 read_h :: (fn(h : Handle(Open)) -> i32)(h.fd);
-close_h :: (fn(sink(h) : Handle(Open)) -> Handle(Closed))(Handle(Closed)(fd : h.fd));
+close_h :: (fn(h : Handle(Open)) -> Handle(Closed))(Handle(Closed)(fd : h.fd));
 
 main :: (fn() -> unit)({
   h := open_h(i32(3));
@@ -265,7 +265,7 @@ export(main);
 
 只有当状态转换之后旧状态**无法**再被使用时，这个模式才是可靠的，因此有两条规则：
 
-- **句柄是只能移动的，状态转换用 `sink(...)` 接收它。** 移动使旧名字不可再用
+- **句柄是只能移动的，状态转换按值接收它。** 移动使旧名字不可再用
   （E0901）。派生了 `Copy` 的句柄类型会被**复制**进调用，于是已关闭的句柄和它的
   `Open` 副本都仍然可用。
 - **没有其他别名保留旧状态。** 在转换之前被克隆到另一个名字的句柄仍然

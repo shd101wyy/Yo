@@ -122,10 +122,11 @@ There are three kinds of type:
   | `x : T` | by value: a copy for a `Copy` type, a move otherwise | `T x` |
   | `x : &T` | shared borrow | `const T* x` |
   | `x : &mut T` | exclusive borrow | `T* x` |
-  | `sink(x) : T` | consumes `x`: the callee owns it | `T x` |
   | an `extern` C parameter | exactly the declared C type | as declared |
 
-  Receivers are written the same way: `self : &Self`, `self : &mut Self`, and a plain `self` that consumes.
+  Receivers are written the same way: `self : &Self`, `self : &mut Self`, and a plain `self` that consumes. There is
+  no separate consuming mode: `x : T` is it, and the deleted `sink(x) : T` is E0009
+  (`VALUES_AND_OWNERSHIP.30-sink-deleted`; `yo fix <path> --sink` rewrites it).
 - **`&T` and `&mut T` are the one spelling of a borrow, in every slot** (decision 42): parameters, closure parameters,
   receivers, projection results (`-> &T`), fields and payloads (`f : &T`, `Option(&T)`), local borrows (`y := &place`),
   re-points (`cur = &mut place`), capture lists (`{ y : &y }`) and the borrowed loop (`for(&mut xs, x => …)`). The
@@ -427,7 +428,7 @@ There are three kinds of type:
 | 27 | not in force: no clone is elided and there is no redundant-clone lint | §10 |
 | 28 | call arguments are exclusive | §3 |
 | 29 | superseded by 30 | — |
-| 30 | parameters by value; `&T`, `&mut T`, `sink(x)` | §3 |
+| 30 | parameters by value; `&T`, `&mut T` (`sink(x)` deleted, E0009) | §3 |
 | 31 | a pattern spells the wrapper | §5 |
 | 32 | restated by VERDICTS-73: `.` does not forward (E0623), so a handle and its payload cannot clash | §4 |
 | 33 | call-site borrow markers; receiver auto-borrow | §3 |
