@@ -26,7 +26,7 @@ export(main);
 
 ## Evidence
 
-`yo check` of `app/a.yo` (probe `roc-p3/app/a.yo`, this tree, 2026-12-17) is recorded in the lane record `~/Workspace/Yo-wt/v0273/lanes/v91-studies.md`; the study measured the same result on 2026-12-16 (`p3a`: built and matched from another directory). The opaque shapes that do work are a `newtype` over a private enum:
+`yo check` of `app/a.yo` (probe `roc-p3/app/a.yo` with `lib/level.yo` above, tree binary `yo 0.2.89`, 2026-12-17) accepts the program: the only output is an unused-variable warning for `k`. The Roc study measured the same on 2026-12-16 (`p3a`: built and matched from another directory). The opaque shapes that do work are a `newtype` over a private enum:
 
 ```yo ignore
 Repr :: enum(Low, High);

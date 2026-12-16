@@ -4,6 +4,8 @@
 from the `plans/backlog/RUST_REFERENCE_PATTERNS.md` audit (§4.5), verdict
 supplied by the session carrying the V3b stack (`feat/vbd-v3b-markers-a`).
 
+**Status (2026-12-17, the Hylo study, `plans/backlog/HYLO_ADOPTION_CANDIDATES.md` §3.1, N13):** the holder below was never built; std shipped the closure door instead. `HashMap.entry(key, body)` (`std/collections/hash-map.yo`) lends a `HashMapEntry(K, V)` to a synchronous `FnOnce` body as `e : &mut HashMapEntry(K, V)`; the entry's `_map` is a raw pointer to the receiver's slot (`addr_of(self)`), not a stored `&mut` loan, and no `HashMapEntry` outlives the call. Soundness rests on that comment and on the invalidation rule (a rehash inside the body), not on origins. So the Recommendation's `entry(self : &mut Self, k) -> HashMapEntry(K, V, self)` with a loan field is still unbuilt, and the stale "Yo has no borrow object" wording in the std doc comments was updated to say so. What remains open is whether the holder form is wanted at all: the closure form covers `counts.entry(w, e => e.or_insert(0))`, and the gap audit's N13 (scoped borrows) names it only "if the `entry` question finds no library answer", which it did. The Hylo study proposes that N13's trigger become the async mutex section instead (`issues/2026-12-17-an-early-try-or-return-between-an-async-mutex-lock-and-unlock-leaves-the-lock-held.md`).
+
 ## The hole
 
 Rust's `HashMap::entry(k)` returns `Entry<'a, K, V>`, a value that holds
