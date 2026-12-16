@@ -85,7 +85,8 @@ channel live in a `Box`, so there is exactly one handle per thread and
 dropping it unjoined detaches the thread once. `t2 := t` moves the handle,
 and a copy that would leave two owners is E0901. Lend it with `&t`, or move
 it to wherever it is joined. Because `join` marks the handle inside the box
-through `&Self`, a `Thread` is `Send` but never `Sync`.
+through `&Self`, a `Thread` is `Send` but never `Sync`. A panic in the thread's
+body ends the process; `join` returns only what a body returned.
 
 ### Carrying a value out
 

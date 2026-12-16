@@ -2,7 +2,7 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — surfaced 2026-12-17 by the Roc study (`plans/backlog/ROC_ADOPTION_CANDIDATES.md` §9 F4 and RO28, opaque tag unions). A reproducer is in the section below.
+**Status:** RESOLVED 2026-12-17 by [VERDICTS-121](../../plans/verdicts/VERDICTS-121.md) (adopted by the coordinator under the maintainer's standing delegation to Fable), differing from the Recommendation below: no variant privacy, and not a lint either. A name that starts with `_` inside an `enum(...)`, a variant name or a variant payload label, is an error at the declaration (E0409; positional `_0`, `_1` labels and the compiler's `___` names excepted); an opaque enum is a `newtype` with a `_` field over an unexported enum. Registry row `MEMBER_VISIBILITY.enum-has-no-private-part`. Slot v0.2.92 (latest v0.2.94; it deletes a spelling, so it must precede the freeze); the implementing PR moves this doc to `issues/fixed/`. Originally: OPEN — surfaced 2026-12-17 by the Roc study (`plans/backlog/ROC_ADOPTION_CANDIDATES.md` §9 F4 and RO28, opaque tag unions). A reproducer is in the section below.
 
 ## The question
 

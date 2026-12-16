@@ -2,7 +2,7 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — surfaced 2026-12-17 by the Mojo study (`plans/backlog/MOJO_ADOPTION_CANDIDATES.md` §5.4 and §8 F4, MJ20). Reproduced on `yo 0.2.89` (a stage 1 of `92858b5c8`) with this tree's `std`; the study's own claims were checked on develop `f61993440` with seed v0.2.89.
+**Status:** RESOLVED 2026-12-17 by [VERDICTS-121](../../plans/verdicts/VERDICTS-121.md) (adopted by the coordinator under the maintainer's standing delegation to Fable): option 2, stated by what the clause names: a `requires` that names no run-time value is decided when its instance is made, and `false` is E1109 at each call that fixes the compile-time arguments (a `generic` binder, a `comptime` parameter or a `::` constant counts). Registry row `MOJO_ADOPTION_CANDIDATES.MJ20`. Slot v0.2.92, fallback v0.2.93; it lands with the Roc F1 call-site note. The implementing PR moves this doc to `issues/fixed/`. Originally: OPEN — surfaced 2026-12-17 by the Mojo study (`plans/backlog/MOJO_ADOPTION_CANDIDATES.md` §5.4 and §8 F4, MJ20). Reproduced on `yo 0.2.89` (a stage 1 of `92858b5c8`) with this tree's `std`; the study's own claims were checked on develop `f61993440` with seed v0.2.89.
 
 ## The question
 

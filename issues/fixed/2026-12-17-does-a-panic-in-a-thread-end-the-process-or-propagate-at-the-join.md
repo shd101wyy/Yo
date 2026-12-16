@@ -4,7 +4,7 @@
 
 Touches: ERRORS_AS_VALUES.ensures-every-return, ERRORS_AS_VALUES.no-handlers
 
-**Status:** OPEN — surfaced 2026-12-17 by the Hylo study (`plans/backlog/HYLO_ADOPTION_CANDIDATES.md` §6 Q2, §3.3 H5) and the Austral study (`plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md` §5.4, AU22, §9 F5). Nothing built depends on either answer yet; two approved-but-unbuilt designs do (P6 scoped threads, H5 below).
+**Status:** DECIDED 2026-12-17 by [VERDICTS-121](../../plans/verdicts/VERDICTS-121.md) (adopted by the coordinator under the maintainer's standing delegation to Fable): option 1, a panic ends the process in every thread and task. Landed in v0.2.91: `plans/backlog/BORROW_CHECKER_COMPLETENESS.md` P6 corrected, the two "(it unwound)" arms of `std/thread.yo` are internal-error messages, the stale "an effect handler unwound it" comments in `std/async/index.yo` are fixed, the manual pages say it, the registry row is `ERRORS_AS_VALUES.panic-ends-the-process`, and its check is `tests/cli-cases/a-panic-in-a-spawned-thread-ends-the-process`. Originally: surfaced 2026-12-17 by the Hylo study (`plans/backlog/HYLO_ADOPTION_CANDIDATES.md` §6 Q2, §3.3 H5) and the Austral study (`plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md` §5.4, AU22, §9 F5).
 
 ## The conflict
 
