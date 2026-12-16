@@ -1171,3 +1171,32 @@ test("an uncalled walk of a map's keys declares the entry tuple after its fields
   // The file compiling is the test: nothing here calls `_gen_count_keys`.
   assert(true, "compiled");
 });
+// A shorthand record destructure `{ rows, more } := page` in a `gen` body
+// binds frame fields that live across the next `yield`. The names had no
+// field (the scope release lost the shorthand node's binding note), so the
+// destructure and the reads after the resume were C locals of the step
+// function, read uninitialized on the next `next()` (`more` read false)
+// (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
+GenDestrPage :: struct(rows : ArrayList(i32), more : bool);
+_gen_destr_rows :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    mut(first) := ArrayList(i32).new();
+    first.push(i32(4));
+    first.push(i32(5));
+    page := GenDestrPage(rows : first, more : true);
+    { rows, more } := page;
+    yield(i32(0));
+    if(more, {
+      for(rows, r => {
+        yield(r);
+      });
+    });
+  })
+);
+test("a shorthand record destructure in a gen body is read after the next yield", {
+  mut(g) := _gen_destr_rows();
+  assert(g.next() == Option(i32).Some(i32(0)), "the first item");
+  assert(g.next() == Option(i32).Some(i32(4)), "more and rows read after the resume");
+  assert(g.next() == Option(i32).Some(i32(5)), "rows(1)");
+  assert(g.next() == Option(i32).None, "done");
+});
