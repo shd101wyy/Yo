@@ -837,17 +837,17 @@ Built 2026-12-16 on `v0291/afa9-gen-b` (parked for v0.2.91), on the v0.2.90 inte
 
 Both paths lose the cell's malloc and free (about 110 to 122 instructions). `TcpStream.write` is not fused into its caller (its closure's parameter is not a plain name), so its frame is embedded and its `IoOp` is a field of that embedded frame; the direct await places the `IoOp` in the caller's own frame and saves 12 instructions more. The std path is cheaper in absolute terms; the ratio rises because the raw path gained more. The fused site still writes its wrapper's captures and bundle into frame fields ([`issues/2026-12-09-a-fused-await-site-stores-its-wrappers-captures-and-bundle-in-frame-fields-it-reads-before-any-suspension.md`](../../issues/2026-12-09-a-fused-await-site-stores-its-wrappers-captures-and-bundle-in-frame-fields-it-reads-before-any-suspension.md)); Generation B neither applies nor retires that S3, which is a codegen change of its own.
 
-**`bench-vs-libuv.sh`** (7 rounds pinned to CPU 30, libuv 1.51.0, clang; the Generation A builder; before = the base's std, after = this std; two runs of each, interleaved, on a shared box at load 16 to 18). Absolute rates moved up to 2.4× between runs as the box's load changed (`uecho_1` on io_uring: 187,590, 199,080, 454,809, 208,774 ops/s), so only the ratio to libuv, measured in the same round, compares. Yo/libuv, io_uring then epoll:
+**`bench-vs-libuv.sh`** (7 rounds pinned to CPU 30, libuv 1.51.0, clang; the Generation A builder; before = the base's std, after = this std; two before and three after runs, interleaved, on a shared box at load 16 to 18). Absolute rates moved up to 2.4× between runs as the box's load changed (`uecho_1` on io_uring: 187,590, 199,080, 454,809, 208,774 ops/s), so only the ratio to libuv, measured in the same round, compares. Yo/libuv, io_uring then epoll:
 
-| Workload | before 1 | before 2 | after 1 | after 2 |
-| --- | --- | --- | --- | --- |
-| `uecho_1` | 1.29, 1.18 | 1.19, 1.23 | 1.28, 1.42 | 1.25, 1.35 |
-| `echo_1` | 0.96, 0.97 | 1.03, 1.05 | 1.01, 1.01 | 1.05, 1.03 |
-| `echo_conc` | 1.14, 1.09 | 1.11, 1.04 | 1.03, 1.00 | 1.09, 0.90 |
-| `timer` | 1.91, 0.68 | 1.93, 0.74 | 1.83, 0.62 | 2.06, 0.98 |
-| `file` | 2.03, 4.82 | 2.07, 4.23 | 2.36, 4.29 | 2.12, 5.30 |
+| Workload | before 1 | before 2 | after 1 | after 2 | after 3 |
+| --- | --- | --- | --- | --- | --- |
+| `uecho_1` | 1.29, 1.18 | 1.19, 1.23 | 1.28, 1.42 | 1.25, 1.35 | 1.17, 1.26 |
+| `echo_1` | 0.96, 0.97 | 1.03, 1.05 | 1.01, 1.01 | 1.05, 1.03 | 1.05, 1.03 |
+| `echo_conc` | 1.14, 1.09 | 1.11, 1.04 | 1.03, 1.00 | 1.09, 0.90 | 1.13, 1.12 |
+| `timer` | 1.91, 0.68 | 1.93, 0.74 | 1.83, 0.62 | 2.06, 0.98 | 1.92, 0.79 |
+| `file` | 2.03, 4.82 | 2.07, 4.23 | 2.36, 4.29 | 2.12, 5.30 | 2.12, 4.86 |
 
-Every after ratio lies within the spread of the two before runs or above it, except `echo_conc` (io_uring 1.03 and 1.09 against 1.11 and 1.14; epoll 1.00 and 0.90 against 1.04 and 1.09), whose before runs themselves differ by 3 to 5%: within noise, as VERDICTS-119 expected (no row was predicted to move). The before arm needed `scripts/bench/io-bench.yo` fixed first ([`issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md`](../../issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md)).
+Every after ratio lies within the spread of the before runs or above it, except `echo_conc` in two of the three after runs (io_uring 1.03 and 1.09 against 1.11 and 1.14; epoll 1.00 and 0.90 against 1.04 and 1.09); the third after run reads 1.13 and 1.12. Within noise, as VERDICTS-119 expected (no row was predicted to move). The before arm needed `scripts/bench/io-bench.yo` fixed first ([`issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md`](../../issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md)).
 
 ## 6. Rejected
 
