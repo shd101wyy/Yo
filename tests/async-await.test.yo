@@ -456,6 +456,28 @@ test("a shorthand record destructure in a loop body is read after the body's awa
 test("a shorthand destructure of an awaited move-only record owns its fields across an await", {
   assert(io.await(destr_owned_after_await(io)) == i32(9), "4 + 5, more is true");
 });
+// A reference payload bound by a `match` arm and passed as a call argument
+// after an await is read from its task slot, not from the arm's C local the
+// resume jumped past
+// (issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md).
+_ref_arg_twice :: (fn(x : &i32) -> i32)(x.* * i32(2));
+ref_payload_arg_after_await :: (fn(xs : &ArrayList(i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ xs }(io : Io) => {
+    match(
+      xs.get(usize(0)),
+      .Some(v) => {
+        io.await(yield_now(io));
+        _ref_arg_twice(v)
+      },
+      .None => i32(-1)
+    )
+  })
+);
+test("a reference match binding passed as a call argument after an await reads its task slot", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(21));
+  assert(io.await(ref_payload_arg_after_await(&xs, io)) == i32(42), "the payload read after the resume");
+});
 // ---------------------------------------------------------------------------
 // 11. Captured Rc variables across multiple await points
 // ---------------------------------------------------------------------------

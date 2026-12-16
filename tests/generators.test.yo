@@ -7,6 +7,7 @@
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt/display");
+{ Error, AnyError, Context } :: import("std/error");
 // --- the shapes of GENERATORS.md §1 ----------------------------------------
 /// The even numbers below `n`: a capture and a local across the `yield`.
 evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
@@ -1199,4 +1200,66 @@ test("a shorthand record destructure in a gen body is read after the next yield"
   assert(g.next() == Option(i32).Some(i32(4)), "more and rows read after the resume");
   assert(g.next() == Option(i32).Some(i32(5)), "rows(1)");
   assert(g.next() == Option(i32).None, "done");
+});
+// A reference payload bound by a `match` arm (`.Some(v)` of an
+// `Option(&T)`) and passed as a call argument after a `yield` is read from
+// its frame slot. The argument path kept the arm's C local because its name
+// was in scope, and the resume had jumped past that local's initialization:
+// a `&i32` read garbage, a `&Dyn(Error)` called through a null vtable
+// (issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md).
+_gen_ref_twice :: (fn(x : &i32) -> i32)(x.* * i32(2));
+_gen_val_twice :: (fn(x : i32) -> i32)(x * i32(2));
+_gen_ref_payload :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ xs }() => {
+    match(
+      xs.get(usize(0)),
+      .Some(v) => {
+        yield(i32(0));
+        yield(_gen_ref_twice(v));
+        yield(_gen_val_twice(v.*));
+      },
+      .None => ()
+    );
+  })
+);
+test("a reference match binding passed as a call argument after a yield reads its frame slot", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(21));
+  mut(g) := _gen_ref_payload(&xs);
+  assert(g.next() == Option(i32).Some(i32(0)), "the first item");
+  assert(g.next() == Option(i32).Some(i32(42)), "a &i32 argument");
+  assert(g.next() == Option(i32).Some(i32(42)), "a dereferenced argument");
+  assert(g.next() == Option(i32).None, "done");
+});
+_gen_dyn_len :: (fn(e : &Dyn(Error)) -> usize)(e.to_string().len());
+_gen_dyn_src :: (fn(generic(p : Origin), e : &(Dyn(Error), p)) -> Option(&(Dyn(Error), p)))(e.source());
+_gen_error_lens :: (fn(top : &AnyError) -> Impl(Iterator(Item := usize)))(
+  gen({ top }() => {
+    mut(cur) := Option(&Dyn(Error)).Some(&top.*.*);
+    while(true, {
+      match(
+        cur,
+        .Some(link) => {
+          yield(usize(0));
+          yield(_gen_dyn_len(link));
+          cur = _gen_dyn_src(link);
+        },
+        .None => {
+          break;
+        }
+      );
+    });
+  })
+);
+test("a &Dyn match binding passed as a call argument after a yield reads its frame slot", {
+  (base : AnyError) = dyn(Box.new(String.from("boom")));
+  (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
+  // Stepped with `next()`, not `for`: a `for` loop happened to leave the
+  // dead C local's stack bytes in place.
+  mut(g) := _gen_error_lens(&top);
+  assert(g.next() == Option(usize).Some(usize(0)), "the first link");
+  assert(g.next() == Option(usize).Some(usize(19)), "while loading: boom");
+  assert(g.next() == Option(usize).Some(usize(0)), "the source");
+  assert(g.next() == Option(usize).Some(usize(4)), "boom");
+  assert(g.next() == Option(usize).None, "done");
 });
