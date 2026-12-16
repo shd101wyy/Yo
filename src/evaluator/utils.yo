@@ -12575,7 +12575,9 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
     return(
       match(
         get_variables_from_env(env, ast_expr_token(&a).*.value.*.clone()).last().cloned(),
-        .Some(rv) => if(variable_is_reference_binding(&rv) && !t_slot_is_mut_ref(&variable_slot_type(&rv)), _ref_payload_held_of(&a, env), Option(ArrayList(OriginRootPlace)).None),
+        // A shared one only (`is_imm_borrow`: a `&` payload, a binding
+        // of such a call's result); a `&mut` payload is reborrowed.
+        .Some(rv) => if(variable_is_reference_binding(&rv) && (rv.*.is_imm_borrow() && !t_slot_is_mut_ref(&variable_slot_type(&rv))), _ref_payload_held_of(&a, env), Option(ArrayList(OriginRootPlace)).None),
         .None => Option(ArrayList(OriginRootPlace)).None
       )
     );
