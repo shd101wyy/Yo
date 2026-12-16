@@ -175,7 +175,7 @@ do not nest.
 frames up, statically checked — error propagation without `Result`
 plumbing through every intermediate frame.
 
-**Yo today:** *(premise stale, 2026-12-11, VERDICTS-108 §7.2 rule 4: this paragraph described `unwind(expr)` discarding a continuation and exiting the enclosing `fn`; `ctl` and `unwind` were deleted in v0.2.86, `plans/backlog/ERRORS_AS_VALUES.md` E-5. An error propagates as a `Result` value through `try(expr)`, which returns early from the enclosing function one frame at a time.)* Goose contributes a spelling for returning past several frames at once, not a mechanism Yo has.
+**Yo today:** *(premise stale, 2026-12-11, VERDICTS-108 §7.2 rule 4: this paragraph described `unwind(expr)` discarding a continuation and exiting the enclosing `fn`; `ctl` and `unwind` were deleted in v0.2.86, `plans/reference/ERRORS_AS_VALUES.md` E-5. An error propagates as a `Result` value through `try(expr)`, which returns early from the enclosing function one frame at a time.)* Goose contributes a spelling for returning past several frames at once, not a mechanism Yo has.
 
 **Verdict (2026-10-25, re-decide):** noted, not a candidate. If error propagation ever measures as agent friction, the sugar goes through `try`.
 

@@ -1,6 +1,8 @@
 # Macro Policy — keep, gate, and shrink the expansion tax
 
-> **Superseded by REMOVE_MACROS (adopted 2026-12-06; in full when RM-3 lands):** [`REMOVE_MACROS`](../backlog/REMOVE_MACROS.md) is adopted: macro definitions go in v0.2.85 (RM-1) and the quote layer in v0.2.87 (RM-3). Until then this policy describes the tree.
+> **Archived 2026-12-16 (superseded; [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md) RM-5).** Macro definitions were deleted by RM-1 (v0.2.85) and the quote layer by RM-3 (v0.2.87); `PHILOSOPHY.md` says "No macros". One rule recorded here is still true: `if(...)` desugars to `cond(...)` at parse time (Part 3.2; `plans/DECISIONS.tsv` row `MACRO_POLICY.if-desugar`).
+
+> **Superseded by REMOVE_MACROS (adopted 2026-12-06; in full when RM-3 lands):** [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md) is adopted: macro definitions go in v0.2.85 (RM-1) and the quote layer in v0.2.87 (RM-3). Until then this policy describes the tree.
 
 **Status:** IMPLEMENTED 2026-08-21 (single PR: the `AllowMacroDef` gate, the
 `if`→`cond` parse-time desugar, and the `try` removal — see "What actually
@@ -86,7 +88,7 @@ conversion.
 - **The isolated-transfer type was a builtin** (its own evaluator and its
   extract/dispose builtins). Only the ergonomic `^(x)` wrapper was a macro.
   Deleting macros would have killed `^` but left the type fully usable. (Both
-  were deleted on 2026-10-21: `plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A.)
+  were deleted on 2026-10-21: `plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A.)
 
 ### 1.4 What macros actually cost
 
@@ -210,7 +212,7 @@ keeps the default dialect small and makes macro definitions greppable.
    must not catch derive-style comptime AST work). (2026-10-24:
    `macro_expansion` and `macro_registry` were deleted and `ast_reflection`/
    `macro_helpers` rewritten without macro definitions,
-   `plans/backlog/MACRO_AND_ISO_REMOVAL.md` C5.)
+   `plans/archive/MACRO_AND_ISO_REMOVAL.md` C5.)
 
 ```yo
 // New: gated macro definition
@@ -253,13 +255,13 @@ macro), and `tests/macro_def_pragma.test.yo` re-creates it to preserve
 coverage of caller-frame early return through the macro machinery. (Both,
 with `tests/macro_def_gate.test.yo` and the internal `macro_expansion` and
 `macro_registry` files, were deleted on 2026-10-24:
-`plans/backlog/MACRO_AND_ISO_REMOVAL.md` C5.)
+`plans/archive/MACRO_AND_ISO_REMOVAL.md` C5.)
 
 The live std macro set was then 9: `if` (spec/fallback only — see 3.2),
 `for`, `^`, `unsafe.drop`, the three `Var.*` introspectors, and the three
 collection literals. The collection literals were deleted on 2026-10-20 in
 favour of the consuming constructors `ArrayList(T).from` /
-`HashMap(K, V).from` / `HashSet(T).from` (`plans/backlog/MACRO_AND_ISO_REMOVAL.md`
+`HashMap(K, V).from` / `HashSet(T).from` (`plans/archive/MACRO_AND_ISO_REMOVAL.md`
 B3), leaving 6.
 
 ### 3.2 Promote `if` off the macro path (the high-leverage move)
@@ -411,7 +413,7 @@ All parts landed together at the user's direction. Deltas vs the proposal:
    gated macro, `pragma(Pragma.AllowMacroDef);` added to the 8
    macro-defining snippets across the internal macro test files. (All of
    these user-macro fixtures were deleted or rewritten on 2026-10-24,
-   `plans/backlog/MACRO_AND_ISO_REMOVAL.md` C5; `macro_def_gate`'s
+   `plans/archive/MACRO_AND_ISO_REMOVAL.md` C5; `macro_def_gate`'s
    quote/Expr case moved to `tests/comptime.test.yo`.)
 
 ## Open questions (considered, deferred)

@@ -5,7 +5,7 @@
 **Severity:** S3 — expressiveness: a closure passed to a higher-order function may not capture a handler even when it cannot escape, so the everyday shape "fail from inside the callback" (`each(xs, x => raise(...))`) is rejected; the workaround is a loop in the handler's own frame or a callback that returns a `Result`.
 
 - Filed: 2026-11-28, finding F7 of VERDICTS-95 (Fable 5.2, §7), with its probe `q10`.
-- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
+- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
 
 ## Reproducer
 

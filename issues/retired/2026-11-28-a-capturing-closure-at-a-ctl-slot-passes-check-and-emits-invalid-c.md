@@ -5,7 +5,7 @@
 **Severity:** S2 — a `=>` closure that captures a local, bound to a `ctl(...)` type, passes `yo check`; `yo compile` then fails in the C compiler on a `void *` initialised with the closure's capture struct.
 
 - Filed: 2026-11-28, finding F2 of VERDICTS-94 (Fable 5.2, §8), with its probe `p03b`.
-- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
+- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
 
 ## Reproducer
 

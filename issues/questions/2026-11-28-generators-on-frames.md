@@ -1,6 +1,6 @@
 # Should Yo have generators, built on allocation-free async frames?
 
-**Kind:** design question — an open decision, not a defect. Filed 2026-11-28 with the adoption of VERDICTS-96 (§3), from [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md). Not to be decided before AFA-7 and E-5, so v0.2.86 at the earliest (moved from v0.2.88 on 2026-12-01).
+**Kind:** design question — an open decision, not a defect. Filed 2026-11-28 with the adoption of VERDICTS-96 (§3), from [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md). Not to be decided before AFA-7 and E-5, so v0.2.86 at the earliest (moved from v0.2.88 on 2026-12-01).
 
 Design: [`plans/backlog/GENERATORS.md`](../../plans/backlog/GENERATORS.md) (VERDICTS-97).
 

@@ -4,7 +4,7 @@
 
 ## Overview
 
-`Arc(T)` is a compiler builtin type that provides **shared ownership with atomic reference counting**. It complemented the isolated-transfer type (unique ownership transfer, deleted 2026-10-21 by `plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A) by enabling multiple threads to hold references to the same value.
+`Arc(T)` is a compiler builtin type that provides **shared ownership with atomic reference counting**. It complemented the isolated-transfer type (unique ownership transfer, deleted 2026-10-21 by `plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A) by enabling multiple threads to hold references to the same value.
 
 | Property        | isolated transfer (deleted)        | `Arc(T)`                     |
 | --------------- | ---------------------------------- | ---------------------------- |

@@ -1,5 +1,7 @@
 # Safe mode — no undefined behavior, and every runtime failure proven, typed, or trapped
 
+> **Trued 2026-12-16:** no longer paused for VBD, which closed in v0.2.82. 5b Phase 3 and Phase 6 are still open. Erasure of proved checks is now [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md)'s (D14, `--proved-checks keep|erase`, SE Generation A in v0.2.89), by the rule of SAFE_MODE_5B §5.1.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE, paused during VBD (2026-11-07). Phases 0–4, 5a, 5b Phases 0–2 and the 5b container hook (#1131) landed. Remaining: 5b Phase 3 (imported verified modules) and Phase 6 (strict mode), which is gated on it. The collector OOM site in Phase 4 no longer exists (decision 48 W6b).
 
 **Status: ACTIVE — designed 2026-09-21 from a measured codegen survey; amended

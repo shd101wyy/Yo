@@ -3,7 +3,7 @@
 **Severity:** S1 — a false proof: a function whose `ensures` is checked at run time returns a value that breaks it, through an early `return(v)` or a handler's `unwind(v)`, and no assert fires. A `Pragma.Verify` caller assumes that contract, proves a divisor nonzero from it, and the proved division fails at run time.
 
 - Filed: 2026-11-28, finding F8 of VERDICTS-96 (Fable 5.2, §9), with its probes `v01`, `v09`, `v11` and `v12`.
-- Status: fixed 2026-11-30 by E-0b of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.82): the `return` half is checked, the `unwind` half is E0932; E-5 deletes `unwind`.
+- Status: fixed 2026-11-30 by E-0b of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (v0.2.82): the `return` half is checked, the `unwind` half is E0932; E-5 deletes `unwind`.
 - Related: the verifier side of an early return was fixed in `issues/fixed/2026-10-23-the-verifier-walk-ignores-an-early-return.md`; the run-time side was not.
 
 ## Reproducer

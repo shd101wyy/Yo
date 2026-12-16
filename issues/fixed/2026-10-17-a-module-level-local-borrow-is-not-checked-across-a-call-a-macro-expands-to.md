@@ -91,7 +91,7 @@ that makes macro calls comptime-skippable trips it instead of silently
 reopening the hole.
 
 **2026-10-24:** the pin test was deleted with the rest of the user-macro
-fixtures (`plans/backlog/MACRO_AND_ISO_REMOVAL.md` C5, done early). User
+fixtures (`plans/archive/MACRO_AND_ISO_REMOVAL.md` C5, done early). User
 macros stay definable under `Pragma.AllowMacroDef` until C1/C2 remove the
 machinery, so the invariant above still matters until then. It is now pinned
 through a std macro instead: `tests/local_borrows.test.yo`

@@ -1,7 +1,7 @@
 # VERDICTS-92 — the name of the spec-function form, and the family it belongs to (Fable 5.2, 2026-11-27)
 
 Status: the verdict as delivered. Adoption is the coordinator's and the maintainer's.
-Fact base: `plans/backlog/SPEC_AND_PROOF.md` (VERDICTS-91), `src/expr.yo`, `std/fmt/`, `docs/en-US/FORMAL_VERIFICATION.md` and `BUILD_SYSTEM.md` on develop `7bfc358e1`; `issues/fixed/builtin-name-shadows-user-definition.md` and the brief `reserve-builtin-names.md`; VERDICTS-78 §Q3; `THEOREM_PROVING_DIRECTION.md` §3; a token census of every `.yo` file on develop (`v92-probes/census.py`); four probes on the installed v0.2.80 (`v92-probes/q01`–`q04`); and the Verus guide, the ACSL grammar and the Creusot guide, read today. Nothing in the repository was edited or filed. *Judgment* marks an assessment.
+Fact base: `plans/reference/SPEC_AND_PROOF.md` (VERDICTS-91), `src/expr.yo`, `std/fmt/`, `docs/en-US/FORMAL_VERIFICATION.md` and `BUILD_SYSTEM.md` on develop `7bfc358e1`; `issues/fixed/builtin-name-shadows-user-definition.md` and the brief `reserve-builtin-names.md`; VERDICTS-78 §Q3; `THEOREM_PROVING_DIRECTION.md` §3; a token census of every `.yo` file on develop (`v92-probes/census.py`); four probes on the installed v0.2.80 (`v92-probes/q01`–`q04`); and the Verus guide, the ACSL grammar and the Creusot guide, read today. Nothing in the repository was edited or filed. *Judgment* marks an assessment.
 
 **Verdict: spell it `logic`. The family is `logic`, `lemma`, `law`, `ghost`: four bare lowercase nouns. `lemma` does not change. Do not spell it `spec`.**
 

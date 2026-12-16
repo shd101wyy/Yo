@@ -6,9 +6,9 @@
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
-This plan assumes the world [`GENERATORS`](GENERATORS.md) assumes: [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) through E-5, [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7, [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O1–O10. It also assumes GENERATORS.md itself: every rule here is stated as a difference from a `G` rule.
+This plan assumes the world [`GENERATORS`](GENERATORS.md) assumes: [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) through E-5, [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7, [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O1–O10. It also assumes GENERATORS.md itself: every rule here is stated as a difference from a `G` rule.
 
-Related: [`TRAIT_COHERENCE`](../reference/TRAIT_COHERENCE.md) (why no blanket impl, §4), [`SPEC_AND_PROOF`](SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) (§6), [`POST_VBD_PLAN`](POST_VBD_PLAN.md) (lanes and the release map).
+Related: [`TRAIT_COHERENCE`](../reference/TRAIT_COHERENCE.md) (why no blanket impl, §4), [`SPEC_AND_PROOF`](../reference/SPEC_AND_PROOF.md) and [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) (§6), [`POST_VBD_PLAN`](POST_VBD_PLAN.md) (lanes and the release map).
 
 ## 0. Scope
 

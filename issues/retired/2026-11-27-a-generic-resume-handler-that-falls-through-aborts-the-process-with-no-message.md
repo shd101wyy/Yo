@@ -5,7 +5,7 @@
 **Severity:** S2. `yo check` accepts the program, and the docs call it legal. At run time the process aborts (exit 134) with no diagnostic when the handler falls off its end.
 
 - Filed 2026-11-27 from VERDICTS-89 §9 finding 1 (Fable 5.2, probes p3, p4, p6, p10 in `~/Workspace/Yo-wt/v0273/probe-ctl/`). Reproduced with a stage 1 of `wip/v0281-dupdrop-r9` merged with develop `bc706b0a3` (v0.2.80).
-- **No fix is planned, and no test lands.** VERDICTS-89 PR B, the fall-through half of R2 with its sweep, was closed without merging on 2026-11-28 by maintainer decision. VERDICTS-96 deletes `ctl` and `unwind` in v0.2.86 (`plans/backlog/ERRORS_AS_VALUES.md`, E-5), which retires this doc. Its branch `wip/v0281-ctl-resume-b` is kept for the record.
+- **No fix is planned, and no test lands.** VERDICTS-89 PR B, the fall-through half of R2 with its sweep, was closed without merging on 2026-11-28 by maintainer decision. VERDICTS-96 deletes `ctl` and `unwind` in v0.2.86 (`plans/reference/ERRORS_AS_VALUES.md`, E-5), which retires this doc. Its branch `wip/v0281-ctl-resume-b` is kept for the record.
 - It still reproduces after PR A (#2140): checked 2026-11-28 with a stage 1 of `01ac3ec0b` (PR A merged with develop `d014c8bdd`). `yo check` passes; the binary prints `swallowed` and exits 134.
 - **Workaround:** end every path of the handler with `panic(msg)` or `unwind(...)`. Make that call the handler's value: with a `;` after `panic(msg)`, or after a `cond` whose arms all diverge, the block's value is `()` and the handler still falls through. `assert(false, msg)` is not known to diverge.
 

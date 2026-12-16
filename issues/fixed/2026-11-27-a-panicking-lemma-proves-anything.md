@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `yo verify --strict` passes a function whose `ensures(r == 42)` is false (the binary prints `7`), because a `ghost(lemma(x))` statement assumes an `ensures` that a panicking lemma body never had to establish.
 
-**Status:** fixed by PR 1b of the plan (§8). **Found:** 2026-11-27 by the VERDICTS-91 probes (`p02`, `r02` in the coordinator's `probe-ghost/` scratch), reproduced on v0.2.80 with Z3 5.1.0. **Plan:** `plans/backlog/SPEC_AND_PROOF.md` §2.1 (one of the seven false proofs).
+**Status:** fixed by PR 1b of the plan (§8). **Found:** 2026-11-27 by the VERDICTS-91 probes (`p02`, `r02` in the coordinator's `probe-ghost/` scratch), reproduced on v0.2.80 with Z3 5.1.0. **Plan:** `plans/reference/SPEC_AND_PROOF.md` §2.1 (one of the seven false proofs).
 
 ## Reproducer
 
@@ -42,13 +42,13 @@ $ yo compile issues/repros/2026-11-27-a-panicking-lemma-proves-anything-run.yo -
 
 A path that reaches `panic` is dead and owes no `ensures` (`src/verifier/vc.yo`, the `panic` case of `_expr_term`: `ctx.path_dead = true`). That rule is right for code that runs: the program stops at the `panic`. A lemma never runs (codegen erases `ghost(...)`), so nothing stops: the lemma's own task is vacuously `ok` (`no obligations`), and every use assumes `x > x` (`_callee_call_term` on the lemma path, `vc.yo` "A1 … a LEMMA"), from which anything follows.
 
-The missing rule: a proof must end normally on every path. `panic` in a proof context is an error (`plans/backlog/SPEC_AND_PROOF.md` §4.3, diagnostic 6).
+The missing rule: a proof must end normally on every path. `panic` in a proof context is an error (`plans/reference/SPEC_AND_PROOF.md` §4.3, diagnostic 6).
 
-This is not a bug to patch alone: each of the seven false proofs of `plans/backlog/SPEC_AND_PROOF.md` §2.1 is an executable-code rule applied to erased code.
+This is not a bug to patch alone: each of the seven false proofs of `plans/reference/SPEC_AND_PROOF.md` §2.1 is an executable-code rule applied to erased code.
 
 ## Fix
 
-PR 1b of `plans/backlog/SPEC_AND_PROOF.md` §8. A lemma's body is a proof, and a proof ends normally on every path (plan §4.3): `panic` and an early `return` in a lemma body or a law's proof block are E0930 (E_GHOST_FN_FORM). The reproducer now fails evaluation, so `yo verify --strict` exits 1.
+PR 1b of `plans/reference/SPEC_AND_PROOF.md` §8. A lemma's body is a proof, and a proof ends normally on every path (plan §4.3): `panic` and an early `return` in a lemma body or a law's proof block are E0930 (E_GHOST_FN_FORM). The reproducer now fails evaluation, so `yo verify --strict` exits 1.
 
 ```text
 error[E0930]: a proof ends normally on every path, so 'panic(...)' is not allowed in it; for a case that cannot happen, write 'assert(false)'
