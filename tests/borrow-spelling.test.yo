@@ -397,6 +397,20 @@ comptime_expect_error(
   }),
   "use of moved value: `t`"
 );
+// `a := h.r` on a `&mut` field binds the reference the field holds (P1b-1b),
+// which would move it out of `h`: VERDICTS-76 row 12's partial move, with the
+// reborrow `&mut h.r.*` as its help
+// (issues/fixed/2026-12-16-a-mut-reference-field-read-whole-lost-its-partial-move-message.md).
+BsMutHolder :: struct(r : &mut Point, n : i32);
+comptime_expect_error(
+  bs_mut_field_read_whole :: (fn() -> unit)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    h := BsMutHolder(r : &mut p, n : i32(0));
+    a := h.r;
+    a.y = i32(2);
+  }),
+  "reading it whole would move it out, leaving the holder partly moved"
+);
 comptime_expect_error(
   bs_repoint_value_inner_local :: (fn() -> unit)({
     p := Point(x : i32(1), y : i32(10));
