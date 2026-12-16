@@ -8,7 +8,7 @@
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
 { get_func_type, is_io_async_sm_closure, get_closure_capture_info } :: import("../../function-value.yo");
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
-{ TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots, t_reference } :: import("../../types/definitions.yo");
 { is_reference_struct_type, is_reference_enum_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type } :: import("../../types/guards.yo");
 { type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
@@ -651,9 +651,9 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   });
   ty := match(hold_ty, .Some(t) => Rc.clone(t), .None => return(code));
   tmp := fresh_local_name(String.from("__yo_seq_"), &context.base.current_function_name);
-  emit_text2 := `${indent}${get_variable_type_string(&ty, tmp.clone(), &mut context.base)} = ${code};`;
+  emit_text2 := `${indent}${get_variable_type_string(&ty, tmp.clone(), &mut context.base)} = ${_operand_hold_value_code(arg, &code, context)};`;
   context.base.emitter.emit_string_line(&emit_text2);
-  tmp
+  _operand_hold_read_code(arg, &code, &tmp, context)
 });
 /// A later operand than `index` holds an `await` or a `yield`.
 _later_operand_suspends :: (fn(operands : &ArrayList(AstExpr), index : usize) -> bool)({
@@ -674,20 +674,18 @@ _hold_across_later_suspension :: (fn(arg : &AstExpr, code : &String, operands : 
     return(Option(String).None);
   });
   slot := `sm->${operand_hold_field(ast_expr_id(arg))}`;
-  context.base.emitter.emit_string_line(`${indent.*}${slot} = ${code.*};`);
-  Option(String).Some(slot)
+  context.base.emitter.emit_string_line(`${indent.*}${slot} = ${_operand_hold_value_code(arg, code, context)};`);
+  Option(String).Some(_operand_hold_read_code(arg, code, &slot, context))
 });
 /// `code` names a temp a generation declared as a C local (the last clause
 /// of `_operand_code_is_settled`).
 _operand_code_is_c_temp :: (fn(code : &String) -> bool)(
   _is_c_identifier(code) && (_looks_like_minted_temp(code) || is_any_temp_variable_name(code) || code.starts_with("__yo_seq_"))
 );
-/// The type under which operand `arg` is copied by `sequence_operand`, or
-/// `.None` when it is never copied (a unit or never value, or a type with no C
-/// spelling here, an unresolved `SomeType`). The one place the copy's type is
-/// decided: the state machine's operand-hold slots are laid out from it
-/// before the body is generated.
-operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -> Option(TypeValue))(
+/// The type of operand `arg`'s value, or `.None` when it is never copied (a
+/// unit or never value, or a type with no C spelling here, an unresolved
+/// `SomeType`).
+_operand_value_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -> Option(TypeValue))(
   match(
     context.base.get_expr_info(arg),
     .Some(ei) => {
@@ -697,6 +695,34 @@ operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -
     },
     .None => Option(TypeValue).None
   )
+);
+/// Operand `arg` is an UNSIZED place (`[T]`, `str`, `Dyn(T)`): it has no C
+/// value, and its code is the place `(*F)` of its fat pointer `F` (decision
+/// 49), or `F` itself.
+_operand_is_unsized_place :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -> bool)(
+  match(_operand_value_type(arg, context), .Some(t) => !type_is_sized(&t), .None => false)
+);
+/// The type under which operand `arg` is copied by `sequence_operand`, or
+/// `.None` when it is never copied (`_operand_value_type`). An unsized place
+/// is held as its fat pointer, a reference to it. The one place the copy's
+/// type is decided: the state machine's operand-hold slots are laid out from
+/// it before the body is generated.
+operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -> Option(TypeValue))(
+  match(
+    _operand_value_type(arg, context),
+    .Some(t) => Option(TypeValue).Some(if(type_is_sized(&t), t, t_reference(&t, false))),
+    .None => Option(TypeValue).None
+  )
+);
+/// What a hold of operand `arg`, rendered `code`, stores: the value, or an
+/// unsized place's fat pointer.
+_operand_hold_value_code :: (fn(arg : &AstExpr, code : &String, context : &FunctionGenerationContext) -> String)(
+  if(_operand_is_unsized_place(arg, context), unsized_place_fat_code(code), code.clone())
+);
+/// Operand `arg`, rendered `code`, read back from its hold `slot` in the
+/// shape `code` has: the value, or an unsized place `(*F)` as `(*slot)`.
+_operand_hold_read_code :: (fn(arg : &AstExpr, code : &String, slot : &String, context : &FunctionGenerationContext) -> String)(
+  if(_operand_hold_value_code(arg, code, context) != code.*, `(*${slot.*})`, slot.clone())
 );
 /// The state-machine field holding operand `expr_id` across a later await.
 operand_hold_field :: (fn(expr_id : usize) -> String)(`__yo_seq_${expr_id.to_string()}`);
