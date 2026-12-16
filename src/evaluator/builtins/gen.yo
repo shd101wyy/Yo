@@ -4752,6 +4752,16 @@ _snapshot_stmt :: (fn(name : &String, value : &AstExpr, declare : bool, at : &To
   l.push(clone_expr_fresh_ids(value));
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(if(declare, BK_INIT_ASSIGN, BK_ASSIGN)), at), Rc.new(l), true, Rc.clone(at.*)))
 });
+/// The coroutine slot of a function's result type, as `evaluate_yields`
+/// reads it (`_coro_slot`): set for a `coro` body's coroutine.
+_result_coro_slot :: (fn(result_ty : &TypeValue, env : &Environment) -> Option(_CoroSlot))(
+  _coro_slot(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env))))
+);
+/// Whether a function's result is a coroutine: a `coro` body's (`slot`), or
+/// a hand-written one (a `Yield` and no `Item`); otherwise an iterator.
+_result_is_coro :: (fn(slot : &Option(_CoroSlot), result_ty : &TypeValue, env : &Environment) -> bool)(
+  slot.is_some() || (resolve_assoc_type_for_target(result_ty, &String.from("Item"), env).is_none() && resolve_assoc_type_for_target(result_ty, &String.from("Yield"), env).is_some())
+);
 /// GENERATORS G15a and COROUTINES CV-1a: a function's per-step clauses,
 /// checked and lowered. The form rules hold in every mode, so that no clause
 /// is accepted and then checked by nothing (VERDICTS-118, amendment 3):
@@ -4807,11 +4817,6 @@ splice_yields_checks :: (
     result_ty : &TypeValue
   ) -> Result(AstExpr, AnyError)
 )({
-  // The result's kind, as `evaluate_yields` reads it: a `coro` body's
-  // coroutine, or a hand-written one (a `Yield` and no `Item`); otherwise an
-  // iterator.
-  result_slot := _coro_slot(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env))));
-  on_coro := (result_slot.is_some() || (resolve_assoc_type_for_target(result_ty, &String.from("Item"), env).is_none() && resolve_assoc_type_for_target(result_ty, &String.from("Yield"), env).is_some()));
   clauses := ArrayList(AstExpr).new();
   indices := ArrayList(usize).new();
   (ei : usize) = usize(0);
@@ -4824,7 +4829,7 @@ splice_yields_checks :: (
       match(
         _nested_step_clause(&e),
         .Some(n) => {
-          try(_nested_clause_err(&n, on_coro));
+          try(_nested_clause_err(&n, _result_is_coro(&_result_coro_slot(result_ty, env), result_ty, env)));
         },
         .None => ()
       );
@@ -4833,6 +4838,11 @@ splice_yields_checks :: (
   if((clauses.len() == usize(0)) || in_erased_fn, {
     return(.Ok(Rc.clone(body.*)));
   });
+  // The result's kind is read only past the early return: every function
+  // reaches this splice, and resolving its result's associated types costs a
+  // registry scan a function without a per-step clause does not need.
+  result_slot := _result_coro_slot(result_ty, env);
+  on_coro := _result_is_coro(&result_slot, result_ty, env);
   // The form rules hold in every mode, not only where a verify target's
   // predicates are evaluated (`evaluate_yields`).
   (fi : usize) = usize(0);
