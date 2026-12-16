@@ -92,6 +92,13 @@ _on_demand_collect_and_declare :: (fn(t : &TypeValue, context : &mut CodeGenCont
     });
   });
   collect_type(t, context);
+  // Before the declaration passes start (a frame laid out by
+  // `preregister_gen_frames` naming a type first), collecting is enough: the
+  // passes declare the type after the types it holds. A body emitted here
+  // would precede every forward typedef.
+  if(!context.type_declaration_passes_started, {
+    return(());
+  });
   match(
     context.get_type_entry(&odk),
     .Some(od_e) => {
@@ -524,6 +531,13 @@ typedef enum {
   // A generator's type is its frame: laid out before the type declarations,
   // so that a type holding a generator by value is declared after it.
   preregister_gen_frames(&mut ctx);
+  // The two passes above collect types after the pointee pass: a frame's
+  // capture of a `&HashMap(K, V)` brings in the map, whose `data` points to a
+  // `Tuple(K, V)` no walk has collected. Collected here, the declaration
+  // passes order it after the types it holds; met first while they run, the
+  // on-demand hook declared it at once, ahead of them
+  // (issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md).
+  collect_pointer_pointees(&mut ctx.base);
   // The prelude's `Io` in the program's types links the reactor:
   // `__yo_io_native()` builds it from the loop and the native table.
   if(io_native_needs_reactor(&ctx.base), {
