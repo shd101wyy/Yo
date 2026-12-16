@@ -289,6 +289,28 @@ test("a borrow taken before the first yield keeps the local in the frame", {
   assert(it.next() == .Some(usize(3)), "and after the resume");
   assert(it.next().is_none(), "done");
 });
+/// A `&str` and a `&[u8]` bound from a captured `&String` before the first
+/// `yield` and read on both sides of it: each view is a fat pair, stored in its
+/// frame field at the binding
+/// (issues/fixed/2026-12-16-a-str-or-slice-local-across-a-suspension-reads-as-empty.md).
+view_lengths :: (fn(src : &String) -> Impl(Iterator(Item := usize)))(
+  gen({ src }() => {
+    text := src.as_str();
+    bytes := text.as_bytes();
+    n := bytes.len();
+    yield(n);
+    yield(text.len());
+    yield(usize(bytes(n - usize(1))));
+  })
+);
+test("a str or slice local bound before the first yield keeps its value across it", {
+  s := `abc`;
+  mut(it) := view_lengths(&s);
+  assert(it.next() == .Some(usize(3)), "the slice's length before the yield");
+  assert(it.next() == .Some(usize(3)), "the str's length after it");
+  assert(it.next() == .Some(usize(99)), "the slice's last byte, `c`");
+  assert(it.next().is_none(), "done");
+});
 test("a finished generator dropped its locals when it finished", {
   g_drops = i32(0);
   {
