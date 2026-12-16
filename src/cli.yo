@@ -3073,10 +3073,12 @@ _verify_proved_count :: (fn(rp : &VerifyFnReport) -> usize)({
 /// check in its body, so there is nothing to tell the author. That is outcome
 /// `outside-subset` ("no contracts; body outside the verifiable subset") and an
 /// `ok` with no obligation at all, not even an elision-only one (a guard the
-/// verifier could not prove stays and is reported, D6). `yo verify`, which
+/// verifier could not prove stays and is reported, D6). An `outside-subset`
+/// report that owes a proof nothing checks at run time is not quiet: it
+/// fails (`VerifyFnReport.no_fallback`, D17). `yo verify`, which
 /// asks for the full report, and `--format json` still list every function.
 _verify_report_is_quiet :: (fn(rp : &VerifyFnReport) -> bool)(
-  (rp.trivial.len() == usize(0)) && ((rp.outcome == "outside-subset") || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0))))
+  (rp.trivial.len() == usize(0)) && (((rp.outcome == "outside-subset") && rp.no_fallback.is_none()) || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0))))
 );
 /// Whether a probe of `kind` in the report answered `result`.
 _verify_report_has_probe_answer :: (fn(rp : &VerifyFnReport, kind : &String, result : &String) -> bool)({
@@ -3109,6 +3111,11 @@ _print_verify_no_fallback_note :: (fn(rp : &VerifyFnReport) -> unit)({
       (nf == "law") => tr(String.from("a law never runs"), String.from("law 从不运行")),
       (nf == "lemma") => tr(String.from("a lemma never runs"), String.from("引理从不运行")),
       (nf == "logic") => tr(String.from("a logic function never runs, so nothing checks its termination"), String.from("logic 函数从不运行，因此没有任何东西检查其终止性")),
+      (nf == "variance") => tr(String.from("nothing checks an impl's contract against its trait's at run time"), String.from("没有任何东西在运行时对照 trait 的契约检查 impl 的契约")),
+      nf.starts_with("requires#") => tr(
+        `the call owes its callee's ${nf}, which nothing checks at run time (the clause quantifies, uses ==> or a ghost collection, or calls a logic function, or the callee is a lemma), and it is not proved`,
+        `该调用欠被调函数的 ${nf}，它在运行时没有任何检查（该子句含量词、使用 ==> 或幽灵集合、调用 logic 函数，或被调函数是引理），且未被证明`
+      ),
       true => tr(
         `${nf} cannot run (it quantifies, uses ==> or a ghost collection, or calls a logic function) and is not proved`,
         `${nf} 无法运行（它含量词、使用 ==> 或幽灵集合，或调用 logic 函数），且未被证明`

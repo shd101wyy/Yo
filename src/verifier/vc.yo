@@ -80,7 +80,8 @@ pragma(Pragma.AllowUnsafe);
   specialized_base_of,
   VerifyTask,
   resolve_verify_mode,
-  _is_contract_assert_call
+  _is_contract_assert_call,
+  requires_is_runtime_checkable
 } :: import("../evaluator/builtins/contracts.yo");
 { trait_member_is_observer } :: import("../evaluator/values/type-trait-methods.yo");
 { resolve_assoc_type_for_target } :: import("../evaluator/trait-checking.yo");
@@ -902,7 +903,12 @@ VcObligation :: struct(
   /// obligation, one the compiler added and whose failure costs only a kept
   /// guard: a guard-site obligation or a `refine#N`, in a function with no
   /// contract (`VcCtx.has_contract`). Every other obligation is written.
-  (automatic : bool) ?= false
+  (automatic : bool) ?= false,
+  /// DEFAULT_ON_VERIFICATION D17: nothing checks this obligation at run
+  /// time, so it fails unless proved. `requires#N@row:col`: the call at
+  /// `row:col` owes its callee's `requires#N`, a clause that cannot run or a
+  /// lemma's (`_callee_requires_without_check`). Empty for every other.
+  (no_fallback : String) ?= String.new()
 );
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: a satisfiability PROBE.
 /// It rides the obligation list with the goal `false`, so "proved" (unsat)
@@ -1603,7 +1609,8 @@ _emit :: (
     goal : &VcTerm,
     (site : &Option(GuardSite)) ?= Option(GuardSite).None,
     (elision_only : bool) ?= false,
-    (probe : Option(VcProbe)) ?= Option(VcProbe).None
+    (probe : Option(VcProbe)) ?= Option(VcProbe).None,
+    (no_fallback : String) ?= String.new()
   ) -> unit
 )({
   // A specification owes nothing but its termination (spec_body_depth).
@@ -1922,7 +1929,8 @@ _emit :: (
       probe : probe,
       uses : uses,
       after_probes : after_probes,
-      automatic : automatic
+      automatic : automatic,
+      no_fallback : no_fallback.clone()
     )
   );
   ()
@@ -9736,6 +9744,98 @@ _logic_fn_inline_term :: (
 });
 /// Calls to a contracted callee: prove requires under the caller path,
 /// then assume ensures with a fresh result var bound.
+/// DEFAULT_ON_VERIFICATION D17: `requires#N@row:col` when nothing checks
+/// the callee's `requires#N` at run time, so the obligation the call at
+/// `row:col` owes for it fails unless proved; empty when the callee's entry
+/// assert checks it. The test is the one the callee's wrapper splices by
+/// (`requires_enforced_flags`): a `lemma` is erased, so none of its clauses
+/// runs, and any other callee asserts each clause that can run
+/// (`requires_is_runtime_checkable`). `fid` is empty for a bound member,
+/// whose clause `req` is read through its trait.
+_callee_requires_without_check :: (fn(fid : &String, ri : usize, req : &AstExpr, e : &AstExpr, table : &ExprInfoTable) -> String)({
+  base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
+  erased := ((fid.len() > usize(0)) && (is_erased_fn(fid.clone()) || is_erased_fn(base.clone())));
+  own := if(fid.len() > usize(0), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
+  runs := match(own.get(ri).cloned(), .Some(r) => requires_is_runtime_checkable(&r, table), .None => requires_is_runtime_checkable(req, table));
+  if(!erased && runs, {
+    return(String.new());
+  });
+  tok := ast_expr_token(e);
+  `requires#${ri.to_string()}@${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`
+});
+/// DEFAULT_ON_VERIFICATION D17, the unwalked caller: a body the walk could
+/// not enter owes no call-site obligation, so a call in it whose callee's
+/// `requires` nothing checks at run time is proved by nothing. The first
+/// such clause, named as `_callee_requires_without_check` names it, `.None`
+/// when there is none: the parity an `ensures#N` that cannot run has, its
+/// body walked or not. The callee of each call is resolved as
+/// `_callee_call_term` resolves it, a lowered call through its lowering.
+unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Option(String))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      cv := _call_callee_value(table, e);
+      match(
+        cv,
+        .Some(v) => {
+          fid := _func_val_id(&v);
+          // A `logic` callee is inlined: it owes no `requires`.
+          if((fid.len() > usize(0)) && (!is_erased_fn(fid.clone()) || is_lemma_fn(fid.clone())), {
+            reqs := match(callsite_contracts_for(ast_expr_id(e).to_string()), .Some(cs) => cs.reqs.clone(), .None => get_func_requires_exprs(fid.clone()));
+            (ri : usize) = usize(0);
+            while(ri < reqs.len(), ri = (ri + usize(1)), {
+              nf := _callee_requires_without_check(&fid, ri, &reqs(ri), e, table);
+              if(nf.len() > usize(0), {
+                return(Option(String).Some(nf));
+              });
+            });
+          });
+        },
+        .None => {
+          match(
+            _recorded_lowering(table, e),
+            .Some(xp) => {
+              return(recur(&xp, table));
+            },
+            .None => ()
+          );
+          match(
+            (lookup_bound_member_call(&ast_expr_id(&f.*).to_string()), callsite_contracts_for(ast_expr_id(e).to_string())),
+            (.Some(_), .Some(cs)) => {
+              (bi : usize) = usize(0);
+              while(bi < cs.reqs.len(), bi = (bi + usize(1)), {
+                nf := _callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table);
+                if(nf.len() > usize(0), {
+                  return(Option(String).Some(nf));
+                });
+              });
+            },
+            _ => ()
+          );
+        }
+      );
+      match(
+        recur(&f.*, table),
+        .Some(hf) => {
+          return(Option(String).Some(hf));
+        },
+        .None => ()
+      );
+      (ai : usize) = usize(0);
+      while(ai < args.len(), ai = (ai + usize(1)), {
+        match(
+          recur(&args(ai), table),
+          .Some(af) => {
+            return(Option(String).Some(af));
+          },
+          .None => ()
+        );
+      });
+      Option(String).None
+    }
+  )
+);
 _callee_call_term :: (
   fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo)
   -> Option(VcTerm)
@@ -10171,7 +10271,8 @@ _callee_call_term :: (
         match(
           rt,
           .Some(rtt) => {
-            _emit(ctx, `requires#${ri.to_string()}`, ArrayList(VcTerm).new(), &rtt);
+            req_nf := _callee_requires_without_check(&fid, ri, &req, e, &ctx.table);
+            _emit(ctx, `requires#${ri.to_string()}`, ArrayList(VcTerm).new(), &rtt, Option(GuardSite).None, false, Option(VcProbe).None, req_nf);
           },
           .None => ()
         );
@@ -10543,7 +10644,8 @@ _bound_member_call_term :: (
     ctx.requires_phase = usize(2);
     rt := _expr_term(ctx, &req);
     ctx.requires_phase = saved_phase;
-    match(rt, .Some(rtt) => _emit(ctx, `requires#${ri.to_string()}`, ArrayList(VcTerm).new(), &rtt), .None => ());
+    req_nf := _callee_requires_without_check(&String.new(), ri, &req, e, &ctx.table);
+    match(rt, .Some(rtt) => _emit(ctx, `requires#${ri.to_string()}`, ArrayList(VcTerm).new(), &rtt, Option(GuardSite).None, false, Option(VcProbe).None, req_nf), .None => ());
     ri = (ri + usize(1));
   });
   // The arguments the member may write: a `&mut` parameter (the receiver of
@@ -12032,5 +12134,6 @@ export(
   ensures_clause_names_an_output,
   ensures_clause_restates_body,
   register_recursion_cliques,
-  register_frame_tasks
+  register_frame_tasks,
+  unwalked_call_without_check
 );

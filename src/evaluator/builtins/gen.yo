@@ -5013,7 +5013,7 @@ splice_yields_checks :: (
           true => String.from("state a fact each item can be checked against when it is made, without")
         );
         where_ := cond((nm == BF_ACCEPTS) => "where each resume enters", (nm == BF_COMPLETES) => "where the coroutine completes", is_coro => "where its value is made", true => "where its item is made");
-        try(_yields_err(&ast_expr_token(&part), `The \`${nm}\` clause cannot run: \`${shown}\` has no run-time meaning, so no ${site} can check the clause (a \`${nm}\` clause must be able to run ${where_}${if(is_coro && (nm != BF_ACCEPTS), ", unless it is in a module whose every function must be proved, where the verifier proves it instead", ", in every mode")}).`, `${help} \`${shown}\``));
+        try(_yields_err(&ast_expr_token(&part), `The \`${nm}\` clause cannot run: \`${shown}\` has no run-time meaning, so no ${site} can check the clause (a \`${nm}\` clause must be able to run ${where_}${if(is_coro && (nm != BF_ACCEPTS), ", unless it is in a module the verifier proves, where it proves the clause instead", ", in every mode")}).`, `${help} \`${shown}\``));
       },
       .None => ()
     );
@@ -5073,18 +5073,29 @@ splice_yields_checks :: (
   .Ok(_rebuilt_tail(body, &tail, &closure, &new_body, &snapshots))
 });
 /// COROUTINES CV-1b: a coroutine's `yields` or `completes` clause whose
-/// predicate cannot run (a quantifier, `ghost(...)`, a `logic` call), in a
-/// module whose every function must be proved: it has no site check, and
-/// the verifier proves it at its sites or the build fails (DEFAULT_ON_
-/// VERIFICATION D13, D14). Anywhere else nothing would prove it, so it stays
-/// E0948. An `accepts` clause is the resume's entry guard, which the body's
-/// proofs assume, so it must run.
+/// predicate cannot run (`coro_step_clause_cannot_run`), in a module the
+/// verifier proves (`verify` or `verify+`): it has no site check, and the
+/// verifier proves it at its sites or the build fails (DEFAULT_ON_
+/// VERIFICATION D17, "no fallback, no pass"). Anywhere else nothing would
+/// prove it, so it stays E0948.
 _proof_only_clause :: (fn(cl : &AstExpr, is_coro : bool, table : &ExprInfoTable) -> bool)({
-  if(!is_coro || ast_expr_is_fn_call_of(cl, BF_ACCEPTS, Option(usize).None), {
+  if(!is_coro, {
     return(false);
   });
   tok := ast_expr_token(cl);
-  if(resolve_verify_mode(&tok.*.module_path.*) != "verify", {
+  mode := resolve_verify_mode(&tok.*.module_path.*);
+  if((mode != "verify") && (mode != "verify+"), {
+    return(false);
+  });
+  coro_step_clause_cannot_run(cl, table)
+});
+/// A coroutine's `yields` or `completes` clause whose predicate cannot run
+/// (a quantifier, `ghost(...)`, a `logic` call). An `accepts` clause is the
+/// resume's entry guard, which the body's proofs assume, so it must run:
+/// never one of these. The verifier's "no fallback, no pass" reads this
+/// predicate too (`_mark_no_fallback`).
+coro_step_clause_cannot_run :: (fn(cl : &AstExpr, table : &ExprInfoTable) -> bool)({
+  if(ast_expr_is_fn_call_of(cl, BF_ACCEPTS, Option(usize).None) || !contract_is_step_clause(cl), {
     return(false);
   });
   match(
@@ -5463,5 +5474,6 @@ export(
   coro_body_return_type,
   is_coro_entry_yield,
   coro_step_clause_key,
-  strip_proved_step_checks
+  strip_proved_step_checks,
+  coro_step_clause_cannot_run
 );
