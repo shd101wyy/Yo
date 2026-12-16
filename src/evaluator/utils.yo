@@ -13252,7 +13252,14 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
         (recv_mode == u8(0)) => match(
           recv_slot,
           .Some(rs) => if(t_slot_is_borrow(&rs), {
-            match(local_borrow_place_of(&recv_place, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : t_slot_is_mut_ref(&rs))), .None => ());
+            // A shared reference value read through (`self.xs.m()` on a `&`
+            // reference field, a binding holding such a result) lends where
+            // it points, not the place storing it (`reference_value_root_held`).
+            match(
+              if(t_slot_is_mut_ref(&rs), Option(ArrayList(OriginRootPlace)).None, reference_value_root_held(&recv_place, env, ctx)),
+              .Some(rv_held) => out.extend(rv_held),
+              .None => match(local_borrow_place_of(&recv_place, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : t_slot_is_mut_ref(&rs))), .None => ())
+            );
           }, if(ast_expr_is_atom(&recv_place), _holder_roots_into(&recv_place, env, ctx, out))),
           .None => ()
         ),
