@@ -49,7 +49,7 @@ holder of the reference) instead of at the place it points to. Binding the paylo
 gives E0911 the same way. Calling a function that names the origin,
 `_name_of :: (fn(generic(p : Origin), h : &(Holder, p)) -> &(String, p))(&h.name())`, is accepted.
 
-## Fix
+## Fix direction
 
 Give a projection call whose receiver is a reference-typed local the origin of that reference's type, not the
 local. A test in `tests/origins/` stores `cur.name()` through `w` (accepted) and still rejects a store of a
