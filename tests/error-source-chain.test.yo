@@ -1,6 +1,6 @@
 //! REGRESSION: `Error.source()` on an erased receiver returned a type that had
 //! LOST the `Error` trait, so the result could not be stored back as an
-//! `AnyError` — which is what blocked `ErrorChain` / `root_cause`, the last row
+//! `AnyError` — which is what blocked `error_chain` / `root_cause`, the last row
 //! of plans/archive/STD_API_STABILIZATION.md held up by a defect rather than a decision
 //! (issues/fixed/self-trait-in-a-return-type-loses-the-trait-on-an-erased-receiver.md).
 //!
@@ -203,4 +203,14 @@ test("error_chain is a for source: each link is lent, nothing is copied", {
   assert(parts.len() == usize(2), `two links, got ${parts.len().to_string()}`);
   assert(parts(usize(0)) == `while loading: boom`, `the outer link first, got ${parts(usize(0))}`);
   assert(parts(usize(1)) == `boom`, `the root last, got ${parts(usize(1))}`);
+});
+// GENERATORS G-4: `error_chain` is a generator, so the adapters take it and
+// it stays finished once it has ended.
+test("error_chain is a generator: the adapters take it and it is fused", {
+  (base : AnyError) = dyn(Box.new(_Inner.Boom));
+  (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
+  assert(error_chain(&top.*).count() == usize(2), "count walks both links");
+  mut(it) := error_chain(&top.*).skip(usize(1));
+  assert(match(it.next(), .Some(link) => (link.to_string() == `boom`), .None => false), "skip(1) leaves the root cause");
+  assert(it.next().is_none() && it.next().is_none(), "a finished chain answers .None every time");
 });

@@ -334,6 +334,10 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 
 **重要提示**：每个返回路径必须返回一个具体类型，而不是恰好实现了相同 trait 的不同类型。
 
+最常见的情形是迭代器。返回 `Impl(Iterator(Item := T))` 的函数把函数体写成一个 `gen` 块，
+不需要结构体，也不需要 `Iterator` 的 impl（[GENERATORS.md](./GENERATORS.md)）；std 的
+`HashMap.keys()`、`HashMap.values()`、`Regex.find_iter` 和 `error_chain` 都是这样写的。
+
 ### Impl 与多个 Trait
 
 ```yo

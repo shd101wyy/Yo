@@ -1,7 +1,8 @@
 //! Regular expression engine with an NFA-based virtual machine.
 //!
-//! The public surface of the whole package is the four names this module
-//! exports: `Regex`, `RegexMatch`, `RegexMatchIter` and `RegexError`. The sibling modules
+//! The public surface of the whole package is the three names this module
+//! exports: `Regex`, `RegexMatch` and `RegexError` (`find_iter`'s lazy walk is a
+//! generator, whose type has no name). The sibling modules
 //! (`parser`, `node`, `compiler`, `vm`, `flags`, `unicode`) are internals —
 //! they export only what their siblings consume, and nothing in them is
 //! covered by the stability promise.
@@ -35,7 +36,7 @@
 //!
 //! Each fix changes behaviour, so none of them is additive, and the module
 //! cannot freeze before they are decided. What IS settled: `Regex` /
-//! `RegexMatch` / `RegexMatchIter` / `RegexError` as the whole public surface,
+//! `RegexMatch` / `RegexError` as the whole public surface,
 //! byte offsets everywhere, `Result` rather than exceptions from `new`, no
 //! separate `captures` (a `RegexMatch` always carries its groups), and the
 //! `Pattern` impl that lets a compiled regex be passed to any `String` search
@@ -439,114 +440,76 @@ impl(
     matches
   })
 );
-/// Lazy iterator over a regex's non-overlapping matches — what
-/// `Regex.find_iter` returns. Yields exactly what `find_all` collects,
-/// one match at a time: `next()` runs the VM from the end of the previous
-/// match (an empty match advances one UTF-8 character, mirroring
-/// `find_all`'s infinite-loop guard), so a large input can be scanned
-/// without materializing every match. Single-pass: once `next()` returns
-/// `.None` the iterator is exhausted (it does not rewind).
-RegexMatchIter :: struct(
-  _regex : Regex,
-  _vm : NfaVm,
-  /// The iterator's copy of the input, shared with every match it yields.
-  _input : Rc(String),
-  _byte_pos : usize,
-  _has_prefix : bool
-);
-impl(
-  RegexMatchIter,
-  Iterator(
-    Item : RegexMatch,
-    next : (fn(self : &mut Self) -> Option(RegexMatch))({
-      input_len := self._input.*.len();
-      while(self._byte_pos <= input_len, {
-        result := self._vm.exec_at(self._byte_pos);
-        cond(
-          result.matched => {
-            mut(shared) := Option(Rc(String)).Some(Rc.clone(&self._input));
-            m := self._regex._build_match(&result.slots, self._input.*.as_str(), &mut shared);
-            match_start := result.slots(usize(0));
-            match_end := result.slots(usize(1));
-            cond(
-              (match_end == match_start) => {
-                // Empty match: advance one char to avoid an infinite loop
-                cond(
-                  (self._byte_pos >= input_len) => {
-                    self._byte_pos = (input_len + usize(1));
-                  },
-                  true => {
-                    b := self._input.*.byte_at(self._byte_pos);
-                    char_len := utf8.step_len(b);
-                    next_pos := (self._byte_pos + char_len);
-                    self._byte_pos = cond(
-                      self._has_prefix => self._regex._find_prefix_pos(self._input.*.as_str(), next_pos),
-                      true => next_pos
-                    );
-                  }
-                );
-              },
-              true => {
-                self._byte_pos = cond(
-                  self._has_prefix => self._regex._find_prefix_pos(self._input.*.as_str(), match_end),
-                  true => match_end
-                );
-              }
-            );
-            return(.Some(m));
-          },
-          true => {
-            // Sticky scans never restart after a miss; otherwise advance
-            // one UTF-8 character and retry from there (find_all's
-            // non-sticky miss arm).
-            cond(
-              self._regex._flags.sticky => {
-                self._byte_pos = (input_len + usize(1));
-              },
-              (self._byte_pos >= input_len) => {
-                self._byte_pos = (input_len + usize(1));
-              },
-              true => {
-                b := self._input.*.byte_at(self._byte_pos);
-                char_len := utf8.step_len(b);
-                next_pos := (self._byte_pos + char_len);
-                self._byte_pos = cond(
-                  self._has_prefix => self._regex._find_prefix_pos(self._input.*.as_str(), next_pos),
-                  true => next_pos
-                );
-              }
-            );
-          }
-        );
-      });
-      .None
-    })
-  )
-);
 // Block 3b: find_iter (lazy find_all)
 impl(
   Regex,
-  /// Lazy variant of `find_all`: returns a `RegexMatchIter` (an
-  /// `Iterator`) yielding the same non-overlapping matches one at a time.
-  /// Works with `for m in re.find_iter(s)` and with manual `next()` loops;
-  /// see the type's doc for the advance rules.
-  find_iter : (fn(self : &Self, input : &str) -> RegexMatchIter)({
-    vm := NfaVm.new(&self._program, self._flags, input);
+  /// The position a scan resumes from after one UTF-8 character at `pos`
+  /// (an empty match or a non-sticky miss): past the end once `pos` is at
+  /// it, and otherwise at the next literal-prefix hit when `has_prefix`.
+  _step_one_char : (fn(self : &Self, input : &str, pos : usize, has_prefix : bool) -> usize)({
+    input_len := input.len();
+    cond(
+      (pos >= input_len) => (input_len + usize(1)),
+      true => {
+        next_pos := (pos + utf8.step_len(input.as_bytes()(pos)));
+        cond(
+          has_prefix => self._find_prefix_pos(input, next_pos),
+          true => next_pos
+        )
+      }
+    )
+  }),
+  /// Lazy variant of `find_all`: a generator yielding the same
+  /// non-overlapping matches one at a time, so a large input is scanned
+  /// without materializing every match. Works with `for(re.find_iter(s), m => …)`,
+  /// the adapters and manual `next()` loops. Each step runs the VM from the end
+  /// of the previous match (an empty match advances one UTF-8 character,
+  /// mirroring `find_all`'s infinite-loop guard). Single-pass: once `next()`
+  /// returns `.None` it stays exhausted. The generator owns a copy of the
+  /// pattern and of the input, which every match it yields shares.
+  find_iter : (fn(self : &Self, input : &str) -> Impl(Iterator(Item := RegexMatch)))({
+    nfa := NfaVm.new(&self._program, self._flags, input);
     // The sticky flag only matches at the start/end of previous matches —
     // the literal-prefix scan would skip legal positions, so it is off for
     // sticky (find_all's sticky arm never consults it either).
     has_prefix := ((self._program.*.literal_prefix.len() > usize(0)) && !self._flags.sticky);
-    byte_pos := cond(
+    start := cond(
       has_prefix => self._find_prefix_pos(input, usize(0)),
       true => usize(0)
     );
-    RegexMatchIter(
-      _regex : self.clone(),
-      _vm : vm,
-      _input : Rc.new(input.to_owned()),
-      _byte_pos : byte_pos,
-      _has_prefix : has_prefix
-    )
+    regex := self.clone();
+    text := Rc.new(input.to_owned());
+    gen({ regex, nfa, text, start, has_prefix }() => {
+      mut(vm) := nfa;
+      mut(byte_pos) := start;
+      input_len := text.*.len();
+      while(byte_pos <= input_len, {
+        result := vm.exec_at(byte_pos);
+        cond(
+          result.matched => {
+            mut(shared) := Option(Rc(String)).Some(Rc.clone(&text));
+            m := regex._build_match(&result.slots, text.*.as_str(), &mut shared);
+            match_start := result.slots(usize(0));
+            match_end := result.slots(usize(1));
+            byte_pos = cond(
+              (match_end == match_start) => regex._step_one_char(text.*.as_str(), byte_pos, has_prefix),
+              has_prefix => regex._find_prefix_pos(text.*.as_str(), match_end),
+              true => match_end
+            );
+            yield(m);
+          },
+          // Sticky scans never restart after a miss; otherwise advance one
+          // UTF-8 character and retry from there (find_all's non-sticky
+          // miss arm).
+          regex._flags.sticky => {
+            byte_pos = (input_len + usize(1));
+          },
+          true => {
+            byte_pos = regex._step_one_char(text.*.as_str(), byte_pos, has_prefix);
+          }
+        );
+      });
+    })
   })
 );
 // Block 4: is_match (depends on Block 3)
@@ -1009,6 +972,5 @@ impl(
 export(
   Regex,
   RegexMatch,
-  RegexMatchIter,
   RegexError
 );

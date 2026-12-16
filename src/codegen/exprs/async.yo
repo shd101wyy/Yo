@@ -32,7 +32,7 @@
   is_dyn_type,
   is_rc_type
 } :: import("../../types/guards.yo");
-{ type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle } :: import("../../types/utils.yo");
+{ type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
 { sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
@@ -1212,7 +1212,11 @@ _lent_param_capture_fields :: (fn(capture_type : &TypeValue) -> ArrayList(TypeFi
   while(i < fields.len(), i = (i + usize(1)), {
     match(
       fields.get(i).cloned(),
-      .Some(f) => if(match(&f.ty, Rc(.Pointer(_)) => true, _ => false), {
+      // A reference to an unsized place (`&Dyn(Error)`, `&str`) is the fat
+      // pair the caller passed, which the capture field stores as it is: it
+      // points outside the frame that made the value, and its referent has no
+      // size to copy.
+      .Some(f) => if(match(&f.ty, Rc(.Pointer(lp_pointee)) => type_is_sized(lp_pointee), _ => false), {
         (mut(lent) : bool) = false;
         (mut(bi) : usize) = usize(0);
         while(bi < borrows.len(), bi = (bi + usize(1)), {

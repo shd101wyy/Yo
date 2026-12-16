@@ -100,7 +100,11 @@ export(main);
   跨 `yield` 存活（E0942）：请消耗集合（`for(xs, ...)`）、遍历下标（`for(xs.indices(), i => ...)`），
   或捕获体外的引用。丢弃一个挂起的生成器，会丢弃它仍然拥有的局部变量和捕获。
 - 递归的生成器把递归调用经由 box 遍历，`for(Box.new(walk(...)), v => yield(v))`；否则帧会包含它自身
-  （E0944，`yo fix` 会写出这个 box）。
+  （E0944，`yo fix` 会写出这个 box）。借用的生成器（例如捕获了 `t : &Tree` 的生成器）目前还不能装箱，
+  因为 box 不能持有借用的值（E0909）。它在一个生成器里用显式的栈遍历递归（见下面的 `in_order`），这也是
+  更快的形式：装箱的每一层都是一次分配，每一项都要穿过每一层。`yo fix` 不会为它写出 box。
+- 遍历借用来源的生成器可以交出指向来源内部的引用：`for(rows, row => for(row, s => yield(s)))`
+  配合 `-> Impl(Iterator(Item := &String))`，不复制任何字符串（见下面的 `strings`）。
 - 在 `gen` 体中用 `try(e)`，其项应当是 `Result`：遇到 `.Err(x)` 时，生成器把 `.Err(From.from(x))`
   作为下一项交出并结束。项不是 `Result` 时，`try` 是 E0946。
 - 体内的 `io.await` 是 E0945。需要 await 的函数体是 `io.async` 体或 `Stream`
@@ -146,6 +150,75 @@ main :: (fn() -> unit)({
     items = (items + i32(1));
   });
   assert(items == i32(2), "one value, then the failure");
+});
+export(main);
+```
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+
+Node :: struct(value : i32, left : i32, right : i32);
+Tree :: struct(nodes : ArrayList(Node));
+
+// 生成器借用了 `t`，所以它的递归不用 box：它把通往下一项的路径放在显式的栈上，
+// 整个遍历只有一个帧。
+in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ t, root }() => {
+    mut(stack) := ArrayList(i32).new();
+    mut(at) := root;
+    while(true, {
+      while(at >= i32(0), {
+        stack.push(at);
+        at = t.nodes(usize(at)).left;
+      });
+      match(
+        stack.pop(),
+        .None => {
+          break;
+        },
+        .Some(i) => {
+          yield(t.nodes(usize(i)).value);
+          at = t.nodes(usize(i)).right;
+        }
+      );
+    });
+  })
+);
+
+// 遍历借用的来源时，一项可以是指向来源内部的引用。
+strings :: (fn(rows : &ArrayList(ArrayList(String))) -> Impl(Iterator(Item := &String)))(
+  gen({ rows }() => {
+    for(rows, row => {
+      for(row, s => {
+        yield(s);
+      });
+    });
+  })
+);
+
+main :: (fn() -> unit)({
+  mut(nodes) := ArrayList(Node).new();
+  nodes.push(Node(value : i32(2), left : i32(1), right : i32(2)));
+  nodes.push(Node(value : i32(1), left : i32(-1), right : i32(-1)));
+  nodes.push(Node(value : i32(3), left : i32(-1), right : i32(-1)));
+  t := Tree(nodes : nodes);
+  mut(order) := i32(0);
+  for(in_order(&t, i32(0)), v => {
+    order = ((order * i32(10)) + v);
+  });
+  assert(order == i32(123), "1, 2, 3");
+  mut(row) := ArrayList(String).new();
+  row.push(String.from("ab"));
+  row.push(String.from("c"));
+  mut(rows) := ArrayList(ArrayList(String)).new();
+  rows.push(row);
+  mut(n) := usize(0);
+  for(strings(&rows), s => {
+    n = (n + s.len());
+  });
+  assert(n == usize(3), "no string is copied");
 });
 export(main);
 ```
@@ -392,7 +465,7 @@ export(main);
 | E0941 | `yield` 在 `gen` 或 `coro` 体之外，或在嵌套于其中的闭包或 `fn` 字面量里 |
 | E0942 | 有值跨 `yield` 存活而不能如此：对函数体自身局部变量或按值捕获的借用、在参数中的 `yield` 之前就被借用的方法接收者，或携带恢复实参出借的值 |
 | E0943 | 函数体的形式：不是闭包字面量、带参数或带 `return(v)` 的 `gen`、带两个或更多参数的 `coro`、未知或写出了来源的恢复类型 |
-| E0944 | 帧包含它自身；请把递归使用装箱 |
+| E0944 | 帧包含它自身；请把递归使用装箱；生成器借用时用显式的栈 |
 | E0945 | 体内的 `io.await` |
 | E0946 | `gen` 体中的 `try`，而其项不是 `Result` |
 | E0948 | 格式错误的逐步子句 |
