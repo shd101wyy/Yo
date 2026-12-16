@@ -1,0 +1,42 @@
+// Run with `yo test` against a compiler BEFORE the shorthand-destructure fix
+// (v0.2.89): the destructure case below fails alone, and passes when the
+// trait whose default's def-time trial is swallowed (E0912) comes first.
+// With `_FvCounter` moved below the test, the test fails again.
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+_FvCounter :: trait(
+  step : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32))),
+  (twice : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32)))) ?=
+    (
+      (self, n, io) ->
+        io.async({ self : &self.*, n, io }(e : Io) => {
+          a := e.await(Self.step(self, n, io));
+          e.await(Self.step(self, a, io))
+        })
+    )
+);
+_FvAdder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(k : T));
+impl(
+  generic(T : Type),
+  _FvAdder(T),
+  _FvCounter(
+    step : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32)))(
+      io.async({ n }(e : Io) => {
+        e.await(yield_now(e));
+        n + i32(3)
+      })
+    )
+  )
+);
+ZzDestrPair :: struct(a : i32, b : bool);
+zz_destr_after_await :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    page := ZzDestrPair(a : i32(7), b : true);
+    { a, b } := page;
+    if(b, a, i32(-1))
+  })
+);
+test("zzdestr", {
+  assert(io.await(zz_destr_after_await(io)) == i32(7), "after");
+});
