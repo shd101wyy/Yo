@@ -63,7 +63,7 @@ pragma(Pragma.AllowUnsafe);
 { get_current_target } :: import("../target.yo");
 { EvalValue, is_func_val } :: import("../value.yo");
 { lookup_match_arms, Arm, Pattern, pattern_bindings } :: import("../pattern.yo");
-{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_distinct } :: import("./terms.yo");
+{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, VcFunDef, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_distinct } :: import("./terms.yo");
 { mangle_vc_name, encode_sort, encode_term, _msof_key } :: import("./encode.yo");
 { type_display_name } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
@@ -2019,11 +2019,11 @@ _fun_decl_for_query :: (
   fn(d : &VcFunDecl, declared : &HashMap(String, VcSort), rename_map : &HashMap(String, String)) -> VcFunDecl
 )(
   match(
-    &d.body,
-    .Some(body) => {
+    &d.definition,
+    .Some(def) => {
       free := HashMap(String, VcSort).new();
-      _collect_declared(body, &mut free);
-      for(&d.params, pn => {
+      _collect_declared(&def.body, &mut free);
+      for(&def.params, pn => {
         _ := free.remove(pn.clone());
       });
       free_names := free.keys().cloned().collect(ArrayList(String));
@@ -2038,8 +2038,7 @@ _fun_decl_for_query :: (
           name : d.name.clone(),
           args : _sorts_copy(&d.args),
           result : Rc.clone(&d.result),
-          params : d.params.clone(),
-          body : Option(VcTerm).Some(_rename_vars(body, rename_map))
+          definition : Option(VcFunDef).Some(VcFunDef(params : def.params.clone(), body : _rename_vars(&def.body, rename_map)))
         ),
         true => VcFunDecl(name : d.name.clone(), args : _sorts_copy(&d.args), result : Rc.clone(&d.result))
       )
@@ -2960,8 +2959,8 @@ _payload_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
     .None => match(
       t_refine_inner(t),
       Rc(.Reference(pointee, mutable, _)) => cond(
-        mutable.* => Option(VcSort).None,
-        true => _type_sort(&pointee.*)
+        mutable => Option(VcSort).None,
+        true => _type_sort(&pointee)
       ),
       _ => Option(VcSort).None
     )
@@ -9664,7 +9663,7 @@ _logic_fn_app_term :: (
       body_t,
       .Some(bt) => if(defines, {
         ctx.fun_decls.push(
-          VcFunDecl(name : fname.clone(), args : _sorts_copy(&arg_sorts), result : Rc.clone(res_s), params : binder_names, body : Option(VcTerm).Some(bt))
+          VcFunDecl(name : fname.clone(), args : _sorts_copy(&arg_sorts), result : Rc.clone(res_s), definition : Option(VcFunDef).Some(VcFunDef(params : binder_names, body : bt)))
         );
       }, {
         lhs := Rc.new(VcTermNode.Ctor(name : fname.clone(), args : binder_terms));
