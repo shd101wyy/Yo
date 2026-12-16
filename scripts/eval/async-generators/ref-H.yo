@@ -1,0 +1,271 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ Stream } :: import("std/async/stream");
+{ timeout, TimeoutError } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
+{ sleep } :: import("std/sys/timer");
+{ Duration } :: import("std/time/duration");
+
+// A source stream, hand-written as std's are: `Count(cur : a, end : b)` yields a, a+1, ..., b-1, suspending once
+// before each item.
+Count :: struct(cur : i32, end : i32);
+impl(
+  Count,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        io.await(yield_now(io));
+        cond(
+          (self.cur >= self.end) => Option(i32).None,
+          true => {
+            v := self.cur;
+            self.cur = (self.cur + i32(1));
+            Option(i32).Some(v)
+          }
+        )
+      })
+    )
+  )
+);
+
+// A paged API: `Client(pages, fail_at)` has `pages` pages of three rows each; page `p` holds the
+// rows `10 * p + 1`, `10 * p + 2`, `10 * p + 3`. `fetch_page` suspends once, then answers the page
+// at `cursor`; the page at `fail_at` (-1: none) fails with `HttpError(503)`.
+HttpError :: struct(code : i32);
+Page :: struct(rows : ArrayList(i32), more : bool);
+Client :: struct(pages : i32, fail_at : i32);
+fetch_page :: (fn(client : &Client, cursor : i32, io : Io) -> Impl(Future(Result(Page, HttpError))))(
+  io.async({ client, cursor }(io : Io) => {
+    io.await(yield_now(io));
+    cond(
+      (cursor == client.fail_at) => Result(Page, HttpError).Err(HttpError(code : i32(503))),
+      true => {
+        mut(rows) := ArrayList(i32).new();
+        for([i32(1), i32(2), i32(3)], k => rows.push((cursor * i32(10)) + k));
+        Result(Page, HttpError).Ok(Page(rows : rows, more : ((cursor + i32(1)) < client.pages)))
+      }
+    )
+  })
+);
+
+// An async reader of bytes, as a `Stream` of chunks (as `String`s): each `next` suspends once, then
+// answers the next chunk, or `.None` when the input is over. Chunk boundaries fall anywhere.
+ChunkReader :: struct(chunks : ArrayList(String), at : usize);
+impl(
+  ChunkReader,
+  Stream(
+    Item : String,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(String))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        io.await(yield_now(io));
+        cond(
+          (self.at >= self.chunks.len()) => Option(String).None,
+          true => {
+            c := self.chunks(self.at).clone();
+            self.at = (self.at + usize(1));
+            Option(String).Some(c)
+          }
+        )
+      })
+    )
+  )
+);
+
+// The outcome of `until_idle`: the items seen, and whether the stream ended (false: it went idle).
+Report :: struct(count : i32, ended : bool);
+
+// ---- your code ----
+Ticks :: struct(i : i32, n : i32, period : u64);
+impl(
+  Ticks,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self.i >= self.n) => Option(i32).None,
+          true => {
+            io.await(sleep(self.period, io));
+            v := self.i;
+            self.i = (self.i + i32(1));
+            Option(i32).Some(v)
+          }
+        ))
+    )
+  )
+);
+ticks :: (fn(n : i32, period : u64) -> Ticks)(Ticks(i : i32(0), n : n, period : period));
+
+Pages :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(client : &(Client, p), cursor : i32, page : Page, at : usize, done : bool)
+);
+impl(
+  generic(p : Origin),
+  Pages(p),
+  Stream(
+    Item : Result(i32, HttpError),
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Result(i32, HttpError)))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        while(true, {
+          cond(
+            (self.at < self.page.rows.len()) => {
+              v := self.page.rows(self.at);
+              self.at = (self.at + usize(1));
+              return(Option(Result(i32, HttpError)).Some(Result(i32, HttpError).Ok(v)));
+            },
+            (self.done || !self.page.more) => {
+              return(Option(Result(i32, HttpError)).None);
+            },
+            true => {
+              match(
+                io.await(fetch_page(self.client, self.cursor, io)),
+                .Ok(page) => {
+                  self.page = page;
+                  self.at = usize(0);
+                  self.cursor = (self.cursor + i32(1));
+                },
+                .Err(e) => {
+                  self.done = true;
+                  return(Option(Result(i32, HttpError)).Some(Result(i32, HttpError).Err(e)));
+                }
+              );
+            }
+          );
+        });
+        Option(Result(i32, HttpError)).None
+      })
+    )
+  )
+);
+pages :: (fn(generic(p : Origin), client : &(Client, p)) -> Pages(p))(
+  Pages(p)(client : client, cursor : i32(0), page : Page(rows : ArrayList(i32).new(), more : true), at : usize(0), done : false)
+);
+
+Frames :: struct(r : ChunkReader, partial : String, ready : ArrayList(String), at : usize, eof : bool);
+impl(
+  Frames,
+  Stream(
+    Item : String,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(String))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        while(true, {
+          cond(
+            (self.at < self.ready.len()) => {
+              f := self.ready(self.at).clone();
+              self.at = (self.at + usize(1));
+              return(Option(String).Some(f));
+            },
+            self.eof => {
+              return(Option(String).None);
+            },
+            true => {
+              self.ready = ArrayList(String).new();
+              self.at = usize(0);
+              match(
+                io.await(self.r.next(io)),
+                .Some(c) => {
+                  mut(start) := usize(0);
+                  mut(i) := usize(0);
+                  while(i < c.len(), {
+                    cond(
+                      (c.as_str().as_bytes()(i) == u8(10)) => {
+                        self.partial.push_str(&c.substring(start, i).as_str());
+                        self.ready.push(self.partial.clone());
+                        self.partial = String.new();
+                        start = (i + usize(1));
+                      },
+                      true => ()
+                    );
+                    i = (i + usize(1));
+                  });
+                  self.partial.push_str(&c.substring(start, c.len()).as_str());
+                },
+                .None => {
+                  self.eof = true;
+                  cond(
+                    (self.partial.len() > usize(0)) => {
+                      self.ready.push(self.partial.clone());
+                      self.partial = String.new();
+                    },
+                    true => ()
+                  );
+                }
+              );
+            }
+          );
+        });
+        Option(String).None
+      })
+    )
+  )
+);
+frames :: (fn(r : ChunkReader) -> Frames)(
+  Frames(r : r, partial : String.new(), ready : ArrayList(String).new(), at : usize(0), eof : false)
+);
+
+Alternate :: struct(a : Count, b : Count, turn_a : bool, done : bool);
+impl(
+  Alternate,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        cond(
+          self.done => Option(i32).None,
+          self.turn_a => {
+            self.turn_a = false;
+            match(
+              io.await(self.a.next(io)),
+              .Some(v) => Option(i32).Some(v),
+              .None => {
+                self.done = true;
+                Option(i32).None
+              }
+            )
+          },
+          true => {
+            self.turn_a = true;
+            match(
+              io.await(self.b.next(io)),
+              .Some(v) => Option(i32).Some(v),
+              .None => {
+                self.done = true;
+                Option(i32).None
+              }
+            )
+          }
+        )
+      })
+    )
+  )
+);
+alternate :: (fn(a : Count, b : Count) -> Alternate)(Alternate(a : a, b : b, turn_a : true, done : false));
+
+until_idle :: (fn(n : i32, period : u64, idle_ms : u64, io : Io) -> Impl(Future(Report)))(
+  io.async({ n, period, idle_ms }(io : Io) => {
+    mut(s) := ticks(n, period);
+    mut(count) := i32(0);
+    mut(ended) := false;
+    while(true, {
+      match(
+        io.await(timeout(s.next(io), Duration.from_millis(i64(idle_ms)), io)),
+        .Ok(item) => match(
+          item,
+          .Some(_) => {
+            count = (count + i32(1));
+          },
+          .None => {
+            ended = true;
+            break;
+          }
+        ),
+        .Err(_) => {
+          break;
+        }
+      );
+    });
+    Report(count : count, ended : ended)
+  })
+);
