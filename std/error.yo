@@ -161,13 +161,15 @@ root_cause :: (fn(err : &Dyn(Error)) -> &Dyn(Error))(
   )
 );
 export(root_cause);
-/// An iterator over an error and everything underneath it — Rust's
+/// `e.source()`, with the result's origin named: the cause lives as long as
+/// the error it is lent from.
+_source_of :: (fn(generic(p : Origin), e : &(Dyn(Error), p)) -> Option(&(Dyn(Error), p)))(e.source());
+/// An error and everything underneath it, as a generator — Rust's
 /// `anyhow::Error::chain` / `std::error::Report`'s walk. Each link is lent
 /// from the error the chain starts at.
 ///
-/// The first `next()` yields the error the chain was built from, then each
-/// `source()` in turn, ending when one reports `.None`. So a chain always has
-/// at least one link.
+/// The first `next()` yields `err` itself, then each `source()` in turn,
+/// ending when one reports `.None`. So a chain always has at least one link.
 ///
 /// ```yo
 /// { error_chain } :: import("std/error");
@@ -179,26 +181,21 @@ export(root_cause);
 ///   n = (n + usize(1));
 /// });
 /// ```
-ErrorChain :: (fn(comptime(p) : Origin) -> comptime(Type))(
-  struct(_cur : Option(&(Dyn(Error), p)))
+error_chain :: (fn(err : &Dyn(Error)) -> Impl(Iterator(Item := &Dyn(Error))))(
+  gen({ err }() => {
+    mut(cur) := Option(&Dyn(Error)).Some(err);
+    while(true, {
+      match(
+        cur,
+        .Some(link) => {
+          cur = _source_of(link);
+          yield(link);
+        },
+        .None => {
+          break;
+        }
+      );
+    });
+  })
 );
-/// `e.source()`, with the result's origin named: the cause lives as long as
-/// the error it is lent from.
-_source_of :: (fn(generic(p : Origin), e : &(Dyn(Error), p)) -> Option(&(Dyn(Error), p)))(e.source());
-/// Start a chain at `err`. The first `next()` returns `err` itself.
-error_chain :: (fn(err : &Dyn(Error)) -> ErrorChain(err))(
-  ErrorChain(err)(_cur : .Some(err))
-);
-impl(
-  generic(p : Origin),
-  ErrorChain(p),
-  Iterator(
-    Item : &(Dyn(Error), p),
-    next : (fn(self : &mut Self) -> Option(&(Dyn(Error), p)))({
-      out := self._cur;
-      self._cur = match(out, .Some(cur) => _source_of(cur), .None => .None);
-      out
-    })
-  )
-);
-export(ErrorChain, error_chain);
+export(error_chain);

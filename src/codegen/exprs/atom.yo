@@ -871,7 +871,11 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
         // does for a C local.
         // A `mut` match's place binding (decision 26) is a shadowed C local
         // holding the pointer too.
-        return(if((code.starts_with("sm->") && _is_ref_binding(expr, tv.clone(), context)) || _is_place_binding(tv.clone(), context), `(*${code})`, code));
+        // A capture of a reference to an unsized place (`{ e }` of an
+        // `e : &Dyn(Error)` parameter) holds the fat pair itself
+        // (`borrow_capture_place_is_fat`): its value read is the field.
+        fat_capture := (code.starts_with(`sm->${context.sm_capture_slot}.`) && match(&ei_opt, .Some(fc_ei) => (t_slot_is_borrow(&fc_ei.ty()) && !type_is_sized(&t_slot_pointee(&fc_ei.ty()))), .None => false));
+        return(if((code.starts_with("sm->") && !fat_capture && _is_ref_binding(expr, tv.clone(), context)) || _is_place_binding(tv.clone(), context), `(*${code})`, code));
       },
       .None => ()
     );

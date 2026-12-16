@@ -117,7 +117,15 @@ export(main);
   still owns.
 - A recursive generator walks its recursive call through a box,
   `for(Box.new(walk(...)), v => yield(v))`; without it the frame would contain
-  itself (E0944, and `yo fix` writes the box).
+  itself (E0944, and `yo fix` writes the box). A generator that borrows (one
+  that captures `t : &Tree`, say) cannot be boxed yet, because a box holds no
+  value that borrows (E0909). It walks the recursion with an explicit stack in
+  one generator (`in_order` below), which is also the fast form: a boxed level
+  is an allocation, and each item passes through every level. `yo fix` writes
+  no box for it.
+- A generator over a borrowed source can yield references into it:
+  `for(rows, row => for(row, s => yield(s)))` with
+  `-> Impl(Iterator(Item := &String))` copies no string (`strings` below).
 - `try(e)` in a `gen` body is for an item that is a `Result`: on `.Err(x)` the
   generator yields `.Err(From.from(x))` as its next item and ends. When the
   item is not a `Result`, `try` is E0946.
@@ -165,6 +173,75 @@ main :: (fn() -> unit)({
     items = (items + i32(1));
   });
   assert(items == i32(2), "one value, then the failure");
+});
+export(main);
+```
+
+```yo
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+
+Node :: struct(value : i32, left : i32, right : i32);
+Tree :: struct(nodes : ArrayList(Node));
+
+// The generator borrows `t`, so its recursion is no box: it keeps the path
+// to the next item on an explicit stack, one frame for the whole walk.
+in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ t, root }() => {
+    mut(stack) := ArrayList(i32).new();
+    mut(at) := root;
+    while(true, {
+      while(at >= i32(0), {
+        stack.push(at);
+        at = t.nodes(usize(at)).left;
+      });
+      match(
+        stack.pop(),
+        .None => {
+          break;
+        },
+        .Some(i) => {
+          yield(t.nodes(usize(i)).value);
+          at = t.nodes(usize(i)).right;
+        }
+      );
+    });
+  })
+);
+
+// Over a borrowed source, an item may be a reference into it.
+strings :: (fn(rows : &ArrayList(ArrayList(String))) -> Impl(Iterator(Item := &String)))(
+  gen({ rows }() => {
+    for(rows, row => {
+      for(row, s => {
+        yield(s);
+      });
+    });
+  })
+);
+
+main :: (fn() -> unit)({
+  mut(nodes) := ArrayList(Node).new();
+  nodes.push(Node(value : i32(2), left : i32(1), right : i32(2)));
+  nodes.push(Node(value : i32(1), left : i32(-1), right : i32(-1)));
+  nodes.push(Node(value : i32(3), left : i32(-1), right : i32(-1)));
+  t := Tree(nodes : nodes);
+  mut(order) := i32(0);
+  for(in_order(&t, i32(0)), v => {
+    order = ((order * i32(10)) + v);
+  });
+  assert(order == i32(123), "1, 2, 3");
+  mut(row) := ArrayList(String).new();
+  row.push(String.from("ab"));
+  row.push(String.from("c"));
+  mut(rows) := ArrayList(ArrayList(String)).new();
+  rows.push(row);
+  mut(n) := usize(0);
+  for(strings(&rows), s => {
+    n = (n + s.len());
+  });
+  assert(n == usize(3), "no string is copied");
 });
 export(main);
 ```
@@ -448,7 +525,7 @@ a body is a `gen`.
 | E0941 | `yield` outside a `gen` or `coro` body, or inside a closure or `fn` literal nested in one |
 | E0942 | a value is live across a `yield` that cannot be: a borrow of the body's own local or a by-value capture, a method receiver borrowed before a `yield` in its arguments, or a value that carries the resume argument's lend |
 | E0943 | the body's form: not a closure literal, a `gen` with a parameter or a `return(v)`, a `coro` with two or more parameters, a resume type that is not known or spells an origin |
-| E0944 | the frame contains itself; box the recursive use |
+| E0944 | the frame contains itself; box the recursive use; an explicit stack when the generator borrows |
 | E0945 | `io.await` in the body |
 | E0946 | `try` in a `gen` body whose item is not a `Result` |
 | E0948 | a malformed per-step clause |

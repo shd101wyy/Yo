@@ -86,6 +86,10 @@ export(main);
 而不是从外围的函数返回；在 `io.async` 体内它也可用于等待得到的结果，即 `try(io.await(f))`。
 `test(...)` 体不返回值，因此其中不能使用 `try`：请 `match` 该值，或调用 `expect`。
 
+在 `gen` 体中，`try` 会结束生成器，而生成器不返回任何值：项的类型必须是 `Result`（否则是 E0946），
+遇到 `.Err(e)` 时生成器把 `.Err(From.from(e))` 作为最后一项交出。在 `coro` 体中，它以该失败作为结果
+完成协程（[GENERATORS.md](./GENERATORS.md)）。
+
 若要就地恢复而不是把失败传递出去，就在调用处 `match`。各分支能看到调用者的局部变量：
 
 ```yo ignore

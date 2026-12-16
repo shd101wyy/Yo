@@ -1317,6 +1317,22 @@ test("find_iter walks empty matches without looping", {
   });
   assert(n == usize(3), String.from("a* on 'ab' yields three matches (a, empty, empty-at-end), got ") + n.to_string());
 });
+// GENERATORS G-4: `find_iter` is a generator, so a `for` and the adapters
+// take it, and it stays finished once it has ended.
+test("find_iter is a for source and takes the adapters", {
+  re := Regex.new("\\d+").unwrap();
+  mut(total) := usize(0);
+  for(re.find_iter("a1 bb22 ccc333"), m => {
+    total = (total + m.value().len());
+  });
+  assert(total == usize(6), "1 + 2 + 3 digits");
+  assert(re.find_iter("a1 bb22 ccc333").count() == usize(3), "count");
+  text := String.from("x9 y88");
+  mut(it) := re.find_iter(text.as_str());
+  assert(match(it.next(), .Some(m) => (m.value() == `9`), .None => false), "first");
+  assert(match(it.next(), .Some(m) => (m.value() == `88`), .None => false), "second");
+  assert(it.next().is_none() && it.next().is_none(), "fused");
+});
 test("replace_with computes the replacement from the match", {
   re := Regex.new("(\w+)@(\w+)").unwrap();
   out := re.replace_with(

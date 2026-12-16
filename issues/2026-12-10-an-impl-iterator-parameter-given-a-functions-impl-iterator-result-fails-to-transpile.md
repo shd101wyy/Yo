@@ -60,3 +60,21 @@ Impl(Coroutine(i64)(Yield := i64, Return := i64))` given `&mut c` of a
 ## Fix
 
 Open. The regression test is the reproducer, compiled and run (prints `3`).
+
+## Also (2026-12-16, GENERATORS G-4)
+
+A direct `next()` on a GENERIC function's struct-backed `Impl(Iterator)` result is E1301 the same way, on the
+tree of `v0290/g4` (after the fix that gives the call's bound its `Item`,
+`issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md`):
+
+```yo ignore
+own :: (fn(generic(T : Type), xs : ArrayList(T)) -> Impl(Iterator(Item := T)))(xs.into_iter());
+main :: (fn() -> unit)({
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(1));
+  mut(it) := own(a);
+  (n : Option(i32)) = it.next();
+});
+```
+
+A `gen` body in the same position compiles and runs.

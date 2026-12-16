@@ -6,6 +6,7 @@
 { String } :: import("std/string");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
+{ Display } :: import("std/fmt/display");
 // --- the shapes of GENERATORS.md §1 ----------------------------------------
 /// The even numbers below `n`: a capture and a local across the `yield`.
 evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
@@ -1053,4 +1054,83 @@ test("a generator captures a &str parameter as the fat reference", {
     total = (total + u32(b));
   });
   assert(total == u32(131), "65 + 66, read through the capture after each yield");
+});
+// A `&Dyn(Trait)` parameter is a fat pair, as a `&str` is: the generator keeps
+// it as it is, and no copy of an unsized referent is made
+// (issues/fixed/2026-12-16-a-gen-that-captures-a-dyn-reference-parameter-emits-invalid-c.md).
+_gen_shown_twice :: (fn(d : &Dyn(Display)) -> Impl(Iterator(Item := String)))(
+  gen({ d }() => {
+    yield(d.to_string());
+    // A value read of the capture, as `error_chain`'s `.Some(err)` is.
+    again := Option(&Dyn(Display)).Some(d);
+    match(
+      again,
+      .Some(e) => yield(e.to_string()),
+      .None => ()
+    );
+  })
+);
+test("a generator captures a &Dyn parameter as the fat reference", {
+  (shown : Box(Dyn(Display))) = dyn(Box.new(i32(42)));
+  mut(n) := usize(0);
+  for(_gen_shown_twice(&shown.*), s => {
+    assert(s == `42`, "the value behind the reference");
+    n = (n + usize(1));
+  });
+  assert(n == usize(2), "two items");
+});
+// A generic function's or method's `Impl(Iterator(Item := T))` result: a
+// caller's `next()` reads `Item` from the bound, which names the binder
+// (issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md).
+_GenBag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+impl(
+  generic(T : Type),
+  _GenBag(T),
+  values : (fn(self : &Self) -> Impl(Iterator(Item := T)))(
+    gen({ self }() => {
+      for(&self.xs, x => {
+        yield(x.*);
+      });
+    })
+  ),
+  refs : (fn(self : &Self) -> Impl(Iterator(Item := &T)))(
+    gen({ self }() => {
+      for(&self.xs, x => {
+        yield(x);
+      });
+    })
+  )
+);
+_gen_copies :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item := T)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      yield(x.*);
+    });
+  })
+);
+// A generic free function's generator that yields references: its body's
+// slot spells the item `&T`
+// (issues/fixed/2026-12-16-a-generic-functions-gen-body-reads-its-item-type-unresolved.md).
+_gen_refs :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item := &T)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      yield(x);
+    });
+  })
+);
+test("next() on a generic function's or method's generator result", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(4));
+  xs.push(i32(5));
+  bag := _GenBag(i32)(xs : xs);
+  mut(vs) := bag.values();
+  assert(vs.next() == Option(i32).Some(i32(4)), "first value");
+  assert(vs.next() == Option(i32).Some(i32(5)), "second value");
+  assert(vs.next().is_none(), "done");
+  mut(rs) := bag.refs();
+  assert(match(rs.next(), .Some(r) => (r.* == i32(4)), .None => false), "first reference");
+  mut(cs) := _gen_copies(&bag.xs);
+  assert(cs.next() == Option(i32).Some(i32(4)), "a generic free function");
+  mut(gr) := _gen_refs(&bag.xs);
+  assert(match(gr.next(), .Some(r) => (r.* == i32(4)), .None => false), "a generic free function yielding references");
 });

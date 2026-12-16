@@ -501,12 +501,13 @@ export(main);
   adapters. `yield(v)` hands `v` out; no parameter, no `return(v)` (E0943).
 - `coro((first : R) => { x := yield(v); .. })` is a
   `Coroutine(R)(Yield := Y, Return := T)`. `c.resume(arg)` answers
-  `.Yielded(v)` or `.Complete(r)`; `first` is the first argument, `yield(v)`
-  evaluates to the next. `return(v)` or a failed `try` completes it; a resume
-  after that panics. Park one as `Option(type_of(c))`.
-- `yield` is written in the body itself (E0941); a borrow of a body local or
-  by-value capture may not be live across it (E0942): consume with
-  `for(xs, ..)`. A recursive `gen` boxes its call (E0944); no `io.await`.
+  `.Yielded(v)` or `.Complete(r)`; `first` takes the first argument,
+  `yield(v)` the next. `return(v)` or a failed `try` completes it; resuming
+  then panics. Park one as `Option(type_of(c))`.
+- `yield` is in the body itself (E0941); no borrow of a local or by-value
+  capture lives across it (E0942): consume with `for(xs, ..)`. A
+  recursive `gen` boxes its call, or keeps an explicit stack when it borrows
+  (E0944); no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
   `completes` in `ensures` run as asserts, unproved (`--doc GENERATORS`).
 
