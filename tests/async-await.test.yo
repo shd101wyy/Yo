@@ -8142,3 +8142,20 @@ test("an Impl(Fn) local whose result is a future holds its closure", {
   );
   assert(io.await(mk(i32(42), io)) == i32(42), "the closure ran");
 });
+// A `&str` and a `&[u8]` bound from a captured `&String` and read after an
+// await: each view is a fat pair, stored in its task slot at the binding. It
+// was declared a C local while every read named the slot, so both read empty
+// (issues/fixed/2026-12-16-a-str-or-slice-local-across-a-suspension-reads-as-empty.md).
+view_lengths_after_await :: (fn(s : &String, io : Io) -> Impl(Future(usize)))(
+  io.async({ s }(io : Io) => {
+    text := s.as_str();
+    bytes := text.as_bytes();
+    io.await(yield_now(io));
+    (text.len() * usize(100)) + usize(bytes(usize(0)))
+  })
+);
+test("a str or slice local keeps its value across an await", {
+  s := `abc`;
+  n := io.await(view_lengths_after_await(&s, io));
+  assert(n == usize(397), `3 * 100 + 'a' (97), got ${n.to_string()}`);
+});
