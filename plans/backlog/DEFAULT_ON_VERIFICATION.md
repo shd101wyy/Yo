@@ -88,7 +88,10 @@ and `proved_checks` on the three artifact configs; `__yo_build_verify` takes exa
 fallback, no pass" (D14 item 2a): an unproven `law`, `lemma`, recursive `logic` function or `ensures`
 clause that cannot run fails in every mode (an `assumed()` lemma passes), with no "the runtime assert stays"
 note; `scripts/verify-both-modes.py` asserts each valid fixture's expected outcomes. G3 measured on
-`check ./src` in the default mode (§3.2, the last part; §4, G3). §3, the SE row.
+`check ./src` in the default mode: 1.887 times the unverified work and 1.47 times its RSS, so G3 does not
+hold on the whole compiler (the front end's 1.129× and 1.164× still hold); the measurement found and fixed
+a `yo check` that proved only the targets no earlier target imported (§3.2, the last part; §4, G3). §3, the
+SE row.
 
 **SF Generation B built 2026-12-13** (branch `v0289/sfb`, parked for v0.2.89; §3, the SF
 row): `build.verify` takes `name` and `root` (`VerifyConfig.mode` and `build.VerifyMode`
@@ -830,6 +833,42 @@ measurement S4-3's note above asked for, on the compiler's own modules.
 - *After S6a* the pragma is gone and the two copies are the same: S6a's lane makes the
   script's unverified run that check with no solver (one line, nothing proved).
 
+**G3 on `check ./src` in the default mode (v0.2.90 lane `seb`, 2026-12-16).** VERDICTS-110's v0.2.90 row
+asks for G3's numbers on the whole compiler, not only the five front-end modules.
+
+- *How.* `scripts/verify-overhead-g3.sh --scope src --keep-going`: the same two copies, every one of the
+  268 modules of `src/` under `pragma(Pragma.VerifyOrAssert);`, and the four runs are `yo check <copy>/src`.
+  Stage 1 of `v0290/seb` `a4b64c161` (develop `e30f2e4ba` plus SE Generation B and the check fix below; its
+  `src/` and `std/` are this lane's final ones), Z3 5.1.0, `perf stat -e instructions:u`, the 32-core box at
+  load 9 to 13 (other lanes' jobs; elapsed and user+sys moved with it, instructions did not).
+- *A finding first.* The first run, on `1b72dcdc0`, verified nothing: `yo check` armed only the file it was
+  checking, so a target that an earlier target imports was evaluated unarmed and never registered a task, and
+  `build-runner.yo`, second in the walk, imports most of `src/` (7,140 G against 7,056 G, no verify line, no
+  cache entry). Fixed in the lane: a check run arms every file before it loads anything
+  (`issues/fixed/2026-12-16-check-does-not-prove-a-target-that-an-earlier-target-imports.md`). It also
+  moves the front-end numbers, since `token.yo`, `expr.yo` and the modules `lexer.yo` imports were never
+  verified there either.
+- *Measured.*
+
+  | Run | `check ./src`: instructions:u, peak RSS | front end (the gate's five modules) |
+  | --- | --- | --- |
+  | unverified | 7,058.2 G, 2,811 MB | 218.0 G, 384 MB |
+  | cold | 13,316.9 G (1.887×), 4,132 MB (1.470×) | 246.1 G (1.129×), 445 MB |
+  | warm | 13,316.8 G (1.887×), 4,128 MB | 246.1 G (1.129×), 443 MB |
+  | one-function edit | 13,316.8 G (1.887×), 4,134 MB (1.471×) | 246.1 G (1.129×), 448 MB (1.164×) |
+
+- *What it says.* On the front end G3 still holds after the fix (1.129× and 1.164× against 1.25), so the
+  `verify-src` job's gate stays green, with less room than the 1.062× it was set from. On the whole
+  compiler it does not hold: the default mode costs 1.89 times the check's work and 1.47 times its RSS,
+  cold, warm and after the edit alike. It is not solving: the whole run reports five functions with
+  obligations and writes four cache entries. *Judgment:* the cost is the verify-mode evaluation and walk
+  of every function, as on the front end (§3.2, S4's paragraph above), at a size the front end does not
+  show; no profile was taken. G3 therefore does not hold for
+  S6a on `check ./src`, and S4-3's walk-skip (§5 item 6) or a cheaper walk is the lever it reopens. The
+  checked run also fails: one refuted automatic obligation, `_fold_scmp` at width 0
+  (`issues/2026-12-16-check-src-in-the-default-mode-refutes-fold-scmp-at-width-zero.md`), which S6a's
+  whole-tree condition must clear. `--keep-going` measures past it.
+
 ## 4. The gates for the flip
 
 Each is a number or a verdict a CI job re-derives. None is asserted in prose.
@@ -839,7 +878,7 @@ Each is a number or a verdict a CI job re-derives. None is asserted in prose.
 | **G1a** erasure rests on nothing unchecked | every check `erase` removes has a proof with no unenforced assumption on its path (SAFE_MODE_5B §5.1 rule 3), for guards and `ensures` asserts; the FV job runs a kept twin for each unenforced kind (an `assumed()` clause, a callee's clause, a refinement, a `requires` that cannot run, a generic body) and `scripts/check-guard-elision.py` covers both kinds of check. **Holds from SE.** A step that lifts rule 3 (5B Phase 3; D11a's "proved or asserted at run time") adds its own twins |
 | **G1b** std's contracts and models are checked | std's baseline holds only waivers; and for each std type the encoder models natively and each std clause a lifting admits, S3 proves the body against it or RV-2 runs it under `keep`, with no disagreement and the count of proved clauses exercised stated. It replaces "no `assumed` outcome", which nine functions satisfy on a std that states nine contracts |
 | **G2** assumptions are checked | the issue of S2 is in `issues/fixed/`, with its fixtures. **Holds** (S2) |
-| **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS. **The bounds, set 2026-12-12 from the first measurement (§3.2, the last part):** at most 1.25 times the unverified run's work (instructions:u where `perf` runs, else user+sys with the solver processes) and at most 1.25 times its peak RSS, over `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` and `formatter.yo` checked in one process. **Holds:** 1.062 times and 1.047 times. `scripts/verify-overhead-g3.sh` re-derives it in the `verify-src` job of every full battery |
+| **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS. **The bounds, set 2026-12-12 from the first measurement (§3.2, the last part):** at most 1.25 times the unverified run's work (instructions:u where `perf` runs, else user+sys with the solver processes) and at most 1.25 times its peak RSS, over `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` and `formatter.yo` checked in one process. **Holds:** 1.062 times and 1.047 times; 1.129 times and 1.164 times since every target of a check run is proved (2026-12-16, §3.2, the last part). `scripts/verify-overhead-g3.sh` re-derives it in the `verify-src` job of every full battery. **On `check ./src` it does not hold** (2026-12-16): 1.887 times the work and 1.47 times the RSS (`--scope src`) |
 | **G4** the subset covers real code | a stated share of the functions in `tests/` and `std/` is inside the subset; the share is set from the first measurement after S5's first lever |
 | **G5** no flaky builds | over the language suite, no obligation's verdict differs between two cold runs on two machines (the pinned Z3 and `rlimit` budgets make this checkable) |
 | **G6** the solver runs wherever `yo` runs (D9) | on every release target, the release's smoke job proves one obligation with the solver the installer fetched; and a build with no solver, or with one that cannot execute, passes in the default mode with exactly one line. **Wired 2026-11-26** (`release.yml` `solver-smoke`, gating `publish-release`; `scripts/solver-smoke.sh`). It holds at the first release whose six `solver-smoke` legs are green; until then it is not met |
@@ -870,7 +909,8 @@ verified by default", in the docs or the roadmap.
    (2026-12-11):** a test file is run, not proved; only its `law`, `lemma` and `logic`
    definitions are.
 3. **G3's and G4's numbers.** Set by measurement, as the table says. G3's are set (§4;
-   2026-12-12); G4's wait for its first measurement after S5's first lever.
+   2026-12-12) and measured on `check ./src` (2026-12-16: 1.887× and 1.47×, over the bounds); G4's wait
+   for its first measurement after S5's first lever.
 4. **Decided 2026-11-15: D8, step S0. Done.** `verify+` is tested as the default
    it is about to become. The sweep (`scripts/verify-both-modes.py`, in the
    formal-verification job) runs every fixture of `tests/spec/fixtures/valid/`
