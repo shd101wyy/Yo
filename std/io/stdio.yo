@@ -2,7 +2,7 @@
 //! (`plans/archive/STD_API_AUDIT.md` §D5).
 //!
 //! Each handle wraps its well-known file descriptor (0/1/2) and implements
-//! the async `Reader`/`Writer` traits from `std/io`, so code written against
+//! the async `Read`/`Write` traits from `std/io`, so code written against
 //! the traits works on the standard streams the same way it works on a
 //! `File` or a `TcpStream`. This is the typed replacement for the
 //! `BufReader.new(i32(0))` magic number.
@@ -23,11 +23,9 @@
 //! AFTER it (no bytes are lost). Flush libc first (`std/libc/stdio`'s
 //! `fflush`) when the order across the two writers matters.
 //!
-//! There is no `write_string` here: the handles carry exactly the trait
-//! surface, whose `write`/`write_all` take a raw `*(u8)`, so writing text
-//! from safe code goes through `BufWriter(Stdout)` (which has
-//! `write_string`/`write_bytes`) or through `std/fmt`. Likewise the line
-//! primitive for input is `BufReader(Stdin).read_line`, not a method here.
+//! The handles carry exactly the trait surface: text is written with
+//! `stdout().write_all(s.as_bytes(), io)`, and the line primitive for input
+//! is `BufReader(Stdin).read_line` (`BufRead`), not a method here.
 //!
 //! ## Stability
 //!
@@ -38,7 +36,7 @@
 //! The three types, the three accessors and the `fd()` methods are expected
 //! to keep their names.
 pragma(Pragma.AllowUnsafe);
-{ Reader, Writer } :: import("./index");
+{ Read, Write } :: import("./index");
 { IoError } :: import("../sys/errors");
 IO_file :: import("../sys/file");
 
@@ -81,10 +79,10 @@ impl(
 );
 impl(
   Stdin,
-  Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ buf, size }(io : Io) => {
-        result := io.await(IO_file.read(i32(0), buf, u32(size), u64.MAX, io));
+  Read(
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ buf : &mut buf.* }(io : Io) => {
+        result := io.await(IO_file.read(i32(0), unsafe(__yo_slice_ptr(buf)), u32(buf.len()), u64.MAX, io));
         .Ok(usize(try(IoError.check(result))))
       })
     )
@@ -92,10 +90,10 @@ impl(
 );
 impl(
   Stdout,
-  Writer(
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ buf, size }(io : Io) => {
-        result := io.await(IO_file.write(i32(1), buf, u32(size), u64.MAX, io));
+  Write(
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ buf }(io : Io) => {
+        result := io.await(IO_file.write(i32(1), unsafe(__yo_slice_ptr(buf)), u32(buf.len()), u64.MAX, io));
         .Ok(usize(try(IoError.check(result))))
       })
     ),
@@ -106,10 +104,10 @@ impl(
 );
 impl(
   Stderr,
-  Writer(
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ buf, size }(io : Io) => {
-        result := io.await(IO_file.write(i32(2), buf, u32(size), u64.MAX, io));
+  Write(
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ buf }(io : Io) => {
+        result := io.await(IO_file.write(i32(2), unsafe(__yo_slice_ptr(buf)), u32(buf.len()), u64.MAX, io));
         .Ok(usize(try(IoError.check(result))))
       })
     ),

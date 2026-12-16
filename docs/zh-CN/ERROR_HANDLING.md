@@ -34,7 +34,7 @@ export(main);
 ```
 
 标准库中凡是可能失败的函数都返回 `Result`；有一个错误枚举能覆盖该函数时，使用这个
-真实的错误枚举（文件、进程、套接字以及所有 `Reader` 与 `Writer` 用 `IoError`，地址解析
+真实的错误枚举（文件、进程、套接字以及所有 `Read` 与 `Write` 用 `IoError`，地址解析
 与域名查询用 `NetError`，以及
 `CryptoError`、`JsonError`、`EncodingError`、`UrlError` 等）。异步函数返回一个
 `Result` 的 future，即 `Impl(Future(Result(T, E)))`，用 `io.await(f)` 等待。

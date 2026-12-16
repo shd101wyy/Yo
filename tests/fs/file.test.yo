@@ -107,12 +107,13 @@ test("File.open write and read_to_string", {
   fpath := Path.new(path_join(&tmp, `yo_fs_file_obj_rw.txt`).as_str());
   // Open for writing
   f := io.await(File.open(&fpath, .Write, io)).expect("unexpected error");
-  n := io.await(f.write_string(`file object test`, io)).expect("unexpected error");
+  n := io.await(f.write("file object test".as_bytes(), io)).expect("unexpected error");
   unsafe(printf("  wrote %d bytes\n", n));
   io.await(f.close(io)).expect("unexpected error");
   // Open for reading
   f2 := io.await(File.open(&fpath, .Read, io)).expect("unexpected error");
-  s := io.await(f2.read_to_string(io)).expect("unexpected error");
+  mut(s) := String.new();
+  _n := io.await(f2.read_to_string(&mut s, io)).expect("unexpected error");
   unsafe(printf("  read: %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `file object test`, "File read content mismatch");
   io.await(f2.close(io)).expect("unexpected error");
@@ -178,7 +179,8 @@ test("File.open with a C string path", {
   fpath_c := fpath_cstr.ptr().unwrap();
   io.await(fs_file.write_string(&fpath, "open_str test", io)).expect("unexpected error");
   f := io.await(File.open(&Path.from_cstr(fpath_c), .Read, io)).expect("unexpected error");
-  s := io.await(f.read_to_string(io)).expect("unexpected error");
+  mut(s) := String.new();
+  _n := io.await(f.read_to_string(&mut s, io)).expect("unexpected error");
   unsafe(printf("  read: %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `open_str test`, "open_str content mismatch");
   io.await(f.close(io)).expect("unexpected error");
@@ -191,12 +193,12 @@ test("File.open with a C string path", {
 // its own offset — the descriptor's position is neither read nor advanced.
 // issues/fixed/file-read-write-ignore-position-always-offset-zero.md
 // ============================================================================
-test("File sequential write_string calls advance the position", {
+test("File sequential write_all calls advance the position", {
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_pos_write.txt`).as_str());
   f := io.await(File.open(&fpath, .Write, io)).expect("unexpected error");
-  io.await(f.write_string(`AAA`, io)).expect("unexpected error");
-  io.await(f.write_string(`BBB`, io)).expect("unexpected error");
+  io.await(f.write_all("AAA".as_bytes(), io)).expect("unexpected error");
+  io.await(f.write_all("BBB".as_bytes(), io)).expect("unexpected error");
   io.await(f.close(io)).expect("unexpected error");
   s := io.await(fs_file.read_to_string(&fpath, io)).expect("unexpected error");
   assert(s == `AAABBB`, "second write must APPEND, not overwrite at offset 0");
@@ -355,7 +357,7 @@ test("File.open_opts read+append writes at the end and reads from the start", {
       return(());
     }
   );
-  io.await(f.write_string(String.from("-tail"), io)).expect("unexpected error");
+  io.await(f.write_all("-tail".as_bytes(), io)).expect("unexpected error");
   io.await(f.close(io)).expect("unexpected error");
   content := io.await(fs_file.read_to_string(&fpath, io)).expect("unexpected error");
   assert(content == String.from("head-tail"), "append landed after the existing content");
@@ -391,7 +393,7 @@ test("File.open_opts create without truncate keeps existing content", {
       return(());
     }
   );
-  io.await(g.write_string(String.from("fresh"), io)).expect("unexpected error");
+  io.await(g.write_all("fresh".as_bytes(), io)).expect("unexpected error");
   io.await(g.close(io)).expect("unexpected error");
   fresh := io.await(fs_file.read_to_string(&gpath, io)).expect("unexpected error");
   assert(fresh == String.from("fresh"), "created and written");

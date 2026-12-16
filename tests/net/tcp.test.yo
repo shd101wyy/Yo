@@ -3,8 +3,6 @@ pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM (TCP sockets unavaila
 pragma(Pragma.AllowUnsafe);
 { assert, panic } :: import("std/assert");
 { gets, printf, EOF } :: import("std/libc/stdio");
-{ GlobalAllocator } :: import("std/allocator");
-{ malloc, free } :: GlobalAllocator;
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { String } :: import("std/string");
@@ -19,6 +17,12 @@ pragma(Pragma.AllowUnsafe);
 { sleep } :: import("std/sys/timer");
 { Instant } :: import("std/time/instant");
 pipe_io :: import("std/sys/pipe");
+/// A zeroed `n`-byte buffer for a `read` to fill.
+_zeroed :: (fn(n : usize) -> ArrayList(u8))({
+  mut(b) := ArrayList(u8).new();
+  b.resize_with_byte(n, int(0));
+  b
+});
 { close_sync } :: import("std/sys/file");
 
 // Every I/O future on a socket borrows it (VBD V3 review, 2026-10-25): a
@@ -69,51 +73,46 @@ test("TCP connect to listener and accept", {
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
 });
-test("TCP echo with write_str and read", {
+test("TCP echo with write and read", {
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Client sends
-  n := io.await(client.write_str("Hello Net!", io)).expect("unexpected exception");
+  n := io.await(client.write("Hello Net!".as_bytes(), io)).expect("unexpected exception");
   unsafe(printf("  sent = %zu\n", n));
   assert(n == usize(10), "should send 10 bytes");
   // Server reads
-  recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(256), io)).expect("unexpected exception");
+  mut(recv_buf) := _zeroed(usize(256));
+  nr := io.await(server_stream.read(&mut recv_buf.*, io)).expect("unexpected exception");
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(10), "should receive 10 bytes");
-  assert((recv_buf.add(usize(0))).* == u8(72), "H");
-  assert((recv_buf.add(usize(1))).* == u8(101), "e");
-  assert((recv_buf.add(usize(2))).* == u8(108), "l");
-  assert((recv_buf.add(usize(3))).* == u8(108), "l");
-  assert((recv_buf.add(usize(4))).* == u8(111), "o");
-  free(.Some((*void)(recv_buf)));
+  assert(recv_buf(usize(0)) == u8(72), "H");
+  assert(recv_buf(usize(1)) == u8(101), "e");
+  assert(recv_buf(usize(2)) == u8(108), "l");
+  assert(recv_buf(usize(3)) == u8(108), "l");
+  assert(recv_buf(usize(4)) == u8(111), "o");
   io.await(server_stream.close(io)).expect("unexpected exception");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
 });
-test("TCP echo with write String", {
+test("TCP echo with write_all of a String's bytes", {
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Write using String
   msg := `Hello String!`;
-  n := io.await(client.write_string(&msg, io)).expect("unexpected exception");
-  unsafe(printf("  sent = %zu\n", n));
-  assert(n == usize(13), "should send 13 bytes");
-  // Server reads
-  recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(256), io)).expect("unexpected exception");
-  unsafe(printf("  received = %zu\n", nr));
-  assert(nr == usize(13), "should receive 13 bytes");
-  free(.Some((*void)(recv_buf)));
+  io.await(client.write_all(msg.as_bytes(), io)).expect("unexpected exception");
+  // Server reads exactly the 13 bytes
+  mut(recv_buf) := _zeroed(usize(13));
+  io.await(server_stream.read_exact(&mut recv_buf.*, io)).expect("unexpected exception");
+  assert(String.from_bytes(recv_buf) == `Hello String!`, "should receive the 13 bytes");
   io.await(server_stream.close(io)).expect("unexpected exception");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
 });
-test("TCP write_bytes", {
+test("TCP write of a list's bytes", {
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   addr := listener.local_addr();
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
@@ -124,19 +123,18 @@ test("TCP write_bytes", {
   data.push(u8(2));
   data.push(u8(3));
   data.push(u8(4));
-  n := io.await(client.write_bytes(&data, io)).expect("unexpected exception");
+  n := io.await(client.write(&data.*, io)).expect("unexpected exception");
   unsafe(printf("  sent = %zu\n", n));
   assert(n == usize(4), "should send 4 bytes");
   // Server reads
-  recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(256), io)).expect("unexpected exception");
+  mut(recv_buf) := _zeroed(usize(256));
+  nr := io.await(server_stream.read(&mut recv_buf.*, io)).expect("unexpected exception");
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(4), "should receive 4 bytes");
-  assert((recv_buf.add(usize(0))).* == u8(1), "byte 0");
-  assert((recv_buf.add(usize(1))).* == u8(2), "byte 1");
-  assert((recv_buf.add(usize(2))).* == u8(3), "byte 2");
-  assert((recv_buf.add(usize(3))).* == u8(4), "byte 3");
-  free(.Some((*void)(recv_buf)));
+  assert(recv_buf(usize(0)) == u8(1), "byte 0");
+  assert(recv_buf(usize(1)) == u8(2), "byte 1");
+  assert(recv_buf(usize(2)) == u8(3), "byte 2");
+  assert(recv_buf(usize(3)) == u8(4), "byte 3");
   io.await(server_stream.close(io)).expect("unexpected exception");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
@@ -180,10 +178,11 @@ test("TCP read_to_end gets all data", {
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
   // Client sends data then closes write side
-  io.await(client.write_str("ABCDE", io)).expect("unexpected exception");
+  io.await(client.write_all("ABCDE".as_bytes(), io)).expect("unexpected exception");
   io.await(client.shutdown(Shutdown.Write, io)).expect("unexpected exception");
   // Server reads all
-  data := io.await(server_stream.read_to_end(io)).expect("unexpected exception");
+  mut(data) := ArrayList(u8).new();
+  _n := io.await(server_stream.read_to_end(&mut data, io)).expect("unexpected exception");
   unsafe(printf("  read_to_end len = %lld\n", i64(data.len())));
   assert(data.len() == usize(5), "should be 5 bytes");
   assert(data(usize(0)) == u8(65), "A");
@@ -223,15 +222,14 @@ test("IPv6 loopback connect round-trip", {
   assert(port != u16(0), "v6 ephemeral bind must report a real port");
   client := io.await(TcpStream.connect(SocketAddr.new(IpAddr.V6(v6_loopback), port), io)).expect("unexpected exception");
   server_stream := io.await(listener.accept(io)).expect("unexpected exception");
-  n := io.await(client.write_str("v6!", io)).expect("unexpected exception");
+  n := io.await(client.write("v6!".as_bytes(), io)).expect("unexpected exception");
   assert(n == usize(3), "should send 3 bytes over IPv6");
-  recv_buf := (*u8)(malloc(usize(16)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(16), io)).expect("unexpected exception");
+  mut(recv_buf) := _zeroed(usize(16));
+  nr := io.await(server_stream.read(&mut recv_buf.*, io)).expect("unexpected exception");
   assert(nr == usize(3), "should receive 3 bytes over IPv6");
-  assert((recv_buf.add(usize(0))).* == u8(118), "v");
-  assert((recv_buf.add(usize(1))).* == u8(54), "6");
-  assert((recv_buf.add(usize(2))).* == u8(33), "!");
-  free(.Some((*void)(recv_buf)));
+  assert(recv_buf(usize(0)) == u8(118), "v");
+  assert(recv_buf(usize(1)) == u8(54), "6");
+  assert(recv_buf(usize(2)) == u8(33), "!");
   io.await(server_stream.close(io)).expect("unexpected exception");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
@@ -297,12 +295,11 @@ test("one listener accepts three sequential connections", {
     client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
     unsafe(printf("  round %d: accept\n", round));
     server_stream := io.await(listener.accept(io)).expect("unexpected exception");
-    n := io.await(client.write_str("x", io)).expect("unexpected exception");
+    n := io.await(client.write("x".as_bytes(), io)).expect("unexpected exception");
     assert(n == usize(1), "should send 1 byte");
-    buf := (*u8)(malloc(usize(8)).unwrap());
-    nr := io.await(server_stream.read(buf, usize(8), io)).expect("unexpected exception");
+    mut(buf) := _zeroed(usize(8));
+    nr := io.await(server_stream.read(&mut buf.*, io)).expect("unexpected exception");
     assert(nr == usize(1), "server should read the 1 byte");
-    free(.Some((*void)(buf)));
     io.await(server_stream.close(io)).expect("unexpected exception");
     io.await(client.close(io)).expect("unexpected exception");
     unsafe(printf("  round %d: done\n", round));
@@ -320,10 +317,11 @@ test("client reads to EOF after the server closes, twice on one listener", {
   while(round < 2, {
     client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
     server_stream := io.await(listener.accept(io)).expect("unexpected exception");
-    io.await(server_stream.write_str("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n", io)).expect("unexpected exception");
+    io.await(server_stream.write_all("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n".as_bytes(), io)).expect("unexpected exception");
     io.await(server_stream.close(io)).expect("unexpected exception");
     unsafe(printf("  round %d: server closed, client read_to_end\n", round));
-    body := io.await(client.read_to_end(io)).expect("unexpected exception");
+    mut(body) := ArrayList(u8).new();
+    _n := io.await(client.read_to_end(&mut body, io)).expect("unexpected exception");
     unsafe(printf("  round %d: got %zu bytes\n", round, body.len()));
     assert(body.len() == usize(41), "client must see the whole response then EOF");
     io.await(client.close(io)).expect("unexpected exception");
@@ -351,11 +349,11 @@ _d6_ends_headers :: (fn(b : &ArrayList(u8)) -> bool)({
 });
 _d6_read_headers :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
   io.async({ stream : &stream.* }(io : Io) => {
-    buf := (*u8)(malloc(usize(4096)).unwrap());
+    mut(buf) := _zeroed(usize(4096));
     mut(bytes) := ArrayList(u8).new();
     mut(eof) := false;
     while(!eof && !_d6_ends_headers(&bytes), {
-      n := io.await(stream.read(buf, usize(4096), io)).expect("_d6_read_headers: unexpected exception");
+      n := io.await(stream.read(&mut buf.*, io)).expect("_d6_read_headers: unexpected exception");
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -363,13 +361,12 @@ _d6_read_headers :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
         true => {
           mut(i) := usize(0);
           while(i < n, {
-            bytes.push((buf.add(i)).*);
+            bytes.push(buf(i));
             i = (i + usize(1));
           });
         }
       );
     });
-    free(.Some((*void)(buf)));
     String.from_bytes(bytes)
   })
 );
@@ -385,7 +382,7 @@ _d6_scripted_server :: (
       s := io.await(listener.accept(io)).expect("_d6_scripted_server: unexpected exception");
       req := io.await(_d6_read_headers(&s, io));
       seen.*.with_mut(xs => xs.push(req.clone()));
-      _w := io.await(s.write_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok", io)).expect("_d6_scripted_server: unexpected exception");
+      io.await(s.write_all("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".as_bytes(), io)).expect("_d6_scripted_server: unexpected exception");
       io.await(s.close(io)).expect("_d6_scripted_server: unexpected exception");
       eprintln(`  server: round ${k} done`);
       k = (k + usize(1));
@@ -401,9 +398,10 @@ test("accept pending in a spawned task before the client connects", {
   eprintln(`  client: connecting while the server task's accept is pending`);
   client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
   eprintln(`  client: connected, writing the request`);
-  _n := io.await(client.write_str("GET /one HTTP/1.1\r\nHost: x\r\n\r\n", io)).expect("unexpected exception");
+  io.await(client.write_all("GET /one HTTP/1.1\r\nHost: x\r\n\r\n".as_bytes(), io)).expect("unexpected exception");
   eprintln(`  client: written, reading to EOF`);
-  body := io.await(client.read_to_end(io)).expect("unexpected exception");
+  mut(body) := ArrayList(u8).new();
+  _n := io.await(client.read_to_end(&mut body, io)).expect("unexpected exception");
   eprintln(`  client: got ${body.len()} bytes`);
   assert(body.len() == usize(59), "the whole response, then EOF from the server's close");
   io.await(client.close(io)).expect("unexpected exception");
@@ -420,8 +418,9 @@ test("three request/response rounds against a spawned scripted server", {
   while(round < 3, {
     eprintln(`  client: round ${round} connect`);
     client := io.await(TcpStream.connect(addr, io)).expect("unexpected error");
-    _n := io.await(client.write_str("GET /hop HTTP/1.1\r\nHost: x\r\n\r\n", io)).expect("unexpected exception");
-    body := io.await(client.read_to_end(io)).expect("unexpected exception");
+    io.await(client.write_all("GET /hop HTTP/1.1\r\nHost: x\r\n\r\n".as_bytes(), io)).expect("unexpected exception");
+    mut(body) := ArrayList(u8).new();
+    _n := io.await(client.read_to_end(&mut body, io)).expect("unexpected exception");
     eprintln(`  client: round ${round} got ${body.len()} bytes`);
     assert(body.len() == usize(59), "each hop's whole response");
     io.await(client.close(io)).expect("unexpected exception");
@@ -644,7 +643,7 @@ _tcp_write_until_error :: (fn(s : &TcpStream, io : Io) -> bool)({
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
     match(
-      io.await(s.write_str("x", io)),
+      io.await(s.write_all("x".as_bytes(), io)),
       .Ok(_) => (),
       .Err(err) => {
         eprintln(`  write failed: ${err}`);

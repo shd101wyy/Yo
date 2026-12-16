@@ -56,7 +56,7 @@ pragma(Pragma.AllowUnsafe);
 { Duration } :: import("../time/duration");
 { Instant } :: import("../time/instant");
 { timeout, TimeoutError } :: import("../async/index");
-{ Reader } :: import("../io");
+{ Read, Write } :: import("../io");
 { HttpMethod, HttpHeader, HeaderMap, StatusCode, HttpRequest, HttpResponse, HttpError, parse_response } :: import("./http.yo");
 { read_http_message_buffered, MessageKind } :: import("./wire.yo");
 // ============================================================================
@@ -142,27 +142,12 @@ export(FetchOptions, DEFAULT_MAX_REDIRECTS, DEFAULT_MAX_RESPONSE_BYTES);
 // Internal: the transport a request runs over
 // ============================================================================
 // `http` and `https` are different types (`TcpStream`, `TlsStream`), and a
-// pool has to hold either. They share the D5 `Reader`/`Writer` shape, so the
+// pool has to hold either. They share the `Read`/`Write` shape, so the
 // only thing this enum adds is one place where the two-arm dispatch lives —
 // everything above it (the exchange, the pool, the retry) is written once.
 _Transport :: enum(Plain(stream : TcpStream), Secure(stream : TlsStream));
 impl(
   _Transport,
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError))))(
-    io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      (mut(n) : usize) = usize(0);
-      match(
-        self,
-        .Plain(stream) => {
-          n = try(e.await(stream.write_string(&data.*, e)));
-        },
-        .Secure(stream) => {
-          n = try(e.await(stream.write_string(&data.*, e)));
-        }
-      );
-      .Ok(n)
-    })
-  ),
   /// Graceful close: a TLS transport also gets its `close_notify` flushed.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError))))(
     io.async({ self : &self.* }(e : Io) => {
@@ -193,20 +178,54 @@ impl(
 );
 impl(
   _Transport,
-  Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => {
+  Read(
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         (mut(n) : usize) = usize(0);
         match(
           self,
           .Plain(stream) => {
-            n = try(io.await(stream.read(buf, size, io)));
+            n = try(io.await(stream.read(buf, io)));
           },
           .Secure(stream) => {
-            n = try(io.await(stream.read(buf, size, io)));
+            n = try(io.await(stream.read(buf, io)));
           }
         );
         .Ok(n)
+      })
+    )
+  )
+);
+impl(
+  _Transport,
+  Write(
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf }(io : Io) => {
+        (mut(n) : usize) = usize(0);
+        match(
+          self,
+          .Plain(stream) => {
+            n = try(io.await(stream.write(buf, io)));
+          },
+          .Secure(stream) => {
+            n = try(io.await(stream.write(buf, io)));
+          }
+        );
+        .Ok(n)
+      })
+    ),
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
+      io.async({ self : &self.* }(io : Io) => {
+        match(
+          self,
+          .Plain(stream) => {
+            try(io.await(stream.flush(io)));
+          },
+          .Secure(stream) => {
+            try(io.await(stream.flush(io)));
+          }
+        );
+        .Ok(())
       })
     )
   )
@@ -722,7 +741,7 @@ _fetch_once :: (
       // `_Transport` is move-only: take it out of the option with a
       // consuming match (`unwrap` reads through a borrow).
       conn := match(conn_opt, .Some(c) => c, .None => __yo_panic("unreachable: no connection"));
-      _wn := try(e.await(conn.write_string(&prep.request, e)));
+      try(e.await(conn.write_all(prep.request.as_bytes(), e)));
       framed := try(
         e.await(
           read_http_message_buffered(&conn, opts_owned.max_response_bytes, prep.kind, &carry, e)

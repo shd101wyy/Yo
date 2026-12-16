@@ -33,7 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { RefCell } :: import("../sync/refcell");
 { GlobalAllocator } :: import("../allocator");
 { AnyError } :: import("../error");
-{ Reader } :: import("../io");
+{ Read } :: import("../io");
 { HttpError } :: import("./http.yo");
 // ============================================================================
 // Internal helpers
@@ -823,7 +823,7 @@ read_http_message_buffered :: (
     kind : MessageKind,
     carry : &Rc(RefCell(ArrayList(u8))),
     io : Io,
-    where(R <: Reader)
+    where(R <: Read)
   ) -> Impl(Future(Result(Result(String, HttpError), AnyError)))
 )(
   // The future borrows `stream` (a `File`/`TcpStream` is move-only); await it
@@ -862,14 +862,13 @@ read_http_message_buffered :: (
     // The body is deliberately free of mid-loop `return`s: an async body's
     // state machine does not lower them.
     while(framed.is_none(), {
-      // One read into the buffer's spare capacity, committed as its
-      // elements: the framer is lent exactly the bytes read, and 0 of them
-      // (the close) is the empty list. A negative count is not representable:
-      // `read` fails with an `IoError` instead.
-      buf_store.clear();
-      spare := buf_store.spare_capacity().unwrap();
-      n := try(e.await(stream.read(spare, buf_size, e)));
-      buf_store.assume_init(n, spare);
+      // One read into the zeroed buffer, cut back to the bytes read: the
+      // framer is lent exactly those, and 0 of them (the close) is the empty
+      // list. A negative count is not representable: `read` fails with an
+      // `IoError` instead.
+      buf_store.resize_with_byte(buf_size, int(0));
+      n := try(e.await(stream.read(&mut buf_store.*, e)));
+      buf_store.resize_with_byte(n, int(0));
       match(
         framer.resume(&buf_store),
         .Yielded(_) => (),
@@ -888,7 +887,7 @@ read_http_message_buffered :: (
 /// answer when the connection is about to be closed and the wrong one when it
 /// is about to be reused — use `read_http_message_buffered` there.
 read_http_message :: (
-  fn(generic(R : Type), stream : &R, max_bytes : usize, kind : MessageKind, io : Io, where(R <: Reader)) ->
+  fn(generic(R : Type), stream : &R, max_bytes : usize, kind : MessageKind, io : Io, where(R <: Read)) ->
     Impl(Future(Result(Result(String, HttpError), AnyError)))
 )(
   io.async({ stream : &stream.*, max_bytes, kind }(e : Io) => {

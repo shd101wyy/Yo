@@ -15,7 +15,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { IoError } :: import("std/sys/errors");
-{ Reader, Writer } :: import("std/io");
+{ Read, Write } :: import("std/io");
 { File, OpenMode } :: import("std/fs/file");
 { Path } :: import("std/path");
 { remove_file } :: import("std/fs/dir");
@@ -23,28 +23,30 @@ pragma(Pragma.AllowUnsafe);
 
 // The EXACT pre-fix failing shape: params used DIRECTLY inside the async
 // closure, no hoist-to-locals workaround. The capture list lends `r`/`w` (a
-// `File` is move-only, so the future borrows it) and copies the rest.
+// `File` is move-only, so the future borrows it), lends the buffer and copies
+// the rest.
 read_once_params :: (
-  fn(generic(R : Type), r : &R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(Result(usize, IoError)))
-)(io.async({ r : &r.*, buf, size, io }(e : Io) => e.await(r.read(buf, size, io))));
+  fn(generic(R : Type), r : &R, buf : &mut [u8], io : Io, where(R <: Read)) -> Impl(Future(Result(usize, IoError)))
+)(io.async({ r : &r.*, buf : &mut buf.*, io }(e : Io) => e.await(r.read(buf, io))));
 write_once_params :: (
-  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(Result(usize, IoError)))
-)(io.async({ w : &w.*, buf, size, io }(e : Io) => e.await(w.write(buf, size, io))));
+  fn(generic(W : Type), w : &W, buf : &[u8], io : Io, where(W <: Write)) -> Impl(Future(Result(usize, IoError)))
+)(io.async({ w : &w.*, buf, io }(e : Io) => e.await(w.write(buf, io))));
 // The same shape with NO capture list, which is the path the fix repaired:
 // the generic parameters are captured implicitly. A `File`'s future borrows
 // the file, so it needs the list above; a reader passed BY VALUE (`r : R`)
-// is owned by the future, so `r`, `buf`, `size` and `io` are captured by
-// value. `read` lends its receiver, so the position it writes is a `RefCell`.
+// is owned by the future, so `r`, `buf` and `io` are captured by value (`buf`
+// is a reference, copied). `read` lends its receiver, so the position it
+// writes is a `RefCell`.
 MemSrc :: struct(data : ArrayList(u8), pos : RefCell(usize));
 impl(
   MemSrc,
-  Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ src : &self.*, buf, size }(e : Io) => {
+  Read(
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ src : &self.*, buf : &mut buf.* }(e : Io) => {
         mut(n) := usize(0);
-        while((n < size) && (src.pos.with(p => p.*) < src.data.len()), {
+        while((n < buf.len()) && (src.pos.with(p => p.*) < src.data.len()), {
           at := src.pos.with(p => p.*);
-          consume((buf.add(n)).* = src.data(at));
+          buf(n) = src.data(at);
           src.pos.replace(at + usize(1));
           n = (n + usize(1));
         });
@@ -54,12 +56,12 @@ impl(
   )
 );
 read_once_implicit :: (
-  fn(generic(R : Type), r : R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(Result(usize, IoError)))
-)(io.async((e : Io) => e.await(r.read(buf, size, io))));
+  fn(generic(R : Type), r : R, buf : &mut [u8], io : Io, where(R <: Read)) -> Impl(Future(Result(usize, IoError)))
+)(io.async((e : Io) => e.await(r.read(buf, io))));
 // Non-generic control of the same shape — always worked; pins that the fix
 // did not disturb the plain path.
-write_once_file :: (fn(f : &File, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-  io.async({ f : &f.*, buf, size, io }(e : Io) => e.await(f.write(buf, size, io)))
+write_once_file :: (fn(f : &File, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+  io.async({ f : &f.*, buf, io }(e : Io) => e.await(f.write(buf, io)))
 );
 
 test("generic fn async closure captures the enclosing params", {
@@ -69,17 +71,14 @@ test("generic fn async closure captures the enclosing params", {
   payload.push(u8(0x41));
   payload.push(u8(0x42));
   payload.push(u8(0x43));
-  wrote := io.await(write_once_params(&f, payload.ptr().unwrap(), payload.len(), io)).expect("unexpected error");
-  assert(wrote == usize(3), "generic write captured w/buf/size/io");
+  wrote := io.await(write_once_params(&f, &payload.*, io)).expect("unexpected error");
+  assert(wrote == usize(3), "generic write captured w/buf/io");
   io.await(f.close(io)).expect("unexpected error");
   f2 := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  mut(buf) := ArrayList(u8).with_capacity(usize(8));
-  (mut(bi) : usize) = usize(0);
-  while(bi < usize(8), bi = (bi + usize(1)), {
-    buf.push(u8(0));
-  });
-  got := io.await(read_once_params(&f2, buf.ptr().unwrap(), usize(8), io)).expect("unexpected error");
-  assert(got == usize(3), "generic read captured r/buf/size/io");
+  mut(buf) := ArrayList(u8).new();
+  buf.resize_with_byte(usize(8), int(0));
+  got := io.await(read_once_params(&f2, &mut buf.*, io)).expect("unexpected error");
+  assert(got == usize(3), "generic read captured r/buf/io");
   assert(buf(usize(0)) == u8(0x41), "byte 0 round-tripped");
   assert(buf(usize(2)) == u8(0x43), "byte 2 round-tripped");
   io.await(f2.close(io)).expect("unexpected error");
@@ -95,7 +94,7 @@ test("non-generic control of the same shape still works", {
   f := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
   mut(payload) := ArrayList(u8).new();
   payload.push(u8(0x58));
-  wrote := io.await(write_once_file(&f, payload.ptr().unwrap(), payload.len(), io)).expect("unexpected error");
+  wrote := io.await(write_once_file(&f, &payload.*, io)).expect("unexpected error");
   assert(wrote == usize(1), "plain fn param capture unchanged");
   io.await(f.close(io)).expect("unexpected error");
   if(arch != Arch.Wasm32, {
@@ -108,13 +107,10 @@ test("generic fn async closure captures the enclosing params implicitly", {
   data.push(u8(0x62));
   data.push(u8(0x63));
   src := MemSrc(data : data, pos : RefCell(usize).new(usize(0)));
-  mut(buf) := ArrayList(u8).with_capacity(usize(8));
-  (mut(bi) : usize) = usize(0);
-  while(bi < usize(8), bi = (bi + usize(1)), {
-    buf.push(u8(0));
-  });
-  got := io.await(read_once_implicit(src, buf.ptr().unwrap(), usize(8), io)).expect("unexpected error");
-  assert(got == usize(3), "generic read captured r/buf/size/io implicitly");
+  mut(buf) := ArrayList(u8).new();
+  buf.resize_with_byte(usize(8), int(0));
+  got := io.await(read_once_implicit(src, &mut buf.*, io)).expect("unexpected error");
+  assert(got == usize(3), "generic read captured r/buf/io implicitly");
   assert(buf(usize(0)) == u8(0x61), "byte 0 read through the implicit capture");
   assert(buf(usize(2)) == u8(0x63), "byte 2 read through the implicit capture");
 });
