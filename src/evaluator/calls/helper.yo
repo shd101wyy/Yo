@@ -216,7 +216,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible,
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
-{ register_specialized_base, record_call_default_arg } :: import("../builtins/contracts.yo");
+{ register_specialized_base, record_call_default_arg, own_spec_context_of } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
   evaluate_function_parameter_type_again,
@@ -5563,6 +5563,17 @@ create_specialized_function_inline :: (
           // in the NEXT impl member's signature
           // (issues/fixed/2026-11-18-a-dropped-callsite-ensures-clause-leaks-a-cleared-self-type-into-later-evaluations.md).
           sb_out := ArrayList(AstExpr).new();
+          // The specialized body is the callee's code, evaluated under the
+          // callee's own spec context, not the call's: the first use of a
+          // generic inside an `assert` predicate held its body's calls to
+          // the specification rules (E0928 on a contracted callee of std's
+          // body), and a later use, which specializes nothing, did not
+          // (issues/fixed/2026-12-14-a-generic-callee-first-specialized-inside-an-assert-is-checked-as-a-specification.md).
+          // A closure keeps the context it is written in.
+          prev_spec_context := ctx.spec_context;
+          if(!spec_is_closure, {
+            ctx.spec_context = own_spec_context_of(&func_id);
+          });
           sb_err := _eval_and_check_specialized_body(
             &cloned_body,
             callee_env,
@@ -5582,6 +5593,7 @@ create_specialized_function_inline :: (
           // Snapshot the closure-spec capture recording BEFORE restoring.
           spec_recorded_caps := if(spec_is_closure, _clone_captured_variables(&ctx.captured_variables), Option(HashMap(String, CapturedVarInfo)).None);
           // Restore context
+          ctx.spec_context = prev_spec_context;
           ctx.self_type = prev_self_type_spec;
           swap(&mut ctx.function_return_impl_concrete_type, &mut prev_fri);
           ctx.expected_type = prev_expected;
@@ -7219,6 +7231,18 @@ resolve_param_types_from_expected :: (
   forall_lbls := match(func_type, Rc(.Func({ meta : __fm7 })) => Rc.clone(__fm7.*.*.forall_labels), _ => no_labels());
   ret_b := match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => t_unit());
   if(forall_lbls.len() == usize(0), {
+    return(());
+  });
+  // An expected type that is a type variable nothing has bound yet (another
+  // call's `generic` binder, a function's `Impl(...)` result) fixes none of
+  // this call's binders: the variable is bound FROM this call's result. The
+  // parameter types re-read against it replaced a closure argument's `F`
+  // with a copy the closure then bound instead, and the call's own `F` was
+  // E0613 (`a.zip(b.map(x => …))`, a `-> Impl(Iterator)` body ending in a
+  // `map`), the argument path's rule for an abstract expected type
+  // (issues/fixed/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
+  exp_now := get_value_of_some_type_from_env(expected_env, expected_ty);
+  if(is_some_type(&exp_now) && some_resolution(&exp_now).is_none(), {
     return(());
   });
   // On any synthesis error, return (the loop that
