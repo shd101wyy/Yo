@@ -42,16 +42,18 @@ Without the assignment (`p2b`) the `mut` binding checks and verifies, so the `mu
 
 ## Root cause
 
-`evaluate_ghost` (`src/evaluator/builtins/contracts.yo`) took the binding's name with `ast_expr_text` of the
-left-hand side, which for `mut(steps)` is the call's token `steps`, and bound it with every flag false
-(immutable), so the marker was read past. `ghost(steps = …)` is not a binding, so it went to
+The parser's desugar (`_strip_mut_binders`, `src/expr.yo`) strips the `mut(...)` marker from every `:=`
+binder, the one inside `ghost(...)` included, and records the binder site (`register_mut_binding`). An ordinary
+binding asks `is_mut_binding` for that site; `evaluate_ghost` (`src/evaluator/builtins/contracts.yo`) never
+did, and bound the name with every flag false (immutable), so the marker was silently dropped. `ghost(steps = …)` is not a binding, so it went to
 `_evaluate_ghost_proof_step`, which evaluates the step before checking that it is a lemma call: the assignment's
 own immutable-write check (E0917) fired first.
 
 ## Fix
 
-- A ghost binding's left-hand side must be a plain name; anything else (`mut(g)`) is E0929, "a ghost binding names
-  one value and is never assigned". This is the study's recommendation for before the freeze: a `mut` that means
+- A ghost binding's left-hand side must be a plain name: a binder site the desugar recorded as `mut(g)`
+  (`is_mut_binding`), or any non-name left-hand side, is E0929, "a ghost binding names one value and is never
+  assigned". This is the study's recommendation for before the freeze: a `mut` that means
   nothing should not be accepted while its meaning may change later.
 - `_evaluate_ghost_proof_step` rejects an assignment by its form, before evaluating it: E0929, "'ghost(...)' cannot
   assign". An assignment to regular state in a ghost statement (`ghost(x = 1)` with `mut(x)`) was already E0929

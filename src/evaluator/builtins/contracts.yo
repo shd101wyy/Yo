@@ -67,7 +67,8 @@
   alloc_global_expr_id,
   clone_expr_fresh_ids,
   make_err_expr,
-  rewrite_projection_tails
+  rewrite_projection_tails,
+  is_mut_binding
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
@@ -391,16 +392,23 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
             // A ghost binding names one value and is never assigned (a
             // `ghost(g = e)` is the statement form error below), so its name
             // is plain: `mut(g)` would promise an assignment nothing allows.
+            // The parser strips the marker and records the binder site.
             lhs := match(ba.get(usize(0)).cloned(), .Some(n0) => n0, .None => make_err_expr());
-            if(!ast_expr_is_atom(&lhs), {
+            lhs_tok := ast_expr_token(&lhs);
+            lhs_text := cond(
+              !ast_expr_is_atom(&lhs) => ast_expr_to_string(&lhs),
+              is_mut_binding(&lhs_tok, &lhs_tok.*.value.*) => `mut(${lhs_tok.*.value.*})`,
+              true => String.new()
+            );
+            if(!lhs_text.is_empty(), {
               return(
                 .Err(
                   dyn(
                     Box.new(
                       with_code(
                         format_error_message(
-                          ast_expr_token(&lhs),
-                          `a ghost binding names one value and is never assigned, so 'ghost(name := e)' takes a plain name; bind a new name for a new value, got:\n${ast_expr_to_string(&lhs)}`
+                          lhs_tok,
+                          `a ghost binding names one value and is never assigned, so 'ghost(name := e)' takes a plain name; bind a new name for a new value, got:\n${lhs_text}`
                         ),
                         E_GHOST_STATEMENT_FORM
                       )
