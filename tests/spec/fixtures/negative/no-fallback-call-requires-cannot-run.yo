@@ -1,0 +1,72 @@
+// DEFAULT_ON_VERIFICATION D17 (D14 item 2a widened): a call owes its callee's
+// `requires`, and when nothing checks that clause at run time the obligation
+// fails unless proved, in every proving mode
+// (issues/fixed/2026-12-16-an-unproven-call-to-a-requires-that-cannot-run-is-told-its-runtime-assert-stays.md).
+// `callee`'s clause calls a `logic` function, so no entry assert checks it:
+// `caller` fails (the clause is true, but it needs induction), and so does
+// `unwalked`, whose body the walk cannot enter (`println`), as an `ensures`
+// that cannot run does. `no_cube`'s clause could run, but `no_cube` is a
+// lemma, which never runs: `lemma_caller` fails too. `cube_callee`'s clause
+// runs at its entry, so `cube_caller`, which the solver gives up on at the
+// test's small budget, passes with its entry assert.
+pragma(Pragma.VerifyOrAssert);
+{ println } :: import("std/fmt");
+
+count :: logic(
+  (fn(n : u32, decreases(n)) -> u32)(
+    cond(
+      (n == u32(0)) => u32(0),
+      true => (count(n - u32(1)) + u32(1))
+    )
+  )
+);
+
+callee :: (fn(n : u32, requires(count(n) == n)) -> u32)(n);
+
+caller :: (fn(n : u32) -> u32)(callee(n));
+
+unwalked :: (fn(n : u32) -> u32)({
+  println(`unwalked`);
+  callee(n)
+});
+
+no_cube :: lemma(
+  (
+    fn(
+      a : i64,
+      b : i64,
+      c : i64,
+      requires((a > i64(0)) && (a < i64(1000)), (b > i64(0)) && (b < i64(1000)), (c > i64(0)) && (c < i64(1000)), ((a * a * a) + (b * b * b)) != (c * c * c))
+    ) -> unit
+  )(())
+);
+
+lemma_caller :: (
+  fn(
+    a : i64,
+    b : i64,
+    c : i64,
+    requires((a > i64(0)) && (a < i64(1000)), (b > i64(0)) && (b < i64(1000)), (c > i64(0)) && (c < i64(1000)))
+  ) -> i64
+)({
+  ghost(no_cube(a, b, c));
+  a
+});
+
+cube_callee :: (
+  fn(
+    a : i64,
+    b : i64,
+    c : i64,
+    requires((a > i64(0)) && (a < i64(1000)), (b > i64(0)) && (b < i64(1000)), (c > i64(0)) && (c < i64(1000)), ((a * a * a) + (b * b * b)) != (c * c * c))
+  ) -> i64
+)(a);
+
+cube_caller :: (
+  fn(
+    a : i64,
+    b : i64,
+    c : i64,
+    requires((a > i64(0)) && (a < i64(1000)), (b > i64(0)) && (b < i64(1000)), (c > i64(0)) && (c < i64(1000)))
+  ) -> i64
+)(cube_callee(a, b, c));

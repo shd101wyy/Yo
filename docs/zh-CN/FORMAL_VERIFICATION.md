@@ -642,15 +642,30 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 
 - `law` 与 `lemma`，它们从不运行；
 - 递归 `logic` 函数的终止性（`decreases`），它同样从不运行；
-- 无法在运行期执行的 `ensures` 子句（见上文）：没有为它插入任何断言。
+- 无法在运行期执行的 `ensures` 子句（见上文）：没有为它插入任何断言；
+- 调用对被调函数 `requires` 所欠的义务，当被调函数入口处没有任何东西检查该子句时：
+  该子句无法运行，或被调函数是 `lemma`；
+- impl 的契约相对其 trait 契约的变型（`impl-variance@` 报告）：没有任何运行期检查
+  比较二者；
+- 协程中无法运行的 `yields` 或 `completes` 子句：它的各个位置上没有插入检查。这样的
+  子句只在验证器证明的模块中被接受；在其他地方它是 E0948，而无法运行的 `accepts`
+  子句在任何地方都是 E0948。
 
 它们不是 `ok` 时（`unproven`、`infeasible`、`solver-error`，或走查进不了的函数体）
-都会使运行失败。无法运行的 `ensures` 只有在它就是未被证明的那条子句时才失败：
+都会使运行失败。走查进不了的函数体同样欠它其中各个调用的义务：其中对 `requires`
+没有任何检查的被调函数的调用会使该函数失败，正如无法运行的 `ensures` 那样。
+无法运行的 `ensures` 只有在它就是未被证明的那条子句时才失败：
 未证明的子句可以运行的函数保留该子句的断言并通过，附带说明
-`(verify+ fallback: the runtime assert stays)`。报告会给出原因：
+`(verify+ fallback: the runtime assert stays)`；对 `requires` 可以运行的被调函数的
+未证明调用保留被调函数的入口断言。报告会给出原因：
 `(no run-time fallback: a lemma never runs, so it fails unless proved)`，JSON 条目
-带有 `"no_fallback"`（`law`、`lemma`、`logic` 或 `ensures#N`）。带 `assumed()`
-的引理（公理）是唯一的例外：它被信任，并计为 `assumed`。
+带有 `"no_fallback"`（`law`、`variance`、`lemma`、`logic`、`ensures#N`、
+`yields#N`、`completes#N`，或对位于 `row:col` 的调用为 `requires#N@row:col`）。
+带 `assumed()` 的引理（公理）是唯一的例外：它被信任，并计为 `assumed`。
+
+这条规则约束有求解器的运行。没有求解器时什么也不证明，`verify+` 模块的 `check`、
+`compile` 与 `build` 以说明这一点的那一行通过；CI 传入的 `--require-solver` 则让这样的
+运行失败。
 
 运行期的 `ensures` 在每个出口上检查：函数体的值，以及每个离开该函数的
 `return(...)`（嵌套的函数或闭包字面量中的 `return` 离开的是那个字面量，
@@ -837,7 +852,7 @@ yo verify ./spec          # spec/ 中的每个文件都带 pragma(Pragma.Verify)
 | `solver-error` | 求解器无法运行，或回答了错误 | 通过（运行时断言） | 失败 |
 | `subset-error` | 有契约的函数体用到了子集之外的构造（`cannot verify: <构造>`） | 通过（运行时断言） | 失败 |
 
-`law`、`lemma`、递归 `logic` 函数，以及未证明的 `ensures` 无法运行的函数，在每个模块中都按严格一栏处理：没有任何东西运行它们，所以它们没有可保留的运行时断言（[没有后备就不通过](#没有后备就不通过)）。带 `assumed()` 的引理通过。
+`law`、`lemma`、递归 `logic` 函数、trait 变型报告，以及欠下运行期无人检查的证明却未证明它的函数（无法运行的 `ensures`、`yields` 或 `completes` 子句，无法运行的被调函数 `requires`），在每个模块中都按严格一栏处理：它们没有可保留的运行时断言（[没有后备就不通过](#没有后备就不通过)）。带 `assumed()` 的引理通过。
 
 `vacuous`（空洞）不是一种结果。它标记的是一个完全没有产生任何义务的 `ok`
 函数：没有 `ensures`，没有 `assert`，也没有除数、移位或下标守卫。什么都没证明，

@@ -428,6 +428,104 @@ test("no fallback: an assumed() report passes; the strict mode and a refutation 
   assert(!verify_report_is_failure(&mk(&String.from("unproven"), &String.from("verify+"), &String.new())), "an unproven function with a fallback degrades");
   assert(verify_report_is_degraded(&mk(&String.from("unproven"), &String.from("verify+"), &String.new())), "and is told its assert stays");
 });
+// DEFAULT_ON_VERIFICATION D17 (D14 item 2a widened): every obligation nothing
+// checks at run time fails unless proved, in every proving mode
+// (issues/fixed/2026-12-16-an-unproven-call-to-a-requires-that-cannot-run-is-told-its-runtime-assert-stays.md).
+test("no fallback (D17): an unproven call to a requires nothing checks fails in verify+, walked or not; one the callee asserts degrades", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-call-requires-cannot-run.yo"), Option(usize).Some(usize(20000)), io);
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":25")),
+    .Some(rp) => {
+      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.outcome == "unproven", `count(n) == n needs induction, got '${rp.outcome}'`);
+      assert(_nf(&rp).starts_with("requires#0@26:"), `the call's clause is named with its position, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproven call to a requires that cannot run fails in verify+");
+      assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
+    },
+    .None => assert(false, "no report for caller (row 25)")
+  );
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":27")),
+    .Some(rp) => {
+      assert(rp.outcome == "outside-subset", `println puts the body outside the subset, got '${rp.outcome}'`);
+      assert(_nf(&rp).starts_with("requires#0@30:"), `a body the walk cannot enter owes its calls all the same, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "the unwalked caller fails, as an unproved ensures that cannot run does");
+    },
+    .None => assert(false, "no report for unwalked (row 27)")
+  );
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":43")),
+    .Some(rp) => {
+      assert(rp.outcome == "unproven", `the solver gives up on the cubes at this budget, got '${rp.outcome}'`);
+      assert(_nf(&rp).starts_with("requires#3@"), `nothing runs a lemma, so its runnable clause has no check either, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproven call to a lemma's requires fails in verify+");
+    },
+    .None => assert(false, "no report for lemma_caller (row 43)")
+  );
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":64")),
+    .Some(rp) => {
+      assert(rp.outcome == "unproven", `the solver gives up on the cubes at this budget, got '${rp.outcome}'`);
+      assert(rp.no_fallback.is_none(), `the callee asserts its runnable requires at entry, got '${_nf(&rp)}'`);
+      assert(!verify_report_is_failure(&rp), "an unproven call to a requires that runs does not fail verify+");
+      assert(verify_report_is_degraded(&rp), "the callee's entry assert stays, and the note says so");
+    },
+    .None => assert(false, "no report for cube_caller (row 64)")
+  );
+});
+test("no fallback (D17): an unproven trait-variance obligation fails in verify+", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-trait-variance-unproven.yo"), Option(usize).Some(usize(20000)), io);
+  match(
+    _report_named(&reports, &String.from("impl-variance@"), &String.from(":m")),
+    .Some(rp) => {
+      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.outcome == "unproven", `count(r) == n needs induction, got '${rp.outcome}'`);
+      assert(_nf(&rp) == "variance", `the report names its kind, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproven variance obligation fails in verify+");
+      assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
+    },
+    .None => assert(false, "no impl-variance@ report for m")
+  );
+  assert(_count_outcome(&reports, &String.from("ok")) >= usize(1), "the member itself proves its own ensures");
+});
+test("no fallback (D17): a coroutine's yields clause that cannot run is accepted in verify+ and fails unless proved", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-coro-step-clause-unproven.yo"), Option(usize).Some(usize(20000)), io);
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":17")),
+    .Some(rp) => {
+      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.outcome == "unproven", `count(v) == v needs induction, got '${rp.outcome}'`);
+      assert(_nf(&rp) == "yields#0", `the clause is named, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproven per-step clause that cannot run fails in verify+");
+      assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
+    },
+    .None => assert(false, "no report for counted (row 17)")
+  );
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":29")),
+    .Some(rp) => {
+      assert(rp.outcome == "ok", `the quantified clause proves, got '${rp.outcome}'`);
+      assert(!verify_report_is_failure(&rp), "a proved clause that cannot run passes");
+    },
+    .None => assert(false, "no report for tautology (row 29)")
+  );
+});
+test("no fallback (D17): an accepts clause that cannot run stays E0948 in verify+", {
+  _expect_rejected(
+    String.from("./tests/spec/fixtures/negative/coro-accepts-cannot-run-verify-plus.yo"),
+    String.from("has no run-time meaning"),
+    io
+  );
+});
 test("law: a proof block cites a lemma and the law PROVES", {
   if(!_have_z3(), {
     return(());
