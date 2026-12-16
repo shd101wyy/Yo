@@ -6,6 +6,7 @@
 //! (tests/cli-cases/contracts-runtime-inherited); here every implementation
 //! keeps the contract, through each way of calling it.
 { assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
 
 Clock :: trait(
   now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
@@ -110,4 +111,32 @@ test("a contracted trait member is not implemented by a function that declares n
     _inh_gen :: (fn(generic(T : Type), self : &_InhBox(T), floor : i64) -> i64)(floor);
     impl(generic(T : Type), _InhBox(T), Clock(now : _inh_gen));
   }, "member \"now\" carries a contract, but the function bound to it, `_inh_gen`, declares none, so nothing would check it");
+});
+// A generic `impl`'s observer whose body reads a list held in a field: the
+// field's type is the one the receiver's struct declares (`ArrayList(T)`), so
+// `self.xs.len()` is a read of the list model where the `impl` is defined, as
+// it is in a concrete `impl`
+// (issues/fixed/2026-12-13-a-generic-impls-observer-member-is-e0637-for-a-list-read-on-a-field.md).
+_CiTally :: trait(
+  count : (fn(self : &Self) -> usize),
+  tick : (fn(self : &mut Self, requires(self.count() < usize(1000)), ensures(self.count() == (old(self.count()) + usize(1)))) -> unit)
+);
+_CiBag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+impl(
+  generic(T : Type),
+  _CiBag(T),
+  _CiTally(
+    count : (fn(self : &Self) -> usize)(self.xs.len()),
+    tick : (fn(self : &mut Self) -> unit)({
+      self.xs.push(self.xs.get(usize(0)).copied());
+    })
+  )
+);
+test("a generic impl's observer reads a list held in a field", {
+  (mut(xs) : ArrayList(i64)) = ArrayList(i64).new();
+  xs.push(i64(4));
+  (mut(b) : _CiBag(i64)) = _CiBag(i64)(xs : xs);
+  b.tick();
+  b.tick();
+  assert(b.count() == usize(3), "two ticks appended two copies");
 });

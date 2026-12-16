@@ -210,7 +210,9 @@
   repoint_hidden_of,
   reject_repoint_to_derived_result,
   variable_holds_reference_value,
-  is_reference_read
+  is_reference_read,
+  reference_value_root_held,
+  note_ref_payload_held
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -1243,6 +1245,9 @@ _bind_projection_result :: (
   // (VERDICTS-76 Q1): its places are already held by the reference, which
   // the binding now is, so they are taken over, not borrowed again.
   moved_leaves := ArrayList(AstExpr).new();
+  // A root read through a shared reference value whose places all lie
+  // outside this function contributes none (`reference_value_root_held`).
+  (reads_through_reference : bool) = false;
   if(chain, {
     chain_leaves := ArrayList(AstExpr).new();
     result_chain_leaves_into(rhs, &mut chain_leaves, u32(0), deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
@@ -1348,6 +1353,31 @@ _bind_projection_result :: (
         continue;
       });
     });
+    // A shared reference VALUE the call reads through (a `&` reference
+    // field, `self.xs.index(i)`; a binding holding such a result): the result
+    // points where that reference points, never into the place that stores
+    // it (`reference_value_root_held`), as the same call in a result
+    // position is judged. Its places are held by the reference already.
+    if(!is_mut && !root.by_value, {
+      match(
+        reference_value_root_held(&root.arg, env, ctx),
+        .Some(rv_held) => {
+          reads_through_reference = true;
+          (rvi : usize) = usize(0);
+          while(rvi < rv_held.len(), rvi = (rvi + usize(1)), {
+            rvr := rv_held(rvi).clone();
+            match(get_variables_from_env(env, rvr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+            root_labels.push(root.label.clone());
+            root_names.push(rvr.place.root_name.clone());
+            places.push(rvr.place.clone());
+            held_places.push(true);
+          });
+          ri = (ri + usize(1));
+          continue;
+        },
+        .None => ()
+      );
+    });
     // A holder passed by value (N1e-2): the places its references point
     // into, as its own binding froze them (`origin_of`). A reference
     // BINDING passed bare (`pick(rx, ry)` with `rx := xs.index(0)`) is read
@@ -1430,7 +1460,7 @@ _bind_projection_result :: (
   });
   // A moved reference whose places are not this frame's (a consuming arm's
   // owned `&mut`) is bound with none: it borrows nothing here.
-  if((places.len() == usize(0)) && (moved_leaves.len() == usize(0)), {
+  if((places.len() == usize(0)) && ((moved_leaves.len() == usize(0)) && !reads_through_reference), {
     return(.Err(dyn(Box.new(format_error_message(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`)))));
   });
   // A `&mut` result writes its places: each must be writable, and nothing
@@ -1464,6 +1494,12 @@ _bind_projection_result :: (
       variable_set_reference_mut(&bound, is_mut);
       match(&declared_origin, .Some(dor) => bound.*.set_bound_ty(t_reference_with_origin(&place_type, is_mut, &dor.*)), .None => ());
       match(root_vars.get(usize(0)).cloned(), .Some(rv0) => variable_set_inout_borrow_root_id(&bound, rv0.*.id()), .None => ());
+      // Read through references whose places are all outside this
+      // function: the binding holds none of this function's places, which
+      // a later read of it (R-READ) finds as its held set, never its own.
+      if(reads_through_reference && (places.len() == usize(0)), {
+        note_ref_payload_held(bound.*.id(), &ArrayList(OriginRootPlace).new());
+      });
     },
     .None => ()
   );

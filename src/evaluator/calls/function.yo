@@ -4339,6 +4339,57 @@ ${ast_expr_to_string(call_expr)}`,
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(evaluated_callee), &out);
   .Ok(())
 });
+/// `c(i)` on a callee whose VALUE is a reference (`c := pp.*` with
+/// `pp : & &ArrayList(T)`, a `& &T` parameter's `pp.*`): `r(i)` reads
+/// through a `&` or `&mut` reference, which has no `Index` of its own
+/// (plans/reference/VALUES_AND_OWNERSHIP.md §4), so the read is `c.*(i)`,
+/// as a field read on such a value is `c.*.x` (`_read_through_reference_value`).
+/// The call is recorded rewritten to that under its own id
+/// (`note_rewritten_node`), the star synthesized (`make_deref_expr`), and
+/// evaluated as it, so a written `c.*(i)` and this read are one node shape to
+/// every later reader (codegen, the place walks of a write `c(i) = v`). The
+/// callee was evaluated already and is reused (`mark_node_preevaluated`); a
+/// `& &T` callee takes one star per evaluation, one per reference layer.
+/// `.None` when the callee's value is no reference, the reference type itself
+/// is indexed, or its referent is neither an array nor an `Index` receiver.
+_index_through_reference_value :: (
+  fn(expr : &AstExpr, callee : &AstExpr, callee_ty : &TypeValue, args : &ArrayList(AstExpr), callee_env : &Environment, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
+)({
+  if(!t_slot_is_borrow(callee_ty) || (is_pointer_type(callee_ty) || (is_array_type(callee_ty) || has_index_impl(callee_ty, args, callee_env, ctx))), {
+    return(.Ok(.None));
+  });
+  (referent : TypeValue) = t_slot_pointee(callee_ty);
+  while(t_slot_is_borrow(&referent) && !is_pointer_type(&referent), {
+    referent = t_slot_pointee(&referent);
+  });
+  if(!(is_array_type(&referent) || has_index_impl(&referent, args, callee_env, ctx)), {
+    return(.Ok(.None));
+  });
+  at := ast_expr_token(callee);
+  dot_tok := Rc.new(
+    TokenData(
+      kind : TokenKind.Dot,
+      value : intern_token_str(String.from(BF_DOT)),
+      row : at.*.row,
+      column : at.*.column,
+      character : at.*.character,
+      byte_offset : at.*.byte_offset,
+      module_path : Rc.clone(at.*.module_path),
+      input : Rc.clone(at.*.input)
+    )
+  );
+  read := match(
+    expr,
+    Rc(.FnCall(it_id, _, Rc(it_args), it_infix, it_tok)) => Rc.new(AstExprNode.FnCall(it_id.*, make_deref_expr(callee, &dot_tok, &at), Rc.new(it_args.clone()), it_infix.*, Rc.clone(it_tok.*))),
+    Rc(.Atom(_, _)) => return(.Ok(.None))
+  );
+  note_rewritten_node(&read);
+  callee_id := ast_expr_id(callee);
+  mark_node_preevaluated(callee_id);
+  out := _evaluate_function_call_unanchored(&read, env, t_unit(), Option(EvalValue).None, ctx);
+  unmark_node_preevaluated(callee_id);
+  .Ok(.Some(try(out)))
+});
 /// plans/archive/SLICE_REWORK.md Part C — copying range indexing.
 /// `recv(a..b)` / `recv(a..=b)` on a RUNTIME receiver that provides
 /// slice_copy / slice_copy_inclusive rewrites to that method call
@@ -17066,6 +17117,12 @@ Fix: wrap the call:
           .Some(ci) => Rc.clone(ci.ty()),
           .None => t_unit()
         );
+        // An element read on a reference value reads through it (`c.*(i)`).
+        match(
+          try(_index_through_reference_value(expr, &evaluated_callee, &callee_ty, &args, &callee_env, env, ctx)),
+          .Some(through) => return(.Ok(through)),
+          .None => ()
+        );
         // plans/archive/SLICE_REWORK.md Part C: range indexing on a runtime receiver
         // rewrites to slice_copy / slice_copy_inclusive method dispatch.
         match(
@@ -17783,6 +17840,12 @@ Fix: wrap the call:
             callee_info_opt,
             .Some(ci) => Rc.clone(ci.ty()),
             .None => t_unit()
+          );
+          // An element read on a reference value reads through it (`c.*(i)`).
+          match(
+            try(_index_through_reference_value(expr, &evaluated_callee, &callee_ty_none, &args, &callee_env, env, ctx)),
+            .Some(through) => return(.Ok(through)),
+            .None => ()
           );
           // plans/archive/SLICE_REWORK.md Part C: range indexing on a runtime receiver
           // rewrites to slice_copy / slice_copy_inclusive method dispatch.
