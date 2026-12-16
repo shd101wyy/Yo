@@ -35,6 +35,8 @@ The v0.2.89 seed and the tree of `8dbf0fdca` (stage 1):
 ```text
 error: indirection requires pointer operand ('__yo_t_12875987112877499445' invalid)
   __yo_gen0.__yo_lent___yo_v_d = *(__yo_gen0.__capture.__yo_v_d);
+error: indirection requires pointer operand ('__yo_t_9258289812456890487' invalid)
+  ... .__yo_v_value = (*sm->__capture.__yo_v_err) ...       (error_chain's `.Some(err)`)
 error: assigning to '__yo_t_12875987112877499445' from incompatible type '__yo_t_12875987112877499445 *'; remove &
   sm->__capture.__yo_v_d = &sm->__yo_lent___yo_v_d;
 ```
@@ -49,11 +51,17 @@ at it on each step. The test took every `Pointer` capture field, including one w
 field already stores the pair itself (`borrow_capture_place_is_fat`, the `&str` fix of 2026-12-15), so the copy
 `*(capture.d)` dereferenced a struct and the repoint stored a pointer into the pair's slot.
 
+A second site read the capture back: a value read of the captured name in the body (`Option(&Dyn(Error)).Some(err)`
+in `error_chain`) is `(*sm->__capture.err)` (`generate_atom`, `src/codegen/exprs/atom.yo`), the dereference a
+reference binding's slot gets when it holds a pointer. The fat capture holds the pair, not a pointer to it
+(a method call on it, `d.to_string()`, folded the `(*F)` back to `F` and hid this).
+
 ## Fix
 
 `_lent_param_capture_fields` takes a `Pointer` field only when its pointee is sized (`type_is_sized`). The fat
 capture keeps the caller's pair, which outlives the generator by the call's origin (G7). The same function serves
-`io.async` futures, which had the same defect for a `&Dyn` parameter.
+`io.async` futures, which had the same defect for a `&Dyn` parameter. A frame's capture read of a reference to an
+unsized place is the field itself.
 
 Test: `tests/generators.test.yo`, "a generator captures a &Dyn parameter as the fat reference" (fails to compile
 before the fix); `tests/error-source-chain.test.yo` walks `error_chain`.
