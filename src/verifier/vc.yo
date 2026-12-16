@@ -907,8 +907,8 @@ VcObligation :: struct(
   /// DEFAULT_ON_VERIFICATION D17: nothing checks this obligation at run
   /// time, so it fails unless proved. `requires#N@row:col`: the call at
   /// `row:col` owes its callee's `requires#N`, a clause that cannot run or a
-  /// lemma's (`_callee_requires_without_check`). Empty for every other.
-  (no_fallback : String) ?= String.new()
+  /// lemma's (`_callee_requires_without_check`). `.None` for every other.
+  (no_fallback : Option(String)) ?= Option(String).None
 );
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: a satisfiability PROBE.
 /// It rides the obligation list with the goal `false`, so "proved" (unsat)
@@ -1610,7 +1610,7 @@ _emit :: (
     (site : &Option(GuardSite)) ?= Option(GuardSite).None,
     (elision_only : bool) ?= false,
     (probe : Option(VcProbe)) ?= Option(VcProbe).None,
-    (no_fallback : String) ?= String.new()
+    (no_fallback : Option(String)) ?= Option(String).None
   ) -> unit
 )({
   // A specification owes nothing but its termination (spec_body_depth).
@@ -9746,22 +9746,22 @@ _logic_fn_inline_term :: (
 /// then assume ensures with a fresh result var bound.
 /// DEFAULT_ON_VERIFICATION D17: `requires#N@row:col` when nothing checks
 /// the callee's `requires#N` at run time, so the obligation the call at
-/// `row:col` owes for it fails unless proved; empty when the callee's entry
-/// assert checks it. The test is the one the callee's wrapper splices by
-/// (`requires_enforced_flags`): a `lemma` is erased, so none of its clauses
-/// runs, and any other callee asserts each clause that can run
+/// `row:col` owes for it fails unless proved; `.None` when the callee's
+/// entry assert checks it. The test is the one the callee's wrapper splices
+/// by (`requires_enforced_flags`): a `lemma` is erased, so none of its
+/// clauses runs, and any other callee asserts each clause that can run
 /// (`requires_is_runtime_checkable`). `fid` is empty for a bound member,
 /// whose clause `req` is read through its trait.
-_callee_requires_without_check :: (fn(fid : &String, ri : usize, req : &AstExpr, e : &AstExpr, table : &ExprInfoTable) -> String)({
+_callee_requires_without_check :: (fn(fid : &String, ri : usize, req : &AstExpr, e : &AstExpr, table : &ExprInfoTable) -> Option(String))({
   base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
   erased := ((fid.len() > usize(0)) && (is_erased_fn(fid.clone()) || is_erased_fn(base.clone())));
   own := if(fid.len() > usize(0), get_func_requires_exprs(fid.clone()), ArrayList(AstExpr).new());
   runs := match(own.get(ri).cloned(), .Some(r) => requires_is_runtime_checkable(&r, table), .None => requires_is_runtime_checkable(req, table));
   if(!erased && runs, {
-    return(String.new());
+    return(Option(String).None);
   });
   tok := ast_expr_token(e);
-  `requires#${ri.to_string()}@${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`
+  Option(String).Some(`requires#${ri.to_string()}@${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`)
 });
 /// DEFAULT_ON_VERIFICATION D17, the unwalked caller: a body the walk could
 /// not enter owes no call-site obligation, so a call in it whose callee's
@@ -9786,8 +9786,8 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
             (ri : usize) = usize(0);
             while(ri < reqs.len(), ri = (ri + usize(1)), {
               nf := _callee_requires_without_check(&fid, ri, &reqs(ri), e, table);
-              if(nf.len() > usize(0), {
-                return(Option(String).Some(nf));
+              if(nf.is_some(), {
+                return(nf);
               });
             });
           });
@@ -9806,8 +9806,8 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
               (bi : usize) = usize(0);
               while(bi < cs.reqs.len(), bi = (bi + usize(1)), {
                 nf := _callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table);
-                if(nf.len() > usize(0), {
-                  return(Option(String).Some(nf));
+                if(nf.is_some(), {
+                  return(nf);
                 });
               });
             },
