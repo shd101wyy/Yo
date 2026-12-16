@@ -457,10 +457,12 @@ _await_completed_by_poll :: (fn(io : Io) -> unit)({
   mut(pbuf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   pbuf := (*u8)(pbuf_uninit.as_ptr());
   unrelated := io.spawn(tcp.recv(u0, ubuf, usize(16), i32(0), io));
-  feeder := io.spawn(io.async((e : Io) => {
-    e.await(yield_now(e));
-    e.await(tcp.send(p1, (*u8)("x"), usize(1), i32(0), e))
-  }));
+  feeder := io.spawn(
+    io.async((e : Io) => {
+      e.await(yield_now(e));
+      e.await(tcp.send(p1, (*u8)("x"), usize(1), i32(0), e))
+    })
+  );
   assert(io.await(tcp.recv(p0, pbuf, usize(16), i32(0), io)) == i32(1), "the awaited recv returns");
   assert(feeder.await() == Option(i32).Some(i32(1)), "feed the recv");
   // Now end the unrelated recv: closing its fd fails it with EBADF.

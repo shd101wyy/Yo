@@ -801,6 +801,42 @@ Built 2026-12-14 on `v0290/afa9-gen-a` (parked for v0.2.90). What it settled, an
 - **Windows thread-locals are `_Thread_local`.** The per-thread pools this generation added (the path buffers, the pipe-read and pipe-writer free lists) replace a per-call `malloc`. They are only safe if they really are per thread. `__declspec(thread)`, the earlier Windows spelling, is ignored by the MinGW front ends ([`issues/fixed/2026-12-14-windows-gnu-ignores-the-runtimes-declspec-thread-so-its-thread-locals-are-process-globals.md`](../../issues/fixed/2026-12-14-windows-gnu-ignores-the-runtimes-declspec-thread-so-its-thread-locals-are-process-globals.md)).
 - **Still allocating on IOCP after B, by design or out of scope:** `spawn_cwd`'s wide strings, command line, environment block and process entry (the verdict's census exempts them), a sleep's IOCP timer entry, and the first `getdents` call on a directory (`VERDICTS-119.iocp-no-call-block`).
 
+### AFA-9 Generation B, built
+
+Built 2026-12-16 on `v0291/afa9-gen-b` (parked for v0.2.91), on the v0.2.90 integration base `ad2f6e172`, which carries Generation A. What changed:
+
+- **The prelude.** The 31 operation fields of `IoVTable` take `op : *IoOp` after `ctx` and return `unit`, the shape `sleep`, `park` and `yield_now` have had since AFA-8. `scandir`, `opendir`, `readdir` and `closedir` are no longer fields (Q9-2 (a)); their runtime functions and the fill's labels go in Generation C. `IoFuture`'s doc comment says what it still is: the view of an operation an await consumes, and the wait on several tasks.
+- **`std/sys`.** Each of the 50 operations places an `IoOp` in its frame, calls the entry with it and awaits it: `op := __yo_io_op_new(); e.vtable.*.read(e.ctx, op, …); e.await(__yo_io_op_future(op))`. `completed` is deleted; `complete(op, r)` is what an `Io` that knows its answer at once calls. The guard-rail gate's third rail is now "no `std/sys` function returns an `IoFuture`" (`scripts/check-io-guard-rails.sh`).
+- **The seven tests** (VERDICTS-119 F14). An operation is no longer a value, so a test that held a raw table call in a local holds a task instead: `io.spawn(tcp.recv(…))` runs the recv to its first suspension, where it is parked in the task's frame, like the raw call was at the call (`tests/sys/socketpair.test.yo`, `tcp.test.yo`). A JoinHandle of a raw operation still exists outside an `io.async` body, where `__yo_io_op_new()` is a cell (`tests/async/sm-protocol.test.yo`); `completed` became `complete` (`sm-protocol`, `future-io`); the counting decorator's `openat` completes in place (`io-interface`).
+- **IOCP's parked pipe read has a cancel function** (the open item of Generation A, [`issues/fixed/2026-12-16-an-aborted-task-parked-on-an-iocp-pipe-read-keeps-its-frame-until-data-arrives.md`](../../issues/fixed/2026-12-16-an-aborted-task-parked-on-an-iocp-pipe-read-keeps-its-frame-until-data-arrives.md)). Read and compile-checked, not run.
+- **The seed.** Stage 1 needs a compiler that carries Generation A: the v0.2.89 seed stops at the table fill with E1301 ("the prelude's IoVTable field `openat` names no operation of the native Io in the in-place shape"). The lane built its stage 1 with a stage 1 of the v0.2.90 integration chain (`75fb98bd8`); CI needs `SEED_VERSION` at v0.2.90 or later.
+
+**Mallocs per operation** (lane `v0291/afa9-gen-b`, 2026-12-16; x86_64 WSL2, clang 21 at `-O2`). VERDICTS-119's probe `m1.yo` and its `LD_PRELOAD` shim, unchanged except that `JoinHandle.await` takes no `io` since JH-B, plus Generation A's datagram ping-pong through std (`m2`). N = 100,000, each figure (value at N − value at N = 0) / N / operations per iteration. Before: the Generation A builder (a stage 1 of `75fb98bd8`) with the base's std; after: the same builder with this std, then this branch's own stage 1, which reads the same.
+
+| Operation | Before: io_uring, epoll (task, `main`, a plain function) | After |
+| --- | --- | --- |
+| `setsockopt` | 1.00 | **0.00** |
+| a socket send and a receive that complete inline | 1.00 | **0.00** |
+| a receive that parks, woken by a second task, and that send | 1.00 | **0.00** |
+| a file write; a file read | 1.00 | **0.00** |
+| `openat` and `close` | 1.00 | **0.00** |
+| `statx` | 1.00 | **0.00** |
+| a datagram send and a parked `recvfrom` (two tasks ping-ponging, in a task) | 1.00 | **0.00** |
+| `yield_now` (in place since AFA-8) | 0.00 | 0.00 |
+| an operation placed in a plain function's frame: there is none, so `__yo_io_op_new()` is a cell | 1.00 | 1.00 (by design: no std path does this) |
+
+48 rows before, all 1.00; the same 48 after, all 0.00, and the `ops_in_place` counter moves from 0 to 1 per operation. A std operation awaited from a plain function costs nothing either: the std wrapper is an `io.async` body, whose frame a sync-context await keeps on the C stack (AFA-3), so its `IoOp` lives there. On a TLSF heap the cli-case `tests/cli-cases/afa9b-std-io-calls-allocate-nothing` counts the allocations of 1,200 more iterations of five loops: 2400, 2400, 2400, 6000 and 2400 before (one per operation), 0 after, on io_uring and on epoll.
+
+**Instructions per one-byte send** (`scripts/bench/async-vs-libuv/std-vs-raw.yo`, modes `wr_raw` and `wr_std`, 100,000 sends, callgrind; the same builder, before and after std).
+
+| Mode | io_uring before → after | epoll before → after |
+| --- | --- | --- |
+| `wr_raw` (`std/sys/tcp.stream_write` awaited directly) | 457.6 → **335.5** | 454.5 → **332.4** |
+| `wr_std` (`TcpStream.write`) | 560.3 → **450.2** | 557.3 → **447.2** |
+| std / raw | 1.224 → 1.342 | 1.226 → 1.345 |
+
+Both paths lose the cell's malloc and free (about 110 to 122 instructions). `TcpStream.write` is not fused into its caller (its closure's parameter is not a plain name), so its frame is embedded and its `IoOp` is a field of that embedded frame; the direct await places the `IoOp` in the caller's own frame and saves 12 instructions more. The std path is cheaper in absolute terms; the ratio rises because the raw path gained more. The fused site still writes its wrapper's captures and bundle into frame fields ([`issues/2026-12-09-a-fused-await-site-stores-its-wrappers-captures-and-bundle-in-frame-fields-it-reads-before-any-suspension.md`](../../issues/2026-12-09-a-fused-await-site-stores-its-wrappers-captures-and-bundle-in-frame-fields-it-reads-before-any-suspension.md)); Generation B neither applies nor retires that S3, which is a codegen change of its own.
+
 ## 6. Rejected
 
 | Option | Verdict |
