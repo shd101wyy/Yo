@@ -479,6 +479,12 @@ new `ok`-with-obligations count in its PR description.
   clauses. The user-written `invariant(...)` stays authoritative when
   present. Without L7, M4 is 3,382 hand-written invariants; with it, the
   hand-written ones are the interesting few.
+  *Noted, not adopted* ([`VERDICTS-120`](../verdicts/VERDICTS-120-keep-for.md)):
+  a `yo fix` migration of `src/`'s index-`while` loops whose index is used
+  only as `xs(i)` into `for(&xs, …)`. It removes an invariant and an
+  index-in-bounds obligation per loop, as an alternative to L7's inference;
+  a candidate, with [`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) as the
+  verifier side.
 - **L8 Incremental `yo verify`** (re-ranked by M0's memory measurement above:
   this is a feasibility lever, not only a speed one). The cache is per query;
   add a per-function skip keyed on the function's source hash + callee contract set +

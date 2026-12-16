@@ -507,9 +507,16 @@ needs.
 
 `produced(xs).len() <= xs.len()` is an implicit invariant. `break` exits
 with the state at the break. `continue` still consumes the element, so the
-invariant is proved with one more element produced. A body that changes
-the list it walks, the borrowed form `for(&mut xs, x => …)`, and a `for` over anything other
-than a list variable are subset errors.
+invariant is proved with one more element produced. The invariant is
+optional: a list `for` owes no invariant, index or `decreases` obligation of
+its own (an `ensures` that needs a fact about what the loop built still needs
+the invariant that states it). The read walk `for(&xs, x => …)` verifies the
+same way, the element read as `x.*`. A body that changes the list it walks,
+the in-place form `for(&mut xs, x => …)`, and a `for` over a range, a map or
+any iterator other than a list variable or a call to a generator (§A
+generator's items: `yields`, whose `for` needs a leading `invariant(...)`) are
+subset errors for now; `for` stays beside `while`, and the verifier's walk of
+more sources is planned (`plans/backlog/VERIFIED_FOR_LOOPS.md`).
 
 ### Two lists: `distinct`
 
@@ -1295,7 +1302,7 @@ runtime assert).
 | `break` (exit-path disjunction); `continue` at any statement (proved at the site); `while(true, ...)` | ✅ verified (V4.2) |
 | an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Modes); a `return` in a body walked for its meaning (an inlined `logic` function, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
 | `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
-| `for` over an `ArrayList` variable, with `produced(xs)` in a leading `invariant(...)` (§Verified `for` loops); `for` over other collections | ✅ verified (R2); others later phases |
+| `for` over an `ArrayList` variable, `for(xs, …)` or `for(&xs, …)`, with `produced(xs)` available in an optional leading `invariant(...)` (§Verified `for` loops); `for` over a call to a generator, which needs a leading `invariant(...)` (§A generator's items: `yields`); `for(&mut xs, …)` and `for` over ranges, maps and other iterators | ✅ verified (R2, G15b); the others are subset errors until `plans/backlog/VERIFIED_FOR_LOOPS.md` |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
 | `yields(g, v => P)` on a generator (§A generator's items) | ✅ verified (G15b) |
 | `accepts`, `yields`, `completes` on a coroutine (§A coroutine's steps) | run-time asserts; `yo verify` reports the function `subset-error`, never `ok` |
