@@ -99,7 +99,7 @@
   record_pending_def_variable
 } :: import("../context.yo");
 { EvalValue, EvalValueNode, ValueCell, create_unknown_val, is_runtime_only_unknown_val, is_type_value, is_module_val, create_runtime_unknown_val_with_name } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_origin_names } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_origin_names, fn_result_slot, fn_param_slots, fn_param_in_result_origin } :: import("../../types/definitions.yo");
 { t_unit, type_value_tag, register_type_binding_name } :: import("../../types/creators.yo");
 { TypeTag } :: import("../../types/tags.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -133,7 +133,7 @@
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copies_enabled, _static_module_level, _static_origin_reject, _static_value_offense, _static_lend_offense } :: import("../utils.yo");
 { is_mut_binding, is_thread_local_binding, owner_deref_object, ast_rewritten_node } :: import("../../expr.yo");
-{ throw_rhs_contains_control_flow_expression_error, lower_unreached_contract_exit, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object, evaluate_assignment } :: import("./assignment.yo");
+{ throw_rhs_contains_control_flow_expression_error, is_contract_exit_binding, lower_unreached_contract_exit, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object, evaluate_assignment } :: import("./assignment.yo");
 {
   evaluate_destructuring_assignment,
   destructure_type,
@@ -174,6 +174,7 @@
   local_borrow_place_of_variable,
   local_borrow_info_placeholder,
   projection_call_mode_of,
+  is_projection_result_value,
   yield_origin_place,
   chain_ref_leaf_register,
   chain_ref_leaf_register_node,
@@ -1045,6 +1046,87 @@ _push_projection_call_roots :: (fn(e : &AstExpr, label : &String, roots : &mut A
     ra := inner(i).clone();
     roots.push(ProjectionRootArg(arg : ra.arg.clone(), is_mut : ra.is_mut, label : label.clone(), by_value : ra.by_value));
   });
+});
+/// The run-time `ensures` check's binding of a projection's result
+/// (`__yo_contract_ret_K := v`, `_checked_exit` in builtins/contracts.yo;
+/// `is_contract_exit_binding`): `v` is the result spine
+/// (`is_projection_result_value`), the address of the place the body
+/// yields, each of whose places the root rule judged where it was written
+/// (decision 24). The name is bound as a reference of the declared result
+/// type, `&T` or `&mut T` with its origin, so the `ensures` reads the result
+/// as the signature names it (`r.*`), and the exit yields it as the
+/// reference it is (`&r.*`, `rewrite_projection_tails`). It is the
+/// function's result on its way out: its places are not judged again at the
+/// exit (`_projection_root_name_error`), and it holds the parameters the
+/// result may point into (those its origin names, every reference parameter
+/// for an elided one) as a read-only borrow over its clauses
+/// (`local_borrow_register`), so the `ensures` may read them and may not
+/// write them. Codegen declares it `T* r = v`
+/// (`_generate_inout_local_binding`). False, with
+/// nothing bound, for any other binding or value
+/// (issues/fixed/2026-12-15-a-reference-result-with-an-ensures-rejects-an-indexed-place-as-its-value.md).
+_bind_contract_exit_reference :: (fn(expr : &AstExpr, name_expr : &AstExpr, rhs : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)({
+  ft := match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(
+      fb.kind,
+      .FunctionBody => match(&fb.func_type, .Some(t) => Rc.clone(t), .None => return(false)),
+      _ => return(false)
+    ),
+    .None => return(false)
+  );
+  slot := fn_result_slot(&ft);
+  if(!t_slot_is_borrow(&slot) || (!is_contract_exit_binding(expr) || !is_projection_result_value(rhs, ctx)), {
+    return(false);
+  });
+  name_tok := ast_expr_token(name_expr);
+  var_name := name_tok.*.value.*.clone();
+  place_type := t_slot_pointee(&slot);
+  match(
+    add_variable_to_env(env, var_name.clone(), &place_type, Option(EvalValue).None, false, true, false, false, &name_tok),
+    .Some(bound) => {
+      variable_set_is_ref(&bound, true);
+      bound.*.set_bound_ty(Rc.clone(slot));
+    },
+    .None => ()
+  );
+  // The parameters the result may point into, frozen read-only over the
+  // clauses and up to the binding's read at the exit.
+  origin_names := fn_result_origin_names(&ft);
+  param_slots := fn_param_slots(&ft);
+  places := ArrayList(LocalBorrowPlace).new();
+  (pi : usize) = usize(0);
+  while(pi < param_slots.len(), pi = (pi + usize(1)), {
+    in_result := match(
+      &origin_names,
+      .Some(names) => fn_param_in_result_origin(&ft, pi, names),
+      .None => match(param_slots.get(pi), .Some(ps) => t_slot_is_borrow(&ps), .None => false)
+    );
+    label := match(&ft, Rc(.Func({ meta : pm })) => match(pm.*.*.param_labels.get_cloned(pi), .Some(l) => l, .None => String.new()), _ => String.new());
+    if(in_result && (label.len() > usize(0)), {
+      match(get_variables_from_env(env, &label).last().cloned(), .Some(pv) => places.push(local_borrow_place_of_variable(&pv)), .None => ());
+    });
+  });
+  if(places.len() > usize(0), {
+    range := local_borrow_range_of(expr, var_name.clone(), &name_tok);
+    info := local_borrow_register(var_name.clone(), &name_tok, false, &places(usize(0)), &range, &Option(Variable).None);
+    (qi : usize) = usize(1);
+    while(qi < places.len(), qi = (qi + usize(1)), {
+      info.places.push(places(qi).clone());
+    });
+    local_borrow_update(&info);
+  });
+  // Codegen binds it as a reference (`is_chain_ref_binding`).
+  note_chain_ref_binding(&name_tok, &ArrayList(AstExpr).new());
+  name_info := new_expr_info(env, &place_type);
+  name_info.set_path_collection(path_collection_new());
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(name_expr), &name_info);
+  scope_release_note_binding(ast_expr_id(name_expr), env, var_name.clone());
+  bind_info := new_expr_info(env, t_unit());
+  bind_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_set_is_compile_time_only_assignment(&bind_info, Option(bool).Some(false));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &bind_info);
+  true
 });
 /// `r := t.index(i)` / `r := t.index_mut(i)`: a binding of a projection
 /// call's result (plans/reference/VALUES_AND_OWNERSHIP.md decision 24) is a local borrow
@@ -2941,6 +3023,10 @@ evaluate_initialization_assignment :: (
   // An exit the run-time `ensures` check binds, whose value always leaves
   // the function, is never reached: it stands for its value alone.
   if(match(&rhs_info_opt, .Some(rhs_info) => lower_unreached_contract_exit(expr, &rhs, rhs_info, ctx), .None => false), {
+    return(.Ok(Rc.clone(expr.*)));
+  });
+  // The exit binding of a projection's result is the reference it returns.
+  if(ast_expr_is_atom(&actual_lhs) && !ctx.force_compile_time_bindings && _bind_contract_exit_reference(expr, &actual_lhs, &rhs, &env, ctx), {
     return(.Ok(Rc.clone(expr.*)));
   });
   // Prohibit void rhs type.
