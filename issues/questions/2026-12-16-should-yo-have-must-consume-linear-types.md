@@ -48,7 +48,7 @@ The cost of the current answer is visible in std: `Drop` cannot fail, take an ar
 - **`try` is a cost the audit did not name.** A must-consume value live at a `try` is an error at the `try` (measured: E0938 there), because `try` is a `return`. The repair is to consume before the `try`, to match on the `Err` and consume there, or to put the protocol behind a closure door. `drop(x)`, an assignment over a place and a temporary dropped at the end of its statement are the same error.
 - **E0938 becomes a declaration, but E0909 stays.** The handle is also second-class (never returned, stored or passed by value), which a general must-consume value is not; the exit rule becomes the declaration and E0909 remains a separate rule of the handle.
 
-The study ranks N3's neighbours too: a panic ends the process (see [the panic-semantics question](2026-12-17-does-a-panic-in-a-thread-end-the-process-or-propagate-at-the-join.md)), which is what lets the rule need no panic clause.
+The study ranks N3's neighbours too: a panic ends the process (decided 2026-12-17: [VERDICTS-121](../../plans/verdicts/VERDICTS-121.md), [the panic-semantics question](../fixed/2026-12-17-does-a-panic-in-a-thread-end-the-process-or-propagate-at-the-join.md)), which is what lets the rule need no panic clause.
 
 ## Recommendation
 

@@ -136,7 +136,7 @@ After E-5 (VERDICTS-94 §4 (c)):
   by the whole tree since E-6b; E-6c deleted the row from the type, so a
   future is `Future(T)` or `Future(T, p)` with `p` an origin. An error survives a
   `spawn`: the `JoinHandle` yields the `Result`.
-- **Divergence:** `panic` and `never`, unchanged.
+- **Divergence:** `panic` and `never`, unchanged. A panic ends the process in every thread and task; no join observes one (VERDICTS-121).
 - **`yo effects`** stays and reports `io`, the allocator and `fallible` (a
   `Result` result) from signatures.
 

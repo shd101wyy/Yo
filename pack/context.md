@@ -365,7 +365,7 @@ export(main);
 - `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
   work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`,
-  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs).
+  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs, and a panic ends the whole process).
 
 ```yo
 { assert } :: import("std/assert");

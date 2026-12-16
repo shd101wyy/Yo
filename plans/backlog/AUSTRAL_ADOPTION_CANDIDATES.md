@@ -644,7 +644,7 @@ DM-4's census before v0.2.94).
 Open questions for the maintainer, each with a recommendation:
 
 - **Q1.** Does a panic in any thread end the process? *Recommendation:* yes;
-  correct P6 (AU22; the Hylo study's Q2).
+  correct P6 (AU22; the Hylo study's Q2). **Answered 2026-12-17: yes** (VERDICTS-121).
 - **Q2.** Is N3's abandon path `Drop`, called only by the abort walk?
   *Recommendation:* yes; it is what E0938 does today.
 - **Q3.** Is a kept capability denied to a sealed dependency by default?
