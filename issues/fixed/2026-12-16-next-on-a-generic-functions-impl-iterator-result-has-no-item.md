@@ -64,10 +64,15 @@ own impl the bound path never consults), and an `Option(T)` that only looked rig
 
 `collect_wrapper_trait_somes` collects the type variables in a trait's associated-type bindings, and
 `_substitute_wrapper_carriers` substitutes them (`_substitute_assoc_bindings`, `src/evaluator/types/function.yo`):
-the call's result is `Impl(Iterator(Item := i32))`, same identity, its resolution kept. Both the generic-call path
-(`evaluate_function_return_type_again`) and the generic-impl method path (`calls/helper.yo`) go through them.
+the call's result is `Impl(Iterator(Item := i32))`, same identity, its resolution kept. The generic-impl method
+path (`calls/helper.yo`) resolves them from the callee env. A generic free function's binders do not resolve by
+level in a fresh call env, so the call resolves them by name, as it does the declared result's own type variables
+(`src/evaluator/calls/function.yo`, beside the name-keyed `s_ret`).
 
 Test: `tests/generators.test.yo`, "next() on a generic function's or method's generator result" (E0610 before);
-`tests/collections/hash-map.test.yo`'s `m.keys().next()` and the generator test there. A generic free function
-whose generator yields a reference is
-[still rejected](../2026-12-16-a-generic-functions-gen-body-reads-its-item-type-unresolved.md).
+`tests/collections/hash-map.test.yo`'s `m.keys().next()` and the generator test there. The same change fixes
+[a generic free function's generator that yields references](2026-12-16-a-generic-functions-gen-body-reads-its-item-type-unresolved.md).
+A struct-returning body (`-> Impl(Iterator(Item := T))` returning `xs.into_iter()`) still fails to transpile at
+`it.next()` (E1301): that is the open
+[`Impl(Iterator)` transpile defect](../2026-12-10-an-impl-iterator-parameter-given-a-functions-impl-iterator-result-fails-to-transpile.md),
+noted there.

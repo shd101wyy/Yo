@@ -947,6 +947,16 @@ _gen_copies :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item 
     });
   })
 );
+// A generic free function's generator that yields references: its body's
+// slot spells the item `&T`
+// (issues/fixed/2026-12-16-a-generic-functions-gen-body-reads-its-item-type-unresolved.md).
+_gen_refs :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Impl(Iterator(Item := &T)))(
+  gen({ xs }() => {
+    for(xs, x => {
+      yield(x);
+    });
+  })
+);
 test("next() on a generic function's or method's generator result", {
   mut(xs) := ArrayList(i32).new();
   xs.push(i32(4));
@@ -960,4 +970,6 @@ test("next() on a generic function's or method's generator result", {
   assert(match(rs.next(), .Some(r) => (r.* == i32(4)), .None => false), "first reference");
   mut(cs) := _gen_copies(&bag.xs);
   assert(cs.next() == Option(i32).Some(i32(4)), "a generic free function");
+  mut(gr) := _gen_refs(&bag.xs);
+  assert(match(gr.next(), .Some(r) => (r.* == i32(4)), .None => false), "a generic free function yielding references");
 });
