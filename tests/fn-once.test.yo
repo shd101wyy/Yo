@@ -21,11 +21,11 @@ impl(
     })
   )
 );
-_once_take :: (fn(sink(t) : _OnceTok) -> i32)(t.n);
-_once_take_string :: (fn(sink(s) : String) -> usize)(s.len());
-_run_once :: (fn(sink(f) : Impl(FnOnce() -> i32)) -> i32)(f());
-_ignore_once :: (fn(sink(f) : Impl(FnOnce() -> i32)) -> i32)(i32(0));
-_maybe_once :: (fn(sink(f) : Impl(FnOnce() -> i32), go : bool) -> i32)(cond(go => f(), true => _ignore_once(f)));
+_once_take :: (fn(t : _OnceTok) -> i32)(t.n);
+_once_take_string :: (fn(s : String) -> usize)(s.len());
+_run_once :: (fn(f : Impl(FnOnce() -> i32)) -> i32)(f());
+_ignore_once :: (fn(f : Impl(FnOnce() -> i32)) -> i32)(i32(0));
+_maybe_once :: (fn(f : Impl(FnOnce() -> i32), go : bool) -> i32)(cond(go => f(), true => _ignore_once(f)));
 _call_twice :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f() + f());
 
 // --- the consuming call -------------------------------------------------------
@@ -223,7 +223,7 @@ impl(
     })
   )
 );
-_once_mk :: (fn(sink(t) : _OnceTok) -> Impl(FnOnce() -> i32))({ t }() => t.n);
+_once_mk :: (fn(t : _OnceTok) -> Impl(FnOnce() -> i32))({ t }() => t.n);
 _OnceHolder :: (fn(comptime(F) : Type) -> comptime(Type))(struct(f : F));
 test("FnOnce: a one-expression body reads its RC capture before dropping it", {
   before := g_once_disposed;
@@ -326,7 +326,7 @@ _fnonce_match_moves_out :: (fn() -> i32)({
   match(o, .Some(g) => g(), .None => i32(0))
 });
 comptime_expect_error(
-  _nested_borrowed_param_is_not_an_outer_sink_rejected :: (fn(sink(x) : _OnceTok) -> i32)({
+  _nested_borrowed_param_is_not_an_outer_sink_rejected :: (fn(x : _OnceTok) -> i32)({
     inner :: (fn(comptime(T) : Type, x : &T) -> i32)(_once_take(x.*));
     y := _OnceTok(n : i32(2));
     inner(_OnceTok, &y)
@@ -365,7 +365,7 @@ test("FnOnce: Dyn(FnOnce(...)) is move-only", {
   comptime_expect_error(d(), "use of moved value");
   assert(d2() == i32(1), "the moved-to handle calls once");
 });
-_once_two :: (fn(sink(t) : _OnceTok, sink(u) : _OnceTok, go : bool) -> i32)({
+_once_two :: (fn(t : _OnceTok, u : _OnceTok, go : bool) -> i32)({
   if(go, {
     return(_once_take(t));
   });
@@ -398,8 +398,8 @@ test("FnOnce: an early return that moves nothing drops every capture", {
 // An `Fn` closure called through an `FnOnce(...)` slot: the call consumes the
 // closure, and its body only borrows its captures, so the call site releases
 // it once afterwards (issues/fixed/an-fn-closure-called-through-an-fnonce-parameter-leaks-its-captures.md).
-_run_fn_once :: (fn(sink(cb) : Impl(FnOnce() -> i32)) -> i32)(cb());
-_relay_fn_once :: (fn(sink(cb) : Impl(FnOnce() -> i32)) -> i32)({
+_run_fn_once :: (fn(cb : Impl(FnOnce() -> i32)) -> i32)(cb());
+_relay_fn_once :: (fn(cb : Impl(FnOnce() -> i32)) -> i32)({
   (relay : Impl(FnOnce() -> i32)) = ({ cb }() => cb());
   relay()
 });
@@ -432,12 +432,12 @@ test("FnOnce: a consuming match moves the closure out of its holder and calls it
 // was reported as the same argument lending and moving it (E0910), and a later
 // argument moving an `Fn` closure was flagged the same way
 // (issues/fixed/2026-10-24-calling-an-fnonce-closure-is-a-false-e0910-after-the-receiver-exclusivity-extension.md).
-_once_eat_fn :: (fn(sink(g) : Impl(Fn(x : i32) -> i32)) -> i32)(g(i32(1)));
-_once_eat_dyn_fn :: (fn(sink(g) : Box(Dyn(Fn(x : i32) -> i32))) -> i32)(g(i32(1)));
+_once_eat_fn :: (fn(g : Impl(Fn(x : i32) -> i32)) -> i32)(g(i32(1)));
+_once_eat_dyn_fn :: (fn(g : Box(Dyn(Fn(x : i32) -> i32))) -> i32)(g(i32(1)));
 _OnceSum :: struct(n : i32);
 impl(_OnceSum, plus : (fn(self : &Self, k : i32) -> i32)(self.n + k));
-_once_eat_mk :: (fn(sink(mk) : Impl(Fn(x : i32) -> _OnceSum)) -> i32)(mk(i32(0)).n);
-_once_first :: (fn(sink(xs) : ArrayList(i32)) -> i32)(match(xs.get(usize(0)).copied(), .Some(v) => v, .None => i32(0)));
+_once_eat_mk :: (fn(mk : Impl(Fn(x : i32) -> _OnceSum)) -> i32)(mk(i32(0)).n);
+_once_first :: (fn(xs : ArrayList(i32)) -> i32)(match(xs.get(usize(0)).copied(), .Some(v) => v, .None => i32(0)));
 test("FnOnce: a one-argument call of an FnOnce local is either operand of ==", {
   before := g_once_disposed;
   {
@@ -493,8 +493,8 @@ _once_log :: (fn(k : i32) -> i32)({
 });
 _OnceCbHolder :: struct(cb0 : Box(Dyn(Fn() -> i32)), cb1 : Box(Dyn(Fn(x : i32) -> i32)), cb2 : Box(Dyn(Fn(x : i32, y : i32) -> i32)), mk : Box(Dyn(Fn(x : i32) -> _OnceSum)), tag : i32);
 impl(_OnceCbHolder, tag_of : (fn(self : &Self) -> i32)(self.tag));
-_once_eat_holder :: (fn(sink(h) : _OnceCbHolder) -> i32)(h.tag);
-_once_eat_logged :: (fn(sink(h) : _OnceCbHolder) -> i32)(_once_log(h.tag + i32(1)));
+_once_eat_holder :: (fn(h : _OnceCbHolder) -> i32)(h.tag);
+_once_eat_logged :: (fn(h : _OnceCbHolder) -> i32)(_once_log(h.tag + i32(1)));
 _once_holder :: (fn() -> _OnceCbHolder)({
   t := _OnceTok(n : i32(1));
   _OnceCbHolder(
@@ -506,11 +506,11 @@ _once_holder :: (fn() -> _OnceCbHolder)({
   )
 });
 _OnceOuter :: struct(h : _OnceCbHolder);
-_once_eat_outer :: (fn(sink(w) : _OnceOuter) -> i32)(_once_log(w.h.tag + i32(1)));
-_once_eat_rc_holder :: (fn(sink(h) : Rc(_OnceCbHolder)) -> i32)(_once_log(h.*.tag + i32(1)));
+_once_eat_outer :: (fn(w : _OnceOuter) -> i32)(_once_log(w.h.tag + i32(1)));
+_once_eat_rc_holder :: (fn(h : Rc(_OnceCbHolder)) -> i32)(_once_log(h.*.tag + i32(1)));
 _OnceGen :: (fn(comptime(F) : Type) -> comptime(Type))(struct(cb : F, tag : i32));
 _OnceFp :: struct(f : (fn(x : i32) -> i32), tag : i32);
-_once_eat_fp :: (fn(sink(h) : Rc(_OnceFp)) -> i32)(_once_log(h.*.tag + i32(1)));
+_once_eat_fp :: (fn(h : Rc(_OnceFp)) -> i32)(_once_log(h.*.tag + i32(1)));
 test("FnOnce: a closure-field call as an operand runs before a later argument consumes the holder", {
   before := g_once_disposed;
   {
@@ -574,7 +574,7 @@ test("FnOnce: a closure-field call through a nested field, an Rc holder or a gen
     g_once_order = i32(0);
     t := _OnceTok(n : i32(1));
     (c : Impl(Fn(x : i32) -> i32)) = ({ t }(x : i32) => _once_log(x * t.n));
-    eat := (fn(sink(hh) : _OnceGen(type_of(c))) -> i32)(_once_log(hh.tag + i32(1)));
+    eat := (fn(hh : _OnceGen(type_of(c))) -> i32)(_once_log(hh.tag + i32(1)));
     h := _OnceGen(type_of(c))(cb : c, tag : i32(1));
     assert(h.cb(i32(1)) < eat(h), "an Impl(Fn) field");
     assert(g_once_order == i32(12), "h.cb(1) ran before eat(h)");
@@ -630,13 +630,13 @@ test("FnOnce: a method call's result as an operand lends nothing of the receiver
 // non-owning; the one `FnOnce` call inside the body needs an owning binding
 // (decision 37), or it is a false E0901 "it is a borrowed parameter"
 // (issues/fixed/2026-10-25-a-generic-fnonce-sink-parameter-binds-as-a-borrow-inside-its-callee.md).
-_gen_run_once :: (fn(generic(R : Type), pre : String, sink(body) : Impl(FnOnce() -> R)) -> R)(
+_gen_run_once :: (fn(generic(R : Type), pre : String, body : Impl(FnOnce() -> R)) -> R)(
   body()
 );
 _GenCell :: struct(s : String);
 impl(
   _GenCell,
-  with_put : (fn(generic(R : Type), self : &mut Self, sink(body) : Impl(FnOnce(v : &mut String) -> R)) -> R)(
+  with_put : (fn(generic(R : Type), self : &mut Self, body : Impl(FnOnce(v : &mut String) -> R)) -> R)(
     body(&mut self.s)
   )
 );
@@ -665,10 +665,10 @@ impl(
   run_once : (fn(generic(R : Type), self : &Self, body : Impl(FnOnce() -> R)) -> R)(
     body()
   ),
-  run_sink : (fn(generic(R : Type), self : &Self, sink(body) : Impl(FnOnce() -> R)) -> R)(
+  run_sink : (fn(generic(R : Type), self : &Self, body : Impl(FnOnce() -> R)) -> R)(
     body()
   ),
-  skip_sink : (fn(generic(R : Type), self : &Self, sink(body) : Impl(FnOnce() -> R)) -> i32)(
+  skip_sink : (fn(generic(R : Type), self : &Self, body : Impl(FnOnce() -> R)) -> i32)(
     i32(0)
   )
 );
@@ -693,7 +693,7 @@ _OnceCell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
 impl(
   generic(T : Type),
   _OnceCell(T),
-  with_mut : (fn(generic(R : Type), self : &mut Self, sink(body) : Impl(FnOnce(v : &mut T) -> R)) -> R)(
+  with_mut : (fn(generic(R : Type), self : &mut Self, body : Impl(FnOnce(v : &mut T) -> R)) -> R)(
     body(&mut self.v)
   )
 );
@@ -712,7 +712,7 @@ test("FnOnce: a generic container's FnOnce sink method takes a capture-list move
 // The two spellings of the parameter both own the closure, so the one call is
 // not a false E0901 "it is a borrowed parameter"
 // (issues/fixed/2026-10-25-a-generic-fnonce-parameter-cannot-be-called.md).
-_gen_take_sink :: (fn(generic(U : Type), sink(f) : Impl(FnOnce() -> U)) -> U)(f());
+_gen_take_sink :: (fn(generic(U : Type), f : Impl(FnOnce() -> U)) -> U)(f());
 _gen_take_plain :: (fn(generic(U : Type), f : Impl(FnOnce() -> U)) -> U)(f());
 test("FnOnce: a generic free function calls its sink or by-value FnOnce parameter", {
   before := g_once_disposed;
@@ -725,10 +725,10 @@ test("FnOnce: a generic free function calls its sink or by-value FnOnce paramete
 // A single-expression body that calls its `FnOnce` parameter releases the
 // closure's captures after the call, not before it
 // (issues/fixed/2026-10-31-a-single-expression-body-releases-an-fnonce-parameters-captures-before-calling-it.md).
-_once_call_tail :: (fn(sink(body) : Impl(FnOnce() -> i32)) -> i32)(
+_once_call_tail :: (fn(body : Impl(FnOnce() -> i32)) -> i32)(
   body()
 );
-_once_call_tail_generic :: (fn(generic(R : Type), sink(body) : Impl(FnOnce() -> R)) -> R)(
+_once_call_tail_generic :: (fn(generic(R : Type), body : Impl(FnOnce() -> R)) -> R)(
   body()
 );
 test("FnOnce: a single-expression body releases its parameter's captures after the call", {
@@ -746,7 +746,7 @@ test("FnOnce: a single-expression body releases its parameter's captures after t
 // call there runs once and gives its captures away once. A macro that copied
 // its argument called it twice; Yo has no macros since REMOVE_MACROS RM-3
 // (issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md).
-_once_try :: (fn(sink(f) : Impl(FnOnce() -> Result(i32, i32))) -> Result(i32, i32))({
+_once_try :: (fn(f : Impl(FnOnce() -> Result(i32, i32))) -> Result(i32, i32))({
   v := try(f());
   .Ok(v + i32(1))
 });

@@ -60,7 +60,7 @@ extern(
   // `FnOnce`: the spawned thread calls the relay exactly once
   // (plans/reference/VALUES_AND_OWNERSHIP.md decision 37), so a relay may move what it
   // captured out of its body.
-  __yo_thread_spawn : (fn(sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> __yo_thread_t),
+  __yo_thread_spawn : (fn(cb : Impl(FnOnce(io : Io) -> unit, Send)) -> __yo_thread_t),
   __yo_thread_join : (fn(t : __yo_thread_t) -> unit),
   __yo_thread_detach : (fn(t : __yo_thread_t) -> unit)
 );
@@ -73,9 +73,9 @@ extern(
   // `sink(cb)` for the same reason as `__yo_thread_spawn` above. The task is
   // the LAST argument: codegen lowers it to a wrapper and a heap copy of its
   // captures, and passes the arguments before it through.
-  __yo_worker_pool_submit : (fn(pool : __yo_worker_pool_t, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit),
+  __yo_worker_pool_submit : (fn(pool : __yo_worker_pool_t, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit),
   __yo_worker_pool_submit_to : (
-    fn(pool : __yo_worker_pool_t, worker : usize, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit
+    fn(pool : __yo_worker_pool_t, worker : usize, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit
   ),
   __yo_worker_pool_shutdown_join : (fn(pool : __yo_worker_pool_t) -> unit),
   __yo_worker_pool_destroy : (fn(pool : __yo_worker_pool_t) -> unit),
@@ -141,7 +141,7 @@ impl(
   /// tx.send(msg)`). An `Fn` closure is accepted too. The relay below captures
   /// it by value in a capture list and is itself `FnOnce`, so `cb(io)`
   /// consumes it there and the spawn wrapper frees only the relay's struct.
-  spawn : (fn(sink(cb) : Impl(FnOnce(io : Io) -> T, Send)) -> Self)({
+  spawn : (fn(cb : Impl(FnOnce(io : Io) -> T, Send)) -> Self)({
     chan := Channel(T).new(usize(1));
     tx := chan.clone();
     (relay : Impl(FnOnce(io : Io) -> unit, Send)) = ({ cb, tx }(io : Io) => {
@@ -373,7 +373,7 @@ _count_task_in :: (fn(pool : &ThreadPool, took : bool, what : &str) -> Arc(WaitG
 // Static impl methods (`Thread.spawn`) and free functions are unaffected.
 // See issues/fixed/impl-method-self-receiver-hollows-forwarded-spawn-closures.md;
 // do not "tidy" this into a method until that is fixed.
-spawn :: (fn(pool : &ThreadPool, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit)({
+spawn :: (fn(pool : &ThreadPool, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit)({
   // `_closed` is read and the task counted in UNDER the submission lock, so
   // `shutdown` (which sets `_closed` under the same lock, then drains) cannot
   // race a submission that already passed the check. The lock is held across
@@ -407,7 +407,7 @@ spawn :: (fn(pool : &ThreadPool, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send))
 ///   i = (i + usize(1));
 /// });
 /// ```
-spawn_on :: (fn(pool : &ThreadPool, worker : usize, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit)({
+spawn_on :: (fn(pool : &ThreadPool, worker : usize, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit)({
   n := pool.worker_count();
   cond(
     ((n > usize(0)) && (worker >= n)) => panic(`thread.spawn_on: worker ${worker.to_string()} is out of range for a pool of ${n.to_string()} workers`),
@@ -492,7 +492,7 @@ _take_blocking_result :: (
 spawn_blocking :: (
   fn(
     generic(T : Type),
-    sink(cb) : Impl(Fn() -> T, Send),
+    cb : Impl(Fn() -> T, Send),
     io : Io,
     where(T <: Send)
   ) -> Impl(Future(T))
