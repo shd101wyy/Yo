@@ -2370,6 +2370,32 @@ static void __yo_win_pipe_read_give(__yo_win_pipe_read_t* pr) {
   __yo_win_pipe_read_free = pr;
 }
 
+// Abort a parked pipe read (__yo_async_io_cancel's backend half). The read is
+// retried by the tick with PeekNamedPipe and never handed to the kernel, so
+// nothing is in flight and the cancel is synchronous: take the record off the
+// list, complete the read -ECANCELED, release the reference it holds and
+// retire the record. Without it a task aborted while parked on a pipe read
+// kept its frame, where the operation lives since AFA-9's Generation B, until
+// data arrived or the write end closed
+// (plans/backlog/ALLOCATION_FREE_ASYNC.md, "AFA-9 Generation A, built").
+static bool __yo_win_pipe_read_cancel(__yo_io_future_t* future) {
+  __yo_win_pipe_read_t** pp = &__yo_win_pipe_reads;
+  while (*pp) {
+    __yo_win_pipe_read_t* pr = *pp;
+    if (pr->future == future) {
+      *pp = pr->next;
+      future->cancel_fn = NULL;
+      future->result = -ECANCELED;
+      __yo_pending_io_count--;
+      __yo_decr_rc((void*)future);
+      __yo_win_pipe_read_give(pr);
+      return true;
+    }
+    pp = &pr->next;
+  }
+  return false;
+}
+
 struct __yo_fs_event_s;
 
 typedef struct {
@@ -3435,6 +3461,7 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
     pr->future = future;
     pr->next = __yo_win_pipe_reads;
     __yo_win_pipe_reads = pr;
+    future->cancel_fn = __yo_win_pipe_read_cancel;
     __yo_pending_io_count++;
     return;
   }
@@ -5885,6 +5912,7 @@ static int __yo_poll_and_fs_event_tick(void) {
       __yo_win_pipe_read_t* pr = *pp;
       if (__yo_win_try_pipe_read(pr->handle, pr->fd, pr->buffer, pr->size, pr->future)) {
         *pp = pr->next;
+        pr->future->cancel_fn = NULL;
         __yo_io_wake_continuation(pr->future);
         __yo_decr_rc((void*)pr->future);
         __yo_win_pipe_read_give(pr);

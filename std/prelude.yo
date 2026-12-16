@@ -14564,29 +14564,31 @@ extern(
   __yo_io_future_t : Type
 );
 export(__yo_io_future_t);
-/// A pending (or already finished) I/O operation, resolved with `io.await`.
+/// The view of an operation that an `io.await` consumes: what
+/// `__yo_io_op_future(op)` makes of an `IoOp` started in place, and the wait
+/// on several tasks that `std/async`'s `race` and `any` build. It is not what
+/// a table entry returns: every operation of an `IoVTable` starts in an
+/// `IoOp` its caller owns (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8,
+/// AFA-9).
 ///
 /// `Impl(Concrete(__yo_io_future_t), Future(i32))`: an opaque C struct laid
 /// out like an async state machine, so `await` reads its `state` and `result`
 /// the same way it reads a Yo `async` block's. `state` 0 means still in
 /// flight, `-1` already completed (the common case on macOS and Windows,
-/// where most file operations run synchronously and are handed back finished)
-/// and `-2` aborted.
+/// where most file operations run synchronously and are finished when the
+/// entry returns) and `-2` aborted.
 ///
 /// It resolves to a raw `i32`: a non-negative syscall result (an fd, a byte
 /// count, or 0) or a NEGATIVE errno, on every platform (the Windows runtime
 /// maps Winsock's codes to errno). `sys/dns` resolves to its own `DNS_ERR_*`
 /// codes. `io.state` reads an in-flight operation as `Running`: it was
-/// submitted when it was created, so it is never `Cold`. The operations that
-/// make one are the backend's `IoVTable` entries. `std/sys` wraps each in a
-/// cold future, which calls the entry when it is awaited, so std code never
-/// holds one that is running (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8).
+/// submitted when its entry was called, so it is never `Cold`. `std/sys`
+/// wraps each operation in a cold future that starts it when it is awaited,
+/// so std code never holds one that is running.
 ///
 /// The memory given to an operation (a buffer, an address or its length)
-/// must stay valid until its future is terminal. Dropping a pending
-/// `IoFuture` releases the handle but does not cancel the operation: it keeps
-/// running and may still write into that memory. So an `IoFuture` taken from
-/// an entry is awaited where it is made.
+/// must stay valid until the operation is terminal, so an operation is
+/// awaited where it is started.
 IoFuture :: Impl(Concrete(__yo_io_future_t), Future(i32));
 export(IoFuture);
 /// The opaque C type behind `IoOp` (the runtime's `__yo_io_future_t`).
@@ -14595,11 +14597,11 @@ extern(
   __yo_io_op_t : Type
 );
 export(__yo_io_op_t);
-/// An operation started in place: what an in-place executor entry starts
-/// its operation in, a field of the frame that awaits it
-/// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The entry submits the
-/// operation into `op : *IoOp` (or completes it at once), and the frame
-/// awaits it there: no cell.
+/// An operation started in place: what every `IoVTable` operation starts
+/// in, a field of the frame that awaits it
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8, AFA-9). The entry submits
+/// the operation into `op : *IoOp` (or completes it at once), and the frame
+/// awaits it there: no allocation.
 IoOp :: __yo_io_op_t;
 export(IoOp);
 /// The operations behind an `Io`: an immortal table of functions, each
@@ -14612,11 +14614,12 @@ export(IoOp);
 /// starts a cold future as a task on this loop, `run_until` drives this loop
 /// until the future is terminal (an await from a sync context). Both only
 /// forward the pointer: they never read, retain or free the task themselves.
-/// The executor's operations (`sleep`, `park`, `yield_now`) start in an `IoOp`
-/// the caller owns, in the frame that awaits them, and that is their only
-/// shape: a user-written `Io` implements them in place; the backend's
-/// operations still return an `IoFuture` cell
-/// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8, AFA-9).
+/// Every operation, the executor's (`sleep`, `park`, `yield_now`) and the
+/// backend's (files, directories, sockets, processes, DNS), starts in an
+/// `IoOp` the caller owns, in the frame that awaits it, and returns nothing:
+/// the entry submits the operation into `op` or completes it at once
+/// (`std/sys/future`'s `complete`), and a user-written `Io` implements every
+/// operation that way (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8, AFA-9).
 IoVTable :: struct(
   // Executor
   /// Start a cold future as a task on this loop.
@@ -14635,46 +14638,42 @@ IoVTable :: struct(
   /// one turn of the loop, with an I/O poll in between.
   yield_now : (fn(ctx : ?*void, op : *IoOp) -> unit),
   // Files
-  openat : (fn(ctx : ?*void, dirfd : i32, path : *u8, flags : i32, mode : i32) -> IoFuture),
-  read : (fn(ctx : ?*void, fd : i32, buffer : *u8, size : u32, offset : u64) -> IoFuture),
-  write : (fn(ctx : ?*void, fd : i32, buffer : *u8, size : u32, offset : u64) -> IoFuture),
-  close : (fn(ctx : ?*void, fd : i32) -> IoFuture),
-  statx : (fn(ctx : ?*void, dirfd : i32, path : *u8, flags : i32, mask : u32, statxbuf : *u8) -> IoFuture),
-  fsync : (fn(ctx : ?*void, fd : i32) -> IoFuture),
-  fdatasync : (fn(ctx : ?*void, fd : i32) -> IoFuture),
-  ftruncate : (fn(ctx : ?*void, fd : i32, length : i64) -> IoFuture),
+  openat : (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, flags : i32, mode : i32) -> unit),
+  read : (fn(ctx : ?*void, op : *IoOp, fd : i32, buffer : *u8, size : u32, offset : u64) -> unit),
+  write : (fn(ctx : ?*void, op : *IoOp, fd : i32, buffer : *u8, size : u32, offset : u64) -> unit),
+  close : (fn(ctx : ?*void, op : *IoOp, fd : i32) -> unit),
+  statx : (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, flags : i32, mask : u32, statxbuf : *u8) -> unit),
+  fsync : (fn(ctx : ?*void, op : *IoOp, fd : i32) -> unit),
+  fdatasync : (fn(ctx : ?*void, op : *IoOp, fd : i32) -> unit),
+  ftruncate : (fn(ctx : ?*void, op : *IoOp, fd : i32, length : i64) -> unit),
   // Directories
-  mkdirat : (fn(ctx : ?*void, dirfd : i32, path : *u8, mode : i32) -> IoFuture),
-  unlinkat : (fn(ctx : ?*void, dirfd : i32, path : *u8, flags : i32) -> IoFuture),
-  renameat : (fn(ctx : ?*void, olddirfd : i32, oldpath : *u8, newdirfd : i32, newpath : *u8) -> IoFuture),
-  symlinkat : (fn(ctx : ?*void, target : *u8, newdirfd : i32, linkpath : *u8) -> IoFuture),
-  linkat : (fn(ctx : ?*void, olddirfd : i32, oldpath : *u8, newdirfd : i32, newpath : *u8, flags : i32) -> IoFuture),
-  getdents : (fn(ctx : ?*void, fd : i32, buf : *u8, buf_size : u32) -> IoFuture),
-  scandir : (fn(ctx : ?*void, dirfd : i32, path : *u8) -> IoFuture),
-  opendir : (fn(ctx : ?*void, path : *u8) -> IoFuture),
-  readdir : (fn(ctx : ?*void, dir : *u8, entries : *u8, max_entries : usize) -> IoFuture),
-  closedir : (fn(ctx : ?*void, dir : *u8) -> IoFuture),
+  mkdirat : (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, mode : i32) -> unit),
+  unlinkat : (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, flags : i32) -> unit),
+  renameat : (fn(ctx : ?*void, op : *IoOp, olddirfd : i32, oldpath : *u8, newdirfd : i32, newpath : *u8) -> unit),
+  symlinkat : (fn(ctx : ?*void, op : *IoOp, target : *u8, newdirfd : i32, linkpath : *u8) -> unit),
+  linkat : (fn(ctx : ?*void, op : *IoOp, olddirfd : i32, oldpath : *u8, newdirfd : i32, newpath : *u8, flags : i32) -> unit),
+  getdents : (fn(ctx : ?*void, op : *IoOp, fd : i32, buf : *u8, buf_size : u32) -> unit),
   // Sockets
-  socket : (fn(ctx : ?*void, domain : i32, sock_type : i32, protocol : i32) -> IoFuture),
-  bind : (fn(ctx : ?*void, sockfd : i32, addr : *u8, addrlen : u32) -> IoFuture),
-  listen : (fn(ctx : ?*void, sockfd : i32, backlog : i32) -> IoFuture),
-  accept : (fn(ctx : ?*void, sockfd : i32, addr : *u8, addrlen : *u32) -> IoFuture),
-  connect : (fn(ctx : ?*void, sockfd : i32, addr : *u8, addrlen : u32) -> IoFuture),
-  send : (fn(ctx : ?*void, sockfd : i32, buf : *u8, len : usize, flags : i32) -> IoFuture),
-  stream_write : (fn(ctx : ?*void, sockfd : i32, buf : *u8, len : usize) -> IoFuture),
-  recv : (fn(ctx : ?*void, sockfd : i32, buf : *u8, len : usize, flags : i32) -> IoFuture),
-  sendto : (fn(ctx : ?*void, sockfd : i32, buf : *u8, len : usize, flags : i32, dest_addr : *u8, addrlen : u32) -> IoFuture),
-  recvfrom : (fn(ctx : ?*void, sockfd : i32, buf : *u8, len : usize, flags : i32, src_addr : *u8, addrlen : *u32) -> IoFuture),
-  shutdown : (fn(ctx : ?*void, sockfd : i32, how : i32) -> IoFuture),
-  setsockopt : (fn(ctx : ?*void, sockfd : i32, level : i32, optname : i32, optval : *u8, optlen : u32) -> IoFuture),
-  getsockopt : (fn(ctx : ?*void, sockfd : i32, level : i32, optname : i32, optval : *u8, optlen : *u32) -> IoFuture),
+  socket : (fn(ctx : ?*void, op : *IoOp, domain : i32, sock_type : i32, protocol : i32) -> unit),
+  bind : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : *u8, addrlen : u32) -> unit),
+  listen : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, backlog : i32) -> unit),
+  accept : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : *u8, addrlen : *u32) -> unit),
+  connect : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, addr : *u8, addrlen : u32) -> unit),
+  send : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize, flags : i32) -> unit),
+  stream_write : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize) -> unit),
+  recv : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize, flags : i32) -> unit),
+  sendto : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize, flags : i32, dest_addr : *u8, addrlen : u32) -> unit),
+  recvfrom : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, buf : *u8, len : usize, flags : i32, src_addr : *u8, addrlen : *u32) -> unit),
+  shutdown : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, how : i32) -> unit),
+  setsockopt : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, level : i32, optname : i32, optval : *u8, optlen : u32) -> unit),
+  getsockopt : (fn(ctx : ?*void, op : *IoOp, sockfd : i32, level : i32, optname : i32, optval : *u8, optlen : *u32) -> unit),
   // Processes
   /// Spawn with a working directory (`.None` inherits the parent's).
-  spawn_cwd : (fn(ctx : ?*void, file : *u8, argv : *?*u8, envp : ?*?*u8, stdin_fd : i32, stdout_fd : i32, stderr_fd : i32, cwd : ?*u8) -> IoFuture),
-  waitpid : (fn(ctx : ?*void, pid : i32, options : i32) -> IoFuture),
+  spawn_cwd : (fn(ctx : ?*void, op : *IoOp, file : *u8, argv : *?*u8, envp : ?*?*u8, stdin_fd : i32, stdout_fd : i32, stderr_fd : i32, cwd : ?*u8) -> unit),
+  waitpid : (fn(ctx : ?*void, op : *IoOp, pid : i32, options : i32) -> unit),
   // DNS
-  getaddrinfo : (fn(ctx : ?*void, node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8) -> IoFuture),
-  getnameinfo : (fn(ctx : ?*void, addr : *u8, addrlen : u32, host : *u8, hostlen : usize, service : *u8, servlen : usize, flags : i32) -> IoFuture),
+  getaddrinfo : (fn(ctx : ?*void, op : *IoOp, node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8) -> unit),
+  getnameinfo : (fn(ctx : ?*void, op : *IoOp, addr : *u8, addrlen : u32, host : *u8, hostlen : usize, service : *u8, servlen : usize, flags : i32) -> unit),
   // Watch registrations: a callback the loop calls from its tick
   poll_init : (fn(ctx : ?*void, fd : i32) -> *u8),
   poll_start : (fn(ctx : ?*void, handle : *u8, events : i32, callback : *u8, user_data : *u8) -> i32),

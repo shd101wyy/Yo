@@ -7,6 +7,7 @@
 { sleep } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 IO_future :: import("std/sys/future");
+_ext :: import("std/sys/externs");
 
 /// A view that is only `Future(T)`.
 await_view :: (fn(f : Impl(Future(i32)), io : Io) -> i32)(io.await(f));
@@ -81,10 +82,14 @@ test("io.await(f) and io.spawn(f) give the task their receiver", {
   });
   assert(io.await(outer) == i32(9), "awaits and spawns in a task");
 });
-/// A raw `IoFuture` is a future of `i32` like any other.
+/// A raw `IoFuture` is a future of `i32` like any other. Outside an
+/// `io.async` body an operation is a cell of its own, here one its entry
+/// completed at once (`complete`), and its `IoFuture` is that cell.
 _raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32)))(f);
 test("a raw IoFuture flows into Future(T)", {
-  assert(io.await(_raw_as_io(IO_future.completed(i32(3)))) == i32(3), "an IoFuture viewed as Future(i32)");
+  op := unsafe(_ext.__yo_io_op_new());
+  IO_future.complete(op, i32(3));
+  assert(io.await(_raw_as_io(unsafe(_ext.__yo_io_op_future(op)))) == i32(3), "an IoFuture viewed as Future(i32)");
 });
 // ---------------------------------------------------------------------------
 // AFA-7 (plans/backlog/ALLOCATION_FREE_ASYNC.md): every `io.async` instance is

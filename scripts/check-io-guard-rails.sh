@@ -10,15 +10,12 @@
 #      declares it and the `IoVTable`), in `std/sys/`, and in the two files
 #      that build join waits and parks today: `std/async/index.yo` and
 #      `std/async/waker.yo`.
-#   3. Above `std/sys` (those two files aside), an operation that is started
-#      where it is made is awaited there: every call of a `std/sys` function
-#      whose result is `IoFuture` is the direct operand of an `.await(`. std
-#      reaches the operations through a module alias (`IO_file ::
-#      import("../sys/file")`), so a destructured import of one is rejected
-#      too: the call could not be told from any other. Since AFA-8 every
-#      `std/sys` operation but `completed` is cold (its result is
-#      `Impl(Future(i32))`, submitted when it is awaited), so binding one
-#      starts nothing and this rail covers that one.
+#   3. No `std/sys` function returns an `IoFuture`. Every `IoVTable`
+#      operation starts in an `IoOp` of the frame that awaits it and hands
+#      back nothing (AFA-9 Generation B), and every `std/sys` operation is a
+#      cold future around one (`Impl(Future(i32))`, submitted when it is
+#      awaited), so no operation is a value a caller could bind and await
+#      later. A function returning `IoFuture` would bring that value back.
 #
 # Usage (from anywhere in the repository): bash scripts/check-io-guard-rails.sh
 
@@ -57,54 +54,23 @@ if [ -n "$hits" ]; then
   fail=1
 fi
 
-# 3. Operations awaited where they are made.
-# The operations: every std/sys function whose signature ends in `-> IoFuture`
-# (a signature may span lines, so the name is the last `name :: (` seen).
+# 3. No std/sys function returns an IoFuture (a signature may span lines, so
+# the name is the last `name :: (` seen).
 mapfile -t op_rows < <(
   for f in std/sys/*.yo; do
-    awk -v mod="$(basename "$f" .yo)" '
+    awk -v file="$f" '
       /^[A-Za-z_][A-Za-z0-9_]* :: \(/ { name = $1 }
-      /-> IoFuture\)/ { if (name != "") { print mod " " name; name = "" } }
+      /-> IoFuture\)/ { if (name != "") { print file " " name; name = "" } }
     ' "$f"
   done | sort -u
 )
-if [ "${#op_rows[@]}" -eq 0 ]; then
-  echo "::error::found no std/sys operation (a function returning IoFuture); the gate is broken"
-  exit 1
+if [ "${#op_rows[@]}" -ne 0 ]; then
+  echo "::error::a std/sys function returns an IoFuture; an operation starts in an IoOp of the frame that awaits it (ALLOCATION_FREE_ASYNC.md AFA-9, rail 3):"
+  printf '%s\n' "${op_rows[@]}"
+  fail=1
 fi
-declare -A ops_of
-for row in "${op_rows[@]}"; do
-  mod=${row%% *}
-  op=${row#* }
-  ops_of[$mod]="${ops_of[$mod]:+${ops_of[$mod]}|}$op"
-done
-for f in $(git ls-files 'std/*.yo' 'std/**/*.yo' | grep -vE '^std/(sys/|prelude\.yo$|async/index\.yo$|async/waker\.yo$)'); do
-  # Every import of a std/sys module that has operations: aliased, or
-  # destructuring no operation.
-  while IFS= read -r imp; do
-    [ -z "$imp" ] && continue
-    mod=$(sed -E 's/.*import\("[./]*sys\/([a-z_]+)(\.yo)?"\).*/\1/' <<<"$imp")
-    ops=${ops_of[$mod]:-}
-    [ -z "$ops" ] && continue
-    code=${imp#*:}
-    if [[ "$code" =~ ^[[:space:]]*\{ ]]; then
-      if grep -qE "[{,][[:space:]]*($ops)[[:space:]]*[,}]" <<<"$code"; then
-        echo "::error::$f:$imp destructures a std/sys operation; import the module as an alias (rail 2)"
-        fail=1
-      fi
-    elif [[ "$code" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*:: ]]; then
-      alias=${BASH_REMATCH[1]}
-      # Each call `alias.op(` must follow `.await(` directly.
-      while IFS= read -r call; do
-        [ -z "$call" ] && continue
-        echo "::error::$f:$call: a std/sys operation not awaited where it is made (rail 2)"
-        fail=1
-      done < <(grep -nE "\b$alias\.($ops)\(" "$f" | sed -E 's|//.*||' | grep -E "\b$alias\.($ops)\(" | grep -vE "\.await\($alias\.($ops)\(" || true)
-    fi
-  done < <(grep -nE 'import\("[./]*sys/[a-z_]+(\.yo)?"\)' "$f" || true)
-done
 
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "io guard rails: OK (${#op_rows[@]} std/sys operations)"
+echo "io guard rails: OK"

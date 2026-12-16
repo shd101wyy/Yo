@@ -56,7 +56,7 @@ std/sys/
 ├── fallocate.yo    — fallocate（预分配文件空间）
 ├── fcntl.yo        — getfl/setfl/getfd/setfd（文件描述符标志）
 ├── file.yo         — 异步 + 同步文件操作（openat、read、write、stat、fsync 等）
-├── future.yo       — park、yield、completed（IoFuture 在 prelude 中）
+├── future.yo       — park、yield、complete（IoFuture 在 prelude 中）
 ├── iov.yo          — readv/writev/preadv/pwritev + iovec 辅助函数
 ├── lock.yo         — flock 建议性锁
 ├── mmap.yo         — mmap、munmap、mprotect、msync
@@ -94,7 +94,8 @@ timer :: import("std/sys/timer");
 
 **每个操作都接收 `Io`。** 操作（`openat`、`read`、`accept`、`sleep` 等）把一个 `Io` 作为最后
 一个参数。操作是冷 future（`Impl(Future(i32))`）：在被 await 时才通过 await 它的任务的 `Io`
-表提交（`e.vtable.*.read(e.ctx, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
+表提交（`e.vtable.*.read(e.ctx, op, …)`，即 prelude 的 `IoVTable`），创建后从未 await 的操作什么也不做。
+条目在 `op` 中启动操作，`op` 是 await 它的帧中的一个 `IoOp`，所以被 await 的操作不做任何分配。
 `events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收 `Io`，并立即调用它的表。在创建操作的地方就 await 它：
 
 ```yo
@@ -126,7 +127,7 @@ export(main);
 | 信号        | `signals.yo`    | ✅ 已完成 | 平台感知的 POSIX 信号编号                                |
 | 事件        | `events.yo`     | ✅ 已完成 | TTY/poll/FS 事件常量 + FS/poll 包装器                    |
 | IoError     | `errors.yo`     | ✅ 已完成 | 枚举与 errno 映射、Display 实现                         |
-| Future      | `future.yo`     | ✅ 已完成 | `park`、`yield`、`completed`；`IoFuture` 在 prelude 中   |
+| Future      | `future.yo`     | ✅ 已完成 | `park`、`yield`、`complete`；`IoFuture` 在 prelude 中    |
 | Externs     | `externs.yo`    | ✅ 已完成 | 运行时辅助 extern；操作经过 `Io`                         |
 | Statx       | `statx.yo`      | ✅ 已完成 | 文件元数据访问器对象                                     |
 | Timer       | `timer.yo`      | ✅ 已完成 | `sleep(ms)`                                              |
@@ -356,10 +357,10 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 
 ### 状态机集成
 
-任务内的 `io.await(file.read(fd, buf, n, offset, io))` 启动这个冷 future，由它调用该
-`Io` 的 `read` 条目；对原生 `Io` 而言，该条目把操作提交给本线程的后端并返回其 `IoFuture`
-（`__yo_io_future_t`，布局与状态机相同：future 前缀加 `result`）。随后 await 读取
-future 的 `state`：已经完成的操作（`-1`，macOS 和 Windows 上普通文件的常见情况）
+任务内的 `io.await(file.read(fd, buf, n, offset, io))` 启动这个冷 future，由它在自己帧的
+一个字段中放置一个操作（`IoOp`，即运行时的 `__yo_io_future_t`，布局与状态机相同：future
+前缀加 `result`），并用它调用该 `Io` 的 `read` 条目；对原生 `Io` 而言，该条目把操作提交给
+本线程的后端，或当场完成它。整个过程不做任何分配。随后 await 读取操作的 `state`：已经完成的操作（`-1`，macOS 和 Windows 上普通文件的常见情况）
 内联继续；否则任务把自己登记为该 future 的续体并返回事件循环，由后端的完成事件唤醒它。
 
 ---

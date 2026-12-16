@@ -80,9 +80,11 @@ allocators when it removed `with_allocator`.
 3. **An `Io` value is valid only on the thread whose loop it names.** It is
    `!Send` and `!Sync`. A task body's `io` is its awaiter's receiver
    (`io.await(f)`, `io.spawn(f)`).
-4. **A Yo-written `Io` is a decorator or a complete table.** It builds its
-   futures from `IoFuture.completed(r)` and from `park` plus a `Waker`. It
-   never builds them from the state-machine ABI (§3).
+4. **A Yo-written `Io` is a decorator or a complete table.** It completes an
+   operation it knows the answer to where the operation starts
+   (`complete(op, r)`, since AFA-9 Generation B; `IoFuture.completed(r)`
+   before), and finishes the others through `park` plus a `Waker`. It never
+   builds them from the state-machine ABI (§3).
 
 ## 2. The surface
 
@@ -149,7 +151,9 @@ impl(
 - **Two runtime additions make a Yo-written `Io` possible:**
   - `IoFuture.completed(result : i32) -> IoFuture`, a future born
     completed (`state = -1`, `result = r`). A fake `read` returns
-    `IoFuture.completed(n)`.
+    `IoFuture.completed(n)`. Since AFA-9 Generation B every operation starts
+    in the caller's `op : *IoOp`, and a fake `read` calls
+    `complete(op, n)` instead; `completed` is deleted.
   - `park` as a vtable entry (a park the entry starts in the caller's
     operation since AFA-8, plus `Waker`, `std/async/waker.yo`). A fake
     `accept` parks, and a scripted peer task wakes it.
@@ -243,8 +247,9 @@ retires.* An operation started in place holds a reference to its task's
 block, and a backend holds a reference to every operation it has not
 completed, so an operation the abort cannot take back (`cancel_fn` answers
 false, or there is none) keeps the block alive until its completion releases
-it. A cell operation (the cell shape, and every backend operation until
-AFA-9) follows the same rule through the task's await slot and the abort walk
+it. A cell operation (`__yo_io_op_new()` outside an `io.async` body, and a
+wait on several tasks; every backend operation until AFA-9 Generation B)
+follows the same rule through the task's await slot and the abort walk
 (VERDICTS-83 §3). An in-place join wait is taken back by unlinking it from
 the joined task's waiters, except while that task is Aborting (`-4`): then it
 cannot be, and the joiner lingers until the task has retired (VERDICTS-83 §3
@@ -405,7 +410,11 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
       `__yo_async_<op>_op` (`__yo_async_spawn_cwd_op`), which the cell entry
       above wraps (AFA-9 Generation A,
       [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md)); `scandir`,
-      `opendir`, `readdir` and `closedir`, which nothing calls, have none;
+      `opendir`, `readdir` and `closedir`, which nothing calls, have none.
+      Since AFA-9 Generation B the prelude declares every backend operation
+      in the in-place shape, so the table is filled from the `_op` bodies
+      alone, and those four are no longer fields; their cell entries and the
+      `_start` arm go in Generation C;
     - the watch registrations `poll_init`/`poll_start`/`poll_stop`/
       `poll_close` and `fs_event_init`/`fs_event_start`/`fs_event_stop`/
       `fs_event_close`.
@@ -483,7 +492,9 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
   (a `tree-hygiene` step) rejects an `IoVTable` call outside `std/sys`,
   `IoFuture` outside `std/sys`, the prelude, `std/async/index.yo` and
   `std/async/waker.yo`, and, above `std/sys`, an operation that is not the
-  direct operand of an `.await(` (or is destructured out of its module).
+  direct operand of an `.await(` (or is destructured out of its module). Since
+  AFA-9 Generation B that third rail is "no `std/sys` function returns an
+  `IoFuture`": an operation starts in its awaiter's frame and is never a value.
   `std/http/client`'s deadline race awaits `std/async`'s
   `_scoped_wait_either(a, b, io)` directly instead of binding a join wait.
 - **The VERDICTS-68 audit.** A future is started with its bundle at every

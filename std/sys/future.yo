@@ -1,24 +1,23 @@
-//! `IoFuture` and the executor operations of an `Io`.
+//! The executor operations of an `Io`, and how an operation is awaited.
 //!
-//! An `IoFuture` is what an `IoVTable` entry hands back: an operation that
-//! was submitted when the entry was called. Every `std/sys` operation is a
-//! cold future around one (`Impl(Future(i32))`): it calls the entry when it
-//! is awaited, and `io.await` turns it into an `i32`, so an operation that is
-//! made and never awaited is never submitted. Every operation takes an `Io`
-//! as its last argument, and the await that submits it calls the awaiting
-//! task's `Io` table (`e.vtable.*.<op>(e.ctx, …)`, `IoVTable` in the
-//! prelude), so the `Io` of the task that awaits decides which event loop and
-//! reactor the operation goes to
-//! (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2). This module holds the
-//! executor's operations (`park`, `yield_now`, `join_wait`), `complete` and
-//! `completed`; the file, socket,
-//! process, DNS, timer and watch operations live beside it in `std/sys`.
-//! The executor's operations (`park`, `yield_now`, the timer's `sleep`, and the
-//! join wait) are started in place: in an `IoOp` that is a field of the frame
-//! that awaits them, so they cost no allocation
-//! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8).
-//! The public modules above (`std/fs`, `std/net`, `std/process`,
-//! `std/time/sleep`, `std/async`) forward the `io` they already hold.
+//! Every `IoVTable` operation starts in an `IoOp` its caller owns: a field of
+//! the frame that awaits it, so it costs no allocation
+//! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8 for the executor's
+//! operations, AFA-9 for the backend's). Every `std/sys` operation is a cold
+//! future around one (`Impl(Future(i32))`): when it is awaited, its body
+//! places an `IoOp` in its frame (`__yo_io_op_new()`), calls the entry with it
+//! and awaits it (`__yo_io_op_future(op)`), so an operation that is made and
+//! never awaited is never submitted. Every operation takes an `Io` as its last
+//! argument, and the await that submits it calls the awaiting task's `Io`
+//! table (`e.vtable.*.<op>(e.ctx, op, …)`, `IoVTable` in the prelude), so the
+//! `Io` of the task that awaits decides which event loop and reactor the
+//! operation goes to (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2).
+//! This module holds the executor's operations (`park`, `yield_now`,
+//! `join_wait`) and `complete`, which an `Io` whose answer is known at once
+//! calls in its entry; the file, socket, process, DNS, timer and watch
+//! operations live beside it in `std/sys`. The public modules above
+//! (`std/fs`, `std/net`, `std/process`, `std/time/sleep`, `std/async`)
+//! forward the `io` they already hold.
 //!
 //! ## Stability
 //!
@@ -32,18 +31,10 @@
 //! documented `DNS_ERR_*` codes (above every errno). The raw `i32` stays — a
 //! typed `Result(i32, IoError)` channel at this boundary was considered and
 //! declined (`plans/archive/ASYNC_IO_API_AUDIT.md` Q2): `IoError.check` and
-//! `IoError.from_result` turn the answer into a value at the call site. The
-//! entries' own shape is not final either: the allocation-free async plan
-//! starts them in a slot the caller owns
-//! (`plans/backlog/ALLOCATION_FREE_ASYNC.md` AFA-8 for the executor's,
-//! AFA-9 for the backend's). An `IoFuture` is awaited where it is made, never
-//! bound and awaited later.
+//! `IoError.from_result` turn the answer into a value at the call site. An
+//! operation is awaited where it is started, never bound and awaited later.
 pragma(Pragma.AllowUnsafe);
 { __yo_join_wait_op, __yo_io_op_new, __yo_io_op_future, __yo_io_op_complete } :: import("./externs.yo");
-extern(
-  "Yo",
-  __yo_io_future_completed : (fn(result : i32) -> IoFuture)
-);
 /// A future that suspends the task until a `Waker` of the park `token` fires
 /// (`std/async/waker`'s `Park`), at once if one fired already. No backend
 /// ever completes it on its own. The token stays the caller's: it outlives
@@ -83,10 +74,4 @@ join_wait :: (fn(task : *void, io : Io) -> Impl(Future(i32)))(
 complete :: (fn(op : *IoOp, result : i32) -> unit)(
   __yo_io_op_complete(op, result)
 );
-/// A future born completed with `result`: what an `Io` whose answer is known
-/// at once returns from an operation of the cell shape. An await of it takes
-/// the inline fast path, so nothing ever schedules it.
-completed :: (fn(result : i32) -> IoFuture)(
-  __yo_io_future_completed(result)
-);
-export(IoFuture, IoOp, park, yield_now, join_wait, complete, completed);
+export(IoFuture, IoOp, park, yield_now, join_wait, complete);
