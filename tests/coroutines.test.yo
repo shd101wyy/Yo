@@ -1821,3 +1821,18 @@ test("a resume binding in a loop is in scope to its loop body's end", {
     });
   }, "`h` is live across this `yield`");
 });
+// A coroutine nothing calls has its frame laid out before the type
+// declarations; its resume type, met first there, was declared on demand
+// ahead of the types its fields name
+// (issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md).
+_UncalledWorld :: struct(load : i64);
+_UncalledWatcher :: struct(w : &_UncalledWorld);
+_uncalled_watch :: (fn() -> Impl(Coroutine(_UncalledWatcher)(Yield := i64, Return := unit)))(
+  coro((first : _UncalledWatcher) => {
+    ()
+  })
+);
+test("an uncalled coroutine's resume type is declared after the types its fields name", {
+  // The file compiling is the test: nothing here calls `_uncalled_watch`.
+  assert(true, "compiled");
+});

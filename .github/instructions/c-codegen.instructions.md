@@ -218,6 +218,10 @@ Explicit allocators (`plans/reference/EXPLICIT_ALLOCATORS.md`):
 - **`size_of_val`** of a tail struct is `round_up(offsetof(tail) + len * sizeof(E), alignment)`; of `[E]`, `len * sizeof(E)`.
 - **`drop_in_place` of an unsized place** (`_emit_unsized_place_drop`, `src/codegen/exprs/rc-fns.yo`) drops a tail struct's fields, then loops over the elements; the loop variables are declared before the element drop is emitted (its code names them).
 
+## Type declaration order: collect before the passes, never declare ahead of them
+
+`generate_type_declarations` (`src/codegen/types/generation.yo`) declares every collected type after the types it holds. A type first met by `get_type_string` is recovered by the on-demand hook (`_on_demand_collect_and_declare`, `src/codegen/codegen-c.yo`): before the passes start (`CodeGenContext.type_declaration_passes_started`, e.g. a frame `preregister_gen_frames` lays out for a generator nobody calls) it only collects the type, and the passes declare it; during them it emits the body at once. `collect_type` does not follow a pointer field, so a phase that collects types after `collect_pointer_pointees` (the async and generator preregistration) is followed by another `collect_pointer_pointees`: a `HashMap(K, V)` collected there points to a `Tuple(K, V)` nothing else collects (issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md).
+
 ## Emission rules that sanitizers enforce
 
 Sanitizer flags (`--sanitize address|leak|undefined`, UBSan non-recovering) and leak testing: `testing.instructions.md`.

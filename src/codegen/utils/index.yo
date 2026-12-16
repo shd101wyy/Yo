@@ -389,6 +389,9 @@ CodeGenContext :: struct(
   /// which runs after every other declaration pass
   /// (issues/fixed/future-interface-body-emitted-before-its-result-type.md).
   type_declaration_passes_done : bool,
+  /// Set when generate_type_declarations starts. Before that, the on-demand
+  /// hook only collects a type it meets: the passes declare it in order.
+  type_declaration_passes_started : bool,
   /// Future interfaces whose forward typedef the hook emitted while the
   /// passes were still running, by C name: pass 5 emits their bodies, and
   /// generate_type_declarations emits any pass 5 did not reach (one the hook
@@ -567,6 +570,7 @@ impl(
       comptime_pointer_statics : HashMap(String, String).new(),
       on_demand_body_cnames : HashSet(String).new(),
       type_declaration_passes_done : false,
+      type_declaration_passes_started : false,
       on_demand_fwd_only : HashMap(String, TypeValue).new(),
       dyn_box_typedefs : HashSet(String).new(),
       dyn_impls : HashMap(String, DynImplEntry).new(),
@@ -1989,11 +1993,13 @@ get_type_string :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)
     ),
     // Dynamic dispatch type — a value struct { data ptr, vtable ptr } passed
     // by value: return the registered fat-pointer C type name (keyed by
-    // type_key).
+    // type_key). Before the declaration passes (an uncalled generator's
+    // frame naming a `&Dyn(T)` capture) the on-demand hook collects it, and
+    // pass 5 declares it.
     Rc(.DynT(_, _, _, _)) => match(
       context.get_type_c_name(type_key(t)),
       .Some(cn) => cn,
-      .None => __yo_panic("No C type name found for dynamic dispatch type")
+      .None => if(!context.type_declaration_passes_started, _lookup_named_c_type(t, context), __yo_panic("No C type name found for dynamic dispatch type"))
     ),
     Rc(.FnTraitT(_, _, _, _, _, _)) => __yo_panic("get_type_string: Fn-trait lowering is Phase 3/5 — not yet ported"),
     Rc(.FutureTraitT(_, _, _)) => __yo_panic("get_type_string: Future-trait lowering is Phase 5 — not yet ported"),
