@@ -366,7 +366,7 @@ main :: (fn() -> unit)({
 });
 ```
 
-A `&mut T` parameter cannot be combined with `sink(...)` (opposite calling conventions) or with `generic(...)`; a compile-time parameter carries the mode on its type (`comptime(x) : &mut T`). For chained calls, passing a `&mut T` parameter through to another function's `&mut T` parameter works as expected (the parameter already holds a borrow, so it is passed bare):
+A `&mut T` parameter cannot be combined with `generic(...)`; a compile-time parameter carries the mode on its type (`comptime(x) : &mut T`). For chained calls, passing a `&mut T` parameter through to another function's `&mut T` parameter works as expected (the parameter already holds a borrow, so it is passed bare):
 
 ```yo
 double :: (fn(n : &mut i32) -> unit)({

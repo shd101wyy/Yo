@@ -1781,7 +1781,7 @@ record_module_ordered_read :: (fn(importer : &String, target_module : &String, f
   });
   // Read through the cloning accessors (a plain `get` copies the map's
   // String keys / set elements out of storage), then store back through
-  // owned captures (`with_mut`'s callback is a sink parameter).
+  // owned captures (`with_mut`'s callback is a by-value parameter).
   // Taken out of the maps and stored back (HashSet is not Clone until its
   // own flip): a `get` copy is not the stored set once collections are
   // values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
@@ -2368,7 +2368,7 @@ reference_blanket_method_noted :: (fn(name : &String) -> bool)({
   g_reference_blanket_methods.with({ name_owned }(m) => m.contains_key(name_owned.clone()))
 });
 /// AST ids of closure literals evaluated as the DIRECT argument of a call to a
-/// borrowing parameter (neither `sink` nor `inout`): such a closure cannot
+/// borrowing parameter (neither by value nor `&mut`): such a closure cannot
 /// outlive the call, so it borrows its captures instead of owning them
 /// (plans/reference/VALUES_AND_OWNERSHIP.md decision 22; V3 applies it to a closure that
 /// captures a value that is not implicitly copyable).
@@ -2870,7 +2870,7 @@ begin_module_walk :: (
     .Some(first) => ast_expr_token(&first).*.module_path.*.clone(),
     .None => env.module_path().*.clone()
   );
-  // Owned key (`with_mut`'s callback is a sink parameter); the walk below
+  // Owned key (`with_mut`'s callback is a by-value parameter); the walk below
   // re-clones from `module_path` itself.
   fw_key := module_path.clone();
   g_finished_walks.with_mut({ fw_key }(m) => m.remove(&fw_key));
@@ -2934,7 +2934,7 @@ begin_module_walk :: (
       );
       si = (si + usize(1));
     });
-    // Owned key/value (`with_mut`'s callback is a sink parameter).
+    // Owned key/value (`with_mut`'s callback is a by-value parameter).
     msh_key := module_path.clone();
     msh_val := fnv1a64(&stmt_hash_state);
     _ := g_module_stmt_hash.with_mut({ msh_key, msh_val }(m) => m.insert(msh_key, msh_val));
@@ -2944,7 +2944,7 @@ begin_module_walk :: (
     match(
       defs.get(hi).cloned(),
       .Some(d) => {
-        // Owned key (`with_mut`'s callback is a sink parameter).
+        // Owned key (`with_mut`'s callback is a by-value parameter).
         dh_key := def_key(&module_path, d.*.index, &d.*.name);
         dh_val := d.*.src_hash();
         _ := g_def_hash.with_mut({ dh_key, dh_val }(m) => m.insert(dh_key, dh_val));
@@ -3938,7 +3938,7 @@ impl_in_flight_ctx_copy_at :: (fn(index : usize) -> Option(EvalContext))(
 /// RefCell (the field evaluators run on copies for exactly that reason).
 /// Sync an in-flight record's env and ctx at `index` in one trip: the field
 /// loops write the env they built and the ctx they ran under back into the
-/// stack entry. Borrows both at the call site (a sink body cannot hold
+/// stack entry. Borrows both at the call site (a by-value body cannot hold
 /// second-class captures), clones the env handle, and syncs the same ctx
 /// fields `_run_impl_field_in_place` lent out.
 sync_in_flight_ctx_at :: (fn(index : usize, env : &Environment, ctx : &EvalContext) -> unit)(

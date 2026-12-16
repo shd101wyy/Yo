@@ -142,7 +142,7 @@ count := i32(0);
 - **A borrowing closure is second-class**, and so is anything built from it (a
   copy, a tuple or record holding it, a closure capturing it). It may be bound
   to a local, called, and passed to a parameter, but never returned, stored in
-  a field or a `Dyn`, moved into a `sink` parameter, captured by an `io.async`
+  a field or a `Dyn`, moved into a by-value parameter, captured by an `io.async`
   body or used as a type argument (`ArrayList(type_of(f))`), and it may not
   outlive what it borrows (E0909). A `&mut` capture also makes the closure
   move-only (E0901 on a copy).
@@ -175,13 +175,13 @@ A closure with a capture list,
 typed `FnOnce(...)`, owns its by-value captures, so its body may move one out:
 
 ```yo
-take :: (fn(sink(t) : Token) -> i32)(t.n);
+take :: (fn(t : Token) -> i32)(t.n);
 t := Token(n : i32(5));
 (send : Impl(FnOnce() -> i32)) = ({ t }() => take(t)); // moves `t` out, no copy
 send(); // consumes `send`
 // send();                                               // E0901: `send` was moved by the call above
 
-run_once :: (fn(sink(f) : Impl(FnOnce() -> i32)) -> i32)(f());
+run_once :: (fn(f : Impl(FnOnce() -> i32)) -> i32)(f());
 k := i32(3);
 (add : Impl(Fn() -> i32)) = ({ k }() => k);
 run_once(add); // an `Fn` serves for one call
@@ -195,10 +195,10 @@ run_once(add); // an `Fn` serves for one call
   `FnMut(...)` closure is accepted wherever `FnOnce(...)` is required. An
   `FnOnce` closure passed where `Fn(...)` or `FnMut(...)` is required is E0913.
 - **Only an API the closure escapes into can call it once.** Take it by value,
-  `sink(f) : Impl(FnOnce(...))`; calling an `FnOnce` closure through a
+  `f : Impl(FnOnce(...))`; calling an `FnOnce` closure through a
   borrowed parameter is E0901. A closure that holds a reference cannot be
   moved into a by-value parameter (E0909), so a non-escaping callback is lent,
-  `f : &mut Impl(FnMut(...))`. Like every owned value, a `sink` closure called
+  `f : &mut Impl(FnMut(...))`. Like every owned value, a by-value closure called
   on some arms of a `cond`/`match` is dropped, uncalled, at the end of the
   others.
 - **Moving a capture out needs `FnOnce` and a capture list.** Against

@@ -297,8 +297,8 @@ export(main);
 | --- | --- |
 | `to_bytes()` | 一个新的、独立的 `ArrayList(u8)`，O(n) |
 | `into_bytes()` | 消耗字符串并把缓冲区移出，O(1) |
-| `String.from_bytes(sink(bytes))` | 接管列表，不检查 |
-| `String.from_utf8(sink(bytes))` | 校验后接管列表；否则返回 `Err(.InvalidUtf8(...))` |
+| `String.from_bytes(bytes)` | 接管列表，不检查 |
+| `String.from_utf8(bytes)` | 校验后接管列表；否则返回 `Err(.InvalidUtf8(...))` |
 | `to_cstr_checked()` | 字节加上结尾的 `\0`，用于 C 边界；字符串含 NUL 字节时返回 `Err(.InteriorNul(index))` |
 | `to_cstr()` | 字节加上结尾的 `\0`，不检查：遇到内部 NUL 时 C 只看到它之前的前缀 |
 
@@ -449,7 +449,7 @@ export(main);
 
 由于 `String` 之外的任何东西都不能写它的缓冲区，字节 API 只复制或移动，不出借：
 `to_bytes()` 返回一个独立的 `ArrayList(u8)`；`into_bytes()` 消耗字符串并把缓冲区
-移出（不复制）；`from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`
+移出（不复制）；`from_bytes(bytes)` / `from_utf8(bytes)`
 接管传入的列表。就地读取字节用 `len()`、`byte_at(i)`、`get_byte(i)` 和 `bytes()`；
 运行期的 `String` 没有 `s(i)`（见[元素访问](#元素访问si-与-byte_ati)）。
 

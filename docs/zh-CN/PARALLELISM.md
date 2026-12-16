@@ -57,20 +57,20 @@ impl(
   where(T <: Send),
   // 派生一个新的操作系统线程，运行给定的闭包。
   // 该闭包会获得自己的每线程 Io 事件循环。
-  spawn : (fn(sink(cb) : Impl(FnOnce(io : Io) -> T, Send)) -> Self),
+  spawn : (fn(cb : Impl(FnOnce(io : Io) -> T, Send)) -> Self),
   // 等待线程完成（阻塞），并取回它的结果。第二次调用会 panic。
   join : (fn(self : &Self) -> T),
   is_joined : (fn(self : &Self) -> bool)
 );
 ```
 
-线程体只运行一次，所以 `spawn` 以 `FnOnce` 接收并拥有它（`sink(cb)`）。带捕获列表的闭包
-（`{ t }(io : Io) => ...`）可以把捕获的值移出，而不必克隆，例如交给一个 `sink` 参数，或通过
+线程体只运行一次，所以 `spawn` 以 `FnOnce` 按值接收并拥有它（`cb : Impl(FnOnce(...))`）。带捕获列表的闭包
+（`{ t }(io : Io) => ...`）可以把捕获的值移出，而不必克隆，例如交给一个按值参数，或通过
 Channel 发送（该值必须是 `Send`）。没有移出的捕获值在线程体返回时被释放。普通闭包同样可以传入，因为 `Fn` 蕴含 `FnOnce`。
 
 ```yo
 Job :: struct(id : i32);
-run :: (fn(sink(j) : Job) -> i32)(j.id);
+run :: (fn(j : Job) -> i32)(j.id);
 job := Job(id : i32(7));
 t := Thread(i32).spawn({ job }(io : Io) => run(job)); // job 移入线程，无需克隆
 n := t.join(); // 7
@@ -156,10 +156,10 @@ ThreadPool.worker_count : (fn(self : &ThreadPool) -> usize);
 
 // 把任务交给线程池的共享队列：第一个空闲的工作线程取走它。
 // 这是模块级函数，不是方法。
-spawn : (fn(pool : &ThreadPool, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
+spawn : (fn(pool : &ThreadPool, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
 
 // 只把任务交给工作线程 worker（0 <= worker < pool.worker_count()）
-spawn_on : (fn(pool : &ThreadPool, worker : usize, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
+spawn_on : (fn(pool : &ThreadPool, worker : usize, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
 
 // 正在运行的线程池任务所在的工作线程；在其他线程上为 .None
 worker_id : (fn() -> Option(usize));
