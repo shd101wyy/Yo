@@ -199,6 +199,12 @@ The doc named the traits and their methods; the shapes not named are Rust's, and
   writes `w.write_all(s.as_bytes(), io)`, with `String.as_bytes -> &[u8]` added (Rust's). `BufReader.read_exact(n)`
   is the provided `read_exact(&mut [u8])`. `BufReader`'s fill moves its buffer into the task for the read and back:
   a `&mut` of the box's field may not cross the read's suspension (E0909).
+- It needs a seed that carries 24f339687 (v0.2.90 or later). The v0.2.89 seed stores a borrowed slice that an
+  `io.async` body captures as the slice's address instead of the fat pair
+  (`issues/fixed/2026-12-07-an-io-async-body-that-captures-a-str-reference-emits-invalid-c.md`; for a `&[u8]` the C
+  compiles and the length is garbage), and every implementor's `read`/`write` captures its slice. A stage 1 that
+  seed builds from this std therefore cannot read its own test files or write its C. With a stage 1 that has the fix
+  (one built from the base tree), the tree builds and passes.
 
 ## 4. Class D: divergences to keep, and to print in the pack and `docs/` so models stop expecting the Rust form
 
