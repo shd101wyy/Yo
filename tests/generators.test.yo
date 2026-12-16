@@ -564,6 +564,167 @@ test("a generator result's loan ends at its last use", {
   });
   assert(s == i32(43), "1 + 42");
 });
+// --- G7 where a generator is written: its capture list's loans --------------
+// issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md
+test("a local generator keeps its `&mut` capture's loan (G7, E0911)", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    g := gen({ &mut xs }() => {
+      xs.push(i32(42));
+      yield(i32(xs.len()));
+    });
+    ys := xs;
+    drop(ys);
+    for(g, _v => ());
+  }, "`g` borrows `xs` with `&mut` and is still live");
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    g := gen({ &mut xs }() => {
+      xs.push(i32(42));
+      yield(i32(xs.len()));
+    });
+    _n := xs.len();
+    for(g, _v => ());
+  }, "`g` borrows `xs` with `&mut` and is still live");
+});
+test("a local generator keeps the loan of a reference binding it captures (G7, E0911)", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    b := &mut xs;
+    g := gen({ b }() => {
+      b.push(i32(42));
+      yield(i32(b.len()));
+    });
+    ys := xs;
+    drop(ys);
+    for(g, _v => ());
+  }, "`g` borrows `xs` with `&mut` and is still live");
+});
+test("a local generator freezes its `&` capture (G7, E0911)", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    mut(g) := gen({ &xs }() => {
+      yield(i32(xs.len()));
+    });
+    xs.push(i32(2));
+    _v := g.next();
+  }, "`g` borrows `xs` with `&` and is still live");
+});
+test("a local coroutine keeps its `&mut` capture's loan (G7, E0911)", {
+  comptime_expect_error({
+    mut(log) := ArrayList(i32).new();
+    mut(c) := coro({ &mut log }(first : i32) => {
+      log.push(first);
+      x := yield(i32(log.len()));
+      log.push(x);
+      i32(0)
+    });
+    _a := c.resume(i32(1));
+    ys := log;
+    drop(ys);
+    _b := c.resume(i32(2));
+  }, "`c` borrows `log` with `&mut` and is still live");
+});
+comptime_expect_error(
+  _g7_returns_borrow_of_local :: (fn() -> Impl(Iterator(Item := i32)))({
+    mut(xs) := ArrayList(i32).new();
+    gen({ &mut xs }() => {
+      xs.push(i32(42));
+      yield(i32(xs.len()));
+    })
+  }),
+  "Cannot return a value holding `xs`: the origin names a local of this function"
+);
+comptime_expect_error(
+  _g7_returns_bound_borrow_of_local :: (fn() -> Impl(Iterator(Item := i32)))({
+    xs := ArrayList(i32).new();
+    g := gen({ &xs }() => {
+      yield(i32(xs.len()));
+    });
+    g
+  }),
+  "Cannot return a value holding `xs`: the origin names a local of this function"
+);
+/// A generator that borrows what the caller lent may be returned, bound or not
+/// (G7: a reference parameter's origin forwards), and so may one whose
+/// function states an `ensures`, which binds the result to a hidden name.
+_g7_forward_bound :: (fn(xs : &mut ArrayList(i32)) -> Impl(Iterator(Item := i32)))({
+  g := gen({ ys : &mut xs.* }() => {
+    ys.push(i32(5));
+    yield(i32(ys.len()));
+  });
+  g
+});
+_g7_forward_checked :: (fn(xs : &mut ArrayList(i32), ensures(true)) -> Impl(Iterator(Item := i32)))({
+  g := gen({ ys : &mut xs.* }() => {
+    ys.push(i32(7));
+    yield(i32(ys.len()));
+  });
+  g
+});
+test("a local generator that borrows a parameter is returned (G7)", {
+  mut(xs) := ArrayList(i32).new();
+  mut(n) := i32(0);
+  for(_g7_forward_bound(&mut xs), v => {
+    n = (n + v);
+  });
+  for(_g7_forward_checked(&mut xs), v => {
+    n = (n + v);
+  });
+  assert((n == i32(3)) && (xs.len() == usize(2)), "each generator pushed into the caller's list");
+});
+test("a local generator that borrows is not Escapable (G7, E0909)", {
+  comptime_expect_error({
+    xs := ArrayList(i32).new();
+    _shared := Rc.new(
+      gen({ &xs }() => {
+        yield(i32(xs.len()));
+      })
+    );
+  }, "requires an `Escapable` type");
+  comptime_expect_error({
+    xs := ArrayList(i32).new();
+    g := gen({ &xs }() => {
+      yield(i32(xs.len()));
+    });
+    io.spawn(
+      io.async({ g }(io : Io) => {
+        for(g, _v => ());
+      })
+    );
+  }, "cannot be spawned");
+});
+test("a local generator's loans end at its last use", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  g := gen({ &mut xs }() => {
+    xs.push(i32(42));
+    yield(i32(xs.len()));
+  });
+  mut(seen) := i32(0);
+  for(g, v => {
+    seen = v;
+  });
+  b := &mut xs;
+  h := gen({ b }() => {
+    b.push(i32(7));
+    yield(i32(b.len()));
+  });
+  for(h, v => {
+    seen = (seen + v);
+  });
+  mut(r) := gen({ &xs }() => {
+    yield(i32(xs.len()));
+  });
+  n := xs.len();
+  seen = (seen + match(r.next(), .Some(v) => v, .None => i32(0)));
+  xs.push(i32(9));
+  ys := xs;
+  assert((seen == i32(2 + 3 + 3)) && (n == usize(3)) && (ys.len() == usize(4)), "each generator wrote or read the list before it moved");
+});
 // --- recursion through a box (GENERATORS.md §4, G12; G-2) --------------------
 TreeNode :: struct(value : i32, left : i32, right : i32);
 derive(TreeNode, Copy, Clone);
