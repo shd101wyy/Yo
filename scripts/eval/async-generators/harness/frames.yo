@@ -1,0 +1,61 @@
+// ---- the harness: do not edit below this line ----
+// The chunks are the parts of `text` between `|` bytes.
+_harness_reader :: (fn(text : &str) -> ChunkReader)({
+  all := String.from(text);
+  mut(cs) := ArrayList(String).new();
+  mut(start) := usize(0);
+  mut(i) := usize(0);
+  while(i < all.len(), {
+    cond(
+      (all.as_str().as_bytes()(i) == u8(124)) => {
+        cs.push(all.substring(start, i));
+        start = (i + usize(1));
+      },
+      true => ()
+    );
+    i = (i + usize(1));
+  });
+  cs.push(all.substring(start, all.len()));
+  ChunkReader(chunks : cs, at : usize(0))
+});
+_harness_frames :: (fn(label : &str, r : ChunkReader, io : Io) -> unit)({
+  mut(s) := frames(r);
+  mut(n) := i32(0);
+  mut(bytes) := i32(0);
+  mut(c) := i64(0);
+  mut(empty) := i32(0);
+  while(true, {
+    match(
+      io.await(s.next(io)),
+      .Some(f) => {
+        n = (n + i32(1));
+        bytes = (bytes + i32(f.len()));
+        cond(
+          (f.len() == usize(0)) => {
+            empty = (empty + i32(1));
+          },
+          true => ()
+        );
+        mut(h) := i64(7);
+        mut(i) := usize(0);
+        while(i < f.len(), {
+          h = (((h * i64(131)) + i64(f.as_str().as_bytes()(i))) % i64(1000000007));
+          i = (i + usize(1));
+        });
+        c = (((c * i64(31)) + h) % i64(1000000007));
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  println(`frames-${label} ${n} bytes ${bytes} empty ${empty} ${c}`);
+});
+main :: (fn(io : Io) -> unit)({
+  _harness_frames("split", _harness_reader("ab|c\nde|\n\nf|g\nh"), io);
+  _harness_frames("aligned", _harness_reader("one\n|two\n|three\n"), io);
+  _harness_frames("bytewise", _harness_reader("x|y|z|\n"), io);
+  _harness_frames("one-byte", _harness_reader("a"), io);
+  _harness_frames("blank", _harness_reader("\n||\n"), io);
+});
+export(main);
