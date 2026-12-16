@@ -360,6 +360,12 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 
 **Important**: Each return path must return a concrete type, not different types that happen to implement the same trait.
 
+The common case is an iterator. A function that returns
+`Impl(Iterator(Item := T))` writes its body as a `gen` block, with no struct
+and no `Iterator` impl ([GENERATORS.md](./GENERATORS.md)); std's
+`HashMap.keys()`, `HashMap.values()`, `Regex.find_iter` and `error_chain` are
+written so.
+
 ### Impl with Multiple Traits
 
 ```yo

@@ -96,6 +96,12 @@ from the function around it; in an `io.async` body it works over an awaited
 result, `try(io.await(f))`. A `test(...)` body returns no value, so `try`
 is not available there: `match` the value, or call `expect`.
 
+In a `gen` body, `try` ends the generator, which returns nothing: the item
+type must be a `Result` (E0946 otherwise), and on `.Err(e)` the generator
+yields `.Err(From.from(e))` as its last item. In a `coro` body it completes
+the coroutine with the failure as its result
+([GENERATORS.md](./GENERATORS.md)).
+
 To recover instead of passing the failure on, `match` at the call. The arms
 see the caller's locals:
 

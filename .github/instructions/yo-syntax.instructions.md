@@ -784,6 +784,12 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
 - A user type is a source by `impl(generic(p : Origin), &(C, p), IntoIterator(Item : &(T, p), IntoIter : MyCursor(p), …))`
   over a cursor struct holding `&(C, p)`.
 - `for(x, arr, { body })` (3 arguments) is not valid source.
+- **A function that returns an iterator writes a `gen` block**, not a cursor struct and an impl:
+  `f :: (fn(xs : &ArrayList(T)) -> Impl(Iterator(Item := &T)))(gen({ xs }() => { for(xs, x => { yield(x); }); }))`.
+  The closure has no parameter (a capture list brings values in); `yield(v)` hands out an item; `return()` or
+  the body's end finishes it. Its type has no name, so an `IntoIterator` impl (which names `IntoIter`) still
+  needs a cursor struct. A recursive generator boxes its call; one that borrows keeps an explicit stack
+  (E0944). Rules and diagnostics: `docs/en-US/GENERATORS.md`.
 - **Async iteration is the written-out loop** (`std/async/stream.yo`):
   `mut(s) := stream; while(true, { n := io.await(s.next(io)); match(n, .Some(x) => body, .None => { break; }) });`.
   An `io.await` inside a function the task calls BLOCKS instead of suspending, so there is no named loop

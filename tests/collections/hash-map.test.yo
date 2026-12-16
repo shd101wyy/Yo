@@ -1245,6 +1245,26 @@ test("keys and values lend a borrowed map; cloned() collects a snapshot", {
   });
   assert(m.is_empty() && (ks.len() == usize(3)), "the snapshot outlives the removes");
 });
+// GENERATORS G-4: `keys()` and `values()` are generators over the borrowed
+// map: the adapters take them, a manual walk ends, and an ended one stays
+// ended.
+test("keys and values are generators: adapters, a manual walk, fused", {
+  mut(m) := HashMap(i32, String).new();
+  m.insert(i32(1), `a`);
+  m.insert(i32(2), `bb`);
+  assert(m.keys().count() == usize(2), "count");
+  assert(m.keys().copied().fold(i32(0), (acc, k) => (acc + k)) == i32(3), "1 + 2");
+  mut(vs) := m.values();
+  (mut(len) : usize) = usize(0);
+  (mut(steps) : usize) = usize(0);
+  while(steps < usize(4), steps = (steps + usize(1)), {
+    match(vs.next(), .Some(v) => {
+      len = (len + v.len());
+    }, .None => ());
+  });
+  assert(len == usize(3), "each value once, then .None");
+  assert(vs.next().is_none(), "fused");
+});
 test("values_mut and iter_mut write the values in place; iter lends each pair", {
   mut(m) := HashMap(i32, i32).new();
   m.insert(i32(1), i32(10));
