@@ -102,6 +102,24 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-16): the framer's refills bind the received bytes (COROUTINES C-4)
+
+`std/http/wire.yo` is in the compiler's own build graph (`src/version-cache.yo` → `std/http/client` →
+`wire.yo`), so the seed compiles `message_framer`. Three `coro` bugs fixed in v0.2.91 (lane `v0291/coro-s2`) made
+its body take shapes the v0.2.89 seed accepts: each refill is `data = _appended(data, yield(()))`, binding no
+received argument, and the resume type is `&ArrayList(u8)`. With the v0.2.89 seed, the natural refill
+`bytes := yield(()); n_in = _append(&mut data, bytes);` (an `_append` that lends `data` `&mut`) is E0942 at the
+`yield`.
+
+**Once `SEED_VERSION` is v0.2.91 or later:** the four refills bind the received bytes and append through a `&mut`
+lend (`issues/fixed/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md`,
+`issues/fixed/2026-12-16-a-coro-local-lent-mut-beside-a-borrowed-resume-argument-is-e0942.md`); the comment above
+the first refill goes. The resume type may become `&[u8]`
+(`issues/fixed/2026-12-16-a-coro-whose-resume-type-is-a-slice-reference-emits-invalid-c.md`), which also needs an
+append from a slice (`ArrayList` has `extend_from_ptr`, no slice form) and the driver lending
+`buf_store.as_slice()`; that is a design choice for the framer's API, not a repair. `tests/http/wire.test.yo` covers
+both.
+
 ## Seed-gated follow-up (2026-12-11): std's panics report the caller (C6 Generation B, VERDICTS-108 §4)
 
 **Generation A (v0.2.88):** the compiler has `source_location()`, `caller_location()` (legal only as the whole `?=`

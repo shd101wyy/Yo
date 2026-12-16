@@ -653,9 +653,13 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
         true => usize(0)
       );
       // Each refill hands the `yield` straight to the call that consumes it
-      // and binds no received argument: a binding of one is called live
-      // across every later `yield`
-      // (issues/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md).
+      // and binds no received argument: the v0.2.89 seed, which compiles this
+      // file, calls a binding of one live across every later `yield`, and a
+      // `&mut data` lent beside it a carrier of the argument's origin
+      // (issues/fixed/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md,
+      // issues/fixed/2026-12-16-a-coro-local-lent-mut-beside-a-borrowed-resume-argument-is-e0942.md).
+      // `bytes := yield(()); n_in = _append(&mut data, bytes);` waits for a
+      // seed with the fixes (plans/backlog/SEED_VERSION_AUTOMATION.md).
       before := data.len();
       data = _appended(data, yield(()));
       n_in = (data.len() - before);

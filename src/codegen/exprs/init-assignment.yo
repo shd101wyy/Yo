@@ -21,7 +21,7 @@
 { counted_handle_retain_code, generate_drop_code_for_value } :: import("./drop-dup.yo");
 { type_is_sized } :: import("../../types/utils.yo");
 { get_state_machine_field_name, sm_slot_of, sm_move_flag_of, sm_local_field_name, sm_storage_id } :: import("../async/state-machine-naming.yo");
-{ get_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, get_variable_name_for_codegen_at } :: import("../utils/index.yo");
+{ get_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, get_variable_name_for_codegen_at, borrow_capture_place_is_fat, unsized_place_fat_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { static_dispatch_callee_return_type } :: import("../functions/declarations.yo");
 /// True if `s` is all ASCII digits (non-empty).
@@ -442,6 +442,15 @@ generate_local_borrow_repoint :: (fn(expr : &AstExpr, indent : &String, context 
   );
   // The pointer: `cur`'s reads are `(*cur)`, so its C lvalue is inside.
   name_code := _call_generate_expr(&name_expr, indent.clone(), context);
+  // A reference to an UNSIZED pointee (`&[T]`, `&str`, `&Dyn(T)`) is the fat
+  // pair itself (decision 49): `cur`'s C local holds the pair, read as it is
+  // or as the place `(*F)`, and the re-point stores the new place's pair, from
+  // a reference value or a place alike.
+  if(match(context.base.get_expr_info(&name_expr), .Some(n_ei) => borrow_capture_place_is_fat(&n_ei.ty()), .None => false), {
+    fat_code := _call_generate_expr(&rhs, indent.clone(), context);
+    context.base.emitter.emit_string_line(`${indent}${unsized_place_fat_code(&name_code)} = ${unsized_place_fat_code(&fat_code)};`);
+    return(String.from(""));
+  });
   if(!(name_code.starts_with("(*") && name_code.ends_with(")")), {
     return(codegen_fatal_expr(`re-point of "${ast_expr_token(&name_expr).*.value.*}": the borrow lowered to ${name_code}, not a pointer read`));
   });
