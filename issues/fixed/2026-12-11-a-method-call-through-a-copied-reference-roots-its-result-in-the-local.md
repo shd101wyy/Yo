@@ -54,3 +54,22 @@ gives E0911 the same way. Calling a function that names the origin,
 Give a projection call whose receiver is a reference-typed local the origin of that reference's type, not the
 local. A test in `tests/origins/` stores `cur.name()` through `w` (accepted) and still rejects a store of a
 reference to `cur` itself.
+
+## Fix
+
+Fixed 2026-12-16 on `v0291/s2-origins` (lane `v91-s2-origins`), by the fix of
+`issues/fixed/2026-12-16-a-projection-bound-to-a-local-through-a-reference-field-is-rooted-in-self.md`, which has the
+same root: a shared reference VALUE a call reads through was rooted at the place storing it, not where it points. The
+receiver step of `_origin_carrying_roots_shallow` (`src/evaluator/utils.yo`) pushed the receiver's own place, `cur`;
+it now asks `reference_value_root_held`, and a `&` payload binding of a `match` whose held set is recorded (`cur`'s
+is empty: its reference came from the caller, under `p`) gives the call no root of this function. A `&mut` payload is
+not taken (a reborrow through it keeps the binding). The reproducer was E0912 on the stage 1 of `integ/v0290`
+`06323fc7f` and checks clean with the lane's.
+
+**Tests.** `tests/origins/reference-read-rule.test.yo`, "a method call through a copied & payload is rooted at the
+reference's origin" (the reproducer, run: the stored name is the holder's string), and
+`tests/origins/unsound/copied-payload-store-local-through-mut-holder.yo` (`expect: E0912`): storing a reference to a
+local of the callee through the same holder stays rejected.
+
+`std/error.yo`'s `ErrorChain.next` still calls `_source_of`, the workaround this doc names; it can call
+`cur.source()` directly now (not changed here).
