@@ -85,10 +85,23 @@ rec=0`).
   husk (the body's entry env), where `a` does not exist. So the destructure declared a C local, while
   every read resolved `a` through its own atom's `source_variable` and rendered the slot.
 
-The same lost record kept the name out of the liveness walk wherever the reads did not resolve it either.
-In a `gen` body the destructure and the reads after the `yield` were both C locals of the step, so
-`next()` read an uninitialized local (`{ rows, more } := page` then `yield`: `more` read `false`). A
-`coro` body read zeroed frame fields (`a 0 b false`), as `io.async` does.
+### A second cause in `gen` and `coro` bodies
+
+With the release fixed, a `coro` body still printed `a 0 b false`, even with `YO_SCOPE_RELEASE=off` and
+even for an explicit `{ a : a }`. In a `gen` body, plain-value names stayed C locals of the step too.
+
+The live walk (`compute_cross_boundary_variables`, `src/codegen/async/state-machine.yo`) handled a `:=`
+by declaring the pattern's first argument as the one bound name. A shorthand `{ a, b }` (`_(a : a, …)`)
+has no name there, and a tuple `(a, b)` names only its first element. The other names were never
+declared.
+
+A yield-only body's walk is `precise`. In it, every atom's result temp is noted (`_lv_note_temp`), and
+a read atom carries its own name as `variable_name`. The field decision found no declared variable for
+`a`, took the "temp" named `a`, whose range ends at the read, and gave `a` no frame field. An `io.async`
+body's walk is not precise, so an undeclared name kept its field.
+
+A move-only part (`{ rows, more }`) escaped this through its scope-end drop. Plain values did not: a
+`gen` read a dead C local (garbage, or the old bytes by chance), and a `coro` read zeroes.
 
 Shapes checked against the seed and a pre-fix tree binary:
 
@@ -98,14 +111,17 @@ Shapes checked against the seed and a pre-fix tree binary:
 | `{ a, b } := p` before the first await, read after it | wrong (`-1`: `b` read `false`) |
 | `{ a, b } := p` in a `while` body with an await | wrong on every iteration |
 | `{ rows, more } := page` of an awaited move-only record | wrong |
-| `{ a, b } := p` in a `coro` body across its `yield` | `a 0 b false` |
+| `{ a, b } := p` or `{ a : a, b : b } := p` in a `coro` body across its `yield` | `a 0 b false` (both causes) |
 | `{ rows, more } := page` in a `gen` body across a `yield` | rows lost (uninitialized local) |
+| `{ a, b } := p` of plain values in a `gen` body across a `yield` | dead C local (the live walk) |
 | tuple `(a, b) := t`, rename `{ a : x }`, explicit `{ a : a }` | correct (two nodes) |
 | `match` arm `.Some(p)`, `.Rect({ width, height })`, nested `.Some(Pair(a, b))` across an await | correct (match notes its own binding atoms) |
 
 ## Fix
 
-`scope_release_body` (`src/expr-info.yo`) reads an id's binding note without taking it
+Two changes.
+
+**The release.** `scope_release_body` (`src/expr-info.yo`) reads an id's binding note without taking it
 (`g_scope_bound.get`), so every info of that id released in the pass answers it. It removes the notes it
 used once the pass ends. Two infos for one id are both released with the bound variable, and the
 destructure finds the task slot or frame field.
@@ -113,15 +129,22 @@ destructure finds the task slot or frame field.
 The fix is in the release, not in the destructurer. A binding note belongs to an id, and nothing stops
 another binder from logging one id twice in a body.
 
+**The live walk.** The `:=` arm declares every name of the node's runtime destructurings, each resolved at
+its binding atom. The emitter and the walk share that lookup, `pattern_binding_atom_key`
+(`src/codegen/async/state-machine-naming.yo`, formerly `_binding_atom_key` in
+`init-assignment.yo`).
+
 ## Regression test
 
 - `tests/async-await.test.yo`, four cases before section 11: a shorthand record destructure after an
   await, before an await, in a loop body, and of an awaited move-only record.
 - `tests/coroutines.test.yo`: "a shorthand record destructure in a coro body is read after the yield".
 - `tests/generators.test.yo`: "a shorthand record destructure in a gen body is read after the next
-  yield".
+  yield" (a move-only part) and "a shorthand record destructure of plain values in a gen body is read
+  after the next yield". The second steps another generator in between, so the dead local's stack bytes
+  are overwritten. It fails on a build with only the release fix.
 
-All six fail on a pre-fix tree binary and pass after the fix. The coroutine case was checked as an extract,
+All seven fail on a pre-fix tree binary and pass after both changes. The coroutine case was checked as an extract,
 because the pre-fix binary did not compile the filtered `coroutines.test.yo` batch even unmodified.
 
 The async cases sit before the file's first swallowed def-time trial. Placed at the end of the file, they
