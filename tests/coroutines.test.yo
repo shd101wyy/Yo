@@ -1628,3 +1628,196 @@ test("a Dyn(Coroutine(R)) that binds no Yield and no Return cannot resume (E0614
     _g := (fn(c : &mut Dyn(Coroutine(i64)(Yield := i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
   }, "names the associated type Return, which the Dyn does not bind");
 });
+// --- found by the v0.2.90 wire lane (COROUTINES C-4) ------------------------
+// A `yield` at an unsized reference resume type (`&[u8]`, `&str`) is the
+// argument's fat pair, as an unsized projection call's result is: it was cast
+// to `Slice(u8)*`, which C cannot spell, and the binding's operand slot was
+// typed `[u8]`, a flexible array member in the middle of the frame
+// (issues/fixed/2026-12-16-a-coro-whose-resume-type-is-a-slice-reference-emits-invalid-c.md);
+// the re-point stores the pair
+// (issues/fixed/2026-12-16-an-unsized-reference-binding-cannot-be-re-pointed.md).
+_coro_slice_total :: (fn() -> Impl(Coroutine(&[u8])(Yield := usize, Return := usize)))(
+  coro((first : &[u8]) => {
+    mut(total) := first.len();
+    mut(chunk) := yield(total);
+    total = (total + chunk.len());
+    chunk = yield(total);
+    total = (total + chunk.len());
+    yield(total);
+    total
+  })
+);
+_str_lens :: (fn(a : &str, b : &str) -> usize)(a.len() + b.len());
+/// A captured `&str` before a `yield` in a later operand is held across it as
+/// its fat pair.
+_coro_str_total :: (fn(prefix : &str) -> Impl(Coroutine(&str)(Yield := usize, Return := usize)))(
+  coro({ prefix }(first : &str) => {
+    mut(total) := first.len();
+    s := yield(total);
+    total = (total + _str_lens(prefix, s));
+    total = (total + _str_lens(prefix, yield(total)));
+    yield(total);
+    total
+  })
+);
+test("a coroutine resumed with a slice or a str reference", {
+  a := [u8(1), u8(2), u8(3)];
+  b := [u8(4), u8(5)];
+  mut(c) := _coro_slice_total();
+  match(c.resume(unsize(&a)), .Yielded(n) => assert(n == usize(3), "3"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(unsize(&b)), .Yielded(n) => assert(n == usize(5), "3 + 2"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(unsize(&a)), .Yielded(n) => assert(n == usize(8), "5 + 3"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(unsize(&b)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == usize(8), "the discarded argument is not counted"));
+  mut(d) := _coro_str_total("ab");
+  match(d.resume("xyz"), .Yielded(n) => assert(n == usize(3), "3"), .Complete(_) => assert(false, "not done"));
+  match(d.resume("q"), .Yielded(n) => assert(n == usize(6), "3 + 2 + 1"), .Complete(_) => assert(false, "not done"));
+  match(d.resume("rs"), .Yielded(n) => assert(n == usize(10), "6 + 2 + 2"), .Complete(_) => assert(false, "not done"));
+  match(d.resume(""), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == usize(10), "10"));
+});
+// A call that lends a body local `&mut` beside a borrowed resume argument
+// makes the local a carrier of the argument's origin only when the local's
+// type can hold a borrow: an `ArrayList(u8)` cannot
+// (issues/fixed/2026-12-16-a-coro-local-lent-mut-beside-a-borrowed-resume-argument-is-e0942.md).
+_take_bytes :: (fn(data : &mut ArrayList(u8), bytes : &ArrayList(u8)) -> usize)({
+  mut(i) := usize(0);
+  while(i < bytes.len(), {
+    data.push(bytes(i));
+    i = (i + usize(1));
+  });
+  bytes.len()
+});
+_coro_collect :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return := usize)))(
+  coro((first : &ArrayList(u8)) => {
+    mut(data) := ArrayList(u8).new();
+    mut(n) := _take_bytes(&mut data, first);
+    while(n > usize(0), {
+      bytes := yield(data.len());
+      n = _take_bytes(&mut data, bytes);
+    });
+    data.len()
+  })
+);
+_keep_maybe :: (fn(s : &mut Option(&World), w : &World) -> unit)(());
+test("a local lent `&mut` beside a borrowed resume argument", {
+  mut(a) := ArrayList(u8).new();
+  a.push(u8(1));
+  a.push(u8(2));
+  mut(c) := _coro_collect();
+  match(c.resume(&a), .Yielded(k) => assert(k == usize(2), "two"), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&a), .Yielded(k) => assert(k == usize(4), "four"), .Complete(_) => assert(false, "yielded"));
+  empty := ArrayList(u8).new();
+  match(c.resume(&empty), .Yielded(_) => assert(false, "complete"), .Complete(k) => assert(k == usize(4), "four at the end"));
+  // A local whose type can hold the argument's borrow is still a carrier.
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      mut(slot) := Option(&World).None;
+      _keep_maybe(&mut slot, first);
+      yield(i64(0));
+      slot.is_some()
+    });
+  }, "`slot` is live across this `yield`");
+});
+// A binding of a borrowed resume argument has no drop, whatever its referent
+// (`ArrayList(u8)` is move-only), and a binding of a nested block is in scope
+// to that block's end, not the body's: each alone made `a := yield(())` in
+// one loop live across a later loop's `yield`
+// (issues/fixed/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md).
+_coro_count_to_four :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := usize)))(
+  coro((first : &ArrayList(u8)) => {
+    mut(n) := first.len();
+    while(n < usize(2), {
+      a := yield(());
+      n = (n + a.len());
+    });
+    while(true, {
+      cond(
+        (n >= usize(4)) => {
+          return(n);
+        },
+        true => ()
+      );
+      b := yield(());
+      n = (n + b.len());
+    });
+    n
+  })
+);
+/// The binding's own block holds a `yield` and then a `return`.
+_coro_count_in_one_loop :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return := usize)))(
+  coro((first : &ArrayList(u8)) => {
+    mut(n) := first.len();
+    while(true, {
+      a := yield(n);
+      n = (n + a.len());
+      yield(n);
+      cond(
+        (n >= usize(4)) => {
+          return(n);
+        },
+        true => ()
+      );
+    });
+    n
+  })
+);
+/// A value with drop glue that carries the argument's origin, dropped at
+/// the end of the first loop's body.
+_coro_watch_then_count :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := i64)))(
+  coro((first : &World) => {
+    mut(n) := first.load;
+    while(n < i64(2), {
+      w := yield(n);
+      h := Watcher(w : w);
+      n = (n + h.w.load);
+    });
+    while(true, {
+      cond(
+        (n >= i64(4)) => {
+          return(n);
+        },
+        true => ()
+      );
+      v := yield(n);
+      n = (n + v.load);
+    });
+    n
+  })
+);
+test("a resume binding in a loop is in scope to its loop body's end", {
+  mut(one) := ArrayList(u8).new();
+  one.push(u8(1));
+  mut(c) := _coro_count_to_four();
+  match(c.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&one), .Yielded(_) => assert(false, "complete"), .Complete(k) => assert(k == usize(4), "four"));
+  mut(d) := _coro_count_in_one_loop();
+  (mut(i) : usize) = usize(0);
+  while(i < usize(6), i = (i + usize(1)), {
+    match(d.resume(&one), .Yielded(_) => (), .Complete(_) => assert(false, "yielded"));
+  });
+  match(d.resume(&one), .Yielded(_) => assert(false, "complete"), .Complete(k) => assert(k == usize(4), "four after seven resumes"));
+  g_watch_reads = i64(0);
+  mut(e) := _coro_watch_then_count();
+  lent := World(tick : u64(0), load : i64(1));
+  match(e.resume(&lent), .Yielded(n) => assert(n == i64(1), "1"), .Complete(_) => assert(false, "yielded"));
+  match(e.resume(&lent), .Yielded(n) => assert(n == i64(2), "2"), .Complete(_) => assert(false, "yielded"));
+  match(e.resume(&lent), .Yielded(n) => assert(n == i64(3), "3"), .Complete(_) => assert(false, "yielded"));
+  match(e.resume(&lent), .Yielded(_) => assert(false, "complete"), .Complete(n) => assert(n == i64(4), "4"));
+  r := g_watch_reads;
+  assert(r == i64(1), "the watcher is dropped once, at its loop body's end");
+  // A value with drop glue that carries the origin is still live across a
+  // `yield` of its own block before its drop.
+  comptime_expect_error({
+    _c := coro((first : &World) => {
+      mut(n) := first.load;
+      while(n < i64(2), {
+        w := yield(n);
+        h := Watcher(w : w);
+        n = (n + h.w.load);
+        yield(n);
+      });
+      n
+    });
+  }, "`h` is live across this `yield`");
+});

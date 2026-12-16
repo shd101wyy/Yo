@@ -2132,6 +2132,13 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
 /// counted handle). A plain-data value that only lacks `Copy`, such as a
 /// struct of references, has no drop to run (COROUTINES §3, Q11).
 _drop_reads :: (fn(t : &TypeValue) -> bool)(type_contains_rc_cell_or_move_only(t));
+/// The value of `e`, of type `t`, is read by its drop. A projection call (a
+/// call of a `-> &T` function, a `yield` at a reference resume type) is typed
+/// as its pointee, but its value is a reference: a binding or a temporary
+/// that holds it has no drop.
+_value_drop_reads :: (fn(e : &AstExpr, t : &TypeValue, ctx : &EvalContext) -> bool)(
+  projection_call_mode_of(e, ctx).is_none() && _drop_reads(t)
+);
 /// Note `key` as a ρ-binding.
 _note_rho :: (fn(c : &mut _BodyCheck, key : String, name : String, drops : bool) -> unit)({
   if(!c.rho.contains(key.clone()), {
@@ -2144,12 +2151,12 @@ _note_rho :: (fn(c : &mut _BodyCheck, key : String, name : String, drops : bool)
   });
 });
 /// Note the temporary `tv`, which holds the ρ-value of `x`.
-_note_rho_temp :: (fn(c : &mut _BodyCheck, tv : &Variable, x : &AstExpr) -> unit)({
+_note_rho_temp :: (fn(c : &mut _BodyCheck, tv : &Variable, x : &AstExpr, ctx : &EvalContext) -> unit)({
   key := _decl_key(&tv.*.*.token);
   if(!c.rho_temps.contains(key.clone()), {
     c.rho_temps.insert(key.clone());
   });
-  _note_rho(c, key, ast_expr_to_string(x), _drop_reads(&variable_slot_type(tv)));
+  _note_rho(c, key, ast_expr_to_string(x), _value_drop_reads(x, &variable_slot_type(tv), ctx));
 });
 /// The temporary the evaluator holds the value of `x` in (an assignment's
 /// is the old value it replaces), when it made one.
@@ -2262,7 +2269,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
         _declaration(&x),
         .Some(d) => if(_carries_rho(&d.1, c, ctx) && !match(_declared_type(&x, ctx), .Some(dt) => _projection_copied(&d.1, &dt, ctx), .None => false), {
           nt := ast_expr_token(&d.0);
-          drops := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&d.1)), .Some(di) => _drop_reads(&di.ty()), .None => false);
+          drops := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&d.1)), .Some(di) => _value_drop_reads(&d.1, &di.ty(), ctx), .None => false);
           _note_rho(c, _decl_key(&nt), nt.*.value.*.clone(), drops);
         }),
         .None => ()
@@ -2295,7 +2302,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
         .Some(tv) => {
           holds_rho := match(_assigned_binding(&x, ctx), .Some(av) => c.rho.contains(_decl_key(&av.*.token)), .None => _carries_rho(&x, c, ctx));
           if(holds_rho, {
-            _note_rho_temp(c, &tv, &x);
+            _note_rho_temp(c, &tv, &x, ctx);
           });
         },
         .None => ()
@@ -2307,7 +2314,10 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
         if(_carries_rho(&st.value, c, ctx), {
           match(
             _place_root(&st.target, ctx),
-            .Some(r) => if(!r.through_ref && _is_body_local(&r.var, c), {
+            // A store into a value whose type holds no borrow keeps nothing
+            // of the stored value's borrow (`take(&mut data, bytes)` with
+            // `data : ArrayList(u8)`).
+            .Some(r) => if(!r.through_ref && _is_body_local(&r.var, c) && _var_holds_borrow(&r.var), {
               _note_rho(c, _decl_key(&r.var.*.token), r.var.*.name.clone(), _drop_reads(&variable_slot_type(&r.var)));
             }),
             .None => ()
@@ -2599,7 +2609,9 @@ _collect_drop_scopes :: (fn(e : &AstExpr, block_end : u32, c : &mut _BodyCheck, 
         }),
         Rc(.Atom(_, _)) => ()
       );
-      inner_end := if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), _max_char_in(&x, &c.module_path, block_end), block_end);
+      // A nested block ends at its own last token, before the enclosing
+      // block's end.
+      inner_end := if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), _max_char_in(&x, &c.module_path, u32(0)), block_end);
       kids := _body_children(&x);
       (ki : usize) = usize(0);
       while(ki < kids.len(), ki = (ki + usize(1)), {
