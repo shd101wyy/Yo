@@ -79,7 +79,7 @@ n := t.join(); // 7
 `Thread` 是只能移动（move-only）的值：它的操作系统句柄、joined 标志和结果通道都放在一个
 `Box` 里，因此每个线程恰好只有一个句柄，未 join 就被释放时只会 detach 一次。`t2 := t`
 会移动句柄，留下两个所有者的复制是 E0901。用 `&t` 借出，或把它移动到要 join 的地方。由于
-`join` 通过 `&Self` 在 box 内标记句柄，`Thread` 是 `Send`，但永远不是 `Sync`。
+`join` 通过 `&Self` 在 box 内标记句柄，`Thread` 是 `Send`，但永远不是 `Sync`。线程体中的 panic 会结束整个进程；`join` 只返回线程体返回的值。
 
 ### 把值带出线程
 

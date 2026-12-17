@@ -359,3 +359,16 @@ A panic needs no rule: it ends the process. The verifier needs no rule either, a
 - (b) A census: std types whose `Drop` discards a `Result` or blocks (`std/fs/file.yo`, `std/net/tcp.yo`, `std/net/udp.yo`, `std/fs/temp.yo`), and types documented as "call `x` before dropping".
 - (c) Ten probes of the v1 rule written against E0938 today, using a `ScopedJoinHandle` as the stand-in.
 - (d) The question doc reopening the two rejections with the E-5 argument is filed (link in 8.1); a design doc only if the census finds more than a handful of types.
+
+### 8.4 The per-language studies that followed the audit
+
+The audit named languages it had not catalogued; six were then read in depth (Fable, 2026-12-16) and each has its own candidate catalogue. They build on the audit and repeat none of it; where an item is a rider on one of N1 to N16, its row says so.
+
+| Language | Catalogue | What it adds to §8 |
+| --- | --- | --- |
+| Whiley and Why3 | [`WHILEY_WHY3_ADOPTION_CANDIDATES.md`](WHILEY_WHY3_ADOPTION_CANDIDATES.md) | Verifier items (counter-example reports, a proof budget ledger, ghost assignment, type-invariant inhabitation, closure transparency) checked against `yo verify` |
+| Hylo | [`HYLO_ADOPTION_CANDIDATES.md`](HYLO_ADOPTION_CANDIDATES.md) | The history of Yo's adoption of Hylo's model, then H1 to H14 (subscripts, `sink`, `set`, remote parts, `Deinitializable`), riders on N3 and N13 |
+| Roc | [`ROC_ADOPTION_CANDIDATES.md`](ROC_ADOPTION_CANDIDATES.md) | Sealed dependencies and a restricted `Io` (riders on N2 and N7), 32 ideas in all, and measured diagnostics and `check`-time findings |
+| Austral | [`AUSTRAL_ADOPTION_CANDIDATES.md`](AUSTRAL_ADOPTION_CANDIDATES.md) | AU1 to AU6 correct N3's first version; a panic ends the process (AU22) |
+| Mojo | [`MOJO_ADOPTION_CANDIDATES.md`](MOJO_ADOPTION_CANDIDATES.md) | Origins, argument conventions and a shipped linear-type implementation (MJ15, N3), a compiler-evaluated precondition (MJ20), who checks a foreign declaration (MJ42) |
+| Unison | [`UNISON_ADOPTION_CANDIDATES.md`](UNISON_ADOPTION_CANDIDATES.md) | The hash as a key and identity in the flow relation (UN1, UN2), caching by hash, renames, the agent workflow (UN19 to UN22) |

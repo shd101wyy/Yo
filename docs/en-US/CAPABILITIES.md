@@ -15,8 +15,10 @@ So **the signature is the capability list**, apart from the closed set of
 operations below that every function may perform. The type checker makes it
 hold in both directions: a body cannot reach an `Io` it was not handed, and a
 caller cannot leave out a parameter. A function with no `Io` parameter starts
-no operation on its caller's event loop. A function that does not return a
-`Result` does not fail with a value its caller has to handle.
+no operation on its caller's event loop, unless it reads an `Io` that a module's
+own variable keeps (see "Two things are outside the table" below). A function
+that does not return a `Result` does not fail with a value its caller has to
+handle.
 
 ## What every function may do
 

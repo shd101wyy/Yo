@@ -250,6 +250,7 @@ export(main);
 决定如何处理它，契约也像描述其他结果一样描述它。这也是作为参数传入的处理器
 （[CAPABILITIES.md](./CAPABILITIES.md#处理器)）不能结束其调用者的原因：它的操作
 会返回，可能失败的操作返回一个 `Result`，由调用者用 `try` 传下去。panic 不是向
-调用者的退出：它结束进程。
+调用者的退出：无论发生在哪个线程或任务，它都结束整个进程。`Thread.join` 和
+`JoinHandle` 永远不会把 panic 作为值返回；必须在某段工作失败后继续运行的程序，应把这段工作放进子进程（`std/process`）。
 
 更多示例见 `tests/error.test.yo` 与 `tests/try.test.yo`。

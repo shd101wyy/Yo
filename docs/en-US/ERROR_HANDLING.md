@@ -271,6 +271,8 @@ contract describes it like any other result. It is also why a handler passed
 as a parameter ([CAPABILITIES.md](./CAPABILITIES.md#handlers)) cannot end its
 caller: its operation returns, and an operation that can fail returns a
 `Result` the caller passes on with `try`. A panic is not an exit to a caller:
-it ends the process.
+it ends the process, in whichever thread or task it happens. `Thread.join` and a
+`JoinHandle` never return a panic; a program that must outlive a failing piece of
+work runs it in a child process (`std/process`).
 
 For more examples, see `tests/error.test.yo` and `tests/try.test.yo`.
