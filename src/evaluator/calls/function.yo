@@ -1344,6 +1344,14 @@ _reject_private_construction :: (
 _is_str_view_receiver_type :: (fn(t : &TypeValue) -> bool)(
   is_str_reference_type(t) || match(t_refine_inner(t), Rc(.Str) => true, _ => false)
 );
+/// Whether `t`, read through its cell chain, is a shared reference `&U`.
+/// Every `&U` is `Copy` (decision 36), and no impl declares a `clone` for
+/// it: its `clone()` is the copy (`_try_structural_copy_clone`), as Rust's
+/// `<&T as Clone>::clone` is, so R-PROBE's deref step does not read past it
+/// to `U`'s own `clone` (`_find_receiver_method_of`).
+_is_shared_reference_type :: (fn(t : &TypeValue) -> bool)(
+  match(t_refine_inner(&resolve_cell_chain(t)), Rc(.Reference(_, false, _)) => true, _ => false)
+);
 /// `x.clone()` on a value that is `Copy` structurally (decision 36): a `fn`
 /// pointer, a closure whose captures are all `Copy`, or an anonymous record
 /// whose fields are. No impl can name these types (a closure's capture
@@ -1413,7 +1421,7 @@ _try_structural_copy_clone :: (
   // lookup reached here having missed. Its clone is the copy, as Rust's
   // `<&T as Clone>::clone` is
   // (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
-  ref_view := match(t_refine_inner(&sc_target), Rc(.Reference(_, false, _)) => true, _ => false);
+  ref_view := _is_shared_reference_type(&sc_target);
   if(!(str_view || ref_view) && (is_pointer_type(&recv_ty) || copy_structural_parts(&sc_target).is_none()), {
     return(.Ok(Option(AstExpr).None));
   });
@@ -2130,7 +2138,14 @@ _find_receiver_method_of :: (
     // way, and when it has the method the miss is E0623, whose repair writes
     // the stars (`w.*.m()`), raised where E0610 would be.
     recv_is_reference_value := (t_slot_is_borrow(&receiver_type) && !is_pointer_type(&receiver_type));
-    if(!is_static && !is_pointer_type(&receiver_type), {
+    // A shared reference VALUE's `clone()` is its own (every `&U` is `Copy`,
+    // decision 36), never its referent's: `rr.clone()` on `rr : &&i32`, or
+    // `f.clone()` on `f : &F` at `F = &i32`, is the `&i32` copy, which the
+    // miss leaves to `_try_structural_copy_clone`. The deref step would
+    // answer it with `i32`'s `clone`
+    // (issues/fixed/2026-12-17-a-shared-reference-receivers-clone-reads-through-to-its-referents-clone.md).
+    recv_clones_itself := (recv_is_reference_value && (method_name == "clone") && _is_shared_reference_type(&receiver_type));
+    if(!is_static && !is_pointer_type(&receiver_type) && !recv_clones_itself, {
       match(
         cond(recv_is_reference_value => Option(TypeValue).Some(t_slot_pointee(&receiver_type)), true => deref_target_type(resolve_struct_shell(&receiver_type), env)),
         .Some(_) => {
