@@ -85,19 +85,22 @@ passes start (`CodeGenContext.type_declaration_passes_started`, set by `generate
 declare `Watcher` after `World`. Test: `tests/coroutines.test.yo`, "an uncalled coroutine's resume type is declared after
 the types its fields name", which failed before with `unknown type name` in the batch's C and passes after.
 
-## Fix (v0.2.91, `v0291/s2-gen`)
+## A second fix, written on `v0291/s2-gen` and not kept
 
-Fixed 2026-12-16 on `v0291/s2-gen` (lane v91-s2-gen, Claude Opus 5.5). The root cause above holds: `_coro_param_slot`
-was the first `get_type_string` on the uncollected resume type. `_layout_gen_frame` (`src/codegen/exprs/gen.yo`) now
-calls `collect_type` on a coroutine's resume type before it builds the parameter slot, so the type is declared by the
-ordinary topological pass, after the types its fields name. With that one change the reproducer compiles and runs,
-for the `&World` field and the by-value field alike. The guard loop at the end of `_layout_gen_frame` stays: it
-collects the frame's other types.
+Lane v91-s2-gen (2026-12-16, Claude Opus 5.5) fixed it independently, before #2519 reached develop:
+`_layout_gen_frame` (`src/codegen/exprs/gen.yo`) called `collect_type` on a coroutine's resume type before
+`_coro_param_slot`, so the first `get_type_string` met a collected type. Before that change (a stage 1 of `ad2f6e172`)
+the lane's test made the whole of `tests/coroutines.test.yo` fail to compile, 66 of 66, with `unknown type name`; after
+it, 66 of 66 passed.
+
+On the v0.2.91 integration chain (2026-12-17) the lane was rebased onto develop, which has #2519. A stage 1 of the
+rebased lane WITHOUT the `gen.yo` change passes all 70 tests of `tests/coroutines.test.yo`, including both
+uncalled-coroutine tests, and the doc's filtered run (`--test-name-pattern "a coroutine takes a value at each resume
+and ends with a result"`). #2519's hook covers the resume type, so the `gen.yo` change was dropped; the lane's test
+stays.
 
 ### Test
 
 `tests/coroutines.test.yo`, "a coroutine nothing calls declares its resume type after the types its fields name": two
 uncalled coroutines whose resume types are `UncalledWatcher(w : &UncalledWorld)` and `UncalledHolder(w :
-UncalledWorld)`. Before the fix (a stage 1 of `ad2f6e172`) the whole file fails to compile, with 66 of 66 failed and
-`unknown type name`. After it, 66 of 66 pass. The doc's filtered run, `--test-name-pattern "a coroutine takes a value
-at each resume and ends with a result"`, passes too.
+UncalledWorld)`, a reference field and a by-value field (#2519's test has the reference field only).
